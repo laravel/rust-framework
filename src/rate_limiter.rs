@@ -26,6 +26,8 @@
 //! given, then starts over. To limit requests to a route, use the
 //! [`Throttle`](crate::http::middleware::Throttle) middleware.
 //!
+//! See [Rate Limiting](https://github.com/laravel/omega-framework/blob/main/docs/rate-limiting.md).
+//!
 //! The helpers read and write the cache without a lock, as PHP Laravel
 //! does, so requests at the same moment can slip a few over a limit.
 

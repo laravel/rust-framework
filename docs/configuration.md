@@ -16,7 +16,7 @@
 <a name="introduction"></a>
 ## Introduction
 
-All of Laravel Omega's configuration lives in one typed value, `laravel::config::Config`. It has a section for each part of the framework (`app`, `server`, `session`, `cors`, `logging` and `inertia`), and room for sections of your own, such as your third-party credentials.
+All of Laravel Omega's configuration lives in one typed value, `laravel::config::Config`. It has a section for each part of the framework (`app`, `server`, `session`, `cache`, `cors`, `logging` and `inertia`), and room for sections of your own, such as your third-party credentials.
 
 Every setting is a field with a type, rather than a string key, so the compiler checks your configuration for you. Config files are plain Rust functions, so you can use the same types and tools as the rest of your application.
 
@@ -224,6 +224,15 @@ See [Serving Your Application](console.md#serving-your-application).
 | `secure` | `SESSION_SECURE_COOKIE` | when `APP_URL` is `https` |
 | `http_only` | `SESSION_HTTP_ONLY` | `true` |
 | `same_site` | `SESSION_SAME_SITE` | `lax` |
+
+**`config.cache`**
+
+| Field | Variable | Default |
+| --- | --- | --- |
+| `store` | `CACHE_STORE` | `file` |
+| `path` | | `storage/framework/cache/data` |
+
+`CACHE_STORE=null` reads as unset, so the default store is used. Set the null store with `config.cache.store = laravel::config::cache::Driver::Null`. `path` is not an environment variable. A relative path is inside the [base path](#the-base-path). The stores are described in [Cache](cache.md).
 
 **`config.logging`**: see [Logging](logging.md#configuration).
 

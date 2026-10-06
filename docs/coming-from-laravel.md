@@ -295,6 +295,11 @@ See [HTTP Tests](testing.md).
 | `response()->streamJson([...])` | `JsonStream::new(items).key("users")` |
 | `response()->eventStream(...)` | `laravel::http::sse::EventStream` |
 | `->middleware('cache.headers:public;max_age=300;etag')` | `.middleware(CacheHeaders::new().public().max_age(..).etag())` |
+| `Cache::get('key')` | `laravel::cache::get::<T>("key").await?` |
+| `Cache::put('key', $value, now()->addMinutes(10))` | `laravel::cache::put("key", &value, 10.minutes()).await?` |
+| `Cache::store('array')` | `laravel::cache::store(Driver::Array)` |
+| `RateLimiter::hit($key, 60)` | `laravel::rate_limiter::hit(key, Duration::from_secs(60)).await?` |
+| `->middleware('throttle:60,1')` | `.middleware(Throttle::per_minute(60))` |
 | `resources/views/errors/404.blade.php` | `resources/views/errors/404.html`, and `4xx.html`/`5xx.html` |
 | Controller classes | Modules of handler functions |
 | Constructor injection | `Inject<T>` handler arguments |
@@ -431,6 +436,21 @@ Laravel Omega isn't a copy of PHP Laravel: it aims to feel like it, with the sam
 | Cookies can be queued independently of the returned response | Attach cookies directly with `with_cookie` or `without_cookie`; discarded responses do not send cookies. Outside `web`, cookies are unencrypted |
 | CSRF protection is off in tests | It's on: the test client sends requests as the same site, so they pass |
 | `invalidate()` leaves the session without a CSRF token until `regenerateToken()` | It generates a new one |
+
+<a name="differs-cache"></a>
+### Cache and Rate Limiting
+
+| PHP Laravel | Laravel Omega |
+| --- | --- |
+| Cached values are PHP's `serialize` | JSON, so a PHP application and a Laravel Omega application can't read each other's entries |
+| Stores include `database`, `memcached`, `dynamodb` and `redis`. The default is `database` | `file` (the default), `array` and `null`. Redis is next |
+| `Cache::store('array')` names a store with a string | `cache::store(Driver::Array)` |
+| `Cache::increment('key')` adds 1 | `increment` takes an explicit `by`: `cache::increment("key", 1)` |
+| Cache tags, cache events and `Cache::memo` | Not yet |
+| The file store's `add`, `increment` and locks are atomic across processes | They are atomic in one process. Processes that share the directory can race |
+| `CACHE_STORE=null` is unset | The same: it reads as unset, so the default store is used. Set the null store in config with `config.cache.store = Driver::Null` |
+| `RateLimiter::attempt($key, $max, $callback, $seconds)` | `rate_limiter::attempt(key, max, decay, callback)`. The decay is a `Duration` and comes before the callback |
+| Named limiters (`RateLimiter::for`) and a user-based `throttle` | Not yet. `Throttle::by` counts by a key you choose |
 
 <a name="differs-middleware"></a>
 ### Middleware and Proxies

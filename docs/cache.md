@@ -1,0 +1,286 @@
+# Cache
+
+- [Introduction](#introduction)
+- [Configuration](#configuration)
+- [Retrieving Items](#retrieving-items)
+- [Storing Items](#storing-items)
+- [Remembering Values](#remembering-values)
+- [Stale While Revalidate](#stale-while-revalidate)
+- [Removing Items](#removing-items)
+- [Other Stores](#other-stores)
+- [Atomic Locks](#atomic-locks)
+- [Stores of Your Own](#stores-of-your-own)
+- [Testing](#testing)
+
+<a name="introduction"></a>
+## Introduction
+
+Some work is expensive to repeat: a count over a large table, a response from another service, a rendered fragment. The cache keeps the result for a while, so the next request can read it back.
+
+Laravel Omega keeps values as JSON in the store `CACHE_STORE` names. Anything that implements `Serialize` can be stored, and you read it back as the type you ask for. The `laravel::cache` helpers use the default store:
+
+```rust
+use laravel::time::ToSpan;
+
+let users = laravel::cache::remember("users.count", 10.minutes(), || async {
+    count_users().await
+})
+.await?;
+```
+
+The helpers find your application through the [context](context.md) when their futures are awaited, so they work in handlers, middleware and `Application::scope`. Awaited with no application running, they panic.
+
+<a name="configuration"></a>
+## Configuration
+
+The cache configuration is the `cache` section. `CACHE_STORE` chooses the store:
+
+- `file`, the default, keeps each value in a file under `storage/framework/cache/data`;
+- `array` keeps values in memory, and loses them when the process exits. Each application has its own. It is the store to use in tests;
+- `null` keeps nothing. Every read misses, which turns the cache off. Locks are always acquired.
+
+`CACHE_STORE=null` reads as unset, as other `null` environment values do, so it does not select the null store. The default, `file`, is used instead. Select the null store in a config file:
+
+```rust
+use laravel::config::cache::Driver;
+
+config.cache.store = Driver::Null;
+```
+
+The file store's directory is `config.cache.path`. It is not read from the environment. A relative path is resolved from the application's [base path](configuration.md#the-base-path). An absolute path is used as given.
+
+Redis is the next store. Database, Memcached and DynamoDB stores are not here yet. Until then, you may [write a store of your own](#stores-of-your-own).
+
+<a name="retrieving-items"></a>
+## Retrieving Items
+
+`get` deserializes the value at a key into the type you ask for. It returns `None` when the key is missing or expired. A value that is not that type is an error, not `None`:
+
+```rust
+let greeting: Option<String> = laravel::cache::get("greeting").await?;
+let visits: Option<u64> = laravel::cache::get("visits").await?;
+```
+
+`many` reads several keys in order, with `None` for each that is missing or expired. Every value is the same type:
+
+```rust
+let values: Vec<Option<u64>> = laravel::cache::many(&["visits", "sign-ins"]).await?;
+```
+
+`has` is true when a key has a value, and `missing` is the opposite. Neither checks the value's type:
+
+```rust
+if laravel::cache::has("visits").await? {
+    // ...
+}
+```
+
+`pull` returns the value and forgets the key:
+
+```rust
+let greeting: Option<String> = laravel::cache::pull("greeting").await?;
+```
+
+<a name="storing-items"></a>
+## Storing Items
+
+`put` keeps a value for a time. The time is a `Duration`, a span such as `10.minutes()`, or the moment it expires. Spans and moments are measured from [`laravel::now()`](time.md), so they follow [time travel](testing.md#time-travel) and the application's timezone. A time with nothing left forgets the key instead of storing it. `put` returns whether the value was kept:
+
+```rust
+use std::time::Duration;
+
+use laravel::time::ToSpan;
+
+laravel::cache::put("greeting", "Hello", Duration::from_secs(60)).await?;
+laravel::cache::put("visits", &1, 10.minutes()).await?;
+laravel::cache::put("report", &report, laravel::now().checked_add(1.day())?).await?;
+```
+
+`put_many` keeps several values for the same time. The values share one type:
+
+```rust
+laravel::cache::put_many([("a", 1), ("b", 2)], 10.minutes()).await?;
+```
+
+`add` keeps a value only when the key is missing or expired, and does it atomically, so processes racing to add the same key agree on one. It returns whether this call kept the value. A time with nothing left keeps nothing and returns `false`:
+
+```rust
+let kept = laravel::cache::add("lockout", &true, 1.minute()).await?;
+```
+
+`forever` keeps a value until something forgets it:
+
+```rust
+laravel::cache::forever("settings", &settings).await?;
+```
+
+`increment` adds to the integer at a key and returns the result. The amount is an explicit `by`. A missing key starts at zero and is then kept until it is forgotten. A key that already has a value keeps its expiry. The value must be an integer. `decrement` subtracts:
+
+```rust
+let visits = laravel::cache::increment("visits", 1).await?;
+let visits = laravel::cache::decrement("visits", 1).await?;
+```
+
+`touch` gives an existing value a new time to live, and returns whether there was one. A time with nothing left forgets the key:
+
+```rust
+laravel::cache::touch("visits", 10.minutes()).await?;
+```
+
+<a name="remembering-values"></a>
+## Remembering Values
+
+`remember` returns the value at a key or, when it is missing, calls your closure, stores what it returns, and gives you that. The closure returns a `Result`. Two requests that miss the same key at the same moment can both run the closure. When that matters, take a [lock](#atomic-locks) around the work:
+
+```rust
+let users = laravel::cache::remember("users.count", 10.minutes(), || async {
+    count_users().await
+})
+.await?;
+```
+
+`remember_forever` is the same, kept until the key is forgotten:
+
+```rust
+let settings = laravel::cache::remember_forever("settings", || async {
+    load_settings().await
+})
+.await?;
+```
+
+<a name="stale-while-revalidate"></a>
+## Stale While Revalidate
+
+`flexible` serves a cached value and refreshes it in the background once it is stale, which is PHP Laravel's `Cache::flexible`. You give two durations: how long the value is fresh, and how long it may still be served after that.
+
+While the value is fresh, it is returned as it is. After `fresh`, until `stale`, the stale value is returned and the closure refreshes it in the background. One process at a time runs that refresh. After `stale`, or when there is no value, the closure runs before the value is returned, as with `remember`.
+
+The closure and the value must be safe to send to another task, because the refresh may run in the background. It runs in the current context, so it can use the application's helpers. An error from a background refresh is [reported](errors.md). It is not returned to the caller, who already received the stale value:
+
+```rust
+use std::time::Duration;
+
+let users = laravel::cache::flexible(
+    "users.count",
+    (Duration::from_secs(5), Duration::from_secs(10)),
+    || async { count_users().await },
+)
+.await?;
+```
+
+<a name="removing-items"></a>
+## Removing Items
+
+`forget` removes one key and returns whether there was a value. `flush` removes every value in the store, including values other parts of the application keep there:
+
+```rust
+laravel::cache::forget("visits").await?;
+laravel::cache::flush().await?;
+```
+
+<a name="other-stores"></a>
+## Other Stores
+
+`store` returns another store's cache, with the same methods as the helpers. The argument is a `Driver`, not a string:
+
+```rust
+use laravel::config::cache::Driver;
+
+laravel::cache::store(Driver::Array).forever("draft", &draft).await?;
+```
+
+`Cache::new` wraps a store you built yourself. Clones share the store:
+
+```rust
+use laravel::cache::{Cache, FileStore};
+
+let cache = Cache::new(FileStore::new("storage/framework/cache/data"));
+cache.put("greeting", "Hello", 10.minutes()).await?;
+```
+
+<a name="atomic-locks"></a>
+## Atomic Locks
+
+A lock lets processes that share a store take turns, for work that must not run twice at once. `lock` names the lock and how long it is held if it is never released. A zero duration never expires. Each lock has an owner, a random token, so only the owner that acquired it can release it:
+
+```rust
+use std::time::Duration;
+
+let lock = laravel::cache::lock("reports", Duration::from_secs(10));
+
+if lock.get().await? {
+    // This owner holds the lock.
+    lock.release().await?;
+}
+```
+
+`get` acquires the lock unless another owner holds it, and returns whether it did. `run` acquires it, runs the closure, and releases it when the closure finishes, including when the closure returns an error. It returns `None` when another owner holds the lock, and the closure does not run. A panic skips the release, and the lock stays until it expires:
+
+```rust
+let processed = laravel::cache::lock("processing", Duration::from_secs(10))
+    .run(|| async {
+        // ...
+        Ok(())
+    })
+    .await?;
+```
+
+`block` waits for the lock, trying every 250 milliseconds, for up to the duration you give. The wait uses the system clock, so time travel does not shorten it. If the lock is not acquired in time, the error is a `LockTimeout`:
+
+```rust
+use laravel::cache::LockTimeout;
+
+let lock = laravel::cache::lock("reports", Duration::from_secs(10));
+
+if let Err(error) = lock.block(Duration::from_secs(5)).await {
+    if error.is::<LockTimeout>() {
+        // Someone else still holds it.
+    }
+    return Err(error);
+}
+
+lock.release().await?;
+```
+
+`release` releases the lock when this owner holds it. `force_release` releases it whoever holds it. `refresh` restarts the time to live, when this owner holds it. `owner` is the token, and `restore_lock` rebuilds the lock in another task so that task can release it:
+
+```rust
+let owner = lock.owner().to_owned();
+
+// Elsewhere, with the same store:
+let lock = laravel::cache::restore_lock("reports", &owner);
+lock.release().await?;
+```
+
+`is_owned` reports whether this owner holds the lock.
+
+The array store's locks are atomic in the process. The file store's locks are atomic in the process too. Two processes sharing the file store's directory can still race. A store of your own must make its lock methods atomic if processes share it.
+
+<a name="stores-of-your-own"></a>
+## Stores of Your Own
+
+Implement `Store` and pass it to `Cache::new`. Values arrive already serialized, as JSON, so an integer is its digits and the store can increment it in place. Expiring values always have a time to live above zero. The cache forgets a value put with none left before the store sees it.
+
+`add`, `increment`, and the lock methods must be atomic. Processes that share the store race on them. A store such as Redis does each in one command. `many` and `put_many` have defaults that call `get` and `put` once per key. `decrement` defaults to `increment` by the negative amount. The `Store` trait's documentation shows each method against the Redis command it maps to.
+
+<a name="testing"></a>
+## Testing
+
+The skeleton's test factory sets `CACHE_STORE=array`, so tests keep values in memory and do not share them with other applications. Set that store yourself when a test builds an application:
+
+```rust
+use laravel::config::Env;
+use laravel::time::ToSpan;
+
+let app = Application::configure()
+    .with_env(Env::from_iter([("CACHE_STORE", "array")]))
+    .create();
+
+app.scope(laravel::cache::put("greeting", "Hello", 10.minutes())).await.unwrap();
+app.travel(11.minutes());
+
+let greeting: Option<String> = app.scope(laravel::cache::get("greeting")).await.unwrap();
+assert!(greeting.is_none());
+```
+
+Time travel moves the clock the stores use, so a TTL expires without waiting. The same clock moves the rate limiter's windows. `block` is the exception: it waits on the system clock.

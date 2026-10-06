@@ -19,6 +19,7 @@
     - [Body Size](#body-size)
     - [Timeouts](#timeouts)
 - [Cache Headers](#cache-headers)
+- [Rate Limiting](#rate-limiting)
 
 <a name="introduction"></a>
 ## Introduction
@@ -332,3 +333,14 @@ Only successful responses to `GET` and `HEAD` requests are changed, so an error 
 
 > [!WARNING]
 > The `web` group sets cookies, such as the session's, on its responses, and shared caches shouldn't keep a response that sets cookies. Use `public` on routes outside it, such as your API's.
+
+<a name="rate-limiting"></a>
+## Rate Limiting
+
+`Throttle` limits how often a route may be requested. Past the limit, the client receives a `429` with the message `Too Many Attempts.` See [Rate Limiting](rate-limiting.md) for keys, headers, and the `rate_limiter` helpers.
+
+```rust
+use laravel::http::middleware::Throttle;
+
+route.post("/sign-in", sign_in).middleware(Throttle::per_minute(5));
+```
