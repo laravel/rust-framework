@@ -207,20 +207,22 @@ cache.put("greeting", "Hello", 10.minutes()).await?;
 <a name="atomic-locks"></a>
 ## Atomic Locks
 
-A lock lets processes that share a store take turns, for work that must not run twice at once. `lock` names the lock and how long it is held if it is never released. A zero duration never expires. Each lock has an owner, a random token, so only the owner that acquired it can release it:
+A lock lets processes that share a store take turns, for work that must not run twice at once. `lock` names the lock and how long it's held if it's never released, or `None` for a lock that's held until it's released. Each lock has an owner, a random token, so only the owner that acquired it can release it.
+
+`acquire` returns a guard, or `None` when another owner holds the lock. Dropping the guard releases the lock, so an early return or a `?` can't leave it held:
 
 ```rust
 use std::time::Duration;
 
-let lock = laravel::cache::lock("reports", Duration::from_secs(10));
-
-if lock.get().await? {
-    // This owner holds the lock.
-    lock.release().await?;
+if let Some(guard) = laravel::cache::lock("reports", Duration::from_secs(10)).acquire().await? {
+    // This owner holds the lock until `guard` is dropped.
+    guard.release().await?;
 }
 ```
 
-`get` acquires the lock unless another owner holds it, and returns whether it did. `run` acquires it, runs the closure, and releases it when the closure finishes, including when the closure returns an error. It returns `None` when another owner holds the lock, and the closure does not run. A panic skips the release, and the lock stays until it expires, so give locks you `run` a duration:
+A dropped guard releases the lock in a background task, and a failure there is [reported](errors.md). Awaiting `release` instead tells you whether it worked.
+
+`run` acquires the lock, runs the closure, and releases the lock when the closure finishes, including when it returns an error. It returns `None` when another owner holds the lock, and the closure doesn't run:
 
 ```rust
 let processed = laravel::cache::lock("processing", Duration::from_secs(10))
@@ -231,34 +233,31 @@ let processed = laravel::cache::lock("processing", Duration::from_secs(10))
     .await?;
 ```
 
-`block` waits for the lock, trying every 250 milliseconds, for up to the duration you give. The wait uses the system clock, so time travel does not shorten it. If the lock is not acquired in time, the error is a `LockTimeout`:
+`block` waits for the lock, trying every 250 milliseconds, for up to the duration you give, and returns a guard. The wait uses the system clock, so time travel doesn't shorten it. If the lock isn't acquired in time, the error is a `LockTimeout`:
 
 ```rust
 use laravel::cache::LockTimeout;
 
-let lock = laravel::cache::lock("reports", Duration::from_secs(10));
-
-if let Err(error) = lock.block(Duration::from_secs(5)).await {
-    if error.is::<LockTimeout>() {
+let guard = match laravel::cache::lock("reports", Duration::from_secs(10)).block(Duration::from_secs(5)).await {
+    Ok(guard) => guard,
+    Err(error) if error.is::<LockTimeout>() => {
         // Someone else still holds it.
+        return Ok(());
     }
-    return Err(error);
-}
-
-lock.release().await?;
+    Err(error) => return Err(error),
+};
 ```
 
-`release` releases the lock when this owner holds it. `force_release` releases it whoever holds it. `refresh` restarts the time to live, when this owner holds it. `owner` is the token, and `restore_lock` rebuilds the lock in another task so that task can release it:
+`refresh` restarts the lock's time to live, while this owner holds it. To hand a held lock to another task or process, such as a queued job, `keep` it: the guard stops releasing it, and you pass on its owner. `restore_lock` rebuilds the lock from the owner, so the other side can release it:
 
 ```rust
-let owner = lock.owner().to_owned();
+let owner = guard.keep().owner().to_owned();
 
 // Elsewhere, with the same store:
-let lock = laravel::cache::restore_lock("reports", &owner);
-lock.release().await?;
+laravel::cache::restore_lock("reports", &owner).release().await?;
 ```
 
-`is_owned` reports whether this owner holds the lock.
+On a `Lock`, `is_owned` reports whether this owner holds it, and `force_release` releases it whoever holds it.
 
 The array store's locks are atomic in the process. The file store's are atomic for every process using its directory, through an OS file lock. A store of your own must make its lock methods atomic if processes share it.
 

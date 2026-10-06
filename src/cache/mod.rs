@@ -41,7 +41,7 @@ use serde::de::DeserializeOwned;
 pub use self::array::ArrayStore;
 pub use self::file::FileStore;
 use self::flight::Flights;
-pub use self::lock::{Lock, LockTimeout};
+pub use self::lock::{Lock, LockGuard, LockTimeout};
 use self::store::ErasedStore;
 pub use self::store::{Hits, NotAnInteger, NullStore, Overflow, Store};
 pub use self::ttl::Ttl;
@@ -329,20 +329,20 @@ impl Cache {
         self.store.flush().await
     }
 
-    /// A lock, released after `ttl` unless it's released before. A zero `ttl`
-    /// never expires. See [`Lock`].
+    /// A lock, released after `ttl` unless it's released before, or with
+    /// `None`, only when it's released. See [`Lock`].
     ///
     /// # Panics
     ///
     /// Panics when the operating system can't provide random bytes for the
     /// lock's owner.
-    pub fn lock(&self, name: &str, ttl: Duration) -> Lock {
-        Lock::new(self.clone(), name, ttl, None)
+    pub fn lock(&self, name: &str, ttl: impl Into<Option<Duration>>) -> Lock {
+        Lock::new(self.clone(), name, ttl.into(), None)
     }
 
     /// A lock acquired elsewhere, by its owner, to release it.
     pub fn restore_lock(&self, name: &str, owner: &str) -> Lock {
-        Lock::new(self.clone(), name, Duration::ZERO, Some(owner))
+        Lock::new(self.clone(), name, None, Some(owner))
     }
 
     /// The value at a key, recomputed in the background once it's stale:
@@ -827,17 +827,16 @@ pub fn flush() -> impl Future<Output = Result<bool>> {
 }
 
 /// A lock in the default store, released after `ttl` unless it's released
-/// before: PHP Laravel's `Cache::lock`. A zero `ttl` never expires.
+/// before, or with `None`, only when it's released: PHP Laravel's
+/// `Cache::lock`.
 ///
 /// ```no_run
 /// use std::time::Duration;
 ///
 /// # async fn example() -> laravel::Result<()> {
-/// let lock = laravel::cache::lock("reports", Duration::from_secs(10));
-///
-/// if lock.get().await? {
+/// if let Some(guard) = laravel::cache::lock("reports", Duration::from_secs(10)).acquire().await? {
 ///     // ...
-///     lock.release().await?;
+///     guard.release().await?;
 /// }
 /// # Ok(())
 /// # }
@@ -847,7 +846,7 @@ pub fn flush() -> impl Future<Output = Result<bool>> {
 ///
 /// Panics outside of the application: see [`Context`].
 #[track_caller]
-pub fn lock(name: &str, ttl: Duration) -> Lock {
+pub fn lock(name: &str, ttl: impl Into<Option<Duration>>) -> Lock {
     store_default("laravel::cache::lock()").lock(name, ttl)
 }
 

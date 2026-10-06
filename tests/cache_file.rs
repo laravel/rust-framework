@@ -158,26 +158,31 @@ async fn locks_are_exclusive_until_released_or_expired() {
 
     app.scope(async {
         let lock = cache::lock("report", MINUTE);
-        assert!(lock.get().await.unwrap());
-        assert!(!cache::lock("report", MINUTE).get().await.unwrap());
-        assert!(lock.release().await.unwrap());
+        let guard = lock.acquire().await.unwrap().unwrap();
+        assert!(cache::lock("report", MINUTE).acquire().await.unwrap().is_none());
+        assert!(guard.release().await.unwrap());
         assert!(!lock.release().await.unwrap());
 
-        let held = cache::lock("report", MINUTE);
-        assert!(held.get().await.unwrap());
+        let held = cache::lock("report", MINUTE).acquire().await.unwrap().unwrap().keep();
         assert!(held.refresh().await.unwrap());
         held.force_release().await.unwrap();
         assert!(!held.is_owned().await.unwrap());
 
-        assert!(cache::lock("short", MINUTE).get().await.unwrap());
+        cache::lock("short", MINUTE).acquire().await.unwrap().unwrap().keep();
     })
     .await;
 
     app.travel(2.minutes());
-    assert!(
-        app.scope(async { cache::lock("short", MINUTE).get().await.unwrap() })
-            .await
-    );
+    let acquired = app
+        .scope(async {
+            cache::lock("short", MINUTE)
+                .acquire()
+                .await
+                .unwrap()
+                .map(|guard| guard.keep())
+        })
+        .await;
+    assert!(acquired.is_some());
 }
 
 #[tokio::test]
@@ -187,12 +192,12 @@ async fn flush_clears_the_directory() {
 
     app.scope(async {
         cache::forever("kept", &1).await.unwrap();
-        assert!(cache::lock("report", MINUTE).get().await.unwrap());
+        let _guard = cache::lock("report", MINUTE).acquire().await.unwrap().unwrap();
 
         assert!(cache::flush().await.unwrap());
         assert!(cache::missing("kept").await.unwrap());
         assert!(
-            !cache::lock("report", MINUTE).get().await.unwrap(),
+            cache::lock("report", MINUTE).acquire().await.unwrap().is_none(),
             "locks aren't values"
         );
     })
@@ -311,7 +316,15 @@ async fn stores_sharing_a_directory_take_turns() {
             for round in 0..20 {
                 cache.increment("visits", 1).await.unwrap();
                 won.0 += usize::from(cache.add(&format!("slot:{round}"), &task, MINUTE).await.unwrap());
-                won.1 += usize::from(cache.lock(&format!("lock:{round}"), MINUTE).get().await.unwrap());
+                won.1 += usize::from(
+                    cache
+                        .lock(&format!("lock:{round}"), MINUTE)
+                        .acquire()
+                        .await
+                        .unwrap()
+                        .map(|guard| guard.keep())
+                        .is_some(),
+                );
             }
             won
         });

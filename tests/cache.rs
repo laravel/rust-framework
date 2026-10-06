@@ -269,7 +269,7 @@ async fn the_null_store_keeps_nothing() {
         }
         assert_eq!(calls.load(Ordering::SeqCst), 2);
 
-        assert!(cache::lock("anything", MINUTE).get().await.unwrap());
+        assert!(cache::lock("anything", MINUTE).acquire().await.unwrap().is_some());
     })
     .await;
 }
@@ -294,13 +294,51 @@ async fn locks_are_held_by_one_owner_at_a_time() {
             let first = cache::lock("report", MINUTE);
             let second = cache::lock("report", MINUTE);
 
-            assert!(first.get().await.unwrap());
+            let guard = first.acquire().await.unwrap().expect("acquired");
             assert!(first.is_owned().await.unwrap());
-            assert!(!second.get().await.unwrap());
+            assert!(second.acquire().await.unwrap().is_none());
 
             assert!(!second.release().await.unwrap(), "only the owner releases it");
-            assert!(first.release().await.unwrap());
-            assert!(second.get().await.unwrap());
+            assert!(guard.release().await.unwrap());
+            assert!(second.acquire().await.unwrap().is_some());
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn dropping_a_guard_releases_the_lock() {
+    app()
+        .scope(async {
+            let lock = cache::lock("report", MINUTE);
+
+            let result: laravel::Result<()> = async {
+                let _guard = lock.acquire().await?.expect("acquired");
+                laravel::abort!(500)
+            }
+            .await;
+            assert!(result.is_err());
+
+            for _ in 0..100 {
+                if !lock.is_owned().await.unwrap() {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            assert!(!lock.is_owned().await.unwrap(), "an early return released it");
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn kept_locks_stay_held_for_another_owner() {
+    app()
+        .scope(async {
+            let lock = cache::lock("job", MINUTE).acquire().await.unwrap().unwrap().keep();
+            tokio::task::yield_now().await;
+            assert!(lock.is_owned().await.unwrap());
+
+            assert!(cache::restore_lock("job", lock.owner()).release().await.unwrap());
+            assert!(!lock.is_owned().await.unwrap());
         })
         .await;
 }
@@ -310,45 +348,57 @@ async fn locks_expire() {
     let app = app();
     app.freeze_time();
 
-    app.scope(async { assert!(cache::lock("report", MINUTE).get().await.unwrap()) })
+    app.scope(async { cache::lock("report", MINUTE).acquire().await.unwrap().unwrap().keep() })
         .await;
     app.travel(2.minutes());
 
-    assert!(
-        app.scope(async { cache::lock("report", MINUTE).get().await })
-            .await
-            .unwrap()
-    );
+    let acquired = app
+        .scope(async {
+            cache::lock("report", MINUTE)
+                .acquire()
+                .await
+                .unwrap()
+                .map(|guard| guard.keep())
+        })
+        .await;
+    assert!(acquired.is_some());
+}
+
+#[tokio::test]
+async fn locks_without_a_ttl_never_expire() {
+    let app = app();
+    app.freeze_time();
+
+    app.scope(async { cache::lock("report", None).acquire().await.unwrap().unwrap().keep() })
+        .await;
+    app.travel(1.year());
+
+    let acquired = app
+        .scope(async {
+            cache::lock("report", MINUTE)
+                .acquire()
+                .await
+                .unwrap()
+                .map(|guard| guard.keep())
+        })
+        .await;
+    assert!(acquired.is_none());
 }
 
 #[tokio::test]
 async fn locks_are_refreshed_by_their_owner() {
     let app = app();
     app.freeze_time();
-    let lock = app.scope(async { cache::lock("report", MINUTE) }).await;
-
-    app.scope(async {
-        assert!(lock.get().await.unwrap());
-    })
-    .await;
-    app.travel(50.seconds());
-    app.scope(async { assert!(lock.refresh().await.unwrap()) }).await;
-    app.travel(50.seconds());
-
-    assert!(app.scope(lock.is_owned()).await.unwrap());
-}
-
-#[tokio::test]
-async fn restored_locks_release_another_owners_lock() {
-    app()
-        .scope(async {
-            let lock = cache::lock("job", MINUTE);
-            assert!(lock.get().await.unwrap());
-
-            assert!(cache::restore_lock("job", lock.owner()).release().await.unwrap());
-            assert!(!lock.is_owned().await.unwrap());
-        })
+    let guard = app
+        .scope(async { cache::lock("report", MINUTE).acquire().await.unwrap().unwrap() })
         .await;
+
+    app.travel(50.seconds());
+    app.scope(async { assert!(guard.refresh().await.unwrap()) }).await;
+    app.travel(50.seconds());
+
+    let lock = guard.keep();
+    assert!(app.scope(lock.is_owned()).await.unwrap());
 }
 
 #[tokio::test]
@@ -360,14 +410,16 @@ async fn running_with_a_lock_releases_it() {
             assert_eq!(lock.run(|| async { Ok(1) }).await.unwrap(), Some(1));
             assert!(!lock.is_owned().await.unwrap());
 
-            let held = cache::lock("task", MINUTE);
-            held.get().await.unwrap();
+            let held = cache::lock("task", MINUTE).acquire().await.unwrap().unwrap();
             assert_eq!(lock.run(|| async { Ok(2) }).await.unwrap(), None);
             held.release().await.unwrap();
 
             let failed = lock.run::<(), _, _>(|| async { laravel::abort!(500) }).await;
             assert!(failed.is_err());
-            assert!(lock.get().await.unwrap(), "a failed task releases the lock");
+            assert!(
+                lock.acquire().await.unwrap().is_some(),
+                "a failed task releases the lock"
+            );
         })
         .await;
 }
@@ -376,8 +428,7 @@ async fn running_with_a_lock_releases_it() {
 async fn blocking_waits_for_the_lock() {
     app()
         .scope(async {
-            let held = cache::lock("busy", Duration::ZERO);
-            held.get().await.unwrap();
+            let held = cache::lock("busy", None).acquire().await.unwrap().unwrap();
 
             let waiting = cache::lock("busy", MINUTE);
             let error = waiting.block(Duration::from_millis(300)).await.unwrap_err();
@@ -388,7 +439,7 @@ async fn blocking_waits_for_the_lock() {
                 held.release().await.unwrap();
             };
             let (blocked, ()) = tokio::join!(waiting.block(Duration::from_secs(2)), release);
-            blocked.unwrap();
+            let _guard = blocked.unwrap();
             assert!(waiting.is_owned().await.unwrap());
         })
         .await;
@@ -456,10 +507,10 @@ async fn helpers_find_the_application_when_awaited() {
 async fn flushing_leaves_locks() {
     app()
         .scope(async {
-            assert!(cache::lock("report", MINUTE).get().await.unwrap());
+            let _guard = cache::lock("report", MINUTE).acquire().await.unwrap().unwrap();
             cache::flush().await.unwrap();
 
-            assert!(!cache::lock("report", MINUTE).get().await.unwrap());
+            assert!(cache::lock("report", MINUTE).acquire().await.unwrap().is_none());
         })
         .await;
 }
