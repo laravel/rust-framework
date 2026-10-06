@@ -11,7 +11,7 @@ use sha1::{Digest, Sha1};
 use tokio::sync::Mutex;
 
 use super::parse_integer;
-use super::store::{NotAnInteger, Overflow, Store};
+use super::store::{Hits, NotAnInteger, Overflow, Store};
 use crate::error::Result;
 
 /// Seconds since the Unix epoch that means "until forgotten", as PHP Laravel writes it.
@@ -255,6 +255,60 @@ impl Store for FileStore {
             .filter(|lock| !lock.is_expired(now))
             .and_then(|lock| String::from_utf8(lock.value).ok()))
     }
+
+    async fn hit(&self, key: &str, window: Duration) -> Result<Hits> {
+        let key = key.to_owned();
+        self.locked(move |directory, now| {
+            let path = key_path(directory, &key);
+            let (count, expiry) = match live(&path, now)? {
+                None => (0, FOREVER),
+                Some(payload) => match parse_integer::<u64>(&payload.value) {
+                    Some(count) => (count, payload.expiry),
+                    None => return Ok(Err(NotAnInteger::new(&key).into())),
+                },
+            };
+            let Some(count) = count.checked_add(1) else {
+                return Ok(Err(Overflow::new(&key).into()));
+            };
+            let expiry = if expiry == FOREVER {
+                expires_after(now, Some(window))
+            } else {
+                expiry
+            };
+
+            write_file(&path, expiry, count.to_string().as_bytes())?;
+            Ok(Ok(Hits {
+                count,
+                resets_in: resets_in(expiry, now),
+            }))
+        })
+        .await?
+    }
+
+    async fn hits(&self, key: &str) -> Result<Option<Hits>> {
+        let now = crate::clock::system_now();
+        let Some(payload) = read_payload(&key_path(&self.directory, key)).await? else {
+            return Ok(None);
+        };
+        if payload.is_expired(now) {
+            return Ok(None);
+        }
+
+        Ok(Some(Hits {
+            count: parse_integer(&payload.value).ok_or_else(|| NotAnInteger::new(key))?,
+            resets_in: resets_in(payload.expiry, now),
+        }))
+    }
+}
+
+/// How long from `now` until a whole-second expiry, or [`Duration::MAX`] for none.
+fn resets_in(expiry: u64, now: SystemTime) -> Duration {
+    if expiry >= FOREVER {
+        return Duration::MAX;
+    }
+    (UNIX_EPOCH + Duration::from_secs(expiry))
+        .duration_since(now)
+        .unwrap_or_default()
 }
 
 struct Payload {

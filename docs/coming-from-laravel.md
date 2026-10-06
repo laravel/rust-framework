@@ -452,7 +452,8 @@ Laravel Omega isn't a copy of PHP Laravel: it aims to feel like it, with the sam
 | `flush` on the file store removes its locks | No store's `flush` removes locks |
 | `increment` past the integer limit depends on the store | It's an `Overflow` error in every store, as in Redis |
 | `CACHE_STORE=null` is unset | The same: it reads as unset, so the default store is used. Set the null store in config with `config.cache.store = Driver::Null` |
-| `RateLimiter::attempt($key, $max, $callback, $seconds)` | `rate_limiter::attempt(key, max, decay, callback)`. The decay is a `Duration` and comes before the callback |
+| `RateLimiter::attempt($key, $max, $callback, $seconds)` | `rate_limiter::attempt(key, max, decay, callback)`. The decay is a `Duration` and comes before the callback, and the attempt is counted before the callback runs |
+| The rate limiter keeps `key` and `key:timer`, and checks the limit before counting, so concurrent requests can slip over it | One key, counted and compared in one atomic store operation; refused attempts count too. There's no `resetAttempts`: `clear` forgets the count |
 | Named limiters (`RateLimiter::for`) and a user-based `throttle` | Not yet. `Throttle::by` counts by a key you choose |
 
 <a name="differs-middleware"></a>

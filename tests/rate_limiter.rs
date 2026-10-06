@@ -106,19 +106,6 @@ async fn clearing_forgets_attempts_and_the_lockout() {
 }
 
 #[tokio::test]
-async fn resetting_attempts_keeps_the_lockout_time() {
-    app()
-        .scope(async {
-            rate_limiter::hit("k", MINUTE).await.unwrap();
-            rate_limiter::reset_attempts("k").await.unwrap();
-
-            assert_eq!(rate_limiter::attempts("k").await.unwrap(), 0);
-            assert_eq!(rate_limiter::available_in("k").await.unwrap(), MINUTE);
-        })
-        .await;
-}
-
-#[tokio::test]
 async fn attempt_runs_the_callback_until_the_limit() {
     app()
         .scope(async {
@@ -131,7 +118,11 @@ async fn attempt_runs_the_callback_until_the_limit() {
             assert_eq!(ran(1).await, Some(1));
             assert_eq!(ran(2).await, Some(2));
             assert_eq!(ran(3).await, None);
-            assert_eq!(rate_limiter::attempts("k").await.unwrap(), 2);
+            assert_eq!(
+                rate_limiter::attempts("k").await.unwrap(),
+                3,
+                "refused attempts count too"
+            );
         })
         .await;
 }
@@ -149,7 +140,50 @@ async fn partial_seconds_never_say_to_retry_now_while_limited() {
 
     app.scope(async {
         assert!(rate_limiter::too_many_attempts("k", 2).await.unwrap());
-        assert_eq!(rate_limiter::available_in("k").await.unwrap(), Duration::from_secs(1));
+        assert_eq!(
+            rate_limiter::available_in("k").await.unwrap(),
+            Duration::from_millis(500)
+        );
     })
     .await;
+}
+
+#[tokio::test]
+async fn concurrent_hits_are_counted_exactly() {
+    app()
+        .scope(async {
+            let hits = futures_util::future::join_all((0..50).map(|_| rate_limiter::hit("k", MINUTE))).await;
+
+            let mut counts: Vec<u64> = hits.into_iter().map(Result::unwrap).collect();
+            counts.sort_unstable();
+            assert_eq!(counts, (1..=50).collect::<Vec<u64>>());
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn concurrent_attempts_run_at_most_max_times() {
+    app()
+        .scope(async {
+            let ran = futures_util::future::join_all(
+                (0..20).map(|_| rate_limiter::attempt("k", 3, MINUTE, || async { tokio::task::yield_now().await })),
+            )
+            .await;
+
+            assert_eq!(ran.into_iter().filter(|ran| matches!(ran, Ok(Some(())))).count(), 3);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn hits_are_kept_as_the_value_at_the_key() {
+    app()
+        .scope(async {
+            rate_limiter::hit("k", MINUTE).await.unwrap();
+            rate_limiter::hit("k", MINUTE).await.unwrap();
+
+            assert_eq!(laravel::cache::get::<u64>("k").await.unwrap(), Some(2));
+            assert!(laravel::cache::missing("k:timer").await.unwrap(), "one key, no timer");
+        })
+        .await;
 }

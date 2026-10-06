@@ -56,7 +56,9 @@ type KeyResolver = dyn Fn(&Request) -> String + Send + Sync;
 ///
 /// The count is in the default [cache](crate::cache) store, so it's shared by
 /// every server that uses it, and starts over when the store is flushed. A
-/// request is counted before its route handles it, whatever the response.
+/// request is counted before its route handles it, whatever the response,
+/// in one atomic store operation, so concurrent requests are counted
+/// exactly. Requests over the limit count too, without moving its reset.
 ///
 /// A key from [`by`](Throttle::by) is the cache key as it is, which a
 /// [`rate_limiter::clear`] can reset. The default key also has the limit in
@@ -64,7 +66,7 @@ type KeyResolver = dyn Fn(&Request) -> String + Send + Sync;
 #[derive(Clone)]
 #[must_use = "a throttle does nothing unless it's added as middleware"]
 pub struct Throttle {
-    max: i64,
+    max: u64,
     decay: Duration,
     key: Option<Arc<KeyResolver>>,
 }
@@ -73,7 +75,7 @@ impl Throttle {
     /// Allow `max` requests within `decay` of the first.
     pub fn new(max: u32, decay: Duration) -> Self {
         Self {
-            max: i64::from(max),
+            max: u64::from(max),
             decay,
             key: None,
         }
@@ -119,11 +121,16 @@ impl std::fmt::Debug for Throttle {
 
 impl Middleware for Throttle {
     async fn handle(&self, request: Request, next: Next) -> Result<Response> {
-        let key = self.key(&request);
+        // One atomic store operation: count this request, then compare.
+        let hits = rate_limiter::count(&self.key(&request), self.decay).await?;
 
-        if rate_limiter::too_many_attempts(&key, self.max).await? {
-            let retry_after = rate_limiter::available_in(&key).await?.as_secs();
-            let reset = rate_limiter::unix_time().saturating_add(i64::try_from(retry_after).unwrap_or(i64::MAX));
+        if hits.count > self.max {
+            // Whole seconds, rounded up, so the client never retries early.
+            let retry_after = hits.resets_in.as_secs() + u64::from(hits.resets_in.subsec_nanos() > 0);
+            let reset = crate::clock::system_now() + Duration::from_secs(retry_after);
+            let reset = reset
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_secs());
 
             return Err(crate::abort_with(429, "Too Many Attempts.")
                 .with_header("retry-after", retry_after.to_string())
@@ -132,16 +139,14 @@ impl Middleware for Throttle {
                 .with_header(RESET, reset.to_string()));
         }
 
-        rate_limiter::hit(&key, self.decay).await?;
-
         let mut response = next.run(request).await;
-        let remaining = rate_limiter::remaining(&key, self.max).await?;
+        let remaining = self.max - hits.count;
 
         // A route with more throttles than one reports the tightest.
         let tighter = response
             .headers()
             .get(REMAINING)
-            .and_then(|value| value.to_str().ok()?.parse::<i64>().ok())
+            .and_then(|value| value.to_str().ok()?.parse::<u64>().ok())
             .is_some_and(|already| already <= remaining);
 
         if !tighter {

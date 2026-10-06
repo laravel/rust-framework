@@ -12,14 +12,14 @@
 
 The rate limiter counts how often something happens within a stretch of time, such as sign-in attempts for an account, or requests to a route. The count lives in the default [cache](cache.md) store, so every request that uses that store shares it. Flushing the cache starts every count over.
 
-The `laravel::rate_limiter` helpers read and write the cache without a lock, as PHP Laravel does. Requests at the same moment can slip a few over a limit.
+Each hit is one atomic store operation that counts it and starts the window when it's the first, so requests at the same moment are counted exactly and none slip over a limit. The count is the value at the key, and the window is its expiry.
 
 For incoming HTTP requests, use the [`Throttle`](#the-throttle-middleware) middleware.
 
 <a name="limiting-an-action"></a>
 ## Limiting an Action
 
-`attempt` runs a closure unless the key has already been used `max` times, then counts one more attempt. The attempts last for `decay` from the first one. The closure's result is `Some` when it ran, and `None` when it did not. A closure that panics is not counted. Return a `Result` from the closure when a failed attempt should count too: the count is recorded after the closure finishes, whether it returned `Ok` or `Err`:
+`attempt` counts one more attempt, then runs a closure unless that's more than `max`. The attempts last for `decay` from the first one. The closure's result is `Some` when it ran, and `None` when it did not. Because the attempt is counted first, concurrent callers can't run it more than `max` times, and every call counts, whether the closure ran, failed or panicked:
 
 ```rust
 use std::time::Duration;
@@ -54,7 +54,7 @@ if laravel::rate_limiter::too_many_attempts(&key, 5).await? {
 laravel::rate_limiter::hit(&key, Duration::from_secs(60)).await?;
 ```
 
-`clear` forgets the attempts and the lockout, which is what you want after a successful sign-in. `reset_attempts` forgets the count and leaves the timer, so the window does not start over until the timer says so:
+`clear` forgets the attempts, which is what you want after a successful sign-in:
 
 ```rust
 laravel::rate_limiter::clear(&format!("sign-in:{email}")).await?;
@@ -75,7 +75,7 @@ There is no registry of named limiters yet, such as PHP Laravel's `RateLimiter::
 <a name="the-throttle-middleware"></a>
 ## The Throttle Middleware
 
-`Throttle` limits how often a route may be requested. Past the limit, the response is `429` with the message `Too Many Attempts.` A request is counted before the route handles it, whatever the response:
+`Throttle` limits how often a route may be requested. Past the limit, the response is `429` with the message `Too Many Attempts.` A request is counted before the route handles it, whatever the response, in the same single store operation. Requests over the limit count too, without moving when it resets:
 
 ```rust
 use laravel::http::middleware::Throttle;

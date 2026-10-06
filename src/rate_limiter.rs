@@ -23,143 +23,102 @@
 //! ```
 //!
 //! The first hit starts the clock: the count lasts for the `decay` it was
-//! given, then starts over. To limit requests to a route, use the
-//! [`Throttle`](crate::http::middleware::Throttle) middleware.
+//! given, then starts over. Each hit is one atomic store operation, so
+//! requests at the same moment are counted exactly. To limit requests to a
+//! route, use the [`Throttle`](crate::http::middleware::Throttle) middleware.
 //!
 //! See [Rate Limiting](https://github.com/laravel/omega-framework/blob/main/docs/rate-limiting.md).
-//!
-//! The helpers read and write the cache without a lock, as PHP Laravel
-//! does, so requests at the same moment can slip a few over a limit.
 
 use std::future::Future;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::Duration;
 
-use crate::cache;
-use crate::clock::system_now;
+use crate::cache::{self, Hits};
 use crate::error::Result;
-
-/// The key of the time a count's lockout ends, as a Unix timestamp.
-fn timer(key: &str) -> String {
-    format!("{key}:timer")
-}
-
-/// The application's time, in seconds since the Unix epoch.
-pub(crate) fn unix_time() -> i64 {
-    system_now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(i64::MAX))
-}
 
 /// Count one more attempt at a key, which stays counted for `decay` from
 /// the first. Returns the attempts so far, this one included.
 ///
 /// # Errors
 ///
-/// Fails when the cache can't be read or written.
+/// Fails when the cache can't be written, or the value at the key isn't
+/// an integer.
 ///
 /// # Panics
 ///
 /// Panics when awaited outside of the application: see [`Context`](crate::context::Context).
-pub async fn hit(key: &str, decay: Duration) -> Result<i64> {
-    // Whole seconds, rounded up, so the timer and the count end together
-    // and `available_in` is never zero while the count still holds.
-    let decay = Duration::from_secs(decay.as_secs() + u64::from(decay.subsec_nanos() > 0));
-    let available_at = unix_time().saturating_add(i64::try_from(decay.as_secs()).unwrap_or(i64::MAX));
-    cache::add(&timer(key), &available_at, decay).await?;
+pub async fn hit(key: &str, decay: Duration) -> Result<u64> {
+    Ok(count(key, decay).await?.count)
+}
 
-    let added = cache::add(key, &0, decay).await?;
-    let hits = cache::increment(key, 1).await?;
+/// Count one more attempt, and return the window it's in.
+pub(crate) async fn count(key: &str, decay: Duration) -> Result<Hits> {
+    cache::store_default("laravel::rate_limiter::hit()")
+        .hit(key, decay)
+        .await
+}
 
-    // The counter expired between the add and the increment, so the
-    // increment made a new one, which has no expiry: give it one.
-    if !added && hits == 1 {
-        cache::put(key, &1, decay).await?;
-    }
-
-    Ok(hits)
+/// The attempts counted at a key, within its decay time.
+async fn hits(key: &str) -> Result<Option<Hits>> {
+    cache::store_default("laravel::rate_limiter").hits(key).await
 }
 
 /// The attempts counted at a key, or `0`.
 ///
 /// # Errors
 ///
-/// Fails when the cache can't be read.
+/// Fails when the cache can't be read, or the value at the key isn't an
+/// integer.
 ///
 /// # Panics
 ///
 /// Panics when awaited outside of the application: see [`Context`](crate::context::Context).
-pub async fn attempts(key: &str) -> Result<i64> {
-    Ok(cache::get::<i64>(key).await?.unwrap_or(0))
+pub async fn attempts(key: &str) -> Result<u64> {
+    Ok(hits(key).await?.map_or(0, |hits| hits.count))
 }
 
 /// Whether a key has had `max` attempts or more, within its decay time.
 ///
 /// # Errors
 ///
-/// Fails when the cache can't be read or written.
+/// Fails when the cache can't be read, or the value at the key isn't an
+/// integer.
 ///
 /// # Panics
 ///
 /// Panics when awaited outside of the application: see [`Context`](crate::context::Context).
-pub async fn too_many_attempts(key: &str, max: i64) -> Result<bool> {
-    if attempts(key).await? < max {
-        return Ok(false);
-    }
-
-    if cache::has(&timer(key)).await? {
-        return Ok(true);
-    }
-
-    // The window ended but the count is still there: start it over.
-    reset_attempts(key).await?;
-    Ok(false)
+pub async fn too_many_attempts(key: &str, max: u64) -> Result<bool> {
+    Ok(attempts(key).await? >= max)
 }
 
 /// The attempts a key has left before `max`, never below `0`.
 ///
 /// # Errors
 ///
-/// Fails when the cache can't be read.
+/// Fails when the cache can't be read, or the value at the key isn't an
+/// integer.
 ///
 /// # Panics
 ///
 /// Panics when awaited outside of the application: see [`Context`](crate::context::Context).
-pub async fn remaining(key: &str, max: i64) -> Result<i64> {
-    Ok(max.saturating_sub(attempts(key).await?).max(0))
+pub async fn remaining(key: &str, max: u64) -> Result<u64> {
+    Ok(max.saturating_sub(attempts(key).await?))
 }
 
-/// How long until a key's attempts start over: whole seconds, `0` when
-/// there are none.
+/// How long until a key's attempts start over, or zero when there are none.
 ///
 /// # Errors
 ///
-/// Fails when the cache can't be read.
+/// Fails when the cache can't be read, or the value at the key isn't an
+/// integer.
 ///
 /// # Panics
 ///
 /// Panics when awaited outside of the application: see [`Context`](crate::context::Context).
 pub async fn available_in(key: &str) -> Result<Duration> {
-    let available_at = cache::get::<i64>(&timer(key)).await?.unwrap_or(0);
-
-    Ok(Duration::from_secs(
-        u64::try_from(available_at.saturating_sub(unix_time())).unwrap_or(0),
-    ))
+    Ok(hits(key).await?.map_or(Duration::ZERO, |hits| hits.resets_in))
 }
 
-/// Forget a key's attempts, but not when they start over: see [`clear`].
-///
-/// # Errors
-///
-/// Fails when the cache can't be written.
-///
-/// # Panics
-///
-/// Panics when awaited outside of the application: see [`Context`](crate::context::Context).
-pub async fn reset_attempts(key: &str) -> Result<bool> {
-    cache::forget(key).await
-}
-
-/// Forget a key's attempts and its lockout, such as once someone signs in.
+/// Forget a key's attempts, such as once someone signs in.
 ///
 /// # Errors
 ///
@@ -169,14 +128,13 @@ pub async fn reset_attempts(key: &str) -> Result<bool> {
 ///
 /// Panics when awaited outside of the application: see [`Context`](crate::context::Context).
 pub async fn clear(key: &str) -> Result<()> {
-    reset_attempts(key).await?;
-    cache::forget(&timer(key)).await?;
+    cache::forget(key).await?;
     Ok(())
 }
 
-/// Run `callback` unless the key has had `max` attempts, and count one
-/// more when it's done: `None` when it didn't run. A callback that panics
-/// isn't counted. Return a `Result` from it to count failures too.
+/// Count one more attempt at a key and, unless that's more than `max`,
+/// run `callback`: `None` when it didn't run. The attempt is counted first,
+/// atomically, so concurrent callers can't run it more than `max` times.
 ///
 /// ```no_run
 /// use std::time::Duration;
@@ -199,22 +157,20 @@ pub async fn clear(key: &str) -> Result<()> {
 ///
 /// # Errors
 ///
-/// Fails when the cache can't be read or written.
+/// Fails when the cache can't be written, or the value at the key isn't
+/// an integer.
 ///
 /// # Panics
 ///
 /// Panics when awaited outside of the application: see [`Context`](crate::context::Context).
-pub async fn attempt<T, F, Fut>(key: &str, max: i64, decay: Duration, callback: F) -> Result<Option<T>>
+pub async fn attempt<T, F, Fut>(key: &str, max: u64, decay: Duration, callback: F) -> Result<Option<T>>
 where
     F: FnOnce() -> Fut,
     Fut: Future<Output = T>,
 {
-    if too_many_attempts(key, max).await? {
+    if hit(key, decay).await? > max {
         return Ok(None);
     }
 
-    let result = callback().await;
-    hit(key, decay).await?;
-
-    Ok(Some(result))
+    Ok(Some(callback().await))
 }

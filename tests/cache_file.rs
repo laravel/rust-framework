@@ -379,3 +379,36 @@ async fn stores_keep_bytes_as_they_are() {
     array.forever("binary", bytes.clone()).await.unwrap();
     assert_eq!(array.get("binary").await.unwrap(), Some(bytes));
 }
+
+#[tokio::test]
+async fn hits_count_in_a_window_across_stores() {
+    use laravel::cache::{FileStore, Store};
+
+    let base = tempfile::tempdir().unwrap();
+    let stores = [FileStore::new(base.path()), FileStore::new(base.path())];
+
+    let hits = futures_util::future::join_all((0..20).map(|n| stores[n % 2].hit("k", MINUTE))).await;
+    let mut counts: Vec<u64> = hits.into_iter().map(|hits| hits.unwrap().count).collect();
+    counts.sort_unstable();
+    assert_eq!(counts, (1..=20).collect::<Vec<u64>>());
+
+    let hits = stores[0].hits("k").await.unwrap().unwrap();
+    assert_eq!(hits.count, 20);
+    assert!(hits.resets_in <= MINUTE + Duration::from_secs(1) && hits.resets_in > MINUTE - Duration::from_secs(1));
+}
+
+#[tokio::test]
+async fn hits_start_over_once_the_window_ends() {
+    let base = tempfile::tempdir().unwrap();
+    let app = app(base.path());
+    app.freeze_time();
+
+    app.scope(async {
+        laravel::rate_limiter::hit("k", MINUTE).await.unwrap();
+        laravel::rate_limiter::hit("k", MINUTE).await.unwrap();
+    })
+    .await;
+    app.travel(61.seconds());
+
+    assert_eq!(app.scope(laravel::rate_limiter::hit("k", MINUTE)).await.unwrap(), 1);
+}

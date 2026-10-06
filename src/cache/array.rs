@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use super::parse_integer;
-use super::store::{NotAnInteger, Overflow, Store};
+use super::store::{Hits, NotAnInteger, Overflow, Store};
 use crate::clock::system_now;
 use crate::error::Result;
 
@@ -157,4 +157,46 @@ impl Store for ArrayStore {
     async fn lock_owner(&self, name: &str) -> Result<Option<String>> {
         Ok(live(&mut self.entries().locks, name).map(|lock| lock.value.clone()))
     }
+
+    async fn hit(&self, key: &str, window: Duration) -> Result<Hits> {
+        let mut entries = self.entries();
+        let _ = live(&mut entries.values, key);
+        let entry = entries
+            .values
+            .entry(key.to_owned())
+            .or_insert_with(|| Entry::new(b"0".to_vec(), None));
+
+        let count = parse_integer::<u64>(&entry.value)
+            .ok_or_else(|| NotAnInteger::new(key))?
+            .checked_add(1)
+            .ok_or_else(|| Overflow::new(key))?;
+        entry.value = count.to_string().into_bytes();
+        if entry.expires.is_none() {
+            entry.expires = expires_after(window);
+        }
+
+        Ok(Hits {
+            count,
+            resets_in: resets_in(entry.expires),
+        })
+    }
+
+    async fn hits(&self, key: &str) -> Result<Option<Hits>> {
+        let mut entries = self.entries();
+        let Some(entry) = live(&mut entries.values, key) else {
+            return Ok(None);
+        };
+
+        Ok(Some(Hits {
+            count: parse_integer(&entry.value).ok_or_else(|| NotAnInteger::new(key))?,
+            resets_in: resets_in(entry.expires),
+        }))
+    }
+}
+
+/// How long until an expiry, or [`Duration::MAX`] for none.
+fn resets_in(expires: Option<SystemTime>) -> Duration {
+    expires.map_or(Duration::MAX, |expires| {
+        expires.duration_since(system_now()).unwrap_or_default()
+    })
 }

@@ -15,14 +15,14 @@ use crate::error::Result;
 /// always have a TTL above zero: [`Cache`](super::Cache) forgets a value
 /// put with none left.
 ///
-/// [`add`](Store::add), [`increment`](Store::increment) and the lock
-/// methods must be atomic, since processes sharing the store race on them.
+/// [`add`](Store::add), [`increment`](Store::increment), [`hit`](Store::hit)
+/// and the lock methods must be atomic, since processes sharing the store race on them.
 /// A store such as Redis does each in one command or script.
 ///
 /// ```
 /// use std::time::Duration;
 ///
-/// use laravel::cache::{Cache, Store};
+/// use laravel::cache::{Cache, Hits, Store};
 ///
 /// struct MyStore { /* a client */ }
 ///
@@ -77,6 +77,14 @@ use crate::error::Result;
 ///     }
 ///     async fn lock_owner(&self, name: &str) -> laravel::Result<Option<String>> {
 ///         // GET name
+///         # Ok(None)
+///     }
+///     async fn hit(&self, key: &str, window: Duration) -> laravel::Result<Hits> {
+///         // INCR key, then PEXPIRE key window NX, then PTTL key, in one script
+///         # Ok(Hits { count: 1, resets_in: window })
+///     }
+///     async fn hits(&self, key: &str) -> laravel::Result<Option<Hits>> {
+///         // GET key and PTTL key
 ///         # Ok(None)
 ///     }
 /// }
@@ -231,6 +239,34 @@ pub trait Store: Send + Sync + 'static {
     ///
     /// Fails when the store can't be read.
     fn lock_owner(&self, name: &str) -> impl Future<Output = Result<Option<String>>> + Send;
+
+    /// Count one more hit at a key, atomically, in a window that starts
+    /// with the first: a missing or expired key, or one kept forever,
+    /// starts a window of `window`, and later hits don't move its end. The
+    /// count is kept as the value at the key, so it's an integer like any
+    /// other. For the [rate limiter](crate::rate_limiter).
+    ///
+    /// # Errors
+    ///
+    /// Fails when the store can't be written, or the value isn't an integer.
+    fn hit(&self, key: &str, window: Duration) -> impl Future<Output = Result<Hits>> + Send;
+
+    /// The hits counted at a key, and when its window ends, or `None` when
+    /// there are none.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the store can't be read, or the value isn't an integer.
+    fn hits(&self, key: &str) -> impl Future<Output = Result<Option<Hits>>> + Send;
+}
+
+/// The hits counted in a window: see [`Store::hit`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hits {
+    /// The hits so far.
+    pub count: u64,
+    /// How long until the window ends and the count starts over.
+    pub resets_in: Duration,
 }
 
 pub(super) type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -255,6 +291,8 @@ pub(super) trait ErasedStore: Send + Sync {
     fn force_release_lock<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<()>>;
     fn refresh_lock<'a>(&'a self, name: &'a str, owner: &'a str, ttl: Option<Duration>) -> BoxFuture<'a, Result<bool>>;
     fn lock_owner<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Option<String>>>;
+    fn hit<'a>(&'a self, key: &'a str, window: Duration) -> BoxFuture<'a, Result<Hits>>;
+    fn hits<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Hits>>>;
 }
 
 impl<S: Store> ErasedStore for S {
@@ -320,6 +358,14 @@ impl<S: Store> ErasedStore for S {
 
     fn lock_owner<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Option<String>>> {
         Box::pin(Store::lock_owner(self, name))
+    }
+
+    fn hit<'a>(&'a self, key: &'a str, window: Duration) -> BoxFuture<'a, Result<Hits>> {
+        Box::pin(Store::hit(self, key, window))
+    }
+
+    fn hits<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Hits>>> {
+        Box::pin(Store::hits(self, key))
     }
 }
 
@@ -408,6 +454,18 @@ impl Store for NullStore {
     }
 
     async fn lock_owner(&self, _name: &str) -> Result<Option<String>> {
+        Ok(None)
+    }
+
+    /// A count that's never kept: the first hit of a window, every time.
+    async fn hit(&self, _key: &str, window: Duration) -> Result<Hits> {
+        Ok(Hits {
+            count: 1,
+            resets_in: window,
+        })
+    }
+
+    async fn hits(&self, _key: &str) -> Result<Option<Hits>> {
         Ok(None)
     }
 }

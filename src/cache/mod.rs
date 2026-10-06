@@ -43,7 +43,7 @@ pub use self::file::FileStore;
 use self::flight::Flights;
 pub use self::lock::{Lock, LockTimeout};
 use self::store::ErasedStore;
-pub use self::store::{NotAnInteger, NullStore, Overflow, Store};
+pub use self::store::{Hits, NotAnInteger, NullStore, Overflow, Store};
 pub use self::ttl::Ttl;
 use crate::config::Config;
 use crate::config::cache::Driver;
@@ -309,6 +309,16 @@ impl Cache {
         self.store.touch(key, ttl).await
     }
 
+    /// Count one more hit at a key, in a window: see [`Store::hit`].
+    pub(crate) async fn hit(&self, key: &str, window: Duration) -> Result<Hits> {
+        self.store.hit(key, window).await
+    }
+
+    /// The hits counted at a key: see [`Store::hits`].
+    pub(crate) async fn hits(&self, key: &str) -> Result<Option<Hits>> {
+        self.store.hits(key).await
+    }
+
     /// Remove every value in the store, including those of anything else
     /// sharing it.
     ///
@@ -509,7 +519,7 @@ impl Caller {
 
 /// The default store's cache, for the helpers that aren't async.
 #[track_caller]
-fn store_default(helper: &str) -> Cache {
+pub(crate) fn store_default(helper: &str) -> Cache {
     let context = Context::expect(helper);
     context.cache(context.config().cache.store)
 }

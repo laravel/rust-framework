@@ -267,7 +267,7 @@ The array store's locks are atomic in the process. The file store's are atomic f
 
 Implement `Store` and pass it to `Cache::new`. Values arrive already serialized, as JSON, so an integer is its digits and the store can increment it in place. Expiring values always have a time to live above zero. The cache forgets a value put with none left before the store sees it.
 
-`add`, `increment`, and the lock methods must be atomic. Processes that share the store race on them. A store such as Redis does each in one command. `many` and `put_many` have defaults that call `get` and `put` once per key. `decrement` defaults to `increment` by the negative amount. The `Store` trait's documentation shows each method against the Redis command it maps to.
+`add`, `increment`, `hit`, and the lock methods must be atomic. Processes that share the store race on them. A store such as Redis does each in one command. `many` and `put_many` have defaults that call `get` and `put` once per key. `decrement` defaults to `increment` by the negative amount. The `Store` trait's documentation shows each method against the Redis command it maps to.
 
 <a name="testing"></a>
 ## Testing

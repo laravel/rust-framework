@@ -156,3 +156,13 @@ async fn requests_can_be_counted_by_a_key_of_your_own() {
     app.scope(async { rate_limiter::clear("ann").await.unwrap() }).await;
     app.get("/api/by-key?who=ann").await.assert_ok();
 }
+
+#[tokio::test]
+async fn concurrent_requests_are_counted_exactly() {
+    let app = app();
+
+    let responses = futures_util::future::join_all((0..10).map(|_| app.get("/api/one").send())).await;
+
+    let ok = responses.iter().filter(|response| response.status() == 200).count();
+    assert_eq!(ok, 2);
+}
