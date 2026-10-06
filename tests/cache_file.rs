@@ -1,0 +1,254 @@
+//! The `file` cache store.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use laravel::Application;
+use laravel::cache::{self, NotAnInteger};
+use laravel::config::Env;
+use laravel::context::Context;
+use laravel::time::ToSpan;
+
+const MINUTE: Duration = Duration::from_secs(60);
+
+fn app(base: &Path) -> Application {
+    Application::configure()
+        .with_env(Env::from_iter([
+            ("APP_BASE_PATH", base.to_str().unwrap()),
+            ("CACHE_STORE", "file"),
+        ]))
+        .create()
+}
+
+fn cache_files(base: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let mut dirs = vec![base.join("storage/framework/cache/data")];
+
+    while let Some(dir) = dirs.pop() {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name == "locks" || name.starts_with('.') {
+                continue;
+            }
+            if path.is_dir() {
+                dirs.push(path);
+            } else {
+                files.push(path);
+            }
+        }
+    }
+
+    files
+}
+
+#[tokio::test]
+async fn values_round_trip_in_laravel_file_layout() {
+    let base = tempfile::tempdir().unwrap();
+    let app = app(base.path());
+
+    app.scope(async {
+        assert_eq!(cache::get::<String>("missing").await.unwrap(), None);
+
+        assert!(cache::put("greeting", "Hello", MINUTE).await.unwrap());
+        assert_eq!(
+            cache::get::<String>("greeting").await.unwrap().as_deref(),
+            Some("Hello")
+        );
+
+        assert!(cache::forever("kept", "Always").await.unwrap());
+        assert_eq!(cache::get::<String>("kept").await.unwrap().as_deref(), Some("Always"));
+    })
+    .await;
+
+    let files = cache_files(base.path());
+    let forever = files
+        .iter()
+        .map(|path| std::fs::read_to_string(path).unwrap())
+        .find(|contents| contents.starts_with("9999999999"))
+        .unwrap();
+    assert_eq!(&forever[10..], "\"Always\"");
+}
+
+#[tokio::test]
+async fn values_expire_with_the_applications_clock() {
+    let base = tempfile::tempdir().unwrap();
+    let app = app(base.path());
+    app.freeze_time();
+
+    app.scope(async { cache::put("short", &1, MINUTE).await.unwrap() })
+        .await;
+    assert_eq!(cache_files(base.path()).len(), 1);
+
+    app.travel(2.minutes());
+    assert_eq!(app.scope(cache::get::<i32>("short")).await.unwrap(), None);
+    assert!(cache_files(base.path()).is_empty());
+}
+
+#[tokio::test]
+async fn add_only_keeps_a_missing_value() {
+    let base = tempfile::tempdir().unwrap();
+    let app = app(base.path());
+    app.freeze_time();
+
+    app.scope(async {
+        assert!(cache::add("slot", &1, MINUTE).await.unwrap());
+        assert!(!cache::add("slot", &2, MINUTE).await.unwrap());
+        assert_eq!(cache::get::<i32>("slot").await.unwrap(), Some(1));
+    })
+    .await;
+
+    app.travel(2.minutes());
+    assert!(app.scope(cache::add("slot", &2, MINUTE)).await.unwrap());
+    assert_eq!(app.scope(cache::get::<i32>("slot")).await.unwrap(), Some(2));
+}
+
+#[tokio::test]
+async fn counters_keep_their_expiry() {
+    let base = tempfile::tempdir().unwrap();
+    let app = app(base.path());
+    app.freeze_time();
+
+    app.scope(async {
+        cache::put("expiring", &10, MINUTE).await.unwrap();
+        let before = std::fs::read_to_string(&cache_files(base.path())[0]).unwrap();
+
+        assert_eq!(cache::increment("expiring", 1).await.unwrap(), 11);
+        let after = std::fs::read_to_string(&cache_files(base.path())[0]).unwrap();
+        assert_eq!(&before[..10], &after[..10]);
+        assert_eq!(&after[10..], "11");
+
+        cache::forever("name", "Taylor").await.unwrap();
+        assert!(cache::increment("name", 1).await.unwrap_err().is::<NotAnInteger>());
+    })
+    .await;
+
+    app.travel(50.seconds());
+    assert_eq!(app.scope(cache::increment("expiring", 1)).await.unwrap(), 12);
+    app.travel(15.seconds());
+    assert_eq!(app.scope(cache::get::<i64>("expiring")).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn touch_extends_only_a_value_thats_kept() {
+    let base = tempfile::tempdir().unwrap();
+    let app = app(base.path());
+    app.freeze_time();
+
+    app.scope(async {
+        cache::put("session", &1, MINUTE).await.unwrap();
+        assert!(cache::touch("session", 10.minutes()).await.unwrap());
+        assert!(!cache::touch("missing", MINUTE).await.unwrap());
+    })
+    .await;
+
+    app.travel(2.minutes());
+    assert_eq!(app.scope(cache::get::<i32>("session")).await.unwrap(), Some(1));
+}
+
+#[tokio::test]
+async fn locks_are_exclusive_until_released_or_expired() {
+    let base = tempfile::tempdir().unwrap();
+    let app = app(base.path());
+    app.freeze_time();
+
+    app.scope(async {
+        let lock = cache::lock("report", MINUTE);
+        assert!(lock.get().await.unwrap());
+        assert!(!cache::lock("report", MINUTE).get().await.unwrap());
+        assert!(lock.release().await.unwrap());
+        assert!(!lock.release().await.unwrap());
+
+        let held = cache::lock("report", MINUTE);
+        assert!(held.get().await.unwrap());
+        assert!(held.refresh().await.unwrap());
+        held.force_release().await.unwrap();
+        assert!(!held.is_owned().await.unwrap());
+
+        assert!(cache::lock("short", MINUTE).get().await.unwrap());
+    })
+    .await;
+
+    app.travel(2.minutes());
+    assert!(
+        app.scope(async { cache::lock("short", MINUTE).get().await.unwrap() })
+            .await
+    );
+}
+
+#[tokio::test]
+async fn flush_clears_the_directory() {
+    let base = tempfile::tempdir().unwrap();
+    let app = app(base.path());
+
+    app.scope(async {
+        cache::forever("kept", &1).await.unwrap();
+        assert!(cache::lock("report", MINUTE).get().await.unwrap());
+
+        assert!(cache::flush().await.unwrap());
+        assert!(cache::missing("kept").await.unwrap());
+        assert!(cache::lock("report", MINUTE).get().await.unwrap());
+    })
+    .await;
+
+    assert!(cache_files(base.path()).is_empty());
+}
+
+#[tokio::test]
+async fn concurrent_add_keeps_one_value() {
+    let base = tempfile::tempdir().unwrap();
+    let app = app(base.path());
+
+    app.scope(async {
+        let context = Context::current().expect("scope");
+        let mut tasks = tokio::task::JoinSet::new();
+        for value in 0..8 {
+            let context = context.clone();
+            tasks.spawn(context.scope(async move { cache::add("slot", &value, MINUTE).await.unwrap() }));
+        }
+
+        let mut wins = 0;
+        while let Some(joined) = tasks.join_next().await {
+            wins += usize::from(joined.unwrap());
+        }
+        assert_eq!(wins, 1);
+        assert!(cache::get::<i32>("slot").await.unwrap().is_some());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn concurrent_increments_add_up() {
+    let base = tempfile::tempdir().unwrap();
+    let app = app(base.path());
+
+    app.scope(async {
+        let context = Context::current().expect("scope");
+        let mut tasks = tokio::task::JoinSet::new();
+        for _ in 0..8 {
+            let context = context.clone();
+            tasks.spawn(context.scope(async move { cache::increment("visits", 1).await.unwrap() }));
+        }
+        while let Some(joined) = tasks.join_next().await {
+            joined.unwrap();
+        }
+        assert_eq!(cache::get::<i64>("visits").await.unwrap(), Some(8));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn sub_second_ttls_last_at_least_their_ttl() {
+    let base = tempfile::tempdir().unwrap();
+    let app = app(base.path());
+    app.freeze_time();
+
+    app.scope(async { cache::put("brief", &1, Duration::from_millis(500)).await.unwrap() })
+        .await;
+
+    assert_eq!(app.scope(cache::get::<i32>("brief")).await.unwrap(), Some(1));
+}

@@ -23,6 +23,7 @@
 //! with the same methods.
 
 mod array;
+mod file;
 mod lock;
 mod store;
 mod ttl;
@@ -35,6 +36,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 pub use self::array::ArrayStore;
+pub use self::file::FileStore;
 pub use self::lock::{Lock, LockTimeout};
 use self::store::ErasedStore;
 pub use self::store::{NotAnInteger, NullStore, Store};
@@ -421,13 +423,17 @@ fn decode<T: DeserializeOwned>(key: &str, value: &str) -> Result<T> {
 #[derive(Debug, Default)]
 pub(crate) struct Stores {
     array: OnceLock<Cache>,
+    file: OnceLock<Cache>,
     null: OnceLock<Cache>,
 }
 
 impl Stores {
-    pub(crate) fn get(&self, driver: Driver, _config: &Config) -> Cache {
+    pub(crate) fn get(&self, driver: Driver, config: &Config) -> Cache {
         match driver {
             Driver::Array => self.array.get_or_init(|| Cache::new(ArrayStore::default())),
+            Driver::File => self
+                .file
+                .get_or_init(|| Cache::new(FileStore::new(config.app.base_path.join(&config.cache.path)))),
             Driver::Null => self.null.get_or_init(|| Cache::new(NullStore)),
         }
         .clone()
