@@ -497,7 +497,7 @@ mod tests {
 
     #[test]
     fn converted_errors_keep_their_type() {
-        assert_eq!(io_error().type_name(), "std::io::error::Error");
+        assert_eq!(io_error().type_name(), std::any::type_name::<std::io::Error>());
     }
 
     #[test]
