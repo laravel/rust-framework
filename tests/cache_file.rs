@@ -363,3 +363,19 @@ fn processes_sharing_a_directory_take_turns() {
     let cache = laravel::cache::Cache::new(laravel::cache::FileStore::new(base.path()));
     assert_eq!(runtime.block_on(cache.get::<i64>("visits")).unwrap(), Some(400));
 }
+
+#[tokio::test]
+async fn stores_keep_bytes_as_they_are() {
+    use laravel::cache::{ArrayStore, FileStore, Store};
+
+    let base = tempfile::tempdir().unwrap();
+    let bytes = vec![0xff, 0x00, b'\n', 0xfe];
+
+    let file = FileStore::new(base.path());
+    file.forever("binary", bytes.clone()).await.unwrap();
+    assert_eq!(file.get("binary").await.unwrap(), Some(bytes.clone()));
+
+    let array = ArrayStore::default();
+    array.forever("binary", bytes.clone()).await.unwrap();
+    assert_eq!(array.get("binary").await.unwrap(), Some(bytes));
+}

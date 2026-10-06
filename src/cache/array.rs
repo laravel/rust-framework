@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
+use super::parse_integer;
 use super::store::{NotAnInteger, Overflow, Store};
 use crate::clock::system_now;
 use crate::error::Result;
@@ -18,19 +19,19 @@ pub struct ArrayStore {
 
 #[derive(Debug, Default)]
 struct Entries {
-    values: HashMap<String, Entry>,
-    locks: HashMap<String, Entry>,
+    values: HashMap<String, Entry<Vec<u8>>>,
+    locks: HashMap<String, Entry<String>>,
 }
 
 /// A value, or a lock's owner, and when it expires.
 #[derive(Debug)]
-struct Entry {
-    value: String,
+struct Entry<T> {
+    value: T,
     expires: Option<SystemTime>,
 }
 
-impl Entry {
-    fn new(value: String, ttl: Option<Duration>) -> Self {
+impl<T> Entry<T> {
+    fn new(value: T, ttl: Option<Duration>) -> Self {
         Self {
             value,
             expires: ttl.and_then(expires_after),
@@ -49,7 +50,7 @@ fn expires_after(ttl: Duration) -> Option<SystemTime> {
 }
 
 /// The live entry at a key, dropping it when it has expired.
-fn live<'a>(entries: &'a mut HashMap<String, Entry>, key: &str) -> Option<&'a mut Entry> {
+fn live<'a, T>(entries: &'a mut HashMap<String, Entry<T>>, key: &str) -> Option<&'a mut Entry<T>> {
     let now = system_now();
     if entries.get(key).is_some_and(|entry| !entry.is_live(now)) {
         entries.remove(key);
@@ -64,23 +65,23 @@ impl ArrayStore {
 }
 
 impl Store for ArrayStore {
-    async fn get(&self, key: &str) -> Result<Option<String>> {
+    async fn get(&self, key: &str) -> Result<Option<Vec<u8>>> {
         Ok(live(&mut self.entries().values, key).map(|entry| entry.value.clone()))
     }
 
-    async fn put(&self, key: &str, value: String, ttl: Duration) -> Result<bool> {
+    async fn put(&self, key: &str, value: Vec<u8>, ttl: Duration) -> Result<bool> {
         self.entries()
             .values
             .insert(key.to_owned(), Entry::new(value, Some(ttl)));
         Ok(true)
     }
 
-    async fn forever(&self, key: &str, value: String) -> Result<bool> {
+    async fn forever(&self, key: &str, value: Vec<u8>) -> Result<bool> {
         self.entries().values.insert(key.to_owned(), Entry::new(value, None));
         Ok(true)
     }
 
-    async fn add(&self, key: &str, value: String, ttl: Option<Duration>) -> Result<bool> {
+    async fn add(&self, key: &str, value: Vec<u8>, ttl: Option<Duration>) -> Result<bool> {
         let mut entries = self.entries();
         if live(&mut entries.values, key).is_some() {
             return Ok(false);
@@ -92,17 +93,17 @@ impl Store for ArrayStore {
     async fn increment(&self, key: &str, by: i64) -> Result<i64> {
         let mut entries = self.entries();
         let Some(entry) = live(&mut entries.values, key) else {
-            entries.values.insert(key.to_owned(), Entry::new(by.to_string(), None));
+            entries
+                .values
+                .insert(key.to_owned(), Entry::new(by.to_string().into_bytes(), None));
             return Ok(by);
         };
 
-        let value = entry
-            .value
-            .parse::<i64>()
-            .map_err(|_| NotAnInteger::new(key))?
+        let value = parse_integer::<i64>(&entry.value)
+            .ok_or_else(|| NotAnInteger::new(key))?
             .checked_add(by)
             .ok_or_else(|| Overflow::new(key))?;
-        entry.value = value.to_string();
+        entry.value = value.to_string().into_bytes();
         Ok(value)
     }
 

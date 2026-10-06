@@ -9,8 +9,9 @@ use crate::error::Result;
 /// Keeps cached values by key: the array and null stores, or a store of
 /// your own.
 ///
-/// Values arrive serialized, as JSON, so an integer is its digits and a
-/// store can [increment](Store::increment) it in place. Expiring values
+/// Values are bytes: [`Cache`](super::Cache) serializes them as JSON, so an
+/// integer is its ASCII digits and a store can [increment](Store::increment)
+/// it in place. Expiring values
 /// always have a TTL above zero: [`Cache`](super::Cache) forgets a value
 /// put with none left.
 ///
@@ -26,19 +27,19 @@ use crate::error::Result;
 /// struct MyStore { /* a client */ }
 ///
 /// impl Store for MyStore {
-///     async fn get(&self, key: &str) -> laravel::Result<Option<String>> {
+///     async fn get(&self, key: &str) -> laravel::Result<Option<Vec<u8>>> {
 ///         // GET key
 ///         # Ok(None)
 ///     }
-///     async fn put(&self, key: &str, value: String, ttl: Duration) -> laravel::Result<bool> {
+///     async fn put(&self, key: &str, value: Vec<u8>, ttl: Duration) -> laravel::Result<bool> {
 ///         // SET key value PX ttl
 ///         # Ok(true)
 ///     }
-///     async fn forever(&self, key: &str, value: String) -> laravel::Result<bool> {
+///     async fn forever(&self, key: &str, value: Vec<u8>) -> laravel::Result<bool> {
 ///         // SET key value
 ///         # Ok(true)
 ///     }
-///     async fn add(&self, key: &str, value: String, ttl: Option<Duration>) -> laravel::Result<bool> {
+///     async fn add(&self, key: &str, value: Vec<u8>, ttl: Option<Duration>) -> laravel::Result<bool> {
 ///         // SET key value NX PX ttl
 ///         # Ok(true)
 ///     }
@@ -88,14 +89,14 @@ pub trait Store: Send + Sync + 'static {
     /// # Errors
     ///
     /// Fails when the store can't be read.
-    fn get(&self, key: &str) -> impl Future<Output = Result<Option<String>>> + Send;
+    fn get(&self, key: &str) -> impl Future<Output = Result<Option<Vec<u8>>>> + Send;
 
     /// The values at several keys, in order. Gets each in turn by default.
     ///
     /// # Errors
     ///
     /// Fails when the store can't be read.
-    fn many(&self, keys: &[&str]) -> impl Future<Output = Result<Vec<Option<String>>>> + Send {
+    fn many(&self, keys: &[&str]) -> impl Future<Output = Result<Vec<Option<Vec<u8>>>>> + Send {
         async move {
             let mut values = Vec::with_capacity(keys.len());
             for key in keys {
@@ -111,14 +112,14 @@ pub trait Store: Send + Sync + 'static {
     /// # Errors
     ///
     /// Fails when the store can't be written.
-    fn put(&self, key: &str, value: String, ttl: Duration) -> impl Future<Output = Result<bool>> + Send;
+    fn put(&self, key: &str, value: Vec<u8>, ttl: Duration) -> impl Future<Output = Result<bool>> + Send;
 
     /// Keep several values for a time. Puts each in turn by default.
     ///
     /// # Errors
     ///
     /// Fails when the store can't be written.
-    fn put_many(&self, values: Vec<(String, String)>, ttl: Duration) -> impl Future<Output = Result<bool>> + Send {
+    fn put_many(&self, values: Vec<(String, Vec<u8>)>, ttl: Duration) -> impl Future<Output = Result<bool>> + Send {
         async move {
             let mut kept = true;
             for (key, value) in values {
@@ -133,7 +134,7 @@ pub trait Store: Send + Sync + 'static {
     /// # Errors
     ///
     /// Fails when the store can't be written.
-    fn forever(&self, key: &str, value: String) -> impl Future<Output = Result<bool>> + Send;
+    fn forever(&self, key: &str, value: Vec<u8>) -> impl Future<Output = Result<bool>> + Send;
 
     /// Keep a value only when the key is missing or expired, atomically,
     /// for a time or, with `None`, until it's forgotten. Returns whether it
@@ -142,7 +143,7 @@ pub trait Store: Send + Sync + 'static {
     /// # Errors
     ///
     /// Fails when the store can't be written.
-    fn add(&self, key: &str, value: String, ttl: Option<Duration>) -> impl Future<Output = Result<bool>> + Send;
+    fn add(&self, key: &str, value: Vec<u8>, ttl: Option<Duration>) -> impl Future<Output = Result<bool>> + Send;
 
     /// Add to the integer at a key, atomically, and return the result. A
     /// missing key starts from zero and never expires; an existing value
@@ -238,12 +239,12 @@ pub(super) type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// application runs. `Store`'s `async fn`s can't be called through `dyn`,
 /// so this boxes their futures.
 pub(super) trait ErasedStore: Send + Sync {
-    fn get<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<String>>>;
-    fn many<'a>(&'a self, keys: &'a [&'a str]) -> BoxFuture<'a, Result<Vec<Option<String>>>>;
-    fn put<'a>(&'a self, key: &'a str, value: String, ttl: Duration) -> BoxFuture<'a, Result<bool>>;
-    fn put_many(&self, values: Vec<(String, String)>, ttl: Duration) -> BoxFuture<'_, Result<bool>>;
-    fn forever<'a>(&'a self, key: &'a str, value: String) -> BoxFuture<'a, Result<bool>>;
-    fn add<'a>(&'a self, key: &'a str, value: String, ttl: Option<Duration>) -> BoxFuture<'a, Result<bool>>;
+    fn get<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Vec<u8>>>>;
+    fn many<'a>(&'a self, keys: &'a [&'a str]) -> BoxFuture<'a, Result<Vec<Option<Vec<u8>>>>>;
+    fn put<'a>(&'a self, key: &'a str, value: Vec<u8>, ttl: Duration) -> BoxFuture<'a, Result<bool>>;
+    fn put_many(&self, values: Vec<(String, Vec<u8>)>, ttl: Duration) -> BoxFuture<'_, Result<bool>>;
+    fn forever<'a>(&'a self, key: &'a str, value: Vec<u8>) -> BoxFuture<'a, Result<bool>>;
+    fn add<'a>(&'a self, key: &'a str, value: Vec<u8>, ttl: Option<Duration>) -> BoxFuture<'a, Result<bool>>;
     fn increment<'a>(&'a self, key: &'a str, by: i64) -> BoxFuture<'a, Result<i64>>;
     fn decrement<'a>(&'a self, key: &'a str, by: i64) -> BoxFuture<'a, Result<i64>>;
     fn touch<'a>(&'a self, key: &'a str, ttl: Duration) -> BoxFuture<'a, Result<bool>>;
@@ -257,27 +258,27 @@ pub(super) trait ErasedStore: Send + Sync {
 }
 
 impl<S: Store> ErasedStore for S {
-    fn get<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<String>>> {
+    fn get<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Vec<u8>>>> {
         Box::pin(Store::get(self, key))
     }
 
-    fn many<'a>(&'a self, keys: &'a [&'a str]) -> BoxFuture<'a, Result<Vec<Option<String>>>> {
+    fn many<'a>(&'a self, keys: &'a [&'a str]) -> BoxFuture<'a, Result<Vec<Option<Vec<u8>>>>> {
         Box::pin(Store::many(self, keys))
     }
 
-    fn put<'a>(&'a self, key: &'a str, value: String, ttl: Duration) -> BoxFuture<'a, Result<bool>> {
+    fn put<'a>(&'a self, key: &'a str, value: Vec<u8>, ttl: Duration) -> BoxFuture<'a, Result<bool>> {
         Box::pin(Store::put(self, key, value, ttl))
     }
 
-    fn put_many(&self, values: Vec<(String, String)>, ttl: Duration) -> BoxFuture<'_, Result<bool>> {
+    fn put_many(&self, values: Vec<(String, Vec<u8>)>, ttl: Duration) -> BoxFuture<'_, Result<bool>> {
         Box::pin(Store::put_many(self, values, ttl))
     }
 
-    fn forever<'a>(&'a self, key: &'a str, value: String) -> BoxFuture<'a, Result<bool>> {
+    fn forever<'a>(&'a self, key: &'a str, value: Vec<u8>) -> BoxFuture<'a, Result<bool>> {
         Box::pin(Store::forever(self, key, value))
     }
 
-    fn add<'a>(&'a self, key: &'a str, value: String, ttl: Option<Duration>) -> BoxFuture<'a, Result<bool>> {
+    fn add<'a>(&'a self, key: &'a str, value: Vec<u8>, ttl: Option<Duration>) -> BoxFuture<'a, Result<bool>> {
         Box::pin(Store::add(self, key, value, ttl))
     }
 
@@ -357,19 +358,19 @@ impl Overflow {
 pub struct NullStore;
 
 impl Store for NullStore {
-    async fn get(&self, _key: &str) -> Result<Option<String>> {
+    async fn get(&self, _key: &str) -> Result<Option<Vec<u8>>> {
         Ok(None)
     }
 
-    async fn put(&self, _key: &str, _value: String, _ttl: Duration) -> Result<bool> {
+    async fn put(&self, _key: &str, _value: Vec<u8>, _ttl: Duration) -> Result<bool> {
         Ok(false)
     }
 
-    async fn forever(&self, _key: &str, _value: String) -> Result<bool> {
+    async fn forever(&self, _key: &str, _value: Vec<u8>) -> Result<bool> {
         Ok(false)
     }
 
-    async fn add(&self, _key: &str, _value: String, _ttl: Option<Duration>) -> Result<bool> {
+    async fn add(&self, _key: &str, _value: Vec<u8>, _ttl: Option<Duration>) -> Result<bool> {
         Ok(false)
     }
 

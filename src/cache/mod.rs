@@ -133,7 +133,7 @@ impl Cache {
             self.store.forget(key).await?;
             return Ok(false);
         };
-        let value = serde_json::to_string(value)?;
+        let value = serde_json::to_vec(value)?;
 
         self.store.put(key, value, ttl).await
     }
@@ -152,7 +152,7 @@ impl Cache {
     {
         let values = values
             .into_iter()
-            .map(|(key, value)| Ok((key.into(), serde_json::to_string(&value)?)))
+            .map(|(key, value)| Ok((key.into(), serde_json::to_vec(&value)?)))
             .collect::<Result<Vec<_>>>()?;
         let Some(ttl) = ttl.into().remaining()? else {
             for (key, _) in values {
@@ -175,7 +175,7 @@ impl Cache {
         let Some(ttl) = ttl.into().remaining()? else {
             return Ok(false);
         };
-        let value = serde_json::to_string(value)?;
+        let value = serde_json::to_vec(value)?;
 
         self.store.add(key, value, Some(ttl)).await
     }
@@ -186,7 +186,7 @@ impl Cache {
     ///
     /// Fails when the value can't be serialized, or the store can't be written.
     pub async fn forever<T: Serialize + ?Sized>(&self, key: &str, value: &T) -> Result<bool> {
-        let value = serde_json::to_string(value)?;
+        let value = serde_json::to_vec(value)?;
 
         self.store.forever(key, value).await
     }
@@ -376,7 +376,7 @@ impl Cache {
         let mut values = self.store.many(&[key, &created_key]).await?.into_iter();
         let (value, created) = (values.next().flatten(), values.next().flatten());
 
-        let (Some(value), Some(created)) = (value, created.and_then(|created| created.parse::<u64>().ok())) else {
+        let (Some(value), Some(created)) = (value, created.as_deref().and_then(parse_integer::<u64>)) else {
             let leader = self.flights.join(key).await;
             if leader.is_none()
                 && let Some(value) = self.get(key).await?
@@ -385,7 +385,7 @@ impl Cache {
             }
 
             let value = compute().await?;
-            self.put_flexible(key, &created_key, serde_json::to_string(&value)?, stale)
+            self.put_flexible(key, &created_key, serde_json::to_vec(&value)?, stale)
                 .await?;
             drop(leader);
             return Ok(value);
@@ -405,10 +405,10 @@ impl Cache {
             let refreshed = lock
                 .run(|| async {
                     // Another process may have refreshed it while this one waited.
-                    if cache.store.get(&created_key).await?.and_then(|now| now.parse().ok()) != Some(created) {
+                    if cache.store.get(&created_key).await?.as_deref().and_then(parse_integer) != Some(created) {
                         return Ok(());
                     }
-                    let value = serde_json::to_string(&compute().await?)?;
+                    let value = serde_json::to_vec(&compute().await?)?;
                     cache.put_flexible(&key, &created_key, value, stale).await?;
                     Ok(())
                 })
@@ -427,13 +427,13 @@ impl Cache {
         Ok(value)
     }
 
-    async fn put_flexible(&self, key: &str, created_key: &str, value: String, stale: Duration) -> Result<()> {
+    async fn put_flexible(&self, key: &str, created_key: &str, value: Vec<u8>, stale: Duration) -> Result<()> {
         if stale.is_zero() {
             return Ok(());
         }
         let values = vec![
             (key.to_owned(), value),
-            (created_key.to_owned(), unix_now().to_string()),
+            (created_key.to_owned(), unix_now().to_string().into_bytes()),
         ];
 
         self.store.put_many(values, stale).await?;
@@ -448,8 +448,13 @@ fn unix_now() -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
-fn decode<T: DeserializeOwned>(key: &str, value: &str) -> Result<T> {
-    serde_json::from_str(value).map_err(|error| {
+/// An integer kept as its ASCII digits, as counters and timestamps are.
+pub(super) fn parse_integer<T: std::str::FromStr>(value: &[u8]) -> Option<T> {
+    std::str::from_utf8(value).ok()?.parse().ok()
+}
+
+fn decode<T: DeserializeOwned>(key: &str, value: &[u8]) -> Result<T> {
+    serde_json::from_slice(value).map_err(|error| {
         anyhow::Error::new(error)
             .context(format!(
                 "The cached value at `{key}` isn't a `{}`",

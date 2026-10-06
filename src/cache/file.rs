@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use sha1::{Digest, Sha1};
 use tokio::sync::Mutex;
 
+use super::parse_integer;
 use super::store::{NotAnInteger, Overflow, Store};
 use crate::error::Result;
 
@@ -95,7 +96,7 @@ impl FileStore {
 }
 
 impl Store for FileStore {
-    async fn get(&self, key: &str) -> Result<Option<String>> {
+    async fn get(&self, key: &str) -> Result<Option<Vec<u8>>> {
         // Values are replaced by renaming, so reading needs no lock: only
         // removing one that has expired does.
         let path = key_path(&self.directory, key);
@@ -110,7 +111,7 @@ impl Store for FileStore {
         Ok(None)
     }
 
-    async fn put(&self, key: &str, value: String, ttl: Duration) -> Result<bool> {
+    async fn put(&self, key: &str, value: Vec<u8>, ttl: Duration) -> Result<bool> {
         let key = key.to_owned();
         self.locked(move |directory, now| {
             write_file(&key_path(directory, &key), expires_after(now, Some(ttl)), &value)?;
@@ -119,7 +120,7 @@ impl Store for FileStore {
         .await
     }
 
-    async fn forever(&self, key: &str, value: String) -> Result<bool> {
+    async fn forever(&self, key: &str, value: Vec<u8>) -> Result<bool> {
         let key = key.to_owned();
         self.locked(move |directory, _| {
             write_file(&key_path(directory, &key), FOREVER, &value)?;
@@ -128,7 +129,7 @@ impl Store for FileStore {
         .await
     }
 
-    async fn add(&self, key: &str, value: String, ttl: Option<Duration>) -> Result<bool> {
+    async fn add(&self, key: &str, value: Vec<u8>, ttl: Option<Duration>) -> Result<bool> {
         let key = key.to_owned();
         self.locked(move |directory, now| {
             let path = key_path(directory, &key);
@@ -146,18 +147,17 @@ impl Store for FileStore {
         self.locked(move |directory, now| {
             let path = key_path(directory, &key);
             let Some(payload) = live(&path, now)? else {
-                write_file(&path, FOREVER, &by.to_string())?;
+                write_file(&path, FOREVER, by.to_string().as_bytes())?;
                 return Ok(Ok(by));
             };
 
-            let value = match payload.value.parse::<i64>() {
-                Ok(value) => value,
-                Err(_) => return Ok(Err(NotAnInteger::new(&key).into())),
+            let Some(value) = parse_integer::<i64>(&payload.value) else {
+                return Ok(Err(NotAnInteger::new(&key).into()));
             };
             let Some(value) = value.checked_add(by) else {
                 return Ok(Err(Overflow::new(&key).into()));
             };
-            write_file(&path, payload.expiry, &value.to_string())?;
+            write_file(&path, payload.expiry, value.to_string().as_bytes())?;
             Ok(Ok(value))
         })
         .await?
@@ -209,7 +209,7 @@ impl Store for FileStore {
             if live(&path, now)?.is_some() {
                 return Ok(false);
             }
-            write_file(&path, expires_after(now, ttl), &owner)?;
+            write_file(&path, expires_after(now, ttl), owner.as_bytes())?;
             Ok(true)
         })
         .await
@@ -219,7 +219,7 @@ impl Store for FileStore {
         let (name, owner) = (name.to_owned(), owner.to_owned());
         self.locked(move |directory, now| {
             let path = lock_path(directory, &name);
-            if live(&path, now)?.is_none_or(|lock| lock.value != owner) {
+            if live(&path, now)?.is_none_or(|lock| lock.value != owner.as_bytes()) {
                 return Ok(false);
             }
             remove_file(&path)
@@ -237,10 +237,10 @@ impl Store for FileStore {
         let (name, owner) = (name.to_owned(), owner.to_owned());
         self.locked(move |directory, now| {
             let path = lock_path(directory, &name);
-            if live(&path, now)?.is_none_or(|lock| lock.value != owner) {
+            if live(&path, now)?.is_none_or(|lock| lock.value != owner.as_bytes()) {
                 return Ok(false);
             }
-            write_file(&path, expires_after(now, ttl), &owner)?;
+            write_file(&path, expires_after(now, ttl), owner.as_bytes())?;
             Ok(true)
         })
         .await
@@ -253,22 +253,23 @@ impl Store for FileStore {
         Ok(read_payload(&path)
             .await?
             .filter(|lock| !lock.is_expired(now))
-            .map(|lock| lock.value))
+            .and_then(|lock| String::from_utf8(lock.value).ok()))
     }
 }
 
 struct Payload {
     expiry: u64,
-    value: String,
+    value: Vec<u8>,
 }
 
 impl Payload {
-    fn parse(contents: &str) -> Option<Self> {
-        let (expiry, value) = contents.split_at_checked(10)?;
+    fn parse(mut contents: Vec<u8>) -> Option<Self> {
+        let expiry = parse_integer(contents.get(..10)?)?;
+        contents.drain(..10);
 
         Some(Self {
-            expiry: expiry.parse().ok()?,
-            value: value.to_owned(),
+            expiry,
+            value: contents,
         })
     }
 
@@ -311,8 +312,8 @@ fn expires_after(now: SystemTime, ttl: Option<Duration>) -> u64 {
 
 /// The payload at `path`, or `None` when there's none or it's corrupt.
 async fn read_payload(path: &Path) -> Result<Option<Payload>> {
-    match tokio::fs::read_to_string(path).await {
-        Ok(contents) => Ok(Payload::parse(&contents)),
+    match tokio::fs::read(path).await {
+        Ok(contents) => Ok(Payload::parse(contents)),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.into()),
     }
@@ -321,8 +322,8 @@ async fn read_payload(path: &Path) -> Result<Option<Payload>> {
 /// The payload at `path` when it hasn't expired, removing it when it has.
 /// For changes, with the directory locked.
 fn live(path: &Path, now: SystemTime) -> std::io::Result<Option<Payload>> {
-    let payload = match std::fs::read_to_string(path) {
-        Ok(contents) => Payload::parse(&contents),
+    let payload = match std::fs::read(path) {
+        Ok(contents) => Payload::parse(contents),
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
@@ -335,7 +336,7 @@ fn live(path: &Path, now: SystemTime) -> std::io::Result<Option<Payload>> {
 
 /// Write to a temporary file beside `path` and rename it into place, so a
 /// reader never sees a half-written value.
-fn write_file(path: &Path, expiry: u64, value: &str) -> std::io::Result<()> {
+fn write_file(path: &Path, expiry: u64, value: &[u8]) -> std::io::Result<()> {
     let Some(parent) = path.parent() else {
         return Err(std::io::Error::other("cache path has no directory"));
     };
@@ -350,8 +351,9 @@ fn write_file(path: &Path, expiry: u64, value: &str) -> std::io::Result<()> {
         std::process::id()
     ));
 
-    let written =
-        std::fs::write(&temporary, format!("{expiry:010}{value}")).and_then(|()| std::fs::rename(&temporary, path));
+    let mut contents = format!("{expiry:010}").into_bytes();
+    contents.extend_from_slice(value);
+    let written = std::fs::write(&temporary, contents).and_then(|()| std::fs::rename(&temporary, path));
     if written.is_err() {
         let _ = std::fs::remove_file(&temporary);
     }
