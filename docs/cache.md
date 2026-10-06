@@ -186,6 +186,8 @@ laravel::cache::forget("visits").await?;
 laravel::cache::flush().await?;
 ```
 
+From the command line, `cargo run -- cache:clear [store]` flushes a store and `cargo run -- cache:forget <key> [store]` forgets a key: see [Clearing the Cache](console.md#clearing-the-cache).
+
 <a name="other-stores"></a>
 ## Other Stores
 

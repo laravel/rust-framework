@@ -14,6 +14,7 @@
     - [Logging](#logging)
 - [Listing Routes](#listing-routes)
 - [Generating an Encryption Key](#generating-an-encryption-key)
+- [Clearing the Cache](#clearing-the-cache)
 - [Serving the Application Yourself](#serving-the-application-yourself)
 
 <a name="introduction"></a>
@@ -643,6 +644,19 @@ cargo run -- key:generate
 ```
 
 If a key is already set, the command refuses to replace it, since everything encrypted with the old key, such as your users' sessions, would become unreadable. If you really mean to, pass `--force`. To print a new key without writing it anywhere, pass `--show`.
+
+<a name="clearing-the-cache"></a>
+## Clearing the Cache
+
+The `cache:clear` command removes every value from the default [cache](cache.md) store, or from the store you name. `cache:forget` removes one key:
+
+```shell
+cargo run -- cache:clear
+cargo run -- cache:clear file
+cargo run -- cache:forget users.count
+```
+
+A command runs in its own process, so it clears stores that processes share, such as the file store, but not a running server's array store.
 
 <a name="serving-the-application-yourself"></a>
 ## Serving the Application Yourself

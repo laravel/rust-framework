@@ -25,6 +25,7 @@
 //! See [Cache](https://github.com/laravel/omega-framework/blob/main/docs/cache.md).
 
 mod array;
+pub(crate) mod commands;
 mod file;
 mod flight;
 mod lock;
