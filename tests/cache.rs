@@ -1,0 +1,453 @@
+//! The cache: `laravel::cache`, its stores and locks.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use laravel::Application;
+use laravel::cache::{self, LockTimeout, NotAnInteger};
+use laravel::config::Env;
+use laravel::config::cache::Driver;
+use laravel::time::ToSpan;
+
+const MINUTE: Duration = Duration::from_secs(60);
+
+fn app() -> Application {
+    Application::configure()
+        .with_env(Env::from_iter([("CACHE_STORE", "array")]))
+        .create()
+}
+
+#[tokio::test]
+async fn values_round_trip_through_the_default_store() {
+    app()
+        .scope(async {
+            assert!(cache::put("greeting", "Hello", MINUTE).await.unwrap());
+            assert_eq!(
+                cache::get::<String>("greeting").await.unwrap().as_deref(),
+                Some("Hello")
+            );
+            assert!(cache::has("greeting").await.unwrap());
+
+            assert_eq!(cache::get::<String>("nothing").await.unwrap(), None);
+            assert!(cache::missing("nothing").await.unwrap());
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn structured_values_are_kept_as_json() {
+    #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+    struct Plan {
+        name: String,
+        seats: u32,
+    }
+
+    app()
+        .scope(async {
+            let plan = Plan {
+                name: "team".to_owned(),
+                seats: 5,
+            };
+            cache::forever("plan", &plan).await.unwrap();
+
+            assert_eq!(cache::get::<Plan>("plan").await.unwrap(), Some(plan));
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn values_of_another_type_are_errors() {
+    app()
+        .scope(async {
+            cache::forever("count", &1).await.unwrap();
+
+            let error = cache::get::<String>("count").await.unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("The cached value at `count` isn't a `alloc::string::String`")
+            );
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn values_expire_with_the_applications_clock() {
+    let app = app();
+    app.freeze_time();
+
+    app.scope(async { cache::put("short", &1, 10.minutes()).await.unwrap() })
+        .await;
+    app.travel(9.minutes());
+    assert_eq!(app.scope(cache::get::<i32>("short")).await.unwrap(), Some(1));
+
+    app.travel(2.minutes());
+    assert_eq!(app.scope(cache::get::<i32>("short")).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn ttls_with_no_time_left_forget_the_value() {
+    app()
+        .scope(async {
+            cache::forever("old", &1).await.unwrap();
+
+            assert!(!cache::put("old", &2, Duration::ZERO).await.unwrap());
+            assert!(cache::missing("old").await.unwrap());
+
+            assert!(
+                !cache::put("past", &1, laravel::now().checked_sub(1.hour()).unwrap())
+                    .await
+                    .unwrap()
+            );
+            assert!(cache::missing("past").await.unwrap());
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn remember_computes_a_missing_value_once() {
+    app()
+        .scope(async {
+            let calls = AtomicUsize::new(0);
+            for _ in 0..3 {
+                let value = cache::remember("answer", MINUTE, || async {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(42)
+                })
+                .await
+                .unwrap();
+                assert_eq!(value, 42);
+            }
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+            let value: i32 = cache::remember_forever("forever", || async { Ok(7) }).await.unwrap();
+            assert_eq!(value, 7);
+            assert_eq!(cache::get::<i32>("forever").await.unwrap(), Some(7));
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn remember_doesnt_keep_failures() {
+    app()
+        .scope(async {
+            let failed = cache::remember::<i32, _, _>("flaky", MINUTE, || async { laravel::abort!(503) }).await;
+
+            assert_eq!(failed.unwrap_err().status(), 503);
+            assert!(cache::missing("flaky").await.unwrap());
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn add_only_keeps_missing_values() {
+    app()
+        .scope(async {
+            assert!(cache::add("first", &1, MINUTE).await.unwrap());
+            assert!(!cache::add("first", &2, MINUTE).await.unwrap());
+            assert_eq!(cache::get::<i32>("first").await.unwrap(), Some(1));
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn expired_values_can_be_added_again() {
+    let app = app();
+    app.freeze_time();
+
+    app.scope(async { cache::add("slot", &1, MINUTE).await.unwrap() }).await;
+    app.travel(2.minutes());
+
+    assert!(app.scope(cache::add("slot", &2, MINUTE)).await.unwrap());
+}
+
+#[tokio::test]
+async fn counters_increment_and_keep_their_expiry() {
+    let app = app();
+    app.freeze_time();
+
+    app.scope(async {
+        assert_eq!(cache::increment("visits", 1).await.unwrap(), 1);
+        assert_eq!(cache::increment("visits", 5).await.unwrap(), 6);
+        assert_eq!(cache::decrement("visits", 2).await.unwrap(), 4);
+        assert_eq!(cache::get::<i64>("visits").await.unwrap(), Some(4));
+
+        cache::put("expiring", &10, MINUTE).await.unwrap();
+        assert_eq!(cache::increment("expiring", 1).await.unwrap(), 11);
+    })
+    .await;
+
+    app.travel(2.minutes());
+    assert_eq!(app.scope(cache::get::<i64>("expiring")).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn incrementing_a_non_integer_is_an_error() {
+    app()
+        .scope(async {
+            cache::forever("name", "Taylor").await.unwrap();
+
+            let error = cache::increment("name", 1).await.unwrap_err();
+            assert!(error.is::<NotAnInteger>());
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn several_values_are_read_and_written_at_once() {
+    app()
+        .scope(async {
+            cache::put_many([("a", 1), ("b", 2)], MINUTE).await.unwrap();
+
+            assert_eq!(
+                cache::many::<i32>(&["a", "missing", "b"]).await.unwrap(),
+                [Some(1), None, Some(2)]
+            );
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn values_are_pulled_forgotten_and_flushed() {
+    app()
+        .scope(async {
+            cache::forever("once", &1).await.unwrap();
+            assert_eq!(cache::pull::<i32>("once").await.unwrap(), Some(1));
+            assert!(cache::missing("once").await.unwrap());
+
+            cache::forever("gone", &1).await.unwrap();
+            assert!(cache::forget("gone").await.unwrap());
+            assert!(!cache::forget("gone").await.unwrap());
+
+            cache::forever("flushed", &1).await.unwrap();
+            assert!(cache::flush().await.unwrap());
+            assert!(cache::missing("flushed").await.unwrap());
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn touch_extends_a_values_time() {
+    let app = app();
+    app.freeze_time();
+
+    app.scope(async {
+        cache::put("session", &1, MINUTE).await.unwrap();
+        assert!(cache::touch("session", 10.minutes()).await.unwrap());
+        assert!(!cache::touch("missing", 10.minutes()).await.unwrap());
+    })
+    .await;
+    app.travel(5.minutes());
+
+    assert_eq!(app.scope(cache::get::<i32>("session")).await.unwrap(), Some(1));
+}
+
+#[tokio::test]
+async fn each_application_has_its_own_array_store() {
+    app().scope(cache::forever("mine", &1)).await.unwrap();
+
+    assert!(app().scope(cache::missing("mine")).await.unwrap());
+}
+
+#[tokio::test]
+async fn the_null_store_keeps_nothing() {
+    // `CACHE_STORE=null` is unset, as `env('CACHE_STORE')` is `null` in PHP Laravel.
+    let app = Application::configure()
+        .with_config(|config, _| config.cache.store = Driver::Null)
+        .create();
+
+    app.scope(async {
+        assert!(!cache::put("key", &1, MINUTE).await.unwrap());
+        assert!(cache::missing("key").await.unwrap());
+
+        let calls = AtomicUsize::new(0);
+        for _ in 0..2 {
+            cache::remember("key", MINUTE, || async { Ok(calls.fetch_add(1, Ordering::SeqCst)) })
+                .await
+                .unwrap();
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+        assert!(cache::lock("anything", MINUTE).get().await.unwrap());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn other_stores_are_used_by_driver() {
+    app()
+        .scope(async {
+            cache::store(Driver::Null).forever("key", &1).await.unwrap();
+            assert!(cache::missing("key").await.unwrap());
+
+            cache::store(Driver::Array).forever("key", &1).await.unwrap();
+            assert!(cache::has("key").await.unwrap());
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn locks_are_held_by_one_owner_at_a_time() {
+    app()
+        .scope(async {
+            let first = cache::lock("report", MINUTE);
+            let second = cache::lock("report", MINUTE);
+
+            assert!(first.get().await.unwrap());
+            assert!(first.is_owned().await.unwrap());
+            assert!(!second.get().await.unwrap());
+
+            assert!(!second.release().await.unwrap(), "only the owner releases it");
+            assert!(first.release().await.unwrap());
+            assert!(second.get().await.unwrap());
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn locks_expire() {
+    let app = app();
+    app.freeze_time();
+
+    app.scope(async { assert!(cache::lock("report", MINUTE).get().await.unwrap()) })
+        .await;
+    app.travel(2.minutes());
+
+    assert!(
+        app.scope(async { cache::lock("report", MINUTE).get().await })
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn locks_are_refreshed_by_their_owner() {
+    let app = app();
+    app.freeze_time();
+    let lock = app.scope(async { cache::lock("report", MINUTE) }).await;
+
+    app.scope(async {
+        assert!(lock.get().await.unwrap());
+    })
+    .await;
+    app.travel(50.seconds());
+    app.scope(async { assert!(lock.refresh().await.unwrap()) }).await;
+    app.travel(50.seconds());
+
+    assert!(app.scope(lock.is_owned()).await.unwrap());
+}
+
+#[tokio::test]
+async fn restored_locks_release_another_owners_lock() {
+    app()
+        .scope(async {
+            let lock = cache::lock("job", MINUTE);
+            assert!(lock.get().await.unwrap());
+
+            assert!(cache::restore_lock("job", lock.owner()).release().await.unwrap());
+            assert!(!lock.is_owned().await.unwrap());
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn running_with_a_lock_releases_it() {
+    app()
+        .scope(async {
+            let lock = cache::lock("task", MINUTE);
+
+            assert_eq!(lock.run(|| async { Ok(1) }).await.unwrap(), Some(1));
+            assert!(!lock.is_owned().await.unwrap());
+
+            let held = cache::lock("task", MINUTE);
+            held.get().await.unwrap();
+            assert_eq!(lock.run(|| async { Ok(2) }).await.unwrap(), None);
+            held.release().await.unwrap();
+
+            let failed = lock.run::<(), _, _>(|| async { laravel::abort!(500) }).await;
+            assert!(failed.is_err());
+            assert!(lock.get().await.unwrap(), "a failed task releases the lock");
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn blocking_waits_for_the_lock() {
+    app()
+        .scope(async {
+            let held = cache::lock("busy", Duration::ZERO);
+            held.get().await.unwrap();
+
+            let waiting = cache::lock("busy", MINUTE);
+            let error = waiting.block(Duration::from_millis(300)).await.unwrap_err();
+            assert!(error.is::<LockTimeout>());
+
+            let release = async {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                held.release().await.unwrap();
+            };
+            let (blocked, ()) = tokio::join!(waiting.block(Duration::from_secs(2)), release);
+            blocked.unwrap();
+            assert!(waiting.is_owned().await.unwrap());
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn flexible_values_are_refreshed_in_the_background_once_stale() {
+    let app = app();
+    app.freeze_time();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let flexible = |calls: Arc<AtomicUsize>| async move {
+        cache::flexible(
+            "stats",
+            (Duration::from_secs(5), Duration::from_secs(10)),
+            move || async move { Ok(calls.fetch_add(1, Ordering::SeqCst)) },
+        )
+        .await
+        .unwrap()
+    };
+
+    assert_eq!(
+        app.scope(flexible(Arc::clone(&calls))).await,
+        0,
+        "computed when missing"
+    );
+    app.travel(3.seconds());
+    assert_eq!(app.scope(flexible(Arc::clone(&calls))).await, 0, "fresh");
+
+    app.travel(4.seconds());
+    assert_eq!(
+        app.scope(flexible(Arc::clone(&calls))).await,
+        0,
+        "stale, while it refreshes"
+    );
+    for _ in 0..100 {
+        if calls.load(Ordering::SeqCst) == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(app.scope(flexible(Arc::clone(&calls))).await, 1, "refreshed");
+
+    app.travel(20.seconds());
+    assert_eq!(
+        app.scope(flexible(Arc::clone(&calls))).await,
+        2,
+        "recomputed once expired"
+    );
+}
+
+#[tokio::test]
+#[should_panic(expected = "`laravel::cache::get()` can only be used inside the application")]
+async fn helpers_need_the_application() {
+    let _ = cache::get::<i32>("key").await;
+}
+
+#[tokio::test]
+async fn helpers_find_the_application_when_awaited() {
+    let get = cache::get::<i32>("key");
+
+    assert_eq!(app().scope(get).await.unwrap(), None);
+}

@@ -100,6 +100,7 @@ pub(crate) struct Shared {
     pub(crate) exceptions: Arc<ExceptionHandler>,
     pub(crate) shutdown: Shutdown,
     pub(crate) clock: Clock,
+    pub(crate) caches: crate::cache::Stores,
 }
 
 /// What only a request's context has.
@@ -167,6 +168,19 @@ impl Context {
             panic!(
                 "`{helper}` can only be used inside the application: while it handles a request, \
                  or in `Application::scope`"
+            )
+        };
+        context
+    }
+
+    /// The current context, for an async helper, which looks for it when
+    /// its future runs, so the future can be created outside the context
+    /// it's awaited in. The panic names where the helper was called.
+    pub(crate) fn expect_from(helper: &str, caller: &std::panic::Location<'_>) -> Self {
+        let Some(context) = Self::current() else {
+            panic!(
+                "`{helper}` can only be used inside the application: while it handles a request, \
+                 or in `Application::scope` (called at {caller})"
             )
         };
         context
@@ -256,6 +270,11 @@ impl Context {
     /// application's URL, from `APP_URL`.
     pub(crate) fn clock(&self) -> &Clock {
         &self.0.app.clock
+    }
+
+    /// A cache store, created when it's first used.
+    pub(crate) fn cache(&self, driver: crate::config::cache::Driver) -> crate::cache::Cache {
+        self.0.app.caches.get(driver, &self.0.app.config)
     }
 
     pub(crate) fn config(&self) -> &Arc<Config> {
@@ -372,6 +391,7 @@ impl Shared {
             exceptions: Arc::new(ExceptionHandler::new(crate::exceptions::Exceptions::default(), false)),
             shutdown: Shutdown::new(),
             clock: Clock::default(),
+            caches: crate::cache::Stores::default(),
             config,
         })
     }

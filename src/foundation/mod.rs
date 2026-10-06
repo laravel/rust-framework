@@ -572,6 +572,7 @@ impl ApplicationBuilder {
             exceptions: handler,
             shutdown: Shutdown::new(),
             clock: Clock::default(),
+            caches: crate::cache::Stores::default(),
         });
         let router = middleware.global.apply_to_router(router);
         let kernel = Kernel {

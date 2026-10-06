@@ -27,6 +27,7 @@
 //! handler argument.
 
 pub mod app;
+pub mod cache;
 pub mod cors;
 pub(crate) mod dotenv;
 mod env;
@@ -39,6 +40,7 @@ pub mod session;
 mod unknown_value;
 
 pub use self::app::App;
+pub use self::cache::Cache;
 pub use self::cors::Cors;
 pub use self::env::{Env, InvalidEnv};
 #[cfg(feature = "inertia")]
@@ -78,6 +80,8 @@ pub struct Config {
     pub app: App,
     /// Sessions.
     pub session: Session,
+    /// The cache.
+    pub cache: Cache,
     /// Cross-origin resource sharing, for the paths that allow it.
     pub cors: Cors,
     /// Inertia.
@@ -100,6 +104,7 @@ impl Config {
         Self {
             app: App::from_env(env),
             session: Session::from_env(env),
+            cache: Cache::from_env(env),
             cors: Cors::default(),
             #[cfg(feature = "inertia")]
             inertia: Inertia::from_env(env),
