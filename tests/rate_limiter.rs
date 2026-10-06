@@ -135,3 +135,21 @@ async fn attempt_runs_the_callback_until_the_limit() {
         })
         .await;
 }
+
+#[tokio::test]
+async fn partial_seconds_never_say_to_retry_now_while_limited() {
+    let app = app();
+    let decay = Duration::from_millis(1500);
+    app.scope(async {
+        rate_limiter::hit("k", decay).await.unwrap();
+        rate_limiter::hit("k", decay).await.unwrap();
+    })
+    .await;
+    app.travel(1.second());
+
+    app.scope(async {
+        assert!(rate_limiter::too_many_attempts("k", 2).await.unwrap());
+        assert_eq!(rate_limiter::available_in("k").await.unwrap(), Duration::from_secs(1));
+    })
+    .await;
+}

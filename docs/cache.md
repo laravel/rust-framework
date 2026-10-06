@@ -151,7 +151,7 @@ let settings = laravel::cache::remember_forever("settings", || async {
 <a name="stale-while-revalidate"></a>
 ## Stale While Revalidate
 
-`flexible` serves a cached value and refreshes it in the background once it is stale, which is PHP Laravel's `Cache::flexible`. You give two durations: how long the value is fresh, and how long it may still be served after that.
+`flexible` serves a cached value and refreshes it in the background once it is stale, which is PHP Laravel's `Cache::flexible`. You give two durations, both from when the value was computed: how long it's fresh, and how long it's kept, which must be the longer.
 
 While the value is fresh, it is returned as it is. After `fresh`, until `stale`, the stale value is returned and the closure refreshes it in the background. One process at a time runs that refresh. After `stale`, or when there is no value, the closure runs before the value is returned, as with `remember`.
 
@@ -171,7 +171,7 @@ let users = laravel::cache::flexible(
 <a name="removing-items"></a>
 ## Removing Items
 
-`forget` removes one key and returns whether there was a value. `flush` removes every value in the store, including values other parts of the application keep there:
+`forget` removes one key and returns whether there was a value. `flush` removes every value in the store, including values other parts of the application keep there. Locks aren't values, so a held lock stays held:
 
 ```rust
 laravel::cache::forget("visits").await?;
@@ -214,7 +214,7 @@ if lock.get().await? {
 }
 ```
 
-`get` acquires the lock unless another owner holds it, and returns whether it did. `run` acquires it, runs the closure, and releases it when the closure finishes, including when the closure returns an error. It returns `None` when another owner holds the lock, and the closure does not run. A panic skips the release, and the lock stays until it expires:
+`get` acquires the lock unless another owner holds it, and returns whether it did. `run` acquires it, runs the closure, and releases it when the closure finishes, including when the closure returns an error. It returns `None` when another owner holds the lock, and the closure does not run. A panic skips the release, and the lock stays until it expires, so give locks you `run` a duration:
 
 ```rust
 let processed = laravel::cache::lock("processing", Duration::from_secs(10))
@@ -254,7 +254,7 @@ lock.release().await?;
 
 `is_owned` reports whether this owner holds the lock.
 
-The array store's locks are atomic in the process. The file store's locks are atomic in the process too. Two processes sharing the file store's directory can still race. A store of your own must make its lock methods atomic if processes share it.
+The array store's locks are atomic in the process, and so are the application's file store's. Two processes sharing the file store's directory can still race, as can a second `FileStore` you create on the same directory. A store of your own must make its lock methods atomic if processes share it.
 
 <a name="stores-of-your-own"></a>
 ## Stores of Your Own

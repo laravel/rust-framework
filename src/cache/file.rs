@@ -9,7 +9,7 @@ use std::time::Duration;
 use sha1::{Digest, Sha1};
 use tokio::sync::Mutex;
 
-use super::store::{NotAnInteger, Store};
+use super::store::{NotAnInteger, Overflow, Store};
 use crate::error::Result;
 
 /// Seconds since the Unix epoch that means "until forgotten", as PHP Laravel writes it.
@@ -23,7 +23,9 @@ const FOREVER: u64 = 9_999_999_999;
 /// `locks/`.
 ///
 /// [`add`](Store::add), [`increment`](Store::increment), [`touch`](Store::touch)
-/// and the lock methods are atomic in this process.
+/// and the lock methods are atomic for this store and its clones, such as
+/// the application's file store, but not for other processes, or other
+/// `FileStore`s, using the same directory.
 ///
 /// ```
 /// use std::time::Duration;
@@ -39,7 +41,7 @@ const FOREVER: u64 = 9_999_999_999;
 #[derive(Clone)]
 pub struct FileStore {
     directory: PathBuf,
-    // ponytail: one mutex per process. Other processes sharing the directory can still race; use file locks if they do.
+    // ponytail: one mutex per store, shared by its clones. Other processes or stores on the directory can race; use OS file locks if they must not.
     gate: Arc<Mutex<()>>,
 }
 
@@ -109,7 +111,8 @@ impl Store for FileStore {
             .value
             .parse::<i64>()
             .map_err(|_| NotAnInteger::new(key))?
-            .saturating_add(by);
+            .checked_add(by)
+            .ok_or_else(|| Overflow::new(key))?;
         write_file(&path, payload.expiry, &value.to_string()).await?;
         Ok(value)
     }
@@ -131,11 +134,25 @@ impl Store for FileStore {
 
     async fn flush(&self) -> Result<bool> {
         let _gate = self.gate.lock().await;
-        match tokio::fs::remove_dir_all(&self.directory).await {
-            Ok(()) => Ok(true),
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(true),
-            Err(error) => Err(error.into()),
+        let mut entries = match tokio::fs::read_dir(&self.directory).await {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(true),
+            Err(error) => return Err(error.into()),
+        };
+
+        // Every value's directory, leaving the locks and dotfiles such as `.gitignore`.
+        while let Some(entry) = entries.next_entry().await? {
+            let name = entry.file_name();
+            if name == "locks" || name.to_string_lossy().starts_with('.') {
+                continue;
+            }
+            match tokio::fs::remove_dir_all(entry.path()).await {
+                Err(error) if error.kind() != ErrorKind::NotFound => return Err(error.into()),
+                _ => {}
+            }
         }
+
+        Ok(true)
     }
 
     async fn acquire_lock(&self, name: &str, owner: &str, ttl: Option<Duration>) -> Result<bool> {
@@ -194,10 +211,15 @@ fn expiry_after(ttl: Option<Duration>) -> u64 {
         return FOREVER;
     };
 
-    // Whole seconds, as PHP Laravel writes them, rounded up so a value is
-    // never expired before its TTL.
-    let seconds = ttl.as_secs() + u64::from(ttl.subsec_nanos() > 0);
-    super::unix_now().saturating_add(seconds).min(FOREVER)
+    // Whole seconds, as PHP Laravel writes them: the instant it expires,
+    // rounded up, so a value is never expired before its TTL.
+    let Some(expires) = crate::clock::system_now()
+        .checked_add(ttl)
+        .and_then(|expires| expires.duration_since(std::time::UNIX_EPOCH).ok())
+    else {
+        return FOREVER;
+    };
+    (expires.as_secs() + u64::from(expires.subsec_nanos() > 0)).min(FOREVER)
 }
 
 fn is_expired(expiry: u64) -> bool {

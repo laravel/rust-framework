@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use laravel::Application;
-use laravel::cache::{self, LockTimeout, NotAnInteger};
+use laravel::cache::{self, LockTimeout, NotAnInteger, Overflow};
 use laravel::config::Env;
 use laravel::config::cache::Driver;
 use laravel::time::ToSpan;
@@ -450,4 +450,90 @@ async fn helpers_find_the_application_when_awaited() {
     let get = cache::get::<i32>("key");
 
     assert_eq!(app().scope(get).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn flushing_leaves_locks() {
+    app()
+        .scope(async {
+            assert!(cache::lock("report", MINUTE).get().await.unwrap());
+            cache::flush().await.unwrap();
+
+            assert!(!cache::lock("report", MINUTE).get().await.unwrap());
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn counters_that_would_overflow_are_errors() {
+    app()
+        .scope(async {
+            cache::forever("big", &i64::MAX).await.unwrap();
+            assert!(cache::increment("big", 1).await.unwrap_err().is::<Overflow>());
+
+            assert!(cache::decrement("small", i64::MIN).await.unwrap_err().is::<Overflow>());
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn ttls_too_long_to_hold_are_kept_forever() {
+    app()
+        .scope(async {
+            assert!(cache::put("long", &1, Duration::MAX).await.unwrap());
+            assert_eq!(cache::get::<i32>("long").await.unwrap(), Some(1));
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn a_failed_background_refresh_doesnt_stop_later_ones() {
+    let app = app();
+    app.freeze_time();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let flexible = |calls: Arc<AtomicUsize>| async move {
+        cache::flexible(
+            "stats",
+            (Duration::from_secs(5), Duration::from_secs(10)),
+            move || async move {
+                let call = calls.fetch_add(1, Ordering::SeqCst);
+                assert_ne!(call, 1, "the first refresh dies");
+                Ok(call)
+            },
+        )
+        .await
+        .unwrap()
+    };
+    let settle = || async { tokio::time::sleep(Duration::from_millis(50)).await };
+
+    app.scope(flexible(Arc::clone(&calls))).await;
+    app.travel(6.seconds());
+    app.scope(flexible(Arc::clone(&calls))).await;
+    settle().await;
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "the refresh ran, and died holding its lock"
+    );
+
+    app.travel(5.seconds());
+    assert_eq!(
+        app.scope(flexible(Arc::clone(&calls))).await,
+        2,
+        "recomputed once expired"
+    );
+
+    app.travel(6.seconds());
+    app.scope(flexible(Arc::clone(&calls))).await;
+    for _ in 0..100 {
+        if calls.load(Ordering::SeqCst) == 4 {
+            break;
+        }
+        settle().await;
+    }
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        4,
+        "the lock expired, so it refreshed again"
+    );
 }

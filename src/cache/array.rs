@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
-use super::store::{NotAnInteger, Store};
+use super::store::{NotAnInteger, Overflow, Store};
 use crate::clock::system_now;
 use crate::error::Result;
 
@@ -33,13 +33,19 @@ impl Entry {
     fn new(value: String, ttl: Option<Duration>) -> Self {
         Self {
             value,
-            expires: ttl.map(|ttl| system_now() + ttl),
+            expires: ttl.and_then(expires_after),
         }
     }
 
     fn is_live(&self, now: SystemTime) -> bool {
         self.expires.is_none_or(|expires| expires > now)
     }
+}
+
+/// When a TTL from now ends, or `None` for one too long to hold, which is
+/// kept until it's forgotten.
+fn expires_after(ttl: Duration) -> Option<SystemTime> {
+    system_now().checked_add(ttl)
 }
 
 /// The live entry at a key, dropping it when it has expired.
@@ -94,14 +100,15 @@ impl Store for ArrayStore {
             .value
             .parse::<i64>()
             .map_err(|_| NotAnInteger::new(key))?
-            .saturating_add(by);
+            .checked_add(by)
+            .ok_or_else(|| Overflow::new(key))?;
         entry.value = value.to_string();
         Ok(value)
     }
 
     async fn touch(&self, key: &str, ttl: Duration) -> Result<bool> {
         Ok(live(&mut self.entries().values, key)
-            .map(|entry| entry.expires = Some(system_now() + ttl))
+            .map(|entry| entry.expires = expires_after(ttl))
             .is_some())
     }
 
@@ -142,7 +149,7 @@ impl Store for ArrayStore {
         let Some(lock) = live(&mut entries.locks, name).filter(|lock| lock.value == owner) else {
             return Ok(false);
         };
-        lock.expires = ttl.map(|ttl| system_now() + ttl);
+        lock.expires = ttl.and_then(expires_after);
         Ok(true)
     }
 

@@ -150,7 +150,8 @@ pub trait Store: Send + Sync + 'static {
     ///
     /// # Errors
     ///
-    /// Fails when the store can't be written, or the value isn't an integer.
+    /// Fails when the store can't be written, the value isn't an integer,
+    /// or the result would overflow an `i64`.
     fn increment(&self, key: &str, by: i64) -> impl Future<Output = Result<i64>> + Send;
 
     /// Subtract from the integer at a key: [`increment`](Store::increment)
@@ -158,9 +159,13 @@ pub trait Store: Send + Sync + 'static {
     ///
     /// # Errors
     ///
-    /// Fails when the store can't be written, or the value isn't an integer.
+    /// Fails when the store can't be written, the value isn't an integer,
+    /// or the result would overflow an `i64`.
     fn decrement(&self, key: &str, by: i64) -> impl Future<Output = Result<i64>> + Send {
-        self.increment(key, by.saturating_neg())
+        async move {
+            let by = by.checked_neg().ok_or_else(|| Overflow::new(key))?;
+            self.increment(key, by).await
+        }
     }
 
     /// Give a value that's kept a new time to live. Returns whether there
@@ -180,7 +185,7 @@ pub trait Store: Send + Sync + 'static {
     fn forget(&self, key: &str) -> impl Future<Output = Result<bool>> + Send;
 
     /// Remove every value in the store, including those of anything else
-    /// sharing it.
+    /// sharing it. Locks aren't values: they're left as they are.
     ///
     /// # Errors
     ///
@@ -331,8 +336,23 @@ impl NotAnInteger {
     }
 }
 
+/// The error for incrementing a value past what an `i64` holds.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("Incrementing the cached value at `{key}` would overflow")]
+pub struct Overflow {
+    key: String,
+}
+
+impl Overflow {
+    /// The error for the value at a key.
+    pub fn new(key: &str) -> Self {
+        Self { key: key.to_owned() }
+    }
+}
+
 /// Keeps nothing, so every read misses: the `null` store, for turning the
-/// cache off. Locks are always acquired.
+/// cache off. Locks are always acquired, but no owner is kept, so
+/// [`Lock::is_owned`](super::Lock::is_owned) is `false`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NullStore;
 

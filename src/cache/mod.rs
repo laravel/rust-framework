@@ -41,7 +41,7 @@ pub use self::array::ArrayStore;
 pub use self::file::FileStore;
 pub use self::lock::{Lock, LockTimeout};
 use self::store::ErasedStore;
-pub use self::store::{NotAnInteger, NullStore, Store};
+pub use self::store::{NotAnInteger, NullStore, Overflow, Store};
 pub use self::ttl::Ttl;
 use crate::config::Config;
 use crate::config::cache::Driver;
@@ -363,7 +363,9 @@ impl Cache {
         let cache = self.clone();
         let key = key.to_owned();
         let refresh = async move {
-            let lock = cache.lock(&format!("{FLEXIBLE_PREFIX}:lock:{key}"), Duration::ZERO);
+            // The lock expires with the value, so a refresh that panics or
+            // dies with its process doesn't stop the next one forever.
+            let lock = cache.lock(&format!("{FLEXIBLE_PREFIX}:lock:{key}"), stale);
             let refreshed = lock
                 .run(|| async {
                     // Another process may have refreshed it while this one waited.

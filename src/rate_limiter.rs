@@ -61,6 +61,9 @@ pub(crate) fn unix_time() -> i64 {
 ///
 /// Panics when awaited outside of the application: see [`Context`](crate::context::Context).
 pub async fn hit(key: &str, decay: Duration) -> Result<i64> {
+    // Whole seconds, rounded up, so the timer and the count end together
+    // and `available_in` is never zero while the count still holds.
+    let decay = Duration::from_secs(decay.as_secs() + u64::from(decay.subsec_nanos() > 0));
     let available_at = unix_time().saturating_add(i64::try_from(decay.as_secs()).unwrap_or(i64::MAX));
     cache::add(&timer(key), &available_at, decay).await?;
 

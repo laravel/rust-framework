@@ -191,11 +191,51 @@ async fn flush_clears_the_directory() {
 
         assert!(cache::flush().await.unwrap());
         assert!(cache::missing("kept").await.unwrap());
-        assert!(cache::lock("report", MINUTE).get().await.unwrap());
+        assert!(
+            !cache::lock("report", MINUTE).get().await.unwrap(),
+            "locks aren't values"
+        );
     })
     .await;
 
     assert!(cache_files(base.path()).is_empty());
+}
+
+#[tokio::test]
+async fn flush_leaves_dotfiles() {
+    let base = tempfile::tempdir().unwrap();
+    let data = base.path().join("storage/framework/cache/data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join(".gitignore"), "*\n").unwrap();
+    let app = app(base.path());
+
+    app.scope(async {
+        cache::forever("kept", &1).await.unwrap();
+        cache::flush().await.unwrap();
+    })
+    .await;
+
+    assert!(data.join(".gitignore").exists());
+}
+
+#[tokio::test]
+async fn values_last_their_whole_ttl_from_partway_through_a_second() {
+    let base = tempfile::tempdir().unwrap();
+    let app = app(base.path());
+    app.travel_to(
+        "2026-01-01T00:00:00.900Z"
+            .parse::<laravel::time::Timestamp>()
+            .unwrap()
+            .to_zoned(laravel::time::tz::TimeZone::UTC),
+    );
+
+    app.scope(async { cache::put("second", &1, Duration::from_secs(1)).await.unwrap() })
+        .await;
+    app.travel(Duration::from_millis(950));
+    assert_eq!(app.scope(cache::get::<i32>("second")).await.unwrap(), Some(1));
+
+    app.travel(Duration::from_millis(1100));
+    assert_eq!(app.scope(cache::get::<i32>("second")).await.unwrap(), None);
 }
 
 #[tokio::test]
