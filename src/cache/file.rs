@@ -4,7 +4,7 @@ use std::fs::File;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sha1::{Digest, Sha1};
@@ -20,6 +20,17 @@ const FOREVER: u64 = 9_999_999_999;
 /// The file every process using the directory locks around each change.
 const GATE: &str = ".lock";
 
+/// The fewest changes between sweeps for expired files.
+const SWEEP_AFTER: usize = 1000;
+
+/// How many expired files a sweep removes per hold of the directory lock,
+/// so it never holds up other changes for long.
+const SWEEP_BATCH: usize = 256;
+
+/// How old a temporary file must be before a sweep removes it: one left by
+/// a process that died mid-write, not one being written.
+const ABANDONED_AFTER: Duration = Duration::from_secs(60 * 60);
+
 /// Keeps each value in a file: the `file` store.
 ///
 /// The file for a key is the hex SHA-1 of the key, at `ab/cd/<hash>`. Its
@@ -33,6 +44,9 @@ const GATE: &str = ".lock";
 /// and store using the directory. The directory must be on a filesystem
 /// with working file locks: a local disk, not an NFS mount without them.
 ///
+/// Expired files are removed when they're read, and swept in the
+/// background now and then, so values that are never read again don't
+/// stay on disk.
 /// ```
 /// use std::time::Duration;
 ///
@@ -50,6 +64,27 @@ pub struct FileStore {
     /// Queues this store's changes, so they wait here rather than each
     /// holding a blocking thread while it waits for the file lock.
     queue: Arc<Mutex<()>>,
+    sweeper: Arc<Sweeper>,
+}
+
+/// When to sweep: after as many changes as the directory held files at the
+/// last sweep, and at least [`SWEEP_AFTER`], so sweeping costs a constant
+/// amount per change.
+#[derive(Debug)]
+struct Sweeper {
+    changes: AtomicUsize,
+    due: AtomicUsize,
+    sweeping: AtomicBool,
+}
+
+impl Default for Sweeper {
+    fn default() -> Self {
+        Self {
+            changes: AtomicUsize::new(0),
+            due: AtomicUsize::new(SWEEP_AFTER),
+            sweeping: AtomicBool::new(false),
+        }
+    }
 }
 
 impl std::fmt::Debug for FileStore {
@@ -66,6 +101,7 @@ impl FileStore {
         Self {
             directory: directory.into(),
             queue: Arc::new(Mutex::new(())),
+            sweeper: Arc::default(),
         }
     }
 
@@ -82,16 +118,31 @@ impl FileStore {
         let directory = self.directory.clone();
         let now = crate::clock::system_now();
 
-        let changed = tokio::task::spawn_blocking(move || {
-            std::fs::create_dir_all(&directory)?;
-            let gate = File::options().create(true).append(true).open(directory.join(GATE))?;
-            // Released when `gate` is dropped, or by the OS if the process dies.
-            gate.lock()?;
-            change(&directory, now)
-        })
-        .await?;
+        let changed = tokio::task::spawn_blocking(move || with_gate(&directory, || change(&directory, now))).await?;
+        self.sweep_now_and_then(now);
 
         Ok(changed?)
+    }
+
+    /// Remove expired files in the background, now and then, since files
+    /// that are never read again, such as a rate limiter's per-client
+    /// counts, would otherwise stay until the cache is flushed.
+    fn sweep_now_and_then(&self, now: SystemTime) {
+        let sweeper = &self.sweeper;
+        let changes = sweeper.changes.fetch_add(1, Ordering::Relaxed) + 1;
+        if changes < sweeper.due.load(Ordering::Relaxed) || sweeper.sweeping.swap(true, Ordering::Acquire) {
+            return;
+        }
+        sweeper.changes.store(0, Ordering::Relaxed);
+
+        let (sweeper, directory) = (Arc::clone(sweeper), self.directory.clone());
+        tokio::task::spawn_blocking(move || {
+            match sweep(&directory, now) {
+                Ok(files) => sweeper.due.store(files.max(SWEEP_AFTER), Ordering::Relaxed),
+                Err(error) => tracing::warn!(%error, "sweeping expired cache files failed"),
+            }
+            sweeper.sweeping.store(false, Ordering::Release);
+        });
     }
 }
 
@@ -327,10 +378,81 @@ impl Payload {
         })
     }
 
-    /// Whether it has expired: at the whole second its expiry names, as in PHP Laravel.
     fn is_expired(&self, now: SystemTime) -> bool {
-        self.expiry < FOREVER && unix_seconds(now) >= self.expiry
+        is_expired(self.expiry, now)
     }
+}
+
+/// Run `change` with the directory's lock, which every process using the
+/// directory takes around each change.
+fn with_gate<T>(directory: &Path, change: impl FnOnce() -> std::io::Result<T>) -> std::io::Result<T> {
+    std::fs::create_dir_all(directory)?;
+    let gate = File::options().create(true).append(true).open(directory.join(GATE))?;
+    // Released when `gate` is dropped, or by the OS if the process dies.
+    gate.lock()?;
+    change()
+}
+
+/// Remove the directory's expired values and locks, and temporary files
+/// abandoned mid-write. Returns how many files it found.
+///
+/// Expired files are found without the lock, then each is checked again
+/// and removed with it, in batches, so a value written since is kept.
+fn sweep(directory: &Path, now: SystemTime) -> std::io::Result<usize> {
+    let mut files = 0;
+    let mut expired = Vec::new();
+    let mut directories = vec![directory.to_owned()];
+
+    while let Some(current) = directories.pop() {
+        let entries = match std::fs::read_dir(&current) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        for entry in entries {
+            let entry = entry?;
+            let path = entry.path();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+
+            if entry.file_type()?.is_dir() {
+                directories.push(path);
+            } else if name.ends_with(".tmp") {
+                let abandoned = entry
+                    .metadata()
+                    .and_then(|metadata| metadata.modified())
+                    .is_ok_and(|modified| modified.elapsed().is_ok_and(|age| age > ABANDONED_AFTER));
+                if abandoned {
+                    remove_file(&path)?;
+                }
+            } else if !name.starts_with('.') {
+                files += 1;
+                if read_expiry(&path).is_some_and(|expiry| is_expired(expiry, now)) {
+                    expired.push(path);
+                }
+            }
+        }
+    }
+
+    for batch in expired.chunks(SWEEP_BATCH) {
+        with_gate(directory, || {
+            for path in batch {
+                live(path, now)?;
+            }
+            Ok(())
+        })?;
+    }
+
+    Ok(files)
+}
+
+/// A file's expiry, from its first 10 bytes.
+fn read_expiry(path: &Path) -> Option<u64> {
+    use std::io::Read;
+
+    let mut expiry = [0; 10];
+    File::open(path).ok()?.read_exact(&mut expiry).ok()?;
+    parse_integer(&expiry)
 }
 
 fn key_path(directory: &Path, key: &str) -> PathBuf {
@@ -344,6 +466,11 @@ fn lock_path(directory: &Path, name: &str) -> PathBuf {
 fn hashed_path(root: &Path, key: &str) -> PathBuf {
     let hash = hex::encode(Sha1::digest(key.as_bytes()));
     root.join(&hash[..2]).join(&hash[2..4]).join(hash)
+}
+
+/// Whether an expiry has passed: at the whole second it names, as in PHP Laravel.
+fn is_expired(expiry: u64, now: SystemTime) -> bool {
+    expiry < FOREVER && unix_seconds(now) >= expiry
 }
 
 fn unix_seconds(time: SystemTime) -> u64 {

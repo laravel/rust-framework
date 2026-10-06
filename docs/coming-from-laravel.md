@@ -451,6 +451,7 @@ Laravel Omega isn't a copy of PHP Laravel: it aims to feel like it, with the sam
 | Cache tags, cache events and `Cache::memo` | Not yet |
 | The file store locks the file with `flock` for `add` and for acquiring and refreshing locks; `increment` and releasing a lock aren't atomic across processes | Every change locks the directory's `.lock` file, so `add`, `increment`, `touch` and every lock method are atomic across processes |
 | `flush` on the file store removes its locks | No store's `flush` removes locks |
+| Expired file-store entries stay until they're read or the cache is cleared | The file store sweeps expired files in the background |
 | `increment` past the integer limit depends on the store | It's an `Overflow` error in every store, as in Redis |
 | `CACHE_STORE=null` is unset | The same: it reads as unset, so the default store is used. Set the null store in config with `config.cache.store = Driver::Null` |
 | `RateLimiter::attempt($key, $max, $callback, $seconds)` | `rate_limiter::attempt(key, max, decay, callback)`. The decay is a `Duration` and comes before the callback, and the attempt is counted before the callback runs |

@@ -425,3 +425,41 @@ async fn hits_start_over_once_the_window_ends() {
 
     assert_eq!(app.scope(laravel::rate_limiter::hit("k", MINUTE)).await.unwrap(), 1);
 }
+
+/// Wait for the background sweep to bring the cache's files down to `count`.
+async fn sweeps_down_to(base: &Path, count: usize) -> usize {
+    for _ in 0..500 {
+        if cache_files(base).len() <= count {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    cache_files(base).len()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn expired_files_that_are_never_read_are_swept() {
+    let base = tempfile::tempdir().unwrap();
+    let app = app(base.path());
+    app.freeze_time();
+
+    app.scope(async {
+        for client in 0..1200 {
+            cache::put(&format!("client:{client}"), &1, MINUTE).await.unwrap();
+        }
+        cache::forever("kept", &1).await.unwrap();
+    })
+    .await;
+    app.travel(2.minutes());
+
+    // Enough changes, to other keys, for the store to sweep in the background.
+    app.scope(async {
+        for _ in 0..1300 {
+            cache::forever("busy", &1).await.unwrap();
+        }
+    })
+    .await;
+
+    assert_eq!(sweeps_down_to(base.path(), 2).await, 2, "only kept and busy remain");
+    assert_eq!(app.scope(cache::get::<i32>("kept")).await.unwrap(), Some(1));
+}

@@ -51,7 +51,7 @@ The file store's directory is `config.cache.path`. It is not read from the envir
 
 Every process using the directory, such as several servers on one host or a console command beside the server, shares the cache: each change takes an OS file lock on the directory's `.lock` file, so they take turns. Keep the directory on a local disk, or a filesystem with working file locks: an NFS mount without locking would let processes race.
 
-The file store removes an expired value when it's next read, so values that are never read again, such as the rate limiter's counts for clients that don't come back, stay on disk until the cache is flushed. That's PHP Laravel's file store too. For a busy site, Redis is the better store.
+The file store removes an expired value when it's next read, and sweeps expired files in the background now and then, so values that are never read again, such as the rate limiter's counts for clients that don't come back, don't pile up on disk. The sweep runs after a number of changes that grows with the directory, so its cost per change stays constant, and it removes each file with the directory locked, after checking again that it's still expired. For a busy site, Redis is the better store.
 
 Redis is the next store. Database, Memcached and DynamoDB stores are not here yet. Until then, you may [write a store of your own](#stores-of-your-own).
 
