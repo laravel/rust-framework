@@ -60,6 +60,7 @@ pub mod http;
 #[cfg(feature = "inertia")]
 pub mod inertia;
 pub mod prelude;
+pub mod rate_limiter;
 pub mod routing;
 pub mod session;
 pub mod stream;
