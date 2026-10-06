@@ -1,10 +1,11 @@
 //! The `file` store: one file per key.
 
+use std::fs::File;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sha1::{Digest, Sha1};
 use tokio::sync::Mutex;
@@ -15,6 +16,9 @@ use crate::error::Result;
 /// Seconds since the Unix epoch that means "until forgotten", as PHP Laravel writes it.
 const FOREVER: u64 = 9_999_999_999;
 
+/// The file every process using the directory locks around each change.
+const GATE: &str = ".lock";
+
 /// Keeps each value in a file: the `file` store.
 ///
 /// The file for a key is the hex SHA-1 of the key, at `ab/cd/<hash>`. Its
@@ -22,10 +26,11 @@ const FOREVER: u64 = 9_999_999_999;
 /// until forgotten — followed by the value. Locks use the same layout under
 /// `locks/`.
 ///
-/// [`add`](Store::add), [`increment`](Store::increment), [`touch`](Store::touch)
-/// and the lock methods are atomic for this store and its clones, such as
-/// the application's file store, but not for other processes, or other
-/// `FileStore`s, using the same directory.
+/// Every change takes an exclusive OS file lock on the directory's `.lock`
+/// file, so [`add`](Store::add), [`increment`](Store::increment),
+/// [`touch`](Store::touch) and the lock methods are atomic for every process
+/// and store using the directory. The directory must be on a filesystem
+/// with working file locks: a local disk, not an NFS mount without them.
 ///
 /// ```
 /// use std::time::Duration;
@@ -33,7 +38,7 @@ const FOREVER: u64 = 9_999_999_999;
 /// use laravel::cache::{Cache, FileStore};
 ///
 /// # async fn example() -> laravel::Result<()> {
-/// let cache = Cache::new(FileStore::new("storage/framework/cache/data"));
+/// let cache = Cache::new(FileStore::new("/var/cache/reports"));
 /// cache.put("greeting", "Hello", Duration::from_secs(60)).await?;
 /// # Ok(())
 /// # }
@@ -41,8 +46,9 @@ const FOREVER: u64 = 9_999_999_999;
 #[derive(Clone)]
 pub struct FileStore {
     directory: PathBuf,
-    // ponytail: one mutex per store, shared by its clones. Other processes or stores on the directory can race; use OS file locks if they must not.
-    gate: Arc<Mutex<()>>,
+    /// Queues this store's changes, so they wait here rather than each
+    /// holding a blocking thread while it waits for the file lock.
+    queue: Arc<Mutex<()>>,
 }
 
 impl std::fmt::Debug for FileStore {
@@ -58,141 +64,196 @@ impl FileStore {
     pub fn new(directory: impl Into<PathBuf>) -> Self {
         Self {
             directory: directory.into(),
-            gate: Arc::new(Mutex::new(())),
+            queue: Arc::new(Mutex::new(())),
         }
     }
 
-    fn path(&self, key: &str) -> PathBuf {
-        hashed_path(&self.directory, key)
-    }
+    /// Run a change with the directory locked, on a blocking thread, whole:
+    /// a caller that stops waiting can't leave it half done.
+    ///
+    /// The change gets the application's time, read here, since the
+    /// blocking thread is outside the application's context.
+    async fn locked<T: Send + 'static>(
+        &self,
+        change: impl FnOnce(&Path, SystemTime) -> std::io::Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let _queue = self.queue.lock().await;
+        let directory = self.directory.clone();
+        let now = crate::clock::system_now();
 
-    fn lock_path(&self, name: &str) -> PathBuf {
-        hashed_path(&self.directory.join("locks"), name)
+        let changed = tokio::task::spawn_blocking(move || {
+            std::fs::create_dir_all(&directory)?;
+            let gate = File::options().create(true).append(true).open(directory.join(GATE))?;
+            // Released when `gate` is dropped, or by the OS if the process dies.
+            gate.lock()?;
+            change(&directory, now)
+        })
+        .await?;
+
+        Ok(changed?)
     }
 }
 
 impl Store for FileStore {
     async fn get(&self, key: &str) -> Result<Option<String>> {
-        let _gate = self.gate.lock().await;
-        Ok(live(&self.path(key)).await?.map(|payload| payload.value))
+        // Values are replaced by renaming, so reading needs no lock: only
+        // removing one that has expired does.
+        let path = key_path(&self.directory, key);
+        let Some(payload) = read_payload(&path).await? else {
+            return Ok(None);
+        };
+        if !payload.is_expired(crate::clock::system_now()) {
+            return Ok(Some(payload.value));
+        }
+
+        self.locked(move |_, now| live(&path, now).map(|_| ())).await?;
+        Ok(None)
     }
 
     async fn put(&self, key: &str, value: String, ttl: Duration) -> Result<bool> {
-        let _gate = self.gate.lock().await;
-        write_file(&self.path(key), expiry_after(Some(ttl)), &value).await?;
-        Ok(true)
+        let key = key.to_owned();
+        self.locked(move |directory, now| {
+            write_file(&key_path(directory, &key), expires_after(now, Some(ttl)), &value)?;
+            Ok(true)
+        })
+        .await
     }
 
     async fn forever(&self, key: &str, value: String) -> Result<bool> {
-        let _gate = self.gate.lock().await;
-        write_file(&self.path(key), FOREVER, &value).await?;
-        Ok(true)
+        let key = key.to_owned();
+        self.locked(move |directory, _| {
+            write_file(&key_path(directory, &key), FOREVER, &value)?;
+            Ok(true)
+        })
+        .await
     }
 
     async fn add(&self, key: &str, value: String, ttl: Option<Duration>) -> Result<bool> {
-        let _gate = self.gate.lock().await;
-        let path = self.path(key);
-        if live(&path).await?.is_some() {
-            return Ok(false);
-        }
-        write_file(&path, expiry_after(ttl), &value).await?;
-        Ok(true)
+        let key = key.to_owned();
+        self.locked(move |directory, now| {
+            let path = key_path(directory, &key);
+            if live(&path, now)?.is_some() {
+                return Ok(false);
+            }
+            write_file(&path, expires_after(now, ttl), &value)?;
+            Ok(true)
+        })
+        .await
     }
 
     async fn increment(&self, key: &str, by: i64) -> Result<i64> {
-        let _gate = self.gate.lock().await;
-        let path = self.path(key);
-        let Some(payload) = live(&path).await? else {
-            write_file(&path, FOREVER, &by.to_string()).await?;
-            return Ok(by);
-        };
+        let key = key.to_owned();
+        self.locked(move |directory, now| {
+            let path = key_path(directory, &key);
+            let Some(payload) = live(&path, now)? else {
+                write_file(&path, FOREVER, &by.to_string())?;
+                return Ok(Ok(by));
+            };
 
-        let value = payload
-            .value
-            .parse::<i64>()
-            .map_err(|_| NotAnInteger::new(key))?
-            .checked_add(by)
-            .ok_or_else(|| Overflow::new(key))?;
-        write_file(&path, payload.expiry, &value.to_string()).await?;
-        Ok(value)
+            let value = match payload.value.parse::<i64>() {
+                Ok(value) => value,
+                Err(_) => return Ok(Err(NotAnInteger::new(&key).into())),
+            };
+            let Some(value) = value.checked_add(by) else {
+                return Ok(Err(Overflow::new(&key).into()));
+            };
+            write_file(&path, payload.expiry, &value.to_string())?;
+            Ok(Ok(value))
+        })
+        .await?
     }
 
     async fn touch(&self, key: &str, ttl: Duration) -> Result<bool> {
-        let _gate = self.gate.lock().await;
-        let path = self.path(key);
-        let Some(payload) = live(&path).await? else {
-            return Ok(false);
-        };
-        write_file(&path, expiry_after(Some(ttl)), &payload.value).await?;
-        Ok(true)
+        let key = key.to_owned();
+        self.locked(move |directory, now| {
+            let path = key_path(directory, &key);
+            let Some(payload) = live(&path, now)? else {
+                return Ok(false);
+            };
+            write_file(&path, expires_after(now, Some(ttl)), &payload.value)?;
+            Ok(true)
+        })
+        .await
     }
 
     async fn forget(&self, key: &str) -> Result<bool> {
-        let _gate = self.gate.lock().await;
-        remove_file(&self.path(key)).await
+        let key = key.to_owned();
+        self.locked(move |directory, _| remove_file(&key_path(directory, &key)))
+            .await
     }
 
     async fn flush(&self) -> Result<bool> {
-        let _gate = self.gate.lock().await;
-        let mut entries = match tokio::fs::read_dir(&self.directory).await {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(true),
-            Err(error) => return Err(error.into()),
-        };
-
-        // Every value's directory, leaving the locks and dotfiles such as `.gitignore`.
-        while let Some(entry) = entries.next_entry().await? {
-            let name = entry.file_name();
-            if name == "locks" || name.to_string_lossy().starts_with('.') {
-                continue;
+        self.locked(|directory, _| {
+            // Every value's directory, leaving the locks and dotfiles such as
+            // `.gitignore` and the gate.
+            for entry in std::fs::read_dir(directory)? {
+                let entry = entry?;
+                let name = entry.file_name();
+                if name == "locks" || name.to_string_lossy().starts_with('.') {
+                    continue;
+                }
+                match std::fs::remove_dir_all(entry.path()) {
+                    Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+                    _ => {}
+                }
             }
-            match tokio::fs::remove_dir_all(entry.path()).await {
-                Err(error) if error.kind() != ErrorKind::NotFound => return Err(error.into()),
-                _ => {}
-            }
-        }
-
-        Ok(true)
+            Ok(true)
+        })
+        .await
     }
 
     async fn acquire_lock(&self, name: &str, owner: &str, ttl: Option<Duration>) -> Result<bool> {
-        let _gate = self.gate.lock().await;
-        let path = self.lock_path(name);
-        if live(&path).await?.is_some() {
-            return Ok(false);
-        }
-        write_file(&path, expiry_after(ttl), owner).await?;
-        Ok(true)
+        let (name, owner) = (name.to_owned(), owner.to_owned());
+        self.locked(move |directory, now| {
+            let path = lock_path(directory, &name);
+            if live(&path, now)?.is_some() {
+                return Ok(false);
+            }
+            write_file(&path, expires_after(now, ttl), &owner)?;
+            Ok(true)
+        })
+        .await
     }
 
     async fn release_lock(&self, name: &str, owner: &str) -> Result<bool> {
-        let _gate = self.gate.lock().await;
-        let path = self.lock_path(name);
-        if live(&path).await?.is_none_or(|lock| lock.value != owner) {
-            return Ok(false);
-        }
-        remove_file(&path).await
+        let (name, owner) = (name.to_owned(), owner.to_owned());
+        self.locked(move |directory, now| {
+            let path = lock_path(directory, &name);
+            if live(&path, now)?.is_none_or(|lock| lock.value != owner) {
+                return Ok(false);
+            }
+            remove_file(&path)
+        })
+        .await
     }
 
     async fn force_release_lock(&self, name: &str) -> Result<()> {
-        let _gate = self.gate.lock().await;
-        remove_file(&self.lock_path(name)).await?;
-        Ok(())
+        let name = name.to_owned();
+        self.locked(move |directory, _| remove_file(&lock_path(directory, &name)).map(|_| ()))
+            .await
     }
 
     async fn refresh_lock(&self, name: &str, owner: &str, ttl: Option<Duration>) -> Result<bool> {
-        let _gate = self.gate.lock().await;
-        let path = self.lock_path(name);
-        if live(&path).await?.is_none_or(|lock| lock.value != owner) {
-            return Ok(false);
-        }
-        write_file(&path, expiry_after(ttl), owner).await?;
-        Ok(true)
+        let (name, owner) = (name.to_owned(), owner.to_owned());
+        self.locked(move |directory, now| {
+            let path = lock_path(directory, &name);
+            if live(&path, now)?.is_none_or(|lock| lock.value != owner) {
+                return Ok(false);
+            }
+            write_file(&path, expires_after(now, ttl), &owner)?;
+            Ok(true)
+        })
+        .await
     }
 
     async fn lock_owner(&self, name: &str) -> Result<Option<String>> {
-        let _gate = self.gate.lock().await;
-        Ok(live(&self.lock_path(name)).await?.map(|lock| lock.value))
+        let path = lock_path(&self.directory, name);
+        let now = crate::clock::system_now();
+
+        Ok(read_payload(&path)
+            .await?
+            .filter(|lock| !lock.is_expired(now))
+            .map(|lock| lock.value))
     }
 }
 
@@ -201,70 +262,85 @@ struct Payload {
     value: String,
 }
 
+impl Payload {
+    fn parse(contents: &str) -> Option<Self> {
+        let (expiry, value) = contents.split_at_checked(10)?;
+
+        Some(Self {
+            expiry: expiry.parse().ok()?,
+            value: value.to_owned(),
+        })
+    }
+
+    /// Whether it has expired: at the whole second its expiry names, as in PHP Laravel.
+    fn is_expired(&self, now: SystemTime) -> bool {
+        self.expiry < FOREVER && unix_seconds(now) >= self.expiry
+    }
+}
+
+fn key_path(directory: &Path, key: &str) -> PathBuf {
+    hashed_path(directory, key)
+}
+
+fn lock_path(directory: &Path, name: &str) -> PathBuf {
+    hashed_path(&directory.join("locks"), name)
+}
+
 fn hashed_path(root: &Path, key: &str) -> PathBuf {
     let hash = hex::encode(Sha1::digest(key.as_bytes()));
     root.join(&hash[..2]).join(&hash[2..4]).join(hash)
 }
 
-fn expiry_after(ttl: Option<Duration>) -> u64 {
-    let Some(ttl) = ttl else {
-        return FOREVER;
-    };
+fn unix_seconds(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs())
+}
 
-    // Whole seconds, as PHP Laravel writes them: the instant it expires,
-    // rounded up, so a value is never expired before its TTL.
-    let Some(expires) = crate::clock::system_now()
-        .checked_add(ttl)
-        .and_then(|expires| expires.duration_since(std::time::UNIX_EPOCH).ok())
+/// The expiry for a TTL from `now`, in whole seconds, as PHP Laravel writes
+/// it: the instant it expires, rounded up, so a value is never expired
+/// before its TTL.
+fn expires_after(now: SystemTime, ttl: Option<Duration>) -> u64 {
+    let Some(expires) = ttl
+        .and_then(|ttl| now.checked_add(ttl))
+        .and_then(|expires| expires.duration_since(UNIX_EPOCH).ok())
     else {
         return FOREVER;
     };
+
     (expires.as_secs() + u64::from(expires.subsec_nanos() > 0)).min(FOREVER)
 }
 
-fn is_expired(expiry: u64) -> bool {
-    expiry < FOREVER && super::unix_now() >= expiry
-}
-
+/// The payload at `path`, or `None` when there's none or it's corrupt.
 async fn read_payload(path: &Path) -> Result<Option<Payload>> {
-    let contents = match tokio::fs::read_to_string(path).await {
-        Ok(contents) => contents,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.into()),
-    };
-
-    Ok(parse_payload(&contents))
-}
-
-fn parse_payload(contents: &str) -> Option<Payload> {
-    let (expiry, value) = contents.split_at_checked(10)?;
-    Some(Payload {
-        expiry: expiry.parse().ok()?,
-        value: value.to_owned(),
-    })
-}
-
-/// The value at `path` when it hasn't expired. Deletes it when it has.
-async fn live(path: &Path) -> Result<Option<Payload>> {
-    let Some(payload) = read_payload(path).await? else {
-        return Ok(None);
-    };
-    if !is_expired(payload.expiry) {
-        return Ok(Some(payload));
+    match tokio::fs::read_to_string(path).await {
+        Ok(contents) => Ok(Payload::parse(&contents)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
     }
-
-    remove_file(path).await?;
-    Ok(None)
 }
 
-async fn write_file(path: &Path, expiry: u64, value: &str) -> Result<()> {
-    let Some(parent) = path.parent() else {
-        return Err(std::io::Error::other("cache path has no directory").into());
+/// The payload at `path` when it hasn't expired, removing it when it has.
+/// For changes, with the directory locked.
+fn live(path: &Path, now: SystemTime) -> std::io::Result<Option<Payload>> {
+    let payload = match std::fs::read_to_string(path) {
+        Ok(contents) => Payload::parse(&contents),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
     };
-    tokio::fs::create_dir_all(parent).await?;
+    match payload {
+        Some(payload) if !payload.is_expired(now) => Ok(Some(payload)),
+        Some(_) => remove_file(path).map(|_| None),
+        None => Ok(None),
+    }
+}
 
-    // A temporary file in the same directory, then rename, so a reader never
-    // sees a half-written value. Each write names its own file.
+/// Write to a temporary file beside `path` and rename it into place, so a
+/// reader never sees a half-written value.
+fn write_file(path: &Path, expiry: u64, value: &str) -> std::io::Result<()> {
+    let Some(parent) = path.parent() else {
+        return Err(std::io::Error::other("cache path has no directory"));
+    };
+    std::fs::create_dir_all(parent)?;
+
     static WRITES: AtomicU64 = AtomicU64::new(0);
     let write = WRITES.fetch_add(1, Ordering::Relaxed);
     let name = path.file_name().unwrap_or(std::ffi::OsStr::new("value"));
@@ -274,21 +350,18 @@ async fn write_file(path: &Path, expiry: u64, value: &str) -> Result<()> {
         std::process::id()
     ));
 
-    let written = match tokio::fs::write(&temporary, format!("{expiry:010}{value}")).await {
-        Ok(()) => tokio::fs::rename(&temporary, path).await,
-        Err(error) => Err(error),
-    };
+    let written =
+        std::fs::write(&temporary, format!("{expiry:010}{value}")).and_then(|()| std::fs::rename(&temporary, path));
     if written.is_err() {
-        let _ = tokio::fs::remove_file(&temporary).await;
+        let _ = std::fs::remove_file(&temporary);
     }
-
-    Ok(written?)
+    written
 }
 
-async fn remove_file(path: &Path) -> Result<bool> {
-    match tokio::fs::remove_file(path).await {
+fn remove_file(path: &Path) -> std::io::Result<bool> {
+    match std::fs::remove_file(path) {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error.into()),
+        Err(error) => Err(error),
     }
 }

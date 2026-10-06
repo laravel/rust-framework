@@ -49,6 +49,10 @@ config.cache.store = Driver::Null;
 
 The file store's directory is `config.cache.path`. It is not read from the environment. A relative path is resolved from the application's [base path](configuration.md#the-base-path). An absolute path is used as given.
 
+Every process using the directory, such as several servers on one host or a console command beside the server, shares the cache: each change takes an OS file lock on the directory's `.lock` file, so they take turns. Keep the directory on a local disk, or a filesystem with working file locks: an NFS mount without locking would let processes race.
+
+The file store removes an expired value when it's next read, so values that are never read again, such as the rate limiter's counts for clients that don't come back, stay on disk until the cache is flushed. That's PHP Laravel's file store too. For a busy site, Redis is the better store.
+
 Redis is the next store. Database, Memcached and DynamoDB stores are not here yet. Until then, you may [write a store of your own](#stores-of-your-own).
 
 <a name="retrieving-items"></a>
@@ -194,7 +198,7 @@ laravel::cache::store(Driver::Array).forever("draft", &draft).await?;
 ```rust
 use laravel::cache::{Cache, FileStore};
 
-let cache = Cache::new(FileStore::new("storage/framework/cache/data"));
+let cache = Cache::new(FileStore::new("/var/cache/reports"));
 cache.put("greeting", "Hello", 10.minutes()).await?;
 ```
 
@@ -254,7 +258,7 @@ lock.release().await?;
 
 `is_owned` reports whether this owner holds the lock.
 
-The array store's locks are atomic in the process, and so are the application's file store's. Two processes sharing the file store's directory can still race, as can a second `FileStore` you create on the same directory. A store of your own must make its lock methods atomic if processes share it.
+The array store's locks are atomic in the process. The file store's are atomic for every process using its directory, through an OS file lock. A store of your own must make its lock methods atomic if processes share it.
 
 <a name="stores-of-your-own"></a>
 ## Stores of Your Own

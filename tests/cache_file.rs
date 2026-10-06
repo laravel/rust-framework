@@ -292,3 +292,74 @@ async fn sub_second_ttls_last_at_least_their_ttl() {
 
     assert_eq!(app.scope(cache::get::<i32>("brief")).await.unwrap(), Some(1));
 }
+
+/// Two stores on one directory race as two processes would: each has its
+/// own queue, so only the directory's file lock keeps them apart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stores_sharing_a_directory_take_turns() {
+    let base = tempfile::tempdir().unwrap();
+    let stores = [
+        laravel::cache::Cache::new(laravel::cache::FileStore::new(base.path())),
+        laravel::cache::Cache::new(laravel::cache::FileStore::new(base.path())),
+    ];
+    let mut tasks = tokio::task::JoinSet::new();
+
+    for task in 0..16 {
+        let cache = stores[task % 2].clone();
+        tasks.spawn(async move {
+            let mut won = (0, 0);
+            for round in 0..20 {
+                cache.increment("visits", 1).await.unwrap();
+                won.0 += usize::from(cache.add(&format!("slot:{round}"), &task, MINUTE).await.unwrap());
+                won.1 += usize::from(cache.lock(&format!("lock:{round}"), MINUTE).get().await.unwrap());
+            }
+            won
+        });
+    }
+
+    let (mut adds, mut locks) = (0, 0);
+    while let Some(won) = tasks.join_next().await {
+        let won = won.unwrap();
+        adds += won.0;
+        locks += won.1;
+    }
+    assert_eq!(stores[0].get::<i64>("visits").await.unwrap(), Some(16 * 20));
+    assert_eq!(adds, 20, "one add wins each round");
+    assert_eq!(locks, 20, "one owner holds each lock");
+}
+
+/// Run by `processes_sharing_a_directory_take_turns`, in processes of its own.
+#[tokio::test]
+#[ignore = "a worker for processes_sharing_a_directory_take_turns"]
+async fn increment_in_a_child_process() {
+    let Some(directory) = std::env::var_os("CACHE_FILE_TEST_DIRECTORY") else {
+        return;
+    };
+    let cache = laravel::cache::Cache::new(laravel::cache::FileStore::new(directory));
+
+    for _ in 0..100 {
+        cache.increment("visits", 1).await.unwrap();
+    }
+}
+
+#[test]
+fn processes_sharing_a_directory_take_turns() {
+    let base = tempfile::tempdir().unwrap();
+    let children: Vec<_> = (0..4)
+        .map(|_| {
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "increment_in_a_child_process", "--ignored", "--quiet"])
+                .env("CACHE_FILE_TEST_DIRECTORY", base.path())
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    for mut child in children {
+        assert!(child.wait().unwrap().success());
+    }
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let cache = laravel::cache::Cache::new(laravel::cache::FileStore::new(base.path()));
+    assert_eq!(runtime.block_on(cache.get::<i64>("visits")).unwrap(), Some(400));
+}

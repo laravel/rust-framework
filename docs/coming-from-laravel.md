@@ -447,7 +447,7 @@ Laravel Omega isn't a copy of PHP Laravel: it aims to feel like it, with the sam
 | `Cache::store('array')` names a store with a string | `cache::store(Driver::Array)` |
 | `Cache::increment('key')` adds 1 | `increment` takes an explicit `by`: `cache::increment("key", 1)` |
 | Cache tags, cache events and `Cache::memo` | Not yet |
-| The file store's `add`, `increment` and locks are atomic across processes | They are atomic for the application's file store. Other processes that share the directory can race |
+| The file store locks the file with `flock` for `add` and for acquiring and refreshing locks; `increment` and releasing a lock aren't atomic across processes | Every change locks the directory's `.lock` file, so `add`, `increment`, `touch` and every lock method are atomic across processes |
 | `flush` on the file store removes its locks | No store's `flush` removes locks |
 | `increment` past the integer limit depends on the store | It's an `Overflow` error in every store, as in Redis |
 | `CACHE_STORE=null` is unset | The same: it reads as unset, so the default store is used. Set the null store in config with `config.cache.store = Driver::Null` |
