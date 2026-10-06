@@ -145,6 +145,8 @@ let users = laravel::cache::remember("users.count", 10.minutes(), || async {
 .await?;
 ```
 
+A cached value that isn't the type you ask for, such as one cached before you added a field to the struct, is treated as missing: `remember` computes it again, replaces it and logs a warning, so a deploy that changes a cached type doesn't fail requests until the old values expire. `get` still returns the error, and `flexible` behaves like `remember`.
+
 `remember_forever` is the same, kept until the key is forgotten:
 
 ```rust

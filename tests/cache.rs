@@ -668,3 +668,50 @@ async fn without_a_store_computations_run_side_by_side() {
     })
     .await;
 }
+
+#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct PlanV2 {
+    name: String,
+    seats: u32,
+}
+
+#[tokio::test]
+async fn values_cached_as_another_type_are_computed_again() {
+    app()
+        .scope(async {
+            // As an earlier release cached it, before `seats` was added.
+            cache::forever("plan", &serde_json::json!({ "name": "team" }))
+                .await
+                .unwrap();
+            assert!(cache::get::<PlanV2>("plan").await.is_err(), "get still says so");
+
+            let plan = cache::remember("plan", MINUTE, || async {
+                Ok(PlanV2 {
+                    name: "team".to_owned(),
+                    seats: 5,
+                })
+            })
+            .await
+            .unwrap();
+
+            assert_eq!(plan.seats, 5);
+            assert_eq!(cache::get::<PlanV2>("plan").await.unwrap(), Some(plan), "and replaced");
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn flexible_values_cached_as_another_type_are_computed_again() {
+    app()
+        .scope(async {
+            let window = (Duration::from_secs(5), Duration::from_secs(10));
+            cache::flexible("stats", window, || async { Ok("old shape".to_owned()) })
+                .await
+                .unwrap();
+
+            let stats = cache::flexible("stats", window, || async { Ok(42_u32) }).await.unwrap();
+
+            assert_eq!(stats, 42);
+        })
+        .await;
+}

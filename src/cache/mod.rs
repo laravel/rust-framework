@@ -201,6 +201,10 @@ impl Cache {
     /// within one process; for values that processes or servers mustn't
     /// compute together, use [`flexible`](Cache::flexible) or a [lock](Cache::lock).
     ///
+    /// A cached value that isn't a `T`, such as one cached before the type
+    /// changed, is computed again and replaced, with a warning, rather than
+    /// failing every call until it expires. [`get`](Cache::get) still fails.
+    ///
     /// # Errors
     ///
     /// Fails with `compute`'s error, or when the store fails.
@@ -210,12 +214,12 @@ impl Cache {
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<T>>,
     {
-        if let Some(value) = self.get(key).await? {
+        if let Some(value) = self.remembered(key).await? {
             return Ok(value);
         }
         let leader = self.flights.join(key).await;
         if leader.is_none()
-            && let Some(value) = self.get(key).await?
+            && let Some(value) = self.remembered(key).await?
         {
             return Ok(value);
         }
@@ -239,12 +243,12 @@ impl Cache {
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<T>>,
     {
-        if let Some(value) = self.get(key).await? {
+        if let Some(value) = self.remembered(key).await? {
             return Ok(value);
         }
         let leader = self.flights.join(key).await;
         if leader.is_none()
-            && let Some(value) = self.get(key).await?
+            && let Some(value) = self.remembered(key).await?
         {
             return Ok(value);
         }
@@ -386,10 +390,11 @@ impl Cache {
         let mut values = self.store.many(&[key, &created_key]).await?.into_iter();
         let (value, created) = (values.next().flatten(), values.next().flatten());
 
+        let value = value.and_then(|value| decode_or_miss(key, &value));
         let (Some(value), Some(created)) = (value, created.as_deref().and_then(parse_integer::<u64>)) else {
             let leader = self.flights.join(key).await;
             if leader.is_none()
-                && let Some(value) = self.get(key).await?
+                && let Some(value) = self.remembered(key).await?
             {
                 return Ok(value);
             }
@@ -400,7 +405,6 @@ impl Cache {
             drop(leader);
             return Ok(value);
         };
-        let value = decode(key, &value)?;
 
         if created.saturating_add(fresh.as_secs()) > unix_now() {
             return Ok(value);
@@ -437,6 +441,14 @@ impl Cache {
         Ok(value)
     }
 
+    /// The value at a key, for computing it when it's missing: a value
+    /// that isn't a `T`, such as one cached before the type changed, is
+    /// missing too, so it's computed again and replaced rather than failing
+    /// every caller until it expires.
+    async fn remembered<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
+        Ok(self.store.get(key).await?.and_then(|value| decode_or_miss(key, &value)))
+    }
+
     async fn put_flexible(&self, key: &str, created_key: &str, value: Vec<u8>, stale: Duration) -> Result<()> {
         if stale.is_zero() {
             return Ok(());
@@ -456,6 +468,17 @@ fn unix_now() -> u64 {
     crate::clock::system_now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs())
+}
+
+/// A cached value as a `T`, or `None`, with a warning, when it isn't one.
+fn decode_or_miss<T: DeserializeOwned>(key: &str, value: &[u8]) -> Option<T> {
+    match decode(key, value) {
+        Ok(value) => Some(value),
+        Err(error) => {
+            tracing::warn!(%error, "recomputing a cached value that can't be read");
+            None
+        }
+    }
 }
 
 /// An integer kept as its ASCII digits, as counters and timestamps are.
