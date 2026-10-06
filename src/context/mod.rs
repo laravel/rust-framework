@@ -101,6 +101,8 @@ pub(crate) struct Shared {
     pub(crate) shutdown: Shutdown,
     pub(crate) clock: Clock,
     pub(crate) caches: crate::cache::Stores,
+    #[cfg(feature = "redis")]
+    pub(crate) redis: crate::redis::Connections,
 }
 
 /// What only a request's context has.
@@ -274,7 +276,18 @@ impl Context {
 
     /// A cache store, created when it's first used.
     pub(crate) fn cache(&self, driver: crate::config::cache::Driver) -> crate::cache::Cache {
-        self.0.app.caches.get(driver, &self.0.app.config)
+        self.0.app.caches.get(
+            driver,
+            &self.0.app.config,
+            #[cfg(feature = "redis")]
+            &self.0.app.redis,
+        )
+    }
+
+    /// The application's Redis connections.
+    #[cfg(feature = "redis")]
+    pub(crate) fn redis(&self) -> &crate::redis::Connections {
+        &self.0.app.redis
     }
 
     pub(crate) fn config(&self) -> &Arc<Config> {
@@ -392,6 +405,8 @@ impl Shared {
             shutdown: Shutdown::new(),
             clock: Clock::default(),
             caches: crate::cache::Stores::default(),
+            #[cfg(feature = "redis")]
+            redis: crate::redis::Connections::from_config(&config),
             config,
         })
     }

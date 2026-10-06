@@ -561,6 +561,9 @@ impl ApplicationBuilder {
         )
         .map_err(StartupError::Routes)?;
 
+        #[cfg(feature = "redis")]
+        let redis = crate::redis::Connections::from_config(&config);
+
         let shared = Arc::new(Shared {
             commands,
             routes: Arc::new(table),
@@ -573,6 +576,8 @@ impl ApplicationBuilder {
             shutdown: Shutdown::new(),
             clock: Clock::default(),
             caches: crate::cache::Stores::default(),
+            #[cfg(feature = "redis")]
+            redis,
         });
         let router = middleware.global.apply_to_router(router);
         let kernel = Kernel {

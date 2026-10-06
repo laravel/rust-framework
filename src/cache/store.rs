@@ -193,6 +193,20 @@ pub trait Store: Send + Sync + 'static {
     /// Fails when the store can't be written.
     fn forget(&self, key: &str) -> impl Future<Output = Result<bool>> + Send;
 
+    /// Take the value at a key: read it and remove it. The default reads
+    /// and then removes, which isn't atomic. Redis does both in `GETDEL`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the store can't be written.
+    fn pull(&self, key: &str) -> impl Future<Output = Result<Option<Vec<u8>>>> + Send {
+        async move {
+            let value = self.get(key).await?;
+            self.forget(key).await?;
+            Ok(value)
+        }
+    }
+
     /// Remove every value in the store, including those of anything else
     /// sharing it. Locks aren't values: they're left as they are.
     ///
@@ -285,6 +299,7 @@ pub(super) trait ErasedStore: Send + Sync {
     fn decrement<'a>(&'a self, key: &'a str, by: i64) -> BoxFuture<'a, Result<i64>>;
     fn touch<'a>(&'a self, key: &'a str, ttl: Duration) -> BoxFuture<'a, Result<bool>>;
     fn forget<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<bool>>;
+    fn pull<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Vec<u8>>>>;
     fn flush(&self) -> BoxFuture<'_, Result<bool>>;
     fn acquire_lock<'a>(&'a self, name: &'a str, owner: &'a str, ttl: Option<Duration>) -> BoxFuture<'a, Result<bool>>;
     fn release_lock<'a>(&'a self, name: &'a str, owner: &'a str) -> BoxFuture<'a, Result<bool>>;
@@ -334,6 +349,10 @@ impl<S: Store> ErasedStore for S {
 
     fn forget<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<bool>> {
         Box::pin(Store::forget(self, key))
+    }
+
+    fn pull<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Vec<u8>>>> {
+        Box::pin(Store::pull(self, key))
     }
 
     fn flush(&self) -> BoxFuture<'_, Result<bool>> {

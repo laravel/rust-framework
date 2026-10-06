@@ -34,6 +34,8 @@ mod env;
 #[cfg(feature = "inertia")]
 pub mod inertia;
 pub mod logging;
+#[cfg(feature = "redis")]
+pub mod redis;
 mod section;
 pub mod server;
 pub mod session;
@@ -82,6 +84,9 @@ pub struct Config {
     pub session: Session,
     /// The cache.
     pub cache: Cache,
+    /// Redis connections, for the cache and [`laravel::redis`](crate::redis).
+    #[cfg(feature = "redis")]
+    pub redis: redis::Redis,
     /// Cross-origin resource sharing, for the paths that allow it.
     pub cors: Cors,
     /// Inertia.
@@ -105,6 +110,8 @@ impl Config {
             app: App::from_env(env),
             session: Session::from_env(env),
             cache: Cache::from_env(env),
+            #[cfg(feature = "redis")]
+            redis: redis::Redis::from_env(env),
             cors: Cors::default(),
             #[cfg(feature = "inertia")]
             inertia: Inertia::from_env(env),

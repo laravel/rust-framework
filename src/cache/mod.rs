@@ -29,6 +29,8 @@ pub(crate) mod commands;
 mod file;
 mod flight;
 mod lock;
+#[cfg(feature = "redis")]
+mod redis;
 mod store;
 mod ttl;
 
@@ -260,15 +262,21 @@ impl Cache {
         Ok(value)
     }
 
-    /// The value at a key, forgetting it.
+    /// The value at a key, removing it.
+    ///
+    /// The value is removed before it's decoded, so one that isn't a `T`
+    /// is still gone. [`get`](Cache::get) fails and leaves it. On Redis the
+    /// removal is one `GETDEL`: a failed decode doesn't put the value back.
     ///
     /// # Errors
     ///
     /// Fails when the store fails, or the value isn't a `T`.
     pub async fn pull<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
-        let value = self.get(key).await?;
-        self.store.forget(key).await?;
-        Ok(value)
+        let Some(value) = self.store.pull(key).await? else {
+            return Ok(None);
+        };
+
+        decode(key, &value).map(Some)
     }
 
     /// Remove the value at a key. Returns whether there was one.
@@ -504,16 +512,31 @@ pub(crate) struct Stores {
     array: OnceLock<Cache>,
     file: OnceLock<Cache>,
     null: OnceLock<Cache>,
+    #[cfg(feature = "redis")]
+    redis: OnceLock<Cache>,
 }
 
 impl Stores {
-    pub(crate) fn get(&self, driver: Driver, config: &Config) -> Cache {
+    pub(crate) fn get(
+        &self,
+        driver: Driver,
+        config: &Config,
+        #[cfg(feature = "redis")] connections: &crate::redis::Connections,
+    ) -> Cache {
         match driver {
             Driver::Array => self.array.get_or_init(|| Cache::new(ArrayStore::default())),
             Driver::File => self
                 .file
                 .get_or_init(|| Cache::new(FileStore::new(config.app.base_path.join(&config.cache.path)))),
             Driver::Null => self.null.get_or_init(|| Cache::new(NullStore)),
+            #[cfg(feature = "redis")]
+            Driver::Redis => self.redis.get_or_init(|| {
+                Cache::new(redis::RedisStore::new(
+                    &config.cache.prefix,
+                    &config.cache.redis,
+                    connections,
+                ))
+            }),
         }
         .clone()
     }

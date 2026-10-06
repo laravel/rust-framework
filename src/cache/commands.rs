@@ -21,7 +21,7 @@ impl ServiceProvider for CacheServiceProvider {
 #[derive(clap::Parser)]
 #[command(name = "cache:clear")]
 struct Clear {
-    /// The store to clear: array, file or null (defaults to CACHE_STORE).
+    /// The store to clear (defaults to CACHE_STORE).
     store: Option<Driver>,
 }
 
@@ -40,7 +40,7 @@ impl Clear {
 struct Forget {
     /// The key to remove.
     key: String,
-    /// The store to remove it from: array, file or null (defaults to CACHE_STORE).
+    /// The store to remove it from (defaults to CACHE_STORE).
     store: Option<Driver>,
 }
 

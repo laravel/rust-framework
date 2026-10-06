@@ -61,6 +61,8 @@ pub mod http;
 pub mod inertia;
 pub mod prelude;
 pub mod rate_limiter;
+#[cfg(feature = "redis")]
+pub mod redis;
 pub mod routing;
 pub mod session;
 pub mod stream;

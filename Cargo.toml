@@ -18,6 +18,8 @@ default = ["inertia", "minijinja"]
 inertia = ["dep:inertia-omega"]
 ## The built-in view engine: MiniJinja, for `.html` views in Jinja's syntax.
 minijinja = ["dep:minijinja"]
+## Redis and Valkey: the cache store and `laravel::redis`.
+redis = ["dep:redis", "dep:rustls"]
 
 [dependencies]
 aes = "0.9"
@@ -57,7 +59,9 @@ minijinja = { version = "2", optional = true, features = ["loader", "json", "url
 laravel-omega-macros = { path = "macros", version = "0.1.0" }
 num-bigint = "0.5"
 percent-encoding = "2"
+redis = { version = "1.7", default-features = false, features = ["tokio-comp", "connection-manager", "tokio-rustls-comp", "script"], optional = true }
 regex = "1"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 serde_urlencoded = "0.7"
