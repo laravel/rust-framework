@@ -26,6 +26,7 @@
 
 mod array;
 mod file;
+mod flight;
 mod lock;
 mod store;
 mod ttl;
@@ -39,6 +40,7 @@ use serde::de::DeserializeOwned;
 
 pub use self::array::ArrayStore;
 pub use self::file::FileStore;
+use self::flight::Flights;
 pub use self::lock::{Lock, LockTimeout};
 use self::store::ErasedStore;
 pub use self::store::{NotAnInteger, NullStore, Overflow, Store};
@@ -59,6 +61,7 @@ const FLEXIBLE_PREFIX: &str = "illuminate:cache:flexible";
 #[derive(Clone)]
 pub struct Cache {
     store: Arc<dyn ErasedStore>,
+    flights: Arc<Flights>,
 }
 
 impl std::fmt::Debug for Cache {
@@ -70,7 +73,10 @@ impl std::fmt::Debug for Cache {
 impl Cache {
     /// A cache over a store.
     pub fn new(store: impl Store) -> Self {
-        Self { store: Arc::new(store) }
+        Self {
+            store: Arc::new(store),
+            flights: Arc::default(),
+        }
     }
 
     /// The value at a key, or `None` when it's missing or expired.
@@ -188,6 +194,13 @@ impl Cache {
     /// The value at a key or, when it's missing, the value `compute`
     /// returns, kept for a time.
     ///
+    /// Calls that miss the same key at the same time, such as a burst of
+    /// requests just after it expires, share one computation: the first
+    /// computes the value, and the rest wait and read it. Each computes its
+    /// own only when the first fails or the store keeps nothing. That's
+    /// within one process; for values that processes or servers mustn't
+    /// compute together, use [`flexible`](Cache::flexible) or a [lock](Cache::lock).
+    ///
     /// # Errors
     ///
     /// Fails with `compute`'s error, or when the store fails.
@@ -200,14 +213,22 @@ impl Cache {
         if let Some(value) = self.get(key).await? {
             return Ok(value);
         }
+        let leader = self.flights.join(key).await;
+        if leader.is_none()
+            && let Some(value) = self.get(key).await?
+        {
+            return Ok(value);
+        }
 
         let value = compute().await?;
         self.put(key, &value, ttl).await?;
+        drop(leader);
         Ok(value)
     }
 
     /// The value at a key or, when it's missing, the value `compute`
-    /// returns, kept until it's forgotten.
+    /// returns, kept until it's forgotten. Calls that miss at the same time
+    /// share one computation, as with [`remember`](Cache::remember).
     ///
     /// # Errors
     ///
@@ -221,9 +242,16 @@ impl Cache {
         if let Some(value) = self.get(key).await? {
             return Ok(value);
         }
+        let leader = self.flights.join(key).await;
+        if leader.is_none()
+            && let Some(value) = self.get(key).await?
+        {
+            return Ok(value);
+        }
 
         let value = compute().await?;
         self.forever(key, &value).await?;
+        drop(leader);
         Ok(value)
     }
 
@@ -349,9 +377,17 @@ impl Cache {
         let (value, created) = (values.next().flatten(), values.next().flatten());
 
         let (Some(value), Some(created)) = (value, created.and_then(|created| created.parse::<u64>().ok())) else {
+            let leader = self.flights.join(key).await;
+            if leader.is_none()
+                && let Some(value) = self.get(key).await?
+            {
+                return Ok(value);
+            }
+
             let value = compute().await?;
             self.put_flexible(key, &created_key, serde_json::to_string(&value)?, stale)
                 .await?;
+            drop(leader);
             return Ok(value);
         };
         let value = decode(key, &value)?;

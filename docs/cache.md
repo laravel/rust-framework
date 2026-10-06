@@ -134,7 +134,9 @@ laravel::cache::touch("visits", 10.minutes()).await?;
 <a name="remembering-values"></a>
 ## Remembering Values
 
-`remember` returns the value at a key or, when it is missing, calls your closure, stores what it returns, and gives you that. The closure returns a `Result`. Two requests that miss the same key at the same moment can both run the closure. When that matters, take a [lock](#atomic-locks) around the work:
+`remember` returns the value at a key or, when it is missing, calls your closure, stores what it returns, and gives you that. The closure returns a `Result`.
+
+Requests that miss the same key at the same moment, such as a burst just after it expires, share one computation: the first runs the closure, and the rest wait for it and read what it stored. If it fails, or the store keeps nothing, each runs its own closure. This happens within one process. Several processes or servers can still compute the same value at once; for a value that's expensive everywhere, use [`flexible`](#stale-while-revalidate), or take a [lock](#atomic-locks) around the work:
 
 ```rust
 let users = laravel::cache::remember("users.count", 10.minutes(), || async {

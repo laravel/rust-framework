@@ -537,3 +537,83 @@ async fn a_failed_background_refresh_doesnt_stop_later_ones() {
         "the lock expired, so it refreshed again"
     );
 }
+
+/// Remember `key` from `callers` at once, each computing after `delay` with
+/// `compute`, and count the computations.
+async fn remember_at_once(
+    callers: usize,
+    delay: Duration,
+    compute: impl Fn(usize) -> laravel::Result<usize> + Copy,
+) -> (Vec<laravel::Result<usize>>, usize) {
+    let calls = AtomicUsize::new(0);
+    let results = futures_util::future::join_all((0..callers).map(|_| {
+        cache::remember("hot", MINUTE, || async {
+            let call = calls.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(delay).await;
+            compute(call)
+        })
+    }))
+    .await;
+
+    (results, calls.load(Ordering::SeqCst))
+}
+
+#[tokio::test]
+async fn callers_missing_a_key_at_once_share_one_computation() {
+    app()
+        .scope(async {
+            let (results, calls) = remember_at_once(50, Duration::from_millis(20), Ok).await;
+
+            assert_eq!(calls, 1);
+            assert!(results.into_iter().all(|result| result.unwrap() == 0));
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn when_the_first_computation_fails_the_others_compute_their_own() {
+    app()
+        .scope(async {
+            let (results, calls) = remember_at_once(5, Duration::from_millis(20), |call| {
+                if call == 0 { Err(laravel::abort(503)) } else { Ok(call) }
+            })
+            .await;
+
+            assert_eq!(results.iter().filter(|result| result.is_err()).count(), 1);
+            assert_eq!(calls, 5, "the rest ran their own, rather than wait on each other");
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn a_cancelled_computation_doesnt_hold_up_later_ones() {
+    app()
+        .scope(async {
+            let stuck = cache::remember("hot", MINUTE, || async {
+                std::future::pending::<()>().await;
+                Ok(0)
+            });
+            assert!(tokio::time::timeout(Duration::from_millis(20), stuck).await.is_err());
+
+            let (results, calls) = remember_at_once(10, Duration::from_millis(20), Ok).await;
+            assert_eq!(calls, 1, "the next callers share a computation again");
+            assert!(results.into_iter().all(|result| result.is_ok()));
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn without_a_store_computations_run_side_by_side() {
+    let app = Application::configure()
+        .with_config(|config, _| config.cache.store = Driver::Null)
+        .create();
+
+    app.scope(async {
+        let started = std::time::Instant::now();
+        let (_, calls) = remember_at_once(10, Duration::from_millis(100), Ok).await;
+
+        assert_eq!(calls, 10);
+        assert!(started.elapsed() < Duration::from_millis(500), "not one after another");
+    })
+    .await;
+}
