@@ -335,19 +335,21 @@ let extension = avatar.extension();             // Some("png")
 <a name="keeping-uploaded-files"></a>
 ### Keeping Uploaded Files
 
-An upload is written to a temporary file as it arrives, rather than kept in memory, and the temporary file is deleted when the request is done with it. Temporary files are in the system's temporary directory, as PHP's are (`TMPDIR` changes it); in some containers that directory is kept in memory, so give it room for your largest uploads. Read it with `bytes`, or from its `path`, and copy it wherever you'd like to keep it:
+An upload is written to a temporary file as it arrives, rather than kept in memory, and the temporary file is deleted when the request is done with it. Temporary files are in the system's temporary directory, as PHP's are (`TMPDIR` changes it); in some containers that directory is kept in memory, so give it room for your largest uploads.
+
+To keep an upload, store it on one of your application's [disks](filesystem.md). `store` keeps it in a directory on the default disk, named by 40 random letters and digits and the extension for its contents, and returns its path:
 
 ```rust
-let directory = laravel::config().app.storage_path("app/avatars");
-tokio::fs::create_dir_all(&directory).await?;
-let path = directory.join(format!("{}.png", user.id));
-tokio::fs::copy(avatar.path(), &path).await?;
+let path = avatar.store("avatars").await?; // avatars/AbC...xyz.png
 ```
 
-Name the copy yourself, as above, rather than with `client_name`.
+To choose the name, use `store_as`, and name it yourself rather than with `client_name`:
 
-> [!NOTE]
-> PHP Laravel's `store` and `storeAs`, which save files to a filesystem disk, aren't here yet.
+```rust
+let path = avatar.store_as("avatars", &format!("{}.png", user.id)).await?;
+```
+
+To store it on another disk, use the disk's `put_file` or `put_file_as`, as in `storage::disk("public").put_file("avatars", avatar)`. See [File Uploads](filesystem.md#file-uploads).
 
 <a name="input-in-middleware"></a>
 ## Input in Middleware

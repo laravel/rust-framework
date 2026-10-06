@@ -56,6 +56,7 @@ impl ServiceProvider for InspireServiceProvider {
     fn routes(&self, routing: &mut Routing, config: &Config) { /* ... */ }
     fn middleware(&self, middleware: &mut MiddlewareConfig, config: &Config) { /* ... */ }
     fn views(&self, views: &mut ViewConfig, config: &Config) { /* ... */ }
+    fn disks(&self, disks: &mut laravel::storage::Disks, config: &Config) { /* ... */ }
     fn logging(&self, logging: &mut LogLayers, config: &Config) { /* ... */ }
     fn exceptions(&self, exceptions: &mut Exceptions, config: &Config) { /* ... */ }
     fn commands(&self, commands: &mut laravel::console::Commands, config: &Config) { /* ... */ }

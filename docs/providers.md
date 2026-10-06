@@ -7,6 +7,7 @@
     - [The Boot Method](#the-boot-method)
     - [The Routes and Middleware Methods](#the-routes-and-middleware-methods)
     - [The Views Method](#the-views-method)
+    - [The Disks Method](#the-disks-method)
     - [The Logging Method](#the-logging-method)
     - [The Exceptions Method](#the-exceptions-method)
     - [The Commands Method](#the-commands-method)
@@ -113,6 +114,19 @@ fn views(&self, views: &mut ViewConfig, _config: &Config) {
 
 See [Views](views.md) for engine registration and shared data.
 
+<a name="the-disks-method"></a>
+### The Disks Method
+
+The `disks` hook adds [disks](filesystem.md) to the application, such as those of a package's own [filesystem](filesystem.md#custom-filesystems), usually from its config section. The application's disks from `config.filesystems` are added first, so a disk here replaces one by the same name:
+
+```rust
+use laravel::storage::Disks;
+
+fn disks(&self, disks: &mut Disks, config: &Config) {
+    disks.add("s3", S3::new(&config.section::<S3Config>().bucket));
+}
+```
+
 <a name="the-logging-method"></a>
 ### The Logging Method
 
@@ -182,6 +196,7 @@ PHP Laravel applications start with an `AppServiceProvider`. Laravel Omega appli
 | `routes` | `with_routing` |
 | `middleware` | `with_middleware` |
 | `views` | `with_views` |
+| `disks` | `with_disks` |
 | `logging` | `with_logging` |
 | `exceptions` | `with_exceptions` |
 | `commands` | `with_commands` |
@@ -212,9 +227,10 @@ Providers run in the order they're added, one hook at a time:
 3. Every provider's `middleware`, then the application's `with_middleware`.
 4. Every provider's `routes`, then the application's `with_routing`.
 5. Every provider's `views`, then the application's `with_views`.
-6. Every provider's `logging`, then the application's `with_logging`.
-7. Every provider's `exceptions`, then the application's `with_exceptions`.
-8. Every provider's `commands`, then the application's `with_commands`.
-9. When the application boots: every service is built, then every provider's `boot` runs, then the application's `booted` callbacks.
+6. Every provider's `disks`, then the application's `with_disks`.
+7. Every provider's `logging`, then the application's `with_logging`.
+8. Every provider's `exceptions`, then the application's `with_exceptions`.
+9. Every provider's `commands`, then the application's `with_commands`.
+10. When the application boots: every service is built, then every provider's `boot` runs, then the application's `booted` callbacks.
 
 The [example package](../../laravel-omega-package/README.md) shows configuration, services, routes, middleware and embedded views in use, with tests from outside the framework. See [Package Development](packages.md) for the full set of hooks.

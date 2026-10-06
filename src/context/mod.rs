@@ -100,6 +100,7 @@ pub(crate) struct Shared {
     pub(crate) exceptions: Arc<ExceptionHandler>,
     pub(crate) shutdown: Shutdown,
     pub(crate) clock: Clock,
+    pub(crate) storage: crate::storage::Storage,
 }
 
 /// What only a request's context has.
@@ -313,6 +314,11 @@ impl Context {
         Ok(self.0.app.encrypter.get()?)
     }
 
+    /// The application's disks.
+    pub(crate) fn storage(&self) -> &crate::storage::Storage {
+        &self.0.app.storage
+    }
+
     /// The application's services, once booted.
     pub(crate) fn services(&self) -> Option<&Services> {
         self.0.app.boot.get().map(AsRef::as_ref)
@@ -348,6 +354,11 @@ impl Shared {
             exceptions: Arc::new(ExceptionHandler::new(crate::exceptions::Exceptions::default(), false)),
             shutdown: Shutdown::new(),
             clock: Clock::default(),
+            storage: crate::storage::Storage::new(
+                &config.filesystems.default,
+                crate::storage::Disks::from_config(&config),
+            )
+            .expect("the default disk is configured"),
             config,
         })
     }

@@ -264,6 +264,11 @@ See [HTTP Tests](testing.md).
 | `php artisan serve` | `cargo run`, which stops gracefully on `SIGTERM` |
 | `php artisan route:list` | `cargo run -- route:list` |
 | `php artisan key:generate` | `cargo run -- key:generate` |
+| `php artisan storage:link` | `cargo run -- storage:link` |
+| `Storage::disk('public')->put(...)` | `storage::disk("public").put(..).await?` |
+| `Storage::get('file.txt')` | `storage::default_disk().get("file.txt").await?`, an `Option` |
+| `$request->file('avatar')->store('avatars')` | `request.file("avatar").or_abort(422)?.store("avatars").await?` |
+| `Storage::extend('s3', ...)` | `disks.add("s3", S3::new(..))` in a provider's `disks` hook |
 | Command `$signature` | A `clap::Parser` struct with typed arguments and options |
 | Command `$description` | A doc comment on the command struct, or `#[command(about = "...")]` |
 | `handle(Mailer $mailer)` | An async `handle` method with `Inject<Mailer>`, adapted by `#[laravel::console::command]` |
@@ -352,6 +357,7 @@ See [HTTP Tests](testing.md).
 | `$this->withServerVariables(['REMOTE_ADDR' => '10.0.0.1'])` | `.with_ip([10, 0, 0, 1])` |
 | `now()` | `laravel::now()`, a `laravel::time::Zoned`: see [Dates and Time](time.md) |
 | `$this->travel(5)->minutes()`, `travelTo`, `freezeTime`, `travelBack` | `app.travel(5.minutes())`, `travel_to`, `freeze_time`, `travel_back` |
+| `Storage::fake('public')`, `assertExists` | `app.fake_storage("public")`, `assert_exists` |
 | `$this->withSession([...])`, `assertSessionHas`, `assertSessionMissing` | `.with_session(json!({ .. }))`, `assert_session_has(key, value)`, `assert_session_missing` |
 | `dd($value)` | `dbg!(value)` |
 
@@ -395,7 +401,7 @@ Laravel Omega isn't a copy of PHP Laravel: it aims to feel like it, with the sam
 
 | PHP Laravel | Laravel Omega |
 | --- | --- |
-| `$file->store('avatars')` saves an upload to a disk | Not yet: copy the file from its `path` |
+| `$file->store('avatars', 's3')` stores on any disk | `store` and `store_as` use the default disk; use `storage::disk("s3").put_file(..)` for another |
 | Invalid input in a form redirects back with its errors and old input | It's a `422` page, until `Valid<T>` arrives; JSON requests get the same `422` JSON as PHP Laravel's |
 | A body that isn't valid JSON is ignored | It's a `400`; `application/json` and `+json` media types are parsed as JSON |
 | A JSON body that's a list or a single value is input, keyed `0`, `1`, … | It isn't input: read it with `request.json::<T>()?` |
@@ -489,6 +495,20 @@ Laravel Omega isn't a copy of PHP Laravel: it aims to feel like it, with the sam
 | `route:list` sorts by URI, filters with `--action`, `--method`, `--name` and more | Routes are listed in order, filtered with `--handler` and `--path` |
 | `serve` tries the next port when one is taken | It fails |
 | `confirm` defaults to declining | Every prompt needs an explicit default when interaction is disabled, including confirmations |
+
+<a name="differs-storage"></a>
+### File Storage
+
+| PHP Laravel | Laravel Omega |
+| --- | --- |
+| Failures return `false` or `null`, unless a disk sets `throw` | Every operation returns a `Result`; only a missing file is `None`, from `get` and `json` |
+| `json()` of invalid JSON is `null` | It's an error |
+| `move` | `rename`, since `move` is a keyword |
+| `url()` on a disk without a `url` is `/storage/...`; paths aren't encoded | It's an error; each path segment is encoded |
+| The `local` disk's files take the `umask`'s permissions, and only its directories are private | Its files are private too: `0600` |
+| `Storage::fake` empties `storage/framework/testing/disks/{disk}`, and drops the disk's URL | Each fake has a temporary directory of its own, and keeps the disk's URL and visibility |
+| Asking for a disk that isn't configured throws | It panics, naming the disk; a `FILESYSTEM_DISK` that isn't a disk stops the application from starting |
+| `temporaryUrl`, `serve`, `append`, `prepend`, streams, `checksum` and `copyToDisk` | Not yet |
 
 <a name="differs-services"></a>
 ### Services, `once` and Testing

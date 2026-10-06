@@ -29,6 +29,7 @@ use crate::exceptions::{ExceptionHandler, Exceptions, ResponseBoundary};
 use crate::http::MiddlewareConfig;
 use crate::routing::assets::Assets;
 use crate::routing::{Group, RouteFiles, RouteTable, Router, join, table};
+use crate::storage::{Disks, Storage};
 use crate::view::ViewConfig;
 
 /// A Laravel Omega application.
@@ -79,6 +80,7 @@ impl Application {
             middleware: Vec::new(),
             logging: Vec::new(),
             views: Vec::new(),
+            disks: Vec::new(),
             services: Vec::new(),
             booted: Vec::new(),
             providers: Providers::default(),
@@ -186,6 +188,11 @@ impl Application {
         &self.shared.clock
     }
 
+    /// The application's disks, which tests may fake.
+    pub(crate) fn storage(&self) -> &Storage {
+        &self.shared.storage
+    }
+
     /// Begin to stop, as the server does on a signal.
     #[cfg(test)]
     pub(crate) fn begin_shutdown(&self) {
@@ -229,6 +236,7 @@ type LoggingFile = Box<dyn FnOnce(&mut LogLayers, &Config)>;
 type ServicesFile = Box<dyn FnOnce(&mut Registrar)>;
 type ExceptionsFile = Box<dyn FnOnce(&mut Exceptions, &Config)>;
 type ViewsFile = Box<dyn FnOnce(&mut ViewConfig, &Config)>;
+type DisksFile = Box<dyn FnOnce(&mut Disks, &Config)>;
 type CommandsFile = Box<dyn FnOnce(&mut Commands, &Config)>;
 
 /// Configures an [`Application`].
@@ -239,6 +247,7 @@ pub struct ApplicationBuilder {
     middleware: Vec<MiddlewareFile>,
     logging: Vec<LoggingFile>,
     views: Vec<ViewsFile>,
+    disks: Vec<DisksFile>,
     services: Vec<ServicesFile>,
     booted: Vec<boot::Booted>,
     providers: Providers,
@@ -366,6 +375,14 @@ impl ApplicationBuilder {
         self
     }
 
+    /// Add disks, such as a package's S3 driver's, or replace those in
+    /// [`config.filesystems`](crate::config::Filesystems). Runs after every
+    /// service provider's [`disks`](ServiceProvider::disks) hook.
+    pub fn with_disks(mut self, configure: impl FnOnce(&mut Disks, &Config) + 'static) -> Self {
+        self.disks.push(Box::new(configure));
+        self
+    }
+
     /// Configure how errors are reported and rendered. Runs after every
     /// service provider's `exceptions`, with the final config, so its
     /// statuses and renderers replace a package's.
@@ -480,6 +497,15 @@ impl ApplicationBuilder {
         }
         let views = views.build(&config);
 
+        let mut disks = Disks::from_config(&config);
+        for provider in self.providers.iter() {
+            provider.provider.disks(&mut disks, &config);
+        }
+        for configure in self.disks {
+            configure(&mut disks, &config);
+        }
+        let storage = Storage::new(&config.filesystems.default, disks).map_err(StartupError::DefaultDisk)?;
+
         let mut log_layers = LogLayers::default();
         for provider in self.providers.iter() {
             provider.provider.logging(&mut log_layers, &config);
@@ -545,6 +571,7 @@ impl ApplicationBuilder {
             exceptions: handler,
             shutdown: Shutdown::new(),
             clock: Clock::default(),
+            storage,
         });
         let router = middleware.global.apply_to_router(router);
         let kernel = Kernel {
@@ -581,6 +608,9 @@ pub enum StartupError {
     /// Routes are invalid, such as two for the same method and URI.
     #[error("The application's routes are invalid:\n  - {}", .0.join("\n  - "))]
     Routes(Vec<String>),
+    /// `FILESYSTEM_DISK` names a disk the application doesn't have.
+    #[error("The default disk, `{0}`, isn't one of the application's disks: check FILESYSTEM_DISK")]
+    DefaultDisk(String),
     /// Two log channels write to the same destination, such as `stderr`.
     #[error("The `{0}` log channel is listed twice: each destination may have one channel")]
     DuplicateLogChannel(&'static str),

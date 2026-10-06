@@ -98,6 +98,52 @@ impl UploadedFile {
     pub async fn bytes(&self) -> std::io::Result<Vec<u8>> {
         tokio::fs::read(&self.path).await
     }
+
+    /// Store the file in a directory on the [default disk](crate::storage::default_disk),
+    /// named by 40 random letters and digits and the extension for its
+    /// content, and return its path, such as `avatars/AbC...xyz.png`.
+    ///
+    /// ```no_run
+    /// use laravel::{OrAbort, Request};
+    ///
+    /// async fn update_avatar(request: Request) -> laravel::Result<String> {
+    ///     request.file("avatar").or_abort(422)?.store("avatars").await
+    /// }
+    /// ```
+    ///
+    /// To store it on another disk, use [`Disk::put_file`](crate::storage::Disk::put_file).
+    ///
+    /// # Errors
+    ///
+    /// Fails for an invalid directory, or when the file can't be written.
+    ///
+    /// # Panics
+    ///
+    /// Panics outside of the application: see [`Context`](crate::context::Context).
+    #[track_caller]
+    pub fn store(&self, directory: &str) -> impl Future<Output = Result<String>> + Send + '_ {
+        let disk = crate::storage::default_disk();
+        let directory = directory.to_owned();
+        async move { disk.put_file(&directory, self).await }
+    }
+
+    /// Store the file in a directory on the [default disk](crate::storage::default_disk),
+    /// by the given name, and return its path. The name is used as it is,
+    /// so don't take it from the user, as [`client_name`](Self::client_name) is.
+    ///
+    /// # Errors
+    ///
+    /// Fails for an invalid path, or when the file can't be written.
+    ///
+    /// # Panics
+    ///
+    /// Panics outside of the application: see [`Context`](crate::context::Context).
+    #[track_caller]
+    pub fn store_as(&self, directory: &str, name: &str) -> impl Future<Output = Result<String>> + Send + '_ {
+        let disk = crate::storage::default_disk();
+        let path = (directory.to_owned(), name.to_owned());
+        async move { disk.put_file_as(&path.0, self, &path.1).await }
+    }
 }
 
 impl fmt::Debug for UploadedFile {

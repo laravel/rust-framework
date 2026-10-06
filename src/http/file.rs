@@ -5,7 +5,7 @@ use std::fmt::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::response::{IntoResponse, Response};
 use http::{HeaderMap, HeaderValue, Method, header};
 use tower::ServiceExt;
@@ -38,6 +38,9 @@ use super::request::config_of;
 #[must_use = "a file does nothing unless it is returned"]
 pub struct File {
     path: PathBuf,
+    /// The file's contents, for a file that isn't on the local filesystem,
+    /// such as from a disk elsewhere: `path` only names it.
+    contents: Option<Bytes>,
     download: bool,
     name: Option<String>,
     content_type: Option<String>,
@@ -57,6 +60,7 @@ impl File {
     pub fn new(path: impl Into<PathBuf>) -> Self {
         Self {
             path: path.into(),
+            contents: None,
             download: false,
             name: None,
             content_type: None,
@@ -72,6 +76,20 @@ impl File {
             download: true,
             ..Self::new(path)
         }
+    }
+
+    /// A file that isn't on the local filesystem, by its contents and the
+    /// path that names it, such as one from a disk elsewhere.
+    pub(crate) fn contents(path: impl Into<PathBuf>, contents: Bytes) -> Self {
+        Self {
+            contents: Some(contents),
+            ..Self::new(path)
+        }
+    }
+
+    /// The same file, to download.
+    pub(crate) fn into_download(self) -> Self {
+        Self { download: true, ..self }
     }
 
     /// The name the browser gives the file, such as when saving it.
@@ -116,6 +134,10 @@ impl File {
             }
         }
 
+        if let Some(contents) = &self.contents {
+            return Some(self.serve_contents(contents.clone(), is_head));
+        }
+
         // Relative paths are in the application's base path; absolute ones replace it.
         let path = config_of(request.extensions()).app.base_path.join(&self.path);
 
@@ -147,6 +169,26 @@ impl File {
         }
 
         Some(response)
+    }
+
+    /// Serve a file's contents, which have no conditional or range support.
+    fn serve_contents(&self, contents: Bytes, is_head: bool) -> Response {
+        let content_type = self
+            .content_type
+            .clone()
+            .unwrap_or_else(|| mime_guess::from_path(&self.path).first_or_octet_stream().to_string());
+        let length = contents.len();
+        let mut response = Response::new(if is_head { Body::empty() } else { Body::from(contents) });
+
+        let headers = response.headers_mut();
+        if let Ok(content_type) = HeaderValue::try_from(content_type) {
+            headers.insert(header::CONTENT_TYPE, content_type);
+        }
+        headers.insert(header::CONTENT_LENGTH, HeaderValue::from(length));
+        if let Some(disposition) = self.disposition() {
+            headers.insert(header::CONTENT_DISPOSITION, disposition);
+        }
+        response
     }
 
     fn disposition(&self) -> Option<HeaderValue> {

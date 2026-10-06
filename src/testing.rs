@@ -20,8 +20,10 @@
 //! ```
 
 mod console;
+mod storage;
 
 pub use self::console::{MakesConsoleRequests, TestCommand, TestCommandResult};
+pub use self::storage::FakeDisk;
 
 use std::fmt::Write;
 use std::future::{Future, IntoFuture};

@@ -12,6 +12,7 @@ use crate::container::{Container, Registrar};
 use crate::error::Result;
 use crate::exceptions::Exceptions;
 use crate::http::MiddlewareConfig;
+use crate::storage::Disks;
 use crate::view::ViewConfig;
 
 /// Adds services, config, routes and middleware to an application: a
@@ -178,6 +179,45 @@ pub trait ServiceProvider: Send + Sync + 'static {
     /// ```
     fn views(&self, views: &mut ViewConfig, config: &Config) {
         let _ = (views, config);
+    }
+
+    /// Add disks to the application: a package's own, or those of a
+    /// [`Filesystem`](crate::storage::Filesystem) it provides, such as S3,
+    /// usually from its config section. The application's disks in
+    /// [`config.filesystems`](crate::config::Filesystems) are added first,
+    /// so a disk here replaces one by the same name.
+    ///
+    /// ```
+    /// # use laravel::storage::{Entry, Filesystem, Metadata, Visibility};
+    /// # use laravel::axum::body::Bytes;
+    /// # struct S3;
+    /// # impl S3 { fn new(bucket: &str) -> Self { S3 } }
+    /// # impl Filesystem for S3 {
+    /// #     async fn read(&self, _: &str) -> laravel::Result<Option<Bytes>> { Ok(None) }
+    /// #     async fn write(&self, _: &str, _: Bytes) -> laravel::Result<()> { Ok(()) }
+    /// #     async fn metadata(&self, _: &str) -> laravel::Result<Option<Metadata>> { Ok(None) }
+    /// #     async fn list(&self, _: &str, _: bool) -> laravel::Result<Vec<Entry>> { Ok(Vec::new()) }
+    /// #     async fn copy(&self, _: &str, _: &str) -> laravel::Result<()> { Ok(()) }
+    /// #     async fn delete(&self, _: &str) -> laravel::Result<()> { Ok(()) }
+    /// #     async fn make_directory(&self, _: &str) -> laravel::Result<()> { Ok(()) }
+    /// #     async fn delete_directory(&self, _: &str) -> laravel::Result<()> { Ok(()) }
+    /// #     async fn visibility(&self, _: &str) -> laravel::Result<Visibility> { Ok(Visibility::Private) }
+    /// #     async fn set_visibility(&self, _: &str, _: Visibility) -> laravel::Result<()> { Ok(()) }
+    /// # }
+    /// use laravel::config::Config;
+    /// use laravel::foundation::ServiceProvider;
+    /// use laravel::storage::Disks;
+    ///
+    /// struct S3ServiceProvider;
+    ///
+    /// impl ServiceProvider for S3ServiceProvider {
+    ///     fn disks(&self, disks: &mut Disks, config: &Config) {
+    ///         disks.add("s3", S3::new("my-bucket"));
+    ///     }
+    /// }
+    /// ```
+    fn disks(&self, disks: &mut Disks, config: &Config) {
+        let _ = (disks, config);
     }
 }
 

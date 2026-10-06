@@ -11,6 +11,7 @@
     - [Logging](#logging)
 - [Listing Routes](#listing-routes)
 - [Generating an Encryption Key](#generating-an-encryption-key)
+- [Linking Storage](#linking-storage)
 - [Serving the Application Yourself](#serving-the-application-yourself)
 
 <a name="introduction"></a>
@@ -398,6 +399,17 @@ cargo run -- key:generate
 ```
 
 If a key is already set, the command refuses to replace it, since everything encrypted with the old key, such as your users' sessions, would become unreadable. If you really mean to, pass `--force`. To print a new key without writing it anywhere, pass `--show`.
+
+<a name="linking-storage"></a>
+## Linking Storage
+
+The `storage:link` command makes the symbolic links in `config.filesystems.links`, so the [public disk](filesystem.md#the-public-disk)'s files are served from `public/storage`:
+
+```shell
+cargo run -- storage:link
+```
+
+Pass `--relative` for relative links, and `--force` to replace links that exist. A file or directory that isn't a link is never replaced. `storage:unlink` removes the links.
 
 <a name="serving-the-application-yourself"></a>
 ## Serving the Application Yourself

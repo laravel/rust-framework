@@ -57,6 +57,7 @@ The prelude brings in `Application`, `Request`, `Redirect`, `Router`, `Json`, `S
 
 - [Console](console.md)
 - [Dates and Time](time.md)
+- [File Storage](filesystem.md)
 - [Package Development](packages.md)
 
 ## Security

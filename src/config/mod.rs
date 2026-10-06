@@ -30,6 +30,7 @@ pub mod app;
 pub mod cors;
 pub(crate) mod dotenv;
 mod env;
+pub mod filesystems;
 #[cfg(feature = "inertia")]
 pub mod inertia;
 pub mod logging;
@@ -40,6 +41,7 @@ pub mod session;
 pub use self::app::App;
 pub use self::cors::Cors;
 pub use self::env::{Env, InvalidEnv};
+pub use self::filesystems::Filesystems;
 #[cfg(feature = "inertia")]
 pub use self::inertia::Inertia;
 pub use self::logging::Logging;
@@ -78,6 +80,8 @@ pub struct Config {
     pub session: Session,
     /// Cross-origin resource sharing, for the paths that allow it.
     pub cors: Cors,
+    /// File storage: the application's disks.
+    pub filesystems: Filesystems,
     /// Inertia.
     #[cfg(feature = "inertia")]
     pub inertia: Inertia,
@@ -99,6 +103,7 @@ impl Config {
             app: App::from_env(env),
             session: Session::from_env(env),
             cors: Cors::default(),
+            filesystems: Filesystems::from_env(env),
             #[cfg(feature = "inertia")]
             inertia: Inertia::from_env(env),
             logging: Logging::from_env(env),

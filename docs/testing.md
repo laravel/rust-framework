@@ -13,6 +13,7 @@
 - [Available Assertions](#available-assertions)
 - [Testing Errors](#testing-errors)
 - [Time Travel](#time-travel)
+- [Faking Storage](#faking-storage)
 - [Testing Without Requests](#testing-without-requests)
 - [Configuring Your Tests](#configuring-your-tests)
 
@@ -312,6 +313,24 @@ async fn invitations_expire_after_a_day(app: laravel::Application) {
 `travel` takes a span in any unit, including calendar units such as `1.month()`, counted in your application's timezone, or a `std::time::Duration`. As in PHP Laravel, time then stays where it traveled to: `travel_to(time)` travels to a date, such as a `Zoned` from `laravel::now()` or a `Timestamp`, `freeze_time()` stops time where it is, and `travel_back()` returns to the present. Each application has its own time, so tests running at the same time don't move each other's.
 
 Laravel Omega reads the time this way for signed URLs and sessions. Read it in your own code with [`laravel::now()`](time.md#the-current-time), rather than Jiff's `Zoned::now()` or `SystemTime::now()`, so your tests can move it too.
+
+<a name="faking-storage"></a>
+## Faking Storage
+
+To test what your application stores, such as an upload, replace the disk with a fake. `fake_storage` gives the application an empty disk in a temporary directory of its own, and returns it for assertions:
+
+```rust
+#[laravel::test]
+async fn avatars_can_be_uploaded(app: laravel::Application) {
+    let disk = app.fake_storage("public");
+
+    app.post("/avatar").attach("avatar", "me.png", png()).await.assert_ok();
+
+    disk.assert_count("avatars", 1);
+}
+```
+
+Each fake has a directory of its own, so tests running at the same time never see each other's files. See [File Storage](filesystem.md#testing) for its assertions.
 
 <a name="testing-without-requests"></a>
 ## Testing Without Requests

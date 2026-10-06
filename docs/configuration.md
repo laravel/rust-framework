@@ -225,6 +225,16 @@ See [Serving Your Application](console.md#serving-your-application).
 | `http_only` | `SESSION_HTTP_ONLY` | `true` |
 | `same_site` | `SESSION_SAME_SITE` | `lax` |
 
+**`config.filesystems`**
+
+| Field | Variable | Default |
+| --- | --- | --- |
+| `default` | `FILESYSTEM_DISK` | `local` |
+| `disks` | | `local`, in `storage/app/private`, and `public`, in `storage/app/public` at `APP_URL/storage` |
+| `links` | | `public/storage` to `storage/app/public` |
+
+See [File Storage](filesystem.md#configuration).
+
 **`config.logging`**: see [Logging](logging.md#configuration).
 
 **`config.cors`**: see [CORS](routing.md#cors).

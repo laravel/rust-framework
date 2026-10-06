@@ -58,6 +58,7 @@ pub mod inertia;
 pub mod prelude;
 pub mod routing;
 pub mod session;
+pub mod storage;
 pub mod stream;
 pub mod testing;
 mod type_map;

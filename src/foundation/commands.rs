@@ -1,6 +1,6 @@
 //! Framework commands registered before package and application commands.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::Application;
 use crate::config::dotenv;
@@ -12,6 +12,8 @@ pub(super) fn register(commands: &mut Commands) {
     commands.add_builtin::<Serve>();
     commands.add_builtin::<RouteList>();
     commands.add_builtin::<KeyGenerate>();
+    commands.add_builtin::<StorageLink>();
+    commands.add_builtin::<StorageUnlink>();
     commands.add_builtin::<List>();
     commands.add_builtin::<Help>();
 }
@@ -102,6 +104,123 @@ impl Builtin for KeyGenerate {
         console.info("Application key set successfully.")?;
         Ok(0)
     }
+}
+
+/// Create the symbolic links configured for the application.
+#[derive(clap::Parser)]
+#[command(name = "storage:link")]
+struct StorageLink {
+    /// Create the links with relative paths.
+    #[arg(long)]
+    relative: bool,
+    /// Recreate existing links.
+    #[arg(long)]
+    force: bool,
+}
+
+impl Builtin for StorageLink {
+    async fn handle(self, app: &Application, _: clap::Command, console: &mut Console) -> crate::Result<u8> {
+        for (link, target) in links(app) {
+            // A broken link doesn't exist as far as `exists` is concerned, so
+            // it's replaced, as PHP Laravel's `file_exists` lets it be.
+            let is_symlink = link.symlink_metadata().is_ok_and(|metadata| metadata.is_symlink());
+            if link.exists() && !(self.force && is_symlink) {
+                console.error(format!("The [{}] link already exists.", link.display()))?;
+                continue;
+            }
+            if is_symlink {
+                remove_link(&link).map_err(|error| failed(error, "remove", &link))?;
+            }
+
+            let destination = if self.relative {
+                relative_to(&target, link.parent().unwrap_or(Path::new("")))
+            } else {
+                target.clone()
+            };
+            symlink(&destination, &link).map_err(|error| failed(error, "create", &link))?;
+            console.info(format!(
+                "The [{}] link has been connected to [{}].",
+                link.display(),
+                target.display()
+            ))?;
+        }
+        Ok(0)
+    }
+}
+
+/// Delete existing symbolic links configured for the application.
+#[derive(clap::Parser)]
+#[command(name = "storage:unlink")]
+struct StorageUnlink;
+
+impl Builtin for StorageUnlink {
+    async fn handle(self, app: &Application, _: clap::Command, console: &mut Console) -> crate::Result<u8> {
+        for (link, _) in links(app) {
+            if link.exists() && link.symlink_metadata().is_ok_and(|metadata| metadata.is_symlink()) {
+                remove_link(&link).map_err(|error| failed(error, "remove", &link))?;
+                console.info(format!("The [{}] link has been deleted.", link.display()))?;
+            }
+        }
+        Ok(0)
+    }
+}
+
+/// The configured links, from where each is to where it leads, as absolute paths.
+fn links(app: &Application) -> Vec<(PathBuf, PathBuf)> {
+    let base_path = &app.config().app.base_path;
+    let base = std::path::absolute(base_path).unwrap_or_else(|_| base_path.clone());
+
+    app.config()
+        .filesystems
+        .links
+        .iter()
+        .map(|(link, target)| (base.join(link), base.join(target)))
+        .collect()
+}
+
+/// A path from a directory: `/app/storage/app/public` from `/app/public`
+/// is `../storage/app/public`.
+fn relative_to(path: &Path, directory: &Path) -> PathBuf {
+    let path: Vec<_> = path.components().collect();
+    let directory: Vec<_> = directory.components().collect();
+    let shared = path.iter().zip(&directory).take_while(|(a, b)| a == b).count();
+
+    let mut relative = PathBuf::new();
+    for _ in shared..directory.len() {
+        relative.push("..");
+    }
+    for component in &path[shared..] {
+        relative.push(component);
+    }
+    relative
+}
+
+#[cfg(unix)]
+fn symlink(target: &Path, link: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
+#[cfg(windows)]
+fn symlink(target: &Path, link: &Path) -> std::io::Result<()> {
+    std::os::windows::fs::symlink_dir(target, link)
+}
+
+/// Remove a link without following it. On Windows, a link to a directory
+/// is removed as a directory.
+fn remove_link(link: &Path) -> std::io::Result<()> {
+    std::fs::remove_file(link).or_else(|error| {
+        if cfg!(windows) {
+            std::fs::remove_dir(link)
+        } else {
+            Err(error)
+        }
+    })
+}
+
+fn failed(error: std::io::Error, action: &str, link: &Path) -> crate::Error {
+    anyhow::Error::new(error)
+        .context(format!("Failed to {action} the [{}] link", link.display()))
+        .into()
 }
 
 /// List the available commands.
@@ -253,6 +372,18 @@ mod tests {
         let directory = std::env::temp_dir().join(format!("laravel-console-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
         directory
+    }
+
+    #[test]
+    fn links_can_be_relative() {
+        assert_eq!(
+            relative_to(Path::new("/app/storage/app/public"), Path::new("/app/public")),
+            Path::new("../storage/app/public")
+        );
+        assert_eq!(
+            relative_to(Path::new("/app/public/images"), Path::new("/app/public")),
+            Path::new("images")
+        );
     }
 
     #[test]
