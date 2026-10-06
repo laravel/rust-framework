@@ -12,6 +12,10 @@ use crate::error::Result;
 /// Keeps values in memory: the `array` store. Clones share the values,
 /// which are lost when the process exits, so it's for tests and for
 /// caching within one process.
+///
+/// Expired values are removed as they're read, and swept now and then, so
+/// keys that are never read again, such as a rate limiter's per-client
+/// counts, don't grow the store for as long as the process runs.
 #[derive(Debug, Clone, Default)]
 pub struct ArrayStore {
     entries: Arc<Mutex<Entries>>,
@@ -21,6 +25,27 @@ pub struct ArrayStore {
 struct Entries {
     values: HashMap<String, Entry<Vec<u8>>>,
     locks: HashMap<String, Entry<String>>,
+    /// Operations since expired entries were last swept.
+    operations: usize,
+}
+
+/// The fewest operations between sweeps, so a small store isn't swept constantly.
+const SWEEP_AFTER: usize = 1024;
+
+impl Entries {
+    /// Remove expired entries once there have been as many operations as
+    /// entries, so sweeping costs a constant amount per operation.
+    fn sweep_now_and_then(&mut self) {
+        self.operations += 1;
+        if self.operations < SWEEP_AFTER.max(self.values.len() + self.locks.len()) {
+            return;
+        }
+
+        let now = system_now();
+        self.values.retain(|_, entry| entry.is_live(now));
+        self.locks.retain(|_, entry| entry.is_live(now));
+        self.operations = 0;
+    }
 }
 
 /// A value, or a lock's owner, and when it expires.
@@ -60,7 +85,9 @@ fn live<'a, T>(entries: &'a mut HashMap<String, Entry<T>>, key: &str) -> Option<
 
 impl ArrayStore {
     fn entries(&self) -> MutexGuard<'_, Entries> {
-        self.entries.lock().unwrap_or_else(PoisonError::into_inner)
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        entries.sweep_now_and_then();
+        entries
     }
 }
 
@@ -199,4 +226,42 @@ fn resets_in(expires: Option<SystemTime>) -> Duration {
     expires.map_or(Duration::MAX, |expires| {
         expires.duration_since(system_now()).unwrap_or_default()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn expired_values_that_are_never_read_are_swept() {
+        let store = ArrayStore::default();
+        for key in 0..5000 {
+            store
+                .put(&format!("client:{key}"), b"1".to_vec(), Duration::from_nanos(1))
+                .await
+                .unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(5));
+
+        // Enough operations, on other keys, for the store to sweep.
+        for _ in 0..SWEEP_AFTER.max(5000) {
+            store.get("other").await.unwrap();
+        }
+
+        assert!(store.entries.lock().unwrap().values.is_empty());
+    }
+
+    #[tokio::test]
+    async fn live_values_survive_a_sweep() {
+        let store = ArrayStore::default();
+        store.forever("kept", b"1".to_vec()).await.unwrap();
+
+        for _ in 0..SWEEP_AFTER * 2 {
+            store.get("other").await.unwrap();
+        }
+
+        assert_eq!(store.get("kept").await.unwrap(), Some(b"1".to_vec()));
+    }
 }

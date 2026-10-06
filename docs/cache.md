@@ -36,7 +36,7 @@ The helpers find your application through the [context](context.md) when their f
 The cache configuration is the `cache` section. `CACHE_STORE` chooses the store:
 
 - `file`, the default, keeps each value in a file under `storage/framework/cache/data`;
-- `array` keeps values in memory, and loses them when the process exits. Each application has its own. It is the store to use in tests;
+- `array` keeps values in memory, and loses them when the process exits. Each application has its own, and expired values are swept now and then so memory doesn't grow while it runs. It is the store to use in tests, and it's fine for a single process, but each process has its own copy;
 - `null` keeps nothing. Every read misses, which turns the cache off. Locks are always acquired.
 
 `CACHE_STORE=null` reads as unset, as other `null` environment values do, so it does not select the null store. The default, `file`, is used instead. Select the null store in a config file:
