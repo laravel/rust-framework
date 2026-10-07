@@ -343,6 +343,7 @@ See [HTTP Tests](testing.md).
 | `HandleInertiaRequests::share()` | `inertia::Middleware::share` |
 | `view('users.index', [...])` and Blade | `view("users.index", data! { .. })`, with Jinja templates: see [Coming From Blade](templates.md#coming-from-blade) |
 | `@vite([...])` | `{{ vite(...) }}`, in a view |
+| Wayfinder's `php artisan wayfinder:generate` and its Vite plugin | `cargo run -- wayfinder:generate`, or generated as the server starts: see [Wayfinder](wayfinder.md) |
 | `@csrf`, `csrf_token()` | `{{ csrf_field() }}` and `{{ csrf_token() }}` in a view; `laravel::session::csrf_token()` in Rust |
 | `View::share(...)` | `views.share(..)` in `with_views`, or `laravel::view::share(..)` for one request |
 | `$this->mergeConfigFrom(...)` | A package's config section, with its defaults; apps change a setting with `config.section_mut::<T>()` |
@@ -493,6 +494,10 @@ Laravel Omega isn't a copy of PHP Laravel: it aims to feel like it, with the sam
 | A missing manifest or entry is an exception | It's logged, and leaves a comment in the page |
 | `@inertiaHead` prints nothing without SSR | `inertia_head` prints the application's name as the `<title>` |
 | `HandleInertiaRequests` has `shareOnce`, `withoutSsr` and hooks such as `onVersionChange` | Not yet; and `errors` is shared without calling a parent `share` |
+| Wayfinder generates actions and named routes (`@/routes`) | Actions only, since routes are identified by their handlers |
+| Wayfinder inserts parameter values as they are | They're percent-encoded, as `url::route` encodes them |
+| Wayfinder exports a controller method with several URIs as an object of actions, keyed by URI | A handler with several URIs has no action, as `url::route` can't link to it |
+| Wayfinder regenerates through a Vite plugin | The server regenerates as it starts, with `generate_on_serve` |
 
 <a name="differs-console"></a>
 ### The Console

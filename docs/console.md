@@ -13,6 +13,7 @@
     - [Stopping Gracefully](#stopping-gracefully)
     - [Logging](#logging)
 - [Listing Routes](#listing-routes)
+- [Generating Route Actions](#generating-route-actions)
 - [Generating an Encryption Key](#generating-an-encryption-key)
 - [Serving the Application Yourself](#serving-the-application-yourself)
 
@@ -633,6 +634,15 @@ cargo run -- route:list
 | `--handler=users` | Only lists routes whose handler's path contains `users`. |
 | `--json` | Prints the routes as JSON, for other tools to read. |
 
+<a name="generating-route-actions"></a>
+## Generating Route Actions
+
+The `wayfinder:generate` command writes a TypeScript action for each route, for your frontend to link to routes by handler. `--path` changes where they're written, and `--check` only checks that they're up to date. See [Wayfinder](wayfinder.md).
+
+```shell
+cargo run -- wayfinder:generate
+```
+
 <a name="generating-an-encryption-key"></a>
 ## Generating an Encryption Key
 
@@ -647,7 +657,7 @@ If a key is already set, the command refuses to replace it, since everything enc
 <a name="serving-the-application-yourself"></a>
 ## Serving the Application Yourself
 
-If you'd rather serve your application from code of your own, such as alongside other services in one process, use `serve`. Unlike `Application::run`, this async entry point doesn't load `.env` into the process environment or install logging. It still reads `.env` for the application's typed configuration.
+If you'd rather serve your application from code of your own, such as alongside other services in one process, use `serve`. Unlike `Application::run`, this async entry point doesn't load `.env` into the process environment, install logging or [generate route actions](wayfinder.md#generating-as-the-server-starts). It still reads `.env` for the application's typed configuration.
 
 ```rust
 #[tokio::main]

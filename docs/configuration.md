@@ -16,7 +16,7 @@
 <a name="introduction"></a>
 ## Introduction
 
-All of Laravel Omega's configuration lives in one typed value, `laravel::config::Config`. It has a section for each part of the framework (`app`, `server`, `session`, `cors`, `logging` and `inertia`), and room for sections of your own, such as your third-party credentials.
+All of Laravel Omega's configuration lives in one typed value, `laravel::config::Config`. It has a section for each part of the framework (`app`, `server`, `session`, `cors`, `logging`, `inertia` and `wayfinder`), and room for sections of your own, such as your third-party credentials.
 
 Every setting is a field with a type, rather than a string key, so the compiler checks your configuration for you. Config files are plain Rust functions, so you can use the same types and tools as the rest of your application.
 
@@ -234,6 +234,12 @@ See [Serving Your Application](console.md#serving-your-application).
 | Field | Variable | Default |
 | --- | --- | --- |
 | `ssr` | `INERTIA_SSR` | `false` |
+
+**`config.wayfinder`**
+
+| Field | Variable | Default |
+| --- | --- | --- |
+| `generate_on_serve` | `WAYFINDER_GENERATE_ON_SERVE` | `false`: see [Generating as the Server Starts](wayfinder.md#generating-as-the-server-starts) |
 
 <a name="debug-mode"></a>
 ## Debug Mode

@@ -49,6 +49,7 @@ The prelude brings in `Application`, `Request`, `Redirect`, `Router`, `Json`, `S
 ## Frontend
 
 - [Inertia](inertia.md)
+- [Wayfinder](wayfinder.md)
 - [Views](views.md)
 - [Templates](templates.md)
 - [htmx](htmx.md)

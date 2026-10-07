@@ -67,6 +67,7 @@ mod type_map;
 pub mod url;
 pub mod validation;
 pub mod view;
+mod wayfinder;
 
 pub use axum;
 /// Embed a directory's files in the binary, relative to the crate's

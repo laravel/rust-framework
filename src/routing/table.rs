@@ -122,6 +122,19 @@ pub struct RouteTable {
     routes: Vec<RouteInfo>,
     /// The routes of each handler, by its type.
     handlers: HashMap<TypeId, Vec<usize>>,
+    /// The routes with a handler to link to, in registration order.
+    links: Vec<Link>,
+}
+
+/// A route with a handler to link to, as URL generation sees it: for
+/// describing it to the frontend.
+#[derive(Debug, Clone)]
+pub(crate) struct Link {
+    pub(crate) handler: String,
+    /// The methods as registered, rather than as `route:list` shows them.
+    pub(crate) methods: Vec<Method>,
+    pub(crate) uri: String,
+    pub(crate) domain: Option<String>,
 }
 
 impl RouteTable {
@@ -138,6 +151,11 @@ impl RouteTable {
     /// Whether there are no routes.
     pub fn is_empty(&self) -> bool {
         self.routes.is_empty()
+    }
+
+    /// The routes with a handler to link to, in registration order.
+    pub(crate) fn links(&self) -> &[Link] {
+        &self.links
     }
 
     /// The routes a handler handles.
@@ -353,13 +371,15 @@ pub(crate) fn redirect_destination(destination: &str, params: &[(String, String)
 /// A segment of a route's URI, in the router's syntax: static text, with
 /// `{{` and `}}` for braces, then perhaps a parameter, which runs to the
 /// segment's end: `{user}`, `user-{id}`, or the wildcard `{*path}`.
-pub(super) struct Segment<'a> {
-    text: String,
-    pub(super) parameter: Option<&'a str>,
+pub(crate) struct Segment<'a> {
+    /// The static text, with escaped braces unescaped.
+    pub(crate) text: String,
+    /// The parameter, such as `user`, `page?` or `*path`.
+    pub(crate) parameter: Option<&'a str>,
 }
 
 impl<'a> Segment<'a> {
-    pub(super) fn parse(segment: &'a str) -> Self {
+    pub(crate) fn parse(segment: &'a str) -> Self {
         let mut text = String::new();
         let mut characters = segment.char_indices().peekable();
 
@@ -425,6 +445,12 @@ pub(crate) fn compile(
         };
         if let Some(handler) = route.handler_type {
             table.handlers.entry(handler).or_default().push(table.routes.len());
+            table.links.push(Link {
+                handler: route.handler_name.clone(),
+                methods: route.methods.clone(),
+                uri: route.uri.clone(),
+                domain: route.domain.clone(),
+            });
         }
         table.routes.push(info);
     };

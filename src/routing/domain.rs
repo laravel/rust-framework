@@ -4,18 +4,19 @@ use super::url::Params;
 use crate::error::{Error, Result};
 
 #[derive(Clone)]
-pub(super) struct Domain {
+pub(crate) struct Domain {
     labels: Vec<Label>,
 }
 
+/// A label of a domain pattern: text, or a `{parameter}`.
 #[derive(Clone)]
-enum Label {
+pub(crate) enum Label {
     Literal(String),
     Parameter(String),
 }
 
 impl Domain {
-    pub(super) fn parse(pattern: &str) -> std::result::Result<Self, String> {
+    pub(crate) fn parse(pattern: &str) -> std::result::Result<Self, String> {
         let mut labels = Vec::new();
         let mut names = Vec::new();
         for label in pattern.split('.') {
@@ -35,6 +36,11 @@ impl Domain {
             }
         }
         Ok(Self { labels })
+    }
+
+    /// The labels, from the left.
+    pub(crate) fn labels(&self) -> &[Label] {
+        &self.labels
     }
 
     pub(super) fn parameters(&self) -> impl Iterator<Item = &str> {

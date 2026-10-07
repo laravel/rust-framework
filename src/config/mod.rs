@@ -37,6 +37,7 @@ mod section;
 pub mod server;
 pub mod session;
 mod unknown_value;
+pub mod wayfinder;
 
 pub use self::app::App;
 pub use self::cors::Cors;
@@ -49,6 +50,7 @@ use self::section::Sections;
 pub use self::server::Server;
 pub use self::session::Session;
 pub use self::unknown_value::UnknownValue;
+pub use self::wayfinder::Wayfinder;
 
 /// The application's configuration, from anywhere in the application: PHP
 /// Laravel's `config()`, with fields for its keys, so a typo doesn't compile.
@@ -87,6 +89,8 @@ pub struct Config {
     pub logging: Logging,
     /// Serving the application: its address, and how it shuts down.
     pub server: Server,
+    /// Route actions for the frontend.
+    pub wayfinder: Wayfinder,
     /// The application's own sections, by type.
     sections: Sections,
 }
@@ -105,6 +109,7 @@ impl Config {
             inertia: Inertia::from_env(env),
             logging: Logging::from_env(env),
             server: Server::from_env(env),
+            wayfinder: Wayfinder::from_env(env),
             sections: Sections::default(),
         }
     }

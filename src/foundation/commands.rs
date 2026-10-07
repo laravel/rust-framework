@@ -1,6 +1,6 @@
 //! Framework commands registered before package and application commands.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::{Application, ServiceProvider};
 use crate::config::Config;
@@ -15,6 +15,7 @@ impl ServiceProvider for ConsoleServiceProvider {
     fn commands(&self, commands: &mut Commands, _: &Config) {
         commands.add::<Serve>();
         commands.add::<RouteList>();
+        commands.add::<WayfinderGenerate>();
         commands.add::<KeyGenerate>();
         commands.add::<List>();
         commands.add::<Help>();
@@ -39,6 +40,9 @@ impl Serve {
         if console.is_captured() {
             console.error("The serve command requires the application's binary. Use HTTP requests to test the application in-process.")?;
             return Ok(1);
+        }
+        if app.config().wayfinder.generate_on_serve && app.config().app.debug {
+            generate_route_actions(app, console)?;
         }
         let host = self.host.unwrap_or_else(|| app.config().server.host.clone());
         let port = self.port.unwrap_or(app.config().server.port);
@@ -71,6 +75,84 @@ impl RouteList {
         route_list(app, &self, console)?;
         Ok(())
     }
+}
+
+/// Write TypeScript actions for the application's routes, for the frontend:
+/// `resources/js/actions`, with their runtime in `resources/js/wayfinder`.
+#[derive(clap::Parser)]
+#[command(name = "wayfinder:generate")]
+struct WayfinderGenerate {
+    /// The directory to write to, relative to the application (defaults to resources/js).
+    #[arg(long)]
+    path: Option<PathBuf>,
+    /// Check that the generated files are up to date, without writing them.
+    #[arg(long)]
+    check: bool,
+}
+
+#[crate::console::command]
+impl WayfinderGenerate {
+    async fn handle(self, app: &Application, console: &mut Console) -> crate::Result<u8> {
+        let config = app.config();
+        let dir = match self.path {
+            Some(path) => config.app.base_path.join(path),
+            None => config.app.resource_path("js"),
+        };
+        let output = crate::wayfinder::render(&app.route_table());
+        for warning in &output.warnings {
+            console.warn(warning)?;
+        }
+
+        if self.check {
+            let outdated = crate::wayfinder::outdated(&dir, &output)
+                .map_err(|error| anyhow::Error::new(error).context("Failed to read the route actions"))?;
+            if outdated.is_empty() {
+                console.info("The route actions are up to date.")?;
+                return Ok(0);
+            }
+            console.error(format!(
+                "The route actions are out of date, so run `wayfinder:generate`: {}",
+                outdated
+                    .iter()
+                    .map(|path| relative(path, &config.app.base_path))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))?;
+            return Ok(1);
+        }
+
+        crate::wayfinder::write(&dir, &output)
+            .map_err(|error| anyhow::Error::new(error).context("Failed to write the route actions"))?;
+        console.info(format!(
+            "Generated actions for {} handlers in {}.",
+            output.actions,
+            relative(&dir.join("actions"), &config.app.base_path)
+        ))?;
+        Ok(0)
+    }
+}
+
+/// Write the route actions as `serve` starts, so they match the routes
+/// being served. A failure is reported without stopping the server.
+fn generate_route_actions(app: &Application, console: &mut Console) -> std::io::Result<()> {
+    let config = app.config();
+    let output = crate::wayfinder::render(&app.route_table());
+    for warning in &output.warnings {
+        console.warn(warning)?;
+    }
+    match crate::wayfinder::write(&config.app.resource_path("js"), &output) {
+        Ok(written) if !written.is_empty() => console.info(format!(
+            "Updated the route actions in {}.",
+            relative(&config.app.resource_path("js/actions"), &config.app.base_path)
+        )),
+        Ok(_) => Ok(()),
+        Err(error) => console.warn(format!("The route actions couldn't be written: {error}")),
+    }
+}
+
+/// A path relative to the application, for messages.
+fn relative(path: &Path, base: &Path) -> String {
+    path.strip_prefix(base).unwrap_or(path).display().to_string()
 }
 
 /// Set APP_KEY in .env to a new encryption key.

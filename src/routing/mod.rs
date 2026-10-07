@@ -3,7 +3,7 @@
 
 pub(crate) mod assets;
 mod dispatch;
-mod domain;
+pub(crate) mod domain;
 mod handler;
 mod params;
 mod params_de;
