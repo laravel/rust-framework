@@ -53,6 +53,14 @@ pub(crate) struct Clock {
 }
 
 impl Clock {
+    /// The time a test stopped the clock at, or `None` for the system's.
+    pub(crate) fn stopped_at(&self) -> Option<SystemTime> {
+        match self.stopped_at.load(Ordering::Relaxed) {
+            0 => None,
+            nanos => Some(UNIX_EPOCH + Duration::from_nanos(nanos)),
+        }
+    }
+
     pub(crate) fn now(&self) -> SystemTime {
         match self.stopped_at.load(Ordering::Relaxed) {
             0 => SystemTime::now(),

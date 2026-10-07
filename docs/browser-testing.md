@@ -85,6 +85,14 @@ async fn placing_an_order_sends_a_receipt(app: Application) {
 
 Like any application test, it uses the skeleton's `app::testing::create`, or the factory you name: `#[laravel::test(browser, app = in_firefox)]`.
 
+Time travel reaches the page too: after `app.travel(..)`, `freeze_time()` or `travel_to(..)`, JavaScript's `Date` in the page returns your application's time, so frontend code and the server agree on what day it is. The page's timers keep running, as your server does, and `travel_back()` returns the page to the present:
+
+```rust
+app.travel_to("2030-12-24T18:00:00Z".parse::<Timestamp>()?);
+
+app.visit("/advent").assert_see("Merry Christmas");
+```
+
 `visit` returns a `Page`, whose steps return the page again so they chain. Keep it in a variable to take more steps later. A page is a browser window of its own, with its own cookies and storage, and it closes when it's dropped. It opens at its first step, so [options](#devices-and-browser-options) can follow `visit`.
 
 <a name="running-browser-tests"></a>

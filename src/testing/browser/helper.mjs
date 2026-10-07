@@ -486,12 +486,15 @@ const operations = {
         await browser(request);
     },
 
-    async open({ browser: launch, baseURL, options, timeout, trace, title }) {
+    async open({ browser: launch, baseURL, options, timeout, trace, title, time }) {
         const context = await (await browser(launch)).newContext({
             ...contextOptions(launch.basePath, options),
             baseURL,
         });
         context.setDefaultTimeout(timeout);
+        if (time !== null && time !== undefined) {
+            await context.clock.setFixedTime(time);
+        }
         // Only the app and Vite answer, and sites the test allows, so tests
         // don't depend on other sites, such as a font server, being up and fast.
         const allowed = new Set((options.allowNetwork ?? []).map((origin) => new URL(origin).origin));
@@ -547,6 +550,18 @@ const operations = {
                     await window.context.close();
                 }
             }
+        }
+    },
+
+    // The application's time, which `Date` returns, or the system's again.
+    // Timers keep running either way.
+    async clock({ page: id, time }) {
+        const { clock } = entry(id).window.context;
+        if (time === null) {
+            await clock.setSystemTime(new Date());
+            await clock.resume();
+        } else {
+            await clock.setFixedTime(time);
         }
     },
 

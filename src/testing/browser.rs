@@ -152,6 +152,8 @@ struct BrowserTest {
     artifacts: Arc<Artifacts>,
     /// The application's routes, for `assert_route`.
     routes: Arc<RouteTable>,
+    /// The test's application, whose clock pages follow.
+    application: Application,
     /// The reserved address, until the first visit serves the application.
     listener: Mutex<Option<TcpListener>>,
     driver: &'static Driver,
@@ -159,6 +161,18 @@ struct BrowserTest {
 }
 
 impl BrowserTest {
+    /// The time the test stopped the application's clock at, in
+    /// milliseconds since the epoch, or `None` for the system's time.
+    fn stopped_at(&self) -> Option<u64> {
+        let since_epoch = self
+            .application
+            .clock()
+            .stopped_at()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?;
+        Some(millis(since_epoch))
+    }
+
     /// Serve the application, unless it's already served. The test's scope
     /// booted it. The address stays reserved until serving starts, so a
     /// failed check fails again on the next visit.
@@ -346,6 +360,7 @@ where
         name,
         artifacts: Arc::clone(&artifacts),
         routes: application.route_table(),
+        application: application.clone(),
         listener: Mutex::new(Some(listener)),
         driver,
         errors: Arc::default(),

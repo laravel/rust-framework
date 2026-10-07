@@ -62,6 +62,9 @@ struct Tab {
 struct Settings {
     /// Where the window's trace is saved as it closes.
     trace: Option<PathBuf>,
+    /// The application's time the window's clock was last set to, in
+    /// milliseconds since the epoch, or `None` for the system's.
+    time: Option<u64>,
     /// Where the first step goes.
     url: String,
     /// The browser window's, for the helper.
@@ -723,9 +726,11 @@ impl Page {
 
         let test = &self.tab.test;
         let trace = test.artifacts.trace();
+        let time = test.stopped_at();
         let (url, options) = {
             let mut settings = self.tab.settings();
             settings.trace.clone_from(&trace);
+            settings.time = time;
             (settings.url.clone(), settings.options.clone())
         };
         let opened = test.driver.call(
@@ -737,6 +742,7 @@ impl Page {
                 "timeout": millis(test.timeout),
                 "trace": trace,
                 "title": test.name,
+                "time": time,
             }),
             LAUNCH_TIMEOUT,
         );
@@ -755,11 +761,32 @@ impl Page {
 
     #[track_caller]
     fn call(&self, op: &str, mut arguments: Value) -> Value {
-        arguments["page"] = self.id().into();
+        let id = self.id();
+        self.follow_clock(id);
+        arguments["page"] = id.into();
         let test = &self.tab.test;
         match test.driver.call(op, arguments, test.timeout + GRACE) {
             Ok(value) => value,
             Err(failure) => self.fail(failure.message()),
+        }
+    }
+
+    /// Move the window's clock to the application's, when the test has
+    /// traveled since the window last heard: `Date` in the page then agrees
+    /// with the server. Timers keep running, as the server's work does.
+    #[track_caller]
+    fn follow_clock(&self, id: u64) {
+        let test = &self.tab.test;
+        let time = test.stopped_at();
+        {
+            let mut settings = self.tab.settings();
+            if settings.time == time {
+                return;
+            }
+            settings.time = time;
+        }
+        if let Err(failure) = test.driver.call("clock", json!({ "page": id, "time": time }), GRACE) {
+            self.fail(failure.message());
         }
     }
 

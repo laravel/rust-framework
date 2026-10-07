@@ -1,0 +1,13 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width"></head>
+<body>
+<p id="year"></p>
+<button onclick="show()">Show the year</button>
+<script>
+    const show = () => (document.getElementById('year').textContent = `Year ${new Date().getUTCFullYear()}`);
+    show();
+    setTimeout(() => document.body.insertAdjacentHTML('beforeend', '<p>Timers run</p>'), 100);
+</script>
+</body>
+</html>

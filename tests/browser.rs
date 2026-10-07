@@ -238,6 +238,22 @@ async fn the_browser_sees_the_tests_time(app: Application) {
 }
 
 #[laravel::test(browser, app = app)]
+async fn the_browsers_clock_follows_the_tests(app: Application) {
+    app.travel_to("2030-06-01T12:00:00Z".parse::<Timestamp>().unwrap());
+    let page = app.visit("/clock.html");
+    page.assert_see("Year 2030").assert_see("Timers run");
+
+    app.travel_to("2031-01-01T00:00:00Z".parse::<Timestamp>().unwrap());
+    page.click("Show the year").assert_see("Year 2031");
+
+    app.travel_back();
+    let year = laravel::time::Timestamp::now()
+        .to_zoned(laravel::time::tz::TimeZone::UTC)
+        .year();
+    page.click("Show the year").assert_see(&format!("Year {year}"));
+}
+
+#[laravel::test(browser, app = app)]
 async fn urls_signed_in_the_test_open_in_the_browser(app: Application) {
     let url = laravel::url::signed_route(invitation, ()).unwrap();
 
