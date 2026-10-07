@@ -2,7 +2,6 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
 use laravel::config::Env;
 use laravel::config::session::Driver;
@@ -11,7 +10,10 @@ use laravel::inertia::{self, Props};
 use laravel::prelude::*;
 use laravel::testing::{MakesConsoleRequests, MakesHttpRequests};
 use serde::Serialize;
-use serde_json::json;
+
+mod support;
+
+use support::TempDir;
 
 mod models {
     use laravel::prelude::*;
@@ -220,45 +222,27 @@ declare module '@inertiajs/core' {
 
 #[tokio::test]
 async fn rendering_pages_learns_their_props_types() {
-    let dir = tempfile::tempdir().unwrap();
-    let app = app(dir.path(), true, routes);
+    let dir = TempDir::new("page-types");
+    let app = app(&dir, true, routes);
 
     visit_every_page(&app).await;
 
-    assert_eq!(types(dir.path()).as_deref(), Some(TYPES));
+    assert_eq!(types(&dir).as_deref(), Some(TYPES));
 }
 
 #[tokio::test]
 async fn the_learned_types_check_the_frontend() {
-    let tsc = Path::new(env!("CARGO_MANIFEST_DIR")).join("../laravel-omega-skeleton/node_modules/typescript/bin/tsc");
-    if !tsc.exists() || Command::new("node").arg("--version").output().is_err() {
-        eprintln!("Skipped: run `npm install` in laravel-omega-skeleton to type-check the generated TypeScript.");
+    let Some(tsc) = support::tsc() else {
         return;
-    }
+    };
 
-    let dir = tempfile::tempdir().unwrap();
-    visit_every_page(&app(dir.path(), true, routes)).await;
-    let js = dir.path().join("resources/js");
-    let inertia = tsc.join("../../../@inertiajs/core");
-    fs::write(
-        js.join("tsconfig.json"),
-        json!({
-            "compilerOptions": {
-                "target": "ESNext",
-                "module": "ESNext",
-                "moduleResolution": "bundler",
-                "strict": true,
-                "noEmit": true,
-                "skipLibCheck": true,
-                "paths": { "@inertiajs/core": [inertia] },
-            },
-            "include": ["**/*.ts"],
-        })
-        .to_string(),
-    )
-    .unwrap();
-    fs::write(
-        js.join("pages.ts"),
+    let dir = TempDir::new("page-types");
+    visit_every_page(&app(&dir, true, routes)).await;
+    let js = dir.join("resources/js");
+    support::assert_type_checks(
+        &tsc,
+        &js,
+        "pages.ts",
         r"
 import type { SharedPageProps } from '@inertiajs/core';
 
@@ -288,43 +272,30 @@ declare const unknown: Inertia.Pages.Orders.Index;
 
 export { dashboard, enabled, id, name, note, status, user, wrong };
 ",
-    )
-    .unwrap();
-
-    let output = Command::new("node")
-        .arg(&tsc)
-        .args(["--project", &js.join("tsconfig.json").to_string_lossy()])
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
     );
 }
 
 #[tokio::test]
 async fn pages_are_only_learned_in_debug_mode() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = TempDir::new("page-types");
 
-    visit_every_page(&app(dir.path(), false, routes)).await;
+    visit_every_page(&app(&dir, false, routes)).await;
 
-    assert_eq!(types(dir.path()), None);
-    assert!(!dir.path().join("storage/framework/wayfinder").exists());
+    assert_eq!(types(&dir), None);
+    assert!(!dir.join("storage/framework/wayfinder").exists());
 }
 
 #[tokio::test]
 async fn generating_forgets_the_pages_of_removed_handlers() {
-    let dir = tempfile::tempdir().unwrap();
-    visit_every_page(&app(dir.path(), true, routes)).await;
+    let dir = TempDir::new("page-types");
+    visit_every_page(&app(&dir, true, routes)).await;
 
-    let app = app(dir.path(), true, |route| {
+    let app = app(&dir, true, |route| {
         route.get("/settings/two-factor", orders::two_factor);
     });
     app.command("wayfinder:generate").await.assert_successful();
 
-    let types = types(dir.path()).unwrap();
+    let types = types(&dir).unwrap();
     assert!(types.contains("export type TwoFactor"));
     assert!(!types.contains("namespace Orders"), "{types}");
     assert!(!types.contains("page_types.models.Order"), "{types}");
@@ -332,43 +303,43 @@ async fn generating_forgets_the_pages_of_removed_handlers() {
 
 #[tokio::test]
 async fn generating_without_learned_pages_removes_the_types() {
-    let dir = tempfile::tempdir().unwrap();
-    visit_every_page(&app(dir.path(), true, routes)).await;
+    let dir = TempDir::new("page-types");
+    visit_every_page(&app(&dir, true, routes)).await;
 
-    app(dir.path(), true, |_| {})
+    app(&dir, true, |_| {})
         .command("wayfinder:generate")
         .await
         .assert_successful();
 
-    assert_eq!(types(dir.path()), None);
+    assert_eq!(types(&dir), None);
 }
 
 #[tokio::test]
 async fn pages_are_learned_again_after_generating_forgets_them() {
-    let dir = tempfile::tempdir().unwrap();
-    visit_every_page(&app(dir.path(), true, routes)).await;
-    app(dir.path(), true, |_| {})
+    let dir = TempDir::new("page-types");
+    visit_every_page(&app(&dir, true, routes)).await;
+    app(&dir, true, |_| {})
         .command("wayfinder:generate")
         .await
         .assert_successful();
 
-    visit_every_page(&app(dir.path(), true, routes)).await;
+    visit_every_page(&app(&dir, true, routes)).await;
 
-    assert_eq!(types(dir.path()).as_deref(), Some(TYPES));
+    assert_eq!(types(&dir).as_deref(), Some(TYPES));
 }
 
 #[tokio::test]
 async fn pages_are_learned_again_after_their_records_are_deleted() {
-    let dir = tempfile::tempdir().unwrap();
-    let app = app(dir.path(), true, routes);
+    let dir = TempDir::new("page-types");
+    let app = app(&dir, true, routes);
     visit_every_page(&app).await;
 
-    fs::remove_dir_all(dir.path().join("storage/framework/wayfinder")).unwrap();
+    fs::remove_dir_all(dir.join("storage/framework/wayfinder")).unwrap();
     for uri in ["/orders/1", "/dashboard"] {
         app.get(uri).await.assert_ok();
     }
 
-    let types = types(dir.path()).unwrap();
+    let types = types(&dir).unwrap();
     assert!(types.contains("export type Show"), "{types}");
     assert!(types.contains("export type Dashboard"), "{types}");
     assert!(!types.contains("export type TwoFactor"), "{types}");
@@ -376,21 +347,17 @@ async fn pages_are_learned_again_after_their_records_are_deleted() {
 
 #[tokio::test]
 async fn checking_leaves_the_learned_pages_alone() {
-    let dir = tempfile::tempdir().unwrap();
-    let full = app(dir.path(), true, routes);
+    let dir = TempDir::new("page-types");
+    let full = app(&dir, true, routes);
     visit_every_page(&full).await;
     full.command("wayfinder:generate").await.assert_successful();
-    let records = || {
-        fs::read_dir(dir.path().join("storage/framework/wayfinder"))
-            .unwrap()
-            .count()
-    };
+    let records = || fs::read_dir(dir.join("storage/framework/wayfinder")).unwrap().count();
     let learned = records();
 
     full.command("wayfinder:generate --check").await.assert_successful();
-    fs::remove_file(dir.path().join("resources/js/wayfinder/types.ts")).unwrap();
+    fs::remove_file(dir.join("resources/js/wayfinder/types.ts")).unwrap();
     full.command("wayfinder:generate --check").await.assert_successful();
-    let without_orders = app(dir.path(), true, |route| {
+    let without_orders = app(&dir, true, |route| {
         route.get("/settings/two-factor", orders::two_factor);
     });
     without_orders

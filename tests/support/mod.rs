@@ -4,6 +4,7 @@
 
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use laravel::Application;
@@ -90,4 +91,60 @@ impl Deref for WithDir {
     fn deref(&self) -> &Application {
         &self.app
     }
+}
+
+/// Whether Node.js runs, to execute generated TypeScript. Tests that need it
+/// skip without it.
+pub fn node() -> bool {
+    let found = Command::new("node")
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| output.status.success());
+    if !found {
+        eprintln!("Skipped: Node.js isn't installed, so the generated TypeScript can't run.");
+    }
+    found
+}
+
+/// The TypeScript compiler the sibling skeleton installs, to type-check
+/// generated TypeScript. Tests that need it skip without it.
+pub fn tsc() -> Option<PathBuf> {
+    let tsc = Path::new(env!("CARGO_MANIFEST_DIR")).join("../laravel-omega-skeleton/node_modules/typescript/bin/tsc");
+    if !tsc.exists() {
+        eprintln!("Skipped: run `npm install` in laravel-omega-skeleton to type-check the generated TypeScript.");
+        return None;
+    }
+    node().then_some(tsc)
+}
+
+/// Type-check `source` as `file` in `dir`, beside the generated TypeScript,
+/// in strict mode. `@inertiajs/core` resolves to the skeleton's.
+pub fn assert_type_checks(tsc: &Path, dir: &Path, file: &str, source: &str) {
+    let inertia = tsc.join("../../../@inertiajs/core");
+    let config = serde_json::json!({
+        "compilerOptions": {
+            "target": "ESNext",
+            "module": "ESNext",
+            "moduleResolution": "bundler",
+            "strict": true,
+            "noEmit": true,
+            "skipLibCheck": true,
+            "paths": { "@inertiajs/core": [inertia] },
+        },
+        "include": ["**/*.ts"],
+    });
+    std::fs::write(dir.join("tsconfig.json"), config.to_string()).expect("the config should be written");
+    std::fs::write(dir.join(file), source).expect("the source should be written");
+
+    let output = Command::new("node")
+        .arg(tsc)
+        .args(["--project", &dir.join("tsconfig.json").to_string_lossy()])
+        .output()
+        .expect("tsc should run");
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
