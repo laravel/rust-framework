@@ -15,14 +15,21 @@ export type QueryValue = QueryScalar | readonly QueryScalar[] | { readonly [key:
 
 export type QueryParams = Record<string, QueryValue>;
 
+/** Options for a route's URL: its query string. */
 export interface RouteQueryOptions {
     /** Query parameters to add to the URL. */
     query?: QueryParams;
-    /** Query parameters to merge with the current page's, in the browser. */
+    /**
+     * Query parameters to change in the current page's query string: each replaces the parameter, or removes it
+     * when `null` or `undefined`. Without a page, as when rendering on the server, they're only added.
+     */
     mergeQuery?: QueryParams;
 }
 
-/** A route's URL and method: what Inertia's `router`, `<Form>` and `useForm` accept for `get`, `post`, `put`, `patch` and `delete`. */
+/**
+ * A route's URL and method: what Inertia's `router`, `<Form>` and `useForm` accept for `get`, `post`, `put`, `patch`
+ * and `delete`.
+ */
 export interface RouteDefinition<M extends Method = Method> {
     url: string;
     method: M;
@@ -43,6 +50,7 @@ export type Call<A> = [A] extends [void]
       ? [args?: A, options?: RouteQueryOptions]
       : [args: A, options?: RouteQueryOptions];
 
+/** A route's functions: call it for its main method's URL and method, or use `url`, a method, or `form`. */
 export type Action<A, M extends readonly [Method, ...Method[]]> = ((...call: Call<A>) => RouteDefinition<M[0]>) & {
     /** The route's URL. */
     url: (...call: Call<A>) => string;
@@ -78,6 +86,7 @@ export interface Definition<M extends readonly [Method, ...Method[]]> {
     segments: Segment[];
 }
 
+/** A route's action, from its definition: what each generated module exports. */
 export function action<A, M extends readonly [Method, ...Method[]]>(definition: Definition<M>): Action<A, M> {
     const takesParameters =
         definition.segments.some((segment) => typeof segment !== 'string') ||
@@ -122,7 +131,7 @@ export function action<A, M extends readonly [Method, ...Method[]]>(definition: 
     return callable as unknown as Action<A, M>;
 }
 
-/** Parameters by position and by name, taken as `Params::take` does. */
+/** Parameters by position and by name: each placeholder takes its named value, or else the next positional one. */
 class Params {
     /** By position: a skipped position stays missing, rather than moving the next value up. */
     positional: (string | undefined)[] = [];
@@ -212,16 +221,20 @@ function build<M extends readonly [Method, ...Method[]]>(
         path = '/';
     }
 
-    // Named parameters that aren't in the URI become the query string, as in Rust.
+    // Named parameters that aren't in the URI become the query string, as `url::route` adds them.
     const query = new URLSearchParams();
     for (const [name, value] of params.named) {
         query.append(name, value);
     }
-    if (options?.mergeQuery && typeof window !== 'undefined') {
-        const current = new URLSearchParams(window.location.search);
-        for (const [name, value] of current) {
-            if (!(name in options.mergeQuery)) {
-                query.append(name, value);
+    if (options?.mergeQuery) {
+        if (typeof window !== 'undefined') {
+            // A merged key replaces all of its values, such as `tags[]` or `filter[status]` for `tags` or `filter`.
+            const merged = Object.keys(options.mergeQuery);
+            const replaced = (name: string) => merged.some((key) => name === key || name.startsWith(`${key}[`));
+            for (const [name, value] of new URLSearchParams(window.location.search)) {
+                if (!replaced(name)) {
+                    query.append(name, value);
+                }
             }
         }
         appendQuery(query, options.mergeQuery);

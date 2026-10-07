@@ -310,6 +310,31 @@ fn runtime_cases() -> Vec<(&'static str, &'static str, &'static str, Value, Valu
     ]
 }
 
+/// Each case: `users.index.url`'s arguments, the page's query string, if
+/// there's a page, and the URL it builds.
+fn query_cases() -> Vec<(Value, Option<&'static str>, &'static str)> {
+    vec![
+        (
+            json!([{ "query": { "page": 2, "tags": ["rust", "php"], "filter": { "status": "open" }, "active": true, "archived": false } }]),
+            None,
+            "/users?page=2&tags%5B%5D=rust&tags%5B%5D=php&filter%5Bstatus%5D=open&active=1&archived=0",
+        ),
+        // A merged key replaces all of its values, and `null` removes them.
+        (
+            json!([{ "mergeQuery": { "tags": ["b"], "filter": null } }]),
+            Some("?tags[]=a&filter[status]=open&page=3"),
+            "/users?page=3&tags%5B%5D=b",
+        ),
+        (
+            json!([{ "mergeQuery": { "page": 2 } }]),
+            Some("?constructor=x&page=1"),
+            "/users?constructor=x&page=2",
+        ),
+        // Without a page, as when rendering on the server, the values are added.
+        (json!([{ "mergeQuery": { "page": 2 } }]), None, "/users?page=2"),
+    ]
+}
+
 /// The generated TypeScript fills URLs exactly as `url::route` does, apart
 /// from being relative to the site's root (and the scheme, for domains).
 #[tokio::test]
@@ -333,6 +358,7 @@ async fn generated_urls_match_url_route() {
         fs::write(&path, contents).unwrap();
     }
     let runtime = runtime_cases();
+    let queries = query_cases();
     // In the browser, a domain keeps the page's port, as `url::route` keeps the request's.
     let ported = app_at(dir.path(), "http://localhost:8000")
         .scope(async { laravel::url::route(teams::show, [("team", "Acme"), ("member", "7")]) })
@@ -343,6 +369,9 @@ async fn generated_urls_match_url_route() {
         .map(|(module, export, args, _)| json!({ "module": module, "export": export, "member": "url", "args": args }))
         .chain(runtime.iter().map(|(module, export, member, args, _)| {
             json!({ "module": module, "export": export, "member": member, "args": args })
+        }))
+        .chain(queries.iter().map(|(args, search, _)| {
+            json!({ "module": "users", "export": "index", "member": "url", "args": args, "search": search })
         }))
         .chain([json!({
             "module": "teams", "export": "show", "member": "url",
@@ -361,11 +390,11 @@ import * as profiles from './actions/wayfinder/profiles.ts';
 import * as teams from './actions/wayfinder/teams.ts';
 import * as probes from './actions/wayfinder/probes.ts';
 
-type Call = { module: string; export: string; member: string; args: unknown[]; port?: string };
+type Call = { module: string; export: string; member: string; args: unknown[]; port?: string; search?: string | null };
 const modules: Record<string, Record<string, unknown>> = { users, files, archive, profiles, teams, probes };
 const calls: Call[] = JSON.parse(readFileSync(new URL('./calls.json', import.meta.url), 'utf8'));
-console.log(JSON.stringify(calls.map(({ module, export: name, member, args, port }) => {
-    (globalThis as any).window = port ? { location: { port, search: '' } } : undefined;
+console.log(JSON.stringify(calls.map(({ module, export: name, member, args, port, search }) => {
+    (globalThis as any).window = port || search ? { location: { port: port ?? '', search: search ?? '' } } : undefined;
     const target = member
         .split('.')
         .reduce((value: any, key) => value?.[key], modules[module][name]);
@@ -390,9 +419,14 @@ console.log(JSON.stringify(calls.map(({ module, export: name, member, args, port
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let actual: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
     let (urls, others) = actual.split_at(cases.len());
-    let (others, ported_actual) = others.split_at(runtime.len());
+    let (others, rest) = others.split_at(runtime.len());
+    let (query_actual, ported_actual) = rest.split_at(queries.len());
     assert_eq!(ported, "http://acme.example.com:8000/members/7");
     assert_eq!(ported_actual, [json!("//acme.example.com:8000/members/7")]);
+
+    for ((args, search, expected), actual) in queries.iter().zip(query_actual) {
+        assert_eq!(actual, &json!(expected), "users.index.url({args}) on {search:?}");
+    }
 
     for ((module, export, member, args, expected), actual) in runtime.iter().zip(others) {
         assert_eq!(actual, expected, "{module}.{export}.{member}({args})");
