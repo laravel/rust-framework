@@ -10,6 +10,9 @@
 //! The tests choose their databases with `REDIS_DB` and `REDIS_CACHE_DB`, so
 //! a `REDIS_URL` that selects one, such as `redis://127.0.0.1:6390/2` or a
 //! socket's `?db=2`, is refused rather than shared by every test.
+//!
+//! Each application's keys share a prefix, and are deleted from every
+//! database it used when the test ends, pass or fail.
 
 #![cfg(feature = "redis")]
 
@@ -25,8 +28,8 @@ use laravel::crypt::{Cipher, Encrypter};
 use laravel::foundation::ApplicationBuilder;
 use laravel::http::middleware::Throttle;
 use laravel::rate_limiter;
-use laravel::redis::AsyncCommands;
 use laravel::redis::aio::ConnectionManager;
+use laravel::redis::{AsyncCommands, IntoConnectionInfo};
 use laravel::routing::Router;
 use laravel::testing::{MakesConsoleRequests, MakesHttpRequests};
 use laravel::time::ToSpan;
@@ -49,10 +52,12 @@ const FLUSHING_LEAVES_LOCKS: Databases = Databases { cache: 2, locks: 3 };
 const FLUSHING_CLEARS_THE_DATABASE: Databases = Databases { cache: 4, locks: 5 };
 const CLEARING_WITH_THE_COMMAND: Databases = Databases { cache: 6, locks: 7 };
 
-/// An application on the Redis store, with keys under a prefix of its own.
+/// An application on the Redis store, with keys under a prefix of its own,
+/// deleted when it's dropped.
 struct Redis {
     app: Application,
     prefix: String,
+    _keys: DeleteKeys,
 }
 
 impl Redis {
@@ -126,10 +131,22 @@ fn redis_with(
         ("REDIS_DB", locks_db.as_str()),
         ("CACHE_PREFIX", prefix.as_str()),
     ];
+    // Sessions are kept under the app name's slug, so this puts them under the prefix too.
+    let name = prefix.trim_end_matches('-').to_owned();
+    vars.push(("APP_NAME", name.as_str()));
     vars.extend_from_slice(env);
     let app = configure(Application::configure().with_env(Env::from_iter(vars))).create();
+    let keys = DeleteKeys {
+        url,
+        prefix: prefix.clone(),
+        databases: vec![databases.cache, databases.locks],
+    };
 
-    Some(Redis { app, prefix })
+    Some(Redis {
+        app,
+        prefix,
+        _keys: keys,
+    })
 }
 
 fn redis_on(databases: Databases) -> Option<Redis> {
@@ -552,7 +569,12 @@ async fn authentication_failure_recovers(protocol: &str) {
     set_user(&mut admin, &user, password).await;
 
     let user_url = with_protocol(url_with_user(&url, &user, password), protocol);
-    let prefix = format!("omega-auth-{user}-");
+    let prefix = format!("omega-test-auth-{user}-");
+    let _keys = DeleteKeys {
+        url: url.clone(),
+        prefix: prefix.clone(),
+        databases: vec![1, 0],
+    };
     let app = Application::configure()
         .with_env(Env::from_iter([
             ("CACHE_STORE", "redis"),
@@ -767,33 +789,28 @@ async fn throttled_requests_over_the_limit_are_told_when_to_retry() {
 
 fn with_sessions() -> Option<Redis> {
     let key = Encrypter::generate_key(Cipher::Aes256Cbc);
-    let name = format!("Omega Test {}", std::process::id());
-    redis_with(
-        SHARED,
-        &[("APP_KEY", &key), ("APP_NAME", &name), ("SESSION_DRIVER", "redis")],
-        |builder| {
-            builder.with_routing(|routing, _| {
-                routing.web(|route: &mut Router| {
-                    route.get("/remember", |request: Request| async move {
-                        request.session()?.put("name", "Taylor");
-                        Ok::<_, laravel::Error>("remembered")
-                    });
-                    route.get("/show", |request: Request| async move {
-                        let session = request.session()?;
-                        Ok::<_, laravel::Error>(format!(
-                            "{}|{}",
-                            session.id(),
-                            session.get::<String>("name").unwrap_or_default()
-                        ))
-                    });
-                    route.get("/logout", |request: Request| async move {
-                        request.session()?.invalidate()?;
-                        Ok::<_, laravel::Error>("logged out")
-                    });
+    redis_with(SHARED, &[("APP_KEY", &key), ("SESSION_DRIVER", "redis")], |builder| {
+        builder.with_routing(|routing, _| {
+            routing.web(|route: &mut Router| {
+                route.get("/remember", |request: Request| async move {
+                    request.session()?.put("name", "Taylor");
+                    Ok::<_, laravel::Error>("remembered")
                 });
-            })
-        },
-    )
+                route.get("/show", |request: Request| async move {
+                    let session = request.session()?;
+                    Ok::<_, laravel::Error>(format!(
+                        "{}|{}",
+                        session.id(),
+                        session.get::<String>("name").unwrap_or_default()
+                    ))
+                });
+                route.get("/logout", |request: Request| async move {
+                    request.session()?.invalidate()?;
+                    Ok::<_, laravel::Error>("logged out")
+                });
+            });
+        })
+    })
 }
 
 #[tokio::test]
@@ -807,7 +824,7 @@ async fn sessions_are_kept_in_redis() {
     let (id, name) = body.split_once('|').unwrap();
     assert_eq!(name, "Taylor");
 
-    let key = format!("omega-test-{}-session:{id}", std::process::id());
+    let key = format!("{}session:{id}", app.prefix);
     let lifetime = app.pttl("default", &key).await;
     assert!(
         lifetime > 119 * 60 * 1000 && lifetime <= 120 * 60 * 1000,
@@ -894,24 +911,98 @@ impl Drop for DeleteUser {
             return;
         }
 
-        let _ = std::thread::spawn(move || {
-            let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
+        on_another_thread(async move {
+            let Ok(client) = laravel::redis::Client::open(url) else {
                 return;
             };
-            runtime.block_on(async {
-                let Ok(client) = laravel::redis::Client::open(url) else {
-                    return;
-                };
-                let Ok(mut connection) = ConnectionManager::new(client).await else {
-                    return;
-                };
-                let _: laravel::redis::RedisResult<laravel::redis::Value> = laravel::redis::cmd("ACL")
-                    .arg("DELUSER")
-                    .arg(user)
-                    .query_async(&mut connection)
-                    .await;
-            });
-        })
-        .join();
+            let Ok(mut connection) = ConnectionManager::new(client).await else {
+                return;
+            };
+            let _: laravel::redis::RedisResult<laravel::redis::Value> = laravel::redis::cmd("ACL")
+                .arg("DELUSER")
+                .arg(user)
+                .query_async(&mut connection)
+                .await;
+        });
     }
+}
+
+/// Deletes every key under `prefix` from `databases` when dropped.
+struct DeleteKeys {
+    url: String,
+    prefix: String,
+    databases: Vec<u8>,
+}
+
+impl Drop for DeleteKeys {
+    fn drop(&mut self) {
+        let url = std::mem::take(&mut self.url);
+        let pattern = format!("{}*", glob_escape(&self.prefix));
+        let databases = std::mem::take(&mut self.databases);
+
+        on_another_thread(async move {
+            for database in databases {
+                let Ok(info) = url.as_str().into_connection_info() else {
+                    return;
+                };
+                let settings = info.redis_settings().clone().set_db(database.into());
+                let Ok(client) = laravel::redis::Client::open(info.set_redis_settings(settings)) else {
+                    return;
+                };
+                let Ok(mut connection) = client.get_multiplexed_async_connection().await else {
+                    return;
+                };
+                let mut cursor = 0_u64;
+                loop {
+                    let Ok((next, keys)): laravel::redis::RedisResult<(u64, Vec<String>)> = laravel::redis::cmd("SCAN")
+                        .arg(cursor)
+                        .arg("MATCH")
+                        .arg(&pattern)
+                        .arg("COUNT")
+                        .arg(1000)
+                        .query_async(&mut connection)
+                        .await
+                    else {
+                        break;
+                    };
+                    if !keys.is_empty() {
+                        let _: laravel::redis::RedisResult<i64> = connection.del(keys).await;
+                    }
+                    if next == 0 {
+                        break;
+                    }
+                    cursor = next;
+                }
+            }
+        });
+    }
+}
+
+/// `prefix` with `SCAN`'s glob characters escaped, so it matches only itself.
+fn glob_escape(prefix: &str) -> String {
+    let mut escaped = String::with_capacity(prefix.len());
+    for character in prefix.chars() {
+        if matches!(character, '*' | '?' | '[' | ']' | '\\') {
+            escaped.push('\\');
+        }
+        escaped.push(character);
+    }
+    escaped
+}
+
+/// Run cleanup from `Drop`, which can't await, on a runtime of its own.
+fn on_another_thread(cleanup: impl Future<Output = ()> + Send + 'static) {
+    let _ = std::thread::spawn(move || {
+        let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
+            return;
+        };
+        runtime.block_on(cleanup);
+    })
+    .join();
+}
+
+#[test]
+fn prefixes_are_escaped_for_scan() {
+    assert_eq!(glob_escape("omega-test-1-2-"), "omega-test-1-2-");
+    assert_eq!(glob_escape(r"a*b?[c]\d"), r"a\*b\?\[c\]\\d");
 }
