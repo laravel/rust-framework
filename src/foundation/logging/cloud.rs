@@ -599,7 +599,18 @@ pub(super) fn trace_frames(trace: &str) -> Vec<Value> {
 /// Whether a symbol belongs to the machinery that captured the backtrace (the hook, `anyhow`,
 /// the error conversions) or to the panic's own entry (`core::panicking`, `unwrap_failed`),
 /// rather than to the code that failed. Tests of this crate's own modules are the code.
-fn is_internal(symbol: &str) -> bool {
+fn is_internal(symbol: &str, location: Option<&str>) -> bool {
+    // Inlined frames have bare names, so the file tells: the standard library, `anyhow` and the
+    // framework's own error and panic code.
+    if let Some(file) = location {
+        let framework = file.contains("laravel-omega")
+            && (file.contains("/src/error.rs")
+                || file.contains("/src/exceptions/panic.rs")
+                || file.contains("/src/foundation/logging/"));
+        if file.starts_with("/rustc/") || file.contains("/anyhow-") || framework {
+            return true;
+        }
+    }
     let symbol = symbol.trim_start_matches('<');
     if symbol.contains("::tests::") {
         return false;
@@ -623,7 +634,7 @@ fn frames(trace: &str, trim: bool) -> Vec<Value> {
     let mut frames = Vec::new();
     let mut function = None;
     let push = |frames: &mut Vec<Value>, symbol: &str, location: Option<&str>| {
-        if frames.len() == 100 || (trim && frames.is_empty() && is_internal(symbol)) {
+        if frames.len() == 100 || (trim && frames.is_empty() && is_internal(symbol, location)) {
             return;
         }
         if let Some(location) = location {
@@ -1683,6 +1694,23 @@ mod tests {
         assert_eq!(
             trace_frames("0: std::panicking::begin_panic_handler\n1: core::panicking::panic_fmt").len(),
             2
+        );
+    }
+
+    #[test]
+    fn internal_frames_are_recognized_by_their_files_when_inlining_leaves_bare_names() {
+        let frames = trace_frames(
+            "0: from<app::X>\n             at /usr/local/cargo/registry/src/index.crates.io-1/anyhow-1.0.104/src/backtrace.rs:10:5\n1: into<app::X, anyhow::Error>\n             at /rustc/48a229/library/core/src/convert/mod.rs:780:9\n2: from_error<app::X>\n             at ./omega/laravel-omega/src/error.rs:92:14\n3: {closure#0}\n             at ./omega/laravel-omega/src/exceptions/panic.rs:51:9\n4: handler\n             at src/http/handlers/logs.rs:122:5\n5: poll\n             at /usr/local/cargo/registry/src/index.crates.io-1/futures-util-0.3/src/map.rs:1:1",
+        );
+        assert_eq!(
+            frames,
+            serde_json::json!([
+                "src/http/handlers/logs.rs:122 in handler",
+                "/usr/local/cargo/registry/src/index.crates.io-1/futures-util-0.3/src/map.rs:1 in poll"
+            ])
+            .as_array()
+            .unwrap()
+            .clone()
         );
     }
 }
