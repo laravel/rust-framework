@@ -612,7 +612,12 @@ async fn panicking_factories_fail_the_boot_every_time() {
 
     for _ in 0..2 {
         let error = app.boot().await.unwrap_err().to_string();
-        assert!(error.contains("Booting panicked: no connection"), "{error}");
+        // The panic's message and where it happened, as the logger no longer prints them.
+        assert!(
+            error.contains("Booting panicked: Panic at tests/container.rs:"),
+            "{error}"
+        );
+        assert!(error.ends_with(": no connection"), "{error}");
     }
 }
 

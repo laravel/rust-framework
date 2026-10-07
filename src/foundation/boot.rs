@@ -1,7 +1,6 @@
 //! Booting the application: building its services, then booting its
 //! providers and the application, once.
 
-use std::any::Any;
 use std::fmt;
 use std::sync::Arc;
 
@@ -78,7 +77,10 @@ impl Boot {
         // boot instead.
         let boot = crate::exceptions::panic::catch(pending.boot()).map(|booted| match booted {
             Ok(booted) => booted.map(Arc::new).map_err(|error| Arc::from(error.to_string())),
-            Err(panic) => Err(Arc::from(format!("Booting panicked: {}", panic_message(&*panic)))),
+            Err(panic) => Err(Arc::from(format!(
+                "Booting panicked: {}",
+                crate::exceptions::panic::into_error(&*panic)
+            ))),
         });
 
         Self {
@@ -95,14 +97,6 @@ impl Boot {
     pub(crate) async fn services(&self) -> Result<Arc<Services>> {
         self.boot.clone().await.map_err(|failure| boot_error(&*failure))
     }
-}
-
-fn panic_message(panic: &(dyn Any + Send)) -> &str {
-    panic
-        .downcast_ref::<String>()
-        .map(String::as_str)
-        .or_else(|| panic.downcast_ref::<&str>().copied())
-        .unwrap_or("the boot panicked")
 }
 
 impl Pending {

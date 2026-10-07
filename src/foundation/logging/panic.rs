@@ -30,7 +30,11 @@ pub(super) fn enable() {
 /// (`std::thread::panicking` is always true inside a hook, so it can't tell
 /// a panic during unwinding apart.)
 pub(crate) fn report(info: &PanicHookInfo<'_>) -> bool {
-    if !ENABLED.load(Ordering::Relaxed) {
+    // Without a subscriber nothing would log the panic, so the previous hook keeps it:
+    // a test's assertion message, for one.
+    if !ENABLED.load(Ordering::Relaxed)
+        || tracing::dispatcher::get_default(|dispatch| dispatch.is::<tracing::subscriber::NoSubscriber>())
+    {
         return false;
     }
 
@@ -298,11 +302,12 @@ mod tests {
             });
             assert_eq!(output.len(), 1, "{output:?}");
             assert_eq!(output[0]["fields"]["message"], "error reported");
-            assert!(output[0]["fields"]["error"].as_str().unwrap().contains(if boot {
-                "boot failed"
-            } else {
-                "command failed"
-            }));
+            let error = output[0]["fields"]["error"].as_str().unwrap();
+            assert!(
+                error.contains(if boot { "boot failed" } else { "command failed" }),
+                "{error}"
+            );
+            assert!(error.contains("src/"), "the panic's location is kept: {error}");
         }
     }
 }
