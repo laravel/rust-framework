@@ -3,10 +3,13 @@
 //! `npx playwright install chromium` in the framework's directory first.
 
 use std::panic::AssertUnwindSafe;
+use std::path::Path;
+use std::time::Duration;
 
 use laravel::config::Env;
 use laravel::config::session::Driver;
 use laravel::crypt::{Cipher, Encrypter};
+use laravel::foundation::ApplicationBuilder;
 use laravel::http::Html;
 use laravel::http::middleware::ValidateSignature;
 use laravel::http::sse::{Event, EventStream};
@@ -16,11 +19,12 @@ use laravel::testing::browser::{VisitsPages, css, text};
 use laravel::time::Timestamp;
 use laravel::{Application, Request};
 
-fn app() -> Application {
+fn configure() -> ApplicationBuilder {
     Application::configure()
         .with_env(Env::from_iter([("APP_ENV", "testing"), ("APP_DEBUG", "true")]))
         .with_config(|config, _| {
             config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
+            config.app.base_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/browser");
             config.session.driver = Driver::Array;
         })
         .with_routing(|routing, _| {
@@ -36,13 +40,30 @@ fn app() -> Application {
                     .middleware(ValidateSignature::new());
                 route.get("/live", live);
                 route.get("/events", events);
+                route.get("/screen", screen);
+                route.get("/scripts", scripts);
+                route.get("/notes", notes_form);
+                route.post("/notes", upload_notes);
+                route.get("/checkout", checkout);
             });
         })
+}
+
+fn app() -> Application {
+    configure().create()
+}
+
+/// An application whose browser steps give up quickly, for tests of failures.
+fn impatient() -> Application {
+    configure()
+        .with_config(|config, _| config.browser.timeout = Duration::from_millis(300))
         .create()
 }
 
 fn page(body: &str) -> Html {
-    Html::raw(format!("<!doctype html><html><body>{body}</body></html>"))
+    Html::raw(format!(
+        r#"<!doctype html><html><head><meta name="viewport" content="width=device-width"></head><body>{body}</body></html>"#
+    ))
 }
 
 async fn home() -> Html {
@@ -105,6 +126,47 @@ async fn live() -> Html {
 /// A stream that never ends, as a live feed doesn't.
 async fn events() -> EventStream {
     EventStream::new(stream::iter([Event::message("Connected")]).chain(stream::once(std::future::pending())))
+}
+
+async fn screen() -> Html {
+    page(
+        r#"<p id="screen"></p>
+        <script>
+            document.getElementById('screen').textContent = [
+                `width ${innerWidth}`,
+                matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
+                navigator.language,
+                Intl.DateTimeFormat().resolvedOptions().timeZone,
+                navigator.userAgent.includes('iPhone') ? 'iPhone' : 'not an iPhone',
+            ].join(', ');
+        </script>"#,
+    )
+}
+
+async fn scripts() -> Html {
+    page(r#"<p id="greeting"></p><script src="/greeting.js"></script>"#)
+}
+
+async fn notes_form() -> Html {
+    page(
+        r#"<form method="post" action="/notes" enctype="multipart/form-data">
+            <label for="notes">Your notes</label><input type="file" id="notes" name="notes" hidden>
+            <button>Upload</button>
+        </form>"#,
+    )
+}
+
+async fn upload_notes(request: Request) -> String {
+    match request.file("notes") {
+        Some(file) => format!("Uploaded {} ({} bytes)", file.client_name(), file.size()),
+        None => "Nothing uploaded".to_owned(),
+    }
+}
+
+async fn checkout() -> laravel::Result<Html> {
+    Err(anyhow::anyhow!("connection refused")
+        .context("the payment gateway timed out")
+        .into())
 }
 
 /// The message a step panicked with.
@@ -203,4 +265,100 @@ fn a_failing_factory_leaves_later_applications_alone() {
 
     assert!(failed.is_err());
     assert_eq!(app().config().app.url, "http://localhost");
+}
+
+#[laravel::test(browser, app = app)]
+async fn pages_open_with_their_options(app: Application) {
+    app.visit("/screen")
+        .on_mobile()
+        .in_dark_mode()
+        .with_locale("fr-FR")
+        .with_timezone("Asia/Tokyo")
+        .assert_see("width 375, dark, fr-FR, Asia/Tokyo");
+
+    app.visit("/screen").on_device("iPhone 15").assert_see("iPhone");
+    app.visit("/screen")
+        .with_viewport(800, 600)
+        .in_light_mode()
+        .assert_see("width 800, light");
+}
+
+#[laravel::test(browser, app = app)]
+async fn options_come_before_the_first_step(app: Application) {
+    let message = failure(|| {
+        let page = app.visit("/screen");
+        page.assert_see("width");
+        let _ = page.on_mobile();
+    });
+    assert!(
+        message.contains("`on_mobile` should come before the page's first step"),
+        "{message}"
+    );
+
+    let message = failure(|| {
+        app.visit("/screen").on_device("Nokia 3310").assert_see("width");
+    });
+    assert!(
+        message.contains(r#"Playwright doesn't know the device "Nokia 3310""#),
+        "{message}"
+    );
+}
+
+#[laravel::test(browser, app = app)]
+async fn public_files_are_served(app: Application) {
+    app.visit("/scripts").assert_see("Hello from public/");
+}
+
+#[laravel::test(browser, app = app)]
+async fn files_upload_through_the_browser(app: Application) {
+    app.visit("/notes")
+        .attach("Your notes", "notes.txt")
+        .click("Upload")
+        .assert_see("Uploaded notes.txt (19 bytes)");
+}
+
+#[laravel::test(browser, app = impatient)]
+async fn failures_list_what_the_application_reported(app: Application) {
+    let page = app.visit("/checkout");
+
+    let message = failure(|| {
+        page.assert_see("Thanks for your order");
+    });
+
+    assert!(message.contains("didn't appear within 300ms"), "{message}");
+    assert!(message.contains("the application reported:"), "{message}");
+    assert!(
+        message.contains("GET /checkout: the payment gateway timed out"),
+        "{message}"
+    );
+    assert!(message.contains("caused by: connection refused"), "{message}");
+}
+
+/// An application whose `public/hot` says Vite is running where nothing is.
+fn without_vite() -> Application {
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    // Under the target directory, so Playwright is found as for any other.
+    let base_path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("browser-without-vite");
+    std::fs::create_dir_all(base_path.join("public")).unwrap();
+    std::fs::write(base_path.join("public/hot"), format!("http://{closed}")).unwrap();
+
+    configure()
+        .with_config(move |config, _| config.app.base_path = base_path)
+        .create()
+}
+
+#[laravel::test(browser, app = without_vite)]
+async fn a_stale_vite_hot_file_fails_with_instructions(app: Application) {
+    let message = failure(|| {
+        let _ = app.visit("/");
+    });
+
+    assert!(message.contains("Vite isn't running at http://127.0.0.1:"), "{message}");
+    assert!(
+        message.contains("start it with `npm run dev`, or delete that file"),
+        "{message}"
+    );
 }

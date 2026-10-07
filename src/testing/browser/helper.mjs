@@ -3,6 +3,10 @@
 // each reply on stdout is `{ id, value }` or `{ id, error: { message, unavailable } }`.
 // Requests run concurrently, since tests run in parallel. The helper exits when
 // stdin closes, so a test binary that exits or is killed leaves no browsers behind.
+//
+// Run as `serve <base path> <engine> <headless> <pid>`, it instead launches a
+// browser server for the test processes of a nextest run to share, prints its
+// endpoint as a reply, and exits once process `pid`, the run, does.
 
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
@@ -59,22 +63,54 @@ function playwright(basePath) {
     );
 }
 
-function browser(basePath, engine) {
-    const key = `${basePath}\0${engine}`;
+// Why a browser couldn't start, or connect.
+function launchFailure(engine, error) {
+    if (error.message.includes("Executable doesn't exist")) {
+        return new Failure(`Playwright's ${engine} isn't installed: run \`npx playwright install ${engine}\`.`, {
+            unavailable: true,
+        });
+    }
+    return error;
+}
+
+// The browser, launched for this process, or shared through `endpoint`.
+function browser({ basePath, engine, headless, endpoint }) {
+    const key = JSON.stringify([basePath, engine, headless, endpoint]);
     if (!browsers.has(key)) {
-        const launching = playwright(basePath)[engine].launch().catch((error) => {
+        const type = playwright(basePath)[engine];
+        const launching = (endpoint ? type.connect(endpoint) : type.launch({ headless })).catch((error) => {
             browsers.delete(key);
-            if (error.message.includes("Executable doesn't exist")) {
-                throw new Failure(
-                    `Playwright's ${engine} isn't installed: run \`npx playwright install ${engine}\`.`,
-                    { unavailable: true },
-                );
-            }
-            throw error;
+            throw launchFailure(engine, error);
         });
         browsers.set(key, launching);
     }
     return browsers.get(key);
+}
+
+// A browser context's options, from a page's.
+function contextOptions(basePath, { device, viewport, colorScheme, locale, timezoneId, userAgent }) {
+    let options = {};
+    if (device === 'mobile') {
+        options = { viewport: { width: 375, height: 812 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true };
+    } else if (device === 'desktop') {
+        options = { viewport: { width: 1728, height: 1117 }, deviceScaleFactor: 2 };
+    } else if (device) {
+        const descriptor = playwright(basePath).devices[device];
+        if (!descriptor) {
+            throw new Failure(
+                `Playwright doesn't know the device ${JSON.stringify(device)}: use one of its names, such as "iPhone 15", "Pixel 7" or "iPad Pro 11".`,
+            );
+        }
+        const { defaultBrowserType, ...rest } = descriptor;
+        options = rest;
+    }
+
+    for (const [name, value] of Object.entries({ viewport, colorScheme, locale, timezoneId, userAgent })) {
+        if (value !== undefined && value !== null) {
+            options[name] = value;
+        }
+    }
+    return options;
 }
 
 function page(id) {
@@ -164,14 +200,15 @@ function hint(target) {
     return `. The name was read as CSS: use \`text(${JSON.stringify(target.guess)})\` to find it by its text`;
 }
 
-// The one visible element the target means, waiting for it to appear.
+// The one visible element the target means, waiting for it to appear. File
+// inputs count even when hidden, as styled ones are.
 async function find(page, target, purpose, timeout) {
-    const ways = strategies(page, target, purpose);
+    const ways = strategies(page, target, purpose === 'file' ? 'field' : purpose);
     const deadline = Date.now() + timeout;
 
     for (;;) {
         for (const [description, locator] of ways) {
-            const visible = locator.filter({ visible: true });
+            const visible = purpose === 'file' ? locator : locator.filter({ visible: true });
             let count;
             try {
                 count = await visible.count();
@@ -220,12 +257,15 @@ function containing(page, text) {
 }
 
 const operations = {
-    async launch({ basePath, engine }) {
-        await browser(basePath, engine);
+    async launch(request) {
+        await browser(request);
     },
 
-    async open({ basePath, engine, baseURL, timeout }) {
-        const context = await (await browser(basePath, engine)).newContext({ baseURL });
+    async open({ browser: launch, baseURL, options, timeout }) {
+        const context = await (await browser(launch)).newContext({
+            ...contextOptions(launch.basePath, options),
+            baseURL,
+        });
         context.setDefaultTimeout(timeout);
         // Only the app and Vite answer, so tests don't depend on other sites,
         // such as a font server, being up and fast.
@@ -255,6 +295,10 @@ const operations = {
 
     async fill({ page: id, target, value, timeout }) {
         await (await find(page(id).page, target, 'field', timeout)).fill(value);
+    },
+
+    async attach({ page: id, target, files, timeout }) {
+        await (await find(page(id).page, target, 'file', timeout)).setInputFiles(files);
     },
 
     async see({ page: id, text, timeout }) {
@@ -294,7 +338,38 @@ async function handle(line) {
     }
 }
 
-createInterface({ input: process.stdin }).on('line', handle).on('close', async () => {
-    await Promise.allSettled([...browsers.values()].map(async (launching) => (await launching).close()));
-    process.exit(0);
-});
+// The shared browser server's mode.
+async function serve([basePath, engine, headless, watched]) {
+    let server;
+    try {
+        server = await playwright(basePath)[engine].launchServer({ headless: headless === 'true' });
+    } catch (error) {
+        const failure = launchFailure(engine, error);
+        reply({ error: { message: failure.message, unavailable: failure.unavailable ?? false } });
+        process.exit(1);
+    }
+    reply({ value: server.wsEndpoint() });
+
+    const watching = setInterval(async () => {
+        try {
+            process.kill(Number(watched), 0);
+        } catch (error) {
+            if (error.code === 'ESRCH') {
+                clearInterval(watching);
+                await server.close();
+                process.exit(0);
+            }
+        }
+    }, 500);
+}
+
+if (process.argv[1] === 'serve') {
+    await serve(process.argv.slice(2));
+} else {
+    createInterface({ input: process.stdin })
+        .on('line', handle)
+        .on('close', async () => {
+            await Promise.allSettled([...browsers.values()].map(async (launching) => (await launching).close()));
+            process.exit(0);
+        });
+}

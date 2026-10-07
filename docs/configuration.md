@@ -16,7 +16,7 @@
 <a name="introduction"></a>
 ## Introduction
 
-All of Laravel Omega's configuration lives in one typed value, `laravel::config::Config`. It has a section for each part of the framework (`app`, `server`, `session`, `cors`, `logging` and `inertia`), and room for sections of your own, such as your third-party credentials.
+All of Laravel Omega's configuration lives in one typed value, `laravel::config::Config`. It has a section for each part of the framework (`app`, `server`, `session`, `cors`, `logging`, `inertia` and `browser`), and room for sections of your own, such as your third-party credentials.
 
 Every setting is a field with a type, rather than a string key, so the compiler checks your configuration for you. Config files are plain Rust functions, so you can use the same types and tools as the rest of your application.
 
@@ -234,6 +234,14 @@ See [Serving Your Application](console.md#serving-your-application).
 | Field | Variable | Default |
 | --- | --- | --- |
 | `ssr` | `INERTIA_SSR` | `false` |
+
+**`config.browser`**, for browser tests. It isn't read from the environment: set it in your test factory.
+
+| Field | Default |
+| --- | --- |
+| `engine` | `Engine::Chromium`, or `Firefox` or `Webkit` |
+| `headed` | `false`: set it to watch tests run in a browser window |
+| `timeout` | 5 seconds: how long a step waits for the page |
 
 <a name="debug-mode"></a>
 ## Debug Mode

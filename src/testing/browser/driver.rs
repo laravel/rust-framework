@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-const HELPER: &str = include_str!("helper.mjs");
+pub(super) const HELPER: &str = include_str!("helper.mjs");
 
 /// How many lines of the helper's own error output a failure shows.
 const STDERR_LINES: usize = 20;
@@ -29,6 +29,33 @@ pub(super) enum Failure {
 }
 
 impl Failure {
+    /// The value of the helper's reply, or why it failed.
+    pub(super) fn from_reply(mut reply: Value) -> Result<Value, Self> {
+        let Some(error) = reply.get_mut("error").map(Value::take) else {
+            return Ok(reply.get_mut("value").map(Value::take).unwrap_or(Value::Null));
+        };
+        let message = error
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown error")
+            .to_owned();
+        if error.get("unavailable").and_then(Value::as_bool).unwrap_or(false) {
+            Err(Self::Unavailable(message))
+        } else {
+            Err(Self::Failed(message))
+        }
+    }
+
+    /// Why Node.js couldn't be started.
+    pub(super) fn node(error: &std::io::Error) -> Self {
+        match error.kind() {
+            std::io::ErrorKind::NotFound => Self::Unavailable(
+                "Node.js isn't installed: browser tests run Playwright with it, as Vite does.".to_owned(),
+            ),
+            _ => Self::Failed(format!("Node.js couldn't be started for browser tests: {error}")),
+        }
+    }
+
     pub(super) fn message(&self) -> &str {
         match self {
             Self::Unavailable(message) | Self::Failed(message) => message,
@@ -74,12 +101,7 @@ impl Driver {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|error| match error.kind() {
-                std::io::ErrorKind::NotFound => Failure::Unavailable(
-                    "Node.js isn't installed: browser tests run Playwright with it, as Vite does.".to_owned(),
-                ),
-                _ => Failure::Failed(format!("Node.js couldn't be started for browser tests: {error}")),
-            })?;
+            .map_err(|error| Failure::node(&error))?;
 
         let (Some(stdin), Some(stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take())
         else {
@@ -188,27 +210,13 @@ impl Driver {
 
 fn read_replies(stdout: impl BufRead, pending: &Mutex<Pending>) {
     for line in stdout.lines().map_while(Result::ok) {
-        let Ok(Value::Object(mut reply)) = serde_json::from_str::<Value>(&line) else {
+        let Ok(reply) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
         let Some(id) = reply.get("id").and_then(Value::as_u64) else {
             continue;
         };
-        let result = match reply.remove("error") {
-            Some(error) => {
-                let message = error
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown error")
-                    .to_owned();
-                if error.get("unavailable").and_then(Value::as_bool).unwrap_or(false) {
-                    Err(Failure::Unavailable(message))
-                } else {
-                    Err(Failure::Failed(message))
-                }
-            }
-            None => Ok(reply.remove("value").unwrap_or(Value::Null)),
-        };
+        let result = Failure::from_reply(reply);
 
         let sender = pending
             .lock()

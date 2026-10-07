@@ -27,6 +27,7 @@
 //! handler argument.
 
 pub mod app;
+pub mod browser;
 pub mod cors;
 pub(crate) mod dotenv;
 mod env;
@@ -39,6 +40,7 @@ pub mod session;
 mod unknown_value;
 
 pub use self::app::App;
+pub use self::browser::Browser;
 pub use self::cors::Cors;
 pub use self::env::{Env, InvalidEnv};
 #[cfg(feature = "inertia")]
@@ -87,6 +89,8 @@ pub struct Config {
     pub logging: Logging,
     /// Serving the application: its address, and how it shuts down.
     pub server: Server,
+    /// Browser tests: the browser, and how long steps wait.
+    pub browser: Browser,
     /// The application's own sections, by type.
     sections: Sections,
 }
@@ -105,6 +109,7 @@ impl Config {
             inertia: Inertia::from_env(env),
             logging: Logging::from_env(env),
             server: Server::from_env(env),
+            browser: Browser::default(),
             sections: Sections::default(),
         }
     }
