@@ -9,7 +9,6 @@
 //! binary's own process: the records are how they meet.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -364,82 +363,107 @@ fn typescript_text(rendered: &str) -> String {
 /// The types file: every page's props, as `Inertia.Pages`, the shared props
 /// for Inertia's `usePage`, and the Rust types they use, by module path.
 fn types_file(records: &[Record]) -> String {
+    let mut global = Namespace::default();
+    let shared = records.last().map_or("{}", |record| &record.shared);
+    let inertia = global.child("Inertia");
+    inertia.declarations.push(
+        "export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };".into(),
+    );
+    inertia
+        .declarations
+        .push(format!("export type SharedProps = {shared};"));
+
     let mut pages: BTreeMap<Vec<String>, BTreeSet<&str>> = BTreeMap::new();
-    let mut modules: BTreeMap<&str, BTreeMap<&str, &str>> = BTreeMap::new();
+    let mut types: BTreeMap<&str, &str> = BTreeMap::new();
     for record in records {
         pages
             .entry(page_path(&record.component))
             .or_default()
             .insert(&record.props);
-        for (path, declaration) in &record.types {
-            let (module, name) = path.rsplit_once("::").unwrap_or(("", path));
-            modules.entry(module).or_default().insert(name, declaration);
-        }
+        // Later records are newer, so their declarations win.
+        types.extend(
+            record
+                .types
+                .iter()
+                .map(|(path, declaration)| (path.as_str(), declaration.as_str())),
+        );
     }
-    let shared = records.last().map_or("{}", |record| &record.shared);
+    for (path, variants) in pages {
+        let (name, namespace) = path.split_last().expect("a page path has a name");
+        let props = variants.iter().copied().collect::<Vec<_>>().join(" | ");
+        let props = if variants.len() > 1 {
+            format!("({props})")
+        } else {
+            props
+        };
+        let mut page = global.child("Inertia").child("Pages");
+        for segment in namespace {
+            page = page.child(segment);
+        }
+        page.declarations
+            .push(format!("export type {name} = Inertia.SharedProps & {props};"));
+    }
+    for (path, declaration) in types {
+        let mut namespace = &mut global;
+        if let Some((module, _)) = path.rsplit_once("::") {
+            for segment in module.split("::") {
+                namespace = namespace.child(segment);
+            }
+        }
+        namespace.declarations.push(declaration.to_owned());
+    }
 
     let mut file = format!(
         "{HEADER}\n// The props of each page, learned as pages render in debug mode and in tests.\n\n\
-         import '@inertiajs/core';\n\ndeclare global {{\n    namespace Inertia {{\n"
+         import '@inertiajs/core';\n\ndeclare global {{\n"
     );
-    file.push_str(
-        "        export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };\n",
-    );
-    let _ = writeln!(file, "\n        export type SharedProps = {};", indent(shared, 2));
-
-    let mut namespaces: BTreeMap<&[String], Vec<(&String, &BTreeSet<&str>)>> = BTreeMap::new();
-    for (path, variants) in &pages {
-        let (name, namespace) = path.split_last().expect("a page path has a name");
-        namespaces.entry(namespace).or_default().push((name, variants));
-    }
-    for (namespace, pages) in namespaces {
-        let namespace: Vec<&str> = std::iter::once("Pages")
-            .chain(namespace.iter().map(String::as_str))
-            .collect();
-        let pages = pages.into_iter().map(|(name, variants)| {
-            let props = variants
-                .iter()
-                .map(|props| indent(props, 3))
-                .collect::<Vec<_>>()
-                .join(" | ");
-            let props = if variants.len() > 1 {
-                format!("({props})")
-            } else {
-                props
-            };
-            format!("            export type {name} = Inertia.SharedProps & {props};")
-        });
-        let _ = writeln!(
-            file,
-            "\n        export namespace {} {{\n{}\n        }}",
-            namespace.join("."),
-            pages.collect::<Vec<_>>().join("\n\n")
-        );
-    }
-    file.push_str("    }\n");
-
-    for (module, declarations) in modules {
-        let depth = if module.is_empty() { 1 } else { 2 };
-        let declarations = declarations
-            .values()
-            .map(|declaration| indent_all(declaration, depth))
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        if module.is_empty() {
-            let _ = writeln!(file, "\n{declarations}");
-        } else {
-            let _ = writeln!(
-                file,
-                "\n    namespace {} {{\n{declarations}\n    }}",
-                module.replace("::", ".")
-            );
-        }
-    }
+    global.write(&mut file, 1);
     file.push_str(
         "}\n\ndeclare module '@inertiajs/core' {\n    export interface InertiaConfig {\n        \
          sharedPageProps: Inertia.SharedProps;\n    }\n}\n",
     );
     file
+}
+
+/// A namespace of the types file. Each is declared once, with its children
+/// inside it: Vue's compiler, which reads the types for `defineProps`,
+/// merges namespaces declared in parts, such as `Pages.Users`, incorrectly.
+#[derive(Default)]
+struct Namespace {
+    declarations: Vec<String>,
+    children: BTreeMap<String, Namespace>,
+}
+
+impl Namespace {
+    fn child(&mut self, name: &str) -> &mut Namespace {
+        self.children.entry(name.to_owned()).or_default()
+    }
+
+    fn write(&self, file: &mut String, depth: usize) {
+        let indentation = "    ".repeat(depth);
+        let mut items = self
+            .declarations
+            .iter()
+            .map(|declaration| indent_all(declaration, depth))
+            .chain(self.children.iter().map(|(name, child)| {
+                // Inside `declare global`, a namespace is global without `export`.
+                let export = if depth > 1 { "export " } else { "" };
+                let mut block = format!("{indentation}{export}namespace {name} {{\n");
+                child.write(&mut block, depth + 1);
+                block.push_str(&indentation);
+                block.push('}');
+                block
+            }));
+        if let Some(first) = items.next() {
+            file.push_str(&first);
+            file.push('\n');
+        }
+        for item in items {
+            file.push('\n');
+            file.push_str(&item);
+            file.push('\n');
+        }
+    }
 }
 
 /// A page's path in `Inertia.Pages`, as Wayfinder names it: `users/show-all`
@@ -465,11 +489,6 @@ fn page_path(component: &str) -> Vec<String> {
             }
         })
         .collect()
-}
-
-/// Indent every line but the first, for text that continues a line.
-fn indent(text: &str, depth: usize) -> String {
-    text.replace('\n', &format!("\n{}", "    ".repeat(depth)))
 }
 
 /// Indent every line.

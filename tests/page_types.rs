@@ -165,47 +165,49 @@ declare global {
 
         export namespace Pages {
             export type Dashboard = Inertia.SharedProps & {};
-        }
 
-        export namespace Pages.Orders {
-            export type Show = Inertia.SharedProps & ({
-                order: page_types.models.Order,
-                editing: boolean,
-            } | {
-                order: page_types.models.Order,
-                items?: page_types.models.Item[],
-                untyped: unknown,
-                filters: {
-                    status: page_types.models.Status | null,
-                },
-            });
-        }
+            export namespace Orders {
+                export type Show = Inertia.SharedProps & ({
+                    order: page_types.models.Order,
+                    editing: boolean,
+                } | {
+                    order: page_types.models.Order,
+                    items?: page_types.models.Item[],
+                    untyped: unknown,
+                    filters: {
+                        status: page_types.models.Status | null,
+                    },
+                });
+            }
 
-        export namespace Pages.Settings {
-            export type TwoFactor = Inertia.SharedProps & {
-                enabled: boolean,
-            };
+            export namespace Settings {
+                export type TwoFactor = Inertia.SharedProps & {
+                    enabled: boolean,
+                };
+            }
         }
     }
 
-    namespace page_types.models {
-        export type Item = {
-            sku: string,
-        };
+    namespace page_types {
+        export namespace models {
+            export type Item = {
+                sku: string,
+            };
 
-        export type Order = {
-            id: number,
-            status: page_types.models.Status,
-            totalPrice: number,
-            note?: string | null,
-            meta: Inertia.JsonValue,
-        };
+            export type Order = {
+                id: number,
+                status: page_types.models.Status,
+                totalPrice: number,
+                note?: string | null,
+                meta: Inertia.JsonValue,
+            };
 
-        export type Status = "pending" | "shipped";
+            export type Status = "pending" | "shipped";
 
-        export type User = {
-            name: string,
-        };
+            export type User = {
+                name: string,
+            };
+        }
     }
 }
 
@@ -324,7 +326,7 @@ async fn generating_forgets_the_pages_of_removed_handlers() {
 
     let types = types(dir.path()).unwrap();
     assert!(types.contains("export type TwoFactor"));
-    assert!(!types.contains("namespace Pages.Orders"), "{types}");
+    assert!(!types.contains("namespace Orders"), "{types}");
     assert!(!types.contains("page_types.models.Order"), "{types}");
 }
 
