@@ -1,0 +1,13 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width"></head>
+<body>
+<p id="quote">Loading</p>
+<script>
+    fetch('https://api.example.com/quote')
+        .then((response) => response.json())
+        .then((quote) => document.getElementById('quote').textContent = quote.text)
+        .catch(() => document.getElementById('quote').textContent = 'Offline');
+</script>
+</body>
+</html>

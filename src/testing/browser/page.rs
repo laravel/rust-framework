@@ -1,0 +1,697 @@
+//! Pages, and the steps tests take on them.
+
+use std::fmt::Write as _;
+use std::path::Path;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value, json};
+
+use super::target::Target;
+use super::{BrowserTest, GRACE, LAUNCH_TIMEOUT, millis};
+use crate::routing::{HandlerId, RouteHandler};
+use crate::url::RouteParams;
+
+/// A page in the browser. Its steps wait for the page, such as for an
+/// element to appear, and panic at the test's line when it doesn't.
+///
+/// Steps that look for an element take a name, as a person would see it:
+///
+/// - `click` looks for a button or link with that text, then any element with
+///   that text, then one with that `id` or `name`. `press` only looks for
+///   buttons.
+/// - `fill` and the other field steps look for a field with that label, then
+///   that `id` or `name`, then that placeholder.
+/// - Assertions such as `assert_visible` look for that text, then that `id`
+///   or `name`.
+/// - A name with characters such as `#`, `.`, `[` or `:` is read as CSS, and
+///   `@name` finds `data-testid="name"`.
+///
+/// To be explicit, use a [`Target`] such as [`css`](super::css) or
+/// [`role`](super::role). When several visible elements match, the step
+/// fails rather than picking one: narrow it down with [`within`](Page::within).
+///
+/// JavaScript errors fail the test at the next step: uncaught exceptions and
+/// `console.error` lines, apart from failed requests, which are the
+/// application's answers. Allow them with
+/// [`allow_javascript_errors`](Page::allow_javascript_errors).
+#[derive(Debug)]
+#[must_use = "a page opens at its first step"]
+pub struct Page {
+    tab: Arc<Tab>,
+    /// The elements steps are scoped to, by `within`, outermost first.
+    scope: Vec<Target>,
+}
+
+/// A browser tab, which closes once no [`Page`] for it is left.
+#[derive(Debug)]
+struct Tab {
+    test: Arc<BrowserTest>,
+    settings: Mutex<Settings>,
+    /// The helper's number for the tab, once it's open.
+    id: OnceLock<u64>,
+}
+
+#[derive(Debug, Default, Clone)]
+struct Settings {
+    /// Where the first step goes.
+    url: String,
+    /// The browser window's, for the helper.
+    options: Map<String, Value>,
+    allow_javascript_errors: bool,
+    /// Text of `console.error` lines to allow.
+    allowed_console: Vec<String>,
+}
+
+impl Page {
+    pub(super) fn new(test: Arc<BrowserTest>, url: &str) -> Self {
+        let settings = Settings {
+            url: url.to_owned(),
+            ..Settings::default()
+        };
+        Self {
+            tab: Arc::new(Tab {
+                test,
+                settings: Mutex::new(settings),
+                id: OnceLock::new(),
+            }),
+            scope: Vec::new(),
+        }
+    }
+
+    /// Open the page as on a phone: a small, touch screen.
+    #[track_caller]
+    pub fn on_mobile(self) -> Self {
+        self.option("on_mobile", "device", "mobile".into())
+    }
+
+    /// Open the page as on a laptop's large screen.
+    #[track_caller]
+    pub fn on_desktop(self) -> Self {
+        self.option("on_desktop", "device", "desktop".into())
+    }
+
+    /// Open the page as on a device Playwright knows, by its name, such as
+    /// `"iPhone 15"`, `"Pixel 7"` or `"iPad Pro 11"`: its screen, user agent
+    /// and touch.
+    #[track_caller]
+    pub fn on_device(self, name: &str) -> Self {
+        self.option("on_device", "device", name.into())
+    }
+
+    /// Open the page in a window of this size, in CSS pixels.
+    #[track_caller]
+    pub fn with_viewport(self, width: u32, height: u32) -> Self {
+        self.option("with_viewport", "viewport", json!({ "width": width, "height": height }))
+    }
+
+    /// Open the page preferring a dark color scheme, as `prefers-color-scheme` reads.
+    #[track_caller]
+    pub fn in_dark_mode(self) -> Self {
+        self.option("in_dark_mode", "colorScheme", "dark".into())
+    }
+
+    /// Open the page preferring a light color scheme.
+    #[track_caller]
+    pub fn in_light_mode(self) -> Self {
+        self.option("in_light_mode", "colorScheme", "light".into())
+    }
+
+    /// Open the page with the browser in this locale, such as `"fr-FR"`:
+    /// `navigator.language`, `Accept-Language` and number and date formats.
+    #[track_caller]
+    pub fn with_locale(self, locale: &str) -> Self {
+        self.option("with_locale", "locale", locale.into())
+    }
+
+    /// Open the page with the browser in this timezone, such as
+    /// `"America/Chicago"`.
+    #[track_caller]
+    pub fn with_timezone(self, timezone: &str) -> Self {
+        self.option("with_timezone", "timezoneId", timezone.into())
+    }
+
+    /// Open the page with this user agent.
+    #[track_caller]
+    pub fn with_user_agent(self, user_agent: &str) -> Self {
+        self.option("with_user_agent", "userAgent", user_agent.into())
+    }
+
+    /// Let the page reach another site, such as `"https://js.stripe.com"`:
+    /// pages only reach the application and Vite, by default.
+    #[track_caller]
+    pub fn allow_network(self, origin: &str) -> Self {
+        self.append("allow_network", "allowNetwork", origin.into())
+    }
+
+    /// Answer requests to URLs matching a glob, such as
+    /// `"https://cdn.example.com/**"`, with this body: HTML, or JSON when
+    /// it starts with `{` or `[`.
+    #[track_caller]
+    pub fn fake_url(self, pattern: &str, body: &str) -> Self {
+        let trimmed = body.trim_start();
+        let content_type = if trimmed.starts_with('{') || trimmed.starts_with('[') {
+            "application/json"
+        } else {
+            "text/html"
+        };
+        let fake = json!({ "url": pattern, "body": body, "contentType": content_type });
+        self.append("fake_url", "fakes", fake)
+    }
+
+    /// Don't fail the test for the page's JavaScript errors.
+    pub fn allow_javascript_errors(self) -> Self {
+        self.tab.settings().allow_javascript_errors = true;
+        self
+    }
+
+    /// Don't fail the test for `console.error` lines containing this text.
+    pub fn allow_console(self, text: &str) -> Self {
+        self.tab.settings().allowed_console.push(text.to_owned());
+        self
+    }
+
+    /// Steps scoped to one element, such as a form or a dialog, for names
+    /// that appear elsewhere on the page too. A name finds the element with
+    /// that `id` or `name`.
+    ///
+    /// ```no_run
+    /// # use laravel::testing::browser::{VisitsPages, css};
+    /// # async fn test(app: laravel::Application) {
+    /// let page = app.visit("/settings");
+    ///
+    /// page.within(css("#password")).fill("Password", "secret").press("Save");
+    /// page.assert_see("Password updated");
+    /// # }
+    /// ```
+    pub fn within(&self, target: impl Into<Target>) -> Self {
+        let mut scope = self.scope.clone();
+        scope.push(target.into());
+        Self {
+            tab: Arc::clone(&self.tab),
+            scope,
+        }
+    }
+
+    /// Open a URL in a new tab of the same window, with the same cookies
+    /// and storage.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the tab can't be opened, as any step does when it fails.
+    #[track_caller]
+    pub fn open_tab(&self, url: &str) -> Self {
+        let test = &self.tab.test;
+        let id = self.call("tab", json!({ "baseURL": test.origin }));
+        let settings = Settings {
+            url: url.to_owned(),
+            ..self.tab.settings().clone()
+        };
+        let tab = Tab {
+            test: Arc::clone(test),
+            settings: Mutex::new(settings),
+            id: OnceLock::from(id.as_u64().expect("the helper numbers pages")),
+        };
+        let page = Self {
+            tab: Arc::new(tab),
+            scope: Vec::new(),
+        };
+        page.step("goto", json!({ "url": url }));
+        page
+    }
+
+    /// Go to another URL in this tab.
+    #[track_caller]
+    pub fn navigate(&self, url: &str) -> &Self {
+        self.step("goto", json!({ "url": url }))
+    }
+
+    /// Go back, as the browser's back button does.
+    #[track_caller]
+    pub fn back(&self) -> &Self {
+        self.step("back", json!({}))
+    }
+
+    /// Go forward, as the browser's forward button does.
+    #[track_caller]
+    pub fn forward(&self) -> &Self {
+        self.step("forward", json!({}))
+    }
+
+    /// Reload the page.
+    #[track_caller]
+    pub fn refresh(&self) -> &Self {
+        self.step("reload", json!({}))
+    }
+
+    /// Click an element: a button or link with this text, by default.
+    #[track_caller]
+    pub fn click(&self, target: impl Into<Target>) -> &Self {
+        self.step("click", json!({ "target": target.into().json() }))
+    }
+
+    /// Press a button with this text, by default.
+    #[track_caller]
+    pub fn press(&self, button: impl Into<Target>) -> &Self {
+        self.step("press", json!({ "target": button.into().json() }))
+    }
+
+    /// Move the mouse over an element, as `click` finds it.
+    #[track_caller]
+    pub fn hover(&self, target: impl Into<Target>) -> &Self {
+        self.step("hover", json!({ "target": target.into().json() }))
+    }
+
+    /// Type into a field, replacing its value.
+    #[track_caller]
+    pub fn fill(&self, field: impl Into<Target>, value: &str) -> &Self {
+        self.step("fill", json!({ "target": field.into().json(), "value": value }))
+    }
+
+    /// Empty a field.
+    #[track_caller]
+    pub fn clear(&self, field: impl Into<Target>) -> &Self {
+        self.fill(field, "")
+    }
+
+    /// Choose an option of a select, by its value or its text.
+    #[track_caller]
+    pub fn select(&self, field: impl Into<Target>, option: &str) -> &Self {
+        self.step("select", json!({ "target": field.into().json(), "option": option }))
+    }
+
+    /// Check a checkbox.
+    #[track_caller]
+    pub fn check(&self, field: impl Into<Target>) -> &Self {
+        self.step("check", json!({ "target": field.into().json(), "checked": true }))
+    }
+
+    /// Uncheck a checkbox.
+    #[track_caller]
+    pub fn uncheck(&self, field: impl Into<Target>) -> &Self {
+        self.step("check", json!({ "target": field.into().json(), "checked": false }))
+    }
+
+    /// Choose a radio button: the one in the group `name` with this value,
+    /// or labelled with it.
+    #[track_caller]
+    pub fn radio(&self, name: &str, value: &str) -> &Self {
+        self.step("radio", json!({ "name": name, "value": value }))
+    }
+
+    /// Choose a file for a file input. The path is relative to the
+    /// application's base path.
+    #[track_caller]
+    pub fn attach(&self, field: impl Into<Target>, path: impl AsRef<Path>) -> &Self {
+        let path = self.tab.test.base_path.join(path);
+        self.step("attach", json!({ "target": field.into().json(), "files": [path] }))
+    }
+
+    /// Press keys in a field, such as `"Enter"` or `"Control+A"`, as
+    /// Playwright names them.
+    #[track_caller]
+    pub fn keys(&self, field: impl Into<Target>, keys: &str) -> &Self {
+        self.step("keys", json!({ "target": field.into().json(), "keys": keys }))
+    }
+
+    /// Assert the page shows this text, exactly, waiting for it to appear.
+    #[track_caller]
+    pub fn assert_see(&self, text: &str) -> &Self {
+        self.expect("see", json!({ "text": text }), |_| {
+            format!("Expected to see {text:?}{}, but it didn't appear", self.scoped())
+        })
+    }
+
+    /// Assert the page doesn't show this text, waiting for it to disappear.
+    #[track_caller]
+    pub fn assert_dont_see(&self, text: &str) -> &Self {
+        self.expect("dontSee", json!({ "text": text }), |_| {
+            format!(
+                "Expected not to see {text:?}{}, but it was still visible",
+                self.scoped()
+            )
+        })
+    }
+
+    /// Assert an element is visible, waiting for it to appear.
+    #[track_caller]
+    pub fn assert_visible(&self, target: impl Into<Target>) -> &Self {
+        let target = target.into();
+        self.expect("visible", json!({ "target": target.json() }), |_| {
+            format!("Expected {target}{} to be visible, but it wasn't", self.scoped())
+        })
+    }
+
+    /// Assert no element like this is visible, waiting for it to disappear.
+    #[track_caller]
+    pub fn assert_missing(&self, target: impl Into<Target>) -> &Self {
+        let target = target.into();
+        self.expect("missing", json!({ "target": target.json() }), |_| {
+            format!("Expected {target}{} to be missing, but it was visible", self.scoped())
+        })
+    }
+
+    /// Assert how many elements like this are visible.
+    #[track_caller]
+    pub fn assert_count(&self, target: impl Into<Target>, count: usize) -> &Self {
+        let target = target.into();
+        self.expect("count", json!({ "target": target.json(), "count": count }), |actual| {
+            format!("Expected {count} of {target}{}, but there were {actual}", self.scoped())
+        })
+    }
+
+    /// Assert a field's value.
+    #[track_caller]
+    pub fn assert_value(&self, field: impl Into<Target>, value: &str) -> &Self {
+        let field = field.into();
+        self.expect("value", json!({ "target": field.json(), "value": value }), |actual| {
+            format!("Expected {field} to have the value {value:?}, but it had {actual}")
+        })
+    }
+
+    /// Assert a checkbox or radio button is checked.
+    #[track_caller]
+    pub fn assert_checked(&self, field: impl Into<Target>) -> &Self {
+        let field = field.into();
+        self.expect("checked", json!({ "target": field.json(), "checked": true }), |_| {
+            format!("Expected {field} to be checked, but it wasn't")
+        })
+    }
+
+    /// Assert a checkbox or radio button isn't checked.
+    #[track_caller]
+    pub fn assert_not_checked(&self, field: impl Into<Target>) -> &Self {
+        let field = field.into();
+        self.expect("checked", json!({ "target": field.json(), "checked": false }), |_| {
+            format!("Expected {field} not to be checked, but it was")
+        })
+    }
+
+    /// Assert a button or field is enabled.
+    #[track_caller]
+    pub fn assert_enabled(&self, target: impl Into<Target>) -> &Self {
+        let target = target.into();
+        self.expect("enabled", json!({ "target": target.json(), "enabled": true }), |_| {
+            format!("Expected {target} to be enabled, but it was disabled")
+        })
+    }
+
+    /// Assert a button or field is disabled.
+    #[track_caller]
+    pub fn assert_disabled(&self, target: impl Into<Target>) -> &Self {
+        let target = target.into();
+        self.expect("enabled", json!({ "target": target.json(), "enabled": false }), |_| {
+            format!("Expected {target} to be disabled, but it was enabled")
+        })
+    }
+
+    /// Assert the page's URL, absolute or relative to the application's,
+    /// waiting for a navigation in progress.
+    #[track_caller]
+    pub fn assert_url_is(&self, url: &str) -> &Self {
+        self.expect("url", json!({ "url": url }), |actual| {
+            format!("Expected the page's URL to be {url:?}, but it was {actual}")
+        })
+    }
+
+    /// Assert the page's path, such as `/orders/1`.
+    #[track_caller]
+    pub fn assert_path_is(&self, path: &str) -> &Self {
+        self.expect("path", json!({ "path": path }), |actual| {
+            format!("Expected the page's path to be {path:?}, but it was {actual}")
+        })
+    }
+
+    /// Assert the page is the route a handler handles, with these
+    /// parameters, as [`url::route`](crate::url::route) builds its URL.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails, or the handler doesn't handle
+    /// exactly one route.
+    #[track_caller]
+    pub fn assert_route<H, T>(&self, handler: H, parameters: impl RouteParams) -> &Self
+    where
+        H: RouteHandler<T>,
+    {
+        let test = &self.tab.test;
+        match test
+            .routes
+            .destination(HandlerId::of(handler), parameters.into_params(), &test.origin)
+        {
+            Ok(expected) => self.assert_url_is(&format!("{}{}", expected.root, expected.path)),
+            Err(error) => panic!("{error}"),
+        }
+    }
+
+    /// Assert a value in the page's query string.
+    #[track_caller]
+    pub fn assert_query_string_has(&self, name: &str, value: &str) -> &Self {
+        self.expect("query", json!({ "name": name, "value": value }), |actual| {
+            format!("Expected the query string's {name:?} to be {value:?}, but it was {actual}")
+        })
+    }
+
+    /// Assert the page's query string doesn't have a value.
+    #[track_caller]
+    pub fn assert_query_string_missing(&self, name: &str) -> &Self {
+        self.expect("queryMissing", json!({ "name": name }), |actual| {
+            format!("Expected the query string not to have {name:?}, but it was {actual}")
+        })
+    }
+
+    /// Assert the page's title.
+    #[track_caller]
+    pub fn assert_title(&self, title: &str) -> &Self {
+        self.expect("title", json!({ "title": title }), |actual| {
+            format!("Expected the page's title to be {title:?}, but it was {actual}")
+        })
+    }
+
+    /// The page's URL.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the browser can't be reached.
+    #[track_caller]
+    pub fn url(&self) -> String {
+        self.read("url", json!({}))
+    }
+
+    /// An element's text, as the page shows it.
+    #[track_caller]
+    pub fn text(&self, target: impl Into<Target>) -> String {
+        self.read("text", json!({ "target": target.into().json() }))
+    }
+
+    /// A field's value.
+    #[track_caller]
+    pub fn value(&self, field: impl Into<Target>) -> String {
+        self.read("value", json!({ "target": field.into().json() }))
+    }
+
+    /// Evaluate a JavaScript expression in the page, such as
+    /// `"document.title"` or `"localStorage.getItem('theme')"`, and return
+    /// its value. A promise is awaited.
+    #[track_caller]
+    pub fn script<T: DeserializeOwned>(&self, expression: &str) -> T {
+        self.read("script", json!({ "expression": expression }))
+    }
+
+    #[track_caller]
+    fn option(self, method: &str, name: &str, value: Value) -> Self {
+        if self.tab.id.get().is_some() {
+            panic!("`{method}` should come before the page's first step, which opens it");
+        }
+        self.tab.settings().options.insert(name.to_owned(), value);
+        self
+    }
+
+    /// Add to an option that's a list.
+    #[track_caller]
+    fn append(self, method: &str, name: &str, value: Value) -> Self {
+        let mut values = match self.tab.settings().options.get(name) {
+            Some(Value::Array(values)) => values.clone(),
+            _ => Vec::new(),
+        };
+        values.push(value);
+        self.option(method, name, values.into())
+    }
+
+    /// Run a step, then check the page had no JavaScript errors.
+    #[track_caller]
+    fn step(&self, op: &str, mut arguments: Value) -> &Self {
+        arguments["scope"] = self.scope_json();
+        arguments["timeout"] = millis(self.tab.test.timeout).into();
+        self.call(op, arguments);
+        self.check_javascript();
+        self
+    }
+
+    /// Run an assertion, failing with the message for the value it found.
+    #[track_caller]
+    fn expect(&self, assertion: &str, mut arguments: Value, message: impl FnOnce(&Value) -> String) -> &Self {
+        arguments["assertion"] = assertion.into();
+        arguments["scope"] = self.scope_json();
+        arguments["timeout"] = millis(self.tab.test.timeout).into();
+        let result = self.call("assert", arguments);
+
+        if result.get("ok") != Some(&Value::Bool(true)) {
+            let message = match result.get("failure").and_then(Value::as_str) {
+                Some(failure) => failure.to_owned(),
+                None => format!(
+                    "{} within {:?}.",
+                    message(result.get("actual").unwrap_or(&Value::Null)),
+                    self.tab.test.timeout
+                ),
+            };
+            self.fail(&message);
+        }
+        self.check_javascript();
+        self
+    }
+
+    /// Read a value from the page.
+    #[track_caller]
+    fn read<T: DeserializeOwned>(&self, op: &str, mut arguments: Value) -> T {
+        arguments["scope"] = self.scope_json();
+        arguments["timeout"] = millis(self.tab.test.timeout).into();
+        let value = self.call(op, arguments);
+        match serde_json::from_value(value) {
+            Ok(value) => value,
+            Err(error) => self.fail(&format!("The page's value doesn't fit the type asked for: {error}")),
+        }
+    }
+
+    fn scope_json(&self) -> Value {
+        self.scope.iter().map(|target| target.json().clone()).collect()
+    }
+
+    /// Where steps are scoped to, for messages.
+    fn scoped(&self) -> String {
+        self.scope.iter().fold(String::new(), |mut scoped, target| {
+            let _ = write!(scoped, " within {target}");
+            scoped
+        })
+    }
+
+    /// The tab's number, opening it on its first step.
+    #[track_caller]
+    fn id(&self) -> u64 {
+        if let Some(id) = self.tab.id.get() {
+            return *id;
+        }
+
+        let test = &self.tab.test;
+        let (url, options) = {
+            let settings = self.tab.settings();
+            (settings.url.clone(), settings.options.clone())
+        };
+        let opened = test.driver.call(
+            "open",
+            json!({
+                "browser": test.browser,
+                "baseURL": test.origin,
+                "options": options,
+                "timeout": millis(test.timeout),
+            }),
+            LAUNCH_TIMEOUT,
+        );
+        let id = match opened {
+            Ok(id) => id.as_u64().expect("the helper numbers pages"),
+            Err(failure) => self.fail(failure.message()),
+        };
+        // Known before it loads, so it's closed even if loading fails.
+        let id = *self.tab.id.get_or_init(|| id);
+        self.call("goto", json!({ "url": url, "timeout": millis(test.timeout) }));
+        self.check_javascript();
+        id
+    }
+
+    #[track_caller]
+    fn call(&self, op: &str, mut arguments: Value) -> Value {
+        arguments["page"] = self.id().into();
+        let test = &self.tab.test;
+        match test.driver.call(op, arguments, test.timeout + GRACE) {
+            Ok(value) => value,
+            Err(failure) => self.fail(failure.message()),
+        }
+    }
+
+    /// Fail the test for JavaScript errors since the last step.
+    #[track_caller]
+    fn check_javascript(&self) {
+        if let Some(errors) = self.tab.javascript_errors() {
+            self.fail(&errors);
+        }
+    }
+
+    /// Fail the test, saying where the page was, and what went wrong in the
+    /// application meanwhile.
+    #[track_caller]
+    fn fail(&self, message: &str) -> ! {
+        let mut message = message.to_owned();
+        let test = &self.tab.test;
+        if let Some(id) = self.tab.id.get()
+            && let Ok(Value::String(url)) = test.driver.call("url", json!({ "page": id }), GRACE)
+        {
+            let _ = write!(message, "\n  page: {url}");
+        }
+        test.errors.describe(&mut message);
+        panic!("{message}");
+    }
+}
+
+impl Tab {
+    fn settings(&self) -> std::sync::MutexGuard<'_, Settings> {
+        self.settings.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The JavaScript errors since they were last read, as a failure's
+    /// message, unless they're allowed.
+    fn javascript_errors(&self) -> Option<String> {
+        let id = self.id.get()?;
+        let errors = self.test.driver.call("errors", json!({ "page": id }), GRACE).ok()?;
+        let settings = self.settings();
+        if settings.allow_javascript_errors {
+            return None;
+        }
+
+        let errors: Vec<&str> = errors
+            .as_array()?
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|error| {
+                !settings
+                    .allowed_console
+                    .iter()
+                    .any(|allowed| error.contains(allowed.as_str()))
+            })
+            .collect();
+        if errors.is_empty() {
+            return None;
+        }
+
+        let mut message = "The page had JavaScript errors:".to_owned();
+        for error in errors {
+            let _ = write!(message, "\n    {error}");
+        }
+        message.push_str("\n  Allow them with `.allow_javascript_errors()` or `.allow_console(\"…\")`.");
+        Some(message)
+    }
+}
+
+impl Drop for Tab {
+    fn drop(&mut self) {
+        let Some(&id) = self.id.get() else {
+            return;
+        };
+        // Errors after the last step still fail the test, unless it's
+        // failing already.
+        let errors = (!std::thread::panicking()).then(|| self.javascript_errors()).flatten();
+        let _ = self.test.driver.call("close", json!({ "page": id }), GRACE);
+        if let Some(errors) = errors {
+            panic!("{errors}\n  They happened after the page's last step.");
+        }
+    }
+}

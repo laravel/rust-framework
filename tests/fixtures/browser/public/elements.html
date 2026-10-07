@@ -1,0 +1,17 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Elements</title></head>
+<body>
+<section data-slot="card"><h2>Profile</h2><label for="profile-name">Name</label><input id="profile-name"><button>Save</button></section>
+<section data-slot="card"><h2>Billing</h2><label for="billing-name">Name</label><input id="billing-name"><button onclick="this.textContent = 'Saved'">Save</button></section>
+<ul><li>Apples</li><li>Pears</li><li>Plums</li></ul>
+<p data-testid="total">$12</p>
+<p id="secret" hidden>Hidden text</p>
+<span id="tip" style="visibility: hidden">More about plans</span>
+<a href="#" onmouseover="document.getElementById('tip').style.visibility = 'visible'">Plans</a>
+<input aria-label="Search" onkeydown="if (event.key === 'Enter') document.getElementById('searched').textContent = 'Searched for ' + this.value">
+<p id="searched"></p>
+<button onclick="this.textContent = 'Clicked'">Click me</button>
+<a href="/form.html">Sign up</a>
+</body>
+</html>

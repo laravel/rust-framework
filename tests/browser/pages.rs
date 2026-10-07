@@ -1,0 +1,184 @@
+//! The steps pages take: navigation, interaction and assertions.
+
+use laravel::Application;
+use laravel::testing::browser::{VisitsPages, css, label, role, test_id};
+
+use super::{app, failure, impatient, order};
+
+#[laravel::test(browser, app = app)]
+async fn forms_are_filled_and_submitted(app: Application) {
+    app.visit("/form.html")
+        .assert_title("Sign up")
+        .assert_value("Name", "Taylor")
+        .clear("Name")
+        .fill("Name", "Abigail")
+        .select("Plan", "Pro")
+        .uncheck("Subscribe")
+        .check("I agree to the terms")
+        .radio("size", "large")
+        .fill("Search…", "mugs")
+        .assert_disabled("Archive")
+        .assert_enabled("Sign up")
+        .press("Sign up")
+        .assert_path_is("/summary.html")
+        .assert_title("Summary")
+        .assert_query_string_has("plan", "pro")
+        .assert_query_string_missing("subscribe")
+        .assert_see("name=Abigail, plan=pro, terms=on, size=large, query=mugs");
+}
+
+#[laravel::test(browser, app = app)]
+async fn fields_are_read_and_checked(app: Application) {
+    let page = app.visit("/form.html");
+
+    page.assert_checked("Subscribe")
+        .assert_not_checked("I agree to the terms")
+        .assert_checked("Small")
+        .radio("size", "Large")
+        .assert_checked("Large")
+        .assert_not_checked("Small");
+
+    assert_eq!(page.value("Name"), "Taylor");
+}
+
+#[laravel::test(browser, app = app)]
+async fn content_is_asserted_and_read(app: Application) {
+    let page = app.visit("/elements.html");
+
+    page.assert_visible("Apples")
+        .assert_visible(role("heading", "Billing"))
+        .assert_missing("Hidden text")
+        .assert_missing("#secret")
+        .assert_count(css("li"), 3)
+        .hover("Plans")
+        .assert_visible("More about plans")
+        .fill("Search", "mugs")
+        .keys("Search", "Enter")
+        .assert_see("Searched for mugs");
+
+    assert_eq!(page.text(test_id("total")), "$12");
+    assert_eq!(page.text("@total"), "$12");
+    assert_eq!(page.script::<String>("document.title"), "Elements");
+    assert_eq!(page.script::<u32>("Promise.resolve(6 * 7)"), 42);
+}
+
+#[laravel::test(browser, app = impatient)]
+async fn steps_are_scoped_within_an_element(app: Application) {
+    let page = app.visit("/elements.html");
+    let message = failure(|| {
+        page.fill("Name", "Taylor");
+    });
+    assert!(
+        message.contains(r#"2 elements match the field labelled "Name""#),
+        "{message}"
+    );
+
+    let billing = css("[data-slot=card]").has(role("heading", "Billing"));
+    page.within(billing.clone())
+        .fill("Name", "Taylor")
+        .press("Save")
+        .assert_see("Saved");
+    page.within(css("section").nth(0)).assert_dont_see("Saved");
+    page.assert_value(label("Name").nth(1), "Taylor");
+
+    let message = failure(|| {
+        page.within(billing).assert_see("Profile");
+    });
+    assert!(
+        message.contains(r#"Expected to see "Profile" within css("[data-slot=card]").has(role("heading", "Billing")), but it didn't appear within 300ms."#),
+        "{message}"
+    );
+}
+
+#[laravel::test(browser, app = app)]
+async fn pages_navigate(app: Application) {
+    app.visit("/elements.html")
+        .click("Sign up")
+        .assert_url_is("/form.html")
+        .back()
+        .assert_path_is("/elements.html")
+        .forward()
+        .assert_title("Sign up")
+        .navigate("/orders/7")
+        .assert_route(order, 7)
+        .assert_see("Order 7")
+        .navigate("/elements.html")
+        .click("Click me")
+        .assert_see("Clicked")
+        .refresh()
+        .assert_dont_see("Clicked");
+}
+
+#[laravel::test(browser, app = app)]
+async fn javascript_errors_fail_the_step(app: Application) {
+    let page = app.visit("/broken.html");
+
+    let message = failure(|| {
+        page.click("Break");
+    });
+    assert!(
+        message
+            .contains("The page had JavaScript errors:\n    Uncaught ReferenceError: missingFunction is not defined"),
+        "{message}"
+    );
+
+    let message = failure(|| {
+        page.click("Warn");
+    });
+    assert!(
+        message.contains("console.error: Deprecated: use the new API (/broken.html"),
+        "{message}"
+    );
+}
+
+#[laravel::test(browser, app = app)]
+async fn javascript_errors_can_be_allowed(app: Application) {
+    app.visit("/broken.html")
+        .allow_javascript_errors()
+        .click("Break")
+        .assert_see("Ready");
+
+    app.visit("/broken.html")
+        .allow_console("Deprecated")
+        .click("Warn")
+        .assert_see("Ready");
+}
+
+#[laravel::test(browser, app = app)]
+async fn javascript_errors_after_the_last_step_fail_the_test(app: Application) {
+    let message = failure(|| {
+        let page = app.visit("/broken.html");
+        // Reading doesn't check for errors, so only closing the page finds this one.
+        page.script::<()>(
+            "setTimeout(() => { throw new Error('too late') }); new Promise((resolve) => setTimeout(resolve, 100))",
+        );
+    });
+
+    assert!(message.contains("Uncaught Error: too late"), "{message}");
+    assert!(
+        message.contains("They happened after the page's last step."),
+        "{message}"
+    );
+}
+
+#[laravel::test(browser, app = app)]
+async fn other_sites_are_blocked_unless_faked(app: Application) {
+    app.visit("/network.html").assert_see("Offline");
+
+    app.visit("/network.html")
+        .fake_url(
+            "https://api.example.com/**",
+            r#"{ "text": "Simplicity is sophistication." }"#,
+        )
+        .assert_see("Simplicity is sophistication.");
+}
+
+#[laravel::test(browser, app = app)]
+async fn tabs_share_storage_but_visits_dont(app: Application) {
+    let page = app.visit("/storage.html");
+    page.press("Use dark").assert_see("Theme: dark");
+
+    page.open_tab("/storage.html").assert_see("Theme: dark");
+    page.assert_see("Theme: dark");
+    app.visit("/storage.html").assert_see("Theme: none");
+}

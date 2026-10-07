@@ -1,6 +1,9 @@
 //! Browser tests: serving the test's application to a real browser, and the
 //! steps pages take. They skip without Playwright: run `npm install` and
 //! `npx playwright install chromium` in the framework's directory first.
+//! Static pages they visit are in `tests/fixtures/browser/public`.
+
+mod pages;
 
 use std::panic::AssertUnwindSafe;
 use std::path::Path;
@@ -45,16 +48,17 @@ fn configure() -> ApplicationBuilder {
                 route.get("/notes", notes_form);
                 route.post("/notes", upload_notes);
                 route.get("/checkout", checkout);
+                route.get("/orders/{order}", order);
             });
         })
 }
 
-fn app() -> Application {
+pub(crate) fn app() -> Application {
     configure().create()
 }
 
 /// An application whose browser steps give up quickly, for tests of failures.
-fn impatient() -> Application {
+pub(crate) fn impatient() -> Application {
     configure()
         .with_config(|config, _| config.browser.timeout = Duration::from_millis(300))
         .create()
@@ -169,8 +173,12 @@ async fn checkout() -> laravel::Result<Html> {
         .into())
 }
 
+pub(crate) async fn order(request: Request) -> String {
+    format!("Order {}", request.route("order").unwrap_or_default())
+}
+
 /// The message a step panicked with.
-fn failure(step: impl FnOnce()) -> String {
+pub(crate) fn failure(step: impl FnOnce()) -> String {
     let panic = std::panic::catch_unwind(AssertUnwindSafe(step)).expect_err("the step should fail");
     panic
         .downcast_ref::<String>()

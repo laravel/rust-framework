@@ -35,10 +35,15 @@
 //! processes share one browser.
 
 mod driver;
+mod page;
 #[cfg(unix)]
 mod shared;
+mod target;
 
-use std::cell::{Cell, RefCell};
+pub use self::page::Page;
+pub use self::target::{Target, css, label, role, test_id, text};
+
+use std::cell::RefCell;
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
@@ -50,13 +55,14 @@ use std::time::Duration;
 use axum::extract::{Request, State};
 use axum::middleware::Next;
 use axum::response::Response;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use self::driver::{Driver, Failure, blocking, driver};
 use crate::config::Config;
 use crate::error::Error;
 use crate::exceptions::{Handled, RecordReports};
 use crate::foundation::Application;
+use crate::routing::RouteTable;
 
 /// How long the helper gets beyond a step's own timeout, before it's
 /// considered stuck.
@@ -97,268 +103,8 @@ impl VisitsPages for Application {
             panic!("visit pages of the application the test received, which the browser can reach");
         }
         test.serve(self);
-
-        Page {
-            test,
-            url: url.to_owned(),
-            options: Map::new(),
-            id: Cell::new(None),
-        }
+        Page::new(test, url)
     }
-}
-
-/// A page in the browser. Its steps wait for the page, such as for an
-/// element to appear, and panic when it doesn't.
-///
-/// Steps that look for an element take a name, as a person would see it:
-///
-/// - `click` looks for a button or link with that text, then any element with
-///   that text, then one with that `id` or `name`.
-/// - `fill` and `attach` look for a field with that label, then that `id` or
-///   `name`, then that placeholder.
-/// - A name with characters such as `#`, `.`, `[` or `:` is read as CSS, and
-///   `@name` finds `data-testid="name"`.
-///
-/// To be explicit, use [`css`] or [`text`]. When several visible elements
-/// match, the step fails rather than picking one.
-#[derive(Debug)]
-#[must_use = "a page opens at its first step"]
-pub struct Page {
-    test: Arc<BrowserTest>,
-    url: String,
-    /// The browser window's options, such as its device.
-    options: Map<String, Value>,
-    /// The helper's number for the page, once it's open.
-    id: Cell<Option<u64>>,
-}
-
-impl Page {
-    /// Open the page as on a phone: a small, touch screen.
-    #[track_caller]
-    pub fn on_mobile(self) -> Self {
-        self.option("on_mobile", "device", "mobile".into())
-    }
-
-    /// Open the page as on a laptop's large screen.
-    #[track_caller]
-    pub fn on_desktop(self) -> Self {
-        self.option("on_desktop", "device", "desktop".into())
-    }
-
-    /// Open the page as on a device Playwright knows, by its name, such as
-    /// `"iPhone 15"`, `"Pixel 7"` or `"iPad Pro 11"`: its screen, user agent
-    /// and touch.
-    #[track_caller]
-    pub fn on_device(self, name: &str) -> Self {
-        self.option("on_device", "device", name.into())
-    }
-
-    /// Open the page in a window of this size, in CSS pixels.
-    #[track_caller]
-    pub fn with_viewport(self, width: u32, height: u32) -> Self {
-        self.option("with_viewport", "viewport", json!({ "width": width, "height": height }))
-    }
-
-    /// Open the page preferring a dark color scheme, as `prefers-color-scheme` reads.
-    #[track_caller]
-    pub fn in_dark_mode(self) -> Self {
-        self.option("in_dark_mode", "colorScheme", "dark".into())
-    }
-
-    /// Open the page preferring a light color scheme.
-    #[track_caller]
-    pub fn in_light_mode(self) -> Self {
-        self.option("in_light_mode", "colorScheme", "light".into())
-    }
-
-    /// Open the page with the browser in this locale, such as `"fr-FR"`:
-    /// `navigator.language`, `Accept-Language` and number and date formats.
-    #[track_caller]
-    pub fn with_locale(self, locale: &str) -> Self {
-        self.option("with_locale", "locale", locale.into())
-    }
-
-    /// Open the page with the browser in this timezone, such as
-    /// `"America/Chicago"`.
-    #[track_caller]
-    pub fn with_timezone(self, timezone: &str) -> Self {
-        self.option("with_timezone", "timezoneId", timezone.into())
-    }
-
-    /// Open the page with this user agent.
-    #[track_caller]
-    pub fn with_user_agent(self, user_agent: &str) -> Self {
-        self.option("with_user_agent", "userAgent", user_agent.into())
-    }
-
-    /// Click an element: a button or link with this text, by default.
-    #[track_caller]
-    pub fn click(&self, target: impl Into<Target>) -> &Self {
-        self.step("click", json!({ "target": target.into().0 }));
-        self
-    }
-
-    /// Type into a field, replacing its value: the field with this label,
-    /// by default.
-    #[track_caller]
-    pub fn fill(&self, field: impl Into<Target>, value: &str) -> &Self {
-        self.step("fill", json!({ "target": field.into().0, "value": value }));
-        self
-    }
-
-    /// Choose a file for a file input: the input with this label, by
-    /// default. The path is relative to the application's base path.
-    #[track_caller]
-    pub fn attach(&self, field: impl Into<Target>, path: impl AsRef<Path>) -> &Self {
-        let path = self.test.base_path.join(path);
-        self.step("attach", json!({ "target": field.into().0, "files": [path] }));
-        self
-    }
-
-    /// Assert the page shows this text, exactly, waiting for it to appear.
-    #[track_caller]
-    pub fn assert_see(&self, text: &str) -> &Self {
-        if self.step("see", json!({ "text": text })) != Value::Bool(true) {
-            self.fail(&format!(
-                "Expected to see {text:?}, but it didn't appear within {:?}.",
-                self.test.timeout
-            ));
-        }
-        self
-    }
-
-    /// Assert the page doesn't show this text, waiting for it to disappear.
-    #[track_caller]
-    pub fn assert_dont_see(&self, text: &str) -> &Self {
-        if self.step("dontSee", json!({ "text": text })) != Value::Bool(true) {
-            self.fail(&format!(
-                "Expected not to see {text:?}, but it was still visible after {:?}.",
-                self.test.timeout
-            ));
-        }
-        self
-    }
-
-    /// The page's URL.
-    ///
-    /// # Panics
-    ///
-    /// Panics when the browser can't be reached.
-    #[track_caller]
-    pub fn url(&self) -> String {
-        match self.call("url", json!({})) {
-            Value::String(url) => url,
-            _ => panic!("the browser didn't report the page's URL"),
-        }
-    }
-
-    #[track_caller]
-    fn option(mut self, method: &str, name: &str, value: Value) -> Self {
-        if self.id.get().is_some() {
-            panic!("`{method}` should come before the page's first step, which opens it");
-        }
-        self.options.insert(name.to_owned(), value);
-        self
-    }
-
-    /// The page's number, opening it on its first step.
-    #[track_caller]
-    fn id(&self) -> u64 {
-        if let Some(id) = self.id.get() {
-            return id;
-        }
-
-        let opened = self.test.driver.call(
-            "open",
-            json!({
-                "browser": self.test.browser,
-                "baseURL": self.test.origin,
-                "options": self.options,
-                "timeout": millis(self.test.timeout),
-            }),
-            LAUNCH_TIMEOUT,
-        );
-        let id = match opened {
-            Ok(id) => id.as_u64().expect("the helper numbers pages"),
-            Err(failure) => self.fail(failure.message()),
-        };
-        // Known before it loads, so it's closed even if loading fails.
-        self.id.set(Some(id));
-        self.call("goto", json!({ "url": self.url }));
-        id
-    }
-
-    /// Run a step that waits for the page for up to the timeout.
-    #[track_caller]
-    fn step(&self, op: &str, mut arguments: Value) -> Value {
-        arguments["timeout"] = millis(self.test.timeout).into();
-        self.call(op, arguments)
-    }
-
-    #[track_caller]
-    fn call(&self, op: &str, mut arguments: Value) -> Value {
-        arguments["page"] = self.id().into();
-        match self.test.driver.call(op, arguments, self.test.timeout + GRACE) {
-            Ok(value) => value,
-            Err(failure) => self.fail(failure.message()),
-        }
-    }
-
-    /// Fail the test, saying where the page was, and what went wrong in the
-    /// application meanwhile.
-    #[track_caller]
-    fn fail(&self, message: &str) -> ! {
-        let mut message = message.to_owned();
-        if let Some(id) = self.id.get()
-            && let Ok(Value::String(url)) = self.test.driver.call("url", json!({ "page": id }), GRACE)
-        {
-            let _ = write!(message, "\n  page: {url}");
-        }
-        self.test.errors.describe(&mut message);
-        panic!("{message}");
-    }
-}
-
-impl Drop for Page {
-    fn drop(&mut self) {
-        if let Some(id) = self.id.get() {
-            let _ = self.test.driver.call("close", json!({ "page": id }), GRACE);
-        }
-    }
-}
-
-/// An element to find: a name, as [`Page`] describes, or one of [`css`] and
-/// [`text`].
-#[derive(Debug, Clone)]
-pub struct Target(Value);
-
-impl From<&str> for Target {
-    fn from(name: &str) -> Self {
-        Self(json!({ "guess": name }))
-    }
-}
-
-impl From<&String> for Target {
-    fn from(name: &String) -> Self {
-        Self::from(name.as_str())
-    }
-}
-
-impl From<String> for Target {
-    fn from(name: String) -> Self {
-        Self::from(name.as_str())
-    }
-}
-
-/// The element matching a CSS selector.
-pub fn css(selector: &str) -> Target {
-    Target(json!({ "css": selector }))
-}
-
-/// The element whose text is exactly this, for text a name would read as CSS,
-/// such as `text("Total: $12")`.
-pub fn text(text: &str) -> Target {
-    Target(json!({ "text": text }))
 }
 
 tokio::task_local! {
@@ -387,6 +133,8 @@ struct BrowserTest {
     /// The browser, as the helper launched it.
     browser: Value,
     timeout: Duration,
+    /// The application's routes, for `assert_route`.
+    routes: Arc<RouteTable>,
     /// The reserved address, until the first visit serves the application.
     listener: Mutex<Option<TcpListener>>,
     driver: &'static Driver,
@@ -564,6 +312,7 @@ where
         base_path,
         browser,
         timeout: settings.timeout,
+        routes: application.route_table(),
         listener: Mutex::new(Some(listener)),
         driver,
         errors: Arc::default(),

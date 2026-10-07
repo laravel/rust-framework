@@ -113,12 +113,48 @@ function contextOptions(basePath, { device, viewport, colorScheme, locale, timez
     return options;
 }
 
-function page(id) {
-    const page = pages.get(id);
-    if (!page) {
+// An open page, with the JavaScript errors it had since they were last read.
+function entry(id) {
+    const entry = pages.get(id);
+    if (!entry) {
         throw new Failure(`The page was already closed.`);
     }
-    return page;
+    return entry;
+}
+
+// Lines the browser logs as errors that aren't the page's: a failed request
+// is the application's answer, which it reports itself, or one the test
+// blocked, and `/favicon.ico`'s 404 is in every app without one.
+function noise(text) {
+    return text.startsWith('Failed to load resource:');
+}
+
+// Where in the page's scripts something happened, relative to its origin.
+function where(url, line, origin) {
+    if (!url) {
+        return '';
+    }
+    const file = url.startsWith(origin) ? url.slice(origin.length) : url;
+    return ` (${file}${line ? `:${line}` : ''})`;
+}
+
+// Keep a page's uncaught exceptions and `console.error` lines.
+function track(page, baseURL) {
+    const entry = { page, context: page.context(), errors: [] };
+    const origin = new URL(baseURL).origin;
+    page.on('pageerror', (error) => {
+        const frame = error.stack?.split('\n').find((line) => line.trim().startsWith('at '));
+        entry.errors.push(`Uncaught ${error.name}: ${error.message}${frame ? ` ${frame.trim().replace(origin, '')}` : ''}`);
+    });
+    page.on('console', (message) => {
+        if (message.type() === 'error' && !noise(message.text())) {
+            const { url, lineNumber } = message.location();
+            entry.errors.push(`console.error: ${message.text()}${where(url, lineNumber + 1, origin)}`);
+        }
+    });
+    const id = nextPage++;
+    pages.set(id, entry);
+    return id;
 }
 
 // Served from this machine, as the app and Vite are.
@@ -144,40 +180,81 @@ function attribute(name, value) {
     return `[${name}=${JSON.stringify(value)}]`;
 }
 
-// The ways to find an element, in order: the first that matches wins.
-function strategies(page, target, purpose) {
+const quoted = JSON.stringify;
+
+// The ways to find an element, in order: the first that matches wins. A
+// guessed name is looked for as the purpose suggests: a button to press, a
+// field to fill, and so on.
+function strategies(root, target, purpose) {
+    const ways = explicit(root, target) ?? guessed(root, target.guess, purpose);
+    return ways.map(([description, locator]) => {
+        if (target.has !== undefined) {
+            // Built from the page, as Playwright requires, and matched inside each element.
+            const inner = strategies(typeof root.page === 'function' ? root.page() : root, target.has, 'content');
+            locator = locator.filter({ has: inner.map(([, locator]) => locator).reduce((all, locator) => all.or(locator)) });
+            description += ` containing ${inner[0][0]}`;
+        }
+        if (target.nth !== undefined) {
+            locator = locator.nth(target.nth);
+            description = `match ${target.nth} of ${description}`;
+        }
+        return [description, locator];
+    });
+}
+
+function explicit(root, target) {
     if (target.css !== undefined) {
-        return [[`the CSS selector ${JSON.stringify(target.css)}`, page.locator(target.css)]];
+        return [[`the CSS selector ${quoted(target.css)}`, root.locator(target.css)]];
     }
     if (target.text !== undefined) {
-        return [[`the text ${JSON.stringify(target.text)}`, page.getByText(target.text, { exact: true })]];
+        return [[`the text ${quoted(target.text)}`, root.getByText(target.text, { exact: true })]];
     }
+    if (target.role !== undefined) {
+        return [[`the ${target.role} named ${quoted(target.name)}`, root.getByRole(target.role, { name: target.name, exact: true })]];
+    }
+    if (target.label !== undefined) {
+        return [[`the field labelled ${quoted(target.label)}`, root.getByLabel(target.label, { exact: true })]];
+    }
+    if (target.testId !== undefined) {
+        const id = target.testId;
+        return [[`the test id ${quoted(id)}`, root.locator(`${attribute('data-testid', id)}, ${attribute('data-test', id)}`)]];
+    }
+    return undefined;
+}
 
-    const name = target.guess;
+function guessed(root, name, purpose) {
     if (isCss(name)) {
-        return [[`the CSS selector ${JSON.stringify(name)}`, page.locator(name)]];
+        return [[`the CSS selector ${quoted(name)}`, root.locator(name)]];
     }
     if (name.startsWith('@')) {
-        const id = name.slice(1);
-        return [[`the test id ${JSON.stringify(id)}`, page.locator(`${attribute('data-testid', id)}, ${attribute('data-test', id)}`)]];
+        return explicit(root, { testId: name.slice(1) });
     }
 
     const byAttributes = [
-        [`the id ${JSON.stringify(name)}`, page.locator(attribute('id', name))],
-        [`the name ${JSON.stringify(name)}`, page.locator(attribute('name', name))],
+        [`the id ${quoted(name)}`, root.locator(attribute('id', name))],
+        [`the name ${quoted(name)}`, root.locator(attribute('name', name))],
     ];
-    if (purpose === 'field') {
-        return [
-            [`the label ${JSON.stringify(name)}`, page.getByLabel(name, { exact: true })],
-            ...byAttributes,
-            [`the placeholder ${JSON.stringify(name)}`, page.getByPlaceholder(name, { exact: true })],
-        ];
+    const byText = [`the text ${quoted(name)}`, root.getByText(name, { exact: true })];
+    switch (purpose) {
+        case 'field':
+            return [
+                [`the field labelled ${quoted(name)}`, root.getByLabel(name, { exact: true })],
+                ...byAttributes,
+                [`the placeholder ${quoted(name)}`, root.getByPlaceholder(name, { exact: true })],
+            ];
+        case 'press':
+            return [[`a button named ${quoted(name)}`, root.getByRole('button', { name, exact: true })], ...byAttributes];
+        case 'click':
+            return [
+                [`a button or link named ${quoted(name)}`, root.getByRole('button', { name, exact: true }).or(root.getByRole('link', { name, exact: true }))],
+                byText,
+                ...byAttributes,
+            ];
+        case 'scope':
+            return byAttributes;
+        default:
+            return [byText, ...byAttributes];
     }
-    return [
-        [`a button or link named ${JSON.stringify(name)}`, page.getByRole('button', { name, exact: true }).or(page.getByRole('link', { name, exact: true }))],
-        [`the text ${JSON.stringify(name)}`, page.getByText(name, { exact: true })],
-        ...byAttributes,
-    ];
 }
 
 // A short description of an element, to tell matches apart.
@@ -197,34 +274,38 @@ function hint(target) {
     if (target.guess === undefined || !isCss(target.guess)) {
         return '';
     }
-    return `. The name was read as CSS: use \`text(${JSON.stringify(target.guess)})\` to find it by its text`;
+    return `. The name was read as CSS: use \`text(${quoted(target.guess)})\` to find it by its text`;
 }
 
-// The one visible element the target means, waiting for it to appear. File
-// inputs count even when hidden, as styled ones are.
-async function find(page, target, purpose, timeout) {
-    const ways = strategies(page, target, purpose === 'file' ? 'field' : purpose);
-    const deadline = Date.now() + timeout;
+const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
+// Count a locator's elements, explaining a selector that isn't valid CSS.
+async function count(locator, description, target) {
+    try {
+        return await locator.count();
+    } catch (error) {
+        if (error.message.includes('is not a valid selector') || error.message.includes('Unexpected token')) {
+            throw new Failure(`${description} isn't valid CSS${hint(target)}.`);
+        }
+        throw error;
+    }
+}
+
+// The one element the target means, waiting for it to appear. Only visible
+// elements count, except for file inputs, which are often hidden for style.
+async function find(root, target, purpose, timeout, ways = strategies(root, target, purpose)) {
+    const deadline = Date.now() + timeout;
     for (;;) {
         for (const [description, locator] of ways) {
-            const visible = purpose === 'file' ? locator : locator.filter({ visible: true });
-            let count;
-            try {
-                count = await visible.count();
-            } catch (error) {
-                if (error.message.includes('is not a valid selector') || error.message.includes('Unexpected token')) {
-                    throw new Failure(`${description} isn't valid CSS${hint(target)}.`);
-                }
-                throw error;
+            const candidates = purpose === 'file' ? locator : locator.filter({ visible: true });
+            const matches = await count(candidates, description, target);
+            if (matches === 1) {
+                return candidates;
             }
-            if (count === 1) {
-                return visible;
-            }
-            if (count > 1) {
-                const matches = await Promise.all([...Array(Math.min(count, 5)).keys()].map((n) => describe(visible.nth(n))));
+            if (matches > 1) {
+                const shown = await Promise.all([...Array(Math.min(matches, 5)).keys()].map((n) => describe(candidates.nth(n))));
                 throw new Failure(
-                    `${count} elements match ${description}, so it's unclear which one to use:\n${matches.map((match) => `    ${match}`).join('\n')}\n  Use a more specific name, or \`within\`.`,
+                    `${matches} elements match ${description}, so it's unclear which one to use:\n${shown.map((match) => `    ${match}`).join('\n')}\n  Use a more specific name, or \`within\`.`,
                 );
             }
         }
@@ -232,29 +313,104 @@ async function find(page, target, purpose, timeout) {
         if (Date.now() >= deadline) {
             throw new Failure(`No visible element matches ${ways.map(([description]) => description).join(', or ')}${hint(target)}.`);
         }
-        await new Promise((resolve) => setTimeout(resolve, 50));
+        await sleep(50);
     }
 }
 
-// Retry an assertion until it holds or time runs out, as web-first assertions do.
+// How many visible elements the target means, by the first way that finds any.
+async function visible(root, target) {
+    for (const [description, locator] of strategies(root, target, 'content')) {
+        const matches = await count(locator.filter({ visible: true }), description, target);
+        if (matches > 0) {
+            return matches;
+        }
+    }
+    return 0;
+}
+
+// What steps are scoped to, by `within`: the page, or the one element each
+// scope finds inside the last.
+async function root({ page: id, scope = [], timeout }) {
+    let root = entry(id).page;
+    for (const target of scope) {
+        root = await find(root, target, 'scope', timeout);
+    }
+    return root;
+}
+
+// Retry an assertion until it holds or time runs out, as web-first
+// assertions do: `{ ok, actual }`, or `{ ok: false, failure }` when its
+// element couldn't be found.
 async function eventually(check, timeout) {
     const deadline = Date.now() + timeout;
     for (;;) {
-        if (await check()) {
-            return true;
+        let result;
+        try {
+            result = await check();
+        } catch (error) {
+            if (!(error instanceof Failure)) {
+                throw error;
+            }
+            result = { ok: false, failure: error.message };
         }
-        if (Date.now() >= deadline) {
-            return false;
+        if (result.ok || Date.now() >= deadline) {
+            return result;
         }
-        await new Promise((resolve) => setTimeout(resolve, 50));
+        await sleep(50);
     }
 }
 
 // Visible text containing exactly this, case and all.
-function containing(page, text) {
+function containing(root, text) {
     const escaped = text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    return page.getByText(new RegExp(escaped)).filter({ visible: true });
+    return root.getByText(new RegExp(escaped)).filter({ visible: true });
 }
+
+// The checks behind each assertion, given the page, what steps are scoped
+// to, and the assertion's arguments.
+const assertions = {
+    see: async (page, scope, { text }) => ({ ok: (await containing(scope, text).count()) > 0 }),
+    dontSee: async (page, scope, { text }) => ({ ok: (await containing(scope, text).count()) === 0 }),
+    visible: async (page, scope, { target }) => ({ ok: (await visible(scope, target)) > 0 }),
+    missing: async (page, scope, { target }) => ({ ok: (await visible(scope, target)) === 0 }),
+    count: async (page, scope, { target, count }) => {
+        const actual = await visible(scope, target);
+        return { ok: actual === count, actual };
+    },
+    value: async (page, scope, { target, value }) => {
+        const actual = await (await find(scope, target, 'field', 0)).inputValue();
+        return { ok: actual === value, actual };
+    },
+    checked: async (page, scope, { target, checked }) => {
+        const actual = await (await find(scope, target, 'field', 0)).isChecked();
+        return { ok: actual === checked, actual };
+    },
+    enabled: async (page, scope, { target, enabled }) => {
+        const actual = await (await find(scope, target, 'click', 0)).isEnabled();
+        return { ok: actual === enabled, actual };
+    },
+    url: async (page, scope, { url }) => {
+        const actual = page.url();
+        return { ok: actual === new URL(url, actual).href, actual };
+    },
+    path: async (page, scope, { path }) => {
+        const actual = new URL(page.url()).pathname;
+        return { ok: actual === path, actual };
+    },
+    query: async (page, scope, { name, value }) => {
+        const query = new URL(page.url()).searchParams;
+        const actual = query.has(name) ? query.get(name) : null;
+        return { ok: value === undefined ? actual !== null : actual === value, actual };
+    },
+    queryMissing: async (page, scope, { name }) => {
+        const query = new URL(page.url()).searchParams;
+        return { ok: !query.has(name), actual: query.get(name) };
+    },
+    title: async (page, scope, { title }) => {
+        const actual = await page.title();
+        return { ok: actual === title, actual };
+    },
+};
 
 const operations = {
     async launch(request) {
@@ -267,48 +423,120 @@ const operations = {
             baseURL,
         });
         context.setDefaultTimeout(timeout);
-        // Only the app and Vite answer, so tests don't depend on other sites,
-        // such as a font server, being up and fast.
-        await context.route((url) => url.protocol.startsWith('http') && !local(url), (route) => route.abort('blockedbyclient'));
-        const id = nextPage++;
-        pages.set(id, { context, page: await context.newPage() });
-        return id;
+        // Only the app and Vite answer, and sites the test allows, so tests
+        // don't depend on other sites, such as a font server, being up and fast.
+        const allowed = new Set((options.allowNetwork ?? []).map((origin) => new URL(origin).origin));
+        await context.route(
+            (url) => url.protocol.startsWith('http') && !local(url) && !allowed.has(url.origin),
+            (route) => route.abort('blockedbyclient'),
+        );
+        // Added last, so they answer before the block, to the page's own origin too.
+        for (const fake of options.fakes ?? []) {
+            await context.route(fake.url, (route) =>
+                route.fulfill({ status: 200, contentType: fake.contentType, body: fake.body, headers: { 'access-control-allow-origin': '*' } }),
+            );
+        }
+        return track(await context.newPage(), baseURL);
     },
 
+    async tab({ page: id, baseURL }) {
+        return track(await entry(id).context.newPage(), baseURL);
+    },
+
+    // A tab closes its window once it's the last.
     async close({ page: id }) {
-        const entry = pages.get(id);
+        const closing = pages.get(id);
         pages.delete(id);
-        await entry?.context.close();
+        if (closing) {
+            await closing.page.close();
+            if (closing.context.pages().length === 0) {
+                await closing.context.close();
+            }
+        }
+    },
+
+    async errors({ page: id }) {
+        return entry(id).errors.splice(0);
     },
 
     async goto({ page: id, url }) {
-        await page(id).page.goto(url);
+        await entry(id).page.goto(url);
+    },
+
+    async back({ page: id }) {
+        await entry(id).page.goBack();
+    },
+
+    async forward({ page: id }) {
+        await entry(id).page.goForward();
+    },
+
+    async reload({ page: id }) {
+        await entry(id).page.reload();
     },
 
     async url({ page: id }) {
-        return page(id).page.url();
+        return entry(id).page.url();
     },
 
-    async click({ page: id, target, timeout }) {
-        await (await find(page(id).page, target, 'click', timeout)).click();
+    async script({ page: id, expression }) {
+        return entry(id).page.evaluate(expression);
     },
 
-    async fill({ page: id, target, value, timeout }) {
-        await (await find(page(id).page, target, 'field', timeout)).fill(value);
+    async click(request) {
+        await (await find(await root(request), request.target, 'click', request.timeout)).click();
     },
 
-    async attach({ page: id, target, files, timeout }) {
-        await (await find(page(id).page, target, 'file', timeout)).setInputFiles(files);
+    async press(request) {
+        await (await find(await root(request), request.target, 'press', request.timeout)).click();
     },
 
-    async see({ page: id, text, timeout }) {
-        const current = page(id).page;
-        return eventually(async () => (await containing(current, text).count()) > 0, timeout);
+    async hover(request) {
+        await (await find(await root(request), request.target, 'click', request.timeout)).hover();
     },
 
-    async dontSee({ page: id, text, timeout }) {
-        const current = page(id).page;
-        return eventually(async () => (await containing(current, text).count()) === 0, timeout);
+    async fill(request) {
+        await (await find(await root(request), request.target, 'field', request.timeout)).fill(request.value);
+    },
+
+    async select(request) {
+        await (await find(await root(request), request.target, 'field', request.timeout)).selectOption(request.option);
+    },
+
+    async check(request) {
+        await (await find(await root(request), request.target, 'field', request.timeout)).setChecked(request.checked);
+    },
+
+    async radio(request) {
+        const scope = await root(request);
+        const { name, value } = request;
+        const ways = [
+            [`the radio button ${quoted(name)} with the value ${quoted(value)}`, scope.locator(`input[type=radio]${attribute('name', name)}${attribute('value', value)}`)],
+            [`the radio button labelled ${quoted(value)}`, scope.getByRole('radio', { name: value, exact: true })],
+        ];
+        await (await find(scope, { guess: name }, 'field', request.timeout, ways)).check();
+    },
+
+    async attach(request) {
+        await (await find(await root(request), request.target, 'file', request.timeout)).setInputFiles(request.files);
+    },
+
+    async keys(request) {
+        await (await find(await root(request), request.target, 'field', request.timeout)).press(request.keys);
+    },
+
+    async text(request) {
+        return (await find(await root(request), request.target, 'content', request.timeout)).innerText();
+    },
+
+    async value(request) {
+        return (await find(await root(request), request.target, 'field', request.timeout)).inputValue();
+    },
+
+    async assert(request) {
+        const page = entry(request.page).page;
+        const scope = await root(request);
+        return eventually(() => assertions[request.assertion](page, scope, request), request.timeout);
     },
 };
 
