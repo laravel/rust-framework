@@ -588,10 +588,41 @@ fn reported_exception(target: &str, message: &str, fields: &Map<String, Value>) 
 /// without source information (native or optimized code); only unnamed and
 /// `<unknown>` frames without a source are noise. Columns aren't part of a frame.
 pub(super) fn trace_frames(trace: &str) -> Vec<Value> {
+    let frames = frames(trace, true);
+    if frames.is_empty() {
+        self::frames(trace, false)
+    } else {
+        frames
+    }
+}
+
+/// Whether a symbol belongs to the machinery that captured the backtrace (the hook, `anyhow`,
+/// the error conversions) or to the panic's own entry (`core::panicking`, `unwrap_failed`),
+/// rather than to the code that failed. Tests of this crate's own modules are the code.
+fn is_internal(symbol: &str) -> bool {
+    let symbol = symbol.trim_start_matches('<');
+    if symbol.contains("::tests::") {
+        return false;
+    }
+    [
+        "std::",
+        "core::",
+        "alloc::",
+        "anyhow::",
+        "rust_begin_unwind",
+        "laravel::error::",
+        "laravel::exceptions::panic::",
+    ]
+    .iter()
+    .any(|prefix| symbol.starts_with(prefix))
+}
+
+/// The frames of a backtrace; with `trim`, without the internal ones before the first of the code's own.
+fn frames(trace: &str, trim: bool) -> Vec<Value> {
     let mut frames = Vec::new();
     let mut function = None;
     let push = |frames: &mut Vec<Value>, symbol: &str, location: Option<&str>| {
-        if frames.len() == 100 {
+        if frames.len() == 100 || (trim && frames.is_empty() && is_internal(symbol)) {
             return;
         }
         if let Some(location) = location {
@@ -1617,5 +1648,40 @@ mod tests {
             assert_eq!(record["context"]["cloud_request_id"], "platform-id");
             assert_eq!(record["context"]["path"], path);
         }
+    }
+
+    #[test]
+    fn a_trace_starts_at_the_code_that_failed_not_at_the_machinery_that_captured_it() {
+        let backtrace = std::backtrace::Backtrace::force_capture().to_string();
+
+        let first = trace_frames(&backtrace)[0].as_str().unwrap().to_owned();
+        assert!(first.contains("a_trace_starts_at_the_code_that_failed"), "{first}");
+        assert!(
+            frames(&backtrace, false)[0].as_str().unwrap().contains("std::"),
+            "untrimmed it starts inside std"
+        );
+    }
+
+    #[test]
+    fn internal_frames_are_dropped_only_before_the_first_frame_of_the_code() {
+        let frames = trace_frames(
+            "0: std::panicking::begin_panic_handler\n1: core::panicking::panic_fmt\n2: <anyhow::Error as core::convert::From<E>>::from\n3: app::handler\n             at src/a.rs:3:1\n4: core::ops::function::FnOnce::call_once\n5: app::main",
+        );
+        assert_eq!(
+            frames,
+            serde_json::json!([
+                "src/a.rs:3 in app::handler",
+                "core::ops::function::FnOnce::call_once",
+                "app::main"
+            ])
+            .as_array()
+            .unwrap()
+            .clone()
+        );
+        // A trace that is all machinery is kept whole rather than shown empty.
+        assert_eq!(
+            trace_frames("0: std::panicking::begin_panic_handler\n1: core::panicking::panic_fmt").len(),
+            2
+        );
     }
 }

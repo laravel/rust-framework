@@ -51,7 +51,9 @@ pub(crate) fn capture_locations() {
             let backtrace = crate::foundation::format_backtrace(&Backtrace::capture());
             let panicked = Panicked {
                 location: info.location().map(ToString::to_string).unwrap_or_default(),
-                message: info.payload_as_str().map(str::to_owned),
+                message: info
+                    .payload_as_str()
+                    .map(|message| crate::foundation::bounded_message(message).to_owned()),
                 backtrace,
             };
             // Reporting can reenter; never invoke logging while holding LATEST.
@@ -77,7 +79,7 @@ pub(crate) fn into_error(panic: &(dyn Any + Send)) -> Error {
     // nothing took its location: then their messages differ.
     let captured = LATEST
         .with(|latest| latest.borrow_mut().take())
-        .filter(|latest| latest.message.as_deref() == message);
+        .filter(|latest| latest.message.as_deref() == message.map(crate::foundation::bounded_message));
     let location = captured
         .as_ref()
         .map(|latest| latest.location.as_str())
@@ -128,5 +130,23 @@ mod tests {
         let message = into_error(&*panicked).to_string();
         assert!(message.starts_with("Panic at src/exceptions/panic.rs:"), "{message}");
         assert!(message.ends_with(": the handler failed"), "{message}");
+    }
+
+    #[test]
+    fn a_huge_panic_message_is_bounded_in_the_hook_and_still_has_its_location() {
+        capture_locations();
+        let huge = "x".repeat(100_000);
+
+        let panicked = panic::catch_unwind(AssertUnwindSafe(|| panic!("{huge}"))).unwrap_err();
+
+        let kept = LATEST.with(|latest| {
+            latest
+                .borrow()
+                .as_ref()
+                .and_then(|latest| latest.message.as_ref().map(String::len))
+        });
+        assert!(kept.unwrap() <= 8 * 1024, "{kept:?}");
+        let message = into_error(&*panicked).to_string();
+        assert!(message.starts_with("Panic at src/exceptions/panic.rs:"), "{message}");
     }
 }

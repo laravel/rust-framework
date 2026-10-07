@@ -339,7 +339,10 @@ mod tests {
         let after = start + RETRY_AFTER;
         assert!(connection.deliver(address.as_ref(), b"fourth\n", after, pid));
         assert_eq!(collector.connections(2), 2);
-        assert_eq!(collector.lines(2), ["first", "fourth"]);
+        // Each connection has its own reader, so their lines may arrive in either order.
+        let mut lines = collector.lines(2);
+        lines.sort();
+        assert_eq!(lines, ["first", "fourth"]);
     }
 
     #[test]

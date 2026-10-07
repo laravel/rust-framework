@@ -74,6 +74,11 @@ fn log(info: &PanicHookInfo<'_>, backtrace: Option<&str>) {
 }
 
 /// The text, cut to at most this many bytes at a character boundary.
+/// A panic message, cut to what the hook and `LATEST` keep.
+pub(crate) fn bounded_message(text: &str) -> &str {
+    cut(text, MESSAGE_LIMIT)
+}
+
 fn cut(text: &str, limit: usize) -> &str {
     let end = (0..=limit.min(text.len()))
         .rev()
