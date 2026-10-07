@@ -51,11 +51,14 @@ export type Action<A, M extends readonly [Method, ...Method[]]> = ((...call: Cal
     url: (...call: Call<A>) => string;
     /** The route's methods and URI pattern. */
     definition: { methods: M; uri: string; domain?: string };
-    /** The route as an HTML form's `action` and `method`. */
-    form: ((...call: Call<A>) => RouteFormDefinition) & {
-        [K in FormMethod<M[number]>]: (...call: Call<A>) => RouteFormDefinition;
-    };
-} & { [K in M[number]]: (...call: Call<A>) => RouteDefinition<K> };
+} & { [K in M[number]]: (...call: Call<A>) => RouteDefinition<K> } & ([FormMethod<M[number]>] extends [never]
+        ? unknown
+        : {
+              /** The route as an HTML form's `action` and `method`. */
+              form: ((...call: Call<A>) => RouteFormDefinition) & {
+                  [K in FormMethod<M[number]>]: (...call: Call<A>) => RouteFormDefinition;
+              };
+          });
 
 /** A parameter of a route's domain or URI. */
 interface Parameter {
@@ -101,18 +104,22 @@ export function action<A, M extends readonly [Method, ...Method[]]>(definition: 
             return { action: `${target}${separator}_method=${method.toUpperCase()}`, method: 'post' };
         };
 
-    const forms = form(definition.methods[0]) as unknown as Record<string, unknown>;
     const callable = Object.assign(route(definition.methods[0]), {
         url: (...call: unknown[]) => url(call),
         definition: { methods: definition.methods, uri: definition.uri, domain: definition.domain },
-        form: forms,
     }) as unknown as Record<string, unknown>;
-
     for (const method of definition.methods) {
         callable[method] = route(method);
-        if (method !== 'head' && method !== 'options') {
+    }
+
+    // Forms can only send `GET` and `POST`, and spoof `PUT`, `PATCH` and `DELETE`.
+    const formMethods = definition.methods.filter((method) => method !== 'head' && method !== 'options');
+    if (formMethods.length > 0) {
+        const forms = form(formMethods[0]) as unknown as Record<string, unknown>;
+        for (const method of formMethods) {
             forms[method] = form(method);
         }
+        callable.form = forms;
     }
 
     return callable as unknown as Action<A, M>;
@@ -120,7 +127,8 @@ export function action<A, M extends readonly [Method, ...Method[]]>(definition: 
 
 /** Parameters by position and by name, taken as `Params::take` does. */
 class Params {
-    positional: string[] = [];
+    /** By position: a skipped position stays missing, rather than moving the next value up. */
+    positional: (string | undefined)[] = [];
     named = new Map<string, string>();
 
     constructor(args: unknown) {
@@ -128,7 +136,7 @@ class Params {
             return;
         }
         if (Array.isArray(args)) {
-            this.positional = args.filter((value) => value !== undefined && value !== null).map(String);
+            this.positional = args.map((value) => (value === undefined || value === null ? undefined : String(value)));
         } else if (typeof args === 'object') {
             for (const [name, value] of Object.entries(args)) {
                 if (value !== undefined && value !== null) {

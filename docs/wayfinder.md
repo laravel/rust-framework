@@ -89,7 +89,7 @@ show([1, 2]); // { url: '/posts/1/comments/2', method: 'get' }
 show({ post: 1, comment: 2 });
 ```
 
-Values are percent-encoded for you, and a wildcard `{*path}` keeps its slashes. Trailing optional parameters may be omitted, as in Rust. A missing parameter throws an error, and is a type error first: each action's arguments are typed by its route.
+Values are percent-encoded for you, and a wildcard `{*path}` keeps its slashes. Trailing optional parameters may be omitted, as in Rust, but not skipped: `/archive/{year?}/{month?}` can't link to a month without a year. A missing parameter throws an error, and is a type error first: each action's arguments are typed by its route.
 
 <a name="query-strings"></a>
 ### Query Strings
@@ -116,7 +116,7 @@ update.patch(1); // { url: '/users/1', method: 'patch' }
 update.definition; // { methods: ['put', 'patch'], uri: '/users/{user}' }
 ```
 
-HTML forms can only send `GET` and `POST`, so `form` gives a form's `action` and `method`, with other methods [spoofed](routing.md#form-method-spoofing) by `_method` in the URL:
+HTML forms can only send `GET` and `POST`, so `form` gives a form's `action` and `method`, with `PUT`, `PATCH` and `DELETE` [spoofed](routing.md#form-method-spoofing) by `_method` in the URL. A route with only `OPTIONS` has no `form`:
 
 ```ts
 update.form(1); // { action: '/users/1?_method=PUT', method: 'post' }

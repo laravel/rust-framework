@@ -6,6 +6,7 @@
 //! `router`, `<Form>` and `useForm` can link to a handler instead of a
 //! hard-coded URL.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
@@ -390,36 +391,58 @@ fn parse_parameter(parameter: &str) -> (&str, bool) {
 
 /// The TypeScript type of an action's arguments: its parameters by name,
 /// in order, or a single value when one parameter at most is required.
+///
+/// Optional parameters are trailing, and one can't be given without those
+/// before it, as `url::route` refuses: so there's a type for each run of
+/// them, `{ year?: .. }` or `{ year: ..; month?: .. }`, but not `{ month: .. }`.
 fn arguments(parameters: &[Parameter]) -> String {
     if parameters.is_empty() {
         return "void".to_owned();
     }
 
-    let fields = parameters
-        .iter()
-        .map(|parameter| {
-            if parameter.optional {
-                format!("{}?: $Value | null", property(&parameter.name))
-            } else {
-                format!("{}: $Value", property(&parameter.name))
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("; ");
+    let required = parameters.iter().take_while(|parameter| !parameter.optional).count();
+    // How many of the optional parameters each type requires.
+    let runs: Vec<usize> = if required == parameters.len() {
+        vec![parameters.len()]
+    } else {
+        (required..parameters.len()).collect()
+    };
     let labelled = parameters.iter().all(|parameter| is_identifier(&parameter.name));
-    let elements = parameters
-        .iter()
-        .map(|parameter| match (labelled, parameter.optional) {
-            (true, true) => format!("{}?: $Value", parameter.name),
-            (true, false) => format!("{}: $Value", parameter.name),
-            (false, true) => "$Value?".to_owned(),
-            (false, false) => "$Value".to_owned(),
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
 
-    let mut types = vec![format!("{{ {fields} }}"), format!("[{elements}]")];
-    let required = parameters.iter().filter(|parameter| !parameter.optional).count();
+    let mut types = Vec::new();
+    for &given in &runs {
+        let fields = parameters
+            .iter()
+            .enumerate()
+            .map(|(index, parameter)| {
+                let name = property(&parameter.name);
+                match index.cmp(&given) {
+                    Ordering::Less => format!("{name}: $Value"),
+                    Ordering::Equal => format!("{name}?: $Value | null"),
+                    Ordering::Greater => format!("{name}?: never"),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
+        types.push(format!("{{ {fields} }}"));
+    }
+    for &given in &runs {
+        let elements = parameters
+            .iter()
+            .take(given + 1)
+            .enumerate()
+            .map(|(index, parameter)| {
+                let optional = if index == given { "?" } else { "" };
+                if labelled {
+                    format!("{}{optional}: $Value", parameter.name)
+                } else {
+                    format!("$Value{optional}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        types.push(format!("[{elements}]"));
+    }
     if required <= 1 {
         types.push("$Value".to_owned());
     }
@@ -638,6 +661,15 @@ mod tests {
         assert_eq!(
             arguments(&[parameter("year", true)]),
             "{ year?: $Value | null } | [year?: $Value] | $Value | undefined"
+        );
+        assert_eq!(
+            arguments(&[parameter("year", true), parameter("month", true)]),
+            "{ year?: $Value | null; month?: never } | { year: $Value; month?: $Value | null } \
+             | [year?: $Value] | [year: $Value, month?: $Value] | $Value | undefined"
+        );
+        assert_eq!(
+            arguments(&[parameter("user", false), parameter("page", true)]),
+            "{ user: $Value; page?: $Value | null } | [user: $Value, page?: $Value] | $Value"
         );
     }
 

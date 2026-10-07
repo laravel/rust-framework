@@ -33,6 +33,10 @@ mod teams {
     pub async fn show() {}
 }
 
+mod probes {
+    pub async fn options_only() {}
+}
+
 mod pages {
     pub async fn shared() {}
     pub async fn show_user() {}
@@ -48,6 +52,7 @@ fn routes(route: &mut Router) {
     route.get("/files/{*path}", files::show);
     route.get("/archive/{year?}/{month?}", archive::show);
     route.get("/user-{id}", profiles::show);
+    route.options("/probe", probes::options_only);
     route.domain("{team}.example.com").group(|route| {
         route.get("/members/{member}", teams::show);
     });
@@ -88,7 +93,7 @@ async fn actions_are_generated_for_each_handler_module() {
     app.command("wayfinder:generate")
         .await
         .assert_successful()
-        .assert_error_output_contains("Generated actions for 8 handlers in resources/js/actions.")
+        .assert_error_output_contains("Generated actions for 9 handlers in resources/js/actions.")
         .assert_error_output_contains("`wayfinder::pages::shared` handles more than one route")
         .assert_error_output_contains(
             "`wayfinder::pages::showUser` and `wayfinder::pages::show_user` share the TypeScript name `showUser`",
@@ -218,6 +223,13 @@ fn parity_cases() -> Vec<(&'static str, &'static str, Value, laravel::Result<Str
             json!([{ "month": 10 }]),
             route(archive::show, [("month", 10)]),
         ),
+        // A skipped position stays missing, rather than moving the next value up.
+        (
+            "archive",
+            "show",
+            json!([[null, 10]]),
+            route(archive::show, [("month", 10)]),
+        ),
         ("profiles", "show", json!([42]), route(profiles::show, 42)),
         (
             "teams",
@@ -230,6 +242,50 @@ fn parity_cases() -> Vec<(&'static str, &'static str, Value, laravel::Result<Str
             "show",
             json!([{ "member": 7 }]),
             route(teams::show, [("member", 7)]),
+        ),
+    ]
+}
+
+/// Each case: the module, export and member to call, the call's arguments,
+/// and what it returns, or `"missing"` when there's no such member.
+fn runtime_cases() -> Vec<(&'static str, &'static str, &'static str, Value, Value)> {
+    vec![
+        (
+            "users",
+            "update",
+            "patch",
+            json!([1]),
+            json!({ "url": "/users/1", "method": "patch" }),
+        ),
+        (
+            "users",
+            "show",
+            "form",
+            json!([1]),
+            json!({ "action": "/users/1", "method": "get" }),
+        ),
+        (
+            "users",
+            "update",
+            "form",
+            json!([1]),
+            json!({ "action": "/users/1?_method=PUT", "method": "post" }),
+        ),
+        (
+            "users",
+            "update",
+            "form.patch",
+            json!([1, { "query": { "tab": "posts" } }]),
+            json!({ "action": "/users/1?tab=posts&_method=PATCH", "method": "post" }),
+        ),
+        // Forms can't send `OPTIONS`, nor spoof it.
+        ("probes", "optionsOnly", "form", json!([]), json!("missing")),
+        (
+            "probes",
+            "optionsOnly",
+            "options",
+            json!([]),
+            json!({ "url": "/probe", "method": "options" }),
         ),
     ]
 }
@@ -251,14 +307,18 @@ async fn generated_urls_match_url_route() {
 
     // Node doesn't resolve extensionless imports, which bundlers and `tsc` expect.
     let js = dir.path().join("resources/js");
-    for module in ["users", "files", "archive", "profiles", "teams"] {
+    for module in ["users", "files", "archive", "profiles", "teams", "probes"] {
         let path = js.join(format!("actions/wayfinder/{module}.ts"));
         let contents = read(&path).replace("from '../../wayfinder';", "from '../../wayfinder/index.ts';");
         fs::write(&path, contents).unwrap();
     }
+    let runtime = runtime_cases();
     let calls: Vec<Value> = cases
         .iter()
-        .map(|(module, export, args, _)| json!({ "module": module, "export": export, "args": args }))
+        .map(|(module, export, args, _)| json!({ "module": module, "export": export, "member": "url", "args": args }))
+        .chain(runtime.iter().map(|(module, export, member, args, _)| {
+            json!({ "module": module, "export": export, "member": member, "args": args })
+        }))
         .collect();
     fs::write(js.join("calls.json"), serde_json::to_string(&calls).unwrap()).unwrap();
     fs::write(
@@ -270,12 +330,20 @@ import * as files from './actions/wayfinder/files.ts';
 import * as archive from './actions/wayfinder/archive.ts';
 import * as profiles from './actions/wayfinder/profiles.ts';
 import * as teams from './actions/wayfinder/teams.ts';
+import * as probes from './actions/wayfinder/probes.ts';
 
-const modules: Record<string, Record<string, { url: (...args: unknown[]) => string }>> = { users, files, archive, profiles, teams };
-const calls = JSON.parse(readFileSync(new URL('./calls.json', import.meta.url), 'utf8'));
-console.log(JSON.stringify(calls.map(({ module, export: name, args }: { module: string; export: string; args: unknown[] }) => {
+type Call = { module: string; export: string; member: string; args: unknown[] };
+const modules: Record<string, Record<string, unknown>> = { users, files, archive, profiles, teams, probes };
+const calls: Call[] = JSON.parse(readFileSync(new URL('./calls.json', import.meta.url), 'utf8'));
+console.log(JSON.stringify(calls.map(({ module, export: name, member, args }) => {
+    const target = member
+        .split('.')
+        .reduce((value: any, key) => value?.[key], modules[module][name]);
+    if (typeof target !== 'function') {
+        return 'missing';
+    }
     try {
-        return modules[module][name].url(...args);
+        return target(...args);
     } catch (error) {
         return `error: ${(error as Error).message}`;
     }
@@ -290,9 +358,14 @@ console.log(JSON.stringify(calls.map(({ module, export: name, args }: { module: 
         .output()
         .unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    let actual: Vec<String> = serde_json::from_slice(&output.stdout).unwrap();
+    let actual: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
+    let (urls, others) = actual.split_at(cases.len());
 
-    for ((module, export, args, expected), actual) in cases.iter().zip(actual) {
+    for ((module, export, member, args, expected), actual) in runtime.iter().zip(others) {
+        assert_eq!(actual, expected, "{module}.{export}.{member}({args})");
+    }
+
+    for ((module, export, args, expected), actual) in cases.iter().zip(urls) {
         let expected = match expected {
             Ok(url) => url
                 .strip_prefix("http://localhost")
@@ -301,6 +374,79 @@ console.log(JSON.stringify(calls.map(({ module, export: name, args }: { module: 
                 .to_owned(),
             Err(error) => format!("error: {error}"),
         };
-        assert_eq!(actual, expected, "{module}.{export}({args})");
+        assert_eq!(actual, &json!(expected), "{module}.{export}({args})");
     }
+}
+
+/// The generated types accept what `url::route` accepts and reject the
+/// rest. Runs with the TypeScript compiler the sibling skeleton installs.
+#[tokio::test]
+async fn generated_types_reject_invalid_calls() {
+    let tsc = Path::new(env!("CARGO_MANIFEST_DIR")).join("../laravel-omega-skeleton/node_modules/typescript/bin/tsc");
+    if !tsc.exists() || Command::new("node").arg("--version").output().is_err() {
+        eprintln!("Skipped: run `npm install` in laravel-omega-skeleton to type-check the generated TypeScript.");
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    app(dir.path()).command("wayfinder:generate").await.assert_successful();
+    let js = dir.path().join("resources/js");
+    fs::write(
+        js.join("tsconfig.json"),
+        r#"{ "compilerOptions": { "target": "ESNext", "module": "ESNext", "moduleResolution": "bundler", "strict": true, "noEmit": true, "skipLibCheck": true }, "include": ["**/*.ts"] }"#,
+    )
+    .unwrap();
+    fs::write(
+        js.join("calls.ts"),
+        r"
+import { deleteMethod, show, update } from './actions/wayfinder/users';
+import { show as archive } from './actions/wayfinder/archive';
+import { show as team } from './actions/wayfinder/teams';
+import { optionsOnly } from './actions/wayfinder/probes';
+
+show(1);
+show({ user: 1 });
+show([1], { query: { tab: 'posts', tags: ['a', 'b'] } });
+update.patch(1);
+update.form.patch(1);
+deleteMethod(1);
+archive();
+archive(2026);
+archive([2026, 10]);
+archive({ year: 2026, month: 10 });
+archive(undefined, { query: { page: 2 } });
+team({ team: 'acme', member: 1 });
+team(['acme', 1]);
+optionsOnly.options();
+const pair: { url: string; method: 'get' } = show(1);
+
+// @ts-expect-error a required parameter is missing
+show();
+// @ts-expect-error the route has no POST
+show.post(1);
+// @ts-expect-error month can't be given without year
+archive({ month: 10 });
+// @ts-expect-error month can't be given without year
+archive([undefined, 10]);
+// @ts-expect-error forms can't send OPTIONS
+optionsOnly.form();
+// @ts-expect-error both of the route's parameters are required
+team('acme');
+
+export { pair };
+",
+    )
+    .unwrap();
+
+    let output = Command::new("node")
+        .arg(&tsc)
+        .args(["--project", &js.join("tsconfig.json").to_string_lossy()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
