@@ -44,6 +44,8 @@ The [documentation](docs/README.md) covers the framework, from [installation](do
 
 ## Development
 
+Use the [Laravel Omega workspace](https://github.com/laravel/omega-workspace) to clone the framework, application skeleton and companion libraries side by side. Its setup scripts prepare the skeleton so you can exercise framework changes through an application.
+
 ```bash
 cargo test
 cargo test --no-default-features
