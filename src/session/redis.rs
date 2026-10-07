@@ -6,13 +6,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ::redis::FromRedisValue;
-use ::redis::aio::ConnectionManager;
+use ::redis::AsyncCommands;
 
 use super::store::SessionStore;
 use crate::config::cache::slug;
 use crate::error::{Error, Result};
-use crate::redis::{Connections, Lazy};
+use crate::redis::{Connections, Lazy, px_millis};
 
 /// Sessions on one Redis connection. `collect_garbage` stays a no-op.
 pub(crate) struct RedisSessionStore {
@@ -43,7 +42,7 @@ impl SessionStore for RedisSessionStore {
             let key = key.clone();
             async move {
                 let mut manager = connection.manager().await?;
-                query(&mut manager, command("GET", &key)).await
+                manager.get(key).await.map_err(Error::from)
             }
         })
         .await
@@ -51,23 +50,21 @@ impl SessionStore for RedisSessionStore {
 
     async fn write(&self, id: &str, payload: String, lifetime: Duration) -> Result<()> {
         let mut manager = self.connection.manager().await?;
-        query::<()>(&mut manager, set(&self.key(id), &payload, lifetime)).await
+        set(&self.key(id), &payload, lifetime)
+            .query_async::<()>(&mut manager)
+            .await
+            .map_err(Error::from)
     }
 
     async fn destroy(&self, id: &str) -> Result<()> {
         let mut manager = self.connection.manager().await?;
-        query::<()>(&mut manager, command("DEL", &self.key(id))).await
+        let _: () = manager.del(self.key(id)).await?;
+        Ok(())
     }
 }
 
-fn command(name: &str, key: &str) -> ::redis::Cmd {
-    let mut command = ::redis::cmd(name);
-    command.arg(key);
-    command
-}
-
-/// `SET` with `PX` when the lifetime fits Redis's signed 64-bit milliseconds.
-/// A lifetime that doesn't is stored with no expiry.
+/// `SET` with `PX` when the lifetime fits. A lifetime that doesn't is stored
+/// with no expiry.
 fn set(key: &str, payload: &str, lifetime: Duration) -> ::redis::Cmd {
     let mut command = ::redis::cmd("SET");
     command.arg(key).arg(payload);
@@ -75,19 +72,6 @@ fn set(key: &str, payload: &str, lifetime: Duration) -> ::redis::Cmd {
         command.arg("PX").arg(millis);
     }
     command
-}
-
-/// Milliseconds for `PX`, rounded up, at least 1.
-/// `None` when the count doesn't fit Redis's signed 64-bit milliseconds.
-fn px_millis(lifetime: Duration) -> Option<u64> {
-    let millis = lifetime.as_nanos().div_ceil(1_000_000).max(1);
-    let millis = u64::try_from(millis).ok()?;
-    i64::try_from(millis).ok()?;
-    Some(millis)
-}
-
-async fn query<T: FromRedisValue>(connection: &mut ConnectionManager, command: ::redis::Cmd) -> Result<T> {
-    command.query_async(connection).await.map_err(Error::from)
 }
 
 #[cfg(test)]
@@ -103,13 +87,6 @@ mod tests {
         );
 
         assert_eq!(store.key("abc"), "omega-test-12-session:abc");
-    }
-
-    #[test]
-    fn lifetimes_round_up_to_a_millisecond() {
-        assert_eq!(px_millis(Duration::from_nanos(1)), Some(1));
-        assert_eq!(px_millis(Duration::from_mins(120)), Some(120 * 60 * 1000));
-        assert_eq!(px_millis(Duration::MAX), None);
     }
 
     #[tokio::test]

@@ -36,8 +36,9 @@ use crate::error::{Error, Result};
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long one command waits for a response.
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(5);
-/// Connection attempts before giving up. Refused connections return immediately;
-/// a host that never answers can take this many timeouts.
+/// Retries after the first attempt. One cycle is four tries, plus backoff.
+/// Refused connections return immediately; a host that never answers waits
+/// out each try.
 const CONNECT_RETRIES: usize = 3;
 /// The longest pause between connection attempts.
 const MAX_BACKOFF: Duration = Duration::from_millis(500);
@@ -172,8 +173,11 @@ impl Lazy {
     }
 }
 
-/// Run a read once more when the connection dropped. Writes and scripts
-/// must not use this: a retried `hit` would count twice.
+/// Run a read once more when an established connection drops. Writes and
+/// scripts must not use this: a retried `hit` would count twice.
+///
+/// A failure while connecting is not retried. The manager already ran a
+/// full connect cycle, and another read would run that cycle again.
 pub(crate) async fn read<T, F, Fut>(mut operation: F) -> Result<T>
 where
     F: FnMut() -> Fut,
@@ -186,9 +190,11 @@ where
 }
 
 fn transient(error: &Error) -> bool {
-    error
-        .downcast_ref::<::redis::RedisError>()
-        .is_some_and(|error| error.is_connection_dropped() || error.is_io_error())
+    let Some(error) = error.downcast_ref::<::redis::RedisError>() else {
+        return false;
+    };
+
+    !error.is_timeout() && !error.is_connection_refusal() && (error.is_connection_dropped() || error.is_io_error())
 }
 
 /// A connection that can't be used, reported on first use.
@@ -204,8 +210,6 @@ fn missing(name: &str, variable: Option<&str>) -> String {
 }
 
 async fn connect(info: ConnectionInfo) -> ::redis::RedisResult<ConnectionManager> {
-    install_ring_provider();
-
     let client = ::redis::Client::open(info)?;
     let config = ::redis::aio::ConnectionManagerConfig::new()
         .set_connection_timeout(Some(CONNECT_TIMEOUT))
@@ -213,19 +217,25 @@ async fn connect(info: ConnectionInfo) -> ::redis::RedisResult<ConnectionManager
         .set_number_of_retries(CONNECT_RETRIES)
         .set_max_delay(MAX_BACKOFF);
 
-    ConnectionManager::new_with_config(client, config).await
+    // No I/O here. Concurrent commands share one connect, and an I/O
+    // failure is replaced rather than cached (`reconnect_if_io_error!`).
+    // A non-I/O failure, such as a bad password, stays cached.
+    ConnectionManager::new_lazy_with_config(client, config)
 }
 
-/// rustls 0.23 panics on TLS if no process-wide provider is installed, and
-/// again if two providers are installed. Install ring once, unless one exists.
-fn install_ring_provider() {
-    static INSTALL: std::sync::Once = std::sync::Once::new();
+/// Milliseconds for `PX` and `PEXPIRE`, rounded up, at least 1.
+///
+/// `None` above half of `i64::MAX` milliseconds. Redis 7 rejects a `PEXPIRE`
+/// whose deadline overflows, and a window that long is kept with no expiry.
+pub(crate) fn px_millis(ttl: Duration) -> Option<u64> {
+    const MAX: u128 = (i64::MAX as u128) / 2;
+    let millis = ttl.as_nanos().div_ceil(1_000_000).max(1);
 
-    INSTALL.call_once(|| {
-        if rustls::crypto::CryptoProvider::get_default().is_none() {
-            let _ = rustls::crypto::ring::default_provider().install_default();
-        }
-    });
+    if millis > MAX {
+        return None;
+    }
+
+    u64::try_from(millis).ok()
 }
 
 pub(crate) fn connection_info(connection: &crate::config::redis::Connection) -> Result<ConnectionInfo, String> {
@@ -249,7 +259,7 @@ pub(crate) fn connection_info(connection: &crate::config::redis::Connection) -> 
         .map_err(|error: ::redis::RedisError| error.to_string())?;
     let mut redis = info.redis_settings().clone();
 
-    if !url_has_database(url) {
+    if !url_specifies_database(url) {
         redis = redis.set_db(connection.database);
     }
     if redis.username().is_none()
@@ -266,19 +276,18 @@ pub(crate) fn connection_info(connection: &crate::config::redis::Connection) -> 
     Ok(info.set_redis_settings(redis))
 }
 
-/// Whether `url` has a `/database` path. An empty path doesn't: the configured
-/// database applies. `redis://host/0` does, and that `0` wins.
-fn url_has_database(url: &str) -> bool {
-    let Some((_, rest)) = url.split_once("://") else {
+/// Whether `url` names a database. TCP URLs use the path (`/0` wins, an
+/// empty path doesn't). Unix URLs use the `db` query; the socket path isn't
+/// a database.
+fn url_specifies_database(url: &str) -> bool {
+    let Some(parsed) = ::redis::parse_redis_url(url) else {
         return false;
     };
-    let rest = rest.rsplit_once('@').map_or(rest, |(_, host)| host);
-    let Some((_, path)) = rest.split_once('/') else {
-        return false;
-    };
-    let path = path.split(['?', '#']).next().unwrap_or("");
 
-    !path.is_empty()
+    match parsed.scheme() {
+        "unix" | "redis+unix" | "valkey+unix" => parsed.query_pairs().any(|(key, _)| key == "db"),
+        _ => !parsed.path().trim_start_matches('/').is_empty(),
+    }
 }
 
 #[cfg(test)]
@@ -345,6 +354,55 @@ mod tests {
         connection.url = Some("not a url".to_owned());
 
         assert!(connection_info(&connection).is_err());
+    }
+
+    #[test]
+    fn a_unix_socket_uses_the_configured_database() {
+        let mut connection = parts(1);
+        connection.url = Some("unix:///tmp/redis.sock".to_owned());
+
+        let info = connection_info(&connection).unwrap();
+
+        assert_eq!(info.redis_settings().db(), 1);
+        assert!(matches!(info.addr(), ::redis::ConnectionAddr::Unix(path) if path.ends_with("redis.sock")));
+    }
+
+    #[test]
+    fn a_unix_socket_db_query_wins() {
+        let mut connection = parts(1);
+        connection.url = Some("redis+unix:///tmp/redis.sock?db=4".to_owned());
+
+        assert_eq!(connection_info(&connection).unwrap().redis_settings().db(), 4);
+    }
+
+    #[test]
+    fn ttls_round_up_and_huge_ones_have_no_expiry() {
+        assert_eq!(px_millis(Duration::from_nanos(1)), Some(1));
+        assert_eq!(px_millis(Duration::from_millis(1500)), Some(1500));
+        assert_eq!(
+            px_millis(Duration::from_millis(i64::MAX as u64 / 2)),
+            Some(i64::MAX as u64 / 2)
+        );
+        assert_eq!(px_millis(Duration::from_millis(i64::MAX as u64 - 1000)), None);
+        assert_eq!(px_millis(Duration::MAX), None);
+    }
+
+    #[test]
+    fn stream_geo_and_acl_commands_are_on_the_facade() {
+        #[allow(clippy::let_underscore_future)]
+        fn assert_commands<C: AsyncCommands>(connection: &mut C) {
+            let _ = connection.xadd::<_, _, _, _, Option<String>>("stream", "*", &[("field", "value")]);
+            let _ = connection.geo_add::<_, _, usize>("places", &[(0.0, 0.0, "member")]);
+            let _ = connection.acl_whoami::<String>();
+        }
+
+        let check: fn(&mut ConnectionManager) = assert_commands;
+        let _ = check;
+    }
+
+    #[test]
+    fn a_rustls_client_config_builds_without_installing_a_provider() {
+        let _ = rustls::ClientConfig::builder();
     }
 
     #[test]

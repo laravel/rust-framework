@@ -48,7 +48,7 @@ use crate::error::Result;
 ///         # Ok(by)
 ///     }
 ///     async fn touch(&self, key: &str, ttl: Duration) -> laravel::Result<bool> {
-///         // PEXPIRE key ttl XX
+///         // PEXPIRE key ttl
 ///         # Ok(true)
 ///     }
 ///     async fn forget(&self, key: &str) -> laravel::Result<bool> {

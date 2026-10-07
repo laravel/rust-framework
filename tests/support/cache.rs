@@ -335,6 +335,34 @@ macro_rules! cache_contract {
             }
 
             #[tokio::test]
+            async fn touching_a_value_kept_forever_gives_it_a_ttl() {
+                let Some(app) = super::$app() else { return };
+                app.scope(async {
+                    cache::forever("kept", &1).await.unwrap();
+                    assert!(cache::touch("kept", Duration::from_millis(80)).await.unwrap());
+                    assert_eq!(cache::get::<i32>("kept").await.unwrap(), Some(1));
+
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    assert!(cache::missing("kept").await.unwrap());
+                })
+                .await;
+            }
+
+            #[tokio::test]
+            async fn a_lock_without_a_ttl_refreshes() {
+                let Some(app) = super::$app() else { return };
+                app.scope(async {
+                    let guard = cache::lock("job", None).acquire().await.unwrap().unwrap();
+
+                    assert!(guard.refresh().await.unwrap());
+                    let lock = guard.keep();
+                    assert!(lock.is_owned().await.unwrap());
+                    lock.release().await.unwrap();
+                })
+                .await;
+            }
+
+            #[tokio::test]
             async fn only_the_owner_refreshes_a_lock() {
                 let Some(app) = super::$app() else { return };
                 app.scope(async {

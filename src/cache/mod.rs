@@ -48,7 +48,6 @@ pub use self::lock::{Lock, LockGuard, LockTimeout};
 use self::store::ErasedStore;
 pub use self::store::{Hits, NotAnInteger, NullStore, Overflow, Store};
 pub use self::ttl::Ttl;
-use crate::config::Config;
 use crate::config::cache::Driver;
 use crate::context::Context;
 use crate::error::Result;
@@ -517,12 +516,9 @@ pub(crate) struct Stores {
 }
 
 impl Stores {
-    pub(crate) fn get(
-        &self,
-        driver: Driver,
-        config: &Config,
-        #[cfg(feature = "redis")] connections: &crate::redis::Connections,
-    ) -> Cache {
+    pub(crate) fn get(&self, driver: Driver, shared: &crate::context::Shared) -> Cache {
+        let config = &shared.config;
+
         match driver {
             Driver::Array => self.array.get_or_init(|| Cache::new(ArrayStore::default())),
             Driver::File => self
@@ -534,7 +530,7 @@ impl Stores {
                 Cache::new(redis::RedisStore::new(
                     &config.cache.prefix,
                     &config.cache.redis,
-                    connections,
+                    &shared.redis,
                 ))
             }),
         }

@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::str::FromStr;
 
 use super::Env;
 
@@ -18,8 +19,10 @@ use super::Env;
 /// | `password` | `REDIS_PASSWORD` | none |
 ///
 /// `url`, `host`, `port`, `username` and `password` are shared by every
-/// connection. A database in the URL, such as `redis://127.0.0.1/2`, wins
-/// over `database`. `rediss://` connects with TLS. `REDIS_CLIENT` is ignored.
+/// connection. A database in a TCP URL's path, such as `redis://127.0.0.1/2`,
+/// wins over `database`. A Unix socket URL takes its database from the `db`
+/// query, not from the socket path. `rediss://` connects with TLS.
+/// `REDIS_CLIENT` is ignored.
 ///
 /// ```
 /// use laravel::config::Env;
@@ -73,7 +76,7 @@ impl Redis {
                     (
                         name.to_owned(),
                         Connection {
-                            url: env.get("REDIS_URL"),
+                            url: env.get::<RedisUrl>("REDIS_URL").map(|url| url.0),
                             host: env.get("REDIS_HOST").unwrap_or_else(|| "127.0.0.1".to_owned()),
                             port: env.get("REDIS_PORT").unwrap_or(6379),
                             username: env.get("REDIS_USERNAME"),
@@ -125,19 +128,48 @@ impl fmt::Debug for Connection {
     }
 }
 
-/// `redis://user:secret@host/1` becomes `redis://user:********@host/1`.
+/// A `REDIS_URL` that [`parse_redis_url`](::redis::parse_redis_url) accepts.
+struct RedisUrl(String);
+
+impl FromStr for RedisUrl {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        if ::redis::parse_redis_url(value).is_some() {
+            Ok(Self(value.to_owned()))
+        } else {
+            Err("Redis URL did not parse")
+        }
+    }
+}
+
+/// Hide `password()` and a `pass` query value. Anything else is unchanged.
 fn redact_url(url: &str) -> String {
-    let Some((scheme, rest)) = url.split_once("://") else {
-        return url.to_owned();
-    };
-    let Some((userinfo, host)) = rest.rsplit_once('@') else {
-        return url.to_owned();
-    };
-    let Some((user, _)) = userinfo.split_once(':') else {
+    let Some(mut parsed) = ::redis::parse_redis_url(url) else {
         return url.to_owned();
     };
 
-    format!("{scheme}://{user}:********@{host}")
+    if parsed.password().is_some() {
+        let _ = parsed.set_password(Some("********"));
+    }
+
+    let pairs: Vec<(String, String)> = parsed
+        .query_pairs()
+        .map(|(key, value)| {
+            let value = if key == "pass" { "********" } else { value.as_ref() };
+            (key.into_owned(), value.to_owned())
+        })
+        .collect();
+
+    if pairs.iter().any(|(key, _)| key == "pass") {
+        parsed.set_query(None);
+        let mut query = parsed.query_pairs_mut();
+        for (key, value) in &pairs {
+            query.append_pair(key, value);
+        }
+    }
+
+    parsed.to_string()
 }
 
 #[cfg(test)]
@@ -175,5 +207,25 @@ mod tests {
         assert!(debug.contains("********"), "{debug}");
         assert!(debug.contains("[redacted]"), "{debug}");
         assert!(debug.contains("127.0.0.1"), "{debug}");
+    }
+
+    #[test]
+    fn debug_redacts_a_unix_socket_password() {
+        let redis = Redis::from_env(&Env::from_iter([("REDIS_URL", "unix:///run/redis.sock?pass=s3cret")]));
+        let debug = format!("{redis:?}");
+
+        assert!(!debug.contains("s3cret"), "{debug}");
+        assert!(debug.contains("********"), "{debug}");
+    }
+
+    #[test]
+    fn a_malformed_url_is_invalid_at_startup() {
+        let env = Env::from_iter([("REDIS_URL", "redis//host")]);
+        let redis = Redis::from_env(&env);
+        let message = env.validate().unwrap_err().to_string();
+
+        assert!(redis.connections["cache"].url.is_none());
+        assert!(message.contains("`REDIS_URL` is set to `redis//host`"), "{message}");
+        assert!(message.contains("Redis URL did not parse"), "{message}");
     }
 }

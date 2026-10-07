@@ -403,6 +403,80 @@ async fn forgetting_with_the_command_removes_one_key() {
 }
 
 #[tokio::test]
+async fn huge_windows_and_ttls_are_kept() {
+    let Some(app) = redis() else { return };
+    app.scope(async {
+        assert_eq!(rate_limiter::hit("wide", Duration::MAX).await.unwrap(), 1);
+        assert_eq!(rate_limiter::hit("wide", Duration::MAX).await.unwrap(), 2);
+
+        let almost = Duration::from_millis(i64::MAX as u64 - 1000);
+        assert!(cache::put("far", &1, almost).await.unwrap());
+        assert_eq!(cache::get::<i32>("far").await.unwrap(), Some(1));
+    })
+    .await;
+}
+
+/// One connect cycle is four tries at the 2s timeout, plus backoff: under
+/// 14s. Two cycles, or four run one after another, take longer.
+const ONE_CONNECT_CYCLE: Duration = Duration::from_secs(14);
+
+#[tokio::test]
+async fn concurrent_first_reads_share_one_connect() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((socket, _)) = listener.accept().await {
+            held.push(socket);
+        }
+    });
+
+    let url = format!("redis://127.0.0.1:{port}");
+    let app = |name| {
+        Application::configure()
+            .with_env(Env::from_iter([
+                ("CACHE_STORE", "redis"),
+                ("REDIS_URL", url.as_str()),
+                ("REDIS_CACHE_DB", "1"),
+                ("REDIS_DB", "1"),
+                ("CACHE_PREFIX", name),
+            ]))
+            .try_create()
+            .expect("the app boots without connecting")
+    };
+    let one_app = app("one-");
+    let many_app = app("many-");
+
+    let started = Instant::now();
+    let one = tokio::time::timeout(
+        ONE_CONNECT_CYCLE + Duration::from_secs(2),
+        one_app.scope(cache::get::<i32>("one")),
+    )
+    .await
+    .expect("one get took a second connect cycle");
+    assert!(one.is_err(), "the silent server should fail the get");
+    assert!(
+        started.elapsed() < ONE_CONNECT_CYCLE,
+        "one get took {:?}, a second cycle",
+        started.elapsed()
+    );
+
+    let started = Instant::now();
+    let many = tokio::time::timeout(
+        ONE_CONNECT_CYCLE + Duration::from_secs(2),
+        futures_util::future::join_all((0..4).map(|_| many_app.scope(cache::get::<i32>("many")))),
+    )
+    .await
+    .expect("concurrent gets ran one after another");
+    assert!(many.iter().all(Result::is_err));
+    assert!(
+        started.elapsed() < ONE_CONNECT_CYCLE,
+        "four gets took {:?}, not one shared cycle",
+        started.elapsed()
+    );
+}
+
+#[tokio::test]
 async fn an_unreachable_server_fails_quickly_and_the_app_still_boots() {
     let app = Application::configure()
         .with_env(Env::from_iter([

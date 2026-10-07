@@ -276,12 +276,7 @@ impl Context {
 
     /// A cache store, created when it's first used.
     pub(crate) fn cache(&self, driver: crate::config::cache::Driver) -> crate::cache::Cache {
-        self.0.app.caches.get(
-            driver,
-            &self.0.app.config,
-            #[cfg(feature = "redis")]
-            &self.0.app.redis,
-        )
+        self.0.app.caches.get(driver, &self.0.app)
     }
 
     /// The application's Redis connections.
