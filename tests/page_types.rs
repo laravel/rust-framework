@@ -163,11 +163,11 @@ declare global {
             },
         };
 
-        namespace Pages {
+        export namespace Pages {
             export type Dashboard = Inertia.SharedProps & {};
         }
 
-        namespace Pages.Orders {
+        export namespace Pages.Orders {
             export type Show = Inertia.SharedProps & ({
                 order: page_types.models.Order,
                 editing: boolean,
@@ -181,7 +181,7 @@ declare global {
             });
         }
 
-        namespace Pages.Settings {
+        export namespace Pages.Settings {
             export type TwoFactor = Inertia.SharedProps & {
                 enabled: boolean,
             };

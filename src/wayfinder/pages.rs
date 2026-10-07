@@ -411,7 +411,7 @@ fn types_file(records: &[Record]) -> String {
         });
         let _ = writeln!(
             file,
-            "\n        namespace {} {{\n{}\n        }}",
+            "\n        export namespace {} {{\n{}\n        }}",
             namespace.join("."),
             pages.collect::<Vec<_>>().join("\n\n")
         );
