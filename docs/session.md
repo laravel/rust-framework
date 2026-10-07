@@ -29,7 +29,7 @@ Your application's session configuration is the `session` section of its [config
 
 Sessions last for `SESSION_LIFETIME` minutes of inactivity, 120 by default. Cookie sessions are always encrypted. `SESSION_ENCRYPT=true` also encrypts the data stored by other drivers.
 
-The `redis` driver uses the `default` [connection](redis.md#configuration), or the one `SESSION_CONNECTION` names. A session is kept at `{app}-session:{id}`, where `{app}` is your app's name as a slug, such as `my-app-session:{id}`. It doesn't go through the cache, so `CACHE_PREFIX` doesn't apply and flushing the cache leaves sessions. Each write sets the key to expire after the session's lifetime, so Redis removes abandoned sessions itself and the `lottery` doesn't apply.
+The `redis` driver uses the `default` [connection](redis.md#configuration), or the one `SESSION_CONNECTION` names. A session is kept at `{app}-session:{id}`, where `{app}` is your app's name as a slug, such as `my-app-session:{id}`. The prefix follows `APP_NAME` and can't be set on its own. Sessions don't go through the cache, so `CACHE_PREFIX` doesn't apply, and flushing the cache leaves them unless they share its database. Each write sets the key to expire after the session's lifetime, so Redis removes abandoned sessions itself and the `lottery` doesn't apply.
 
 > [!NOTE]
 > A database session driver will arrive with Laravel Omega's database layer. Until then, you may [write a store of your own](#session-stores-of-your-own).

@@ -70,9 +70,9 @@ The `redis` store needs Laravel Omega's `redis` feature, and uses the connection
 
 A value is kept at `{prefix}{key}`, so `users.count` is `my-app-cache-users.count`. A lock is kept at `{prefix}lock:{name}`, so a lock never overwrites a value of the same name. Values are JSON, so you can read them with `redis-cli`.
 
-`flush` runs `FLUSHDB` on the cache connection: it removes everything in that database, including other applications' keys and keys without your prefix. Give the cache a database of its own. Locks survive a flush because they're on another connection. If both connections use the same database, such as when `REDIS_URL` names one, a flush removes locks too.
+`flush` runs `FLUSHDB` on the cache connection: it removes everything in that database, including other applications' keys and keys without your prefix. Give the cache a database of its own. Locks survive a flush because they're on another connection. If both connections use the same database, such as when the URL's path selects one, or both connections name the same database, a flush removes locks too, and Redis sessions on that database.
 
-The time to live is kept to the millisecond, rounded up, so it never becomes zero. Redis expires keys on its own clock: see [Testing](#testing).
+The time to live is kept to the millisecond, rounded up, so it never becomes zero. One longer than about 146 million years is kept with no expiry, as is a rate limiter window that long. Redis expires keys on its own clock: see [Testing](#testing).
 
 <a name="retrieving-items"></a>
 ## Retrieving Items
@@ -271,7 +271,7 @@ let guard = match laravel::cache::lock("reports", Duration::from_secs(10)).block
 };
 ```
 
-`refresh` restarts the lock's time to live, while this owner holds it. To hand a held lock to another task or process, such as a queued job, `keep` it: the guard stops releasing it, and you pass on its owner. `restore_lock` rebuilds the lock from the owner, so the other side can release it. A restored lock has no time to live of its own, so its `refresh` makes the lock permanent until it's released:
+`refresh` restarts the lock's time to live, while this owner holds it. To hand a held lock to another task or process, such as a queued job, `keep` it: the guard stops releasing it, and you pass on its owner. `restore_lock` rebuilds the lock from the owner, so the other side can release it. A restored lock has no time to live of its own, so its `refresh` makes the lock permanent until it's released. Refreshing a lock with no time to live returns `true` while this owner holds it:
 
 ```rust
 let owner = guard.keep().owner().to_owned();

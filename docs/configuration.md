@@ -16,7 +16,7 @@
 <a name="introduction"></a>
 ## Introduction
 
-All of Laravel Omega's configuration lives in one typed value, `laravel::config::Config`. It has a section for each part of the framework (`app`, `server`, `session`, `cache`, `cors`, `logging` and `inertia`), and room for sections of your own, such as your third-party credentials.
+All of Laravel Omega's configuration lives in one typed value, `laravel::config::Config`. It has a section for each part of the framework (`app`, `server`, `session`, `cache`, `cors`, `logging`, and `inertia` and `redis` with their features), and room for sections of your own, such as your third-party credentials.
 
 Every setting is a field with a type, rather than a string key, so the compiler checks your configuration for you. Config files are plain Rust functions, so you can use the same types and tools as the rest of your application.
 
@@ -250,7 +250,7 @@ See [Serving Your Application](console.md#serving-your-application).
 | `username` | `REDIS_USERNAME` | none |
 | `password` | `REDIS_PASSWORD` | none |
 
-Every connection shares `url`, `host`, `port`, `username` and `password`. A database in the URL's path wins over `REDIS_DB` and `REDIS_CACHE_DB`. `REDIS_CLIENT` and `REDIS_PREFIX` are not read. See [Redis](redis.md).
+Every connection shares `url`, `host`, `port`, `username` and `password`. A database in the URL wins over `REDIS_DB` and `REDIS_CACHE_DB`: its path, such as `redis://host/2`, or a socket's `db` query, such as `unix:///run/redis.sock?db=2`. A `REDIS_URL` that isn't a valid Redis URL stops the application from starting. `REDIS_CLIENT` and `REDIS_PREFIX` are not read. See [Redis](redis.md).
 
 **`config.logging`**: see [Logging](logging.md#configuration).
 

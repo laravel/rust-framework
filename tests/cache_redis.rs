@@ -6,6 +6,10 @@
 //!
 //! To run them over TLS, point `REDIS_URL` at a `rediss://` server and trust
 //! its CA, as in `SSL_CERT_FILE=ca.crt REDIS_URL=rediss://localhost:6380`.
+//!
+//! The tests choose their databases with `REDIS_DB` and `REDIS_CACHE_DB`, so
+//! a `REDIS_URL` that selects one, such as `redis://127.0.0.1:6390/2` or a
+//! socket's `?db=2`, is refused rather than shared by every test.
 
 #![cfg(feature = "redis")]
 
@@ -81,11 +85,23 @@ impl Deref for Redis {
 }
 
 fn redis_url() -> Option<String> {
-    let url = std::env::var("REDIS_URL").ok().filter(|url| !url.is_empty());
-    if url.is_none() {
+    let Some(url) = std::env::var("REDIS_URL").ok().filter(|url| !url.is_empty()) else {
         eprintln!("skipped: set REDIS_URL to run the Redis tests");
-    }
-    url
+        return None;
+    };
+
+    let parsed = laravel::redis::parse_redis_url(&url).expect("REDIS_URL should be a Redis URL");
+    let selects_database = match parsed.scheme() {
+        "unix" | "redis+unix" | "valkey+unix" => parsed.query_pairs().any(|(key, _)| key == "db"),
+        _ => !parsed.path().trim_start_matches('/').is_empty(),
+    };
+    assert!(
+        !selects_database,
+        "REDIS_URL selects a database, which would put every test's values and locks in it. \
+         Remove the database from the URL: the tests choose their own."
+    );
+
+    Some(url)
 }
 
 /// An application on the Redis store, configured further by `configure`.
@@ -189,14 +205,17 @@ async fn ttls_are_kept_to_the_millisecond() {
     let Some(app) = redis() else { return };
     app.scope(async {
         cache::put("short", &1, Duration::from_millis(1500)).await.unwrap();
-        cache::put("brief", &1, Duration::from_micros(500)).await.unwrap();
+        cache::put("partial", &1, Duration::from_micros(2_000_500))
+            .await
+            .unwrap();
         cache::put("long", &1, Duration::MAX).await.unwrap();
     })
     .await;
 
     let short = app.pttl("cache", &app.key("short")).await;
     assert!((1000..=1500).contains(&short), "{short}ms left");
-    assert!(app.pttl("cache", &app.key("brief")).await <= 1);
+    let partial = app.pttl("cache", &app.key("partial")).await;
+    assert!((1000..=2001).contains(&partial), "{partial}ms left");
     assert_eq!(app.pttl("cache", &app.key("long")).await, -1, "kept forever");
 }
 

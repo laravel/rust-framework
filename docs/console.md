@@ -657,7 +657,7 @@ cargo run -- cache:clear redis
 cargo run -- cache:forget users.count
 ```
 
-A command runs in its own process, so it clears stores that processes share, such as the file and Redis stores, but not a running server's array store. Clearing the Redis store runs `FLUSHDB` on its database and leaves locks: see [Redis](cache.md#redis).
+A command runs in its own process, so it clears stores that processes share, such as the file and Redis stores, but not a running server's array store. Clearing the Redis store runs `FLUSHDB` on its database. Locks survive when they're on another database, as they are by default: see [Redis](cache.md#redis).
 
 <a name="serving-the-application-yourself"></a>
 ## Serving the Application Yourself

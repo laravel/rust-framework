@@ -452,7 +452,7 @@ Laravel Omega isn't a copy of PHP Laravel: it aims to feel like it, with the sam
 | `Cache::lock('name', 0)` never expires; `$lock->get()` returns a boolean and you `release()` it | `cache::lock("name", None)` never expires; `acquire()` returns a guard that releases the lock when it's dropped |
 | Cache tags, cache events and `Cache::memo` | Not yet |
 | The file store locks the file with `flock` for `add` and for acquiring and refreshing locks; `increment` and releasing a lock aren't atomic across processes | Every change locks the directory's `.lock` file, so `add`, `increment`, `touch` and every lock method are atomic across processes |
-| `flush` on the file store removes its locks | No store's `flush` removes locks |
+| `flush` on the file store removes its locks | The array and file stores' `flush` leaves locks. The Redis store's does too while locks are on another database, as they are by default |
 | Expired file-store entries stay until they're read or the cache is cleared | The file store sweeps expired files in the background |
 | `increment` past the integer limit depends on the store | It's an `Overflow` error in every store, as in Redis |
 | `CACHE_STORE=null` is unset | The same: it reads as unset, so the default store is used. Set the null store in config with `config.cache.store = Driver::Null` |
@@ -464,6 +464,7 @@ Laravel Omega isn't a copy of PHP Laravel: it aims to feel like it, with the sam
 | Redis timeouts, retries and backoff are per-connection options | They're fixed: 2-second connection attempts tried 3 more times, and 5 seconds per command. See [Connecting and Failures](redis.md#connecting-and-failures) |
 | Redis Cluster and Sentinel connections | Not supported |
 | A Redis lock's key is `{prefix}{name}`, the same as a cached value's, so they collide when locks and values share a database | Lock keys are `{prefix}lock:{name}`, so a lock never overwrites a cached value of the same name |
+| `Str::slug` transliterates the app name for default prefixes, so `Café` becomes `cafe` | Non-ASCII characters are dropped, so `Café` becomes `caf`. A name with no ASCII letters or digits gives the prefixes `-cache-` and `-session:`; set `CACHE_PREFIX` and an ASCII `APP_NAME` |
 | `Cache::pull` reads, then forgets | It removes the value first, as one `GETDEL` in Redis, so concurrent pulls give it to one caller. A value that isn't the type you ask for is removed, and `pull` returns the error |
 
 <a name="differs-middleware"></a>
