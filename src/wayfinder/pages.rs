@@ -24,7 +24,7 @@ use specta::{Format, Type, Types};
 use specta_typescript::{Layout, Typescript, collect_references, define, primitives};
 use specta_util::Remapper;
 
-use super::{HEADER, TYPES, write_file};
+use super::{HEADER, RESERVED, TYPES, write_file};
 use crate::config::Config;
 use crate::routing::RouteTable;
 
@@ -171,10 +171,27 @@ impl Record {
                 .map_err(anyhow::Error::from_boxed)
         });
         let (props, shared) = (props?, shared?);
-        // Props are only serialized, so their types' serialized shapes are the types.
         types.iter_mut(|named| {
+            // Props are only serialized, so their types' serialized shapes are the types.
             if let Some(name) = named.name.strip_suffix("_Serialize") {
                 named.name = name.to_owned().into();
+            }
+            // Modules become namespaces, which a reserved word, such as a
+            // module named `import`, can't name: it becomes `import_`.
+            if named.module_path.split("::").any(|segment| RESERVED.contains(&segment)) {
+                named.module_path = named
+                    .module_path
+                    .split("::")
+                    .map(|segment| {
+                        if RESERVED.contains(&segment) {
+                            format!("{segment}_")
+                        } else {
+                            segment.to_owned()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("::")
+                    .into();
             }
         });
 

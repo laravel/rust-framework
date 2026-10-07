@@ -385,3 +385,41 @@ async fn big_integers_are_typed_as_they_arrive() {
     assert!(types.contains("views: number | bigint,"), "{types}");
     assert!(types.contains("likes: number,"), "{types}");
 }
+
+mod reserved {
+    /// A module whose name TypeScript reserves.
+    pub mod import {
+        use laravel::prelude::*;
+        use serde::Serialize;
+
+        #[derive(Serialize, Type)]
+        pub struct Row {
+            pub id: u32,
+        }
+    }
+}
+
+#[tokio::test]
+async fn modules_named_after_reserved_words_are_renamed() {
+    let dir = TempDir::new("page-types");
+    let app = app(&dir, true, |route| {
+        route.get("/imports", |inertia: Inertia| async move {
+            inertia.render("Imports", props! { "row" => reserved::import::Row { id: 1 } })
+        });
+    });
+    app.get("/imports").await.assert_ok();
+
+    let types = types(&dir).unwrap();
+    assert!(types.contains("export namespace import_ {"), "{types}");
+    assert!(types.contains("row: page_types.reserved.import_.Row,"), "{types}");
+
+    let Some(tsc) = support::tsc() else {
+        return;
+    };
+    support::assert_type_checks(
+        &tsc,
+        &dir.join("resources/js"),
+        "imports.ts",
+        "const row: page_types.reserved.import_.Row = { id: 1 };\nexport { row };\n",
+    );
+}
