@@ -109,7 +109,7 @@ Disks kept elsewhere, such as on SFTP, come from packages, which implement a [cu
 Disks in buckets on Amazon S3, or on a service compatible with it such as Cloudflare R2 or MinIO, need Laravel Omega's `s3` feature:
 
 ```toml
-laravel-omega = { path = "../laravel-omega", features = ["s3"] }
+laravel-omega = { path = "../omega-framework", features = ["s3"] }
 ```
 
 With it, your application has an `s3` disk, configured from the variables PHP Laravel's `s3` disk reads:
