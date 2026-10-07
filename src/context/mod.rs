@@ -21,7 +21,6 @@ mod once;
 mod values;
 
 use std::fmt;
-use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use serde::Serialize;
@@ -110,8 +109,6 @@ pub(crate) struct RequestState {
     /// The session, once `StartSession` has started it: the innermost's,
     /// as with the `Session` extractor, should there be two.
     session: Mutex<Option<Session>>,
-    /// The htmx request headers the response depends on, for its `Vary`.
-    htmx_vary: AtomicU8,
     /// Where a test request keeps the errors it reports.
     reports: Option<RecordReports>,
 }
@@ -122,7 +119,6 @@ impl RequestState {
             root,
             referer,
             session: Mutex::default(),
-            htmx_vary: AtomicU8::new(0),
             reports: None,
         }
     }
@@ -296,21 +292,6 @@ impl Context {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
-    }
-
-    /// Note that the response depends on some htmx request headers.
-    pub(crate) fn vary_on_htmx(&self, headers: u8) {
-        if let Some(request) = &self.0.request {
-            request.htmx_vary.fetch_or(headers, Ordering::Relaxed);
-        }
-    }
-
-    /// The htmx request headers the response depends on.
-    pub(crate) fn htmx_vary(&self) -> u8 {
-        self.0
-            .request
-            .as_ref()
-            .map_or(0, |request| request.htmx_vary.load(Ordering::Relaxed))
     }
 
     /// Remember the request's session, for helpers such as `csrf_token()`.

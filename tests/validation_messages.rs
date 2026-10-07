@@ -519,7 +519,7 @@ async fn child_condition_labels_and_nested_positions_use_the_declaring_scope() {
 
 #[cfg(feature = "minijinja")]
 #[tokio::test]
-async fn customized_messages_render_in_htmx_form_fragments() {
+async fn customized_messages_render_in_form_fragments() {
     use laravel::http::{IntoResponse, StatusCode};
     let root = support::TempDir::with_files(
         "validation-messages",
@@ -557,7 +557,6 @@ async fn customized_messages_render_in_htmx_form_fragments() {
         })
         .create();
     app.post("/form")
-        .htmx()
         .form(&[("email", "")])
         .await
         .assert_status(422)

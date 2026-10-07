@@ -92,7 +92,7 @@ fn app() -> WithDir {
                         .with_header("x-stream", "events")
                         .with_cookie(("theme", "dark"))
                 });
-                route.get("/htmx-redirect", || async {
+                route.get("/redirect-cookie", || async {
                     Redirect::to("/view")
                         .with_header("x-saved", "1")
                         .with_cookie(("theme", "dark"))
@@ -192,14 +192,12 @@ async fn headers_replace_earlier_ones_and_the_responses_own() {
 }
 
 #[tokio::test]
-async fn headers_survive_an_ordinary_redirect_on_an_htmx_request() {
+async fn headers_survive_an_ordinary_redirect() {
     app()
-        .get("/htmx-redirect")
-        .htmx()
+        .get("/redirect-cookie")
         .await
         .assert_status(302)
         .assert_header("location", "/view")
-        .assert_header_missing("hx-redirect")
         .assert_header("x-saved", "1");
 }
 
@@ -218,7 +216,7 @@ async fn response_types_carry_cookies_through_finishing_and_encryption() {
         "/streamed",
         "/json-stream",
         "/events",
-        "/htmx-redirect",
+        "/redirect-cookie",
     ];
     if cfg!(feature = "minijinja") {
         paths.push("/view");
@@ -228,5 +226,4 @@ async fn response_types_carry_cookies_through_finishing_and_encryption() {
         let theme = response.cookie("theme").expect("the response carries its cookie");
         assert_ne!(theme, "dark", "{path} must encrypt cookies");
     }
-    assert!(app.get("/htmx-redirect").htmx().await.cookie("theme").is_some());
 }

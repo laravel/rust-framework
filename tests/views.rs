@@ -142,6 +142,38 @@ async fn fragments_render_one_block() {
 }
 
 #[tokio::test]
+async fn applications_choose_between_a_fragment_and_the_whole_page() {
+    let root = root("conditional-fragments", &[LAYOUT, INDEX, NAV]);
+    let app = Application::configure()
+        .with_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
+        .with_routing(|routing, _| {
+            routing.routes(|route: &mut Router| {
+                route.get("/users", |request: Request| async move {
+                    view("users.index", data! { users => ["Taylor", "Abigail"] })
+                        .fragment_if(request.query("fragment").as_deref() == Some("list"), "list")
+                        .with_header("x-result", "users")
+                });
+            });
+        })
+        .create();
+
+    let fragment = app.get("/users?fragment=list").await;
+    fragment
+        .assert_ok()
+        .assert_fragment_is("list")
+        .assert_header("x-result", "users");
+    assert_eq!(fragment.text(), "<li>Taylor</li><li>Abigail</li>");
+    for uri in ["/users", "/users?fragment=other"] {
+        let page = app.get(uri).await;
+        page.assert_ok().assert_view_is("users.index");
+        assert_eq!(
+            page.text(),
+            "<title>Users</title><main><nav>Users</nav><ul><li>Taylor</li><li>Abigail</li></ul></main>"
+        );
+    }
+}
+
+#[tokio::test]
 async fn misspelled_variables_are_errors_but_may_be_checked() {
     let root = root(
         "undefined",
@@ -1391,15 +1423,11 @@ async fn error_pages_are_the_apps_views_when_it_has_them() {
         .assert_server_error()
         .assert_see("<h1>Sorry: Server Error</h1>");
 
-    // JSON clients, and htmx's swaps, are answered as before.
+    // JSON clients still receive JSON errors.
     app.get("/missing")
         .header("accept", "application/json")
         .await
         .assert_json(serde_json::json!({ "message": "Not Found" }));
-    app.get("/missing")
-        .header("hx-request", "true")
-        .await
-        .assert_see("Lost? 404");
 }
 
 #[tokio::test]

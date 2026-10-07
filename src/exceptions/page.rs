@@ -8,9 +8,7 @@ use crate::error::Error;
 use crate::html::escape;
 use crate::http::Request;
 
-/// Every rule is scoped to the page's wrapper, which covers the viewport: so
-/// the page looks the same swapped into another, as htmx does after a boosted
-/// link, and leaves that page's own styles alone.
+/// Every rule is scoped to the page's wrapper, which covers the viewport.
 const STYLE: &str = r#"
 .laravel-error,.laravel-error *{box-sizing:border-box}
 .laravel-error{position:fixed;inset:0;overflow:auto;z-index:2147483647;font:15px/1.6 ui-sans-serif,system-ui,-apple-system,sans-serif;background:#fafaf9;color:#1c1917;text-align:left}
@@ -146,8 +144,6 @@ fn table(rows: &[(&str, String)]) -> String {
     table
 }
 
-/// The page's style is in its body, so a page htmx swaps into another keeps
-/// it. Only the body's margin is in the head, which htmx leaves behind.
 fn document(title: &str, body: &str) -> String {
     format!(
         "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{title}</title><style>body{{margin:0}}</style></head><body><div class=\"laravel-error\"><style>{STYLE}</style>{body}</div></body></html>"

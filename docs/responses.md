@@ -317,7 +317,7 @@ An item that can't be serialized is reported, and the response ends abruptly, so
 <a name="event-streams"></a>
 ### Event Streams
 
-Server-sent events push updates to the browser over one long-lived connection, which the browser's `EventSource` API and [htmx](htmx.md#server-sent-events) consume. Return an `EventStream`, PHP Laravel's `response()->eventStream()`, with a stream of events:
+Server-sent events push updates to the browser over one long-lived connection, which the browser's `EventSource` API consumes. Return an `EventStream`, PHP Laravel's `response()->eventStream()`, with a stream of events:
 
 ```rust
 use laravel::http::sse::{Event, EventStream};

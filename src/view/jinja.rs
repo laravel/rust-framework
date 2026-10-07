@@ -29,7 +29,6 @@ const HELPERS: &[&str] = &[
     "csrf_field",
     "session",
     "old",
-    "htmx_config",
 ];
 
 pub(crate) type Configure = Arc<dyn Fn(&mut Environment<'static>) + Send + Sync>;
@@ -216,9 +215,6 @@ impl MiniJinja {
         environment.add_function("url", |path: &str| crate::url::to(path));
         environment.add_function("route", routes::route);
         environment.add_function("attributes", attributes::attributes);
-        environment.add_function("htmx_config", || {
-            Value::from_safe_string(crate::htmx::config().into_string())
-        });
         environment.add_function("vendor_asset", |namespace: &str, path: &str| {
             crate::url::vendor_asset(namespace, path)
         });

@@ -1,5 +1,5 @@
 //! Server-sent events: a response that pushes events to the browser over one
-//! long-lived connection, for its `EventSource` API or htmx's SSE extension.
+//! long-lived connection, for its `EventSource` API.
 
 use crate::http::response_headers::PendingHeaders;
 use std::convert::Infallible;
@@ -140,8 +140,7 @@ pub struct Event {
 }
 
 impl Event {
-    /// An event with a name, which the page listens for: with htmx,
-    /// `sse-swap="name"`, or `hx-trigger="sse:name"`.
+    /// An event with a name, which the page listens for with `EventSource::addEventListener`.
     pub fn new(name: impl Into<String>, data: impl Into<EventData>) -> Self {
         Self {
             name: Some(name.into()),

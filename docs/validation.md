@@ -69,7 +69,7 @@ An invalid JSON/API request receives a response like this:
 
 Each field can have multiple messages. Nested fields use dotted keys, such as `items.0.name` for the first item's name. The top-level `message` contains the first error and a count of the remaining messages.
 
-Routes without a session receive `422` instead of a form redirect. Use explicit validation for [htmx](htmx.md#validation), where the handler renders the form fragment with its errors.
+Routes without a session receive `422` instead of a form redirect. Use explicit validation when the handler needs to render a custom form response with its errors.
 
 <a name="validating-in-a-handler"></a>
 ## Validating in a Handler
@@ -80,7 +80,7 @@ Call `request.validate::<T>().await` when the handler needs to catch validation 
 let user: NewUser = request.validate().await?;
 ```
 
-For htmx, catch the errors and return the form's view or fragment with `422`:
+To return a custom form response, catch the errors and return the form's view or fragment with `422`:
 
 ```rust
 use laravel::validation::InvalidInput;
@@ -708,7 +708,7 @@ struct NewUser {
 
 Register the service through your application's providers or `with_services`. This example is an application rule; built-in `unique` and `exists` rules are not available yet.
 
-Use `RuleError::invalid` only when the input fails the rule. `?` converts service and I/O errors into `RuleError::Failed`; these abort validation immediately and reach the normal exception handler, even if earlier fields already failed validation. A database outage therefore becomes a reported server error rather than an “email taken” message. `request.validate::<T>().await` returns `laravel::Result<T>`; catch its `InvalidInput` with `downcast_ref`, and propagate other errors as shown in the htmx example above.
+Use `RuleError::invalid` only when the input fails the rule. `?` converts service and I/O errors into `RuleError::Failed`; these abort validation immediately and reach the normal exception handler, even if earlier fields already failed validation. A database outage therefore becomes a reported server error rather than an “email taken” message. `request.validate::<T>().await` returns `laravel::Result<T>`; catch its `InvalidInput` with `downcast_ref`, and propagate other errors as shown in [Validating in a Handler](#validating-in-a-handler).
 
 <a name="bail"></a>
 ## Stopping on a Field's First Failure

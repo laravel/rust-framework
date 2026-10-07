@@ -320,7 +320,6 @@ impl ExceptionHandler {
             && let Some(invalid) = error.downcast_ref::<InvalidInput>()
             && let Some(input) = &invalid.input
             && !request.expects_json()
-            && request.header("hx-request") != Some("true")
             && request.session().is_ok()
         {
             return crate::Redirect::back()
@@ -356,10 +355,7 @@ impl ExceptionHandler {
             return (status, Html(page::debug(error, status, request))).into_response();
         }
 
-        // htmx swaps the HTML it gets into the page, so it gets Laravel Omega's own
-        // pages, rather than ones another frontend, such as Inertia, renders.
-        let pages = request.extension::<ErrorPages>().filter(|_| !request.htmx());
-        if let Some(pages) = pages {
+        if let Some(pages) = request.extension::<ErrorPages>() {
             return (pages.0)(status, &message);
         }
 

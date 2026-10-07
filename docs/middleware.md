@@ -224,7 +224,6 @@ Like PHP Laravel, Laravel Omega comes with middleware that most applications wan
 | `SpoofMethods` | Global | Lets HTML forms send `PUT`, `PATCH` and `DELETE`. See [Form Method Spoofing](routing.md#form-method-spoofing). |
 | `TrimStrings` | Global | Trims whitespace from string input, except passwords. |
 | `ConvertEmptyStringsToNull` | Global | Turns empty string input into `null`. |
-| `HandleHtmx` | `web` | Adds `Vary` for [htmx](htmx.md) headers read through the request helpers. Leaves status codes, bodies and redirects unchanged. |
 | `EncryptCookies` | `web` | Encrypts the cookies you set, and decrypts them when they come back. See [Cookies](cookies.md). |
 | `StartSession` | `web` | Loads the [session](session.md) before the request, and saves it after. |
 | `PreventRequestForgery` | `web` | Rejects cross-site requests that change state. See [CSRF Protection](csrf.md). |

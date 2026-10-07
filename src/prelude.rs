@@ -17,7 +17,6 @@ pub use crate::OrAbort;
 pub use crate::config::{Config, Env, Section};
 pub use crate::container::{Container, Inject, Registrar};
 pub use crate::foundation::{Application, LogLayers, Providers, Routing, ServiceProvider};
-pub use crate::htmx::Htmx;
 pub use crate::http::{
     IntoResponse, Json, Middleware, MiddlewareConfig, Next, Redirect, Request, Response, ResponseExt, StatusCode,
 };

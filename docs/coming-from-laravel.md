@@ -463,7 +463,6 @@ Laravel Omega isn't a copy of PHP Laravel: it aims to feel like it, with the sam
 | `regex` and `not_regex` use PCRE patterns with delimiters | Rust regex syntax without delimiters; inline flags and Unicode classes are supported, but look-around and backreferences are not. Derive patterns are checked at compile time and compiled once for reuse. Use `\A` and `\z` for whole-value checks; Rust's default `$` rejects a terminal newline |
 | `in` and `not_in` compare against configured choices | `one_of` and `not_one_of` preserve that behavior with names that avoid Rust keywords |
 | `bail` stops rules on an attribute | `bail` stops that field; a failed parent also skips typed child validation and decoding messages |
-| Form validation redirects; htmx flows need application handling | htmx failures stay `422`; catch `request.validate().await` errors to render the form fragment |
 | Nested wildcard paths such as `items.*.name` | Bare `#[validate]` on a typed list uses the item type's rules; `each(...)` applies rules to scalar entries. Typed lists require numeric keys |
 | Nested object rules use dotted paths | Bare `#[validate]` runs the child type's rules; object and list traversal build child rules lazily. Explicit `nested` and `each` remain supported |
 | `validated()` selects fields from the rule set | `Valid<T>` returns the struct's declared fields; serde ignores extra keys by default. Maps and `serde_json::Value` keep their contents |

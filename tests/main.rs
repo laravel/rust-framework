@@ -26,7 +26,6 @@ mod event_fakes;
 mod events;
 mod files;
 mod headers;
-mod htmx;
 mod http;
 mod inertia;
 mod logging;

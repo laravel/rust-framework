@@ -158,16 +158,18 @@ async fn errors_render_as_the_error_page() {
 }
 
 #[tokio::test]
-async fn htmx_requests_get_laravels_own_error_pages() {
-    // htmx swaps the response into the page, so an Inertia page, which
-    // React would render, would show nothing.
+async fn unrelated_headers_do_not_override_the_configured_error_page() {
     app()
         .get("/admin")
-        .htmx()
+        .header("x-inertia", "true")
+        .header("x-inertia-version", "1")
+        .header("hx-request", "true")
         .await
         .assert_status(403)
-        .assert_see("Admins only.")
-        .assert_dont_see("data-page");
+        .assert_inertia()
+        .component("Error")
+        .equals("status", 403)
+        .equals("message", "Admins only.");
 }
 
 #[tokio::test]

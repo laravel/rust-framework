@@ -31,7 +31,7 @@ Views hold the HTML your application sends to the browser, apart from your handl
 
 This page is about views from your Rust code: rendering them, and giving them data. [Templates](templates.md) is about writing them.
 
-New Laravel Omega applications render their pages with [Inertia](inertia.md) and React. Views are for applications that send HTML from the server instead, such as those built with [htmx](https://htmx.org), and for the HTML parts of any application.
+New Laravel Omega applications render their pages with [Inertia](inertia.md) and React. Views are for applications that send HTML from the server instead, and for the HTML parts of any application.
 
 Inertia's [root view](inertia.md#the-root-view), `resources/views/app.html`, is a view too.
 
@@ -149,7 +149,7 @@ view("posts.show", data! { post }).with_html("body", markdown_to_html(&post.body
 <a name="rendering-fragments"></a>
 ## Rendering Fragments
 
-With [htmx](https://htmx.org), the browser often asks for one part of a page rather than all of it, such as the results of a search. Render just that part by naming its block with `fragment`, so one view serves both the whole page and the part:
+An application can request one part of a page rather than all of it, such as the results of a search. Render just that part by naming its block with `fragment`, so one view serves both the whole page and the part:
 
 ```html
 <!-- resources/views/users/index.html -->
@@ -157,7 +157,10 @@ With [htmx](https://htmx.org), the browser often asks for one part of a page rat
 {% extends "layouts.app" %}
 
 {% block content %}
-    <input type="search" name="q" hx-get="/users" hx-target="#results">
+    <form method="GET" action="/users">
+        <input type="search" name="q">
+        <button type="submit">Search</button>
+    </form>
 
     <ul id="results">
         {% block results %}
@@ -170,16 +173,15 @@ With [htmx](https://htmx.org), the browser often asks for one part of a page rat
 ```
 
 ```rust
-use laravel::htmx::Htmx;
-
-pub async fn index(htmx: Htmx, users: Inject<Users>, request: Request) -> View {
+pub async fn index(users: Inject<Users>, request: Request) -> View {
     let users = users.search(request.query("q").unwrap_or_default()).await;
 
-    view("users.index", data! { users }).fragment_if(htmx.is_targeting("results"), "results")
+    view("users.index", data! { users })
+        .fragment_if(request.query("fragment").as_deref() == Some("results"), "results")
 }
 ```
 
-`htmx.is_targeting("results")` asks whether htmx will swap the response into the element with `id="results"`. The search box's requests do, so they get the block; visits, boosted links and history restores target the whole page, so they get all of it. The response's `Vary` header is taken care of. See [htmx](htmx.md#fragments) for the rest.
+The form requests `/users?q=Alice` and receives the whole page. A client requesting `/users?q=Alice&fragment=results` receives only the `results` block; inserting that HTML into the page is the client's responsibility. Use `.fragment("results")` when a handler always returns that block, or `fragment_if` to choose between the block and the whole page. The query parameter makes the response choice explicit in the URL.
 
 <a name="reloading-views"></a>
 ## Reloading Views

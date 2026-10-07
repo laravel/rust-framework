@@ -35,7 +35,6 @@ use super::request::Request;
 use super::response::Response;
 use crate::cookie::EncryptCookies;
 use crate::error::Result;
-use crate::htmx::HandleHtmx;
 use crate::session::StartSession;
 
 /// Request middleware wrapping the next handler.
@@ -378,7 +377,6 @@ impl Default for MiddlewareConfig {
                 .with(TrimStrings::default())
                 .with(ConvertEmptyStringsToNull::default()),
             web: MiddlewareGroup::new()
-                .with(HandleHtmx)
                 .with(EncryptCookies::default())
                 .with(StartSession::default())
                 .with(PreventRequestForgery::default()),

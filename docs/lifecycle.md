@@ -72,7 +72,7 @@ Then the router finds the route that matches the request. If no route matches, a
 
 The matched route runs its middleware, then its handler:
 
-1. **The route file's group.** Routes from your web route file run the `web` group (`HandleHtmx`, `EncryptCookies`, `StartSession`, `PreventRequestForgery` and, in the skeleton, `HandleInertiaRequests`). API routes run the `api` group.
+1. **The route file's group.** Routes from your web route file run the `web` group (`EncryptCookies`, `StartSession`, `PreventRequestForgery` and, in the skeleton, `HandleInertiaRequests`). API routes run the `api` group.
 2. **The route's own middleware**, from the route and the groups it's in.
 3. **The handler**, within the route's [limits](middleware.md#limits) on body size and time, which returns a response.
 

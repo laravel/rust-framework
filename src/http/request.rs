@@ -403,18 +403,6 @@ impl Request {
             .trim()
     }
 
-    /// Whether htmx made the request (`HX-Request: true`). Records `HX-Request`
-    /// for `Vary`. Take [`crate::htmx::Htmx`] as a handler argument for header details.
-    ///
-    /// ```no_run
-    /// async fn show(request: laravel::Request) -> &'static str {
-    ///     if request.htmx() { "htmx" } else { "browser" }
-    /// }
-    /// ```
-    pub fn htmx(&self) -> bool {
-        crate::htmx::Htmx::from_headers(self.headers()).is_request()
-    }
-
     /// All request headers.
     pub fn headers(&self) -> &HeaderMap {
         &self.parts.headers
@@ -901,7 +889,7 @@ impl Request {
     ///
     /// Both rule and decoding errors are collected, even when another field
     /// prevents the type from being constructed. Catch the errors to render
-    /// an htmx form with `422`, or use `?` for the normal validation response.
+    /// a form with `422`, or use `?` for the normal validation response.
     ///
     /// # Errors
     ///

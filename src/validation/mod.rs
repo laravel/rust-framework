@@ -696,7 +696,7 @@ fn filled(value: Option<&Value>) -> bool {
 ///
 /// Take this as the handler's last argument because it reads the body.
 /// Invalid JSON/API input returns `422`; browser forms redirect back with
-/// errors and old input. For htmx form rendering, use [`Request::validate`]
+/// errors and old input. For custom form rendering, use [`Request::validate`]
 /// explicitly and catch its errors to return your form fragment with `422`.
 #[derive(Debug)]
 pub struct Valid<T>(pub T);

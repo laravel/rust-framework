@@ -410,7 +410,7 @@ MiniJinja's own functions:
 | `namespace(..)` | An object that keeps values set inside loops. See [Setting Variables](#setting-variables). |
 | `debug()` | Everything the template can see. See [Debugging Templates](#debugging-templates). |
 
-Laravel Omega adds its [helpers](#laravels-helpers): `vite(..)`, `vite_react_refresh()`, `url(..)`, `route(..)`, `vendor_asset(..)`, `csrf_token()`, `csrf_field()`, `session(..)` and `htmx_config()`, and `attributes(..)`, for [components](#component-attributes).
+Laravel Omega adds its [helpers](#laravels-helpers): `vite(..)`, `vite_react_refresh()`, `url(..)`, `route(..)`, `vendor_asset(..)`, `csrf_token()`, `csrf_field()` and `session(..)`, and `attributes(..)`, for [components](#component-attributes).
 
 <a name="layouts"></a>
 ## Layouts
@@ -506,7 +506,7 @@ A macro is a reusable piece of markup that takes arguments, like a Blade compone
 <a name="component-attributes"></a>
 ### Component Attributes
 
-A component usually takes HTML attributes too, such as a class or an htmx attribute, to put on its element. Take them as a map, and display them with `attributes(..)`, like Blade's `$attributes`. Its `merge` method sets the component's defaults: a `class` or `style` it's given is added to its own, and any other attribute takes the place of its default:
+A component usually takes HTML attributes too, such as a class or a data attribute, to put on its element. Take them as a map, and display them with `attributes(..)`, like Blade's `$attributes`. Its `merge` method sets the component's defaults: a `class` or `style` it's given is added to its own, and any other attribute takes the place of its default:
 
 ```html
 <!-- resources/views/components/button.html -->
@@ -538,7 +538,7 @@ A component usually takes HTML attributes too, such as a class or an htmx attrib
 </button>
 ```
 
-Attributes are a map, rather than arguments of the macro, because a macro can't take arguments it doesn't name, and most attributes, such as `data-order` or `hx-post`, aren't names an argument could have.
+Attributes are a map, rather than arguments of the macro, because a macro can't take arguments it doesn't name, and most attributes, such as `data-order` or `aria-label`, aren't names an argument could have.
 
 Each value is displayed as it would be on its own:
 
@@ -645,7 +645,7 @@ Forms in the `web` group need the session's [CSRF token](csrf.md). `csrf_field()
 </form>
 ```
 
-`csrf_token()` gives the token itself. With htmx, put `{{ htmx_config() }}` in your layout's `<head>`. It reads the current token from the cookie for each request, so it still works after a login regenerates the token. See [CSRF Protection](htmx.md#csrf-protection).
+`csrf_token()` gives the token itself. JavaScript clients can send it in an `X-CSRF-TOKEN` header. Read the current token when sending each request, since a login regenerates it. See [CSRF Protection](csrf.md#javascript-and-inertia).
 
 A form re-rendered after failing validation is given its `errors`, each field's messages, as PHP Laravel's are. Every view has an `errors`, empty unless it's given one, so checking a field's needs no guard:
 
@@ -656,7 +656,7 @@ A form re-rendered after failing validation is given its `errors`, each field's 
 {% endif %}
 ```
 
-See [Validation](htmx.md#validation) for handing a form its errors.
+See [Validation](validation.md#validating-in-a-handler) for handing a form its errors.
 
 <a name="session-data"></a>
 ### Session Data

@@ -59,7 +59,6 @@ pub use self::jinja::MiniJinja;
 use crate::config::Config;
 use crate::context::Context;
 use crate::error::{Error, Result};
-use crate::htmx::Oob;
 
 /// A view to render with some data: PHP Laravel's `view(..)`.
 ///
@@ -86,7 +85,6 @@ pub fn view(name: impl Into<String>, data: impl IntoViewData) -> View {
         name: name.into(),
         data: data.into_view_data(),
         markup: Vec::new(),
-        oob: Vec::new(),
         block: None,
         headers: PendingHeaders::default(),
     }
@@ -116,8 +114,6 @@ pub struct View {
     /// Markup to display as it is, by name, taking the place of data with
     /// the same names.
     markup: Vec<(String, Html)>,
-    /// Content swapped in out of band by htmx, by its `hx-swap-oob` value.
-    oob: Vec<(String, Oob)>,
     block: Option<String>,
     /// Headers to send with the view, from `with_header`.
     headers: PendingHeaders,
@@ -146,8 +142,7 @@ impl View {
         self
     }
 
-    /// Render only one `{% block %}` of the view, such as the part of a
-    /// page that htmx swaps in, rather than the whole page.
+    /// Render only one `{% block %}` of the view, rather than the whole page.
     ///
     /// ```no_run
     /// # use laravel::view::{View, data, view};
@@ -163,9 +158,8 @@ impl View {
         self
     }
 
-    /// Render only one block when a condition holds, such as when htmx
-    /// swaps the response into the block's element:
-    /// `view(..).fragment_if(htmx.is_targeting("results"), "results")`.
+    /// Render only one block when a condition holds:
+    /// `view(..).fragment_if(partial, "results")`.
     pub fn fragment_if(self, condition: bool, block: impl Into<String>) -> Self {
         if condition { self.fragment(block) } else { self }
     }
@@ -182,7 +176,6 @@ impl View {
     /// async fn store(email: String) -> (StatusCode, View) {
     ///     match check(&email) {
     ///         Ok(()) => (StatusCode::OK, view("signup.done", ())),
-    ///         // htmx swaps a `422` in, so the form shows its errors.
     ///         Err(errors) => (
     ///             StatusCode::UNPROCESSABLE_ENTITY,
     ///             view("signup.form", data! { email }).with_errors(&errors).fragment("form"),
@@ -192,31 +185,6 @@ impl View {
     /// ```
     pub fn with_errors(mut self, errors: &crate::validation::InvalidInput) -> Self {
         self.data.insert("errors", errors.errors());
-        self
-    }
-
-    /// Add content for htmx to swap in out of band, beside the view: a view,
-    /// such as another fragment, or markup. The target is a CSS selector,
-    /// whose element's contents are replaced, or one of htmx's swap styles
-    /// and a selector, such as `beforeend:#list`:
-    ///
-    /// ```no_run
-    /// # use laravel::view::{View, data, view};
-    /// async fn store() -> View {
-    ///     let (task, count) = ("Write docs", 3);
-    ///
-    ///     view("tasks.index", data! { task }).fragment("row")
-    ///         .with_oob("#task-count", view("tasks.index", data! { count }).fragment("count"))
-    /// }
-    /// ```
-    ///
-    /// Each is wrapped in a `<div>`, removed as it swaps. For `outerHTML`,
-    /// [`htmx::config`](crate::htmx::config) removes the wrapper so the content
-    /// itself replaces the target. Table rows can't be wrapped in a `<div>`:
-    /// give those an `hx-swap-oob` of their own, in a `<template>`, as htmx's
-    /// documentation explains.
-    pub fn with_oob(mut self, target: impl Into<String>, content: impl Into<Oob>) -> Self {
-        self.oob.push((crate::htmx::oob::swap(target.into()), content.into()));
         self
     }
 
@@ -282,14 +250,7 @@ impl View {
             minijinja: &views.minijinja,
         })?;
 
-        if self.oob.is_empty() {
-            return Ok(html);
-        }
-        let mut markup = html.into_string();
-        for (swap, content) in &self.oob {
-            content.render_onto(swap, &mut markup)?;
-        }
-        Ok(Html::raw(markup))
+        Ok(html)
     }
 }
 

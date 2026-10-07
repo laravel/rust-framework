@@ -49,7 +49,7 @@ pub async fn store(Valid(user): Valid<NewUser>) -> laravel::Result<Redirect> {
 }
 ```
 
-`Valid<T>` reads the request body, so it must be the handler's last argument. The handler receives input that fits its type and rules. Failed validation returns JSON with `422`, or redirects browser forms back with errors and old input. See [Validation](validation.md) for rules, Inertia and htmx flows, and `request.validate::<T>().await` when you need to handle errors yourself.
+`Valid<T>` reads the request body, so it must be the handler's last argument. The handler receives input that fits its type and rules. Failed validation returns JSON with `422`, or redirects browser forms back with errors and old input. See [Validation](validation.md) for rules, Inertia and browser form flows, and `request.validate::<T>().await` when you need to handle errors yourself.
 
 Take a `Request` for endpoints that need untyped input, files or headers. `Request::parse::<T>()` decodes input without evaluating validation rules or changing its existing `422` error behavior.
 

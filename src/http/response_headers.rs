@@ -1,6 +1,5 @@
 //! Cookies and headers sent with a response: `with_cookie`, `without_cookie`,
-//! `with_header`, `with_headers` and htmx's
-//! `with_hx_*`, on every response type of Laravel Omega's, and through
+//! `with_header` and `with_headers`, on every response type of Laravel Omega's, and through
 //! [`ResponseExt`] on the rest.
 
 use std::fmt;
@@ -114,7 +113,7 @@ macro_rules! pending_headers {
 
 pub(crate) use pending_headers;
 
-/// Cookie, header and `with_hx_*` methods for a response
+/// Cookie and header methods for a response
 /// type that is a [`HeaderTarget`], so every one of Laravel Omega's has the
 /// same methods, which return the type itself and so chain with its own in
 /// any order.
@@ -200,118 +199,12 @@ macro_rules! header_methods {
             }
             self
         }
-
-        /// Trigger an event in the browser as the response arrives, for an
-        /// `hx-trigger` or a script to listen for (`HX-Trigger`). Events add
-        /// up: `.with_hx_trigger("saved").with_hx_trigger("refresh-count")`.
-        pub fn with_hx_trigger(mut self, event: impl Into<String>) -> Self {
-            $crate::htmx::response::trigger(
-                &mut self,
-                $crate::htmx::response::Timing::Received,
-                event.into(),
-                None::<()>,
-            );
-            self
-        }
-
-        /// Trigger an event with a detail, any `Serialize` value, which a
-        /// script reads from `event.detail` (`HX-Trigger`):
-        /// `.with_hx_trigger_detail("toast", "Saved!")`. A detail that can't
-        /// be serialized fails the response.
-        pub fn with_hx_trigger_detail(mut self, event: impl Into<String>, detail: impl ::serde::Serialize) -> Self {
-            $crate::htmx::response::trigger(
-                &mut self,
-                $crate::htmx::response::Timing::Received,
-                event.into(),
-                Some(detail),
-            );
-            self
-        }
-
-        /// Trigger an event once the response is swapped in
-        /// (`HX-Trigger-After-Swap`).
-        pub fn with_hx_trigger_after_swap(mut self, event: impl Into<String>) -> Self {
-            $crate::htmx::response::trigger(
-                &mut self,
-                $crate::htmx::response::Timing::AfterSwap,
-                event.into(),
-                None::<()>,
-            );
-            self
-        }
-
-        /// Trigger an event once the swapped content settles
-        /// (`HX-Trigger-After-Settle`).
-        pub fn with_hx_trigger_after_settle(mut self, event: impl Into<String>) -> Self {
-            $crate::htmx::response::trigger(
-                &mut self,
-                $crate::htmx::response::Timing::AfterSettle,
-                event.into(),
-                None::<()>,
-            );
-            self
-        }
-
-        /// Swap the response into another element than the request's target,
-        /// by CSS selector (`HX-Retarget`): `.with_hx_retarget("#errors")`.
-        pub fn with_hx_retarget(mut self, selector: impl AsRef<str>) -> Self {
-            $crate::htmx::response::text(&mut self, "hx-retarget", selector.as_ref());
-            self
-        }
-
-        /// Swap the response another way, such as `outerHTML`, `beforeend`
-        /// or `none` (`HX-Reswap`).
-        pub fn with_hx_reswap(mut self, swap: impl AsRef<str>) -> Self {
-            $crate::htmx::response::text(&mut self, "hx-reswap", swap.as_ref());
-            self
-        }
-
-        /// Swap in only part of the response, by CSS selector (`HX-Reselect`).
-        pub fn with_hx_reselect(mut self, selector: impl AsRef<str>) -> Self {
-            $crate::htmx::response::text(&mut self, "hx-reselect", selector.as_ref());
-            self
-        }
-
-        /// Push a URL onto the browser's history (`HX-Push-Url`), or, with
-        /// `"false"`, keep htmx from pushing one.
-        pub fn with_hx_push_url(mut self, url: impl AsRef<str>) -> Self {
-            $crate::htmx::response::url(&mut self, "hx-push-url", url.as_ref());
-            self
-        }
-
-        /// Replace the browser's URL without a history entry
-        /// (`HX-Replace-Url`), or, with `"false"`, keep htmx from replacing it.
-        pub fn with_hx_replace_url(mut self, url: impl AsRef<str>) -> Self {
-            $crate::htmx::response::url(&mut self, "hx-replace-url", url.as_ref());
-            self
-        }
-
-        /// Have htmx load a path like a boosted link, without a full page
-        /// load (`HX-Location`). [`htmx::location`](crate::htmx::location)
-        /// makes a response of just that, with htmx's options.
-        pub fn with_hx_location(mut self, path: impl AsRef<str>) -> Self {
-            $crate::htmx::response::url(&mut self, "hx-location", path.as_ref());
-            self
-        }
-
-        /// Navigate to a URL with a full page load (`HX-Redirect`). Send this
-        /// on a non-3xx response: htmx doesn't process headers on redirects.
-        pub fn with_hx_redirect(mut self, url: impl AsRef<str>) -> Self {
-            $crate::htmx::response::url(&mut self, "hx-redirect", url.as_ref());
-            self
-        }
-
-        /// Reload the whole page (`HX-Refresh`).
-        pub fn with_hx_refresh(mut self) -> Self {
-            $crate::htmx::response::text(&mut self, "hx-refresh", "true");
-            self
-        }
     };
 }
 
 pub(crate) use header_methods;
 
-/// Cookie, header and `with_hx_*` methods for responses
+/// Cookie and header methods for responses
 /// that aren't Laravel Omega's, such as `Json`, strings and tuples: each
 /// makes the response a [`Response`], which has the rest of the methods.
 /// Laravel Omega's own responses have these methods themselves, returning
@@ -380,66 +273,6 @@ pub trait ResponseExt: IntoResponse + Sized {
         V::Error: fmt::Debug,
     {
         Response::new(self).with_headers(headers)
-    }
-
-    /// Trigger an event in the browser (`HX-Trigger`).
-    fn with_hx_trigger(self, event: impl Into<String>) -> Response {
-        Response::new(self).with_hx_trigger(event)
-    }
-
-    /// Trigger an event with a detail (`HX-Trigger`).
-    fn with_hx_trigger_detail(self, event: impl Into<String>, detail: impl serde::Serialize) -> Response {
-        Response::new(self).with_hx_trigger_detail(event, detail)
-    }
-
-    /// Trigger an event once the response is swapped in (`HX-Trigger-After-Swap`).
-    fn with_hx_trigger_after_swap(self, event: impl Into<String>) -> Response {
-        Response::new(self).with_hx_trigger_after_swap(event)
-    }
-
-    /// Trigger an event once the swapped content settles (`HX-Trigger-After-Settle`).
-    fn with_hx_trigger_after_settle(self, event: impl Into<String>) -> Response {
-        Response::new(self).with_hx_trigger_after_settle(event)
-    }
-
-    /// Swap the response into another element (`HX-Retarget`).
-    fn with_hx_retarget(self, selector: impl AsRef<str>) -> Response {
-        Response::new(self).with_hx_retarget(selector)
-    }
-
-    /// Swap the response another way (`HX-Reswap`).
-    fn with_hx_reswap(self, swap: impl AsRef<str>) -> Response {
-        Response::new(self).with_hx_reswap(swap)
-    }
-
-    /// Swap in only part of the response (`HX-Reselect`).
-    fn with_hx_reselect(self, selector: impl AsRef<str>) -> Response {
-        Response::new(self).with_hx_reselect(selector)
-    }
-
-    /// Push a URL onto the browser's history (`HX-Push-Url`).
-    fn with_hx_push_url(self, url: impl AsRef<str>) -> Response {
-        Response::new(self).with_hx_push_url(url)
-    }
-
-    /// Replace the browser's URL (`HX-Replace-Url`).
-    fn with_hx_replace_url(self, url: impl AsRef<str>) -> Response {
-        Response::new(self).with_hx_replace_url(url)
-    }
-
-    /// Have htmx load a path like a boosted link (`HX-Location`).
-    fn with_hx_location(self, path: impl AsRef<str>) -> Response {
-        Response::new(self).with_hx_location(path)
-    }
-
-    /// Navigate to a URL with a full page load (`HX-Redirect`).
-    fn with_hx_redirect(self, url: impl AsRef<str>) -> Response {
-        Response::new(self).with_hx_redirect(url)
-    }
-
-    /// Reload the whole page (`HX-Refresh`).
-    fn with_hx_refresh(self) -> Response {
-        Response::new(self).with_hx_refresh()
     }
 }
 

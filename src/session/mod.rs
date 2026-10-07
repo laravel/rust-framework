@@ -407,7 +407,7 @@ fn remove(attributes: &mut Map<String, Value>, key: &str) -> Option<Value> {
 
 /// The current session's CSRF token, like PHP Laravel's `csrf_token()`: for a
 /// form's `_token` field, or the `X-CSRF-TOKEN` header of JavaScript
-/// requests, such as htmx's.
+/// requests.
 ///
 /// # Errors
 ///

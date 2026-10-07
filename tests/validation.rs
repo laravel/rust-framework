@@ -178,6 +178,19 @@ async fn browser_forms_redirect_with_errors_and_old_input_for_one_request() {
 }
 
 #[tokio::test]
+async fn unrelated_headers_do_not_bypass_the_validation_redirect() {
+    app()
+        .post("/manual")
+        .header("referer", "/form")
+        .header("hx-request", "true")
+        .form(&[("name", "longer"), ("email", "")])
+        .await
+        .assert_redirect_to("/form")
+        .assert_session_has_errors(&["name", "email"])
+        .assert_session_has("_old_input.name", "longer");
+}
+
+#[tokio::test]
 async fn extractor_forms_and_manual_errors_use_the_same_session_contract() {
     app()
         .post("/users")
@@ -384,7 +397,7 @@ async fn dotted_rule_and_decoding_paths_share_one_report() {
 
 #[cfg(feature = "minijinja")]
 #[tokio::test]
-async fn html_and_htmx_can_render_the_same_field_errors() {
+async fn pages_and_fragments_can_render_the_same_field_errors() {
     use laravel::http::IntoResponse;
     let root = crate::support::TempDir::with_files(
         "validation",
@@ -405,7 +418,7 @@ async fn html_and_htmx_can_render_the_same_field_errors() {
             routing.web(|route: &mut Router| {
                 route.get("/form", || async { laravel::view("form", ()) });
                 route.post("/form", manual);
-                route.post("/htmx", |request: Request| async move {
+                route.post("/fragment", |request: Request| async move {
                     match request.validate::<NewUser>().await {
                         Ok(_) => Ok("saved".into_response()),
                         Err(error) => {
@@ -428,8 +441,7 @@ async fn html_and_htmx_can_render_the_same_field_errors() {
     let page = app.get("/form").with_cookies_from(&invalid).await;
     page.assert_see("longer")
         .assert_see("The name field must not be greater than 5 characters.");
-    app.post("/htmx")
-        .htmx()
+    app.post("/fragment")
         .form(&[("name", "")])
         .await
         .assert_status(422)

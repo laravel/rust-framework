@@ -51,7 +51,6 @@ The prelude brings in `Application`, `Request`, `Redirect`, `Router`, `Json`, `S
 - [Inertia](inertia.md)
 - [Views](views.md)
 - [Templates](templates.md)
-- [htmx](htmx.md)
 
 ## Digging Deeper
 
