@@ -603,3 +603,40 @@ async fn directories_arent_replaced_by_links() {
 
     assert!(root.join("public/storage/keep.txt").is_file());
 }
+
+#[tokio::test]
+async fn local_disks_have_no_temporary_urls_but_fakes_do() {
+    let root = TempDir::new("storage-temporary-urls");
+    let app = app(&root);
+
+    app.scope(async {
+        let error = storage::disk("local")
+            .temporary_url("a.txt", std::time::Duration::from_secs(60))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<storage::Error>(),
+            Some(&storage::Error::NoTemporaryUrls("local".to_owned()))
+        );
+    })
+    .await;
+
+    app.fake_storage("public");
+    app.fake_storage("local");
+    app.scope(async {
+        let expires = laravel::time::Timestamp::from_second(2_000_000_000).unwrap();
+        assert_eq!(
+            storage::disk("public")
+                .temporary_url("avatars/me 1.jpg", expires)
+                .await
+                .unwrap(),
+            "https://example.com/storage/avatars/me%201.jpg?expiration=2000000000"
+        );
+        // A disk without a URL's are at the application's.
+        assert_eq!(
+            storage::disk("local").temporary_url("a.txt", expires).await.unwrap(),
+            "https://example.com/a.txt?expiration=2000000000"
+        );
+    })
+    .await;
+}

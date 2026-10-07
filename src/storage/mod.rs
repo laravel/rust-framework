@@ -35,6 +35,7 @@ pub(crate) use self::local::LocalFilesystem;
 use crate::config::Config;
 use crate::context::Context;
 use crate::http::{File, UploadedFile};
+use crate::url::Expiration;
 
 /// A disk, by its name in [`config.filesystems.disks`](crate::config::Filesystems::disks),
 /// or added by a package: PHP Laravel's `Storage::disk()`.
@@ -93,6 +94,10 @@ pub enum Error {
     /// The disk doesn't keep its files on the local filesystem.
     #[error("The `{0}` disk isn't on the local filesystem")]
     NotLocal(String),
+    /// The disk can't make [temporary URLs](Disk::temporary_url), as only
+    /// disks in S3-compatible buckets can.
+    #[error("The `{0}` disk can't make temporary URLs")]
+    NoTemporaryUrls(String),
 }
 
 /// A disk: where files are kept, by path, such as `avatars/taylor.jpg`.
@@ -318,21 +323,13 @@ impl Disk {
     /// path, or when it can't be read.
     pub async fn mime_type(&self, path: &str) -> crate::Result<String> {
         let normalized = path::normalize(path)?;
-        let contents = match self.filesystem.local_path(&normalized) {
+        let start = match self.filesystem.local_path(&normalized) {
             Some(local) => read_start(&local).await?,
-            None => self.filesystem.read(&normalized).await?,
+            None => self.filesystem.read_start(&normalized, START).await?,
         };
-        let contents = contents.ok_or(Error::NotFound(normalized.clone()))?;
+        let start = start.ok_or(Error::NotFound(normalized.clone()))?;
 
-        if let Some(kind) = infer::get(&contents) {
-            return Ok(kind.mime_type().to_owned());
-        }
-        if let Some(guess) = mime_guess::from_path(&normalized).first() {
-            return Ok(guess.essence_str().to_owned());
-        }
-        // The start of a file may end inside a character, which is still text.
-        let text = std::str::from_utf8(&contents).map_or_else(|error| error.error_len().is_none(), |_| true);
-        Ok(if text { "text/plain" } else { "application/octet-stream" }.to_owned())
+        Ok(content_type(&normalized, &start))
     }
 
     /// The files in a directory, sorted by path: `""` for the root.
@@ -429,6 +426,44 @@ impl Disk {
             .ok_or_else(|| Error::NoUrl(self.name.to_string()))?)
     }
 
+    /// A URL that gives anyone who has it the file until it expires, such as
+    /// for a file on a private bucket: PHP Laravel's `temporaryUrl`. It
+    /// expires after a [`Duration`](std::time::Duration) or a
+    /// [`Span`](crate::time::Span), or at a time.
+    ///
+    /// ```no_run
+    /// use laravel::time::ToSpan;
+    ///
+    /// # async fn example() -> laravel::Result<()> {
+    /// let url = laravel::storage::disk("s3").temporary_url("invoices/1234.pdf", 5.minutes()).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// Disks in S3-compatible buckets presign a URL, for at most a week. A
+    /// [fake](crate::Application::fake_storage) gives the file's URL with an
+    /// `expiration` timestamp in its query.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`Error::NoTemporaryUrls`] for a disk that can't make them,
+    /// such as one on the local filesystem, for an invalid path, or when the
+    /// URL can't be made, such as for an expiration that has passed.
+    pub async fn temporary_url(&self, path: &str, expiration: impl Expiration) -> crate::Result<String> {
+        let path = path::normalize(path)?;
+        let expires_at = Timestamp::try_from(expiration.expires_at()).unwrap_or(Timestamp::MAX);
+        self.filesystem
+            .temporary_url(&path, expires_at)
+            .await?
+            .ok_or_else(|| Error::NoTemporaryUrls(self.name.to_string()).into())
+    }
+
+    /// The URL of the disk's root, for a fake to keep.
+    pub(crate) fn root_url(&self) -> Option<String> {
+        let url = self.filesystem.url("")?;
+        Some(url.trim_end_matches('/').to_owned())
+    }
+
     /// Where a file is on the local filesystem: PHP Laravel's `path`.
     ///
     /// # Errors
@@ -516,6 +551,24 @@ impl fmt::Debug for Disk {
     }
 }
 
+/// How much of a file's start is read to recognize its format.
+const START: usize = 8192;
+
+/// A file's content type: from the start of its contents when they're a
+/// format that's recognized, then from its extension, and otherwise
+/// `text/plain` for text and `application/octet-stream`.
+pub(crate) fn content_type(path: &str, start: &[u8]) -> String {
+    if let Some(kind) = infer::get(start) {
+        return kind.mime_type().to_owned();
+    }
+    if let Some(guess) = mime_guess::from_path(path).first() {
+        return guess.essence_str().to_owned();
+    }
+    // The start of a file may end inside a character, which is still text.
+    let text = std::str::from_utf8(start).map_or_else(|error| error.error_len().is_none(), |_| true);
+    if text { "text/plain" } else { "application/octet-stream" }.to_owned()
+}
+
 /// The start of a local file, which is enough to recognize its format,
 /// or `None` when there's no file.
 async fn read_start(path: &std::path::Path) -> crate::Result<Option<Bytes>> {
@@ -529,8 +582,8 @@ async fn read_start(path: &std::path::Path) -> crate::Result<Option<Bytes>> {
     if !file.metadata().await?.is_file() {
         return Ok(None);
     }
-    let mut start = Vec::with_capacity(8192);
-    file.take(8192).read_to_end(&mut start).await?;
+    let mut start = Vec::with_capacity(START);
+    file.take(START as u64).read_to_end(&mut start).await?;
     Ok(Some(Bytes::from(start)))
 }
 

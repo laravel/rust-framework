@@ -11,9 +11,10 @@ use crate::error::Result;
 
 /// Where a disk keeps its files: PHP Laravel's filesystem drivers.
 ///
-/// Laravel Omega's disks are on the local filesystem. A package adds another
-/// kind, such as S3, by implementing this trait and adding its disks in a
-/// provider's [`disks`](crate::foundation::ServiceProvider::disks) hook:
+/// Laravel Omega's disks are on the local filesystem, or, with the `s3`
+/// feature, in S3-compatible buckets. A package adds another kind by
+/// implementing this trait and adding its disks in a provider's
+/// [`disks`](crate::foundation::ServiceProvider::disks) hook:
 ///
 /// ```
 /// use std::path::Path;
@@ -21,9 +22,9 @@ use crate::error::Result;
 /// use laravel::storage::{Entry, Filesystem, Metadata, Visibility};
 /// use laravel::axum::body::Bytes;
 ///
-/// struct S3 { /* a client and a bucket */ }
+/// struct ObjectStore { /* a client and a bucket */ }
 ///
-/// impl Filesystem for S3 {
+/// impl Filesystem for ObjectStore {
 ///     async fn read(&self, path: &str) -> laravel::Result<Option<Bytes>> {
 ///         // GetObject, with `None` for `NoSuchKey`
 ///         # Ok(None)
@@ -55,7 +56,7 @@ use crate::error::Result;
 ///     }
 ///
 ///     async fn make_directory(&self, path: &str) -> laravel::Result<()> {
-///         // Nothing: S3's directories are prefixes
+///         // Nothing: an object store's directories are prefixes
 ///         # Ok(())
 ///     }
 ///
@@ -75,7 +76,7 @@ use crate::error::Result;
 ///     }
 ///
 ///     fn url(&self, path: &str) -> Option<String> {
-///         Some(format!("https://my-bucket.s3.amazonaws.com/{path}"))
+///         Some(format!("https://files.example.com/{path}"))
 ///     }
 /// }
 /// ```
@@ -93,6 +94,19 @@ pub trait Filesystem: Send + Sync + 'static {
     ///
     /// Fails when the file can't be read.
     fn read(&self, path: &str) -> impl Future<Output = Result<Option<Bytes>>> + Send;
+
+    /// The start of a file, up to `length` bytes, or `None` when it doesn't
+    /// exist, to recognize its format. Reads the whole file by default.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file can't be read.
+    fn read_start(&self, path: &str, length: usize) -> impl Future<Output = Result<Option<Bytes>>> + Send {
+        async move {
+            let contents = self.read(path).await?;
+            Ok(contents.map(|contents| contents.slice(..length.min(contents.len()))))
+        }
+    }
 
     /// Write a file, replacing it if it exists.
     ///
@@ -195,6 +209,18 @@ pub trait Filesystem: Send + Sync + 'static {
     fn url(&self, path: &str) -> Option<String> {
         let _ = path;
         None
+    }
+
+    /// A URL that gives anyone who has it a file until it expires, for disks
+    /// that can make one, such as S3's presigned URLs: `None` for others.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the URL can't be made, such as for an expiration that has
+    /// passed.
+    fn temporary_url(&self, path: &str, expires_at: Timestamp) -> impl Future<Output = Result<Option<String>>> + Send {
+        let _ = (path, expires_at);
+        async { Ok(None) }
     }
 
     /// Where a file is on the local filesystem, for disks that keep files
@@ -320,6 +346,7 @@ impl Entry {
 /// drivers can be kept together.
 pub(crate) trait DynFilesystem: Send + Sync {
     fn read<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<Option<Bytes>>>;
+    fn read_start<'a>(&'a self, path: &'a str, length: usize) -> BoxFuture<'a, Result<Option<Bytes>>>;
     fn write<'a>(&'a self, path: &'a str, contents: Bytes) -> BoxFuture<'a, Result<()>>;
     fn write_file<'a>(&'a self, path: &'a str, source: &'a Path) -> BoxFuture<'a, Result<()>>;
     fn metadata<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<Option<Metadata>>>;
@@ -332,12 +359,17 @@ pub(crate) trait DynFilesystem: Send + Sync {
     fn visibility<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<Visibility>>;
     fn set_visibility<'a>(&'a self, path: &'a str, visibility: Visibility) -> BoxFuture<'a, Result<()>>;
     fn url(&self, path: &str) -> Option<String>;
+    fn temporary_url<'a>(&'a self, path: &'a str, expires_at: Timestamp) -> BoxFuture<'a, Result<Option<String>>>;
     fn local_path(&self, path: &str) -> Option<PathBuf>;
 }
 
 impl<F: Filesystem> DynFilesystem for F {
     fn read<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<Option<Bytes>>> {
         Box::pin(Filesystem::read(self, path))
+    }
+
+    fn read_start<'a>(&'a self, path: &'a str, length: usize) -> BoxFuture<'a, Result<Option<Bytes>>> {
+        Box::pin(Filesystem::read_start(self, path, length))
     }
 
     fn write<'a>(&'a self, path: &'a str, contents: Bytes) -> BoxFuture<'a, Result<()>> {
@@ -386,6 +418,10 @@ impl<F: Filesystem> DynFilesystem for F {
 
     fn url(&self, path: &str) -> Option<String> {
         Filesystem::url(self, path)
+    }
+
+    fn temporary_url<'a>(&'a self, path: &'a str, expires_at: Timestamp) -> BoxFuture<'a, Result<Option<String>>> {
+        Box::pin(Filesystem::temporary_url(self, path, expires_at))
     }
 
     fn local_path(&self, path: &str) -> Option<PathBuf> {

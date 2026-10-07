@@ -52,6 +52,35 @@ pub(crate) fn join(directory: &str, name: &str) -> String {
     }
 }
 
+/// A path for a URL, with each segment percent-encoded: `me 1.jpg` is
+/// `me%201.jpg`.
+pub(crate) fn encode_url(path: &str) -> String {
+    let segments: Vec<String> = path
+        .split('/')
+        .map(|segment| percent_encoding::utf8_percent_encode(segment, SEGMENT).to_string())
+        .collect();
+    segments.join("/")
+}
+
+/// What a URL's path segment can't hold as it is.
+const SEGMENT: &percent_encoding::AsciiSet = &percent_encoding::CONTROLS
+    .add(b' ')
+    .add(b'"')
+    .add(b'#')
+    .add(b'%')
+    .add(b'/')
+    .add(b'<')
+    .add(b'>')
+    .add(b'?')
+    .add(b'[')
+    .add(b'\\')
+    .add(b']')
+    .add(b'^')
+    .add(b'`')
+    .add(b'{')
+    .add(b'|')
+    .add(b'}');
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -100,5 +129,12 @@ mod tests {
         assert_eq!(join("avatars", "me.jpg"), "avatars/me.jpg");
         assert_eq!(join("", "me.jpg"), "me.jpg");
         assert_eq!(join("avatars", ""), "avatars");
+    }
+
+    #[test]
+    fn url_paths_are_encoded_by_segment() {
+        assert_eq!(encode_url("photos/me 1.jpg"), "photos/me%201.jpg");
+        assert_eq!(encode_url("100%/a#b?.txt"), "100%25/a%23b%3F.txt");
+        assert_eq!(encode_url("caf\u{e9}.jpg"), "caf%C3%A9.jpg");
     }
 }
