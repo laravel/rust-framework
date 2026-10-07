@@ -24,12 +24,9 @@ use specta::{Format, Type, Types};
 use specta_typescript::{Layout, Typescript, collect_references, define, primitives};
 use specta_util::Remapper;
 
-use super::HEADER;
+use super::{HEADER, TYPES};
 use crate::config::Config;
 use crate::routing::RouteTable;
-
-/// Where the types file goes, in the output directory.
-pub(crate) const TYPES: &str = "wayfinder/types.ts";
 
 /// The prefix `specta` gives references to named types in namespaces.
 /// Removing it leaves the type's module path, such as `app.models.Order`.

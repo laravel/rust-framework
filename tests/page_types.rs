@@ -373,3 +373,30 @@ async fn pages_are_learned_again_after_their_records_are_deleted() {
     assert!(types.contains("export type Dashboard"), "{types}");
     assert!(!types.contains("export type TwoFactor"), "{types}");
 }
+
+#[tokio::test]
+async fn checking_leaves_the_learned_pages_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let full = app(dir.path(), true, routes);
+    visit_every_page(&full).await;
+    full.command("wayfinder:generate").await.assert_successful();
+    let records = || {
+        fs::read_dir(dir.path().join("storage/framework/wayfinder"))
+            .unwrap()
+            .count()
+    };
+    let learned = records();
+
+    full.command("wayfinder:generate --check").await.assert_successful();
+    fs::remove_file(dir.path().join("resources/js/wayfinder/types.ts")).unwrap();
+    full.command("wayfinder:generate --check").await.assert_successful();
+    let without_orders = app(dir.path(), true, |route| {
+        route.get("/settings/two-factor", orders::two_factor);
+    });
+    without_orders
+        .command("wayfinder:generate --check")
+        .await
+        .assert_exit_code(1);
+
+    assert_eq!(records(), learned);
+}

@@ -85,7 +85,7 @@ struct WayfinderGenerate {
     /// The directory to write to, relative to the application (defaults to resources/js).
     #[arg(long)]
     path: Option<PathBuf>,
-    /// Check that the generated files are up to date, without writing them.
+    /// Check that the route actions are up to date, without writing anything.
     #[arg(long)]
     check: bool,
 }
@@ -112,8 +112,12 @@ impl WayfinderGenerate {
             }
             None => config.app.resource_path("js"),
         };
-        let output =
-            wayfinder(app).map_err(|error| anyhow::Error::new(error).context("Failed to read the page types"))?;
+        // A check leaves the learned page types, which aren't committed, alone.
+        let output = if self.check {
+            crate::wayfinder::render(&app.route_table())
+        } else {
+            wayfinder(app).map_err(|error| anyhow::Error::new(error).context("Failed to read the page types"))?
+        };
         for warning in &output.warnings {
             console.warn(warning)?;
         }
@@ -180,7 +184,7 @@ fn wayfinder(app: &Application) -> std::io::Result<crate::wayfinder::Output> {
     let mut output = crate::wayfinder::render(&routes);
     #[cfg(feature = "inertia")]
     if let Some(types) = crate::wayfinder::pages::render(app.config(), &routes)? {
-        output.files.insert(crate::wayfinder::pages::TYPES.into(), types);
+        output.files.insert(crate::wayfinder::TYPES.into(), types);
     }
     Ok(output)
 }
