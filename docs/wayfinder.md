@@ -206,6 +206,16 @@ export default function Show({ order, items }: Inertia.Pages.Orders.Show) {
 
 The types your props use are named by their Rust module, such as `app.models.Order`, and the [shared props](inertia.md#shared-data) are `Inertia.SharedProps`, which Inertia's `usePage().props` knows too. The `Type` derive finds what it needs through the prelude, so import `laravel::prelude::*` where you derive it.
 
+Vue compiles `defineProps` into runtime props, so it needs to read the types too. Point its Vite plugin at them:
+
+```ts
+vue({
+    script: { globalTypeFiles: ['resources/js/wayfinder/types.ts'] },
+}),
+```
+
+The types tell Inertia about your shared props by extending `@inertiajs/core`. npm installs it alongside your Inertia adapter; with pnpm, add it to your own dependencies: `pnpm add -D @inertiajs/core`.
+
 <a name="how-pages-are-learned"></a>
 ### How Pages Are Learned
 
