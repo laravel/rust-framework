@@ -276,13 +276,13 @@ On Ctrl+C or `SIGTERM`, `schedule:work` starts no more tasks, including the rest
 <a name="running-on-laravel-cloud"></a>
 ### Running on Laravel Cloud
 
-On [Laravel Cloud](https://cloud.laravel.com), run the scheduler as a **background process**: an always-on process on your environment's app or worker cluster. Add one with your binary's command:
+On [Laravel Cloud](https://cloud.laravel.com), run the scheduler as a **background process**: an always-on process on your environment's app or worker cluster. Cloud deploys your release binary to `/var/www/bin`, named after the `[package]` in your `Cargo.toml`, and leaves the `target` directory behind, so add the process with that path:
 
 ```shell
-./target/release/app schedule:work
+/var/www/bin/my-app schedule:work
 ```
 
-Use the path your build puts the binary at. Cloud keeps the process running and restarts it if it exits. When Cloud stops it, such as for a deploy, the `SIGTERM` it sends lets running tasks [finish](#stopping-gracefully) first. Run it on one instance only, since tasks aren't yet coordinated across servers.
+The process shares the web server's container and files, but not its memory. Cloud keeps the process running and restarts it if it exits. When Cloud stops it, such as for a deploy, the `SIGTERM` it sends lets running tasks [finish](#stopping-gracefully) first. Run it on one instance only, since tasks aren't yet coordinated across servers.
 
 For a cron-style setup elsewhere, run [`schedule:run`](#running-from-cron) every minute instead.
 
