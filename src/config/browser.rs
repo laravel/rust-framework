@@ -25,6 +25,7 @@ use std::time::Duration;
 /// | `engine` | Chromium |
 /// | `headed` | `false`: the browser runs without a window |
 /// | `timeout` | 5 seconds |
+/// | `trace` | [`Trace::RetainOnFailure`] |
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Browser {
     /// The browser engine.
@@ -33,6 +34,10 @@ pub struct Browser {
     pub headed: bool,
     /// How long a step waits for the page, such as for an element to appear.
     pub timeout: Duration,
+    /// When to keep a Playwright trace of each browser window: a recording
+    /// of every step, with snapshots of the page, network and console, to
+    /// open with `npx playwright show-trace`.
+    pub trace: Trace,
 }
 
 impl Default for Browser {
@@ -41,8 +46,21 @@ impl Default for Browser {
             engine: Engine::default(),
             headed: false,
             timeout: Duration::from_secs(5),
+            trace: Trace::default(),
         }
     }
+}
+
+/// When browser tests keep traces, in `target/browser-tests/<test>/`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Trace {
+    /// Don't record traces, which makes tests a little faster.
+    Off,
+    /// Keep traces of every test.
+    On,
+    /// Keep traces of failed tests.
+    #[default]
+    RetainOnFailure,
 }
 
 /// A browser engine Playwright runs. Each must be installed, such as with

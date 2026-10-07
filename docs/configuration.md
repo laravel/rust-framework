@@ -242,6 +242,7 @@ See [Serving Your Application](console.md#serving-your-application).
 | `engine` | `Engine::Chromium`, or `Firefox` or `Webkit` |
 | `headed` | `false`: set it to watch tests run in a browser window |
 | `timeout` | 5 seconds: how long a step waits for the page |
+| `trace` | `Trace::RetainOnFailure`: keep a Playwright trace of failed tests, or `On` or `Off` |
 
 <a name="debug-mode"></a>
 ## Debug Mode

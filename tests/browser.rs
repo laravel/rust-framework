@@ -3,6 +3,7 @@
 //! `npx playwright install chromium` in the framework's directory first.
 //! Static pages they visit are in `tests/fixtures/browser/public`.
 
+mod diagnostics;
 mod pages;
 
 use std::panic::AssertUnwindSafe;
@@ -22,7 +23,7 @@ use laravel::testing::browser::{VisitsPages, css, text};
 use laravel::time::Timestamp;
 use laravel::{Application, Request};
 
-fn configure() -> ApplicationBuilder {
+pub(crate) fn configure() -> ApplicationBuilder {
     Application::configure()
         .with_env(Env::from_iter([("APP_ENV", "testing"), ("APP_DEBUG", "true")]))
         .with_config(|config, _| {
@@ -268,7 +269,7 @@ async fn tests_end_while_pages_hold_streams_open(app: Application) {
 #[test]
 fn a_failing_factory_leaves_later_applications_alone() {
     let failed = std::panic::catch_unwind(|| {
-        laravel::testing::browser::__run(|| panic!("the factory failed"), |_app| async {});
+        laravel::testing::browser::__run("factory_test", || panic!("the factory failed"), |_app| async {});
     });
 
     assert!(failed.is_err());

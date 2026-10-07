@@ -33,7 +33,14 @@
 //! application and Vite: requests to other sites fail, so tests don't depend
 //! on them. Under nextest, which runs each test in a process of its own, the
 //! processes share one browser.
+//!
+//! A failed test leaves a screenshot of its pages and a Playwright trace of
+//! each browser window in `target/browser-tests/<test>/`, for CI to keep:
+//! open a trace with `npx playwright show-trace <file>` to step through the
+//! test beside its source. [`Page::screenshot`] saves one on purpose, and
+//! [`Page::pause`] opens Playwright's inspector.
 
+mod artifacts;
 mod driver;
 mod page;
 #[cfg(unix)]
@@ -57,6 +64,7 @@ use axum::middleware::Next;
 use axum::response::Response;
 use serde_json::{Value, json};
 
+use self::artifacts::Artifacts;
 use self::driver::{Driver, Failure, blocking, driver};
 use crate::config::Config;
 use crate::error::Error;
@@ -132,7 +140,12 @@ struct BrowserTest {
     base_path: PathBuf,
     /// The browser, as the helper launched it.
     browser: Value,
+    /// Whether the browser has a window, as `pause` needs.
+    headed: bool,
     timeout: Duration,
+    /// The test's path, such as `checkout::customers_can_pay`.
+    name: &'static str,
+    artifacts: Arc<Artifacts>,
     /// The application's routes, for `assert_route`.
     routes: Arc<RouteTable>,
     /// The reserved address, until the first visit serves the application.
@@ -264,7 +277,7 @@ impl<E> __Skipped for Result<(), E> {
 /// or the browser can't start for a reason other than a missing install.
 #[doc(hidden)]
 #[track_caller]
-pub fn __run<T, F>(create: impl FnOnce() -> Application, test: impl FnOnce(Application) -> F) -> T
+pub fn __run<T, F>(name: &'static str, create: impl FnOnce() -> Application, test: impl FnOnce(Application) -> F) -> T
 where
     T: __Skipped,
     F: Future<Output = T>,
@@ -307,11 +320,15 @@ where
         .enable_all()
         .build()
         .expect("The test runtime could not be created");
+    let artifacts = Arc::new(Artifacts::new(name, settings.trace));
     let state = Arc::new(BrowserTest {
         origin,
         base_path,
         browser,
+        headed: settings.headed,
         timeout: settings.timeout,
+        name,
+        artifacts: Arc::clone(&artifacts),
         routes: application.route_table(),
         listener: Mutex::new(Some(listener)),
         driver,
@@ -322,6 +339,8 @@ where
     }));
     // Requests still running, such as an open event stream, are cut off.
     runtime.shutdown_timeout(SHUTDOWN_TIMEOUT);
+    // The test's pages are closed, so their traces are saved.
+    artifacts.finish(result.is_err());
     result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 

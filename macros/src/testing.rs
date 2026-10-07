@@ -88,9 +88,13 @@ pub(crate) fn expand(args: Args, function: ItemFn) -> syn::Result<TokenStream> {
             #[::core::prelude::v1::test]
             #vis fn #name() #output {
                 #sig #block
-                ::laravel::testing::browser::__run(#factory, |application: ::laravel::Application| async move {
-                    application.scope(async { #name(application.clone()).await }).await
-                })
+                ::laravel::testing::browser::__run(
+                    ::core::concat!(::core::module_path!(), "::", ::core::stringify!(#name)),
+                    #factory,
+                    |application: ::laravel::Application| async move {
+                        application.scope(async { #name(application.clone()).await }).await
+                    },
+                )
             }
         });
     }

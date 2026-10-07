@@ -2,11 +2,15 @@
 
 use std::fmt::Write as _;
 use std::path::Path;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
+use super::artifacts::display;
 use super::target::Target;
 use super::{BrowserTest, GRACE, LAUNCH_TIMEOUT, millis};
 use crate::routing::{HandlerId, RouteHandler};
@@ -50,10 +54,14 @@ struct Tab {
     settings: Mutex<Settings>,
     /// The helper's number for the tab, once it's open.
     id: OnceLock<u64>,
+    /// Whether a failure's screenshot was taken.
+    captured: AtomicBool,
 }
 
 #[derive(Debug, Default, Clone)]
 struct Settings {
+    /// Where the window's trace is saved as it closes.
+    trace: Option<PathBuf>,
     /// Where the first step goes.
     url: String,
     /// The browser window's, for the helper.
@@ -74,6 +82,7 @@ impl Page {
                 test,
                 settings: Mutex::new(settings),
                 id: OnceLock::new(),
+                captured: AtomicBool::new(false),
             }),
             scope: Vec::new(),
         }
@@ -211,6 +220,7 @@ impl Page {
             test: Arc::clone(test),
             settings: Mutex::new(settings),
             id: OnceLock::from(id.as_u64().expect("the helper numbers pages")),
+            captured: AtomicBool::new(false),
         };
         let page = Self {
             tab: Arc::new(tab),
@@ -498,6 +508,42 @@ impl Page {
         self.read("script", json!({ "expression": expression }))
     }
 
+    /// Save a screenshot of the whole page as `<name>.png`, in the test's
+    /// `target/browser-tests` directory.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the directory can't be created, or the browser can't
+    /// take the screenshot.
+    #[track_caller]
+    pub fn screenshot(&self, name: &str) -> &Self {
+        let Some(path) = self.tab.test.artifacts.screenshot(name, true) else {
+            panic!("the screenshot's directory can't be created");
+        };
+        self.call("screenshot", json!({ "path": path }));
+        self
+    }
+
+    /// Pause the test in Playwright's inspector, to look around the page
+    /// and step through the test. It needs the browser's window:
+    /// `config.browser.headed`.
+    ///
+    /// # Panics
+    ///
+    /// Panics without the browser's window.
+    #[track_caller]
+    pub fn pause(&self) -> &Self {
+        let test = &self.tab.test;
+        if !test.headed {
+            panic!("`pause` needs the browser's window: set `config.browser.headed = true` in the test's factory");
+        }
+        let id = self.id();
+        if let Err(failure) = test.driver.call("pause", json!({ "page": id }), PAUSE_TIMEOUT) {
+            self.fail(failure.message());
+        }
+        self
+    }
+
     #[track_caller]
     fn option(self, method: &str, name: &str, value: Value) -> Self {
         if self.tab.id.get().is_some() {
@@ -521,6 +567,7 @@ impl Page {
     /// Run a step, then check the page had no JavaScript errors.
     #[track_caller]
     fn step(&self, op: &str, mut arguments: Value) -> &Self {
+        locate(&mut arguments, op);
         arguments["scope"] = self.scope_json();
         arguments["timeout"] = millis(self.tab.test.timeout).into();
         self.call(op, arguments);
@@ -531,6 +578,7 @@ impl Page {
     /// Run an assertion, failing with the message for the value it found.
     #[track_caller]
     fn expect(&self, assertion: &str, mut arguments: Value, message: impl FnOnce(&Value) -> String) -> &Self {
+        locate(&mut arguments, &format!("assert {assertion}"));
         arguments["assertion"] = assertion.into();
         arguments["scope"] = self.scope_json();
         arguments["timeout"] = millis(self.tab.test.timeout).into();
@@ -583,8 +631,10 @@ impl Page {
         }
 
         let test = &self.tab.test;
+        let trace = test.artifacts.trace();
         let (url, options) = {
-            let settings = self.tab.settings();
+            let mut settings = self.tab.settings();
+            settings.trace.clone_from(&trace);
             (settings.url.clone(), settings.options.clone())
         };
         let opened = test.driver.call(
@@ -594,6 +644,8 @@ impl Page {
                 "baseURL": test.origin,
                 "options": options,
                 "timeout": millis(test.timeout),
+                "trace": trace,
+                "title": test.name,
             }),
             LAUNCH_TIMEOUT,
         );
@@ -603,7 +655,9 @@ impl Page {
         };
         // Known before it loads, so it's closed even if loading fails.
         let id = *self.tab.id.get_or_init(|| id);
-        self.call("goto", json!({ "url": url, "timeout": millis(test.timeout) }));
+        let mut goto = json!({ "url": url, "timeout": millis(test.timeout) });
+        locate(&mut goto, "visit");
+        self.call("goto", goto);
         self.check_javascript();
         id
     }
@@ -632,17 +686,69 @@ impl Page {
     fn fail(&self, message: &str) -> ! {
         let mut message = message.to_owned();
         let test = &self.tab.test;
-        if let Some(id) = self.tab.id.get()
-            && let Ok(Value::String(url)) = test.driver.call("url", json!({ "page": id }), GRACE)
-        {
-            let _ = write!(message, "\n  page: {url}");
+        if let Some(&id) = self.tab.id.get() {
+            if let Ok(Value::String(url)) = test.driver.call("url", json!({ "page": id }), GRACE) {
+                let _ = write!(message, "\n  page: {url}");
+            }
+            if let Ok(Value::Array(lines)) = test.driver.call("console", json!({ "page": id }), GRACE)
+                && !lines.is_empty()
+            {
+                message.push_str("\n  console:");
+                for line in lines.iter().filter_map(Value::as_str) {
+                    let _ = write!(message, "\n    {line}");
+                }
+            }
         }
         test.errors.describe(&mut message);
+        if let Some(screenshot) = self.tab.capture() {
+            let _ = write!(message, "\n  screenshot: {}", display(&screenshot));
+        }
+        if let Some(trace) = &self.tab.settings().trace {
+            let _ = write!(message, "\n  trace: {}", display(trace));
+        }
         panic!("{message}");
     }
 }
 
+/// How long the inspector may keep a test paused.
+const PAUSE_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Mark where the test took a step, for its trace: the test's line, and
+/// what the step did.
+#[track_caller]
+fn locate(arguments: &mut Value, step: &str) {
+    let at = std::panic::Location::caller();
+    // Absolute, so the trace viewer can show the test's source.
+    let file = std::env::current_dir().map_or_else(|_| at.file().into(), |directory| directory.join(at.file()));
+    arguments["at"] = json!({ "file": file, "line": at.line(), "column": at.column() });
+
+    let mut title = step.to_owned();
+    if let Some(target) = arguments.get("target") {
+        let _ = write!(title, " {}", Target::from_json(target.clone()));
+    }
+    for key in ["text", "value", "option", "keys", "url", "path", "title", "name"] {
+        if let Some(value) = arguments.get(key).and_then(Value::as_str) {
+            let _ = write!(title, " {value:?}");
+        }
+    }
+    arguments["step"] = title.into();
+}
+
 impl Tab {
+    /// Take a failure's screenshot of the tab, once.
+    fn capture(&self) -> Option<PathBuf> {
+        let id = self.id.get()?;
+        if self.captured.swap(true, Ordering::Relaxed) {
+            return None;
+        }
+        let path = self.test.artifacts.screenshot("failure", false)?;
+        let taken = self
+            .test
+            .driver
+            .call("screenshot", json!({ "page": id, "path": path }), GRACE);
+        taken.is_ok().then_some(path)
+    }
+
     fn settings(&self) -> std::sync::MutexGuard<'_, Settings> {
         self.settings.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -686,9 +792,14 @@ impl Drop for Tab {
         let Some(&id) = self.id.get() else {
             return;
         };
-        // Errors after the last step still fail the test, unless it's
-        // failing already.
-        let errors = (!std::thread::panicking()).then(|| self.javascript_errors()).flatten();
+        // Errors after the last step still fail the test. A test failing
+        // otherwise, such as by `assert_eq!`, gets the page's screenshot.
+        let errors = if std::thread::panicking() {
+            self.capture();
+            None
+        } else {
+            self.javascript_errors()
+        };
         let _ = self.test.driver.call("close", json!({ "page": id }), GRACE);
         if let Some(errors) = errors {
             panic!("{errors}\n  They happened after the page's last step.");

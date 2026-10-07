@@ -10,7 +10,7 @@ use std::fs::OpenOptions;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufRead, BufReader};
 use std::net::TcpStream;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -27,7 +27,7 @@ const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 pub(super) fn endpoint(base_path: &Path, engine: &str, headless: bool) -> Option<Result<String, Failure>> {
     let run = std::env::var("NEXTEST_RUN_ID").ok()?;
     let nextest = std::os::unix::process::parent_id();
-    let directory = directory()?;
+    let directory = super::artifacts::root();
     std::fs::create_dir_all(&directory).ok()?;
 
     // A browser per application, engine and window mode.
@@ -54,14 +54,6 @@ pub(super) fn endpoint(base_path: &Path, engine: &str, headless: bool) -> Option
     }
     drop(lock);
     Some(started)
-}
-
-/// Where the test binary's target directory keeps browser test files:
-/// binaries are in `target/<profile>/deps`.
-fn directory() -> Option<PathBuf> {
-    let executable = std::env::current_exe().ok()?;
-    let profile = executable.parent()?.parent()?;
-    Some(profile.parent()?.join("browser-tests"))
 }
 
 /// The recorded endpoint, when it's this run's and still answers. Another

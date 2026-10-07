@@ -138,19 +138,34 @@ function where(url, line, origin) {
     return ` (${file}${line ? `:${line}` : ''})`;
 }
 
-// Keep a page's uncaught exceptions and `console.error` lines.
-function track(page, baseURL) {
-    const entry = { page, context: page.context(), errors: [] };
+// How many of a page's console lines a failure shows.
+const CONSOLE_LINES = 10;
+
+// Keep a page's uncaught exceptions and `console.error` lines, and its
+// recent console lines of any kind. A window is shared by its tabs.
+function track(page, window, baseURL) {
+    const entry = { page, window, errors: [], console: [] };
     const origin = new URL(baseURL).origin;
+    const remember = (line) => {
+        entry.console.push(line);
+        entry.console.splice(0, entry.console.length - CONSOLE_LINES);
+    };
     page.on('pageerror', (error) => {
         const frame = error.stack?.split('\n').find((line) => line.trim().startsWith('at '));
-        entry.errors.push(`Uncaught ${error.name}: ${error.message}${frame ? ` ${frame.trim().replace(origin, '')}` : ''}`);
+        const line = `Uncaught ${error.name}: ${error.message}${frame ? ` ${frame.trim().replace(origin, '')}` : ''}`;
+        entry.errors.push(line);
+        remember(line);
     });
     page.on('console', (message) => {
-        if (message.type() === 'error' && !noise(message.text())) {
-            const { url, lineNumber } = message.location();
-            entry.errors.push(`console.error: ${message.text()}${where(url, lineNumber + 1, origin)}`);
+        if (noise(message.text())) {
+            return;
         }
+        const { url, lineNumber } = message.location();
+        const line = `console.${message.type()}: ${message.text()}${where(url, lineNumber + 1, origin)}`;
+        if (message.type() === 'error') {
+            entry.errors.push(line);
+        }
+        remember(line);
     });
     const id = nextPage++;
     pages.set(id, entry);
@@ -417,7 +432,7 @@ const operations = {
         await browser(request);
     },
 
-    async open({ browser: launch, baseURL, options, timeout }) {
+    async open({ browser: launch, baseURL, options, timeout, trace, title }) {
         const context = await (await browser(launch)).newContext({
             ...contextOptions(launch.basePath, options),
             baseURL,
@@ -436,23 +451,43 @@ const operations = {
                 route.fulfill({ status: 200, contentType: fake.contentType, body: fake.body, headers: { 'access-control-allow-origin': '*' } }),
             );
         }
-        return track(await context.newPage(), baseURL);
+        if (trace) {
+            await context.tracing.start({ title, screenshots: true, snapshots: true, sources: true });
+        }
+        return track(await context.newPage(), { context, trace }, baseURL);
     },
 
     async tab({ page: id, baseURL }) {
-        return track(await entry(id).context.newPage(), baseURL);
+        const { window } = entry(id);
+        return track(await window.context.newPage(), window, baseURL);
     },
 
-    // A tab closes its window once it's the last.
+    // A tab closes its window once it's the last, saving the window's trace.
     async close({ page: id }) {
         const closing = pages.get(id);
         pages.delete(id);
         if (closing) {
+            const { context, trace } = closing.window;
             await closing.page.close();
-            if (closing.context.pages().length === 0) {
-                await closing.context.close();
+            if (context.pages().length === 0) {
+                if (trace) {
+                    await context.tracing.stop({ path: trace });
+                }
+                await context.close();
             }
         }
+    },
+
+    async screenshot({ page: id, path }) {
+        await entry(id).page.screenshot({ path, fullPage: true });
+    },
+
+    async console({ page: id }) {
+        return entry(id).console;
+    },
+
+    async pause({ page: id }) {
+        await entry(id).page.pause();
     },
 
     async errors({ page: id }) {
@@ -544,6 +579,21 @@ function reply(message) {
     process.stdout.write(`${JSON.stringify(message)}\n`);
 }
 
+// Run a step as a group of the window's trace, at the test's line, so the
+// trace viewer shows each step where the test took it.
+async function traced(request, step) {
+    const window = request.at && pages.get(request.page)?.window;
+    if (!window?.trace) {
+        return step();
+    }
+    await window.context.tracing.group(request.step, { location: request.at });
+    try {
+        return await step();
+    } finally {
+        await window.context.tracing.groupEnd();
+    }
+}
+
 async function handle(line) {
     let request;
     try {
@@ -557,7 +607,7 @@ async function handle(line) {
         if (!operation) {
             throw new Failure(`Unknown operation: ${request.op}`);
         }
-        reply({ id: request.id, value: (await operation(request)) ?? null });
+        reply({ id: request.id, value: (await traced(request, () => operation(request))) ?? null });
     } catch (error) {
         reply({
             id: request.id,
