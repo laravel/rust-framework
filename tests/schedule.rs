@@ -672,3 +672,14 @@ fn next_due_times_follow_daylight_saving_time() {
         "2026-03-08T03:30:00-04:00[America/New_York]"
     );
 }
+
+#[test]
+#[should_panic(expected = "`Schedule::assert_due()` can only be used inside the application")]
+fn due_checks_need_the_applications_clock() {
+    let app = app(|schedule| {
+        schedule.command("reports:send acme").daily_at("9:00");
+    });
+    // Outside `app.scope`, the traveled time would be ignored.
+    app.travel_to(utc(2026, 10, 5, 9, 0));
+    app.schedule().assert_due("reports:send");
+}

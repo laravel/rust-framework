@@ -349,7 +349,7 @@ async fn reports_go_out_on_weekday_mornings(app: Application) -> laravel::Result
 
 `assert_scheduled`, `assert_due` and `assert_not_due` find tasks by name, by command line, or by command name, and fail when no task matches. A task is due when its expression, environments and time windows match, and its `when` and `skip` conditions pass. `due()` returns those tasks, and `tasks()` every task. Each task's `is_due` and `next_due` take an explicit time.
 
-Due checks read the application's clock, so use them where the application's context is: `#[laravel::test]` supplies it, and `app.scope(..)` does in other tests.
+Due checks read the application's clock, the one time travel moves, so they need the application's context: `#[laravel::test]` supplies it, and `app.scope(..)` does in other tests. Outside it, they panic rather than silently reading the system's clock.
 
 To run the tasks themselves, run `schedule:run` with [`MakesConsoleRequests`](console.md#testing-commands) at a traveled time:
 

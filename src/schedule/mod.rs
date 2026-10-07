@@ -133,15 +133,17 @@ impl Schedule {
     /// those due this minute whose [`when`](Task::when) and
     /// [`skip`](Task::skip) conditions allow them to run.
     ///
-    /// Use it in the application's context, such as an application test,
-    /// so the time is the application's, and [time travel](crate::Application::travel_to)
-    /// moves it.
+    /// It reads the clock [time travel](crate::Application::travel_to)
+    /// moves, so it needs the application's context: an application test,
+    /// or [`Application::scope`](crate::Application::scope).
+    ///
+    /// # Panics
+    ///
+    /// Panics outside the application's context, where the clock would be
+    /// the system's and time travel would be ignored.
+    #[track_caller]
     pub fn due(&self) -> Vec<&Task> {
-        let now = crate::now();
-        self.tasks
-            .iter()
-            .filter(|task| task.is_due(&now) && task.passes_conditions())
-            .collect()
+        self.due_now("Schedule::due()").1
     }
 
     /// Assert that a task is scheduled, by its [name](Task::name), its
@@ -195,30 +197,47 @@ impl Schedule {
     ///
     /// # Panics
     ///
-    /// Panics when no task has that name, or none with it is due.
+    /// Panics outside the application's context, when no task has that
+    /// name, or when none with it is due.
     #[track_caller]
     pub fn assert_due(&self, name: &str) -> &Self {
+        let (now, due) = self.due_now("Schedule::assert_due()");
         self.assert_scheduled(name);
-        let due = self.due();
         if !due.iter().any(|task| task.is_named(name)) {
             let due: Vec<String> = due.into_iter().map(Task::get_name).collect();
-            panic!("Expected `{name}` to be due at {}. Due tasks: {due:?}.", crate::now());
+            panic!("Expected `{name}` to be due at {now}. Due tasks: {due:?}.");
         }
         self
     }
 
-    /// Assert that a scheduled task wouldn't run now, by the application's clock.
+    /// Assert that a scheduled task wouldn't run now, by the application's
+    /// clock, as [`due`](Self::due) decides.
     ///
     /// # Panics
     ///
-    /// Panics when no task has that name, or one with it is due.
+    /// Panics outside the application's context, when no task has that
+    /// name, or when one with it is due.
     #[track_caller]
     pub fn assert_not_due(&self, name: &str) -> &Self {
+        let (now, due) = self.due_now("Schedule::assert_not_due()");
         self.assert_scheduled(name);
-        if self.due().iter().any(|task| task.is_named(name)) {
-            panic!("Expected `{name}` not to be due at {}.", crate::now());
+        if due.iter().any(|task| task.is_named(name)) {
+            panic!("Expected `{name}` not to be due at {now}.");
         }
         self
+    }
+
+    /// The application's time, and the tasks due then.
+    #[track_caller]
+    fn due_now(&self, helper: &str) -> (crate::time::Zoned, Vec<&Task>) {
+        Context::expect(helper);
+        let now = crate::now();
+        let due = self
+            .tasks
+            .iter()
+            .filter(|task| task.is_due(&now) && task.passes_conditions())
+            .collect();
+        (now, due)
     }
 
     /// Check every task, once providers and the application have scheduled them.
