@@ -339,10 +339,10 @@ macro_rules! cache_contract {
                 let Some(app) = super::$app() else { return };
                 app.scope(async {
                     cache::forever("kept", &1).await.unwrap();
-                    assert!(cache::touch("kept", Duration::from_millis(80)).await.unwrap());
+                    assert!(cache::touch("kept", Duration::from_secs(1)).await.unwrap());
                     assert_eq!(cache::get::<i32>("kept").await.unwrap(), Some(1));
 
-                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    tokio::time::sleep(Duration::from_millis(1500)).await;
                     assert!(cache::missing("kept").await.unwrap());
                 })
                 .await;

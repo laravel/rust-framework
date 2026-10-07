@@ -41,7 +41,9 @@ const RESPONSE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Refused connections return immediately; a host that never answers waits
 /// out each try.
 const CONNECT_RETRIES: usize = 3;
-/// The longest pause between connection attempts.
+/// Cap passed to the reconnect backoff. backon adds up to 100% jitter after
+/// the cap, so a pause can run longer than this. The three pauses in one
+/// cycle are about 100–200, 200–400 and 400–800 milliseconds.
 const MAX_BACKOFF: Duration = Duration::from_millis(500);
 
 /// A connection from `config.redis`, opened on first use.
@@ -59,12 +61,49 @@ pub fn connection(name: &str) -> impl Future<Output = Result<Handle>> + Send {
     let name = name.to_owned();
 
     async move {
-        let connections = caller.connections();
+        let connections = caller.connections("laravel::redis::connection()");
 
         match connections.get(&name) {
             Some(lazy) => lazy.open(),
             None => Err(Unavailable(missing(&name, None)).into()),
         }
+    }
+}
+
+/// A client for a connection of its own.
+///
+/// [`connection`] is one multiplexed connection, shared with the cache, its
+/// locks and sessions. Pub/sub, a blocking command such as `BLPOP`, and
+/// `WATCH` need this client so they don't occupy that connection.
+/// `get_async_pubsub` subscribes. `get_multiplexed_async_connection` is the
+/// dedicated connection for blocking commands and transactions.
+///
+/// # Errors
+///
+/// Fails when `name` isn't configured, or its URL is invalid.
+///
+/// # Panics
+///
+/// Panics outside of the application: see [`Context`].
+///
+/// # Examples
+///
+/// ```no_run
+/// # async fn example() -> laravel::Result<()> {
+/// let client = laravel::redis::client("default")?;
+/// let mut pubsub = client.get_async_pubsub().await?;
+/// pubsub.subscribe("orders").await?;
+/// # let _ = pubsub;
+/// # Ok(())
+/// # }
+/// ```
+#[track_caller]
+pub fn client(name: &str) -> Result<Client> {
+    let connections = Caller::new().connections("laravel::redis::client()");
+
+    match connections.get(name) {
+        Some(lazy) => lazy.client(),
+        None => Err(Unavailable(missing(name, None)).into()),
     }
 }
 
@@ -81,8 +120,8 @@ impl Caller {
         }
     }
 
-    fn connections(&self) -> Connections {
-        let context = Context::expect_from("laravel::redis::connection()", self.location);
+    fn connections(&self, function: &'static str) -> Connections {
+        let context = Context::expect_from(function, self.location);
         context.redis().clone()
     }
 }
@@ -171,19 +210,19 @@ impl Lazy {
         }
     }
 
-    /// The client. Concurrent first callers share one manager, and so one connect.
-    fn manager(&self) -> Result<(u64, ConnectionManager)> {
-        let info = match &self.source {
-            Source::Failed(message) => return Err(Unavailable(message.clone()).into()),
-            Source::Ready(info) => info.clone(),
+    /// The shared client. Concurrent first callers share one manager, and so one connect.
+    fn manager(&self) -> ::redis::RedisResult<(u64, ConnectionManager)> {
+        let Source::Ready(info) = &self.source else {
+            return Err((::redis::ErrorKind::Client, "connection unavailable").into());
         };
+        let info = info.clone();
 
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(stored) = &state.current {
             return Ok((stored.generation, stored.manager.clone()));
         }
 
-        let manager = connect(info).map_err(Error::from)?;
+        let manager = connect(info)?;
         let generation = state.next;
         state.next += 1;
         state.current = Some(Stored {
@@ -193,11 +232,19 @@ impl Lazy {
         Ok((generation, manager))
     }
 
+    /// A redis-rs client for a connection of its own. Does not use the shared manager.
+    fn client(&self) -> Result<Client> {
+        match &self.source {
+            Source::Failed(message) => Err(Unavailable(message.clone()).into()),
+            Source::Ready(info) => open_client(info.clone()).map_err(Error::from),
+        }
+    }
+
     /// Drop the cached client when `error` is an authentication failure from
-    /// this generation. The next [`open`](Self::open) builds another, so a
-    /// password or ACL user fixed on the server works on the next command.
+    /// this generation. The next command builds another, so a password or ACL
+    /// user fixed on the server works on the next command.
     fn forget_authentication(&self, generation: u64, error: &::redis::RedisError) {
-        if error.kind() != ::redis::ErrorKind::AuthenticationFailed {
+        if !rejected_authentication(error) {
             return;
         }
 
@@ -211,68 +258,71 @@ impl Lazy {
         }
     }
 
+    fn database(&self) -> i64 {
+        match &self.source {
+            Source::Ready(info) => info.redis_settings().db(),
+            Source::Failed(_) => 0,
+        }
+    }
+
     /// A handle whose commands drop this client after an authentication failure.
     pub(crate) fn open(self: &Arc<Self>) -> Result<Handle> {
-        let (generation, inner) = self.manager()?;
-        Ok(Handle {
-            lazy: Arc::clone(self),
-            generation,
-            inner,
-        })
+        if let Source::Failed(message) = &self.source {
+            return Err(Unavailable(message.clone()).into());
+        }
+        self.manager().map_err(Error::from)?;
+        Ok(Handle { lazy: Arc::clone(self) })
     }
+}
+
+/// RESP2 maps a bad password to `ErrorKind::AuthenticationFailed`. RESP3
+/// leaves the server's code on the `HELLO` error: `WRONGPASS` for bad
+/// credentials, `NOAUTH` when the command was not authenticated. redis-rs
+/// only rewrites an unknown `HELLO`. `NOPERM` is not an authentication
+/// failure and stays on this client.
+fn rejected_authentication(error: &::redis::RedisError) -> bool {
+    error.kind() == ::redis::ErrorKind::AuthenticationFailed || matches!(error.code(), Some("WRONGPASS" | "NOAUTH"))
 }
 
 /// One shared connection to Redis.
 ///
 /// Clones use the same multiplexed connection. Run commands with
 /// `AsyncCommands` or `cmd`. An authentication failure drops the connection,
-/// so the next command opens another.
+/// so the next command opens another. Pub/sub, blocking commands and `WATCH`
+/// need [`client`] instead: this handle is shared with the cache and sessions.
+///
+/// # Examples
+///
+/// ```no_run
+/// use laravel::redis::AsyncCommands;
+///
+/// # async fn example() -> laravel::Result<()> {
+/// let mut redis: laravel::redis::Handle = laravel::redis::connection("default").await?;
+/// let _: () = redis.set("greeting", "hello").await?;
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Clone)]
 pub struct Handle {
     lazy: Arc<Lazy>,
-    generation: u64,
-    inner: ConnectionManager,
 }
 
-impl Handle {
-    /// Use the cached client, or a replacement when an authentication failure
-    /// dropped ours.
-    fn prepare(&mut self) {
-        let current = {
-            let state = self.lazy.state.lock().unwrap_or_else(PoisonError::into_inner);
-            state
-                .current
-                .as_ref()
-                .map(|stored| (stored.generation, stored.manager.clone()))
-        };
-
-        match current {
-            Some((generation, _)) if generation == self.generation => {}
-            Some((generation, manager)) => {
-                self.generation = generation;
-                self.inner = manager;
-            }
-            None => {
-                if let Ok((generation, manager)) = self.lazy.manager() {
-                    self.generation = generation;
-                    self.inner = manager;
-                }
-            }
-        }
-    }
-
-    fn note(&mut self, error: &::redis::RedisError) {
-        self.lazy.forget_authentication(self.generation, error);
+impl fmt::Debug for Handle {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Handle")
+            .field("db", &self.lazy.database())
+            .finish()
     }
 }
 
 impl ::redis::aio::ConnectionLike for Handle {
     fn req_packed_command<'a>(&'a mut self, cmd: &'a ::redis::Cmd) -> ::redis::RedisFuture<'a, ::redis::Value> {
         async move {
-            self.prepare();
-            let result = self.inner.req_packed_command(cmd).await;
+            let (generation, mut inner) = self.lazy.manager()?;
+            let result = inner.req_packed_command(cmd).await;
             if let Err(error) = &result {
-                self.note(error);
+                self.lazy.forget_authentication(generation, error);
             }
             result
         }
@@ -286,10 +336,10 @@ impl ::redis::aio::ConnectionLike for Handle {
         count: usize,
     ) -> ::redis::RedisFuture<'a, Vec<::redis::Value>> {
         async move {
-            self.prepare();
-            let result = self.inner.req_packed_commands(pipeline, offset, count).await;
+            let (generation, mut inner) = self.lazy.manager()?;
+            let result = inner.req_packed_commands(pipeline, offset, count).await;
             if let Err(error) = &result {
-                self.note(error);
+                self.lazy.forget_authentication(generation, error);
             }
             result
         }
@@ -297,7 +347,7 @@ impl ::redis::aio::ConnectionLike for Handle {
     }
 
     fn get_db(&self) -> i64 {
-        self.inner.get_db()
+        self.lazy.database()
     }
 }
 
@@ -352,12 +402,16 @@ fn install_aws_lc_provider() {
     });
 }
 
-fn connect(info: ConnectionInfo) -> ::redis::RedisResult<ConnectionManager> {
+fn open_client(info: ConnectionInfo) -> ::redis::RedisResult<Client> {
     if matches!(info.addr(), ::redis::ConnectionAddr::TcpTls { .. }) {
         install_aws_lc_provider();
     }
 
-    let client = ::redis::Client::open(info)?;
+    Client::open(info)
+}
+
+fn connect(info: ConnectionInfo) -> ::redis::RedisResult<ConnectionManager> {
+    let client = open_client(info)?;
     let config = ::redis::aio::ConnectionManagerConfig::new()
         .set_connection_timeout(Some(CONNECT_TIMEOUT))
         .set_response_timeout(Some(RESPONSE_TIMEOUT))

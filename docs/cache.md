@@ -313,13 +313,13 @@ assert!(greeting.is_none());
 
 Time travel moves the clock the array and file stores use, so a TTL expires without waiting. The same clock moves the rate limiter's windows. `block` is the exception: it waits on the system clock.
 
-The Redis store is another exception. Redis expires keys on the server's clock, which `travel` and `freeze_time` don't move, and the rate limiter's remaining time comes from the server too. To test expiry against Redis, use short real times to live and wait them out, with a margin:
+The Redis store is another exception. Redis expires keys on the server's clock, which `travel` and `freeze_time` don't move, and the rate limiter's remaining time comes from the server too. To test expiry against Redis, use real times to live and wait them out. A check that the value is still there needs at least a second of life left: a burst of TLS handshakes can stall the server long enough to expire a shorter key. Then wait past that time, with a margin:
 
 ```rust
 use std::time::Duration;
 
-app.scope(laravel::cache::put("greeting", "Hello", Duration::from_millis(100))).await.unwrap();
-tokio::time::sleep(Duration::from_millis(300)).await;
+app.scope(laravel::cache::put("greeting", "Hello", Duration::from_secs(1))).await.unwrap();
+tokio::time::sleep(Duration::from_millis(1500)).await;
 
 assert!(app.scope(laravel::cache::missing("greeting")).await.unwrap());
 ```

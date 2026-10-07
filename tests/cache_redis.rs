@@ -167,10 +167,10 @@ async fn keys_are_laid_out_as_in_laravel() {
 async fn values_expire_on_the_servers_clock() {
     let Some(app) = redis() else { return };
     app.scope(async {
-        cache::put("short", &1, Duration::from_millis(100)).await.unwrap();
+        cache::put("short", &1, Duration::from_secs(1)).await.unwrap();
         assert_eq!(cache::get::<i32>("short").await.unwrap(), Some(1));
 
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
         assert_eq!(cache::get::<i32>("short").await.unwrap(), None);
     })
     .await;
@@ -191,10 +191,10 @@ async fn travelling_in_time_doesnt_expire_values() {
 async fn expired_values_can_be_added_again() {
     let Some(app) = redis() else { return };
     app.scope(async {
-        assert!(cache::add("slot", &1, Duration::from_millis(100)).await.unwrap());
+        assert!(cache::add("slot", &1, Duration::from_secs(1)).await.unwrap());
         assert!(!cache::add("slot", &2, MINUTE).await.unwrap());
 
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
         assert!(cache::add("slot", &2, MINUTE).await.unwrap());
     })
     .await;
@@ -204,7 +204,7 @@ async fn expired_values_can_be_added_again() {
 async fn ttls_are_kept_to_the_millisecond() {
     let Some(app) = redis() else { return };
     app.scope(async {
-        cache::put("short", &1, Duration::from_millis(1500)).await.unwrap();
+        cache::put("short", &1, Duration::from_millis(2500)).await.unwrap();
         cache::put("partial", &1, Duration::from_micros(2_000_500))
             .await
             .unwrap();
@@ -213,7 +213,7 @@ async fn ttls_are_kept_to_the_millisecond() {
     .await;
 
     let short = app.pttl("cache", &app.key("short")).await;
-    assert!((1000..=1500).contains(&short), "{short}ms left");
+    assert!((1500..=2500).contains(&short), "{short}ms left");
     let partial = app.pttl("cache", &app.key("partial")).await;
     assert!((1000..=2001).contains(&partial), "{partial}ms left");
     assert_eq!(app.pttl("cache", &app.key("long")).await, -1, "kept forever");
@@ -223,7 +223,7 @@ async fn ttls_are_kept_to_the_millisecond() {
 async fn counters_keep_their_expiry() {
     let Some(app) = redis() else { return };
     app.scope(async {
-        cache::put("expiring", &10, Duration::from_millis(200)).await.unwrap();
+        cache::put("expiring", &10, Duration::from_secs(1)).await.unwrap();
         assert_eq!(cache::increment("expiring", 1).await.unwrap(), 11);
         cache::increment("fresh", 1).await.unwrap();
     })
@@ -236,7 +236,7 @@ async fn counters_keep_their_expiry() {
         "new counters never expire"
     );
 
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
     assert_eq!(app.scope(cache::get::<i64>("expiring")).await.unwrap(), None);
 }
 
@@ -244,12 +244,12 @@ async fn counters_keep_their_expiry() {
 async fn touch_extends_a_values_time() {
     let Some(app) = redis() else { return };
     app.scope(async {
-        cache::put("session", &1, Duration::from_millis(100)).await.unwrap();
+        cache::put("session", &1, Duration::from_secs(1)).await.unwrap();
         assert!(cache::touch("session", MINUTE).await.unwrap());
         assert!(!cache::touch("missing", MINUTE).await.unwrap());
         assert!(cache::missing("missing").await.unwrap(), "touch doesn't create keys");
 
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
         assert_eq!(cache::get::<i32>("session").await.unwrap(), Some(1));
     })
     .await;
@@ -285,7 +285,7 @@ async fn pulling_a_value_as_another_type_still_takes_it() {
 async fn locks_expire() {
     let Some(app) = redis() else { return };
     app.scope(async {
-        cache::lock("report", Duration::from_millis(100))
+        cache::lock("report", Duration::from_secs(1))
             .acquire()
             .await
             .unwrap()
@@ -293,7 +293,7 @@ async fn locks_expire() {
             .keep();
         assert!(cache::lock("report", MINUTE).acquire().await.unwrap().is_none());
 
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
         assert!(cache::lock("report", MINUTE).acquire().await.unwrap().is_some());
     })
     .await;
@@ -315,7 +315,7 @@ async fn locks_are_refreshed_by_their_owner() {
     let Some(app) = redis() else { return };
     let guard = app
         .scope(async {
-            cache::lock("report", Duration::from_secs(1))
+            cache::lock("report", Duration::from_secs(3))
                 .acquire()
                 .await
                 .unwrap()
@@ -323,12 +323,15 @@ async fn locks_are_refreshed_by_their_owner() {
         })
         .await;
 
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
     assert!(app.scope(guard.refresh()).await.unwrap());
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
 
     let lock = guard.keep();
-    assert!(app.scope(lock.is_owned()).await.unwrap(), "held past its first second");
+    assert!(
+        app.scope(lock.is_owned()).await.unwrap(),
+        "held past its first lifetime"
+    );
 }
 
 #[tokio::test]
@@ -478,7 +481,44 @@ async fn concurrent_first_reads_share_one_connect() {
 }
 
 #[tokio::test]
+async fn a_subscription_on_its_own_client_doesnt_block_locks() {
+    let Some(app) = redis() else { return };
+
+    let pubsub = app
+        .scope(async {
+            let client = laravel::redis::client("default")?;
+            let mut pubsub = client.get_async_pubsub().await?;
+            pubsub.subscribe(format!("omega-orders-{}", std::process::id())).await?;
+            Ok::<_, laravel::Error>(pubsub)
+        })
+        .await
+        .expect("subscribe on a dedicated client");
+
+    let started = Instant::now();
+    let guard = app
+        .scope(async { cache::lock("report", MINUTE).acquire().await })
+        .await
+        .unwrap();
+    assert!(guard.is_some(), "the shared lock connection is still usable");
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "the lock waited on the subscription: {:?}",
+        started.elapsed()
+    );
+    drop(pubsub);
+}
+
+#[tokio::test]
 async fn an_authentication_failure_recovers_once_the_user_is_restored() {
+    authentication_failure_recovers("").await;
+}
+
+#[tokio::test]
+async fn an_authentication_failure_recovers_on_resp3_once_the_user_is_restored() {
+    authentication_failure_recovers("resp3").await;
+}
+
+async fn authentication_failure_recovers(protocol: &str) {
     let Some(url) = redis_url() else { return };
 
     static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -492,7 +532,7 @@ async fn an_authentication_failure_recovers_once_the_user_is_restored() {
     let mut admin = admin_connection(&url).await;
     set_user(&mut admin, &user, password).await;
 
-    let user_url = url_with_user(&url, &user, password);
+    let user_url = with_protocol(url_with_user(&url, &user, password), protocol);
     let prefix = format!("omega-auth-{user}-");
     let app = Application::configure()
         .with_env(Env::from_iter([
@@ -621,7 +661,7 @@ async fn rate_limiter_hits_are_kept_as_the_value_at_the_key() {
 #[tokio::test]
 async fn rate_limiter_attempts_start_over_when_the_decay_time_passes() {
     let Some(app) = redis() else { return };
-    let decay = Duration::from_millis(200);
+    let decay = Duration::from_secs(1);
     app.scope(async {
         rate_limiter::hit("k", decay).await.unwrap();
         rate_limiter::hit("k", decay).await.unwrap();
@@ -632,7 +672,7 @@ async fn rate_limiter_attempts_start_over_when_the_decay_time_passes() {
             "{available_in:?}"
         );
 
-        tokio::time::sleep(Duration::from_millis(400)).await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
         assert_eq!(rate_limiter::available_in("k").await.unwrap(), Duration::ZERO);
         assert_eq!(rate_limiter::attempts("k").await.unwrap(), 0);
         assert_eq!(rate_limiter::hit("k", decay).await.unwrap(), 1);
@@ -644,12 +684,12 @@ async fn rate_limiter_attempts_start_over_when_the_decay_time_passes() {
 async fn rate_limiter_decay_time_starts_with_the_first_hit() {
     let Some(app) = redis() else { return };
     app.scope(async {
-        rate_limiter::hit("k", Duration::from_secs(1)).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        rate_limiter::hit("k", Duration::from_secs(1)).await.unwrap();
+        rate_limiter::hit("k", Duration::from_secs(2)).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        rate_limiter::hit("k", Duration::from_secs(2)).await.unwrap();
 
         let available_in = rate_limiter::available_in("k").await.unwrap();
-        assert!(available_in <= Duration::from_millis(700), "{available_in:?}");
+        assert!(available_in <= Duration::from_secs(1), "{available_in:?}");
     })
     .await;
 }
@@ -759,6 +799,16 @@ async fn sessions_are_kept_in_redis() {
     assert_eq!(app.pttl("default", &key).await, -2, "invalidating destroys it");
 }
 
+fn with_protocol(url: String, protocol: &str) -> String {
+    if protocol.is_empty() {
+        return url;
+    }
+
+    let mut parsed = laravel::redis::parse_redis_url(&url).expect("user url");
+    parsed.query_pairs_mut().append_pair("protocol", protocol);
+    parsed.to_string()
+}
+
 fn url_with_user(url: &str, user: &str, password: &str) -> String {
     let mut parsed = laravel::redis::parse_redis_url(url).expect("REDIS_URL");
     if matches!(parsed.scheme(), "unix" | "redis+unix" | "valkey+unix") {
@@ -805,9 +855,10 @@ async fn acl(connection: &mut ConnectionManager, args: &[&str]) {
 }
 
 fn authentication_failed(error: &laravel::Error) -> bool {
-    error
-        .downcast_ref::<laravel::redis::RedisError>()
-        .is_some_and(|error| error.kind() == laravel::redis::ErrorKind::AuthenticationFailed)
+    error.downcast_ref::<laravel::redis::RedisError>().is_some_and(|error| {
+        error.kind() == laravel::redis::ErrorKind::AuthenticationFailed
+            || matches!(error.code(), Some("WRONGPASS" | "NOAUTH"))
+    })
 }
 
 /// Removes the ACL user when the test ends, including after a panic.

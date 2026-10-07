@@ -84,7 +84,15 @@ let greeting: Option<String> = redis.get("greeting").await?;
 let size: u64 = laravel::redis::cmd("DBSIZE").query_async(&mut redis).await?;
 ```
 
-`connection` returns a handle over a shared redis-rs `ConnectionManager`. Clones share that connection, so clone the handle freely rather than keeping it in a service. Like the [cache helpers](cache.md#introduction), `connection` finds your application when its future is awaited. A name that isn't configured is an error.
+`connection` returns a `laravel::redis::Handle` over one shared redis-rs `ConnectionManager`. The cache, its locks and sessions use that same connection. Clones share it, so clone the handle freely rather than keeping it in a service. Like the [cache helpers](cache.md#introduction), `connection` finds your application when its future is awaited. A name that isn't configured is an error.
+
+Don't use that handle for `SUBSCRIBE`, a blocking command such as `BLPOP`, or `WATCH`. Those commands hold the connection, so locks and sessions on it wait or fail. `laravel::redis::client` builds a client for a connection of its own, from the same address. It is synchronous. `get_async_pubsub` subscribes, and `get_multiplexed_async_connection` is the dedicated connection for blocking commands and `WATCH`:
+
+```rust
+let client = laravel::redis::client("default")?;
+let mut pubsub = client.get_async_pubsub().await?;
+pubsub.subscribe("orders").await?;
+```
 
 Keys aren't prefixed: a command reads and writes exactly the key you give. `CACHE_PREFIX` applies only to the cache.
 
@@ -93,7 +101,7 @@ Keys aren't prefixed: a command reads and writes exactly the key you give. `CACH
 
 Nothing connects when the application starts, so it boots, and serves routes that don't need Redis, while Redis is down. Each connection opens on its first command, and commands that need it at the same moment share one attempt. Once open, a connection that drops reconnects on its own.
 
-A connection attempt that fails to reach the server isn't kept, so the next command tries again. A rejected password is dropped too, so the next command tries again after the credentials are fixed. Another failure from the server, such as a database it doesn't have, is kept until the application restarts.
+A connection attempt that fails to reach the server isn't kept, so the next command tries again. A rejected password is dropped too, on RESP2 and on RESP3's `WRONGPASS`, so the next command tries again after the credentials are fixed. Another failure from the server, such as a database it doesn't have, is kept until the application restarts.
 
 The timeouts are fixed, rather than configured:
 

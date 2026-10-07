@@ -299,6 +299,7 @@ See [HTTP Tests](testing.md).
 | `Cache::put('key', $value, now()->addMinutes(10))` | `laravel::cache::put("key", &value, 10.minutes()).await?` |
 | `Cache::store('array')` | `laravel::cache::store(Driver::Array)` |
 | `Redis::connection('cache')->get('key')` | `let value: Option<String> = laravel::redis::connection("cache").await?.get("key").await?;`, with `AsyncCommands` imported |
+| `Redis::subscribe(['orders'], ...)` | `laravel::redis::client("default")?.get_async_pubsub().await?`, then `subscribe("orders")`. Classic keeps a separate connection per name. `connection` here is one shared connection per name, also used by the cache and sessions |
 | `RateLimiter::hit($key, 60)` | `laravel::rate_limiter::hit(key, Duration::from_secs(60)).await?` |
 | `->middleware('throttle:60,1')` | `.middleware(Throttle::per_minute(60))` |
 | `resources/views/errors/404.blade.php` | `resources/views/errors/404.html`, and `4xx.html`/`5xx.html` |
