@@ -24,7 +24,7 @@ use specta::{Format, Type, Types};
 use specta_typescript::{Layout, Typescript, collect_references, define, primitives};
 use specta_util::Remapper;
 
-use super::{HEADER, TYPES};
+use super::{HEADER, TYPES, write_file};
 use crate::config::Config;
 use crate::routing::RouteTable;
 
@@ -114,19 +114,6 @@ fn lock(dir: &Path) -> io::Result<fs::File> {
         .open(dir.join(".lock"))?;
     file.lock()?;
     Ok(file)
-}
-
-/// Replace a file in one step, so Vite and `tsc` never see it half written.
-fn write_file(path: &Path, contents: &str) -> io::Result<()> {
-    if fs::read_to_string(path).is_ok_and(|current| current == contents) {
-        return Ok(());
-    }
-    let parent = path.parent().unwrap_or(Path::new("."));
-    fs::create_dir_all(parent)?;
-    let mut file = tempfile::NamedTempFile::new_in(parent)?;
-    io::Write::write_all(&mut file, contents.as_bytes())?;
-    file.persist(path).map_err(|error| error.error)?;
-    Ok(())
 }
 
 /// Every record, oldest first, so the newest declaration of a type wins.

@@ -14,7 +14,7 @@ name = "laravel"
 
 [features]
 default = ["inertia", "minijinja"]
-## First-party Inertia support: `laravel::inertia`.
+## First-party Inertia support: `laravel::inertia`, with page prop types through `laravel::typescript`.
 inertia = ["dep:inertia-omega", "dep:specta", "dep:specta-serde", "dep:specta-typescript", "dep:specta-util"]
 ## The built-in view engine: MiniJinja, for `.html` views in Jinja's syntax.
 minijinja = ["dep:minijinja"]

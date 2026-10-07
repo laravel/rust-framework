@@ -198,15 +198,9 @@ pub(crate) fn write(dir: &Path, output: &Output) -> io::Result<Written> {
 
     for (path, contents) in &output.files {
         let path = dir.join(path);
-        if fs::read_to_string(&path).is_ok_and(|current| current == *contents) {
-            continue;
+        if write_file(&path, contents)? {
+            written.changed.push(path);
         }
-        let parent = path.parent().unwrap_or(dir);
-        fs::create_dir_all(parent)?;
-        let mut file = tempfile::NamedTempFile::new_in(parent)?;
-        io::Write::write_all(&mut file, contents.as_bytes())?;
-        file.persist(&path).map_err(|error| error.error)?;
-        written.changed.push(path);
     }
 
     for path in stale_generated(dir, output)? {
@@ -216,6 +210,20 @@ pub(crate) fn write(dir: &Path, output: &Output) -> io::Result<Written> {
     remove_empty_directories(&dir.join("actions"))?;
 
     Ok(written)
+}
+
+/// Replace a file in one step, so Vite and `tsc` never see it half written,
+/// unless it's already current. Returns whether it changed.
+pub(super) fn write_file(path: &Path, contents: &str) -> io::Result<bool> {
+    if fs::read_to_string(path).is_ok_and(|current| current == contents) {
+        return Ok(false);
+    }
+    let parent = path.parent().unwrap_or(Path::new("."));
+    fs::create_dir_all(parent)?;
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    io::Write::write_all(&mut file, contents.as_bytes())?;
+    file.persist(path).map_err(|error| error.error)?;
+    Ok(true)
 }
 
 /// The files in `dir` that [`write`] would change or remove, other than the
@@ -273,8 +281,10 @@ fn files_in(dir: &Path) -> io::Result<Vec<PathBuf>> {
 
 /// Remove directories left empty by pruning, from the deepest up.
 fn remove_empty_directories(dir: &Path) -> io::Result<()> {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return Ok(());
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
     };
     for entry in entries {
         let entry = entry?;
