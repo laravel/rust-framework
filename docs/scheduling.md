@@ -158,7 +158,7 @@ Times of day are written `"13:00"` or `"8:30"`. Windows include both of their ti
 schedule.command("reports:send").cron("*/15 9-17 * * MON-FRI");
 ```
 
-Fields take lists (`1,15`), ranges (`9-17`), steps (`*/15`, or `5/15` from 5), and names for months and days (`JAN`, `MON`). `0` and `7` are both Sunday. `L` in the day of the month is its last day. When both the day of the month and the day of the week are given, a day matching either runs, as in every cron. The macros `@yearly`, `@annually`, `@monthly`, `@weekly`, `@daily`, `@midnight` and `@hourly` stand for their usual expressions. Expressions that can never run, such as February 30th, are startup errors.
+Fields take lists (`1,15`), ranges (`9-17`), steps (`*/15`, or `5/15` from 5), and names for months and days (`JAN`, `MON`). `0` and `7` are both Sunday. `L` in the day of the month is its last day. When both the day of the month and the day of the week are given, a day matching either runs, as in every cron; when either starts with `*`, as in `*/2`, a day must match both. The macros `@yearly`, `@annually`, `@monthly`, `@weekly`, `@daily`, `@midnight` and `@hourly` stand for their usual expressions. Expressions that can never run, such as February 30th, are startup errors.
 
 <a name="time-zones"></a>
 ### Time Zones

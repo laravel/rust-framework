@@ -23,8 +23,9 @@ pub(crate) struct Cron {
     last_day: bool,
     months: u64,
     weekdays: u64,
-    /// Whether the day-of-month and day-of-week fields restrict days. When
-    /// both do, a day matching either runs, as in every cron.
+    /// Whether the day-of-month and day-of-week fields don't start with `*`.
+    /// When neither does, a day matching either runs, as in every cron;
+    /// otherwise a day must match both.
     days_restricted: bool,
     weekdays_restricted: bool,
     fixed: bool,
@@ -162,17 +163,19 @@ impl Cron {
         }
         let day = has(self.days, date.day()) || (self.last_day && date.day() == date.days_in_month());
         let weekday = has(self.weekdays, date.weekday().to_sunday_zero_offset());
-        match (self.days_restricted, self.weekdays_restricted) {
-            (true, true) => day || weekday,
-            (true, false) => day,
-            (false, true) => weekday,
-            (false, false) => true,
+        // A field starting with `*` still restricts by its steps, but makes
+        // both fields apply, as in Vixie cron; a bare `*` has every bit set.
+        if self.days_restricted && self.weekdays_restricted {
+            day || weekday
+        } else {
+            day && weekday
         }
     }
 
-    /// Whether some month has one of the days, when only days restrict.
+    /// Whether some month has one of the days. Every date falls on each day
+    /// of the week in some year, so the days of the week can't rule one out.
     fn can_run(&self) -> bool {
-        if !self.days_restricted || self.weekdays_restricted || self.last_day {
+        if (self.days_restricted && self.weekdays_restricted) || self.last_day {
             return true;
         }
         (1..=12).any(|month| {
@@ -366,6 +369,24 @@ mod tests {
         assert!(cron.matches_date(jiff::civil::date(2026, 10, 1)));
         assert!(cron.matches_date(jiff::civil::date(2026, 10, 5)));
         assert!(!cron.matches_date(jiff::civil::date(2026, 10, 6)));
+    }
+
+    #[test]
+    fn steps_over_every_day_still_restrict_days() {
+        let dates = |expression: &str| -> Vec<i8> {
+            let cron = Cron::parse(expression).unwrap();
+            (1..=14)
+                .filter(|&day| cron.matches_date(jiff::civil::date(2026, 6, day)))
+                .collect()
+        };
+        // June 1st, 2026 is a Monday.
+        assert_eq!(dates("0 0 */2 * *"), [1, 3, 5, 7, 9, 11, 13]);
+        // Sundays, Tuesdays, Thursdays and Saturdays.
+        assert_eq!(dates("0 0 * * */2"), [2, 4, 6, 7, 9, 11, 13, 14]);
+        // A starred field means both must match: Mondays with an odd date.
+        assert_eq!(dates("0 0 */2 * 1"), [1]);
+        assert_eq!(dates("0 0 * * 1"), [1, 8]);
+        assert_eq!(dates("0 0 1 * 1"), [1, 8]);
     }
 
     #[test]
