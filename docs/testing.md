@@ -32,7 +32,7 @@ async fn the_application_returns_a_successful_response(app: Application) {
 }
 ```
 
-The `get` method makes a `GET` request into the application, while `assert_ok` asserts that the returned response has a `200` status code. Requests go through your whole application (its middleware, routing and error handling) without opening a socket, so you can test server behavior without running a server. Use browser tests as well for frontend behavior.
+The `get` method makes a `GET` request into the application, while `assert_ok` asserts that the returned response has a `200` status code. Requests go through your whole application (its middleware, routing and error handling) without opening a socket, so you can test server behavior without running a server. Use [browser tests](browser-testing.md) as well for frontend behavior.
 
 The request methods come from the `MakesHttpRequests` trait, so they aren't part of your application's own API. Import it in your tests, as above.
 

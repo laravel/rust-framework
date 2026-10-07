@@ -233,12 +233,24 @@ async fn record(State(errors): State<Arc<Errors>>, mut request: Request, next: N
     response
 }
 
-/// Fail when a crashed Vite left its hot file behind: pages would load no
-/// scripts or styles, and fail in confusing ways.
+/// Fail when a Vite application's pages would load no scripts or styles,
+/// and fail in confusing ways: when Vite crashed and left its hot file
+/// behind, or the assets were never built.
 #[track_caller]
 fn check_vite(config: &Config) {
     let hot = config.app.public_path("hot");
     let Ok(url) = std::fs::read_to_string(&hot) else {
+        let uses_vite = ["ts", "js", "mts", "mjs"]
+            .iter()
+            .any(|extension| config.app.base_path.join(format!("vite.config.{extension}")).exists());
+        let built = ["build/.vite/manifest.json", "build/manifest.json"]
+            .iter()
+            .any(|manifest| config.app.public_path(manifest).exists());
+        if uses_vite && !built {
+            panic!(
+                "There are no assets for pages to load: build them with `npm run build`, or start Vite with `npm run dev`."
+            );
+        }
         return;
     };
     let url = url.trim();

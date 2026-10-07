@@ -67,6 +67,7 @@ The prelude brings in `Application`, `Request`, `Redirect`, `Router`, `Json`, `S
 ## Testing
 
 - [Testing](testing.md)
+- [Browser Testing](browser-testing.md)
 
 <a name="whats-next"></a>
 ## What's Next

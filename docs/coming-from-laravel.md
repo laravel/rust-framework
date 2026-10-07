@@ -524,6 +524,9 @@ Laravel Omega isn't a copy of PHP Laravel: it aims to feel like it, with the sam
 | The container autowires classes, resolves interfaces, and has `bind`, `scoped`, `extend` and tags | Services are registered instances and singletons, found by type and built at boot |
 | `once` is keyed by its call site and captured variables, per object | By call site, per request, and a closure can't capture: use `once_for` with a key. A result that's an error is kept too |
 | `assertSee` escapes its text, and `assertViewHas` sees shared data | `assert_see` matches the raw text, and `assert_view_has` sees the view's own data |
+| Pest's browser tests run against an in-process server that rewrites the app's URL on each request | [Browser tests](browser-testing.md) serve the test's application at its own `APP_URL`, so URLs built in the test, signed ones included, work in the browser |
+| Pest's `press` is another name for `click` | `press` only presses buttons, so a failure says which button is missing |
+| Pest checks for JavaScript errors with `assertNoJavaScriptErrors` | JavaScript errors fail the step they happen in, unless allowed; requests to other sites fail unless allowed or faked |
 
 <a name="what-isnt-here-yet"></a>
 ## What Isn't Here Yet

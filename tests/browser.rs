@@ -372,6 +372,29 @@ fn without_vite() -> Application {
         .create()
 }
 
+/// A Vite application whose assets were never built.
+fn unbuilt() -> Application {
+    let base_path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("browser-unbuilt");
+    std::fs::create_dir_all(&base_path).unwrap();
+    std::fs::write(base_path.join("vite.config.ts"), "export default {};").unwrap();
+
+    configure()
+        .with_config(move |config, _| config.app.base_path = base_path)
+        .create()
+}
+
+#[laravel::test(browser, app = unbuilt)]
+async fn unbuilt_assets_fail_with_instructions(app: Application) {
+    let message = failure(|| {
+        let _ = app.visit("/");
+    });
+
+    assert!(
+        message.contains("There are no assets for pages to load: build them with `npm run build`"),
+        "{message}"
+    );
+}
+
 #[laravel::test(browser, app = without_vite)]
 async fn a_stale_vite_hot_file_fails_with_instructions(app: Application) {
     let message = failure(|| {
