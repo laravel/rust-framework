@@ -1,3 +1,6 @@
+//! Page types, learned as pages render. Type-checking them needs Node.js
+//! and the skeleton's `npm install`, and skips without them.
+
 #![cfg(feature = "inertia")]
 
 use std::fs;

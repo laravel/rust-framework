@@ -1,3 +1,7 @@
+//! Route actions for the frontend. The tests that run or type-check the
+//! generated TypeScript need Node.js and the skeleton's `npm install`, and
+//! skip without them.
+
 use std::fs;
 use std::path::Path;
 use std::process::Command;
