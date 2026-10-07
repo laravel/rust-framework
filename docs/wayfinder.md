@@ -101,11 +101,12 @@ Values are percent-encoded for you, and a wildcard `{*path}` keeps its slashes. 
 Pass `query` in the options, after the parameters:
 
 ```ts
-index({ query: { page: 2, tags: ['rust', 'php'] } }); // '/users?page=2&tags%5B%5D=rust&tags%5B%5D=php'
-show(1, { query: { tab: 'posts' } }); // '/users/1?tab=posts'
+index.url({ query: { page: 2, tags: ['rust', 'php'] } }); // '/users?page=2&tags%5B%5D=rust&tags%5B%5D=php'
+show.url(1, { query: { tab: 'posts' } }); // '/users/1?tab=posts'
+show(1, { query: { tab: 'posts' } }); // { url: '/users/1?tab=posts', method: 'get' }
 ```
 
-Arrays of values and nested objects use PHP's bracket syntax, which Laravel Omega's [input](requests.md) understands, and booleans become `1` and `0`. In the browser, `mergeQuery` keeps the current page's query string and changes the given values.
+Arrays of values and nested objects use PHP's bracket syntax, which Laravel Omega's [input](requests.md) understands, and booleans become `1` and `0`. `mergeQuery` keeps the current page's query string and changes the given parameters: each replaces all of that parameter's values, and `null` removes them. When rendering on the server there's no current page, so its values are only added.
 
 <a name="methods-and-forms"></a>
 ### Methods and Forms
