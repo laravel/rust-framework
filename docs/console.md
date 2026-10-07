@@ -637,7 +637,7 @@ cargo run -- route:list
 <a name="generating-route-actions"></a>
 ## Generating Route Actions
 
-The `wayfinder:generate` command writes a TypeScript action for each route, for your frontend to link to routes by handler. `--path` changes where they're written, and `--check` only checks that they're up to date. See [Wayfinder](wayfinder.md).
+The `wayfinder:generate` command writes a TypeScript action for each route, for your frontend to link to routes by handler, and the types of the pages that have rendered, forgetting those of handlers that no longer have a route. `--path` changes where they're written, and `--check` only checks that the actions are up to date. See [Wayfinder](wayfinder.md).
 
 ```shell
 cargo run -- wayfinder:generate
