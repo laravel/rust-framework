@@ -440,6 +440,7 @@ Laravel Omega isn't a copy of PHP Laravel: it aims to feel like it, with the sam
 | `TrustHosts` is off unless you call `trustHosts()`, takes regular expressions, and keeps `APP_URL`'s subdomains | It's on outside `local` and `testing`, takes names and `*.` patterns, and the hosts you list replace `APP_URL`'s |
 | `$middleware->replace(..)` replaces global middleware | It replaces the middleware in every group |
 | Every proxy is trusted at `*.on-forge.com` and `*.on-vapor.com` | Only on Laravel Cloud, unless you say which to trust |
+| A request for an untrusted host is a `400`, and nothing is logged | It's a `400`, and a warning names the host and `APP_URL`, at most once a minute |
 | Untrusted `X-Forwarded-*` headers are ignored but readable, and `X-Forwarded-Port` and `-Prefix` shape URLs | They're removed, and only the host and scheme shape URLs |
 | `TrimStrings::except` takes wildcards, and trimming removes invisible characters too | Exact paths, and whitespace only |
 

@@ -268,7 +268,7 @@ On [Laravel Cloud](https://cloud.laravel.com), there's nothing to configure: Clo
 
 Laravel Omega builds absolute URLs, such as the links in a password reset email, from the host a request was made to. If your application answered requests for any host, someone could send it a request with a forged `Host` header, and have those links point at their own site.
 
-So in production, Laravel Omega only answers requests for the host in your `APP_URL`, and its subdomains. Other hosts get a `400 Bad Request`. In the `local` and `testing` environments, hosts aren't checked, so you can reach your application however is convenient.
+So in production, Laravel Omega only answers requests for the host in your `APP_URL`, and its subdomains. Other hosts get a `400 Bad Request`, and a warning in the log names the host and `APP_URL`, at most once a minute, so a domain that changed without `APP_URL` is easy to spot. In the `local` and `testing` environments, hosts aren't checked, so you can reach your application however is convenient.
 
 If your application is served at other hosts too, list them, where `*.example.com` means every subdomain of `example.com`:
 

@@ -229,6 +229,33 @@ async fn fallback_requests_are_logged_as_the_fallback() {
 }
 
 #[tokio::test]
+async fn untrusted_hosts_are_logged_with_the_app_url_once_a_minute() {
+    let (lines, _guard) = Lines::capture();
+    let app = app(Env::from_iter([
+        ("APP_ENV", "production"),
+        ("APP_URL", "https://old-name.laravel.cloud"),
+    ]));
+
+    for host in ["new-name.laravel.cloud", "evil.test", "evil.test"] {
+        app.get("/id").header("host", host).await.assert_status(400);
+    }
+
+    let warning = lines.find("Rejected a request for the untrusted host");
+    assert_eq!(warning["level"], "WARN");
+    assert_eq!(warning["fields"]["host"], "new-name.laravel.cloud");
+    assert_eq!(warning["fields"]["app_url"], "https://old-name.laravel.cloud");
+    let message = warning["fields"]["message"].as_str().unwrap();
+    assert!(message.contains("`new-name.laravel.cloud`"), "{message}");
+    assert!(
+        message.contains("APP_URL is `https://old-name.laravel.cloud`"),
+        "{message}"
+    );
+
+    let warnings = lines.json().into_iter().filter(|line| line["level"] == "WARN").count();
+    assert_eq!(warnings, 1, "the others wait for the next minute");
+}
+
+#[tokio::test]
 async fn health_checks_are_logged_quietly() {
     let (lines, _guard) = Lines::capture();
 

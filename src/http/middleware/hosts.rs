@@ -1,5 +1,8 @@
 //! Host validation.
 
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
 use super::{Middleware, Next};
 use crate::config::app::Environment;
 use crate::error::Result;
@@ -16,6 +19,9 @@ use crate::http::{Request, Response};
 /// PHP Laravel's, it doesn't check anything in the `local` and `testing`
 /// environments, so the application can be reached however is convenient.
 ///
+/// Rejecting a host logs a warning naming it and `APP_URL`, such as after
+/// the application's domain changes, at most once a minute.
+///
 /// ```
 /// use laravel::http::middleware::MiddlewareConfig;
 ///
@@ -26,6 +32,7 @@ use crate::http::{Request, Response};
 #[derive(Debug, Clone, Default)]
 pub struct TrustHosts {
     hosts: Hosts,
+    warnings: Arc<Warnings>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -54,11 +61,15 @@ impl TrustHosts {
         let hosts: Vec<String> = hosts.into_iter().map(Into::into).collect();
 
         if hosts.iter().any(|host| host == "*") {
-            return Self { hosts: Hosts::Any };
+            return Self {
+                hosts: Hosts::Any,
+                ..Self::default()
+            };
         }
 
         Self {
             hosts: Hosts::Only(hosts.into_iter().map(|host| host.to_ascii_lowercase()).collect()),
+            ..Self::default()
         }
     }
 
@@ -81,11 +92,55 @@ impl Middleware for TrustHosts {
         let host = host_of(&request.root()).to_ascii_lowercase();
 
         if checks && !self.trusts(&host, &config.app.url) {
+            if let Some(suppressed) = self.warnings.take(Instant::now()) {
+                warn(&host, &config.app.url, suppressed);
+            }
             crate::abort!(400, "The host `{host}` isn't trusted.");
         }
 
         Ok(next.run(request).await)
     }
+}
+
+/// How often a rejected host is logged, so a flood of them can't flood the log.
+const WARNING_INTERVAL: Duration = Duration::from_mins(1);
+
+/// When a rejected host was last logged, and how many weren't since.
+#[derive(Debug, Default)]
+struct Warnings(Mutex<(Option<Instant>, u64)>);
+
+impl Warnings {
+    /// Whether to log a rejected host now, with how many weren't logged
+    /// since the last one that was.
+    fn take(&self, now: Instant) -> Option<u64> {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (last, suppressed) = &mut *state;
+
+        if last.is_some_and(|last| now.saturating_duration_since(last) < WARNING_INTERVAL) {
+            *suppressed += 1;
+            return None;
+        }
+
+        *last = Some(now);
+        Some(std::mem::take(suppressed))
+    }
+}
+
+fn warn(host: &str, app_url: &str, suppressed: u64) {
+    let others = match suppressed {
+        0 => String::new(),
+        1 => " (and 1 other since the last warning)".to_owned(),
+        count => format!(" (and {count} others since the last warning)"),
+    };
+
+    tracing::warn!(
+        target: "laravel::http",
+        host,
+        app_url,
+        suppressed,
+        "Rejected a request for the untrusted host `{host}`{others}: APP_URL is `{app_url}`. \
+         Set APP_URL to the URL the application is served at, or trust more hosts with `trust_hosts`."
+    );
 }
 
 /// Whether a host matches a pattern: exactly, or as a subdomain of a
@@ -158,6 +213,19 @@ mod tests {
     #[case::itself("example.com", false)]
     fn wildcards_match_subdomains_only(#[case] host: &str, #[case] trusted: bool) {
         assert_eq!(matches("*.example.com", host), trusted);
+    }
+
+    #[test]
+    fn rejected_hosts_are_logged_once_a_minute() {
+        let warnings = Warnings::default();
+        let start = Instant::now();
+
+        assert_eq!(warnings.take(start), Some(0));
+        assert_eq!(warnings.take(start), None);
+        assert_eq!(warnings.take(start + Duration::from_secs(59)), None);
+        assert_eq!(warnings.take(start + Duration::from_secs(60)), Some(2));
+        assert_eq!(warnings.take(start + Duration::from_secs(61)), None);
+        assert_eq!(warnings.take(start + Duration::from_secs(120)), Some(1));
     }
 
     #[test]
