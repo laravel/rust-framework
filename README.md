@@ -49,3 +49,5 @@ cargo test
 cargo test --no-default-features
 cargo clippy --all-targets -- -D warnings
 ```
+
+<!-- Test change from a Claude Code cloud session; safe to close without merging. -->
