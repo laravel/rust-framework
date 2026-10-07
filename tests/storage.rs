@@ -632,6 +632,12 @@ async fn local_disks_have_no_temporary_urls_but_fakes_do() {
                 .unwrap(),
             "https://example.com/storage/avatars/me%201.jpg?expiration=2000000000"
         );
+        // An expiration too far away to reckon never comes.
+        let forever = storage::disk("public")
+            .temporary_url("a.txt", std::time::Duration::MAX)
+            .await
+            .unwrap();
+        assert!(forever.ends_with(&format!("?expiration={}", laravel::time::Timestamp::MAX.as_second())));
         // A disk without a URL's are at the application's.
         assert_eq!(
             storage::disk("local").temporary_url("a.txt", expires).await.unwrap(),
