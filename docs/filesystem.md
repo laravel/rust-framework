@@ -5,10 +5,13 @@
     - [The Local Disk](#the-local-disk)
     - [The Public Disk](#the-public-disk)
     - [Adding Disks](#adding-disks)
+    - [Amazon S3 Compatible Filesystems](#amazon-s3-compatible-filesystems)
+    - [Laravel Cloud Buckets](#laravel-cloud-buckets)
 - [Obtaining Disk Instances](#obtaining-disk-instances)
 - [Retrieving Files](#retrieving-files)
     - [Downloading Files](#downloading-files)
     - [File URLs](#file-urls)
+    - [Temporary URLs](#temporary-urls)
     - [File Metadata](#file-metadata)
 - [Storing Files](#storing-files)
     - [File Uploads](#file-uploads)
@@ -22,7 +25,7 @@
 <a name="introduction"></a>
 ## Introduction
 
-Laravel Omega's file storage gives your application named disks, each keeping files somewhere, behind one API: PHP Laravel's `Storage` facade. Your application writes to `storage::disk("public")` the same way whether the disk is a directory on your server or, with a package, a bucket in the cloud.
+Laravel Omega's file storage gives your application named disks, each keeping files somewhere, behind one API: PHP Laravel's `Storage` facade. Your application writes to `storage::disk("public")` the same way whether the disk is a directory on your server or a bucket in the cloud, such as Amazon S3 or a [Laravel Cloud bucket](#laravel-cloud-buckets).
 
 ```rust
 use laravel::storage;
@@ -37,12 +40,13 @@ Every operation is async, and returns a `laravel::Result`: a disk that can't do 
 <a name="configuration"></a>
 ## Configuration
 
-Your application's disks are the `filesystems` section of its [configuration](configuration.md). A new application has two, both on the local filesystem:
+Your application's disks are the `filesystems` section of its [configuration](configuration.md). A new application has two, both on the local filesystem, and a third with the `s3` feature:
 
 | Disk | Root | URL | Visibility |
 | --- | --- | --- | --- |
 | `local` | `storage/app/private` | none | private |
 | `public` | `storage/app/public` | `APP_URL` and `/storage` | public |
+| `s3` | the `AWS_BUCKET` bucket: see [S3](#amazon-s3-compatible-filesystems) | `AWS_URL` | private |
 
 The default disk is `local`, unless `FILESYSTEM_DISK` names another. Roots are in your application's [base path](configuration.md#the-base-path) unless they're absolute, and are made when the first file is written. A `FILESYSTEM_DISK` that doesn't name one of your disks stops your application from starting.
 
@@ -78,7 +82,7 @@ let url = storage::disk("public").url("avatars/taylor.jpg")?;
 <a name="adding-disks"></a>
 ### Adding Disks
 
-Add disks on the local filesystem in a config file:
+Add disks in a config file. Each is a `LocalDisk`, or, with the `s3` feature, an `S3Disk`, which `into()` makes a `DiskConfig`:
 
 ```rust
 use laravel::config::filesystems::LocalDisk;
@@ -86,17 +90,90 @@ use laravel::config::{Config, Env};
 use laravel::storage::Visibility;
 
 pub fn configure(config: &mut Config, env: &Env) {
-    config.filesystems.disks.insert("backups".into(), LocalDisk::new("/mnt/backups"));
+    config.filesystems.disks.insert("backups".into(), LocalDisk::new("/mnt/backups").into());
     config.filesystems.disks.insert(
         "media".into(),
         LocalDisk::new("storage/app/media")
             .url("https://media.example.com")
-            .visibility(Visibility::Public),
+            .visibility(Visibility::Public)
+            .into(),
     );
 }
 ```
 
-Disks kept elsewhere, such as S3, come from packages, which implement a [custom filesystem](#custom-filesystems).
+Disks kept elsewhere, such as on SFTP, come from packages, which implement a [custom filesystem](#custom-filesystems).
+
+<a name="amazon-s3-compatible-filesystems"></a>
+### Amazon S3 Compatible Filesystems
+
+Disks in buckets on Amazon S3, or on a service compatible with it such as Cloudflare R2 or MinIO, need Laravel Omega's `s3` feature:
+
+```toml
+laravel-omega = { path = "../laravel-omega", features = ["s3"] }
+```
+
+With it, your application has an `s3` disk, configured from the variables PHP Laravel's `s3` disk reads:
+
+| Variable | Is | Default |
+| --- | --- | --- |
+| `AWS_ACCESS_KEY_ID` | The access key ID | the AWS SDK's default chain |
+| `AWS_SECRET_ACCESS_KEY` | The secret access key | the AWS SDK's default chain |
+| `AWS_DEFAULT_REGION`, or `AWS_REGION` | The bucket's region, or `auto` for R2 | `us-east-1` |
+| `AWS_BUCKET` | The bucket | none |
+| `AWS_URL` | Where the bucket's files are served, such as a CDN's or a public bucket's URL | the bucket's own |
+| `AWS_ENDPOINT`, or `AWS_ENDPOINT_URL` | The endpoint, for a service other than Amazon S3 | Amazon S3 |
+| `AWS_USE_PATH_STYLE_ENDPOINT` | Whether the bucket is in the endpoint's path, as MinIO usually needs | `false` |
+
+Without an access key, credentials come from the AWS SDK's default chain: its environment variables, profile files, a web identity token, or a container's or EC2 instance's role.
+
+```ini
+FILESYSTEM_DISK=s3
+AWS_ACCESS_KEY_ID=...
+AWS_SECRET_ACCESS_KEY=...
+AWS_DEFAULT_REGION=auto
+AWS_BUCKET=media
+AWS_ENDPOINT=https://<account>.r2.cloudflarestorage.com
+```
+
+Add more buckets as disks in a config file, with `S3Disk`. Its `root` keeps a disk's files in a directory of the bucket:
+
+```rust
+use laravel::config::filesystems::S3Disk;
+use laravel::config::{Config, Env};
+use laravel::storage::Visibility;
+
+pub fn configure(config: &mut Config, env: &Env) {
+    config.filesystems.disks.insert(
+        "media".into(),
+        S3Disk::from_env(env)
+            .root("media")
+            .url("https://media.example.com")
+            .visibility(Visibility::Public)
+            .into(),
+    );
+}
+```
+
+Files larger than 16 MB, such as large uploads, are uploaded in parts, streamed from the upload's temporary file. A write that fails or is cancelled aborts its upload. Downloads and `get` read a file into memory, so serve large private files with [temporary URLs](#temporary-urls) instead.
+
+A bucket's files are public or private as the bucket is: anyone may read a public bucket's files, at their [URL](#file-urls), and a private bucket's files only through a [temporary URL](#temporary-urls). Set the disk's `visibility` to say which its bucket is. Files can have a visibility of their own only in buckets with ACLs, with `S3Disk::acl(true)`: see [File Visibility](#file-visibility).
+
+S3 has no directories: a file's path is its name, and a directory exists while files are in it. `make_directory` writes an empty marker for the directory, as PHP Laravel does, so an empty directory exists too, and `delete_directory` deletes everything under it, marker included.
+
+<a name="laravel-cloud-buckets"></a>
+### Laravel Cloud Buckets
+
+[Laravel Cloud](https://cloud.laravel.com/docs/resources/object-storage) buckets are S3-compatible, so an application with the `s3` feature uses them without any configuration. When you attach a bucket to an environment, Laravel Cloud describes it in `LARAVEL_CLOUD_DISK_CONFIG`, and each bucket becomes a disk by the disk name you gave it there, as in PHP Laravel:
+
+```rust
+let photo = storage::disk("media").get("photos/taylor.jpg").await?;
+```
+
+The bucket you mark as the default disk is the application's default disk, unless `FILESYSTEM_DISK` names another. A public bucket's disk has its public URL and is public; a private bucket's has no URL of its own and is private, so give users its files with [temporary URLs](#temporary-urls).
+
+For applications that aren't PHP, Laravel Cloud may set the AWS SDKs' variables instead, `AWS_BUCKET`, `AWS_ENDPOINT_URL`, `AWS_REGION` and the access keys, which the `s3` disk reads. They don't include a public bucket's URL: copy it from the bucket's settings into `AWS_URL`, and set `FILESYSTEM_DISK=s3` to make it the default disk.
+
+Laravel Cloud's buckets are on Cloudflare R2, which keeps visibility for the whole bucket and has no ACLs, so leave a Cloud bucket's disk without `acl`. They don't accept `.html` or `.htm` files.
 
 <a name="obtaining-disk-instances"></a>
 ## Obtaining Disk Instances
@@ -168,6 +245,21 @@ let url = storage::disk("public").url("avatars/taylor.jpg")?;
 ```
 
 Each segment of the path is encoded for the URL, so a file named `me 1.jpg` is at `.../me%201.jpg`.
+
+An S3 disk's URLs are at its `url`, when it has one, such as `AWS_URL`. Otherwise they're the bucket's own, such as `https://media.s3.us-east-1.amazonaws.com/avatars/taylor.jpg`, which only work for a public bucket. A disk's `root` is in the URL.
+
+<a name="temporary-urls"></a>
+### Temporary URLs
+
+`temporary_url` gives a URL that lets anyone who has it read a file until it expires, such as for a file on a private bucket. On an S3 disk, it's a presigned URL, which can last up to a week:
+
+```rust
+use laravel::time::ToSpan;
+
+let url = storage::disk("s3").temporary_url("invoices/1234.pdf", 5.minutes()).await?;
+```
+
+The expiration is a `Duration` or a `Span` from now, or the time it expires at, as for [temporary signed routes](urls.md#signed-urls). Disks on the local filesystem can't make temporary URLs yet: they return `storage::Error::NoTemporaryUrls`.
 
 <a name="file-metadata"></a>
 ### File Metadata
@@ -242,6 +334,8 @@ use laravel::storage::Visibility;
 storage::disk("public").set_visibility("avatars/taylor.jpg", Visibility::Private).await?;
 ```
 
+On an S3 disk, every file has the disk's visibility, which is its bucket's. Making a file the visibility it has does nothing, and making it another fails with `storage::Error::FixedVisibility`. For a bucket with ACLs, `S3Disk::acl(true)` gives each file a visibility of its own, kept in its ACL, as PHP Laravel does: files are written with the disk's visibility, and `set_visibility` changes one's. Laravel Cloud's buckets, Cloudflare R2's and Amazon S3 buckets made since April 2023 refuse ACLs.
+
 <a name="deleting-files"></a>
 ## Deleting Files
 
@@ -269,7 +363,7 @@ for path in storage::disk("local").all_files("reports").await? {
 }
 ```
 
-A directory that doesn't exist has no files. Symbolic links aren't listed, since they could lead out of the disk.
+A directory that doesn't exist has no files. Symbolic links aren't listed, since they could lead out of the disk. On an S3 disk, see [how directories work](#amazon-s3-compatible-filesystems).
 
 <a name="paths"></a>
 ## Paths
@@ -298,7 +392,7 @@ async fn avatars_can_be_uploaded(app: Application) {
 }
 ```
 
-The fake keeps the disk's URL and visibility, and its files are removed with the application. Each fake has a directory of its own, so tests running at the same time never see each other's files.
+The fake keeps the disk's URL and visibility, and its files are removed with the application. Each fake has a directory of its own, so tests running at the same time never see each other's files. A fake can replace an S3 disk too, and its [temporary URLs](#temporary-urls) are the file's URL with an `expiration` timestamp in the query, as PHP Laravel's fakes give them.
 
 The fake is a `Disk` too, so you can put files on it before a request, and read them after:
 
@@ -314,7 +408,7 @@ The fake is a `Disk` too, so you can put files on it before a request, and read 
 <a name="custom-filesystems"></a>
 ## Custom Filesystems
 
-A package adds disks kept elsewhere, such as S3, by implementing the `storage::Filesystem` trait: a few methods to read, write, list, copy and delete files by path, with `url` and `local_path` for disks that have them. `Disk` builds the rest of its API on them. Paths are already [normalized](#paths) when your filesystem gets them.
+A package adds disks kept elsewhere, such as on SFTP, by implementing the `storage::Filesystem` trait: a few methods to read, write, list, copy and delete files by path, with `url`, `temporary_url` and `local_path` for disks that have them. `Disk` builds the rest of its API on them. Paths are already [normalized](#paths) when your filesystem gets them.
 
 Add its disks in your provider's [`disks` hook](providers.md#the-disks-method), usually from a config section of the package's own:
 
@@ -323,11 +417,11 @@ use laravel::config::Config;
 use laravel::foundation::ServiceProvider;
 use laravel::storage::Disks;
 
-impl ServiceProvider for S3ServiceProvider {
+impl ServiceProvider for SftpServiceProvider {
     fn disks(&self, disks: &mut Disks, config: &Config) {
-        let s3 = config.section::<S3Config>();
+        let sftp = config.section::<SftpConfig>();
 
-        disks.add("s3", S3::new(&s3.bucket, &s3.region));
+        disks.add("sftp", Sftp::new(&sftp.host, &sftp.root));
     }
 }
 ```

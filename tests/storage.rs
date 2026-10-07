@@ -519,11 +519,11 @@ async fn packages_can_add_disks_kept_elsewhere() {
 #[test]
 fn the_default_disk_must_exist() {
     let error = Application::configure()
-        .with_env(Env::from_iter([("FILESYSTEM_DISK", "s3")]))
+        .with_env(Env::from_iter([("FILESYSTEM_DISK", "ftp")]))
         .try_create()
         .unwrap_err();
 
-    assert_eq!(error, StartupError::DefaultDisk("s3".to_owned()));
+    assert_eq!(error, StartupError::DefaultDisk("ftp".to_owned()));
 }
 
 #[tokio::test]
@@ -536,7 +536,7 @@ async fn disks_can_be_added_in_config_files() {
             config
                 .filesystems
                 .disks
-                .insert("backups".into(), LocalDisk::new("storage/backups"));
+                .insert("backups".into(), LocalDisk::new("storage/backups").into());
         })
         .create();
 
@@ -548,13 +548,13 @@ async fn disks_can_be_added_in_config_files() {
 }
 
 #[tokio::test]
-#[should_panic(expected = "The application has no `s3` disk")]
+#[should_panic(expected = "The application has no `ftp` disk")]
 async fn unknown_disks_are_a_mistake() {
     let root = TempDir::new("storage-unknown");
     let app = app(&root);
 
     app.scope(async {
-        storage::disk("s3");
+        storage::disk("ftp");
     })
     .await;
 }

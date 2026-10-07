@@ -19,6 +19,8 @@
 mod filesystem;
 mod local;
 pub(crate) mod path;
+#[cfg(feature = "s3")]
+mod s3;
 
 use std::fmt;
 use std::path::PathBuf;
@@ -33,6 +35,7 @@ use self::filesystem::DynFilesystem;
 pub use self::filesystem::{Entry, Filesystem, Kind, Metadata, Visibility};
 pub(crate) use self::local::LocalFilesystem;
 use crate::config::Config;
+use crate::config::filesystems::DiskConfig;
 use crate::context::Context;
 use crate::http::{File, UploadedFile};
 use crate::url::Expiration;
@@ -98,6 +101,10 @@ pub enum Error {
     /// disks in S3-compatible buckets can.
     #[error("The `{0}` disk can't make temporary URLs")]
     NoTemporaryUrls(String),
+    /// The disk's bucket gives every file the disk's visibility, so one
+    /// can't have another.
+    #[error("The `{0}` disk's files all have its visibility, which is its bucket's: a file can't have another")]
+    FixedVisibility(String),
 }
 
 /// A disk: where files are kept, by path, such as `avatars/taylor.jpg`.
@@ -623,9 +630,16 @@ impl Disks {
             .disks
             .iter()
             .map(|(name, disk)| {
-                let filesystem =
-                    LocalFilesystem::new(config.app.base_path.join(&disk.root), disk.visibility, disk.url.clone());
-                (name.clone(), Arc::new(filesystem) as Arc<dyn DynFilesystem>)
+                let filesystem: Arc<dyn DynFilesystem> = match disk {
+                    DiskConfig::Local(disk) => Arc::new(LocalFilesystem::new(
+                        config.app.base_path.join(&disk.root),
+                        disk.visibility,
+                        disk.url.clone(),
+                    )),
+                    #[cfg(feature = "s3")]
+                    DiskConfig::S3(disk) => Arc::new(s3::S3Filesystem::new(name, disk)),
+                };
+                (name.clone(), filesystem)
             })
             .collect();
 

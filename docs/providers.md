@@ -123,7 +123,7 @@ The `disks` hook adds [disks](filesystem.md) to the application, such as those o
 use laravel::storage::Disks;
 
 fn disks(&self, disks: &mut Disks, config: &Config) {
-    disks.add("s3", S3::new(&config.section::<S3Config>().bucket));
+    disks.add("sftp", Sftp::new(&config.section::<SftpConfig>().host));
 }
 ```
 

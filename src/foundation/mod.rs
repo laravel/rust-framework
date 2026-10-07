@@ -375,7 +375,7 @@ impl ApplicationBuilder {
         self
     }
 
-    /// Add disks, such as a package's S3 driver's, or replace those in
+    /// Add disks, such as a package's SFTP driver's, or replace those in
     /// [`config.filesystems`](crate::config::Filesystems). Runs after every
     /// service provider's [`disks`](ServiceProvider::disks) hook.
     pub fn with_disks(mut self, configure: impl FnOnce(&mut Disks, &Config) + 'static) -> Self {
