@@ -234,9 +234,20 @@ async fn hints_follow_how_elements_are_found(app: Application) {
 
     // A name inside `has` that reads as CSS still gets the hint.
     let message = failure(|| {
-        page.click(css("label").has("Plan: Pro"));
+        page.click(css("label").has("Plan *"));
     });
-    assert!(message.contains(r#"use `text("Plan: Pro")`"#), "{message}");
+    assert!(message.contains(r#"use `text("Plan *")`"#), "{message}");
+}
+
+#[laravel::test(browser, app = impatient)]
+async fn names_that_arent_valid_css_are_names(app: Application) {
+    app.visit("/form.html")
+        .fill("Notes (optional)", "Leave at the door")
+        .assert_value("Notes (optional)", "Leave at the door")
+        .press("Save (draft)")
+        .assert_see("Draft saved")
+        .within(css("form"))
+        .click(css("button").has("Draft saved"));
 }
 
 #[laravel::test(browser, app = app)]

@@ -186,15 +186,15 @@ Steps find elements by what a person would see:
 - `fill` and the other field steps look for the field with that label, then that `id` or `name`, then that placeholder.
 - Assertions such as `assert_visible` look for that text, then that `id` or `name`.
 
-A name with characters such as `#`, `.`, `[`, `:` or `>` is read as CSS, and `@name` finds the element with `data-testid="name"`. When a name meant as text has one of those characters, say so with `text`; the step's failure suggests it:
+A name with characters such as `#`, `.`, `[`, `:` or `>` is read as CSS, unless it isn't valid CSS, as with a label such as `Notes (optional)`. `@name` finds the element with `data-testid="name"`. When a name meant as text is also valid CSS, such as `Name *`, say so with `text`; the step's failure suggests it:
 
 ```rust
 use laravel::testing::browser::{css, label, role, test_id, text};
 
-page.click(text("Total: $12"))
-    .fill(label("Email"), "taylor@laravel.com")
+page.fill(label("Name *"), "Taylor")
     .click(role("tab", "Billing"))
     .click(css("form > button.primary"))
+    .assert_visible(text("* Required"))
     .assert_visible(test_id("receipt"));
 ```
 

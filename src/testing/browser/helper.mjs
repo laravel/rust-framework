@@ -245,7 +245,7 @@ function explicit(root, target) {
 }
 
 function guessed(root, name, purpose) {
-    if (isCss(name)) {
+    if (readAsCss(name)) {
         return [[`the CSS selector ${quoted(name)}`, root.locator(name)]];
     }
     if (name.startsWith("@")) {
@@ -300,7 +300,7 @@ async function describe(locator) {
 
 // For a name read as CSS, how to find it by its text instead.
 function hint(target) {
-    if (target.guess !== undefined && isCss(target.guess)) {
+    if (target.guess !== undefined && readAsCss(target.guess)) {
         return `. The name was read as CSS: use \`text(${quoted(target.guess)})\` to find it by its text`;
     }
     return (target.has ?? []).map(hint).find(Boolean) ?? "";
@@ -308,12 +308,50 @@ function hint(target) {
 
 const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
+// Names that read as CSS but that Playwright rejects as CSS, such as
+// "Body (min 10 characters)", by whether they're valid. Such a name is far
+// more likely a label or text than a broken selector, so it's looked up as one.
+const cssValidity = new Map();
+
+function readAsCss(name) {
+    return isCss(name) && cssValidity.get(name) !== false;
+}
+
+function invalidCss(error) {
+    return error.message.includes("is not a valid selector") || error.message.includes("Unexpected token");
+}
+
+// Check each name of a request's targets and scopes that reads as CSS, once.
+async function checkCss(page, { target, scope = [] }) {
+    const targets = [target, ...scope];
+    while (targets.length > 0) {
+        const next = targets.pop();
+        if (next === undefined) {
+            continue;
+        }
+        targets.push(...(next.has ?? []));
+        const name = next.guess;
+        if (name === undefined || !isCss(name) || cssValidity.has(name)) {
+            continue;
+        }
+        try {
+            await page.locator(name).count();
+            cssValidity.set(name, true);
+        } catch (error) {
+            if (!invalidCss(error)) {
+                throw error;
+            }
+            cssValidity.set(name, false);
+        }
+    }
+}
+
 // Count a locator's elements, explaining a selector that isn't valid CSS.
 async function count(locator, description, target) {
     try {
         return await locator.count();
     } catch (error) {
-        if (error.message.includes("is not a valid selector") || error.message.includes("Unexpected token")) {
+        if (invalidCss(error)) {
             throw new Failure(`${description} isn't valid CSS${hint(target)}.`);
         }
         throw error;
@@ -689,6 +727,10 @@ async function handle(line) {
         const operation = operations[request.op];
         if (!operation) {
             throw new Failure(`Unknown operation: ${request.op}`);
+        }
+        const page = pages.get(request.page)?.page;
+        if (page) {
+            await checkCss(page, request);
         }
         reply({ id: request.id, value: (await traced(request, () => operation(request))) ?? null });
     } catch (error) {

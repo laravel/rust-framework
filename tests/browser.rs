@@ -283,14 +283,8 @@ async fn explicit_targets_skip_guessing(app: Application) {
         .assert_see("Saved")
         .assert_see("Total: $12");
 
-    let message = failure(|| {
-        app.visit("/settings").click("Total: $12");
-    });
-    assert!(
-        message.contains("was read as CSS: use `text(\"Total: $12\")`"),
-        "{message}"
-    );
-
+    // Not valid CSS, so it's a name after all.
+    app.visit("/settings").click("Total: $12");
     app.visit("/settings").click(text("Total: $12"));
 }
 
