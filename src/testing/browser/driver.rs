@@ -19,6 +19,9 @@ pub(super) const HELPER: &str = include_str!("helper.mjs");
 /// How many lines of the helper's own error output a failure shows.
 const STDERR_LINES: usize = 20;
 
+/// How long a failure waits for the rest of a crashed helper's error output.
+const STDERR_DRAIN: Duration = Duration::from_secs(1);
+
 /// Why the helper couldn't do what it was asked.
 #[derive(Debug, Clone)]
 pub(super) enum Failure {
@@ -70,8 +73,8 @@ pub(super) struct Driver {
     pending: Arc<Mutex<Pending>>,
     next: AtomicU64,
     stderr: Arc<Mutex<VecDeque<String>>>,
-    // Kept so the helper isn't a zombie once it exits.
-    _child: Mutex<Child>,
+    // The helper lives as long as the test binary: it exits when stdin closes.
+    _child: Child,
 }
 
 impl std::fmt::Debug for Driver {
@@ -110,12 +113,14 @@ impl Driver {
 
         let pending = Arc::new(Mutex::new(Pending::default()));
         let lines = Arc::new(Mutex::new(VecDeque::new()));
+        // Dropped once the helper's error output ends.
+        let (stderr_open, stderr_closed) = mpsc::channel::<()>();
 
         std::thread::Builder::new()
             .name("laravel-browser-stdout".to_owned())
             .spawn({
                 let pending = Arc::clone(&pending);
-                move || read_replies(BufReader::new(stdout), &pending)
+                move || read_replies(BufReader::new(stdout), &pending, &stderr_closed)
             })
             .map_err(|error| Failure::Failed(format!("The browser helper's reader couldn't start: {error}")))?;
 
@@ -124,6 +129,7 @@ impl Driver {
             .spawn({
                 let lines = Arc::clone(&lines);
                 move || {
+                    let _open = stderr_open;
                     for line in BufReader::new(stderr).lines().map_while(Result::ok) {
                         let mut lines = lines.lock().unwrap_or_else(PoisonError::into_inner);
                         if lines.len() == STDERR_LINES {
@@ -140,7 +146,7 @@ impl Driver {
             pending,
             next: AtomicU64::new(1),
             stderr: lines,
-            _child: Mutex::new(child),
+            _child: child,
         })
     }
 
@@ -208,7 +214,10 @@ impl Driver {
     }
 }
 
-fn read_replies(stdout: impl BufRead, pending: &Mutex<Pending>) {
+/// Route the helper's replies to their requests. When its output ends, the
+/// helper has exited: wait, briefly, for the rest of its error output, which
+/// explains why, then wake every waiting request with the news.
+fn read_replies(stdout: impl BufRead, pending: &Mutex<Pending>, stderr_closed: &mpsc::Receiver<()>) {
     for line in stdout.lines().map_while(Result::ok) {
         let Ok(reply) = serde_json::from_str::<Value>(&line) else {
             continue;
@@ -228,6 +237,7 @@ fn read_replies(stdout: impl BufRead, pending: &Mutex<Pending>) {
         }
     }
 
+    let _ = stderr_closed.recv_timeout(STDERR_DRAIN);
     // Dropping the senders wakes every waiting request with the news.
     let mut pending = pending.lock().unwrap_or_else(PoisonError::into_inner);
     pending.exited = true;
@@ -242,5 +252,52 @@ pub(super) fn blocking<T>(work: impl FnOnce() -> T) -> T {
             tokio::task::block_in_place(work)
         }
         _ => work(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use super::*;
+
+    #[test]
+    fn replies_reach_their_requests_and_an_exit_reaches_the_rest() {
+        let pending = Mutex::new(Pending::default());
+        let (answered, answer) = mpsc::channel();
+        let (waiting, exit) = mpsc::channel();
+        {
+            let mut pending = pending.lock().unwrap();
+            pending.waiting.insert(1, answered);
+            pending.waiting.insert(2, waiting);
+        }
+        let (_, stderr_closed) = mpsc::channel();
+
+        let stdout = "not json\n{\"value\":\"no id\"}\n{\"id\":1,\"value\":\"done\"}\n";
+        read_replies(Cursor::new(stdout), &pending, &stderr_closed);
+
+        assert_eq!(answer.recv().unwrap().unwrap(), Value::from("done"));
+        assert!(exit.recv().is_err(), "the exit drops the sender");
+        assert!(pending.lock().unwrap().exited);
+    }
+
+    #[test]
+    fn an_exit_waits_for_the_helpers_last_error_output() {
+        let pending = Mutex::new(Pending::default());
+        let lines = Arc::new(Mutex::new(VecDeque::new()));
+        let (stderr_open, stderr_closed) = mpsc::channel::<()>();
+        let reader = std::thread::spawn({
+            let lines = Arc::clone(&lines);
+            move || {
+                let _open = stderr_open;
+                std::thread::sleep(Duration::from_millis(100));
+                lines.lock().unwrap().push_back("Error: the helper crashed".to_owned());
+            }
+        });
+
+        read_replies(Cursor::new(""), &pending, &stderr_closed);
+
+        assert_eq!(lines.lock().unwrap().len(), 1, "read once the error output ended");
+        reader.join().unwrap();
     }
 }

@@ -94,9 +94,14 @@ fn start(base_path: &Path, engine: &str, headless: bool, nextest: u32) -> Result
         let _ = BufReader::new(stdout).read_line(&mut line);
         let _ = sender.send(line);
     });
-    let line = receiver
-        .recv_timeout(STARTUP_TIMEOUT)
-        .map_err(|_| Failure::Failed(format!("The shared browser didn't start within {STARTUP_TIMEOUT:?}.")))?;
+    let Ok(line) = receiver.recv_timeout(STARTUP_TIMEOUT) else {
+        // Its browser closes with it, through Playwright's pipe.
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(Failure::Failed(format!(
+            "The shared browser didn't start within {STARTUP_TIMEOUT:?}."
+        )));
+    };
 
     let reply: Value = serde_json::from_str(&line)
         .map_err(|_| Failure::Failed("The shared browser exited before it started.".to_owned()))?;

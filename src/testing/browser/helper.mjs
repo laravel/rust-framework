@@ -741,6 +741,9 @@ async function serve([basePath, engine, headless, watched]) {
         process.exit(1);
     }
     reply({ value: server.wsEndpoint() });
+    // The test process stops reading once it has the endpoint, so a later
+    // write mustn't crash the browser every test shares.
+    process.stdout.on('error', () => {});
 
     const watching = setInterval(async () => {
         try {
