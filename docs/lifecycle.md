@@ -31,7 +31,8 @@ When the application is created, by `try_create()` in your `main` function or `c
 4. **Middleware and routes.** Every provider adds its middleware, then your `with_middleware` runs. Every provider adds its routes, then your `with_routing` runs. Both receive the final configuration.
 5. **Views, logging and exceptions.** Providers configure these systems, with the application's builder callbacks running last in each phase. The encryption key is checked before exception handling is configured.
 6. **Console commands.** Framework commands register first, followed by provider commands, then your `with_commands` callbacks. Command definitions are validated; conflicting names or aliases stop startup.
-7. **Routes are checked.** Two routes for the same method and URI, or paths that conflict, stop the application with a list of every problem.
+7. **The schedule.** Every provider's `schedule` hook runs, then your `with_schedule` callbacks. [Scheduled tasks](scheduling.md) are checked: an unknown command or an invalid time stops startup.
+8. **Routes are checked.** Two routes for the same method and URI, or paths that conflict, stop the application with a list of every problem.
 
 Because all of this happens when the application is created, it happens in every test, too. A mistake in your routes fails your test suite right away, never in the middle of a request.
 

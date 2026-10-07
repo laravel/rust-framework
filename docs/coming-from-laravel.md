@@ -105,7 +105,8 @@ PHP Laravel checks most things lazily, on the request that needs them. Laravel O
 - an invalid environment variable, such as `APP_DEBUG=maybe`;
 - two routes for the same method and URI;
 - a service that depends on a service nobody registered, or on itself;
-- an encryption key of the wrong length.
+- an encryption key of the wrong length;
+- a scheduled command that isn't registered, or a schedule time that isn't one.
 
 Since your tests create the application too, your test suite catches all of these before your users ever could.
 
@@ -272,6 +273,12 @@ See [HTTP Tests](testing.md).
 | `$this->info('Sent.')` | `console.info("Sent.")?` |
 | `$this->secret('Password?')` | `console.password("Password?").await?` |
 | `$this->anticipate('Language?', [...])` | `console.ask("Language?").autocomplete([...]).await?` |
+| `Schedule::command('emails:send')->daily()` in `routes/console.php` | `schedule.command("emails:send").daily()` in `with_schedule` |
+| `Schedule::call(fn () => ...)->everyFiveMinutes()` | `schedule.call(\|\| async { .. }).every_five_minutes()` |
+| `->dailyAt('13:00')->weekdays()->timezone('America/Chicago')` | `.daily_at("13:00").weekdays().timezone("America/Chicago")` |
+| `php artisan schedule:work` | `cargo run -- schedule:work` |
+| `php artisan schedule:run` | `cargo run -- schedule:run` |
+| `php artisan schedule:list` | `cargo run -- schedule:list` |
 | `Route::get('/', ...)` | `route.get("/", ...)`, in a route file |
 | `->name('users.show')` | Not needed: routes are identified by their handlers |
 | `route('users.show', $user)` | `laravel::url::route(users::show, user.id)?`, or `{{ route("users::show", user) }}` in a template |
@@ -514,6 +521,25 @@ Laravel Omega isn't a copy of PHP Laravel: it aims to feel like it, with the sam
 | A `trap` callback can change fields on the command directly | `self.trap(signals, callback)?` uses an owned synchronous callback; share a service or stop flag with the handler, and await cleanup there |
 | `untrap` restores previous signal handlers | Traps end with the invocation; Omega retains its OS hooks and applies the default signal action when no Omega listener remains |
 
+<a name="differs-scheduling"></a>
+### Task Scheduling
+
+| PHP Laravel | Laravel Omega |
+| --- | --- |
+| A mistake in a task, such as an unknown command, fails when it runs | The application doesn't start |
+| A daily task in an hour that clocks skip doesn't run that day, and one in an hour they repeat runs twice | It runs once: [later by the skipped hour, or the first time](scheduling.md#time-zones) |
+| `schedule:work` starts a `schedule:run` process every minute, and waits for running ones when it stops | Each minute's tasks run in-process, each in an application context of its own; on stopping, running tasks get until `SERVER_SHUTDOWN_TIMEOUT` |
+| `runInBackground()` starts a process, which `schedule:run` doesn't wait for | `run_in_background()` runs the task alongside the minute's others, and `schedule:run` waits for it |
+| `withoutOverlapping()` locks through the cache, across processes, and `onOneServer()` across servers | `without_overlapping()` works within one process; locks across processes and servers will follow the cache |
+| `lastDayOfMonth()` uses the day of the month the schedule is defined in | `last_day_of_month()` uses cron's `L`: the last day of each month |
+| `days(1, 3)` takes day numbers, and `weeklyOn(1, '8:00')` a number | `days([Weekday::Monday, ..])` and `weekly_on(Weekday::Monday, "8:00")` take `Weekday`s |
+| `sendOutputTo`, `appendOutputTo`, `emailOutputTo` and `storeOutput` keep a command's output | Not yet: a scheduled command's output is discarded |
+| `before`, `after`, `onSuccess`, `onFailure`, the ping hooks and `ScheduledTask*` events | Not yet: failures are reported through the exception handler |
+| Tasks skip in maintenance mode unless `evenInMaintenanceMode()` | There's no maintenance mode yet |
+| `everySecond()` to `everyThirtySeconds()` | Not yet: tasks run at most once a minute |
+| `Schedule::job`, `exec`, groups, `everyOddHour`, `everyTwoHours` and similar, `twiceMonthly`, `quarterlyOn`, `yearlyOn` | Not yet; most of these are a `cron` expression away |
+| `schedule:test`, `schedule:interrupt`, `schedule:pause`, `schedule:resume` and `schedule:clear-cache` | Not yet |
+
 <a name="differs-services"></a>
 ### Services, `once` and Testing
 
@@ -528,4 +554,4 @@ Laravel Omega isn't a copy of PHP Laravel: it aims to feel like it, with the sam
 <a name="what-isnt-here-yet"></a>
 ## What Isn't Here Yet
 
-Laravel Omega is young, and a few things you'll reach for aren't here yet: Eloquent and the database, the rest of the validation rule catalog, queues, the scheduler, authentication and more. The [documentation index](README.md#whats-next) keeps the list. You can use Rust crates for these areas in the meantime, integrating them through services and middleware.
+Laravel Omega is young, and a few things you'll reach for aren't here yet: Eloquent and the database, the rest of the validation rule catalog, queues, authentication and more. The [documentation index](README.md#whats-next) keeps the list. You can use Rust crates for these areas in the meantime, integrating them through services and middleware.

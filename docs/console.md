@@ -14,6 +14,7 @@
     - [Logging](#logging)
 - [Listing Routes](#listing-routes)
 - [Generating an Encryption Key](#generating-an-encryption-key)
+- [Running Scheduled Tasks](#running-scheduled-tasks)
 - [Serving the Application Yourself](#serving-the-application-yourself)
 
 <a name="introduction"></a>
@@ -700,6 +701,19 @@ cargo run -- key:generate
 ```
 
 If a key is already set, the command refuses to replace it, since everything encrypted with the old key, such as your users' sessions, would become unreadable. If you really mean to, pass `--force`. To print a new key without writing it anywhere, pass `--show`.
+
+<a name="running-scheduled-tasks"></a>
+## Running Scheduled Tasks
+
+Three commands run and inspect the application's [scheduled tasks](scheduling.md):
+
+| Command | What it does |
+| --- | --- |
+| `schedule:work` | Runs tasks as they come due, each minute, until Ctrl+C or `SIGTERM`. |
+| `schedule:run` | Runs the tasks due this minute, once, for cron to start every minute. |
+| `schedule:list` | Lists the tasks, their cron expressions and when they're next due. |
+
+Scheduled commands run through the same runner as any other, each in a fresh application context, without interaction. See [Task Scheduling](scheduling.md).
 
 <a name="serving-the-application-yourself"></a>
 ## Serving the Application Yourself

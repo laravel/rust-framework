@@ -13,6 +13,7 @@
 - [Available Assertions](#available-assertions)
 - [Testing Errors](#testing-errors)
 - [Testing Events](#testing-events)
+- [Testing the Schedule](#testing-the-schedule)
 - [Time Travel](#time-travel)
 - [Testing Without Requests](#testing-without-requests)
 - [Configuring Your Tests](#configuring-your-tests)
@@ -312,6 +313,23 @@ async fn placing_an_order_dispatches_an_event(app: laravel::Application) {
 ```
 
 The fake belongs to this application and covers its requests, commands and application scopes. Keep its handle alive while exercising the application; dropping it restores dispatch. Use `.only::<T>()` to select event types, and `dispatched::<T>()` to inspect their original payloads. See [Testing Events](events.md#testing-events) for assertions, nested fakes and background dispatch behavior.
+
+<a name="testing-the-schedule"></a>
+## Testing the Schedule
+
+Travel to a time, then assert which [scheduled tasks](scheduling.md) are due:
+
+```rust
+#[laravel::test]
+async fn reports_go_out_on_monday_mornings(app: laravel::Application) -> laravel::Result<()> {
+    app.travel_to(civil::date(2026, 10, 5).at(8, 0, 0, 0).in_tz("UTC")?);
+
+    app.schedule().assert_due("reports:send").assert_not_due("backups:run");
+    Ok(())
+}
+```
+
+Run `schedule:run` with `app.command(..)` to run the due tasks themselves. See [Testing the Schedule](scheduling.md#testing-the-schedule).
 
 <a name="time-travel"></a>
 ## Time Travel
