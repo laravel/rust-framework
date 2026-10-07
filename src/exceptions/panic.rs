@@ -22,7 +22,7 @@ struct Panicked {
 }
 
 /// Remember where panics happen, keeping whatever the process already does
-/// with them, such as printing them.
+/// with them, such as printing them, until a logger takes over.
 pub(crate) fn capture_locations() {
     static INSTALLED: Once = Once::new();
 
@@ -37,7 +37,10 @@ pub(crate) fn capture_locations() {
                 };
                 LATEST.with(|latest| *latest.borrow_mut() = Some(panicked));
             }
-            previous(info);
+            // With a logger installed, a panic is a log record, not lines on stderr.
+            if !crate::foundation::report_panic(info) {
+                previous(info);
+            }
         }));
     });
 }

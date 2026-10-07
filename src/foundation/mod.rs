@@ -14,6 +14,7 @@ use std::sync::Arc;
 pub(crate) use self::boot::Boot;
 pub use self::boot::BootResult;
 use self::kernel::Kernel;
+pub(crate) use self::logging::panic::report as report_panic;
 pub use self::logging::{LogGuard, LogLayers, LoggingError};
 pub use self::provider::{Providers, ServiceProvider};
 pub(crate) use self::shutdown::{Background, Shutdown};
