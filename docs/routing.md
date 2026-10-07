@@ -207,6 +207,8 @@ Redirect::route(users::show, user.id)
 
 This means there's nothing to keep in sync: when a route's URI changes, every link to it follows, and if you rename or remove its handler, every link to it fails to compile. Templates name the handler's path, such as `{{ route("users::show", user) }}`, as `route:list` prints it. See [URL Generation](urls.md) for the details.
 
+A handler's path is the one Rust gives its type, with [`std::any::type_name`](https://doc.rust-lang.org/std/any/fn.type_name.html). It's the module path you wrote, but Rust doesn't promise its exact form across compiler versions. Code that names a handler itself never depends on it; template names, `route:list` and [Wayfinder](wayfinder.md)'s file layout do, and would change together if it ever did.
+
 <a name="route-groups"></a>
 ## Route Groups
 

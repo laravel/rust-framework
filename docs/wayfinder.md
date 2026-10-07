@@ -137,7 +137,7 @@ Each module of handlers gets a file at its path, as `route:list` names it, and e
 | `app::http::handlers::users::show` | `import { show } from '@/actions/app/http/handlers/users'` |
 | `app::http::handlers::forms::submit_validation` | `import { submitValidation } from '@/actions/app/http/handlers/forms'` |
 
-Each file also has a default export of all its actions. A handler named after a reserved word, such as `delete`, is exported as `deleteMethod`, and is `delete` in the default export.
+The path is the handler's, as Rust names its type: see [Routes Are Identified by Their Handlers](routing.md#routes-are-identified-by-their-handlers). Each file also has a default export of all its actions. A handler named after a reserved word, such as `delete`, is exported as `deleteMethod`, and is `delete` in the default export.
 
 Some routes have no action:
 
