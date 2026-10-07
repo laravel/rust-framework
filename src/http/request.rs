@@ -1000,8 +1000,7 @@ fn matches_type(accept: &str, kind: &str) -> bool {
     let (accept_type, accept_subtype) = accept.split_once('/').unwrap_or((accept, ""));
     let (kind_type, kind_subtype) = kind.split_once('/').unwrap_or((kind, ""));
 
-    (accept_subtype == "*" && accept_type == kind_type)
-        || (accept_type == kind_type && kind_subtype.ends_with(&format!("+{accept_subtype}")))
+    accept_type == kind_type && (accept_subtype == "*" || kind_subtype.ends_with(&format!("+{accept_subtype}")))
 }
 
 /// A value as input: a JSON object, or nothing.

@@ -110,12 +110,12 @@ impl Rule {
                     .with("min", min.to_string())
                     .with("max", max.to_string())
             }),
-            Self::MinDigits(min) => {
-                (!digits().is_some_and(|n| n >= *min)).then(|| Message::new("min_digits").with("min", min.to_string()))
-            }
-            Self::MaxDigits(max) => {
-                (!digits().is_some_and(|n| n <= *max)).then(|| Message::new("max_digits").with("max", max.to_string()))
-            }
+            Self::MinDigits(min) => digits()
+                .is_none_or(|n| n < *min)
+                .then(|| Message::new("min_digits").with("min", min.to_string())),
+            Self::MaxDigits(max) => digits()
+                .is_none_or(|n| n > *max)
+                .then(|| Message::new("max_digits").with("max", max.to_string())),
             Self::OneOf(values) => (!choice(values)).then(|| Message::new("one_of").with("values", values.join(", "))),
             Self::NotOneOf(values) => {
                 choice(values).then(|| Message::new("not_one_of").with("values", values.join(", ")))
