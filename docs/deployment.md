@@ -29,10 +29,10 @@ In your environment's deployment settings, build the frontend assets and the bin
 npm ci --audit false && npm run build && cargo build --release
 ```
 
-Then start the binary, which Cargo names after the `[package]` in your `Cargo.toml`:
+There's no start command to set. Cloud deploys the release binary, which Cargo names after the `[package]` in your `Cargo.toml`, to `/var/www/bin`, and starts it from your application's directory, `/var/www/html`. Started without a command, the binary serves the application. The `target` directory isn't deployed, so commands you add yourself, such as background processes, use the binary's path:
 
 ```shell
-./target/release/my-app
+/var/www/bin/my-app schedule:work
 ```
 
 This builds the application without [SSR](inertia.md), which also needs its Node server running beside the application.
