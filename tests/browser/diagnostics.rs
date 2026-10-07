@@ -147,6 +147,28 @@ fn traces_can_be_kept_or_not_recorded() {
     assert!(artifacts("diagnostics::untraced").join("failure.png").is_file());
 }
 
+#[test]
+fn popups_the_page_opens_close_with_its_window() {
+    if !browsers_run() {
+        return;
+    }
+
+    let traced = || {
+        configure()
+            .with_config(|config, _| config.browser.trace = Trace::On)
+            .create()
+    };
+    run("diagnostics::popup", traced, |app| async move {
+        let page = app.visit("/popup.html");
+        page.click("Open elements");
+        // Time for the popup to open before the window closes.
+        page.script::<()>("new Promise((resolve) => setTimeout(resolve, 500))");
+    });
+
+    // The window closed, so its trace was saved, though a popup was open.
+    assert!(artifacts("diagnostics::popup").join("trace-1.zip").is_file());
+}
+
 #[laravel::test(browser, app = app)]
 async fn pausing_needs_the_browsers_window(app: Application) {
     let message = failure(|| {

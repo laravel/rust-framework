@@ -57,3 +57,13 @@ async fn pages_without_inertia_or_visits_say_so(app: Application) {
         "{message}"
     );
 }
+
+#[laravel::test(browser, app = app)]
+async fn pages_closing_mid_visit_leave_the_browser_running(app: Application) {
+    for _ in 0..5 {
+        let page = app.visit("/inertia.html");
+        page.press("Reload stats");
+    }
+
+    app.visit("/inertia.html").assert_see("Stats: 1");
+}

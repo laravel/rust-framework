@@ -171,6 +171,7 @@ function track(page, window, baseURL) {
     });
     page.on('response', (response) => record(entry, response));
     entries.set(page, entry);
+    window.tabs.add(entry);
     const id = nextPage++;
     pages.set(id, entry);
     return id;
@@ -219,7 +220,7 @@ function record(entry, response) {
             url: response.url(),
             status: response.status(),
             request: Object.fromEntries(Object.entries(headers).filter(([name]) => name.startsWith('x-inertia'))),
-            response: await response.allHeaders(),
+            response: await response.allHeaders().catch(() => ({})),
             page: response.status() === 409 ? null : await response.json().catch(() => null),
         }))(),
     );
@@ -514,7 +515,7 @@ const operations = {
         if (trace) {
             await context.tracing.start({ title, screenshots: true, snapshots: true, sources: true });
         }
-        return track(await context.newPage(), { context, trace }, baseURL);
+        return track(await context.newPage(), { context, trace, tabs: new Set() }, baseURL);
     },
 
     async tab({ page: id, baseURL }) {
@@ -522,18 +523,29 @@ const operations = {
         return track(await window.context.newPage(), window, baseURL);
     },
 
-    // A tab closes its window once it's the last, saving the window's trace.
+    // A tab closes its window once it's the window's last tab, saving its
+    // trace. Pages the app opened itself, such as popups, close with it.
     async close({ page: id }) {
         const closing = pages.get(id);
+        if (!closing) {
+            return;
+        }
         pages.delete(id);
-        if (closing) {
-            const { context, trace } = closing.window;
+        const { window } = closing;
+        window.tabs.delete(closing);
+        // Decided before anything is awaited, so only one close is the last.
+        const last = window.tabs.size === 0;
+        try {
             await closing.page.close();
-            if (context.pages().length === 0) {
-                if (trace) {
-                    await context.tracing.stop({ path: trace });
+        } finally {
+            if (last) {
+                try {
+                    if (window.trace) {
+                        await window.context.tracing.stop({ path: window.trace });
+                    }
+                } finally {
+                    await window.context.close();
                 }
-                await context.close();
             }
         }
     },
@@ -740,6 +752,12 @@ async function serve([basePath, engine, headless, watched]) {
         }
     }, 500);
 }
+
+// A promise nothing waits for, such as a response read as its page closes,
+// mustn't take the helper, and every test after it, down with it.
+process.on('unhandledRejection', (error) => {
+    console.error(`Unhandled: ${error?.stack ?? error}`);
+});
 
 if (process.argv[1] === 'serve') {
     await serve(process.argv.slice(2));
