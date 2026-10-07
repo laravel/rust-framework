@@ -1,11 +1,14 @@
 //! Five-field cron expressions, evaluated in a time zone.
 //!
-//! Matching local times become instants by two rules, as in Vixie cron:
+//! Matching local times become instants by two rules. Like Vixie cron, they
+//! treat fixed-time and interval expressions differently:
 //!
 //! - A fixed-time expression, whose minute and hour fields both name
 //!   values, runs once per matching local time. In a repeated hour it runs
-//!   at the first occurrence; in a skipped hour it runs that much later,
-//!   so `30 2 * * *` runs at 03:30 on the day clocks jump from 02:00 to 03:00.
+//!   at the first occurrence. In a skipped hour it runs later by the gap's
+//!   length, as Jiff's compatible disambiguation resolves the time, so
+//!   `30 2 * * *` runs at 03:30 on the day clocks jump from 02:00 to 03:00.
+//!   Vixie cron would run it right after the jump, at 03:00.
 //! - Any other expression, such as `*/5 * * * *` or `30 * * * *`, is an
 //!   interval: it runs at every real minute whose local time matches, twice
 //!   through a repeated hour and never in a skipped one.

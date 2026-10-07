@@ -169,9 +169,9 @@ Tasks run in your application's timezone, `APP_TIMEZONE`, unless they say otherw
 schedule.command("reports:send").daily_at("9:00").timezone("America/Chicago");
 ```
 
-Where daylight saving time applies, two rules decide what runs, as in Vixie cron:
+Where daylight saving time applies, tasks fall into two kinds, as in Vixie cron, though skipped times are handled differently:
 
-- **A task at a fixed time**, whose minute and hour are both given, such as `daily_at("2:30")`, runs once a day. When clocks go back and a time happens twice, it runs the first time. When clocks go forward past it, it runs that much later: on the night New York skips from 2:00 to 3:00, a 2:30 task runs at 3:30.
+- **A task at a fixed time**, whose minute and hour are both given, such as `daily_at("2:30")`, runs once a day. When clocks go back and a time happens twice, it runs the first time. When clocks go forward past it, it runs that much later: on the night New York skips from 2:00 to 3:00, a 2:30 task runs at 3:30, the way Jiff resolves a time in the gap. Vixie cron would run it at 3:00, right after the jump.
 - **Every other task**, such as `every_five_minutes()` or `hourly_at(30)`, runs at the real minutes that match: twice through a repeated hour, since those minutes happen twice, and not at all through a skipped hour, since those never happen.
 
 So a daily task is never skipped or doubled, and an hourly one keeps running every hour. You may still prefer to schedule tasks outside the hours when clocks change, or in `UTC`.
