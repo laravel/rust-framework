@@ -9,6 +9,10 @@
     - [Query Strings](#query-strings)
     - [Methods and Forms](#methods-and-forms)
 - [What Is Generated](#what-is-generated)
+- [Page Types](#page-types)
+    - [How Pages Are Learned](#how-pages-are-learned)
+    - [What the Types Say](#what-the-types-say)
+    - [Type-Checking in CI](#type-checking-in-ci)
 
 <a name="introduction"></a>
 ## Introduction
@@ -50,10 +54,10 @@ The actions go in `resources/js/actions`, and the small runtime they share in `r
 <a name="generating-as-the-server-starts"></a>
 ### Generating as the Server Starts
 
-Your routes only change when your application is compiled again, so the server can write the actions itself when it starts. Turn this on with `generate_on_serve`, as the application skeleton does:
+Your routes only change when your application is compiled again, so the server can write the actions itself when it starts. Turn this on with `generate`, as the application skeleton does. It also [learns your pages' types](#page-types):
 
 ```rust
-config.wayfinder.generate_on_serve = true;
+config.wayfinder.generate = true;
 ```
 
 In [debug mode](configuration.md#debug-mode), `serve` then writes the actions before it starts listening. They always match the routes being served, and Vite picks up the changed files as you restart the server. A file that can't be written is reported as a warning, without stopping the server. Outside of debug mode, `serve` never writes files.
@@ -146,3 +150,89 @@ Some routes have no action:
 - Two handlers whose names are the same in camelCase, such as `show_user` and `showUser`: the command warns about them.
 
 URLs are relative to your site's root, so they work wherever the application is served. A route with a [domain](routing.md#domain-routing) gets a URL without a scheme, such as `//acme.example.com/users/1`, which the browser completes with the page's scheme. In the browser, it keeps the page's port as `url::route` keeps the request's, such as `//acme.localhost:8000/users/1` in development. During server-side rendering, there's no page to take a port from.
+
+<a name="page-types"></a>
+## Page Types
+
+Wayfinder also types the props of each [Inertia](inertia.md) page, so your frontend knows exactly what a handler passes it. Derive `Type` alongside `Serialize` on the types your props use, and render pages as you always do:
+
+```rust
+use laravel::inertia::{self, Inertia, Response};
+use laravel::prelude::*;
+use serde::Serialize;
+
+#[derive(Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct Order {
+    pub id: u32,
+    pub number: String,
+    pub status: OrderStatus,
+    pub shipped_at: Option<laravel::time::Timestamp>,
+}
+
+#[derive(Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum OrderStatus {
+    Pending,
+    Shipped,
+}
+
+pub async fn show(inertia: Inertia, orders: Inject<Orders>, Params(id): Params<u64>) -> laravel::Result<Response> {
+    let order = orders.find(id).await?.or_abort(404)?;
+
+    Ok(inertia.render("Orders/Show", props! {
+        "order" => order,
+        "items" => inertia::defer(move || async move { load_items(id).await }),
+    }))
+}
+```
+
+Each page's props are then a type in the `Inertia.Pages` namespace, named after its component. There's nothing to import:
+
+```vue
+<script setup lang="ts">
+const props = defineProps<Inertia.Pages.Orders.Show>();
+
+props.order.status; // 'pending' | 'shipped'
+props.items; // Item[] | undefined: deferred, so missing at first
+</script>
+```
+
+```tsx
+export default function Show({ order, items }: Inertia.Pages.Orders.Show) {
+    // ...
+}
+```
+
+The types your props use are named by their Rust module, such as `app.models.Order`, and the [shared props](inertia.md#shared-data) are `Inertia.SharedProps`, which Inertia's `usePage().props` knows too. The `Type` derive finds what it needs through the prelude, so import `laravel::prelude::*` where you derive it.
+
+<a name="how-pages-are-learned"></a>
+### How Pages Are Learned
+
+A handler's props aren't known until the page renders, so that's when Wayfinder learns them. With `generate` on, every page that renders in [debug mode](configuration.md#debug-mode) records its props' types under `storage/framework/wayfinder`, and `resources/js/wayfinder/types.ts` is updated from every page recorded. Visit a page as you work on it, and its types are current; your tests render the same pages, so running them learns every page they visit.
+
+Pages are recorded by handler and component. `wayfinder:generate` forgets the pages of handlers that no longer have a route; delete `storage/framework/wayfinder` to forget the rest, such as a component a handler no longer renders.
+
+<a name="what-the-types-say"></a>
+### What the Types Say
+
+- Props follow their types' `serde` attributes: renamed fields, skipped fields, `skip_serializing_if`, flattening and every enum representation.
+- Deferred and optional props may be missing, as they are on the first render.
+- Dotted keys such as `"auth.user"` are nested objects, as Inertia sends them.
+- A value whose type doesn't derive `Type`, such as a third-party struct, is `unknown`. So are the fields of a props struct passed to `render` without `props!`: only `props!` sees each value's type.
+- A component rendered by several handlers with different props is either one's props.
+- Numbers are `number`. With [`preserve_big_integers`](inertia.md#large-integers), 64-bit integers are `number | bigint`, as integers beyond JavaScript's safe range arrive as `BigInt`s. A float that's `NaN` arrives as `null`, which its type leaves out.
+- A `serde_json::Value` is `Inertia.JsonValue`.
+
+<a name="type-checking-in-ci"></a>
+### Type-Checking in CI
+
+The learned pages aren't committed: like the actions, `resources/js/wayfinder` is generated. In CI, run your tests before checking your frontend's types, so every page your tests visit is typed:
+
+```bash
+cargo test
+cargo run -- wayfinder:generate
+npm run types:check
+```
+
+A page your tests never render has no type, so a component that uses `Inertia.Pages` for it fails to type-check: a reminder to test it.

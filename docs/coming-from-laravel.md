@@ -497,7 +497,8 @@ Laravel Omega isn't a copy of PHP Laravel: it aims to feel like it, with the sam
 | Wayfinder generates actions and named routes (`@/routes`) | Actions only, since routes are identified by their handlers |
 | Wayfinder inserts parameter values as they are | They're percent-encoded, as `url::route` encodes them |
 | Wayfinder exports a controller method with several URIs as an object of actions, keyed by URI | A handler with several URIs has no action, as `url::route` can't link to it |
-| Wayfinder regenerates through a Vite plugin | The server regenerates as it starts, with `generate_on_serve` |
+| Wayfinder regenerates through a Vite plugin | The server regenerates as it starts, with `generate` |
+| Wayfinder types pages by analyzing controllers | Pages are typed as they render, in debug mode and tests |
 
 <a name="differs-console"></a>
 ### The Console

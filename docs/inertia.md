@@ -98,7 +98,7 @@ struct ShowProps {
 inertia.render("Users/Show", ShowProps { user, can_edit: true })
 ```
 
-A struct documents exactly what each page receives, which pairs nicely with the page component's TypeScript types.
+A struct documents exactly what each page receives. With `props!`, [Wayfinder](wayfinder.md#page-types) writes the page component's TypeScript types for you.
 
 <a name="lazy-deferred-and-other-props"></a>
 ### Lazy, Deferred and Other Props
