@@ -367,3 +367,21 @@ async fn checking_leaves_the_learned_pages_alone() {
 
     assert_eq!(records(), learned);
 }
+
+#[tokio::test]
+async fn big_integers_are_typed_as_they_arrive() {
+    let dir = TempDir::new("page-types");
+    let app = app(&dir, true, |route| {
+        route.get("/counts", |inertia: Inertia| async move {
+            inertia
+                .render("Counts", props! { "views" => 1_u64, "likes" => 1_u32 })
+                .preserve_big_integers(true)
+        });
+    });
+
+    app.get("/counts").await.assert_ok();
+
+    let types = types(&dir).unwrap();
+    assert!(types.contains("views: number | bigint,"), "{types}");
+    assert!(types.contains("likes: number,"), "{types}");
+}
