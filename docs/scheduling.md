@@ -271,7 +271,7 @@ Running scheduled tasks every minute. Press Ctrl+C to stop.
 <a name="stopping-gracefully"></a>
 ### Stopping Gracefully
 
-On Ctrl+C or `SIGTERM`, `schedule:work` stops starting tasks and gives running ones time to finish, as the server does for requests in progress. It waits up to `SERVER_SHUTDOWN_TIMEOUT` seconds, 20 by default, for running tasks and [background events](events.md#background-dispatch), then cancels what's left and exits. Keep that below your process manager's grace period.
+On Ctrl+C or `SIGTERM`, `schedule:work` starts no more tasks, including the rest of the current minute's, and gives running ones time to finish, as the server does for requests in progress. It waits up to `SERVER_SHUTDOWN_TIMEOUT` seconds, 20 by default, for running tasks and [background events](events.md#background-dispatch), then cancels what's left and exits. A second Ctrl+C or `SIGTERM` cancels running tasks and exits at once. Keep the timeout below your process manager's grace period.
 
 <a name="running-on-laravel-cloud"></a>
 ### Running on Laravel Cloud

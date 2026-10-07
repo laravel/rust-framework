@@ -77,11 +77,14 @@ pub(super) fn minute_of(now: &Zoned) -> Zoned {
 }
 
 /// Run the tasks due in a minute, in the order they were scheduled: each
-/// after the one before finishes, unless it runs in the background. Returns
-/// once every task has finished.
+/// after the one before finishes, unless it runs in the background. Once
+/// stopping begins, no more start. Returns once every task has finished.
 pub(super) async fn run_due(app: Application, minute: Zoned, reports: Reports) {
     let mut background = JoinSet::new();
     for (index, task) in app.schedule().tasks().iter().enumerate() {
+        if app.shared().shutdown.is_stopping() {
+            break;
+        }
         if !task.is_due(&minute) {
             continue;
         }
@@ -155,7 +158,8 @@ async fn attempt(app: Application, index: usize, minute: Zoned, reports: Reports
 }
 
 /// Run the due tasks each minute until stopped, then give running tasks
-/// until the grace period is over to finish.
+/// until the grace period is over to finish, or until `force` resolves, as
+/// at a second signal.
 ///
 /// Each minute's tasks run in a task of their own, so a long task doesn't
 /// hold up the next minute. Waking is computed from the clock each time,
@@ -165,6 +169,7 @@ pub(super) async fn work<S, F>(
     app: &Application,
     console: &mut Console,
     stop: impl Future<Output = ()>,
+    force: impl Future<Output = ()>,
     grace: Duration,
     mut sleep_until: S,
 ) -> io::Result<()>
@@ -225,9 +230,14 @@ where
         shutdown.background_finished().await;
         Ok::<_, io::Error>(())
     };
-    let finished = tokio::time::timeout(grace, finishing).await;
+    let mut force = std::pin::pin!(force);
+    let finished = tokio::select! {
+        biased;
+        () = &mut force => None,
+        finished = tokio::time::timeout(grace, finishing) => Some(finished),
+    };
 
-    if finished.is_err() {
+    if !matches!(finished, Some(Ok(_))) {
         shutdown.cut_off();
         minutes.shutdown().await;
     }
@@ -235,14 +245,15 @@ where
         report.write(console)?;
     }
     match finished {
-        Ok(result) => {
+        Some(Ok(result)) => {
             result?;
             console.info("Stopped.")
         }
-        Err(_) => console.warn(format!(
+        Some(Err(_)) => console.warn(format!(
             "Stopped with tasks still running after {}: they were cancelled",
             seconds(grace)
         )),
+        None => console.warn("Stopped at a second signal: running tasks were cancelled"),
     }
 }
 
@@ -307,18 +318,18 @@ mod tests {
                         let calls = Arc::clone(&calls);
                         let enough = Arc::clone(&enough);
                         move |schedule, _| {
-                            schedule
-                                .call(move || {
-                                    let calls = Arc::clone(&calls);
-                                    let enough = Arc::clone(&enough);
-                                    async move {
-                                        if calls.fetch_add(1, Ordering::SeqCst) + 1 == 4 {
-                                            enough.notify_one();
-                                        }
+                            // Stop once both tasks have run for every minute up to 14:33.
+                            let count = move || {
+                                let calls = Arc::clone(&calls);
+                                let enough = Arc::clone(&enough);
+                                async move {
+                                    if calls.fetch_add(1, Ordering::SeqCst) + 1 == 6 {
+                                        enough.notify_one();
                                     }
-                                })
-                                .name("every-minute");
-                            schedule.call(|| async {}).every_two_minutes().name("every-two-minutes");
+                                }
+                            };
+                            schedule.call(count.clone()).name("every-minute");
+                            schedule.call(count).every_two_minutes().name("every-two-minutes");
                         }
                     })
                     .create();
@@ -348,13 +359,14 @@ mod tests {
                     &app,
                     &mut console,
                     enough.notified(),
+                    std::future::pending(),
                     Duration::from_secs(5),
                     sleep,
                 ))
                 .await
                 .unwrap();
 
-                assert_eq!(calls.load(Ordering::SeqCst), 4);
+                assert_eq!(calls.load(Ordering::SeqCst), 6);
                 let waits = waits.lock().unwrap();
                 assert!(waits.iter().all(|wait| wait.as_second() % 60 == 0), "{waits:?}");
                 assert_eq!(waits.first(), Some(&at("2026-10-07T14:30:00Z")));
@@ -379,12 +391,141 @@ mod tests {
         });
     }
 
+    #[test]
+    fn stopping_starts_none_of_the_minutes_remaining_tasks() {
+        within_seconds(10, || {
+            runtime().block_on(async {
+                let entered = Arc::new(Notify::new());
+                let started = Arc::new(Mutex::new(Vec::new()));
+                let app = Application::configure()
+                    .with_env(Env::default())
+                    .with_schedule({
+                        let entered = Arc::clone(&entered);
+                        let started = Arc::clone(&started);
+                        move |schedule, _| {
+                            let first = Arc::clone(&started);
+                            schedule
+                                .call(move || {
+                                    let entered = Arc::clone(&entered);
+                                    let started = Arc::clone(&first);
+                                    async move {
+                                        started.lock().unwrap().push("first");
+                                        entered.notify_one();
+                                        tokio::time::sleep(Duration::from_millis(200)).await;
+                                    }
+                                })
+                                .name("first");
+                            schedule
+                                .call(move || {
+                                    let started = Arc::clone(&started);
+                                    async move { started.lock().unwrap().push("second") }
+                                })
+                                .name("second");
+                        }
+                    })
+                    .create();
+                app.travel_to(at("2026-10-07T14:29:59Z"));
+                let sleep = {
+                    let app = app.clone();
+                    move |until: Timestamp| {
+                        let app = app.clone();
+                        async move {
+                            if until > at("2026-10-07T14:30:00Z") {
+                                return std::future::pending().await;
+                            }
+                            app.travel_to(until);
+                        }
+                    }
+                };
+
+                let mut console = Console::captured();
+                let stop = entered.notified();
+                app.scope(work(
+                    &app,
+                    &mut console,
+                    stop,
+                    std::future::pending(),
+                    Duration::from_secs(5),
+                    sleep,
+                ))
+                .await
+                .unwrap();
+
+                assert_eq!(*started.lock().unwrap(), ["first"]);
+                let (_, errors) = console.into_output();
+                assert!(errors.contains("[first] finished in"), "{errors}");
+                assert!(!errors.contains("[second]"), "{errors}");
+            });
+        });
+    }
+
     struct Dropped(Arc<AtomicUsize>);
 
     impl Drop for Dropped {
         fn drop(&mut self) {
             self.0.fetch_add(1, Ordering::SeqCst);
         }
+    }
+
+    #[test]
+    fn a_second_signal_cancels_running_tasks_without_waiting_for_the_deadline() {
+        within_seconds(10, || {
+            runtime().block_on(async {
+                let (entered, entering) = tokio::sync::watch::channel(false);
+                let dropped = Arc::new(AtomicUsize::new(0));
+                let app = Application::configure()
+                    .with_env(Env::default())
+                    .with_schedule({
+                        let dropped = Arc::clone(&dropped);
+                        move |schedule, _| {
+                            schedule
+                                .call(move || {
+                                    let dropped = Dropped(Arc::clone(&dropped));
+                                    entered.send_replace(true);
+                                    async move {
+                                        std::future::pending::<()>().await;
+                                        drop(dropped);
+                                    }
+                                })
+                                .name("stuck");
+                        }
+                    })
+                    .create();
+                app.travel_to(at("2026-10-07T14:29:59Z"));
+                let sleep = {
+                    let app = app.clone();
+                    move |until: Timestamp| {
+                        let app = app.clone();
+                        async move {
+                            if until > at("2026-10-07T14:30:00Z") {
+                                return std::future::pending().await;
+                            }
+                            app.travel_to(until);
+                        }
+                    }
+                };
+                let signaled = |delay: u64| {
+                    let mut entering = entering.clone();
+                    async move {
+                        let _ = entering.wait_for(|entered| *entered).await;
+                        tokio::time::sleep(Duration::from_millis(delay)).await;
+                    }
+                };
+
+                let mut console = Console::captured();
+                let grace = Duration::from_secs(60);
+                app.scope(work(&app, &mut console, signaled(0), signaled(50), grace, sleep))
+                    .await
+                    .unwrap();
+
+                assert_eq!(dropped.load(Ordering::SeqCst), 1);
+                let (_, errors) = console.into_output();
+                assert!(
+                    errors.ends_with("Stopped at a second signal: running tasks were cancelled\n"),
+                    "{errors}"
+                );
+            });
+        });
     }
 
     #[test]
@@ -448,7 +589,9 @@ mod tests {
                     } else {
                         Duration::from_millis(100)
                     };
-                    app.scope(work(&app, &mut console, stop, grace, sleep)).await.unwrap();
+                    app.scope(work(&app, &mut console, stop, std::future::pending(), grace, sleep))
+                        .await
+                        .unwrap();
 
                     // Finished or cancelled, the task's future is gone.
                     assert_eq!(dropped.load(Ordering::SeqCst), 1);

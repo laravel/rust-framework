@@ -41,22 +41,25 @@ pub(super) struct ScheduleWork;
 #[crate::console::command]
 impl ScheduleWork {
     async fn handle(self, app: &Application, console: &mut Console) -> crate::Result<()> {
-        let (stop, stopping) = watch::channel(false);
+        // The first signal stops gracefully; a second stops at once.
+        let (sent, received) = watch::channel(0u32);
         #[cfg(unix)]
         let signals = [Signal::Interrupt, Signal::Terminate];
         #[cfg(not(unix))]
         let signals = [Signal::Interrupt];
         self.trap(signals, move |_| {
-            stop.send_replace(true);
+            sent.send_modify(|count| *count += 1);
         })?;
 
         console.info("Running scheduled tasks every minute. Press Ctrl+C to stop.")?;
-        let stopped = async move {
-            let mut stopping = stopping;
-            let _ = stopping.wait_for(|stopped| *stopped).await;
+        let signaled = |times: u32| {
+            let mut received = received.clone();
+            async move {
+                let _ = received.wait_for(|count| *count >= times).await;
+            }
         };
         let grace = app.config().server.shutdown_timeout;
-        runner::work(app, console, stopped, grace, runner::sleep_until).await?;
+        runner::work(app, console, signaled(1), signaled(2), grace, runner::sleep_until).await?;
         Ok(())
     }
 }

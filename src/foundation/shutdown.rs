@@ -72,6 +72,11 @@ impl Shutdown {
         }
     }
 
+    /// Whether stopping has begun.
+    pub(crate) fn is_stopping(&self) -> bool {
+        *self.stage.borrow() >= Stage::Stopping
+    }
+
     /// Begin to stop.
     pub(crate) fn begin(&self) {
         self.stage.send_if_modified(|stage| advance(stage, Stage::Stopping));
