@@ -226,108 +226,147 @@ impl Page {
             tab: Arc::new(tab),
             scope: Vec::new(),
         };
-        page.step("goto", json!({ "url": url }));
+        page.step("goto", &format!("open_tab {url:?}"), json!({ "url": url }));
         page
     }
 
     /// Go to another URL in this tab.
     #[track_caller]
     pub fn navigate(&self, url: &str) -> &Self {
-        self.step("goto", json!({ "url": url }))
+        self.step("goto", &format!("navigate {url:?}"), json!({ "url": url }))
     }
 
     /// Go back, as the browser's back button does.
     #[track_caller]
     pub fn back(&self) -> &Self {
-        self.step("back", json!({}))
+        self.step("back", "back", json!({}))
     }
 
     /// Go forward, as the browser's forward button does.
     #[track_caller]
     pub fn forward(&self) -> &Self {
-        self.step("forward", json!({}))
+        self.step("forward", "forward", json!({}))
     }
 
     /// Reload the page.
     #[track_caller]
     pub fn refresh(&self) -> &Self {
-        self.step("reload", json!({}))
+        self.step("reload", "refresh", json!({}))
     }
 
     /// Click an element: a button or link with this text, by default.
     #[track_caller]
     pub fn click(&self, target: impl Into<Target>) -> &Self {
-        self.step("click", json!({ "target": target.into().json() }))
+        let target = target.into();
+        self.step("click", &format!("click {target}"), json!({ "target": target.json() }))
     }
 
     /// Press a button with this text, by default.
     #[track_caller]
     pub fn press(&self, button: impl Into<Target>) -> &Self {
-        self.step("press", json!({ "target": button.into().json() }))
+        let button = button.into();
+        self.step("press", &format!("press {button}"), json!({ "target": button.json() }))
     }
 
     /// Move the mouse over an element, as `click` finds it.
     #[track_caller]
     pub fn hover(&self, target: impl Into<Target>) -> &Self {
-        self.step("hover", json!({ "target": target.into().json() }))
+        let target = target.into();
+        self.step("hover", &format!("hover {target}"), json!({ "target": target.json() }))
     }
 
     /// Type into a field, replacing its value.
     #[track_caller]
     pub fn fill(&self, field: impl Into<Target>, value: &str) -> &Self {
-        self.step("fill", json!({ "target": field.into().json(), "value": value }))
+        let field = field.into();
+        self.step(
+            "fill",
+            &format!("fill {field} {value:?}"),
+            json!({ "target": field.json(), "value": value }),
+        )
     }
 
     /// Empty a field.
     #[track_caller]
     pub fn clear(&self, field: impl Into<Target>) -> &Self {
-        self.fill(field, "")
+        let field = field.into();
+        self.step(
+            "fill",
+            &format!("clear {field}"),
+            json!({ "target": field.json(), "value": "" }),
+        )
     }
 
     /// Choose an option of a select, by its value or its text.
     #[track_caller]
     pub fn select(&self, field: impl Into<Target>, option: &str) -> &Self {
-        self.step("select", json!({ "target": field.into().json(), "option": option }))
+        let field = field.into();
+        self.step(
+            "select",
+            &format!("select {field} {option:?}"),
+            json!({ "target": field.json(), "option": option }),
+        )
     }
 
     /// Check a checkbox.
     #[track_caller]
     pub fn check(&self, field: impl Into<Target>) -> &Self {
-        self.step("check", json!({ "target": field.into().json(), "checked": true }))
+        let field = field.into();
+        self.step(
+            "check",
+            &format!("check {field}"),
+            json!({ "target": field.json(), "checked": true }),
+        )
     }
 
     /// Uncheck a checkbox.
     #[track_caller]
     pub fn uncheck(&self, field: impl Into<Target>) -> &Self {
-        self.step("check", json!({ "target": field.into().json(), "checked": false }))
+        let field = field.into();
+        self.step(
+            "check",
+            &format!("uncheck {field}"),
+            json!({ "target": field.json(), "checked": false }),
+        )
     }
 
     /// Choose a radio button: the one in the group `name` with this value,
     /// or labelled with it.
     #[track_caller]
     pub fn radio(&self, name: &str, value: &str) -> &Self {
-        self.step("radio", json!({ "name": name, "value": value }))
+        self.step(
+            "radio",
+            &format!("radio {name:?} {value:?}"),
+            json!({ "name": name, "value": value }),
+        )
     }
 
     /// Choose a file for a file input. The path is relative to the
     /// application's base path.
     #[track_caller]
     pub fn attach(&self, field: impl Into<Target>, path: impl AsRef<Path>) -> &Self {
+        let (field, path) = (field.into(), path.as_ref());
+        let title = format!("attach {field} {:?}", path.display().to_string());
         let path = self.tab.test.base_path.join(path);
-        self.step("attach", json!({ "target": field.into().json(), "files": [path] }))
+        self.step("attach", &title, json!({ "target": field.json(), "files": [path] }))
     }
 
     /// Press keys in a field, such as `"Enter"` or `"Control+A"`, as
     /// Playwright names them.
     #[track_caller]
     pub fn keys(&self, field: impl Into<Target>, keys: &str) -> &Self {
-        self.step("keys", json!({ "target": field.into().json(), "keys": keys }))
+        let field = field.into();
+        self.step(
+            "keys",
+            &format!("keys {field} {keys:?}"),
+            json!({ "target": field.json(), "keys": keys }),
+        )
     }
 
     /// Assert the page shows this text, exactly, waiting for it to appear.
     #[track_caller]
     pub fn assert_see(&self, text: &str) -> &Self {
-        self.expect("see", json!({ "text": text }), |_| {
+        self.expect("see", &format!("assert_see {text:?}"), json!({ "text": text }), |_| {
             format!("Expected to see {text:?}{}, but it didn't appear", self.scoped())
         })
     }
@@ -335,101 +374,136 @@ impl Page {
     /// Assert the page doesn't show this text, waiting for it to disappear.
     #[track_caller]
     pub fn assert_dont_see(&self, text: &str) -> &Self {
-        self.expect("dontSee", json!({ "text": text }), |_| {
-            format!(
-                "Expected not to see {text:?}{}, but it was still visible",
-                self.scoped()
-            )
-        })
+        self.expect(
+            "dontSee",
+            &format!("assert_dont_see {text:?}"),
+            json!({ "text": text }),
+            |_| {
+                format!(
+                    "Expected not to see {text:?}{}, but it was still visible",
+                    self.scoped()
+                )
+            },
+        )
     }
 
     /// Assert an element is visible, waiting for it to appear.
     #[track_caller]
     pub fn assert_visible(&self, target: impl Into<Target>) -> &Self {
         let target = target.into();
-        self.expect("visible", json!({ "target": target.json() }), |_| {
-            format!("Expected {target}{} to be visible, but it wasn't", self.scoped())
-        })
+        self.expect(
+            "visible",
+            &format!("assert_visible {target}"),
+            json!({ "target": target.json() }),
+            |_| format!("Expected {target}{} to be visible, but it wasn't", self.scoped()),
+        )
     }
 
     /// Assert no element like this is visible, waiting for it to disappear.
     #[track_caller]
     pub fn assert_missing(&self, target: impl Into<Target>) -> &Self {
         let target = target.into();
-        self.expect("missing", json!({ "target": target.json() }), |_| {
-            format!("Expected {target}{} to be missing, but it was visible", self.scoped())
-        })
+        self.expect(
+            "missing",
+            &format!("assert_missing {target}"),
+            json!({ "target": target.json() }),
+            |_| format!("Expected {target}{} to be missing, but it was visible", self.scoped()),
+        )
     }
 
     /// Assert how many elements like this are visible.
     #[track_caller]
     pub fn assert_count(&self, target: impl Into<Target>, count: usize) -> &Self {
         let target = target.into();
-        self.expect("count", json!({ "target": target.json(), "count": count }), |actual| {
-            format!("Expected {count} of {target}{}, but there were {actual}", self.scoped())
-        })
+        self.expect(
+            "count",
+            &format!("assert_count {target} {count}"),
+            json!({ "target": target.json(), "count": count }),
+            |actual| format!("Expected {count} of {target}{}, but there were {actual}", self.scoped()),
+        )
     }
 
     /// Assert a field's value.
     #[track_caller]
     pub fn assert_value(&self, field: impl Into<Target>, value: &str) -> &Self {
         let field = field.into();
-        self.expect("value", json!({ "target": field.json(), "value": value }), |actual| {
-            format!("Expected {field} to have the value {value:?}, but it had {actual}")
-        })
+        self.expect(
+            "value",
+            &format!("assert_value {field} {value:?}"),
+            json!({ "target": field.json(), "value": value }),
+            |actual| format!("Expected {field} to have the value {value:?}, but it had {actual}"),
+        )
     }
 
     /// Assert a checkbox or radio button is checked.
     #[track_caller]
     pub fn assert_checked(&self, field: impl Into<Target>) -> &Self {
         let field = field.into();
-        self.expect("checked", json!({ "target": field.json(), "checked": true }), |_| {
-            format!("Expected {field} to be checked, but it wasn't")
-        })
+        self.expect(
+            "checked",
+            &format!("assert_checked {field}"),
+            json!({ "target": field.json(), "checked": true }),
+            |_| format!("Expected {field} to be checked, but it wasn't"),
+        )
     }
 
     /// Assert a checkbox or radio button isn't checked.
     #[track_caller]
     pub fn assert_not_checked(&self, field: impl Into<Target>) -> &Self {
         let field = field.into();
-        self.expect("checked", json!({ "target": field.json(), "checked": false }), |_| {
-            format!("Expected {field} not to be checked, but it was")
-        })
+        self.expect(
+            "checked",
+            &format!("assert_not_checked {field}"),
+            json!({ "target": field.json(), "checked": false }),
+            |_| format!("Expected {field} not to be checked, but it was"),
+        )
     }
 
     /// Assert a button or field is enabled.
     #[track_caller]
     pub fn assert_enabled(&self, target: impl Into<Target>) -> &Self {
         let target = target.into();
-        self.expect("enabled", json!({ "target": target.json(), "enabled": true }), |_| {
-            format!("Expected {target} to be enabled, but it was disabled")
-        })
+        self.expect(
+            "enabled",
+            &format!("assert_enabled {target}"),
+            json!({ "target": target.json(), "enabled": true }),
+            |_| format!("Expected {target} to be enabled, but it was disabled"),
+        )
     }
 
     /// Assert a button or field is disabled.
     #[track_caller]
     pub fn assert_disabled(&self, target: impl Into<Target>) -> &Self {
         let target = target.into();
-        self.expect("enabled", json!({ "target": target.json(), "enabled": false }), |_| {
-            format!("Expected {target} to be disabled, but it was enabled")
-        })
+        self.expect(
+            "enabled",
+            &format!("assert_disabled {target}"),
+            json!({ "target": target.json(), "enabled": false }),
+            |_| format!("Expected {target} to be disabled, but it was enabled"),
+        )
     }
 
     /// Assert the page's URL, absolute or relative to the application's,
     /// waiting for a navigation in progress.
     #[track_caller]
     pub fn assert_url_is(&self, url: &str) -> &Self {
-        self.expect("url", json!({ "url": url }), |actual| {
-            format!("Expected the page's URL to be {url:?}, but it was {actual}")
-        })
+        self.expect(
+            "url",
+            &format!("assert_url_is {url:?}"),
+            json!({ "url": url }),
+            |actual| format!("Expected the page's URL to be {url:?}, but it was {actual}"),
+        )
     }
 
     /// Assert the page's path, such as `/orders/1`.
     #[track_caller]
     pub fn assert_path_is(&self, path: &str) -> &Self {
-        self.expect("path", json!({ "path": path }), |actual| {
-            format!("Expected the page's path to be {path:?}, but it was {actual}")
-        })
+        self.expect(
+            "path",
+            &format!("assert_path_is {path:?}"),
+            json!({ "path": path }),
+            |actual| format!("Expected the page's path to be {path:?}, but it was {actual}"),
+        )
     }
 
     /// Assert the page is the route a handler handles, with these
@@ -457,25 +531,34 @@ impl Page {
     /// Assert a value in the page's query string.
     #[track_caller]
     pub fn assert_query_string_has(&self, name: &str, value: &str) -> &Self {
-        self.expect("query", json!({ "name": name, "value": value }), |actual| {
-            format!("Expected the query string's {name:?} to be {value:?}, but it was {actual}")
-        })
+        self.expect(
+            "query",
+            &format!("assert_query_string_has {name:?} {value:?}"),
+            json!({ "name": name, "value": value }),
+            |actual| format!("Expected the query string's {name:?} to be {value:?}, but it was {actual}"),
+        )
     }
 
     /// Assert the page's query string doesn't have a value.
     #[track_caller]
     pub fn assert_query_string_missing(&self, name: &str) -> &Self {
-        self.expect("queryMissing", json!({ "name": name }), |actual| {
-            format!("Expected the query string not to have {name:?}, but it was {actual}")
-        })
+        self.expect(
+            "queryMissing",
+            &format!("assert_query_string_missing {name:?}"),
+            json!({ "name": name }),
+            |actual| format!("Expected the query string not to have {name:?}, but it was {actual}"),
+        )
     }
 
     /// Assert the page's title.
     #[track_caller]
     pub fn assert_title(&self, title: &str) -> &Self {
-        self.expect("title", json!({ "title": title }), |actual| {
-            format!("Expected the page's title to be {title:?}, but it was {actual}")
-        })
+        self.expect(
+            "title",
+            &format!("assert_title {title:?}"),
+            json!({ "title": title }),
+            |actual| format!("Expected the page's title to be {title:?}, but it was {actual}"),
+        )
     }
 
     /// The page's URL.
@@ -566,8 +649,8 @@ impl Page {
 
     /// Run a step, then check the page had no JavaScript errors.
     #[track_caller]
-    fn step(&self, op: &str, mut arguments: Value) -> &Self {
-        locate(&mut arguments, op);
+    fn step(&self, op: &str, title: &str, mut arguments: Value) -> &Self {
+        locate(&mut arguments, title);
         // Inertia visits are counted from the last action.
         arguments["action"] = true.into();
         arguments["scope"] = self.scope_json();
@@ -579,8 +662,14 @@ impl Page {
 
     /// Run an assertion, failing with the message for the value it found.
     #[track_caller]
-    fn expect(&self, assertion: &str, mut arguments: Value, message: impl FnOnce(&Value) -> String) -> &Self {
-        locate(&mut arguments, &format!("assert {assertion}"));
+    fn expect(
+        &self,
+        assertion: &str,
+        title: &str,
+        mut arguments: Value,
+        message: impl FnOnce(&Value) -> String,
+    ) -> &Self {
+        locate(&mut arguments, title);
         arguments["assertion"] = assertion.into();
         arguments["scope"] = self.scope_json();
         arguments["timeout"] = millis(self.tab.test.timeout).into();
@@ -658,7 +747,7 @@ impl Page {
         // Known before it loads, so it's closed even if loading fails.
         let id = *self.tab.id.get_or_init(|| id);
         let mut goto = json!({ "url": url, "timeout": millis(test.timeout) });
-        locate(&mut goto, "visit");
+        locate(&mut goto, &format!("visit {url:?}"));
         self.call("goto", goto);
         self.check_javascript();
         id
@@ -715,24 +804,14 @@ impl Page {
 /// How long the inspector may keep a test paused.
 const PAUSE_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// Mark where the test took a step, for its trace: the test's line, and
-/// what the step did.
+/// Mark where the test took a step, for its trace and messages: the test's
+/// line, and the step as the test wrote it, such as `uncheck "Remember me"`.
 #[track_caller]
-fn locate(arguments: &mut Value, step: &str) {
+fn locate(arguments: &mut Value, title: &str) {
     let at = std::panic::Location::caller();
     // Absolute, so the trace viewer can show the test's source.
     let file = std::env::current_dir().map_or_else(|_| at.file().into(), |directory| directory.join(at.file()));
     arguments["at"] = json!({ "file": file, "line": at.line(), "column": at.column() });
-
-    let mut title = step.to_owned();
-    if let Some(target) = arguments.get("target") {
-        let _ = write!(title, " {}", Target::from_json(target.clone()));
-    }
-    for key in ["text", "value", "option", "keys", "url", "path", "title", "name"] {
-        if let Some(value) = arguments.get(key).and_then(Value::as_str) {
-            let _ = write!(title, " {value:?}");
-        }
-    }
     arguments["step"] = title.into();
 }
 

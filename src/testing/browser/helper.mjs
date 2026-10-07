@@ -340,10 +340,10 @@ async function describe(locator) {
 
 // For a name read as CSS, how to find it by its text instead.
 function hint(target) {
-    if (target.guess === undefined || !isCss(target.guess)) {
-        return '';
+    if (target.guess !== undefined && isCss(target.guess)) {
+        return `. The name was read as CSS: use \`text(${quoted(target.guess)})\` to find it by its text`;
     }
-    return `. The name was read as CSS: use \`text(${quoted(target.guess)})\` to find it by its text`;
+    return target.has ? hint(target.has) : '';
 }
 
 const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
@@ -621,7 +621,7 @@ const operations = {
             [`the radio button ${quoted(name)} with the value ${quoted(value)}`, scope.locator(`input[type=radio]${attribute('name', name)}${attribute('value', value)}`)],
             [`the radio button labelled ${quoted(value)}`, scope.getByRole('radio', { name: value, exact: true })],
         ];
-        await (await find(scope, { guess: name }, 'field', request.timeout, ways)).check();
+        await (await find(scope, {}, 'field', request.timeout, ways)).check();
     },
 
     async attach(request) {
@@ -675,10 +675,12 @@ const operations = {
         return Promise.all(since());
     },
 
+    // The scope is found inside the retried check, so finding it and the
+    // assertion share one deadline.
     async assert(request) {
         const page = entry(request.page).page;
-        const scope = await root(request);
-        return eventually(() => assertions[request.assertion](page, scope, request), request.timeout);
+        const check = async () => assertions[request.assertion](page, await root({ ...request, timeout: 0 }), request);
+        return eventually(check, request.timeout);
     },
 };
 

@@ -1,5 +1,7 @@
 //! The steps pages take: navigation, interaction and assertions.
 
+use std::time::{Duration, Instant};
+
 use laravel::Application;
 use laravel::testing::browser::{VisitsPages, css, label, role, test_id};
 
@@ -181,4 +183,55 @@ async fn tabs_share_storage_but_visits_dont(app: Application) {
     page.open_tab("/storage.html").assert_see("Theme: dark");
     page.assert_see("Theme: dark");
     app.visit("/storage.html").assert_see("Theme: none");
+}
+
+/// An application whose steps wait one second, to time a failure.
+fn patient() -> Application {
+    super::configure()
+        .with_config(|config, _| config.browser.timeout = Duration::from_secs(1))
+        .create()
+}
+
+#[laravel::test(browser, app = patient)]
+async fn scoped_assertions_wait_once(app: Application) {
+    let page = app.visit("/late.html");
+    page.assert_see("Waiting");
+
+    // The scope appears after 800ms; the text never does.
+    let started = Instant::now();
+    let message = failure(|| {
+        page.within(css("#late")).assert_see("Never");
+    });
+
+    assert!(
+        message.contains(r##"Expected to see "Never" within css("#late"), but it didn't appear within 1s."##),
+        "{message}"
+    );
+    // Finding the scope and the assertion share one deadline.
+    assert!(
+        started.elapsed() < Duration::from_millis(1500),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[laravel::test(browser, app = impatient)]
+async fn hints_follow_how_elements_are_found(app: Application) {
+    let page = app.visit("/form.html");
+
+    // Radio groups are found by their name as a value, not read as CSS.
+    let message = failure(|| {
+        page.radio("options[size]", "huge");
+    });
+    assert!(
+        message.contains(r#"the radio button "options[size]" with the value "huge""#),
+        "{message}"
+    );
+    assert!(!message.contains("read as CSS"), "{message}");
+
+    // A name inside `has` that reads as CSS still gets the hint.
+    let message = failure(|| {
+        page.click(css("label").has("Plan: Pro"));
+    });
+    assert!(message.contains(r#"use `text("Plan: Pro")`"#), "{message}");
 }

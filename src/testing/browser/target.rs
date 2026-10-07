@@ -38,10 +38,6 @@ impl Target {
     pub(super) fn json(&self) -> &Value {
         &self.0
     }
-
-    pub(super) fn from_json(json: Value) -> Self {
-        Self(json)
-    }
 }
 
 impl From<&str> for Target {

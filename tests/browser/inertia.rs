@@ -67,3 +67,26 @@ async fn pages_closing_mid_visit_leave_the_browser_running(app: Application) {
 
     app.visit("/inertia.html").assert_see("Stats: 1");
 }
+
+#[laravel::test(browser, app = impatient)]
+async fn messages_name_the_step_as_the_test_wrote_it(app: Application) {
+    let page = app.visit("/form.html");
+
+    page.uncheck("Subscribe");
+    let message = failure(|| {
+        let _ = page.inertia_visit();
+    });
+    assert!(
+        message.contains(r#"uncheck "Subscribe" started no Inertia visit"#),
+        "{message}"
+    );
+
+    page.radio("size", "large");
+    let message = failure(|| {
+        let _ = page.inertia_visit();
+    });
+    assert!(
+        message.contains(r#"radio "size" "large" started no Inertia visit"#),
+        "{message}"
+    );
+}

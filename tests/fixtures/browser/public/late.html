@@ -1,0 +1,15 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width"></head>
+<body>
+<p>Waiting</p>
+<script>
+    setTimeout(() => {
+        const section = document.createElement('section');
+        section.id = 'late';
+        section.textContent = 'Arrived';
+        document.body.append(section);
+    }, 800);
+</script>
+</body>
+</html>
