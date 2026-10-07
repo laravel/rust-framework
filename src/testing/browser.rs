@@ -61,7 +61,7 @@ use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Once, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use axum::extract::{Request, State};
 use axum::middleware::Next;
@@ -88,8 +88,8 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
 /// Visiting pages of the application in a browser. Import it to call
 /// [`visit`](VisitsPages::visit) in a `#[laravel::test(browser)]` test.
 pub trait VisitsPages {
-    /// A page of the application, in a new browser window with cookies and
-    /// storage of its own. The URL is relative to the application's, or
+    /// Visit a page of the application, in a new browser window with cookies
+    /// and storage of its own. The URL is relative to the application's, or
     /// absolute.
     ///
     /// The page opens at its first step, so options such as
@@ -108,10 +108,10 @@ impl VisitsPages for Application {
     #[track_caller]
     fn visit(&self, url: &str) -> Page {
         let Ok(test) = TEST.try_with(Arc::clone) else {
-            panic!("visiting pages needs a browser test: mark it `#[laravel::test(browser)]`");
+            panic!("`visit` can only be used in a browser test: mark it `#[laravel::test(browser)]`");
         };
         if self.config().app.url != test.origin {
-            panic!("visit pages of the application the test received, which the browser can reach");
+            panic!("`visit` can only be used on the application the test received, which the browser can reach");
         }
         test.serve();
         Page::new(test, url)
@@ -161,12 +161,7 @@ impl BrowserTest {
     /// The time the test stopped the application's clock at, in
     /// milliseconds since the epoch, or `None` for the system's time.
     fn stopped_at(&self) -> Option<u64> {
-        let since_epoch = self
-            .application
-            .clock()
-            .stopped_at()?
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()?;
+        let since_epoch = self.application.clock().stopped_at()?.duration_since(UNIX_EPOCH).ok()?;
         Some(millis(since_epoch))
     }
 
@@ -256,7 +251,6 @@ async fn record(State(errors): State<Arc<Errors>>, mut request: Request, next: N
 /// behind, or the assets were never built.
 #[track_caller]
 fn check_vite(config: &Config) {
-    // Where the application's pages look for their assets.
     let vite = crate::view::assets(config);
     let hot = vite.hot_file_path();
     let Ok(url) = std::fs::read_to_string(hot) else {
@@ -265,7 +259,7 @@ fn check_vite(config: &Config) {
             .any(|extension| config.app.base_path.join(format!("vite.config.{extension}")).exists());
         if uses_vite && !vite.manifest_path().exists() {
             panic!(
-                "There are no assets for pages to load: build them with `npm run build`, or start Vite with `npm run dev`."
+                "There are no assets for pages to load: build them with `npm run build`, or start Vite with `npm run dev`"
             );
         }
         return;
@@ -273,7 +267,7 @@ fn check_vite(config: &Config) {
     let url = url.trim();
     if !answers(url) {
         panic!(
-            "Vite isn't running at {url}, which {} says it is: start it with `npm run dev`, or delete that file to use the built assets.",
+            "Vite isn't running at {url}, which {} says it is: start it with `npm run dev`, or delete that file to use the built assets",
             hot.display()
         );
     }

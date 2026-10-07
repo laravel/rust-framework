@@ -4,7 +4,6 @@
 //! Static pages they visit are in `tests/fixtures/browser/public`.
 
 mod diagnostics;
-#[cfg(feature = "inertia")]
 mod inertia;
 mod pages;
 
@@ -19,14 +18,16 @@ use laravel::crypt::{Cipher, Encrypter};
 use laravel::foundation::ApplicationBuilder;
 use laravel::http::middleware::ValidateSignature;
 use laravel::http::sse::{Event, EventStream};
-use laravel::http::{Html, StatusCode};
+use laravel::http::{Html, Json, StatusCode};
 use laravel::routing::Router;
 use laravel::stream::{self, StreamExt};
-use laravel::testing::browser::{VisitsPages, css, text};
+use laravel::testing::browser::{__run, VisitsPages, css, text};
 use laravel::time::Timestamp;
-use laravel::{Application, Request};
+use laravel::time::tz::TimeZone;
+use laravel::{Application, Redirect, Request, Response};
+use serde_json::{Value, json};
 
-pub(crate) fn configure() -> ApplicationBuilder {
+fn configure() -> ApplicationBuilder {
     Application::configure()
         .with_env(Env::from_iter([("APP_ENV", "testing"), ("APP_DEBUG", "true")]))
         .with_config(|config, _| {
@@ -62,19 +63,19 @@ pub(crate) fn configure() -> ApplicationBuilder {
         })
 }
 
-pub(crate) fn app() -> Application {
+fn app() -> Application {
     configure().create()
 }
 
 /// An application that keeps the trace of every browser window.
-pub(crate) fn traced() -> Application {
+fn traced() -> Application {
     configure()
         .with_config(|config, _| config.browser.trace = Trace::On)
         .create()
 }
 
 /// An application whose browser steps give up quickly, for tests of failures.
-pub(crate) fn impatient() -> Application {
+fn impatient() -> Application {
     configure()
         .with_config(|config, _| config.browser.timeout = Duration::from_millis(300))
         .create()
@@ -82,7 +83,7 @@ pub(crate) fn impatient() -> Application {
 
 fn page(body: &str) -> Html {
     Html::raw(format!(
-        r#"<!doctype html><html><head><meta name="viewport" content="width=device-width"></head><body>{body}</body></html>"#
+        r#"<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width"></head><body>{body}</body></html>"#
     ))
 }
 
@@ -190,8 +191,8 @@ async fn checkout() -> laravel::Result<Html> {
 }
 
 /// The partial reload `inertia.html` makes, as an Inertia page answers it.
-async fn dashboard() -> laravel::http::Json<serde_json::Value> {
-    laravel::http::Json(serde_json::json!({
+async fn dashboard() -> Json<Value> {
+    Json(json!({
         "component": "Dashboard",
         "props": { "stats": 2 },
         "url": "/inertia.html",
@@ -200,21 +201,21 @@ async fn dashboard() -> laravel::http::Json<serde_json::Value> {
 }
 
 /// A form post, redirected to the page, as Laravel answers one.
-async fn save_dashboard() -> laravel::Redirect {
-    laravel::Redirect::to("/dashboard")
+async fn save_dashboard() -> Redirect {
+    Redirect::to("/dashboard")
 }
 
 /// A redirect to a URL with a fragment, as inertia-omega answers an Inertia
 /// request for one: a 409 the client follows with a visit.
-async fn comments() -> laravel::Response {
-    laravel::Response::new((StatusCode::CONFLICT, [("x-inertia-redirect", "/dashboard#comments")]))
+async fn comments() -> Response {
+    Response::new((StatusCode::CONFLICT, [("x-inertia-redirect", "/dashboard#comments")]))
 }
 
 /// An external redirect, as inertia-omega answers an Inertia request for one:
 /// a 409 with the absolute location.
-async fn leave() -> laravel::Response {
+async fn leave() -> Response {
     let location = laravel::url::to("/elements.html");
-    laravel::Response::new((StatusCode::CONFLICT, [("x-inertia-location", location)]))
+    Response::new((StatusCode::CONFLICT, [("x-inertia-location", location)]))
 }
 
 /// A page that reports an error, with its cause, and still renders.
@@ -223,17 +224,17 @@ async fn syncing() -> Html {
     page("<p>Synced</p>")
 }
 
-pub(crate) async fn order(request: Request) -> String {
+async fn order(request: Request) -> String {
     format!("Order {}", request.route("order").unwrap_or_default())
 }
 
 /// The message a step panicked with.
-pub(crate) fn failure(step: impl FnOnce()) -> String {
+fn failure(step: impl FnOnce()) -> String {
     panic_message(&*std::panic::catch_unwind(AssertUnwindSafe(step)).expect_err("the step should fail"))
 }
 
 /// A panic's message, as `panic!` formatted it.
-pub(crate) fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
+fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
     panic
         .downcast_ref::<String>()
         .cloned()
@@ -283,9 +284,7 @@ async fn the_browsers_clock_follows_the_tests(app: Application) {
     page.click("Show the year").assert_see("Year 2031");
 
     app.travel_back();
-    let year = laravel::time::Timestamp::now()
-        .to_zoned(laravel::time::tz::TimeZone::UTC)
-        .year();
+    let year = Timestamp::now().to_zoned(TimeZone::UTC).year();
     page.click("Show the year").assert_see(&format!("Year {year}"));
 }
 
@@ -300,9 +299,7 @@ async fn tabs_of_a_window_share_its_clock(app: Application) {
 
     // The window's clock moved through `other`, so `page` must move it back.
     app.travel_back();
-    let year = laravel::time::Timestamp::now()
-        .to_zoned(laravel::time::tz::TimeZone::UTC)
-        .year();
+    let year = Timestamp::now().to_zoned(TimeZone::UTC).year();
     page.click("Show the year").assert_see(&format!("Year {year}"));
 }
 
@@ -355,7 +352,7 @@ async fn tests_end_while_pages_hold_streams_open(app: Application) {
 #[test]
 fn a_failing_factory_leaves_later_applications_alone() {
     let failed = std::panic::catch_unwind(|| {
-        laravel::testing::browser::__run("factory_test", || panic!("the factory failed"), |_app| async {});
+        __run("factory_test", || panic!("the factory failed"), |_app| async {});
     });
 
     assert!(failed.is_err());

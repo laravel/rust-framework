@@ -1,10 +1,9 @@
 //! Pages, and the steps tests take on them.
 
 use std::fmt::Write as _;
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
@@ -40,7 +39,7 @@ use crate::url::RouteParams;
 /// application's answers. Allow them with
 /// [`allow_javascript_errors`](Page::allow_javascript_errors).
 #[derive(Debug)]
-#[must_use = "a page opens at its first step"]
+#[must_use = "a page does nothing unless a step opens it"]
 pub struct Page {
     tab: Arc<Tab>,
     /// The elements steps are scoped to, by `within`, outermost first.
@@ -68,7 +67,7 @@ struct Settings {
     trace: Option<PathBuf>,
     /// Where the first step goes.
     url: String,
-    /// The browser window's, for the helper.
+    /// The browser window's options, for the helper.
     options: Map<String, Value>,
     allow_javascript_errors: bool,
     /// Text of `console.error` lines to allow.
@@ -94,12 +93,20 @@ impl Page {
     }
 
     /// Open the page as on a phone: a small, touch screen.
+    ///
+    /// # Panics
+    ///
+    /// Panics after the page's first step, which opens it.
     #[track_caller]
     pub fn on_mobile(self) -> Self {
         self.option("on_mobile", "device", "mobile".into())
     }
 
     /// Open the page as on a laptop's large screen.
+    ///
+    /// # Panics
+    ///
+    /// Panics after the page's first step, which opens it.
     #[track_caller]
     pub fn on_desktop(self) -> Self {
         self.option("on_desktop", "device", "desktop".into())
@@ -108,24 +115,40 @@ impl Page {
     /// Open the page as on a device Playwright knows, by its name, such as
     /// `"iPhone 15"`, `"Pixel 7"` or `"iPad Pro 11"`: its screen, user agent
     /// and touch.
+    ///
+    /// # Panics
+    ///
+    /// Panics after the page's first step, which opens it.
     #[track_caller]
     pub fn on_device(self, name: &str) -> Self {
         self.option("on_device", "device", name.into())
     }
 
     /// Open the page in a window of this size, in CSS pixels.
+    ///
+    /// # Panics
+    ///
+    /// Panics after the page's first step, which opens it.
     #[track_caller]
     pub fn with_viewport(self, width: u32, height: u32) -> Self {
         self.option("with_viewport", "viewport", json!({ "width": width, "height": height }))
     }
 
     /// Open the page preferring a dark color scheme, as `prefers-color-scheme` reads.
+    ///
+    /// # Panics
+    ///
+    /// Panics after the page's first step, which opens it.
     #[track_caller]
     pub fn in_dark_mode(self) -> Self {
         self.option("in_dark_mode", "colorScheme", "dark".into())
     }
 
     /// Open the page preferring a light color scheme.
+    ///
+    /// # Panics
+    ///
+    /// Panics after the page's first step, which opens it.
     #[track_caller]
     pub fn in_light_mode(self) -> Self {
         self.option("in_light_mode", "colorScheme", "light".into())
@@ -133,6 +156,10 @@ impl Page {
 
     /// Open the page with the browser in this locale, such as `"fr-FR"`:
     /// `navigator.language`, `Accept-Language` and number and date formats.
+    ///
+    /// # Panics
+    ///
+    /// Panics after the page's first step, which opens it.
     #[track_caller]
     pub fn with_locale(self, locale: &str) -> Self {
         self.option("with_locale", "locale", locale.into())
@@ -140,12 +167,20 @@ impl Page {
 
     /// Open the page with the browser in this timezone, such as
     /// `"America/Chicago"`.
+    ///
+    /// # Panics
+    ///
+    /// Panics after the page's first step, which opens it.
     #[track_caller]
     pub fn with_timezone(self, timezone: &str) -> Self {
         self.option("with_timezone", "timezoneId", timezone.into())
     }
 
     /// Open the page with this user agent.
+    ///
+    /// # Panics
+    ///
+    /// Panics after the page's first step, which opens it.
     #[track_caller]
     pub fn with_user_agent(self, user_agent: &str) -> Self {
         self.option("with_user_agent", "userAgent", user_agent.into())
@@ -156,7 +191,7 @@ impl Page {
     ///
     /// # Panics
     ///
-    /// Panics when the origin isn't an absolute URL.
+    /// Panics when the origin isn't an absolute URL, or after the page's first step.
     #[track_caller]
     pub fn allow_network(self, origin: &str) -> Self {
         if url::Url::parse(origin).is_err() {
@@ -168,6 +203,10 @@ impl Page {
     /// Answer requests to URLs matching a glob, such as
     /// `"https://cdn.example.com/**"`, with this body: HTML, or JSON when
     /// it starts with `{` or `[`.
+    ///
+    /// # Panics
+    ///
+    /// Panics after the page's first step, which opens it.
     #[track_caller]
     pub fn fake_url(self, pattern: &str, body: &str) -> Self {
         let trimmed = body.trim_start();
@@ -244,30 +283,50 @@ impl Page {
     }
 
     /// Go to another URL in this tab.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the step fails.
     #[track_caller]
     pub fn navigate(&self, url: &str) -> &Self {
         self.step("goto", &format!("navigate {url:?}"), json!({ "url": url }))
     }
 
     /// Go back, as the browser's back button does.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the step fails.
     #[track_caller]
     pub fn back(&self) -> &Self {
         self.step("back", "back", json!({}))
     }
 
     /// Go forward, as the browser's forward button does.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the step fails.
     #[track_caller]
     pub fn forward(&self) -> &Self {
         self.step("forward", "forward", json!({}))
     }
 
     /// Reload the page.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the step fails.
     #[track_caller]
     pub fn refresh(&self) -> &Self {
         self.step("reload", "refresh", json!({}))
     }
 
     /// Click an element: a button or link with this text, by default.
+    ///
+    /// # Panics
+    ///
+    /// Panics when no element matches, or the step fails.
     #[track_caller]
     pub fn click(&self, target: impl Into<Target>) -> &Self {
         let target = target.into();
@@ -275,6 +334,10 @@ impl Page {
     }
 
     /// Press a button with this text, by default.
+    ///
+    /// # Panics
+    ///
+    /// Panics when no element matches, or the step fails.
     #[track_caller]
     pub fn press(&self, button: impl Into<Target>) -> &Self {
         let button = button.into();
@@ -282,6 +345,10 @@ impl Page {
     }
 
     /// Move the mouse over an element, as `click` finds it.
+    ///
+    /// # Panics
+    ///
+    /// Panics when no element matches, or the step fails.
     #[track_caller]
     pub fn hover(&self, target: impl Into<Target>) -> &Self {
         let target = target.into();
@@ -289,6 +356,10 @@ impl Page {
     }
 
     /// Type into a field, replacing its value.
+    ///
+    /// # Panics
+    ///
+    /// Panics when no element matches, or the step fails.
     #[track_caller]
     pub fn fill(&self, field: impl Into<Target>, value: &str) -> &Self {
         let field = field.into();
@@ -300,6 +371,10 @@ impl Page {
     }
 
     /// Empty a field.
+    ///
+    /// # Panics
+    ///
+    /// Panics when no element matches, or the step fails.
     #[track_caller]
     pub fn clear(&self, field: impl Into<Target>) -> &Self {
         let field = field.into();
@@ -311,6 +386,10 @@ impl Page {
     }
 
     /// Choose an option of a select, by its value or its text.
+    ///
+    /// # Panics
+    ///
+    /// Panics when no element matches, or the step fails.
     #[track_caller]
     pub fn select(&self, field: impl Into<Target>, option: &str) -> &Self {
         let field = field.into();
@@ -322,6 +401,10 @@ impl Page {
     }
 
     /// Check a checkbox.
+    ///
+    /// # Panics
+    ///
+    /// Panics when no element matches, or the step fails.
     #[track_caller]
     pub fn check(&self, field: impl Into<Target>) -> &Self {
         let field = field.into();
@@ -333,6 +416,10 @@ impl Page {
     }
 
     /// Uncheck a checkbox.
+    ///
+    /// # Panics
+    ///
+    /// Panics when no element matches, or the step fails.
     #[track_caller]
     pub fn uncheck(&self, field: impl Into<Target>) -> &Self {
         let field = field.into();
@@ -345,6 +432,10 @@ impl Page {
 
     /// Choose a radio button: the one in the group `name` with this value,
     /// or labelled with it.
+    ///
+    /// # Panics
+    ///
+    /// Panics when no element matches, or the step fails.
     #[track_caller]
     pub fn radio(&self, name: &str, value: &str) -> &Self {
         self.step(
@@ -356,6 +447,10 @@ impl Page {
 
     /// Choose a file for a file input. The path is relative to the
     /// application's base path.
+    ///
+    /// # Panics
+    ///
+    /// Panics when no element matches, or the step fails.
     #[track_caller]
     pub fn attach(&self, field: impl Into<Target>, path: impl AsRef<Path>) -> &Self {
         let (field, path) = (field.into(), path.as_ref());
@@ -366,6 +461,10 @@ impl Page {
 
     /// Press keys in a field, such as `"Enter"` or `"Control+A"`, as
     /// Playwright names them.
+    ///
+    /// # Panics
+    ///
+    /// Panics when no element matches, or the step fails.
     #[track_caller]
     pub fn keys(&self, field: impl Into<Target>, keys: &str) -> &Self {
         let field = field.into();
@@ -377,14 +476,22 @@ impl Page {
     }
 
     /// Assert the page shows this text, exactly, waiting for it to appear.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails.
     #[track_caller]
     pub fn assert_see(&self, text: &str) -> &Self {
         self.expect("see", &format!("assert_see {text:?}"), json!({ "text": text }), |_| {
-            format!("Expected to see {text:?}{}, but it didn't appear", self.scoped())
+            format!("expected to see {text:?}{}, but it didn't appear", self.scoped())
         })
     }
 
     /// Assert the page doesn't show this text, waiting for it to disappear.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails.
     #[track_caller]
     pub fn assert_dont_see(&self, text: &str) -> &Self {
         self.expect(
@@ -393,7 +500,7 @@ impl Page {
             json!({ "text": text }),
             |_| {
                 format!(
-                    "Expected not to see {text:?}{}, but it was still visible",
+                    "expected not to see {text:?}{}, but it was still visible",
                     self.scoped()
                 )
             },
@@ -401,6 +508,10 @@ impl Page {
     }
 
     /// Assert an element is visible, waiting for it to appear.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails.
     #[track_caller]
     pub fn assert_visible(&self, target: impl Into<Target>) -> &Self {
         let target = target.into();
@@ -408,11 +519,15 @@ impl Page {
             "visible",
             &format!("assert_visible {target}"),
             json!({ "target": target.json() }),
-            |_| format!("Expected {} to be visible, but it wasn't", self.subject(&target)),
+            |_| format!("expected {} to be visible, but it wasn't", self.subject(&target)),
         )
     }
 
     /// Assert no element like this is visible, waiting for it to disappear.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails.
     #[track_caller]
     pub fn assert_missing(&self, target: impl Into<Target>) -> &Self {
         let target = target.into();
@@ -420,11 +535,15 @@ impl Page {
             "missing",
             &format!("assert_missing {target}"),
             json!({ "target": target.json() }),
-            |_| format!("Expected {} to be missing, but it was visible", self.subject(&target)),
+            |_| format!("expected {} to be missing, but it was visible", self.subject(&target)),
         )
     }
 
     /// Assert how many elements like this are visible.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails.
     #[track_caller]
     pub fn assert_count(&self, target: impl Into<Target>, count: usize) -> &Self {
         let target = target.into();
@@ -432,11 +551,15 @@ impl Page {
             "count",
             &format!("assert_count {target} {count}"),
             json!({ "target": target.json(), "count": count }),
-            |actual| format!("Expected {count} of {}, but there were {actual}", self.subject(&target)),
+            |actual| format!("expected {count} of {}, but there were {actual}", self.subject(&target)),
         )
     }
 
     /// Assert a field's value.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails.
     #[track_caller]
     pub fn assert_value(&self, field: impl Into<Target>, value: &str) -> &Self {
         let field = field.into();
@@ -446,7 +569,7 @@ impl Page {
             json!({ "target": field.json(), "value": value }),
             |actual| {
                 format!(
-                    "Expected {} to have the value {value:?}, but it had {actual}",
+                    "expected {} to have the value {value:?}, but it had {actual}",
                     self.subject(&field)
                 )
             },
@@ -454,6 +577,10 @@ impl Page {
     }
 
     /// Assert a checkbox or radio button is checked.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails.
     #[track_caller]
     pub fn assert_checked(&self, field: impl Into<Target>) -> &Self {
         let field = field.into();
@@ -461,11 +588,15 @@ impl Page {
             "checked",
             &format!("assert_checked {field}"),
             json!({ "target": field.json(), "checked": true }),
-            |_| format!("Expected {} to be checked, but it wasn't", self.subject(&field)),
+            |_| format!("expected {} to be checked, but it wasn't", self.subject(&field)),
         )
     }
 
     /// Assert a checkbox or radio button isn't checked.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails.
     #[track_caller]
     pub fn assert_not_checked(&self, field: impl Into<Target>) -> &Self {
         let field = field.into();
@@ -473,11 +604,15 @@ impl Page {
             "checked",
             &format!("assert_not_checked {field}"),
             json!({ "target": field.json(), "checked": false }),
-            |_| format!("Expected {} not to be checked, but it was", self.subject(&field)),
+            |_| format!("expected {} not to be checked, but it was", self.subject(&field)),
         )
     }
 
     /// Assert a button or field is enabled.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails.
     #[track_caller]
     pub fn assert_enabled(&self, target: impl Into<Target>) -> &Self {
         let target = target.into();
@@ -485,11 +620,15 @@ impl Page {
             "enabled",
             &format!("assert_enabled {target}"),
             json!({ "target": target.json(), "enabled": true }),
-            |_| format!("Expected {} to be enabled, but it was disabled", self.subject(&target)),
+            |_| format!("expected {} to be enabled, but it was disabled", self.subject(&target)),
         )
     }
 
     /// Assert a button or field is disabled.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails.
     #[track_caller]
     pub fn assert_disabled(&self, target: impl Into<Target>) -> &Self {
         let target = target.into();
@@ -497,12 +636,16 @@ impl Page {
             "enabled",
             &format!("assert_disabled {target}"),
             json!({ "target": target.json(), "enabled": false }),
-            |_| format!("Expected {} to be disabled, but it was enabled", self.subject(&target)),
+            |_| format!("expected {} to be disabled, but it was enabled", self.subject(&target)),
         )
     }
 
     /// Assert the page's URL, absolute or relative to the application's,
     /// waiting for a navigation in progress.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails.
     #[track_caller]
     pub fn assert_url_is(&self, url: &str) -> &Self {
         // Relative to the application, wherever the page is.
@@ -513,18 +656,22 @@ impl Page {
             "url",
             &format!("assert_url_is {url:?}"),
             json!({ "url": absolute }),
-            |actual| format!("Expected the page's URL to be {url:?}, but it was {actual}"),
+            |actual| format!("expected the page's URL to be {url:?}, but it was {actual}"),
         )
     }
 
     /// Assert the page's path, such as `/orders/1`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails.
     #[track_caller]
     pub fn assert_path_is(&self, path: &str) -> &Self {
         self.expect(
             "path",
             &format!("assert_path_is {path:?}"),
             json!({ "path": path }),
-            |actual| format!("Expected the page's path to be {path:?}, but it was {actual}"),
+            |actual| format!("expected the page's path to be {path:?}, but it was {actual}"),
         )
     }
 
@@ -552,35 +699,54 @@ impl Page {
     }
 
     /// Assert a value in the page's query string.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails.
     #[track_caller]
     pub fn assert_query_string_has(&self, name: &str, value: &str) -> &Self {
         self.expect(
             "query",
             &format!("assert_query_string_has {name:?} {value:?}"),
             json!({ "name": name, "value": value }),
-            |actual| format!("Expected the query string's {name:?} to be {value:?}, but it was {actual}"),
+            |actual| {
+                let actual = if actual.is_null() {
+                    "missing".to_owned()
+                } else {
+                    actual.to_string()
+                };
+                format!("expected the query string's {name:?} to be {value:?}, but it was {actual}")
+            },
         )
     }
 
     /// Assert the page's query string doesn't have a value.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails.
     #[track_caller]
     pub fn assert_query_string_missing(&self, name: &str) -> &Self {
         self.expect(
             "queryMissing",
             &format!("assert_query_string_missing {name:?}"),
             json!({ "name": name }),
-            |actual| format!("Expected the query string not to have {name:?}, but it was {actual}"),
+            |actual| format!("expected the query string to have no {name:?}, but it was {actual}"),
         )
     }
 
     /// Assert the page's title.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails.
     #[track_caller]
     pub fn assert_title(&self, title: &str) -> &Self {
         self.expect(
             "title",
             &format!("assert_title {title:?}"),
             json!({ "title": title }),
-            |actual| format!("Expected the page's title to be {title:?}, but it was {actual}"),
+            |actual| format!("expected the page's title to be {title:?}, but it was {actual}"),
         )
     }
 
@@ -595,12 +761,20 @@ impl Page {
     }
 
     /// An element's text, as the page shows it.
+    ///
+    /// # Panics
+    ///
+    /// Panics when no element matches, or the browser can't be reached.
     #[track_caller]
     pub fn text(&self, target: impl Into<Target>) -> String {
         self.read("text", json!({ "target": target.into().json() }))
     }
 
     /// A field's value.
+    ///
+    /// # Panics
+    ///
+    /// Panics when no element matches, or the browser can't be reached.
     #[track_caller]
     pub fn value(&self, field: impl Into<Target>) -> String {
         self.read("value", json!({ "target": field.into().json() }))
@@ -609,6 +783,10 @@ impl Page {
     /// Evaluate a JavaScript expression in the page, such as
     /// `"document.title"` or `"localStorage.getItem('theme')"`, and return
     /// its value. A promise is awaited.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the expression fails, or its value doesn't fit `T`.
     #[track_caller]
     pub fn script<T: DeserializeOwned>(&self, expression: &str) -> T {
         self.read("script", json!({ "expression": expression }))
@@ -624,7 +802,7 @@ impl Page {
     #[track_caller]
     pub fn screenshot(&self, name: &str) -> &Self {
         let Some(path) = self.tab.test.artifacts.screenshot(name) else {
-            panic!("the screenshot's directory can't be created");
+            panic!("The screenshot's directory can't be created");
         };
         self.call("screenshot", json!({ "path": path }));
         self
@@ -721,7 +899,7 @@ impl Page {
         let value = self.call(op, arguments);
         match serde_json::from_value(value) {
             Ok(value) => value,
-            Err(error) => self.fail(&format!("The page's value doesn't fit the type asked for: {error}")),
+            Err(error) => self.fail(&format!("the page's value doesn't fit the type asked for: {error}")),
         }
     }
 
@@ -889,7 +1067,7 @@ impl Tab {
         taken.is_ok().then_some(path)
     }
 
-    fn settings(&self) -> std::sync::MutexGuard<'_, Settings> {
+    fn settings(&self) -> MutexGuard<'_, Settings> {
         self.settings.lock().unwrap_or_else(PoisonError::into_inner)
     }
 

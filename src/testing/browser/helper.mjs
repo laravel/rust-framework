@@ -4,15 +4,15 @@
 // Requests run concurrently, since tests run in parallel. The helper exits when
 // stdin closes, so a test binary that exits or is killed leaves no browsers behind.
 //
-// Run as `serve <base path> <engine> <headless> <pid>`, it instead launches a
-// browser server for the test processes of a nextest run to share, prints its
-// endpoint as a reply, and exits once process `pid`, the run, does.
+// Run as `serve <launch JSON> <pid>`, it instead launches a browser server for
+// the test processes of a nextest run to share, prints its endpoint as a reply,
+// and exits once process `pid`, the run, does.
 
-import { createRequire } from 'node:module';
-import { join } from 'node:path';
-import { createInterface } from 'node:readline';
+import { createRequire } from "node:module";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
 
-// `locator.filter({ visible })`.
+// The first release with `locator.filter({ visible })`.
 const MINIMUM_VERSION = [1, 51];
 
 const playwrights = new Map();
@@ -37,23 +37,23 @@ function playwright(basePath) {
         return playwrights.get(basePath);
     }
 
-    const require = createRequire(join(basePath, 'package.json'));
-    for (const name of ['@playwright/test', 'playwright', 'playwright-core']) {
+    const require = createRequire(join(basePath, "package.json"));
+    for (const name of ["@playwright/test", "playwright", "playwright-core"]) {
         let module;
         try {
             module = require(name);
         } catch (error) {
-            if (error.code === 'MODULE_NOT_FOUND') {
+            if (error.code === "MODULE_NOT_FOUND") {
                 continue;
             }
             throw error;
         }
 
         const version = require(`${name}/package.json`).version;
-        const [major, minor] = version.split('.').map(Number);
+        const [major, minor] = version.split(".").map(Number);
         if (major < MINIMUM_VERSION[0] || (major === MINIMUM_VERSION[0] && minor < MINIMUM_VERSION[1])) {
             throw new Failure(
-                `Browser tests need Playwright ${MINIMUM_VERSION.join('.')} or later, but ${basePath} has ${version}: run \`npm install --save-dev @playwright/test@latest\`.`,
+                `Browser tests need Playwright ${MINIMUM_VERSION.join(".")} or later, but ${basePath} has ${version}: run \`npm install --save-dev @playwright/test@latest\`.`,
             );
         }
 
@@ -94,9 +94,9 @@ function browser({ basePath, engine, headless, endpoint }) {
 // A browser context's options, from a page's.
 function contextOptions(basePath, { device, viewport, colorScheme, locale, timezoneId, userAgent }) {
     let options = {};
-    if (device === 'mobile') {
+    if (device === "mobile") {
         options = { viewport: { width: 375, height: 812 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true };
-    } else if (device === 'desktop') {
+    } else if (device === "desktop") {
         options = { viewport: { width: 1728, height: 1117 }, deviceScaleFactor: 2 };
     } else if (device) {
         const descriptor = playwright(basePath).devices[device];
@@ -121,7 +121,7 @@ function contextOptions(basePath, { device, viewport, colorScheme, locale, timez
 function entry(id) {
     const entry = pages.get(id);
     if (!entry) {
-        throw new Failure(`The page was already closed.`);
+        throw new Failure("The page was already closed.");
     }
     return entry;
 }
@@ -130,16 +130,16 @@ function entry(id) {
 // is the application's answer, which it reports itself, or one the test
 // blocked, and `/favicon.ico`'s 404 is in every app without one.
 function noise(text) {
-    return text.startsWith('Failed to load resource:');
+    return text.startsWith("Failed to load resource:");
 }
 
 // Where in the page's scripts something happened, relative to its origin.
 function where(url, line, origin) {
     if (!url) {
-        return '';
+        return "";
     }
     const file = url.startsWith(origin) ? url.slice(origin.length) : url;
-    return ` (${file}${line ? `:${line}` : ''})`;
+    return ` (${file}${line ? `:${line}` : ""})`;
 }
 
 // How many of a page's console lines a failure shows.
@@ -154,24 +154,24 @@ function track(page, window, baseURL) {
         entry.console.push(line);
         entry.console.splice(0, entry.console.length - CONSOLE_LINES);
     };
-    page.on('pageerror', (error) => {
-        const frame = error.stack?.split('\n').find((line) => line.trim().startsWith('at '));
-        const line = `Uncaught ${error.name}: ${error.message}${frame ? ` ${frame.trim().replace(origin, '')}` : ''}`;
+    page.on("pageerror", (error) => {
+        const frame = error.stack?.split("\n").find((line) => line.trim().startsWith("at "));
+        const line = `Uncaught ${error.name}: ${error.message}${frame ? ` ${frame.trim().replace(origin, "")}` : ""}`;
         entry.errors.push(line);
         remember(line);
     });
-    page.on('console', (message) => {
+    page.on("console", (message) => {
         if (noise(message.text())) {
             return;
         }
         const { url, lineNumber } = message.location();
         const line = `console.${message.type()}: ${message.text()}${where(url, lineNumber + 1, origin)}`;
-        if (message.type() === 'error') {
+        if (message.type() === "error") {
             entry.errors.push(line);
         }
         remember(line);
     });
-    page.on('response', (response) => record(entry, response));
+    page.on("response", (response) => record(entry, response));
     entries.set(page, entry);
     window.tabs.add(entry);
     const id = nextPage++;
@@ -189,19 +189,19 @@ function inertiaState() {
 // start of every document, so full reloads, such as a 409's, are seen too.
 function forwardInertiaEvents() {
     const send = (event) => window.__laravelInertia?.(event);
-    send({ type: 'document' });
-    for (const type of ['start', 'finish', 'navigate', 'success']) {
+    send({ type: "document" });
+    for (const type of ["start", "finish", "navigate", "success"]) {
         document.addEventListener(`inertia:${type}`, (event) => send({ type, page: event.detail?.page }));
     }
 }
 
 function observe(entry, { type, page }) {
     const state = entry.inertia;
-    if (type === 'document') {
+    if (type === "document") {
         entry.inertia = inertiaState();
-    } else if (type === 'start') {
+    } else if (type === "start") {
         state.inFlight += 1;
-    } else if (type === 'finish') {
+    } else if (type === "finish") {
         state.inFlight = Math.max(0, state.inFlight - 1);
     } else if (page) {
         state.page = page;
@@ -214,7 +214,7 @@ function observe(entry, { type, page }) {
 function record(entry, response) {
     const request = response.request();
     const headers = request.headers();
-    if (!headers['x-inertia'] || (response.status() >= 300 && response.status() < 400)) {
+    if (!headers["x-inertia"] || (response.status() >= 300 && response.status() < 400)) {
         return;
     }
     let made = request;
@@ -226,7 +226,7 @@ function record(entry, response) {
             method: made.method(),
             url: response.url(),
             status: response.status(),
-            request: Object.fromEntries(Object.entries(headers).filter(([name]) => name.startsWith('x-inertia'))),
+            request: Object.fromEntries(Object.entries(headers).filter(([name]) => name.startsWith("x-inertia"))),
             response: await response.allHeaders().catch(() => ({})),
             page: response.status() === 409 ? null : await response.json().catch(() => null),
         }))(),
@@ -235,18 +235,18 @@ function record(entry, response) {
 
 // Served from this machine, as the app and Vite are.
 function local(url) {
-    return ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) || url.hostname.endsWith('.localhost');
+    return ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) || url.hostname.endsWith(".localhost");
 }
 
 // Pest's test for a string meant as CSS.
 function isCss(selector) {
-    if (['#', '.', '[', 'internal:'].some((prefix) => selector.startsWith(prefix))) {
+    if (["#", ".", "[", "internal:"].some((prefix) => selector.startsWith(prefix))) {
         return true;
     }
-    if (selector.endsWith('[]')) {
+    if (selector.endsWith("[]")) {
         return false;
     }
-    if ([...'[]#>+~:*|^,=()'].some((character) => selector.includes(character))) {
+    if ([..."[]#>+~:*|^,=()"].some((character) => selector.includes(character))) {
         return true;
     }
     return /\.[a-zA-Z_-][a-zA-Z0-9_-]*/.test(selector);
@@ -265,12 +265,12 @@ const quoted = JSON.stringify;
 function strategies(root, target, purpose) {
     const ways = explicit(root, target) ?? guessed(root, target.guess, purpose);
     return ways.map(([description, locator]) => {
-        if (purpose !== 'file') {
+        if (purpose !== "file") {
             locator = locator.filter({ visible: true });
         }
         for (const has of target.has ?? []) {
             // Built from the page, as Playwright requires, and matched inside each element.
-            const inner = strategies(typeof root.page === 'function' ? root.page() : root, has, 'content');
+            const inner = strategies(typeof root.page === "function" ? root.page() : root, has, "content");
             locator = locator.filter({ has: inner.map(([, locator]) => locator).reduce((all, locator) => all.or(locator)) });
             description += ` containing ${inner[0][0]}`;
         }
@@ -297,7 +297,7 @@ function explicit(root, target) {
     }
     if (target.testId !== undefined) {
         const id = target.testId;
-        return [[`the test id ${quoted(id)}`, root.locator(`${attribute('data-testid', id)}, ${attribute('data-test', id)}`)]];
+        return [[`the test id ${quoted(id)}`, root.locator(`${attribute("data-testid", id)}, ${attribute("data-test", id)}`)]];
     }
     return undefined;
 }
@@ -306,38 +306,38 @@ function guessed(root, name, purpose) {
     if (isCss(name)) {
         return [[`the CSS selector ${quoted(name)}`, root.locator(name)]];
     }
-    if (name.startsWith('@')) {
+    if (name.startsWith("@")) {
         return explicit(root, { testId: name.slice(1) });
     }
 
     const byAttributes = [
-        [`the id ${quoted(name)}`, root.locator(attribute('id', name))],
-        [`the name ${quoted(name)}`, root.locator(attribute('name', name))],
+        [`the id ${quoted(name)}`, root.locator(attribute("id", name))],
+        [`the name ${quoted(name)}`, root.locator(attribute("name", name))],
     ];
     const byText = [`the text ${quoted(name)}`, root.getByText(name, { exact: true })];
     switch (purpose) {
-        case 'field':
-        case 'file':
+        case "field":
+        case "file":
             return [
                 [`the field labelled ${quoted(name)}`, root.getByLabel(name, { exact: true })],
                 ...byAttributes,
                 [`the placeholder ${quoted(name)}`, root.getByPlaceholder(name, { exact: true })],
             ];
-        case 'press':
+        case "press":
             return [
-                [`a button named ${quoted(name)}`, root.getByRole('button', { name, exact: true })],
+                [`a button named ${quoted(name)}`, root.getByRole("button", { name, exact: true })],
                 ...byAttributes.map(([description, locator]) => [
-                    description.replace('the ', 'the button with the '),
-                    locator.and(root.getByRole('button')),
+                    description.replace("the ", "the button with the "),
+                    locator.and(root.getByRole("button")),
                 ]),
             ];
-        case 'click':
+        case "click":
             return [
-                [`a button or link named ${quoted(name)}`, root.getByRole('button', { name, exact: true }).or(root.getByRole('link', { name, exact: true }))],
+                [`a button or link named ${quoted(name)}`, root.getByRole("button", { name, exact: true }).or(root.getByRole("link", { name, exact: true }))],
                 byText,
                 ...byAttributes,
             ];
-        case 'scope':
+        case "scope":
             return byAttributes;
         default:
             return [byText, ...byAttributes];
@@ -347,11 +347,11 @@ function guessed(root, name, purpose) {
 // A short description of an element, to tell matches apart.
 async function describe(locator) {
     return locator.evaluate((element) => {
-        const text = (element.innerText ?? element.textContent ?? '').trim().replace(/\s+/g, ' ').slice(0, 40);
-        const attributes = ['id', 'name', 'type', 'href', 'class']
+        const text = (element.innerText ?? element.textContent ?? "").trim().replace(/\s+/g, " ").slice(0, 40);
+        const attributes = ["id", "name", "type", "href", "class"]
             .filter((name) => element.hasAttribute(name))
             .map((name) => ` ${name}="${element.getAttribute(name).slice(0, 40)}"`)
-            .join('');
+            .join("");
         return `<${element.tagName.toLowerCase()}${attributes}>${text}`;
     });
 }
@@ -361,7 +361,7 @@ function hint(target) {
     if (target.guess !== undefined && isCss(target.guess)) {
         return `. The name was read as CSS: use \`text(${quoted(target.guess)})\` to find it by its text`;
     }
-    return (target.has ?? []).map(hint).find(Boolean) ?? '';
+    return (target.has ?? []).map(hint).find(Boolean) ?? "";
 }
 
 const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
@@ -371,7 +371,7 @@ async function count(locator, description, target) {
     try {
         return await locator.count();
     } catch (error) {
-        if (error.message.includes('is not a valid selector') || error.message.includes('Unexpected token')) {
+        if (error.message.includes("is not a valid selector") || error.message.includes("Unexpected token")) {
             throw new Failure(`${description} isn't valid CSS${hint(target)}.`);
         }
         throw error;
@@ -390,13 +390,13 @@ async function find(root, target, purpose, timeout, ways = strategies(root, targ
             if (matches > 1) {
                 const shown = await Promise.all([...Array(Math.min(matches, 5)).keys()].map((n) => describe(candidates.nth(n))));
                 throw new Failure(
-                    `${matches} elements match ${description}, so it's unclear which one to use:\n${shown.map((match) => `    ${match}`).join('\n')}\n  Use a more specific name, or \`within\`.`,
+                    `${matches} elements match ${description}, so it's unclear which one to use:\n${shown.map((match) => `    ${match}`).join("\n")}\n  Use a more specific name, or \`within\`.`,
                 );
             }
         }
 
         if (Date.now() >= deadline) {
-            throw new Failure(`No visible element matches ${ways.map(([description]) => description).join(', or ')}${hint(target)}.`, {
+            throw new Failure(`No visible element matches ${ways.map(([description]) => description).join(", or ")}${hint(target)}.`, {
                 missing: true,
             });
         }
@@ -406,7 +406,7 @@ async function find(root, target, purpose, timeout, ways = strategies(root, targ
 
 // How many visible elements the target means, by the first way that finds any.
 async function visible(root, target) {
-    for (const [description, locator] of strategies(root, target, 'content')) {
+    for (const [description, locator] of strategies(root, target, "content")) {
         const matches = await count(locator, description, target);
         if (matches > 0) {
             return matches;
@@ -426,7 +426,7 @@ function left({ deadline }) {
 async function root(request, timeout = left(request)) {
     let root = entry(request.page).page;
     for (const target of request.scope ?? []) {
-        root = await find(root, target, 'scope', timeout === 0 ? 0 : left(request));
+        root = await find(root, target, "scope", timeout === 0 ? 0 : left(request));
     }
     return root;
 }
@@ -460,7 +460,7 @@ async function eventually(check, timeout) {
 
 // Visible text containing exactly this, case and all.
 function containing(root, text) {
-    const escaped = text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const escaped = text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     return root.getByText(new RegExp(escaped)).filter({ visible: true });
 }
 
@@ -497,17 +497,17 @@ const assertions = {
         return { ok: actual === count, actual };
     },
     value: async (page, scope, { target, value }) => {
-        const actual = await (await find(await scope(), target, 'field', 0)).inputValue();
+        const actual = await (await find(await scope(), target, "field", 0)).inputValue();
         return { ok: actual === value, actual };
     },
     checked: async (page, scope, { target, checked }) => {
-        const actual = await (await find(await scope(), target, 'field', 0)).isChecked();
+        const actual = await (await find(await scope(), target, "field", 0)).isChecked();
         return { ok: actual === checked, actual };
     },
     enabled: async (page, scope, { target, enabled }) => {
         const root = await scope();
-        const ways = [...strategies(root, target, 'press'), ...strategies(root, target, 'field')];
-        const actual = await (await find(root, target, 'press', 0, ways)).isEnabled();
+        const ways = [...strategies(root, target, "press"), ...strategies(root, target, "field")];
+        const actual = await (await find(root, target, "press", 0, ways)).isEnabled();
         return { ok: actual === enabled, actual };
     },
     url: async (page, scope, { url }) => {
@@ -552,18 +552,18 @@ const operations = {
         // Only the app and Vite answer, and sites the test allows, so tests
         // don't depend on other sites, such as a font server, being up and fast.
         await context.route(
-            (url) => url.protocol.startsWith('http') && !local(url) && !allowed.has(url.origin),
-            (route) => route.abort('blockedbyclient'),
+            (url) => url.protocol.startsWith("http") && !local(url) && !allowed.has(url.origin),
+            (route) => route.abort("blockedbyclient"),
         );
         // Added last, so they answer before the block, to the page's own origin too.
         for (const fake of options.fakes ?? []) {
             await context.route(fake.url, (route) =>
-                route.fulfill({ status: 200, contentType: fake.contentType, body: fake.body, headers: { 'access-control-allow-origin': '*' } }),
+                route.fulfill({ status: 200, contentType: fake.contentType, body: fake.body, headers: { "access-control-allow-origin": "*" } }),
             );
         }
         // Only the page's own document is its Inertia app: an iframe runs the
         // init script too, and would otherwise reset the page's state.
-        await context.exposeBinding('__laravelInertia', ({ page, frame }, event) => {
+        await context.exposeBinding("__laravelInertia", ({ page, frame }, event) => {
             const entry = entries.get(page);
             if (entry && frame === page.mainFrame()) {
                 observe(entry, event);
@@ -661,56 +661,56 @@ const operations = {
     },
 
     async click(request) {
-        await (await element(request, 'click')).click({ timeout: left(request) });
+        await (await element(request, "click")).click({ timeout: left(request) });
     },
 
     async press(request) {
-        await (await element(request, 'press')).click({ timeout: left(request) });
+        await (await element(request, "press")).click({ timeout: left(request) });
     },
 
     async hover(request) {
-        await (await element(request, 'click')).hover({ timeout: left(request) });
+        await (await element(request, "click")).hover({ timeout: left(request) });
     },
 
     async fill(request) {
-        await (await element(request, 'field')).fill(request.value, { timeout: left(request) });
+        await (await element(request, "field")).fill(request.value, { timeout: left(request) });
     },
 
     async select(request) {
-        await (await element(request, 'field')).selectOption(request.option, { timeout: left(request) });
+        await (await element(request, "field")).selectOption(request.option, { timeout: left(request) });
     },
 
     async check(request) {
-        await (await element(request, 'field')).setChecked(request.checked, { timeout: left(request) });
+        await (await element(request, "field")).setChecked(request.checked, { timeout: left(request) });
     },
 
     async radio(request) {
         const scope = await root(request);
         const { name, value } = request;
         const ways = [
-            [`the radio button ${quoted(name)} with the value ${quoted(value)}`, scope.locator(`input[type=radio]${attribute('name', name)}${attribute('value', value)}`)],
+            [`the radio button ${quoted(name)} with the value ${quoted(value)}`, scope.locator(`input[type=radio]${attribute("name", name)}${attribute("value", value)}`)],
             [
                 `the radio button ${quoted(name)} labelled ${quoted(value)}`,
-                scope.getByRole('radio', { name: value, exact: true }).and(scope.locator(attribute('name', name))),
+                scope.getByRole("radio", { name: value, exact: true }).and(scope.locator(attribute("name", name))),
             ],
         ];
-        await (await find(scope, {}, 'field', left(request), ways)).check({ timeout: left(request) });
+        await (await find(scope, {}, "field", left(request), ways)).check({ timeout: left(request) });
     },
 
     async attach(request) {
-        await (await element(request, 'file')).setInputFiles(request.files, { timeout: left(request) });
+        await (await element(request, "file")).setInputFiles(request.files, { timeout: left(request) });
     },
 
     async keys(request) {
-        await (await element(request, 'field')).press(request.keys, { timeout: left(request) });
+        await (await element(request, "field")).press(request.keys, { timeout: left(request) });
     },
 
     async text(request) {
-        return (await element(request, 'content')).innerText({ timeout: left(request) });
+        return (await element(request, "content")).innerText({ timeout: left(request) });
     },
 
     async value(request) {
-        return (await element(request, 'field')).inputValue({ timeout: left(request) });
+        return (await element(request, "field")).inputValue({ timeout: left(request) });
     },
 
     // The client's page, once it has one and no visit is in flight.
@@ -739,13 +739,13 @@ const operations = {
             // A 409 with a location sends the browser away with a full page
             // load, so no client-side visit will finish. Any other 409, such
             // as a redirect to a fragment, is followed by a visit.
-            const leaving = last?.status === 409 && last.response['x-inertia-location'] !== undefined;
+            const leaving = last?.status === 409 && last.response["x-inertia-location"] !== undefined;
             return { ok: last !== undefined && (current.inertia.inFlight === 0 || leaving) };
         }, timeout);
         if (!settled.ok) {
             throw new Failure(
                 since().length === 0
-                    ? `${current.step ?? 'Opening the page'} started no Inertia visit within ${timeout}ms.`
+                    ? `${current.step ?? "Opening the page"} started no Inertia visit within ${timeout}ms.`
                     : `An Inertia visit was still in progress after ${timeout}ms.`,
             );
         }
@@ -825,13 +825,13 @@ async function serve([described, watched]) {
     reply({ value: server.wsEndpoint() });
     // The test process stops reading once it has the endpoint, so a later
     // write mustn't crash the browser every test shares.
-    process.stdout.on('error', () => {});
+    process.stdout.on("error", () => {});
 
     const watching = setInterval(async () => {
         try {
             process.kill(Number(watched), 0);
         } catch (error) {
-            if (error.code === 'ESRCH') {
+            if (error.code === "ESRCH") {
                 clearInterval(watching);
                 await server.close();
                 process.exit(0);
@@ -842,16 +842,16 @@ async function serve([described, watched]) {
 
 // A promise nothing waits for, such as a response read as its page closes,
 // mustn't take the helper, and every test after it, down with it.
-process.on('unhandledRejection', (error) => {
+process.on("unhandledRejection", (error) => {
     console.error(`Unhandled: ${error?.stack ?? error}`);
 });
 
-if (process.argv[1] === 'serve') {
+if (process.argv[1] === "serve") {
     await serve(process.argv.slice(2));
 } else {
     createInterface({ input: process.stdin })
-        .on('line', handle)
-        .on('close', async () => {
+        .on("line", handle)
+        .on("close", async () => {
             await Promise.allSettled([...browsers.values()].map(async (launching) => (await launching).close()));
             process.exit(0);
         });

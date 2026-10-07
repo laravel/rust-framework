@@ -73,13 +73,13 @@ pub(super) struct Driver {
     pending: Arc<Mutex<Pending>>,
     next: AtomicU64,
     stderr: Arc<Mutex<VecDeque<String>>>,
-    // The helper lives as long as the test binary: it exits when stdin closes.
+    /// The helper lives as long as the test binary: it exits when stdin closes.
     _child: Child,
 }
 
 impl std::fmt::Debug for Driver {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.debug_struct("Driver").finish_non_exhaustive()
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Driver").finish_non_exhaustive()
     }
 }
 
@@ -245,7 +245,6 @@ fn read_replies(stdout: impl BufRead, pending: &Mutex<Pending>, stderr_closed: &
     }
 
     let _ = stderr_closed.recv_timeout(STDERR_DRAIN);
-    // Dropping the senders wakes every waiting request with the news.
     let mut pending = pending.lock().unwrap_or_else(PoisonError::into_inner);
     pending.exited = true;
     pending.waiting.clear();

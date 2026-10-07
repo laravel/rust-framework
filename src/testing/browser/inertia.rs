@@ -27,6 +27,11 @@ impl Page {
     /// After a partial reload, it's the client's page with the reloaded
     /// props merged in. [`inertia_visit`](Page::inertia_visit) is the
     /// server's answer itself.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the page doesn't start an Inertia app, or a visit stays in
+    /// progress.
     #[track_caller]
     pub fn inertia(&self) -> AssertablePage {
         let page: Value = self.read("inertia", json!({}));
@@ -63,6 +68,10 @@ impl Page {
     /// Every Inertia request the last action made, in order, such as a form
     /// post and a partial reload its page starts. A request the server
     /// redirected is one visit, with the server's final answer.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the last action made no Inertia request.
     #[track_caller]
     pub fn inertia_visits(&self) -> Vec<InertiaVisit> {
         self.read("visits", json!({}))
@@ -115,17 +124,17 @@ impl InertiaVisit {
         }
     }
 
-    /// Assert the response's status.
+    /// Assert the response's status code, as a number or a [`StatusCode`].
     ///
     /// # Panics
     ///
-    /// Panics when the assertion fails.
+    /// Panics when the assertion fails, or the number isn't a status code.
     #[track_caller]
-    pub fn assert_status(&self, status: impl IntoStatusCode) -> &Self {
-        let status = status.into_status_code();
+    pub fn assert_status(&self, expected: impl IntoStatusCode) -> &Self {
+        let expected = expected.into_status_code();
         assert!(
-            self.status == status,
-            "Expected {} to answer {status}, but it answered {}",
+            self.status == expected,
+            "expected {} to answer {expected}, but it answered {}",
             self.describe(),
             self.status
         );
@@ -140,7 +149,7 @@ impl InertiaVisit {
     /// Panics when the assertion fails.
     #[track_caller]
     pub fn assert_partial(&self, only: &[&str]) -> &Self {
-        self.assert_list("x-inertia-partial-data", "a partial reload of only", only)
+        self.assert_list("X-Inertia-Partial-Data", "a partial reload of only", only)
     }
 
     /// Assert the visit was a partial reload of every prop but these, as
@@ -151,7 +160,7 @@ impl InertiaVisit {
     /// Panics when the assertion fails.
     #[track_caller]
     pub fn assert_partial_except(&self, except: &[&str]) -> &Self {
-        self.assert_list("x-inertia-partial-except", "a partial reload except", except)
+        self.assert_list("X-Inertia-Partial-Except", "a partial reload except", except)
     }
 
     /// Assert the visit asked to reset these props, rather than merge them.
@@ -161,7 +170,7 @@ impl InertiaVisit {
     /// Panics when the assertion fails.
     #[track_caller]
     pub fn assert_reset(&self, props: &[&str]) -> &Self {
-        self.assert_list("x-inertia-reset", "a reset of", props)
+        self.assert_list("X-Inertia-Reset", "a reset of", props)
     }
 
     /// Assert the visit's validation errors go in this error bag.
@@ -174,8 +183,9 @@ impl InertiaVisit {
         let actual = self.request_header("x-inertia-error-bag");
         assert!(
             actual == Some(bag),
-            "Expected {} to use the error bag {bag:?}, but it used {actual:?}",
-            self.describe()
+            "expected {} to use the error bag {bag:?}, but it used {}",
+            self.describe(),
+            actual.map_or_else(|| "none".to_owned(), |actual| format!("{actual:?}"))
         );
         self
     }
@@ -195,16 +205,17 @@ impl InertiaVisit {
         let resolve = |url: &str| base.as_ref().and_then(|base| base.join(url).ok());
         assert!(
             self.status == StatusCode::CONFLICT && actual.is_some_and(|actual| resolve(actual) == resolve(url)),
-            "Expected {} to answer 409 with the location {url:?}, but it answered {} with {actual:?}",
+            "expected {} to answer 409 with the location {url:?}, but it answered {} with {}",
             self.describe(),
-            self.status
+            self.status,
+            actual.map_or_else(|| "no location".to_owned(), |actual| format!("{actual:?}"))
         );
         self
     }
 
     #[track_caller]
     fn assert_list(&self, header: &str, expectation: &str, expected: &[&str]) -> &Self {
-        let actual = self.request_header(header);
+        let actual = self.request_header(&header.to_ascii_lowercase());
         let listed: Option<BTreeSet<&str>> = actual.map(|actual| {
             actual
                 .split(',')
@@ -214,8 +225,9 @@ impl InertiaVisit {
         });
         assert!(
             listed == Some(expected.iter().copied().collect()),
-            "Expected {} to be {expectation} {expected:?}, but its `{header}` was {actual:?}",
-            self.describe()
+            "expected {} to be {expectation} {expected:?}, but its `{header}` was {}",
+            self.describe(),
+            actual.map_or_else(|| "missing".to_owned(), |actual| format!("{actual:?}"))
         );
         self
     }

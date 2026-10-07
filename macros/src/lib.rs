@@ -50,7 +50,8 @@ pub fn listener(args: TokenStream, input: TokenStream) -> TokenStream {
 /// Run a unit test, or boot an application test when it takes an `Application`.
 ///
 /// Application tests use `app::testing::create` by default. Set
-/// `app = path::to::factory` to use another factory.
+/// `app = path::to::factory` to use another factory, and `browser` to serve
+/// the application to a real browser.
 #[proc_macro_attribute]
 pub fn test(args: TokenStream, input: TokenStream) -> TokenStream {
     let args = parse_macro_input!(args as testing::Args);

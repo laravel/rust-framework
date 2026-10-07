@@ -114,7 +114,7 @@ Tests running at the same time share one browser, each in a window of its own. [
 
 Pages load your assets as they do in development: from Vite's development server while `npm run dev` is running, and from the build in `public/build` otherwise. Run `npm run build` before running browser tests without Vite. When there are no assets to load, or Vite crashed and left `public/hot` behind, the first visit says so, rather than showing a page without scripts or styles.
 
-[Server-side rendering](inertia.md) is off in tests. A test that checks SSR needs a factory that turns it on, and the SSR server running.
+[Server-side rendering](inertia.md#server-side-rendering) is off in tests. A test that checks SSR needs a factory that turns it on, and the SSR server running.
 
 <a name="continuous-integration"></a>
 ### Continuous Integration
@@ -233,19 +233,19 @@ Assertions wait for the page, until they hold or the [timeout](#configuring-the-
 
 | Assertion | Asserts |
 | --- | --- |
-| `assert_see(text)` / `assert_dont_see(text)` | The page shows this text, exactly |
-| `assert_visible(target)` / `assert_missing(target)` | An element is visible, or none is |
-| `assert_count(target, count)` | How many elements are visible |
-| `assert_value(field, value)` | A field's value |
-| `assert_checked(field)` / `assert_not_checked(field)` | A checkbox or radio button's state |
-| `assert_enabled(target)` / `assert_disabled(target)` | A button or field is enabled |
-| `assert_url_is(url)` | The page's URL, absolute or relative to the application's |
-| `assert_path_is(path)` | The page's path |
-| `assert_route(handler, parameters)` | The page is the route a handler handles |
-| `assert_query_string_has(name, value)` / `assert_query_string_missing(name)` | A query string value |
-| `assert_title(title)` | The page's title |
+| `assert_see(text)` / `assert_dont_see(text)` | The page shows this text, exactly. |
+| `assert_visible(target)` / `assert_missing(target)` | An element is visible, or none is. |
+| `assert_count(target, count)` | How many elements are visible. |
+| `assert_value(field, value)` | A field's value. |
+| `assert_checked(field)` / `assert_not_checked(field)` | A checkbox or radio button's state. |
+| `assert_enabled(target)` / `assert_disabled(target)` | A button or field is enabled. |
+| `assert_url_is(url)` | The page's URL, absolute or relative to the application's. |
+| `assert_path_is(path)` | The page's path. |
+| `assert_route(handler, parameters)` | The page is the route a handler handles. |
+| `assert_query_string_has(name, value)` / `assert_query_string_missing(name)` | A query string value. |
+| `assert_title(title)` | The page's title. |
 
-A failed assertion says what it found: `Expected the page's path to be "/dashboard", but it was "/login" within 5s.`
+A failed assertion says what it found: `expected the page's path to be "/dashboard", but it was "/login" within 5s.`
 
 <a name="reading-values"></a>
 ## Reading Values
@@ -275,12 +275,12 @@ app.visit("/")
 
 | Option | Opens the page |
 | --- | --- |
-| `on_mobile()` / `on_desktop()` | On a phone's small touch screen, or a laptop's large one |
-| `on_device(name)` | As on a device Playwright knows, such as `"iPhone 15"` or `"Pixel 7"` |
-| `with_viewport(width, height)` | In a window of this size |
-| `in_dark_mode()` / `in_light_mode()` | Preferring a color scheme |
-| `with_locale(locale)` / `with_timezone(timezone)` | With the browser in this locale or timezone |
-| `with_user_agent(agent)` | With this user agent |
+| `on_mobile()` / `on_desktop()` | On a phone's small touch screen, or a laptop's large one. |
+| `on_device(name)` | As on a device Playwright knows, such as `"iPhone 15"` or `"Pixel 7"`. |
+| `with_viewport(width, height)` | In a window of this size. |
+| `in_dark_mode()` / `in_light_mode()` | Preferring a color scheme. |
+| `with_locale(locale)` / `with_timezone(timezone)` | With the browser in this locale or timezone. |
+| `with_user_agent(agent)` | With this user agent. |
 
 <a name="javascript-errors"></a>
 ## JavaScript Errors
@@ -339,12 +339,12 @@ After a partial reload, `inertia_visit().page()` is the server's answer, with on
 <a name="configuring-the-browser"></a>
 ## Configuring the Browser
 
-The `browser` [config section](configuration.md#the-built-in-sections) sets the browser, whether it shows its window, how long steps wait and when traces are kept. Tests don't read the environment, so set it in a test factory:
+The `browser` [config section](configuration.md#the-built-in-sections) sets the browser, whether it shows its window, how long steps wait and when traces are kept. Tests don't read the environment, so set it in a [test factory](testing.md#configuring-your-tests):
 
 ```rust
 use laravel::config::browser::Engine;
 
-pub fn in_firefox() -> Application {
+fn in_firefox() -> Application {
     app::testing::configure()
         .with_config(|config, _| {
             config.browser.engine = Engine::Firefox;
@@ -362,7 +362,7 @@ Firefox and WebKit need installing too: `npx playwright install firefox webkit`.
 A failed step explains itself:
 
 ```text
-Expected to see "Thanks for your order", but it didn't appear within 5s.
+expected to see "Thanks for your order", but it didn't appear within 5s.
   page: http://127.0.0.1:52341/checkout
   console:
     console.log: Checkout mounted

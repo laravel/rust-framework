@@ -80,7 +80,12 @@ pub use laravel_omega_macros::embed;
 /// The factory defaults to `app::testing::create`; override it with
 /// `#[laravel::test(app = path::to::factory)]`.
 ///
-/// Async tests use a current-thread Tokio runtime. Return values and attributes
+/// `#[laravel::test(browser)]` serves the application to a real browser, for
+/// [browser tests](crate::testing::browser). It combines with `app = ..`.
+///
+/// Async tests use a current-thread Tokio runtime, and browser tests a
+/// multi-thread one, so the application keeps serving while a step waits.
+/// Return values and attributes
 /// such as `#[should_panic]` and `#[ignore]` work as in ordinary Rust tests.
 ///
 /// ```

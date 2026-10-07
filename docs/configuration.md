@@ -235,14 +235,16 @@ See [Serving Your Application](console.md#serving-your-application).
 | --- | --- | --- |
 | `ssr` | `INERTIA_SSR` | `false` |
 
-**`config.browser`**, for browser tests. It isn't read from the environment: set it in your test factory.
+**`config.browser`**
 
-| Field | Default |
-| --- | --- |
-| `engine` | `Engine::Chromium`, or `Firefox` or `Webkit` |
-| `headed` | `false`: set it to watch tests run in a browser window |
-| `timeout` | 5 seconds: how long a step waits for the page |
-| `trace` | `Trace::RetainOnFailure`: keep a Playwright trace of failed tests, or `On` or `Off` |
+| Field | Variable | Default |
+| --- | --- | --- |
+| `engine` | | `Engine::Chromium`, or `Firefox` or `WebKit` |
+| `headed` | | `false` |
+| `timeout` | | 5 seconds |
+| `trace` | | `Trace::RetainOnFailure`, or `On` or `Off` |
+
+Browser tests don't read the environment, so set it in a test factory. See [Configuring the Browser](browser-testing.md#configuring-the-browser).
 
 <a name="debug-mode"></a>
 ## Debug Mode

@@ -16,6 +16,9 @@ impl Parse for Args {
         };
         while !input.is_empty() {
             let name: Ident = input.parse()?;
+            if (name == "browser" && args.browser) || (name == "app" && args.app.is_some()) {
+                return Err(syn::Error::new(name.span(), format!("duplicate `{name}` argument")));
+            }
             if name == "browser" && !args.browser {
                 args.browser = true;
             } else if name == "app" && args.app.is_none() {
@@ -177,7 +180,7 @@ mod tests {
             (
                 "browser, browser",
                 "async fn example(app: Application) {}",
-                "expected `browser` or",
+                "duplicate `browser` argument",
             ),
             ("app = create", "fn example() {}", "requires an `Application` argument"),
             (

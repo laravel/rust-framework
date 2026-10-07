@@ -1,6 +1,8 @@
 //! Inertia in the browser, against a page that acts as Inertia's client:
 //! the Kitchen Sink port and the skeleton test the real one.
 
+#![cfg(feature = "inertia")]
+
 use laravel::Application;
 use laravel::http::StatusCode;
 use laravel::testing::browser::{VisitsPages, css, text};
@@ -33,8 +35,7 @@ async fn the_last_actions_visits_are_the_servers_answers(app: Application) {
         visit.assert_partial(&["user"]);
     });
     assert!(
-        message
-            .contains(r#"to be a partial reload of only ["user"], but its `x-inertia-partial-data` was Some("stats")"#),
+        message.contains(r#"to be a partial reload of only ["user"], but its `X-Inertia-Partial-Data` was "stats""#),
         "{message}"
     );
 }

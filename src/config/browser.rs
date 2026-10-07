@@ -4,6 +4,13 @@ use std::time::Duration;
 
 /// Browser tests: the browser that runs them, and how long their steps wait.
 ///
+/// | Field | Default |
+/// | --- | --- |
+/// | `engine` | Chromium |
+/// | `headed` | `false`: the browser runs without a window |
+/// | `timeout` | 5 seconds |
+/// | `trace` | [`Trace::RetainOnFailure`] |
+///
 /// It isn't read from the environment, as tests don't read the shell or
 /// `.env`: set it in the test factory, or one of its own for a test that
 /// needs another browser.
@@ -19,18 +26,11 @@ use std::time::Duration;
 ///         .create()
 /// }
 /// ```
-///
-/// | Field | Default |
-/// | --- | --- |
-/// | `engine` | Chromium |
-/// | `headed` | `false`: the browser runs without a window |
-/// | `timeout` | 5 seconds |
-/// | `trace` | [`Trace::RetainOnFailure`] |
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Browser {
     /// The browser engine.
     pub engine: Engine,
-    /// Show the browser's window, to watch a test run.
+    /// Whether the browser shows its window, to watch a test run.
     pub headed: bool,
     /// How long a step waits for the page, such as for an element to appear.
     pub timeout: Duration,
@@ -52,7 +52,7 @@ impl Default for Browser {
 }
 
 /// When browser tests keep traces, in `target/browser-tests/<test>/`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Trace {
     /// Don't record traces, which makes tests a little faster.
     Off,
@@ -65,7 +65,7 @@ pub enum Trace {
 
 /// A browser engine Playwright runs. Each must be installed, such as with
 /// `npx playwright install firefox`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Engine {
     /// Chromium, as in Chrome and Edge.
     #[default]
@@ -73,7 +73,7 @@ pub enum Engine {
     /// Firefox.
     Firefox,
     /// WebKit, as in Safari.
-    Webkit,
+    WebKit,
 }
 
 impl Engine {
@@ -82,7 +82,7 @@ impl Engine {
         match self {
             Self::Chromium => "chromium",
             Self::Firefox => "firefox",
-            Self::Webkit => "webkit",
+            Self::WebKit => "webkit",
         }
     }
 }

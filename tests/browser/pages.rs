@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use laravel::Application;
 use laravel::testing::browser::{VisitsPages, css, label, role, test_id, text};
 
-use super::{app, failure, impatient, order};
+use super::{app, configure, failure, impatient, order};
 
 #[laravel::test(browser, app = app)]
 async fn forms_are_filled_and_submitted(app: Application) {
@@ -87,7 +87,7 @@ async fn steps_are_scoped_within_an_element(app: Application) {
         page.within(billing).assert_see("Profile");
     });
     assert!(
-        message.contains(r#"Expected to see "Profile" within css("[data-slot=card]").has(role("heading", "Billing")), but it didn't appear within 300ms."#),
+        message.contains(r#"expected to see "Profile" within css("[data-slot=card]").has(role("heading", "Billing")), but it didn't appear within 300ms."#),
         "{message}"
     );
 }
@@ -190,7 +190,7 @@ async fn tabs_share_storage_but_visits_dont(app: Application) {
 
 /// An application whose steps wait one second, to time a failure.
 fn patient() -> Application {
-    super::configure()
+    configure()
         .with_config(|config, _| config.browser.timeout = Duration::from_secs(1))
         .create()
 }
@@ -207,7 +207,7 @@ async fn scoped_assertions_wait_once(app: Application) {
     });
 
     assert!(
-        message.contains(r##"Expected to see "Never" within css("#late"), but it didn't appear within 1s."##),
+        message.contains(r##"expected to see "Never" within css("#late"), but it didn't appear within 1s."##),
         "{message}"
     );
     // Finding the scope and the assertion share one deadline.
@@ -356,7 +356,7 @@ async fn element_messages_say_where_they_looked(app: Application) {
         page.within(css("section").nth(1)).assert_value("Name", "Taylor");
     });
     assert!(
-        message.contains(r#"Expected "Name" within css("section").nth(1) to have the value "Taylor""#),
+        message.contains(r#"expected "Name" within css("section").nth(1) to have the value "Taylor""#),
         "{message}"
     );
 }

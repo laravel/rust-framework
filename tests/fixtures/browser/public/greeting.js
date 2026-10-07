@@ -1,1 +1,1 @@
-document.getElementById('greeting').textContent = 'Hello from public/';
+document.getElementById("greeting").textContent = "Hello from public/";
