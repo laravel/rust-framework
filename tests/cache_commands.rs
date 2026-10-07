@@ -75,7 +75,11 @@ async fn unknown_stores_are_errors() {
         .command("cache:clear memcached")
         .await
         .assert_failed()
-        .assert_error_output_contains("`memcached` isn't one of: array, file, null");
+        .assert_error_output_contains(if cfg!(feature = "redis") {
+            "`memcached` isn't one of: array, file, null, redis"
+        } else {
+            "`memcached` isn't one of: array, file, null"
+        });
 }
 
 #[tokio::test]
