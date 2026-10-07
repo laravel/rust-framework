@@ -86,12 +86,23 @@ let size: u64 = laravel::redis::cmd("DBSIZE").query_async(&mut redis).await?;
 
 `connection` returns a `laravel::redis::Handle` over one shared redis-rs `ConnectionManager`. The cache, its locks and sessions use that same connection. Clones share it, so clone the handle freely rather than keeping it in a service. Like the [cache helpers](cache.md#introduction), `connection` finds your application when its future is awaited. A name that isn't configured is an error.
 
-Don't use that handle for `SUBSCRIBE`, a blocking command such as `BLPOP`, or `WATCH`. Those commands hold the connection, so locks and sessions on it wait or fail. `laravel::redis::client` builds a client for a connection of its own, from the same address. It is synchronous. `get_async_pubsub` subscribes, and `get_multiplexed_async_connection` is the dedicated connection for blocking commands and `WATCH`:
+Don't use that handle for `SUBSCRIBE`, a blocking command such as `BLPOP`, or `WATCH`. Those commands hold the connection, so locks and sessions on it wait or fail. `laravel::redis::client` builds a client for a connection of its own, from the same address. It is synchronous. `get_async_pubsub` subscribes. Blocking commands and `WATCH` use `get_multiplexed_async_connection_with_config` with no response timeout. The default is 500 milliseconds, so a `BLPOP` of 2 seconds times out:
 
 ```rust
+use laravel::redis::AsyncConnectionConfig;
+
 let client = laravel::redis::client("default")?;
 let mut pubsub = client.get_async_pubsub().await?;
 pubsub.subscribe("orders").await?;
+
+let mut jobs = client
+    .get_multiplexed_async_connection_with_config(&AsyncConnectionConfig::new().set_response_timeout(None))
+    .await?;
+let _job: Option<(String, String)> = laravel::redis::cmd("BLPOP")
+    .arg("jobs")
+    .arg(2.0)
+    .query_async(&mut jobs)
+    .await?;
 ```
 
 Keys aren't prefixed: a command reads and writes exactly the key you give. `CACHE_PREFIX` applies only to the cache.

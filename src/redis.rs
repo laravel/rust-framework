@@ -75,8 +75,10 @@ pub fn connection(name: &str) -> impl Future<Output = Result<Handle>> + Send {
 /// [`connection`] is one multiplexed connection, shared with the cache, its
 /// locks and sessions. Pub/sub, a blocking command such as `BLPOP`, and
 /// `WATCH` need this client so they don't occupy that connection.
-/// `get_async_pubsub` subscribes. `get_multiplexed_async_connection` is the
-/// dedicated connection for blocking commands and transactions.
+/// `get_async_pubsub` subscribes. Blocking commands and `WATCH` use
+/// `get_multiplexed_async_connection_with_config` with
+/// `AsyncConnectionConfig::new().set_response_timeout(None)`. The default
+/// response timeout is 500 milliseconds, so a `BLPOP` of 2 seconds times out.
 ///
 /// # Errors
 ///
@@ -89,10 +91,21 @@ pub fn connection(name: &str) -> impl Future<Output = Result<Handle>> + Send {
 /// # Examples
 ///
 /// ```no_run
+/// use laravel::redis::AsyncConnectionConfig;
+///
 /// # async fn example() -> laravel::Result<()> {
 /// let client = laravel::redis::client("default")?;
 /// let mut pubsub = client.get_async_pubsub().await?;
 /// pubsub.subscribe("orders").await?;
+///
+/// let mut jobs = client
+///     .get_multiplexed_async_connection_with_config(&AsyncConnectionConfig::new().set_response_timeout(None))
+///     .await?;
+/// let _job: Option<(String, String)> = laravel::redis::cmd("BLPOP")
+///     .arg("jobs")
+///     .arg(2.0)
+///     .query_async(&mut jobs)
+///     .await?;
 /// # let _ = pubsub;
 /// # Ok(())
 /// # }

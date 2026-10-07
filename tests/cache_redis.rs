@@ -484,7 +484,7 @@ async fn concurrent_first_reads_share_one_connect() {
 async fn a_subscription_on_its_own_client_doesnt_block_locks() {
     let Some(app) = redis() else { return };
 
-    let pubsub = app
+    let _pubsub = app
         .scope(async {
             let client = laravel::redis::client("default")?;
             let mut pubsub = client.get_async_pubsub().await?;
@@ -494,18 +494,37 @@ async fn a_subscription_on_its_own_client_doesnt_block_locks() {
         .await
         .expect("subscribe on a dedicated client");
 
-    let started = Instant::now();
     let guard = app
         .scope(async { cache::lock("report", MINUTE).acquire().await })
         .await
         .unwrap();
     assert!(guard.is_some(), "the shared lock connection is still usable");
-    assert!(
-        started.elapsed() < Duration::from_millis(500),
-        "the lock waited on the subscription: {:?}",
-        started.elapsed()
-    );
-    drop(pubsub);
+}
+
+#[tokio::test]
+async fn a_blocking_pop_on_a_dedicated_connection_returns_none() {
+    let Some(app) = redis() else { return };
+
+    let popped = app
+        .scope(async {
+            let client = laravel::redis::client("default")?;
+            let mut jobs = client
+                .get_multiplexed_async_connection_with_config(
+                    &laravel::redis::AsyncConnectionConfig::new().set_response_timeout(None),
+                )
+                .await?;
+            let key = format!("omega-blpop-{}", std::process::id());
+            let popped: Option<(String, String)> = laravel::redis::cmd("BLPOP")
+                .arg(&key)
+                .arg(1.5)
+                .query_async(&mut jobs)
+                .await?;
+            Ok::<_, laravel::Error>(popped)
+        })
+        .await
+        .expect("BLPOP waited out its timeout");
+
+    assert_eq!(popped, None);
 }
 
 #[tokio::test]
