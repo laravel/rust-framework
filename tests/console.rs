@@ -187,12 +187,12 @@ fn configure() -> laravel::foundation::ApplicationBuilder {
         .with_env(Env::default())
         .with_services(|services| {
             services.instance(Mailer {
-                from: "original@example.com".to_owned(),
+                from: "booted@example.com".to_owned(),
             });
             services.instance(Sequence(AtomicUsize::new(0)));
         })
         .booted(|services| {
-            services.resolve_mut::<Mailer>().from = "booted@example.com".to_owned();
+            assert!(!services.resolve::<Mailer>().from.is_empty());
         })
         .with_commands(|commands, _| {
             commands.add::<SendEmails>();
@@ -582,10 +582,10 @@ async fn concurrent_commands_share_boot_and_have_separate_contexts() {
     );
     first
         .assert_successful()
-        .assert_error_output_contains("user=1 queue=default from=booted@example.com");
+        .assert_error_output_contains("user=1 queue=default from=factory@example.com");
     second
         .assert_successful()
-        .assert_error_output_contains("user=2 queue=default from=booted@example.com");
+        .assert_error_output_contains("user=2 queue=default from=factory@example.com");
     assert_ne!(
         first.error_output().split(':').next(),
         second.error_output().split(':').next()

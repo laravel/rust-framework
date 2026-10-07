@@ -225,7 +225,7 @@ Application::configure()
     })
 ```
 
-Laravel Omega applications have no `AppServiceProvider`: `src/app.rs` registers and boots its services directly, after every package's provider. The phases are the same, and in Laravel Omega they're enforced by types: `with_services` can't use services, because nothing has been built yet, and `booted` gets every service, ready to wire together. Packages, and larger applications that want to group things, still write [service providers](providers.md), with the same two hooks as `register` and `boot`.
+Laravel Omega applications have no `AppServiceProvider`: `src/app.rs` registers and boots its services directly, after every package's provider. The phases are enforced by types: `with_services` can't use services, because nothing has been built yet, and `booted` gets shared handles to every service for validation and initialization. Configure services in their factories. Packages, and larger applications that want to group things, still write [service providers](providers.md), with the same two hooks as `register` and `boot`.
 
 <a name="a-test"></a>
 ### A Test
@@ -522,6 +522,7 @@ Laravel Omega isn't a copy of PHP Laravel: it aims to feel like it, with the sam
 | Events can use string names, wildcards and propagation controls | [Events](events.md) are typed structs with async listeners; tagged listeners in `app` are discovered automatically, other crates opt in, and errors stop dispatch |
 | Event facade fakes remain active until replaced or a scoped callback ends | [Event fakes](events.md#testing-events) belong to an application and remain active while their handle is alive; assertions inspect typed payloads |
 | The container autowires classes, resolves interfaces, and has `bind`, `scoped`, `extend` and tags | Services are registered instances and singletons, found by type and built at boot |
+| Singleton services can be configured by changing their fields during boot | Services are shared from construction onward; factories and boot hooks resolve `Arc<T>`, and boot hooks receive a read-only container. Configure settings in factories, and keep per-user or per-tenant request state out of singleton fields |
 | `once` is keyed by its call site and captured variables, per object | By call site, per request, and a closure can't capture: use `once_for` with a key. A result that's an error is kept too |
 | `assertSee` escapes its text, and `assertViewHas` sees shared data | `assert_see` matches the raw text, and `assert_view_has` sees the view's own data |
 

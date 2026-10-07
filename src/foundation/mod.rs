@@ -310,8 +310,9 @@ impl ApplicationBuilder {
         self
     }
 
-    /// Wire services together after all services are built and providers
-    /// have booted. Callbacks run once, in registration order.
+    /// Validate shared services and initialize integrations after all
+    /// services are built and providers have booted. Configure services in
+    /// their factories. Callbacks run once, in registration order.
     ///
     /// A callback returns nothing, or an [`laravel::Result`](crate::Result)
     /// when it can fail. An error stops the application from booting.
@@ -319,15 +320,16 @@ impl ApplicationBuilder {
     /// ```
     /// use laravel::Application;
     /// # pub struct Mailer;
-    /// # impl Mailer { fn set_sender(&mut self, sender: &str) {} }
+    /// # impl Mailer { fn validate(&self) -> laravel::Result<()> { Ok(()) } }
     ///
     /// Application::configure()
     ///     .booted(|app| {
-    ///         app.resolve_mut::<Mailer>().set_sender("receipts@example.com");
+    ///         app.resolve::<Mailer>().validate()?;
+    ///         Ok(())
     ///     })
     ///     # ;
     /// ```
-    pub fn booted<R: BootResult>(mut self, booted: impl FnOnce(&mut Container) -> R + Send + 'static) -> Self {
+    pub fn booted<R: BootResult>(mut self, booted: impl FnOnce(&Container) -> R + Send + 'static) -> Self {
         self.booted.push(Box::new(|app| booted(app).into_result()));
         self
     }

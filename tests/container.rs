@@ -1,5 +1,5 @@
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use laravel::config::session::Driver;
 use laravel::config::{Config, Env};
@@ -18,12 +18,19 @@ struct Database {
 #[derive(Debug)]
 struct Mailer {
     from: String,
-    database: String,
+    database: Arc<Database>,
 }
 
 struct DatabaseConfig {
     url: String,
 }
+
+struct MailerConfig {
+    from: String,
+}
+
+#[derive(Default)]
+struct BootOrder(Mutex<Vec<&'static str>>);
 
 /// Registers a database and a mailer that depends on it, in the "wrong"
 /// order: the mailer first.
@@ -36,6 +43,9 @@ impl ServiceProvider for DatabaseProvider {
                 .get("DATABASE_URL")
                 .unwrap_or_else(|| "sqlite://default.sqlite".to_owned()),
         });
+        config.set(MailerConfig {
+            from: "hello@example.com".to_owned(),
+        });
     }
 
     fn register(&self, app: &mut Registrar) {
@@ -43,8 +53,8 @@ impl ServiceProvider for DatabaseProvider {
             let database = app.resolve::<Database>().await?;
 
             Ok(Mailer {
-                from: "hello@example.com".to_owned(),
-                database: database.url.clone(),
+                from: app.config().section::<MailerConfig>().from.clone(),
+                database,
             })
         });
 
@@ -63,7 +73,7 @@ impl ServiceProvider for DatabaseProvider {
 }
 
 async fn mailer(mailer: Inject<Mailer>) -> String {
-    format!("{} via {}", mailer.from, mailer.database)
+    format!("{} via {}", mailer.from, mailer.database.url)
 }
 
 /// Debug mode, to see server errors' messages, a key for the `web` group's
@@ -257,25 +267,39 @@ async fn the_application_names_a_missing_service() {
 #[tokio::test]
 async fn every_resolution_path_shares_the_same_service() {
     struct Visits(AtomicUsize);
+    struct DashboardVisits(Arc<Visits>);
 
     let app = Application::configure()
         .with_env(Env::default())
         .with_config(testing)
         .with_services(|app| {
+            app.singleton(|resolver| async move {
+                let (first, second) = tokio::join!(resolver.resolve::<Visits>(), resolver.resolve::<Visits>());
+                let first = first?;
+                assert!(Arc::ptr_eq(&first, &second?));
+                Ok(DashboardVisits(first))
+            });
             app.instance(Visits(AtomicUsize::new(0)));
         })
         .booted(|app| {
             assert!(app.try_resolve::<Database>().is_none());
-            assert!(app.try_resolve_mut::<Database>().is_none());
-            *app.resolve_mut::<Visits>().0.get_mut() = 10;
+            let visits = app.resolve::<Visits>();
+            assert!(Arc::ptr_eq(&visits, &app.try_resolve::<Visits>().unwrap()));
+            assert!(Arc::ptr_eq(&visits, &app.resolve::<DashboardVisits>().0));
+            app.resolve::<Visits>().0.store(10, Ordering::SeqCst);
             assert_eq!(app.resolve::<Visits>().0.load(Ordering::SeqCst), 10);
         })
         .with_routing(|routing, _| {
             routing.routes(|route| {
-                route.get("/visits", |visits: Inject<Visits>| async move {
-                    visits.0.fetch_add(1, Ordering::SeqCst);
-                    laravel::resolve::<Visits>().0.load(Ordering::SeqCst).to_string()
-                });
+                route.get(
+                    "/visits",
+                    |visits: Inject<Visits>, dashboard: Inject<DashboardVisits>| async move {
+                        assert!(std::ptr::eq(&*visits, dashboard.0.as_ref()));
+                        assert!(std::ptr::eq(&*visits, &*laravel::resolve::<Visits>()));
+                        visits.0.fetch_add(1, Ordering::SeqCst);
+                        laravel::resolve::<Visits>().0.load(Ordering::SeqCst).to_string()
+                    },
+                );
             });
         })
         .create();
@@ -296,19 +320,65 @@ async fn every_resolution_path_shares_the_same_service() {
     assert_eq!(visits.0.load(Ordering::SeqCst), 14);
 }
 
+#[tokio::test]
+async fn factories_keep_the_same_non_clone_service_with_final_configuration() {
+    struct Checkout(Arc<Mailer>);
+
+    let app = Application::configure()
+        .with_env(Env::default())
+        .with_config(testing)
+        .with_providers(|providers| {
+            providers.add(DatabaseProvider).add(AppProvider);
+        })
+        .with_config(|config, _| {
+            config.set(MailerConfig {
+                from: "receipts@example.com".to_owned(),
+            });
+        })
+        .with_services(|services| {
+            services.singleton(|resolver| async move { Ok(Checkout(resolver.resolve::<Mailer>().await?)) });
+        })
+        .booted(|services| {
+            let mailer = services.resolve::<Mailer>();
+            assert!(Arc::ptr_eq(&mailer, &services.resolve::<Checkout>().0));
+            assert_eq!(mailer.from, "receipts@example.com");
+        })
+        .create();
+
+    let checkout = app.resolve::<Checkout>().await;
+    let mailer = app.resolve::<Mailer>().await;
+    assert!(std::ptr::eq(checkout.0.as_ref(), &*mailer));
+    assert!(std::ptr::eq(
+        mailer.database.as_ref(),
+        &*app.resolve::<Database>().await
+    ));
+    let scoped = app.scope(async { laravel::resolve::<Checkout>() }).await;
+    assert!(Arc::ptr_eq(&checkout.0, &scoped.0));
+    app.get("/mailer")
+        .await
+        .assert_see("receipts@example.com via sqlite://app.sqlite");
+}
+
 /// The application's own provider: swaps the package's database, and
-/// changes the mailer once everything is built.
+/// configures the mailer before anything is built.
 struct AppProvider;
 
 impl ServiceProvider for AppProvider {
+    fn config(&self, config: &mut Config, _: &Env) {
+        config.set(MailerConfig {
+            from: "taylor@laravel.com".to_owned(),
+        });
+    }
+
     fn register(&self, app: &mut Registrar) {
         app.instance(Database {
             url: "sqlite://app.sqlite".to_owned(),
         });
+        app.instance(BootOrder::default());
     }
 
-    fn boot(&self, app: &mut Container) -> laravel::Result<()> {
-        app.resolve_mut::<Mailer>().from = "taylor@laravel.com".to_owned();
+    fn boot(&self, app: &Container) -> laravel::Result<()> {
+        app.resolve::<BootOrder>().0.lock().unwrap().push("provider");
         Ok(())
     }
 }
@@ -324,7 +394,7 @@ async fn later_providers_replace_services() {
 }
 
 #[tokio::test]
-async fn providers_change_built_services_when_booting() {
+async fn providers_configure_services_before_they_are_built() {
     app(|providers| {
         providers.add(DatabaseProvider).add(AppProvider);
     })
@@ -355,22 +425,24 @@ async fn the_applications_services_replace_every_providers() {
 
 #[tokio::test]
 async fn the_application_boots_after_every_provider_in_order() {
-    Application::configure()
+    let app = Application::configure()
         .with_env(Env::default())
         .with_config(testing)
         .booted(|app| {
-            app.resolve_mut::<Mailer>().from.push_str(", first");
+            app.resolve::<BootOrder>().0.lock().unwrap().push("first");
         })
         .with_providers(|providers| {
             providers.add(DatabaseProvider).add(AppProvider);
         })
         .booted(|app| {
-            app.resolve_mut::<Mailer>().from.push_str(", second");
+            app.resolve::<BootOrder>().0.lock().unwrap().push("second");
         })
-        .create()
-        .get("/mailer")
-        .await
-        .assert_see("taylor@laravel.com, first, second via");
+        .create();
+    app.get("/mailer").await.assert_see("taylor@laravel.com via");
+    assert_eq!(
+        *app.resolve::<BootOrder>().await.0.lock().unwrap(),
+        ["provider", "first", "second"]
+    );
 }
 
 #[tokio::test]
@@ -421,7 +493,7 @@ impl ServiceProvider for NeedsDatabase {
             let database = app.resolve::<Database>().await?;
             Ok(Mailer {
                 from: String::new(),
-                database: database.url.clone(),
+                database,
             })
         });
     }
@@ -651,7 +723,7 @@ async fn failing_factories_fail_the_boot() {
 struct FailsToBoot;
 
 impl ServiceProvider for FailsToBoot {
-    fn boot(&self, _app: &mut Container) -> laravel::Result<()> {
+    fn boot(&self, _app: &Container) -> laravel::Result<()> {
         Err(laravel::abort_with(500, "the license expired"))
     }
 }
@@ -678,7 +750,7 @@ async fn boot_failures_keep_their_causes_and_reach_typed_reporters() {
 
     struct FailingProvider;
     impl ServiceProvider for FailingProvider {
-        fn boot(&self, _: &mut Container) -> laravel::Result<()> {
+        fn boot(&self, _: &Container) -> laravel::Result<()> {
             Err(io::Error::new(io::ErrorKind::PermissionDenied, "provider denied").into())
         }
     }
@@ -900,7 +972,7 @@ fn reports_app_inline(enabled: bool) -> Application {
         .with_services(|app| {
             app.instance(Mailer {
                 from: "reports@example.com".to_owned(),
-                database: String::new(),
+                database: Arc::new(Database { url: String::new() }),
             });
         })
         .create()

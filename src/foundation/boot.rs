@@ -44,7 +44,7 @@ mod sealed {
 }
 
 /// A [`booted`](super::ApplicationBuilder::booted) callback.
-pub(crate) type Booted = Box<dyn FnOnce(&mut Container) -> Result<()> + Send>;
+pub(crate) type Booted = Box<dyn FnOnce(&Container) -> Result<()> + Send>;
 
 /// How booting went: the services, or why it failed.
 type Outcome = Result<Arc<Services>>;
@@ -110,20 +110,20 @@ fn panic_message(panic: &(dyn Any + Send)) -> &str {
 
 impl Pending {
     async fn boot(self) -> Result<Services> {
-        let mut container = Resolver::new(self.config, self.bindings).build_all().await?;
+        let container = Resolver::new(self.config, self.bindings).build_all().await?;
 
         for provider in self.providers.iter() {
             provider
                 .provider
-                .boot(&mut container)
+                .boot(&container)
                 .map_err(|error| error.for_boot(format!("Booting `{}` failed", provider.name)))?;
         }
 
         for booted in self.booted {
-            booted(&mut container).map_err(|error| error.for_boot("Booting the application failed".to_owned()))?;
+            booted(&container).map_err(|error| error.for_boot("Booting the application failed".to_owned()))?;
         }
 
-        Ok(container.freeze())
+        Ok(container.services)
     }
 }
 

@@ -11,10 +11,10 @@ use http::request::Parts;
 use crate::error::{Error, abort_with};
 use crate::http::request::config_of;
 
-use crate::type_map::{Shared, TypeMap};
+use crate::type_map::TypeMap;
 
 /// Config sections, keyed by their type.
-pub(super) type Sections = TypeMap<Shared>;
+pub(super) type Sections = TypeMap;
 
 /// A config section of the application's own, as a handler argument.
 ///

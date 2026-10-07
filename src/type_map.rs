@@ -3,20 +3,17 @@
 use std::any::{Any, TypeId, type_name};
 use std::collections::HashMap;
 use std::fmt;
-use std::ops::Deref;
 use std::sync::Arc;
 
-/// A value of any type, owned while it's still being changed.
-pub(crate) type Owned = Box<dyn Any + Send + Sync>;
-
-/// A value of any type, shared once it's done changing.
+/// A value of any type, shared by its consumers.
 pub(crate) type Shared = Arc<dyn Any + Send + Sync>;
 
-/// Values keyed by their type, at most one per type, with the type's name
-/// for messages. `P` is how values are held: [`Owned`] or [`Shared`].
-pub(crate) struct TypeMap<P>(HashMap<TypeId, (&'static str, P)>);
+/// Shared values keyed by their type, at most one per type, with the type's
+/// name for messages.
+#[derive(Clone, Default)]
+pub(crate) struct TypeMap(HashMap<TypeId, (&'static str, Shared)>);
 
-impl<P: Deref<Target = dyn Any + Send + Sync>> TypeMap<P> {
+impl TypeMap {
     /// The value of type `T`.
     pub(crate) fn get<T: 'static>(&self) -> Option<&T> {
         self.0.get(&TypeId::of::<T>())?.1.downcast_ref()
@@ -28,26 +25,7 @@ impl<P: Deref<Target = dyn Any + Send + Sync>> TypeMap<P> {
         names.sort_unstable();
         names
     }
-}
 
-impl TypeMap<Owned> {
-    /// The value of type `T`, to change.
-    pub(crate) fn get_mut<T: 'static>(&mut self) -> Option<&mut T> {
-        self.0.get_mut(&TypeId::of::<T>())?.1.downcast_mut()
-    }
-
-    /// Share the values, read-only.
-    pub(crate) fn into_shared(self) -> TypeMap<Shared> {
-        TypeMap(
-            self.0
-                .into_iter()
-                .map(|(type_id, (name, value))| (type_id, (name, Arc::from(value))))
-                .collect(),
-        )
-    }
-}
-
-impl TypeMap<Shared> {
     /// Set the value of type `T`, replacing any other.
     pub(crate) fn insert<T: Send + Sync + 'static>(&mut self, value: T) {
         self.0.insert(TypeId::of::<T>(), (type_name::<T>(), Arc::new(value)));
@@ -72,8 +50,8 @@ impl TypeMap<Shared> {
 }
 
 /// Values that are already erased, with their type's ID and name.
-impl<P> FromIterator<(TypeId, &'static str, P)> for TypeMap<P> {
-    fn from_iter<I: IntoIterator<Item = (TypeId, &'static str, P)>>(values: I) -> Self {
+impl FromIterator<(TypeId, &'static str, Shared)> for TypeMap {
+    fn from_iter<I: IntoIterator<Item = (TypeId, &'static str, Shared)>>(values: I) -> Self {
         Self(
             values
                 .into_iter()
@@ -83,19 +61,7 @@ impl<P> FromIterator<(TypeId, &'static str, P)> for TypeMap<P> {
     }
 }
 
-impl<P> Default for TypeMap<P> {
-    fn default() -> Self {
-        Self(HashMap::new())
-    }
-}
-
-impl Clone for TypeMap<Shared> {
-    fn clone(&self) -> Self {
-        Self(self.0.clone())
-    }
-}
-
-impl<P: Deref<Target = dyn Any + Send + Sync>> fmt::Debug for TypeMap<P> {
+impl fmt::Debug for TypeMap {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_list().entries(self.names()).finish()
     }
@@ -107,22 +73,12 @@ mod tests {
 
     #[test]
     fn values_are_found_by_type() {
-        let mut map = TypeMap::<Shared>::default();
+        let mut map = TypeMap::default();
         map.insert(1_u8);
         map.insert("one");
 
         assert_eq!(map.get::<u8>(), Some(&1));
         assert_eq!(map.get::<&str>(), Some(&"one"));
         assert_eq!(map.get::<u16>(), None);
-    }
-
-    #[test]
-    fn owned_values_change_then_share() {
-        let mut map: TypeMap<Owned> = [(TypeId::of::<u8>(), "u8", Box::new(1_u8) as Owned)]
-            .into_iter()
-            .collect();
-        *map.get_mut::<u8>().unwrap() += 1;
-
-        assert_eq!(map.into_shared().shared::<u8>().as_deref(), Some(&2));
     }
 }

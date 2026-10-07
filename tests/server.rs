@@ -13,7 +13,7 @@ use tower::ServiceExt;
 struct Broken;
 
 impl ServiceProvider for Broken {
-    fn boot(&self, _app: &mut Container) -> laravel::Result<()> {
+    fn boot(&self, _app: &Container) -> laravel::Result<()> {
         Err(laravel::abort_with(500, "the database is unreachable"))
     }
 }

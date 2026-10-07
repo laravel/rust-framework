@@ -72,13 +72,11 @@ Nothing is built yet during `register`, so services can't be used here. A servic
 <a name="the-boot-method"></a>
 ### The Boot Method
 
-The `boot` method runs once every provider has registered and every service is built. It receives the `Container`, with mutable access to every service, so it's where you wire services together:
+The `boot` method runs once every provider has registered and every service is built. It receives `&Container`, with shared access to services, so it's where you validate them and initialize integrations through their public APIs. Configure service settings in factories instead:
 
 ```rust
-fn boot(&self, app: &mut Container) -> laravel::Result<()> {
-    app.resolve_mut::<Mailer>().set_sender("receipts@example.com");
-
-    Ok(())
+fn boot(&self, app: &Container) -> laravel::Result<()> {
+    app.resolve::<Mailer>().validate()
 }
 ```
 
@@ -219,7 +217,7 @@ Application::configure()
 
 Your application runs after every provider, in every phase, so it has the last word: its config replaces packages' defaults, its services replace theirs, and its `booted` callbacks run once every provider has booted, like PHP Laravel's `booted` callbacks. A `booted` callback returns nothing, or a `laravel::Result` when it can fail.
 
-When a closure grows past a few lines, give it a name, as the route files do: `.booted(boot)`, with `fn boot(app: &mut Container)` below. When a whole area of your application grows, move its closures into a provider of its own. The bodies move unchanged, since each hook takes the same arguments as its twin.
+When a closure grows past a few lines, give it a name, as the route files do: `.booted(boot)`, with `fn boot(app: &Container)` below. When a whole area of your application grows, move its closures into a provider of its own. The bodies move unchanged, since each hook takes the same arguments as its twin.
 
 <a name="the-order-of-things"></a>
 ## The Order of Things

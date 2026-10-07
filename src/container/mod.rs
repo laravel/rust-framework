@@ -9,10 +9,10 @@
 //! 2. **Build.** When the application boots, every service is built once,
 //!    in dependency order: a factory resolves the services it needs from
 //!    its [`Resolver`]. A missing service or a cycle fails the boot.
-//! 3. **Boot.** Providers receive the [`Container`] of built services, with
-//!    mutable access, to wire them together.
+//! 3. **Boot.** Providers receive the [`Container`] of shared services to
+//!    validate them and initialize integrations.
 //!
-//! Then services are frozen and shared, read-only, with every request:
+//! Services are shared from construction onward, including with every request:
 //! handlers take an [`Inject`] argument, and middleware, and anything else
 //! running in the application, call [`resolve`].
 
@@ -32,13 +32,13 @@ use tokio::sync::OnceCell;
 use crate::config::Config;
 use crate::context::Context;
 use crate::error::{Error, Result};
-use crate::type_map::{Owned as Value, Shared, TypeMap};
+use crate::type_map::{Shared, TypeMap};
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
-type Factory = Box<dyn FnOnce(Resolver) -> BoxFuture<'static, Result<Value>> + Send>;
+type Factory = Box<dyn FnOnce(Resolver) -> BoxFuture<'static, Result<Shared>> + Send>;
 
 /// How a service comes to be.
 enum Source {
-    Instance(Value),
+    Instance(Shared),
     Factory(Factory),
 }
 
@@ -58,11 +58,12 @@ pub(crate) struct Binding {
 /// register, or which implementation to build:
 ///
 /// ```
+/// use std::sync::Arc;
 /// use laravel::container::Registrar;
-/// # #[derive(Clone)] pub struct Database;
+/// # pub struct Database;
 /// # impl Database { async fn connect(url: &str) -> laravel::Result<Self> { Ok(Database) } }
 /// # pub struct Mailer;
-/// # impl Mailer { fn new(database: Database) -> Self { Mailer } }
+/// # impl Mailer { fn new(database: Arc<Database>) -> Self { Mailer } }
 /// # pub struct Telescope;
 /// pub struct DatabaseConfig { url: String }
 /// pub struct TelescopeConfig { enabled: bool }
@@ -78,7 +79,7 @@ pub(crate) struct Binding {
 ///
 ///     app.singleton(|app| async move {
 ///         let database = app.resolve::<Database>().await?;
-///         Ok(Mailer::new(database.clone()))
+///         Ok(Mailer::new(database))
 ///     });
 /// }
 /// ```
@@ -114,7 +115,7 @@ impl Registrar {
 
     /// Register a service that's already built.
     pub fn instance<T: Send + Sync + 'static>(&mut self, service: T) -> &mut Self {
-        self.bind::<T>(Source::Instance(Box::new(service)))
+        self.bind::<T>(Source::Instance(Arc::new(service)))
     }
 
     /// Register a service built once, when the application boots, by an
@@ -130,7 +131,7 @@ impl Registrar {
         Fut: Future<Output = Result<T>> + Send + 'static,
     {
         let factory: Factory =
-            Box::new(move |resolver| Box::pin(async move { Ok(Box::new(factory(resolver).await?) as Value) }));
+            Box::new(move |resolver| Box::pin(async move { Ok(Arc::new(factory(resolver).await?) as Shared) }));
 
         self.bind::<T>(Source::Factory(factory))
     }
@@ -174,7 +175,7 @@ struct Slot {
     provider: Option<&'static str>,
     source: Mutex<Option<Source>>,
     /// Concurrent requests for the service wait for the one building it.
-    value: OnceCell<Value>,
+    value: OnceCell<Shared>,
 }
 
 struct Building {
@@ -234,13 +235,14 @@ impl Resolver {
         &self.building.config
     }
 
-    /// A service, built first if it isn't yet.
+    /// A shared service, built first if it isn't yet. The handle keeps the
+    /// same instance alive when stored in another service; `T` needn't be `Clone`.
     ///
     /// # Errors
     ///
     /// Fails when no provider registered the service, when building it
     /// fails, or when it depends on itself.
-    pub async fn resolve<T: Send + Sync + 'static>(&self) -> Result<&T> {
+    pub async fn resolve<T: Send + Sync + 'static>(&self) -> Result<Arc<T>> {
         let Some(&index) = self.building.index.get(&TypeId::of::<T>()) else {
             return Err(self.missing(type_name::<T>()));
         };
@@ -250,7 +252,7 @@ impl Resolver {
         self.building.slots[index]
             .value
             .get()
-            .and_then(|value| value.downcast_ref())
+            .and_then(|value| Arc::clone(value).downcast().ok())
             .ok_or_else(|| self.missing(type_name::<T>()))
     }
 
@@ -320,7 +322,7 @@ impl Resolver {
         })
     }
 
-    fn construct(&self, index: usize) -> BoxFuture<'_, Result<Value>> {
+    fn construct(&self, index: usize) -> BoxFuture<'_, Result<Shared>> {
         Box::pin(async move {
             let slot = &self.building.slots[index];
             let registered_by = match slot.provider {
@@ -412,23 +414,33 @@ pub(crate) fn boot_error(message: impl Into<String>) -> Error {
     Error::msg(StatusCode::INTERNAL_SERVER_ERROR, message)
 }
 
-/// The built services, while providers boot: in
-/// [`ServiceProvider::boot`](crate::foundation::ServiceProvider::boot), they
-/// wire services together, with mutable access to every one of them.
+/// The shared services available to providers during
+/// [`ServiceProvider::boot`](crate::foundation::ServiceProvider::boot).
+/// Configure services in their factories; boot hooks validate them and
+/// initialize integrations through their public APIs.
 ///
 /// ```
 /// use laravel::container::Container;
 /// # pub struct Mailer;
-/// # impl Mailer { fn set_sender(&mut self, sender: &str) {} }
+/// # impl Mailer { fn validate(&self) -> laravel::Result<()> { Ok(()) } }
 ///
-/// fn boot(app: &mut Container) -> laravel::Result<()> {
-///     app.resolve_mut::<Mailer>().set_sender("receipts@example.com");
-///     Ok(())
+/// fn boot(app: &Container) -> laravel::Result<()> {
+///     app.resolve::<Mailer>().validate()
+/// }
+/// ```
+///
+/// Shared services can't be reconfigured by assigning their fields:
+///
+/// ```compile_fail
+/// use laravel::container::Container;
+/// struct Mailer { sender: String }
+/// fn boot(app: &Container) {
+///     app.resolve::<Mailer>().sender = "receipts@example.com".into();
 /// }
 /// ```
 pub struct Container {
     config: Arc<Config>,
-    services: TypeMap<Value>,
+    pub(crate) services: Services,
 }
 
 impl Container {
@@ -437,47 +449,22 @@ impl Container {
         &self.config
     }
 
-    /// A service, or `None` when no provider registered it.
-    pub fn try_resolve<T: Send + Sync + 'static>(&self) -> Option<&T> {
-        self.services.get()
+    /// A shared service, or `None` when no provider registered it.
+    pub fn try_resolve<T: Send + Sync + 'static>(&self) -> Option<Arc<T>> {
+        self.services.shared()
     }
 
-    /// A service, to change, or `None` when no provider registered it.
-    pub fn try_resolve_mut<T: Send + Sync + 'static>(&mut self) -> Option<&mut T> {
-        self.services.get_mut()
-    }
-
-    /// A service.
+    /// A shared service, the same instance factories and requests receive.
     ///
     /// # Panics
     ///
     /// Panics when no provider registered it.
     #[track_caller]
-    pub fn resolve<T: Send + Sync + 'static>(&self) -> &T {
+    pub fn resolve<T: Send + Sync + 'static>(&self) -> Arc<T> {
         let Some(service) = self.try_resolve() else {
             panic!("{}", missing::<T>())
         };
         service
-    }
-
-    /// A service, to change: while the application boots, services are
-    /// its own, so a provider can wire them together, such as by configuring
-    /// a built client. Once it has booted, they're shared, read-only.
-    ///
-    /// # Panics
-    ///
-    /// Panics when no provider registered it.
-    #[track_caller]
-    pub fn resolve_mut<T: Send + Sync + 'static>(&mut self) -> &mut T {
-        let Some(service) = self.try_resolve_mut() else {
-            panic!("{}", missing::<T>())
-        };
-        service
-    }
-
-    /// Share the services, read-only, with every request.
-    pub(crate) fn freeze(self) -> Services {
-        self.services.into_shared()
     }
 }
 
@@ -490,7 +477,7 @@ impl fmt::Debug for Container {
 }
 
 /// The application's services, once booted, shared with every request.
-pub(crate) type Services = TypeMap<Shared>;
+pub(crate) type Services = TypeMap;
 
 /// A service from the container, from anywhere a request is handled:
 /// PHP Laravel's `app()` helper. Handlers usually take an [`Inject`] argument

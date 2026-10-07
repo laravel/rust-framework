@@ -99,11 +99,10 @@ async fn providers_and_builder_hooks_see_final_config_and_preserve_order() {
                 records.push("second hook");
             });
         })
-        .booted(|app| {
-            app.resolve_mut::<Dispatcher>()
-                .listen(|_: Event<Empty>, records: Inject<Records>| async move {
-                    records.push("booted");
-                });
+        .with_events(|events, _| {
+            events.listen(|_: Event<Empty>, records: Inject<Records>| async move {
+                records.push("third hook");
+            });
         })
         .create();
     app.scope(event::dispatch(Empty)).await.unwrap();
@@ -114,7 +113,7 @@ async fn providers_and_builder_hooks_see_final_config_and_preserve_order() {
             "second provider",
             "first hook",
             "second hook",
-            "booted"
+            "third hook"
         ]
     );
 }

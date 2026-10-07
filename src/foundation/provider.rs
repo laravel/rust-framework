@@ -86,15 +86,15 @@ pub trait ServiceProvider: Send + Sync + 'static {
         let _ = app;
     }
 
-    /// Wire built services together, once every provider has registered
-    /// and every service is built. This is the only time services can be
-    /// changed: afterwards, they're shared read-only with every request.
+    /// Validate services and initialize integrations once every provider
+    /// has registered and every service is built. Services are shared;
+    /// configure them in their factories, not by mutating them here.
     /// The application's `booted` callbacks run after every provider's.
     ///
     /// # Errors
     ///
     /// An error stops the application from booting.
-    fn boot(&self, app: &mut Container) -> Result<()> {
+    fn boot(&self, app: &Container) -> Result<()> {
         let _ = app;
         Ok(())
     }
@@ -258,7 +258,7 @@ mod tests {
     use crate::container::Inject;
     use crate::testing::MakesConsoleRequests;
 
-    struct Origin(Vec<&'static str>);
+    struct Origin(Mutex<Vec<&'static str>>);
 
     struct RecordingProvider {
         name: &'static str,
@@ -288,7 +288,7 @@ mod tests {
 
         fn register(&self, services: &mut Registrar) {
             self.configured("register", services.config());
-            services.instance(Origin(vec![self.name]));
+            services.instance(Origin(Mutex::new(vec![self.name])));
         }
 
         fn middleware(&self, _: &mut MiddlewareConfig, config: &Config) {
@@ -320,9 +320,9 @@ mod tests {
             commands.add::<Inspect>();
         }
 
-        fn boot(&self, services: &mut Container) -> Result<()> {
+        fn boot(&self, services: &Container) -> Result<()> {
             self.configured("boot", services.config());
-            services.resolve_mut::<Origin>().0.push(self.name);
+            services.resolve::<Origin>().0.lock().unwrap().push(self.name);
             Ok(())
         }
     }
@@ -334,7 +334,10 @@ mod tests {
     #[crate::console::command]
     impl Inspect {
         async fn handle(self, app: &Application, origin: Inject<Origin>, console: &mut Console) -> Result<()> {
-            assert_eq!(origin.0, ["application", "first", "second", "package", "booted"]);
+            assert_eq!(
+                *origin.0.lock().unwrap(),
+                ["application", "first", "second", "package", "booted"]
+            );
             assert_eq!(app.routes().len(), 3);
             console.line("booted")?;
             Ok(())
@@ -375,11 +378,11 @@ mod tests {
             })
             .with_services(move |services| {
                 registering.lock().unwrap().push("application:register".to_owned());
-                services.instance(Origin(vec!["application"]));
+                services.instance(Origin(Mutex::new(vec!["application"])));
             })
             .booted(move |services| {
                 booting.lock().unwrap().push("application:boot".to_owned());
-                services.resolve_mut::<Origin>().0.push("booted");
+                services.resolve::<Origin>().0.lock().unwrap().push("booted");
             })
             .create();
         assert_eq!(app.providers().names().count(), 1);
@@ -459,7 +462,7 @@ mod tests {
         struct FailingProvider;
 
         impl ServiceProvider for FailingProvider {
-            fn boot(&self, _: &mut Container) -> Result<()> {
+            fn boot(&self, _: &Container) -> Result<()> {
                 Err(anyhow::anyhow!("internal boot failed").into())
             }
         }

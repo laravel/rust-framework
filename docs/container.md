@@ -8,7 +8,7 @@
     - [Depending on Other Services](#depending-on-other-services)
     - [Replacing a Service](#replacing-a-service)
     - [Choosing an Implementation](#choosing-an-implementation)
-- [Wiring Services Together](#wiring-services-together)
+- [Configuring and Booting Services](#wiring-services-together)
 - [Using Services](#using-services)
     - [In Handlers](#in-handlers)
     - [Anywhere Else](#anywhere-else)
@@ -43,9 +43,9 @@ PHP Laravel's container lets you resolve anything at any time. Laravel Omega's w
 
 1. **Register.** Your application and its providers declare services on a `Registrar`. Nothing is built yet, so nothing can be used yet.
 2. **Build.** When the application boots, every service is built once, in the order their dependencies need. A service's factory resolves what it needs from its `Resolver`.
-3. **Boot.** Providers, then your application, receive the `Container` of built services, with mutable access, to wire them together.
+3. **Boot.** Providers, then your application, receive a read-only `Container` of built services to validate them and initialize integrations.
 
-After booting, the container shares services with every request. Services that need mutable state manage their own synchronization.
+Services are shared from construction onward. Factories and boot hooks resolve `Arc<T>` handles to the same instances handlers receive through `Inject<T>`. Services that need mutable state manage their own synchronization.
 
 <a name="registering-services"></a>
 ## Registering Services
@@ -84,13 +84,13 @@ Booting builds every service, even for a request or command that never uses one.
 <a name="depending-on-other-services"></a>
 ### Depending on Other Services
 
-A factory resolves the services it depends on with `resolve`, as everything does. Services may be registered in any order: resolving one that isn't built yet builds it first.
+A factory resolves the services it depends on with `resolve`, as everything does. It receives an `Arc<T>`: a shared handle it can store without copying the service, even when the service isn't `Clone`. Services may be registered in any order: resolving one that isn't built yet builds it first.
 
 ```rust
 app.singleton(|app| async move {
     let database = app.resolve::<Database>().await?;
 
-    Ok(Mailer::new(database.clone()))
+    Ok(Mailer::new(database))
 });
 ```
 
@@ -135,14 +135,28 @@ app.singleton(|app| async move {
 ```
 
 <a name="wiring-services-together"></a>
-## Wiring Services Together
+## Configuring and Booting Services
 
-Once every service is built, each provider's `boot` method receives the `Container`, then your application's `booted` callbacks do. This is the only time services can be changed, which makes it the place to wire them together:
+Configure a service completely before returning it from its factory. The application's configuration is already final, so a factory sees every provider's defaults and the application's overrides:
+
+```rust
+app.singleton(|app| async move {
+    let config = app.config().section::<MailConfig>();
+    let mut mailer = Mailer::new();
+    mailer.set_sender(&config.sender);
+
+    Ok(mailer)
+});
+```
+
+Once every service is built, each provider's `boot` method receives `&Container`, then your application's `booted` callbacks do. Use these hooks for validation and initialization through the services' public APIs, not for changing their fields:
 
 ```rust
 Application::configure()
     .booted(|app| {
-        app.resolve_mut::<Mailer>().set_sender("receipts@example.com");
+        app.resolve::<Mailer>().validate()?;
+
+        Ok(())
     })
 ```
 
@@ -150,7 +164,9 @@ Register event listeners through [`with_events`](events.md#registering-listeners
 
 A `booted` callback returns nothing, or a `laravel::Result` when it can fail, so it can use `?`. An error stops the application from booting.
 
-`resolve` gives a service to read and `resolve_mut` one to change; both panic with a helpful message when it isn't registered, and `try_resolve` and `try_resolve_mut` return `None` instead. Once the application has booted, services are shared, so they're read-only: `resolve` is the only way to reach one, in a factory, a `boot` hook, a request or a test alike.
+The boot container's `resolve` returns `Arc<T>` and panics with a helpful message when the service isn't registered; `try_resolve` returns `None` instead. There is no mutable resolution API: a dependency already held by another service is the same shared instance.
+
+To migrate a mutable boot hook, move settings into configuration or the service's factory, change the hook's argument from `&mut Container` to `&Container`, and keep only validation or explicit integration initialization in the hook. Factories that previously cloned a borrowed service can now store the returned `Arc<T>` directly.
 
 <a name="using-services"></a>
 ## Using Services
@@ -216,7 +232,9 @@ It boots the application first, if it hasn't yet, and panics if it can't, or if 
 <a name="services-are-shared"></a>
 ## Services Are Shared
 
-A service is built once, and every request shares it, on many threads at once. Rust won't let one value be changed from two places at the same time, so once your application has booted, services are read-only: `Inject<T>` and `resolve` let you read a service, but not change it. In PHP Laravel, a service can change its own properties, since each request has the process to itself. In Laravel Omega, a service that changes as requests use it manages that itself.
+A service is built once per application instance, and every request shares it, on many threads at once. `Arc<T>` and `Inject<T>` let you read a service, but not change its fields. In PHP Laravel, a service can change its own properties, since each request has the process to itself. In Laravel Omega, a service that changes as requests use it manages that itself.
+
+Keep application-wide infrastructure and settings in services. Pass the current user, tenant and other per-operation state into methods instead of storing them as "current" fields on a singleton. A deliberately synchronized cache keyed by tenant is different: its entries are shared data, not the identity of the request using the service.
 
 <a name="changing-a-services-state"></a>
 ### Changing a Service's State
@@ -242,7 +260,7 @@ impl Visits {
 
 `record` takes `&self`, not `&mut self`, so any request can call it. Services that talk to something else, such as a database pool or an HTTP client, usually need none of this: the pool or client does it for you.
 
-To change a service while your application boots instead, such as to configure a built client, use `resolve_mut` in a provider's `boot` hook or a `booted` callback, the only time a service has a single owner. See [Wiring Services Together](#wiring-services-together).
+For settings that don't change during requests, configure the service in its factory instead of adding synchronization. See [Configuring and Booting Services](#wiring-services-together).
 
 <a name="locks-and-await"></a>
 ### Locks and `.await`
@@ -266,31 +284,25 @@ When the work itself has to `.await` while holding the lock, use an async lock, 
 <a name="services-that-hold-other-services"></a>
 ### Services That Hold Other Services
 
-A factory [resolves](#depending-on-other-services) the services it depends on as borrows, which last as long as the factory runs. A service that keeps another stores a copy of it:
+A factory [resolves](#depending-on-other-services) shared handles. Use ordinary Rust `Arc<T>` fields for dependencies stored in services, and `Inject<T>` for handler arguments:
 
 ```rust
-app.singleton(|app| async move {
-    let database = app.resolve::<Database>().await?;
+use std::sync::Arc;
 
-    Ok(Mailer::new(database.clone()))
+struct Checkout {
+    mailer: Arc<Mailer>,
+}
+
+app.singleton(|app| async move {
+    Ok(Checkout {
+        mailer: app.resolve::<Mailer>().await?,
+    })
 });
 ```
 
-That's how the clients services usually hold are meant to be used: cloning a database pool, an HTTP client or a Redis connection makes another handle to the same pool, not a new one. A service that can't be cloned can be registered in an `Arc`, which can:
+Cloning an `Arc<T>` creates another handle to the same service, not a copy of its fields. Register the service itself with `app.instance(Rules::default())`, not an extra `Arc`, and resolve `Rules` directly.
 
-```rust
-app.instance(Arc::new(Rules::default()));
-
-app.singleton(|app| async move {
-    let rules = Arc::clone(app.resolve::<Arc<Rules>>().await?);
-
-    Ok(Checkout::new(rules))
-});
-```
-
-Or resolve it where it's needed, during a request. Resolve the type you registered: `laravel::resolve::<Arc<Rules>>()` for the registration above, or `laravel::resolve::<Rules>()` if you registered `Rules` directly.
-
-Factories borrow, rather than share, so that services still have a single owner while the application boots, which is what lets `resolve_mut` change them.
+Service structs still need explicit registration. An `Arc<Mailer>` field describes ownership; it doesn't instruct the container to construct `Checkout` automatically.
 
 <a name="when-something-goes-wrong"></a>
 ## When Something Goes Wrong

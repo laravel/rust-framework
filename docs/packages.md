@@ -52,7 +52,7 @@ pub struct InspireServiceProvider;
 impl ServiceProvider for InspireServiceProvider {
     fn config(&self, config: &mut Config, env: &Env) { /* ... */ }
     fn register(&self, app: &mut Registrar) { /* ... */ }
-    fn boot(&self, app: &mut Container) -> laravel::Result<()> { /* ... */ Ok(()) }
+    fn boot(&self, app: &Container) -> laravel::Result<()> { /* ... */ Ok(()) }
     fn routes(&self, routing: &mut Routing, config: &Config) { /* ... */ }
     fn middleware(&self, middleware: &mut MiddlewareConfig, config: &Config) { /* ... */ }
     fn views(&self, views: &mut ViewConfig, config: &Config) { /* ... */ }
@@ -258,7 +258,7 @@ A package may render its errors too, with a [renderer](errors.md#rendering-error
 A provider's `boot` runs once every service is built, and returning an error stops the application from starting. That makes it the place for checks that should prevent a misconfigured application from serving at all. The example package refuses to start if a quote can't be sent in a header:
 
 ```rust
-fn boot(&self, app: &mut Container) -> laravel::Result<()> {
+fn boot(&self, app: &Container) -> laravel::Result<()> {
     if let Some(quote) = app.resolve::<Quotes>().all().iter().find(|quote| !fits_in_a_header(quote)) {
         return Err(laravel::abort_with(500, format!("The quote `{quote}` can't be sent in a header")));
     }

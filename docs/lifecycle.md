@@ -40,7 +40,7 @@ Because all of this happens when the application is created, it happens in every
 
 Your services are built when the application boots: before any console invocation (including serving, help and listings), or on the first request a test sends. Entering `Application::scope` or resolving a service through the application also boots it. Each service is built once, in the order its dependencies need, then every provider's `boot` method runs, followed by the application's `booted` callbacks.
 
-From then on, requests and command invocations share the built services. Each gets a fresh context, while the application boots only once. A service that needs mutable state uses its own synchronization.
+Services are shared from construction onward: factories and boot hooks receive `Arc<T>` handles, and requests and command invocations access the same instances through `Inject<T>`. Configure settings inside factories; boot hooks receive `&Container` for validation and integration initialization. Each request or command gets a fresh context, while the application boots only once. A service that needs mutable state uses its own synchronization.
 
 <a name="handling-a-request"></a>
 ## Handling a Request
@@ -83,4 +83,4 @@ A boundary around the handler renders its errors and panics before route middlew
 
 Service providers are the key to how packages plug into a Laravel Omega application. They configure, register and boot services, and add routes and middleware.
 
-Your application has the same hooks without a provider: `src/app.rs` registers its own services with `with_services` and wires them together with `booted`, after every package's provider has run. You can read all about them in the [service provider documentation](providers.md).
+Your application has the same hooks without a provider: `src/app.rs` registers its own services with `with_services` and validates or initializes them with `booted`, after every package's provider has run. You can read all about them in the [service provider documentation](providers.md).
