@@ -406,7 +406,19 @@ pub fn report(error: impl Into<Error>) {
 /// Log a failure.
 fn log(error: &Error) {
     let causes: Vec<String> = error.chain().skip(1).map(ToString::to_string).collect();
+    let code = crate::foundation::error_code(error.chain());
+    let captured = if error.panic.is_none() {
+        error.backtrace().and_then(crate::foundation::format_backtrace)
+    } else {
+        None
+    };
+    let backtrace = match &error.panic {
+        Some(panic) => panic.backtrace.as_deref(),
+        None => captured.as_deref(),
+    };
     tracing::error!(
+        code,
+        backtrace,
         error = %error,
         r#type = error.type_name(),
         location = error.location().map(tracing::field::display),

@@ -59,6 +59,10 @@ pub struct Error {
     headers: Option<Box<HeaderMap>>,
     /// `None` for panics, whose message says where they happened.
     location: Option<&'static Location<'static>>,
+    /// Hook metadata keeps reporting from substituting a post-unwind trace.
+    pub(crate) panic: Option<Box<crate::exceptions::panic::Panicked>>,
+    #[cfg(test)]
+    pub(crate) test_backtrace: Option<Backtrace>,
 }
 
 impl Error {
@@ -90,6 +94,9 @@ impl Error {
             status: None,
             headers: None,
             location: Some(Location::caller()),
+            panic: None,
+            #[cfg(test)]
+            test_backtrace: None,
         }
     }
 
@@ -203,6 +210,10 @@ impl Error {
     /// Where the error was created, when backtraces are enabled with the
     /// `RUST_BACKTRACE` or `RUST_LIB_BACKTRACE` environment variables.
     pub fn backtrace(&self) -> Option<&Backtrace> {
+        #[cfg(test)]
+        if let Some(backtrace) = &self.test_backtrace {
+            return (backtrace.status() == BacktraceStatus::Captured).then_some(backtrace);
+        }
         let backtrace = self.inner.backtrace();
         (backtrace.status() == BacktraceStatus::Captured).then_some(backtrace)
     }

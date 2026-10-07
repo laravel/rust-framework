@@ -21,7 +21,7 @@ use tracing_subscriber::fmt::{FmtContext, FormatEvent};
 use tracing_subscriber::registry::LookupSpan;
 
 use super::REQUEST_TARGET;
-use super::cloud::{NoFields, StoredFields};
+use super::cloud::{NoFields, StoredFields, trace_frames};
 use super::formatting::{LIMIT, chars, json, render};
 use crate::context::Context;
 use std::sync::Arc;
@@ -55,7 +55,15 @@ impl Fields {
 
 impl Visit for Fields {
     fn record_str(&mut self, field: &Field, value: &str) {
-        self.0.push((field.name(), escape(chars(value, LIMIT))));
+        let value = chars(value, LIMIT);
+        self.0.push((
+            field.name(),
+            if field.name() == "backtrace" {
+                value.to_owned()
+            } else {
+                escape(value)
+            },
+        ));
     }
 
     fn record_error(&mut self, field: &Field, value: &(dyn std::error::Error + 'static)) {
@@ -130,6 +138,7 @@ struct Exception {
     message: String,
     location: Option<String>,
     causes: Vec<String>,
+    frames: Vec<Value>,
 }
 
 /// An event, ready to be written.
@@ -180,6 +189,16 @@ impl Line {
             }
             for cause in &exception.causes {
                 let _ = write!(line, "\n    Caused by: {}", indent(&escape(cause)));
+            }
+            for (index, frame) in exception.frames.iter().take(10).enumerate() {
+                let _ = write!(
+                    line,
+                    "\n      #{index} {}",
+                    indent(&escape(frame.as_str().unwrap_or_default()))
+                );
+            }
+            if exception.frames.len() > 10 {
+                let _ = write!(line, "\n      ... {} more", exception.frames.len() - 10);
             }
         }
         for block in &self.blocks {
@@ -285,6 +304,10 @@ where
                 kind: recorded.take("type").unwrap_or_default(),
                 location: recorded.take("location"),
                 causes: recorded.take("causes").map(|debug| causes(&debug)).unwrap_or_default(),
+                frames: recorded
+                    .take("backtrace")
+                    .map(|trace| trace_frames(&trace))
+                    .unwrap_or_default(),
             });
         }
         line.blocks.extend(
@@ -295,7 +318,7 @@ where
         line.fields = recorded
             .0
             .into_iter()
-            .map(|(key, value)| (key.to_owned(), value))
+            .map(|(key, value)| (key.to_owned(), if key == "backtrace" { escape(&value) } else { value }))
             .collect();
 
         // The fields of the spans the event is in, the outermost first.
@@ -466,6 +489,7 @@ mod tests {
             message: "the report failed".into(),
             location: Some("src/reports.rs:42:31".into()),
             causes: vec!["no such file".into(), "the disk is full".into()],
+            frames: Vec::new(),
         });
 
         assert_eq!(
@@ -487,6 +511,37 @@ mod tests {
             ..Exception::default()
         });
         assert!(line.render("12:00:00", false).ends_with("\n    Panic: oh no"));
+    }
+
+    #[test]
+    fn exception_frames_follow_causes_are_capped_and_escape_controls() {
+        let lines = Lines::default();
+        let (writer, guard) = tracing_appender::non_blocking(lines.clone());
+        let layer = channel_layer(
+            &LogChannel::stderr().format(LogFormat::Pretty),
+            &Logging::default(),
+            writer,
+            false,
+        );
+        let trace = "0: app::handler\x1b\n at src/main.rs:42:3\n".repeat(12);
+        tracing::subscriber::with_default(Registry::default().with(layer), || {
+            tracing::error!(error = "failed", r#type = "AppError", causes = ?vec!["root cause"], backtrace = trace.as_str(), "error reported");
+            tracing::info!(backtrace = "0: unrelated\x1b", "ordinary field");
+        });
+        drop(guard);
+        let output = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+        assert!(
+            output.contains("Caused by: root cause\n      #0 src/main.rs:42 in app::handler\\x1b"),
+            "{output}"
+        );
+        assert!(
+            output.contains("\n      #9 src/main.rs:42 in app::handler\\x1b\n      ... 2 more"),
+            "{output}"
+        );
+        assert!(!output.contains("#10"));
+        assert!(!output.contains('\x1b'));
+        assert!(!output.lines().next().unwrap().contains("backtrace="));
+        assert!(output.contains("ordinary field  backtrace=0: unrelated\\x1b"));
     }
 
     #[test]

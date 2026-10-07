@@ -503,10 +503,7 @@ fn over_items(total: usize) -> String {
 fn exception(value: &(dyn Error + 'static), depth: usize, seen: &mut Vec<*const ()>) -> Value {
     seen.push(std::ptr::from_ref(value).cast::<()>());
     let message = render(&format_args!("{value}"), LINE);
-    let code = value
-        .downcast_ref::<io::Error>()
-        .and_then(io::Error::raw_os_error)
-        .unwrap_or(0);
+    let code = super::formatting::error_code(std::iter::successors(Some(value), |&error| error.source())).unwrap_or(0);
     let mut data = exception_data("Error", &message, code, "", Vec::new());
     if depth < DEPTH
         && let Some(source) = value
@@ -556,15 +553,20 @@ fn reported_exception(target: &str, message: &str, fields: &Map<String, Value>) 
         .map(trace_frames)
         .unwrap_or_default();
     let trace_file = trace
-        .first()
-        .and_then(Value::as_str)
-        .and_then(|frame| frame.split_once(" in ").map(|(file, _)| file))
+        .iter()
+        .filter_map(Value::as_str)
+        .find_map(|frame| frame.split_once(" in ").map(|(file, _)| file))
         .unwrap_or("")
         .to_owned();
-    if file.is_empty() {
+    if file.is_empty() && class == "panic" {
         file = &trace_file;
     }
-    let mut data = exception_data(class, error_message, 0, file, trace);
+    let code = fields
+        .get("code")
+        .and_then(Value::as_i64)
+        .and_then(|code| i32::try_from(code).ok())
+        .unwrap_or(0);
+    let mut data = exception_data(class, error_message, code, file, trace);
     if let Some(causes) = fields.get("causes").and_then(Value::as_str) {
         let causes = debug_strings(causes);
         let mut previous = None;
@@ -582,26 +584,57 @@ fn reported_exception(target: &str, message: &str, fields: &Map<String, Value>) 
     Some(data.into())
 }
 
-/// Stable Backtrace Display prints a numbered function, followed by its source.
-fn trace_frames(trace: &str) -> Vec<Value> {
+/// Stable Backtrace Display lists frames innermost first. Keep named frames
+/// without source information (native or optimized code); only unnamed and
+/// `<unknown>` frames without a source are noise. Columns aren't part of a frame.
+pub(super) fn trace_frames(trace: &str) -> Vec<Value> {
     let mut frames = Vec::new();
     let mut function = None;
+    let push = |frames: &mut Vec<Value>, symbol: &str, location: Option<&str>| {
+        if frames.len() == 100 {
+            return;
+        }
+        if let Some(location) = location {
+            // Strip a column only when both trailing components are numbers;
+            // this also preserves drive letters and colons in filenames.
+            let location = location
+                .rsplit_once(':')
+                .and_then(|(prefix, column)| {
+                    let (_, line) = prefix.rsplit_once(':')?;
+                    (column.parse::<u32>().is_ok() && line.parse::<u32>().is_ok()).then_some(prefix)
+                })
+                .unwrap_or(location);
+            frames.push(format!("{location} in {symbol}").into());
+        } else if !symbol.is_empty() && symbol != "<unknown>" {
+            frames.push(symbol.into());
+        }
+    };
     for line in trace.lines().map(str::trim) {
         if frames.len() == 100 {
             break;
         }
         if let Some(location) = line.strip_prefix("at ") {
-            if let Some(function) = function.take() {
-                frames.push(format!("{location} in {function}").into());
+            if let Some(symbol) = function.take() {
+                push(&mut frames, symbol, Some(location));
             }
-        } else if let Some((_, name)) = line
+        } else if let Some((_, symbol)) = line
             .split_once(": ")
             .filter(|(number, _)| number.parse::<usize>().is_ok())
         {
-            function = Some(name);
+            if let Some(previous) = function.replace(symbol) {
+                push(&mut frames, previous, None);
+            }
         } else if line.contains(" in ") {
-            frames.push(line.into());
+            if let Some(previous) = function.take() {
+                push(&mut frames, previous, None);
+            }
+            if frames.len() < 100 {
+                frames.push(line.into());
+            }
         }
+    }
+    if let Some(symbol) = function {
+        push(&mut frames, symbol, None);
     }
     frames
 }
@@ -1079,13 +1112,198 @@ mod tests {
         assert_eq!(
             frames,
             vec![
-                Value::from("src/main.rs:12:3 in app::handler"),
-                Value::from("src/main.rs:2:1 in app::main")
+                Value::from("src/main.rs:12 in app::handler"),
+                Value::from("src/main.rs:2 in app::main"),
+                Value::from("runtime::run")
             ]
         );
         assert!(trace_frames("disabled backtrace").is_empty());
         assert_eq!(trace_frames(&"app.rs:10 in handler\n".repeat(101)).len(), 100);
     }
+    #[test]
+    fn backtrace_frames_preserve_named_native_frames_and_skip_unknown_noise() {
+        let frames = trace_frames(
+            "stack backtrace:\n  0: native::entry\n  1: <unknown>\n  2: app::handler\n             at C:\\app\\main.rs:42:7\n  3: app::caller\n             at src/main.rs:8\n  4: runtime::run",
+        );
+        assert_eq!(
+            frames,
+            serde_json::json!([
+                "native::entry",
+                "C:\\app\\main.rs:42 in app::handler",
+                "src/main.rs:8 in app::caller",
+                "runtime::run"
+            ])
+            .as_array()
+            .unwrap()
+            .clone()
+        );
+        use std::fmt::Write as _;
+        let mut text = String::new();
+        for index in 0..105 {
+            writeln!(&mut text, "{index}: frame{index}").unwrap();
+        }
+        let frames = trace_frames(&text);
+        assert_eq!(frames.len(), 100);
+        assert_eq!(frames[0], "frame0");
+        assert_eq!(frames[99], "frame99");
+    }
+
+    #[test]
+    fn only_panics_without_a_location_use_the_innermost_source_frame() {
+        let output = capture(|| {
+            tracing::error!(
+                error = "failed",
+                r#type = "AppError",
+                backtrace = "0: handler\n at app.rs:5:2",
+                "error reported"
+            );
+            tracing::error!(target: "laravel::panic", error = "failed", r#type = "panic", backtrace = "0: native\n1: handler\n at app.rs:5:2", "Uncaught exception");
+        });
+        assert_eq!(output[0]["context"]["exception"]["file"], "");
+        assert_eq!(output[1]["context"]["exception"]["file"], "app.rs:5");
+    }
+
+    #[test]
+    fn handler_errors_report_os_codes_and_captured_backtrace_frames() {
+        use crate::testing::MakesHttpRequests;
+        async fn handler_error() -> crate::Result<()> {
+            let mut error: crate::Error = anyhow::Error::new(io::Error::from_raw_os_error(2))
+                .context("report failed")
+                .into();
+            // Inject a real captured trace without mutating the process environment.
+            error.test_backtrace = Some(std::backtrace::Backtrace::force_capture());
+            Err(error)
+        }
+        let output = capture(|| {
+            let app = crate::Application::configure()
+                .with_env(crate::config::Env::default())
+                .with_routing(|routing, _| {
+                    routing.api(|route: &mut crate::routing::Router| {
+                        route.get("/error", handler_error);
+                        route.get("/io", || async {
+                            Err::<(), crate::Error>(io::Error::from_raw_os_error(2).into())
+                        });
+                    });
+                })
+                .create();
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    app.get("/api/error").await.assert_status(500);
+                    app.get("/api/io").await.assert_status(500);
+                });
+            let error = anyhow::Error::new(io::Error::from_raw_os_error(2)).context("typed outer");
+            let typed: &(dyn Error + 'static) = error.as_ref();
+            tracing::error!(error = typed, "typed error");
+            let mut plain = crate::Error::msg(500, "plain error");
+            plain.test_backtrace = Some(std::backtrace::Backtrace::disabled());
+            crate::report(plain);
+        });
+        let failures: Vec<_> = output
+            .iter()
+            .filter(|record| record["context"]["exception"].is_object())
+            .collect();
+        assert_eq!(failures.len(), 4, "{output:?}");
+        for record in failures.iter().take(3) {
+            assert_eq!(record["context"]["exception"]["code"], 2);
+        }
+        assert!(!failures[3]["context"].as_object().unwrap().contains_key("code"));
+        assert!(!failures[3]["context"].as_object().unwrap().contains_key("backtrace"));
+        assert_eq!(failures[3]["context"]["exception"]["trace"], serde_json::json!([]));
+        let exception = &failures[0]["context"]["exception"];
+        let frames = exception["trace"].as_array().unwrap();
+        assert!(!frames.is_empty());
+        assert!(
+            frames.iter().any(|frame| {
+                let text = frame.as_str().unwrap();
+                text.contains("cloud.rs:") && text.contains(" in ") && text.contains("handler_error")
+            }),
+            "{frames:?}"
+        );
+        assert!(exception["file"].as_str().unwrap().contains("cloud.rs:"));
+        assert_eq!(
+            exception["previous"]["message"],
+            io::Error::from_raw_os_error(2).to_string()
+        );
+    }
+
+    #[test]
+    fn caught_handler_panics_keep_the_hook_backtrace() {
+        use crate::testing::MakesHttpRequests;
+        // Each subprocess starts with backtraces enabled before Rust caches the
+        // setting; no unsafe environment mutation in this multithreaded test suite.
+        if std::env::var_os("OMEGA_PANIC_TRACE_TEST").is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "foundation::logging::cloud::tests::caught_handler_panics_keep_the_hook_backtrace",
+                    "--nocapture",
+                ])
+                .env("OMEGA_PANIC_TRACE_TEST", "1")
+                .env("RUST_BACKTRACE", "1")
+                .env("RUST_LIB_BACKTRACE", "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        super::super::panic::enable();
+        async fn handler_panic() -> &'static str {
+            panic!("captured handler failed")
+        }
+        let output = capture(|| {
+            let app = crate::Application::configure()
+                .with_env(crate::config::Env::default())
+                .with_routing(|routing, _| {
+                    routing.api(|route: &mut crate::routing::Router| {
+                        route.get("/panic", handler_panic);
+                    });
+                })
+                .create();
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    app.get("/api/panic").await.assert_status(500);
+                });
+        });
+        let failures: Vec<_> = output
+            .iter()
+            .filter(|record| record["context"]["exception"].is_object())
+            .collect();
+        assert_eq!(failures.len(), 1, "{output:?}");
+        let exception = &failures[0]["context"]["exception"];
+        assert_eq!(exception["class"], "panic");
+        assert_eq!(exception["message"], "captured handler failed");
+        let location = exception["file"].as_str().unwrap();
+        assert!(location.starts_with("src/foundation/logging/cloud.rs:"));
+        let location_without_column = location.rsplit_once(':').unwrap().0;
+        let frames = exception["trace"].as_array().unwrap();
+        assert!(
+            frames.iter().filter_map(Value::as_str).any(|frame| {
+                frame.split_once(" in ").is_some_and(|(file, symbol)| {
+                    file.ends_with(location_without_column) && symbol.contains("handler_panic")
+                })
+            }),
+            "panic location {location} must be the handler's frame: {frames:?}"
+        );
+        assert!(
+            frames.iter().any(|frame| {
+                let text = frame.as_str().unwrap();
+                text.contains("cloud.rs:") && text.contains(" in ") && text.contains("handler_panic")
+            }),
+            "{frames:?}"
+        );
+    }
+
     #[test]
     fn a_failure_building_an_exception_emits_the_fallback_record() {
         #[derive(Debug)]

@@ -2,7 +2,7 @@
 //! and the layers it was given.
 
 mod cloud;
-mod formatting;
+pub(super) mod formatting;
 pub(super) mod panic;
 mod pretty;
 mod socket;

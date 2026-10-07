@@ -6,14 +6,11 @@
 //! request's fields. Other panics, including a body's or spawned task's,
 //! are logged here while their context and span are still active.
 
-use std::backtrace::{Backtrace, BacktraceStatus};
 use std::panic::PanicHookInfo;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// What a panic's message, and its backtrace, are cut to, so a huge payload
-/// can't make the hook allocate without bound.
+/// Bound panic messages; the capturing hook bounds the shared backtrace.
 const MESSAGE_LIMIT: usize = 8 * 1024;
-const BACKTRACE_LIMIT: usize = 32 * 1024;
 
 /// Whether a logger is installed to take over from the default hook.
 static ENABLED: AtomicBool = AtomicBool::new(false);
@@ -29,7 +26,7 @@ pub(super) fn enable() {
 /// A panic in the hook aborts the process, so nothing here may panic.
 /// (`std::thread::panicking` is always true inside a hook, so it can't tell
 /// a panic during unwinding apart.)
-pub(crate) fn report(info: &PanicHookInfo<'_>) -> bool {
+pub(crate) fn report(info: &PanicHookInfo<'_>, backtrace: Option<&str>) -> bool {
     // Without a subscriber nothing would log the panic, so the previous hook keeps it:
     // a test's assertion message, for one.
     if !ENABLED.load(Ordering::Relaxed)
@@ -46,12 +43,12 @@ pub(crate) fn report(info: &PanicHookInfo<'_>) -> bool {
     // The catching boundary reports its own panic; context alone doesn't
     // mean a body or spawned task has such a boundary.
     if !crate::exceptions::panic::is_caught() {
-        log(info);
+        log(info, backtrace);
     }
     true
 }
 
-fn log(info: &PanicHookInfo<'_>) {
+fn log(info: &PanicHookInfo<'_>, backtrace: Option<&str>) {
     let message = cut(info.payload_as_str().unwrap_or("Box<dyn Any>"), MESSAGE_LIMIT);
     let location = info.location().map(|location| {
         format!(
@@ -62,10 +59,6 @@ fn log(info: &PanicHookInfo<'_>) {
         )
     });
     let thread = std::thread::current();
-    // The backtrace is only captured when `RUST_BACKTRACE` says so.
-    let backtrace = Backtrace::capture();
-    let backtrace = (backtrace.status() == BacktraceStatus::Captured).then(|| backtrace.to_string());
-
     // The fields of an error reported by the error handler, with the
     // severity (a Monolog `CRITICAL`) that tracing's levels have no name for.
     tracing::error!(
@@ -75,7 +68,7 @@ fn log(info: &PanicHookInfo<'_>) {
         r#type = "panic",
         location = location.as_deref(),
         thread = thread.name().unwrap_or("<unnamed>"),
-        backtrace = backtrace.as_deref().map(|backtrace| cut(backtrace, BACKTRACE_LIMIT)),
+        backtrace,
         "Uncaught exception"
     );
 }

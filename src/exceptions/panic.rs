@@ -2,6 +2,7 @@
 //! nearest error boundary and rendered like any other failure.
 
 use std::any::Any;
+use std::backtrace::Backtrace;
 use std::cell::RefCell;
 use std::panic::AssertUnwindSafe;
 use std::sync::Once;
@@ -12,15 +13,16 @@ use http::StatusCode;
 use crate::error::Error;
 
 thread_local! {
-    /// The latest panic on this thread: where it happened, and its message.
+    /// The latest panic on this thread, before its stack unwinds.
     /// Catching a panic hands over its message but not its location, which
     /// only the panic hook sees.
     static LATEST: RefCell<Option<Panicked>> = const { RefCell::new(None) };
 }
 
-struct Panicked {
+pub(crate) struct Panicked {
     location: String,
     message: Option<String>,
+    pub(crate) backtrace: Option<String>,
 }
 
 tokio::task_local! {
@@ -46,15 +48,16 @@ pub(crate) fn capture_locations() {
         let previous = std::panic::take_hook();
 
         std::panic::set_hook(Box::new(move |info| {
-            if let Some(location) = info.location() {
-                let panicked = Panicked {
-                    location: location.to_string(),
-                    message: info.payload_as_str().map(str::to_owned),
-                };
-                LATEST.with(|latest| *latest.borrow_mut() = Some(panicked));
-            }
-            // With a logger installed, a panic is a log record, not lines on stderr.
-            if !crate::foundation::report_panic(info) {
+            let backtrace = crate::foundation::format_backtrace(&Backtrace::capture());
+            let panicked = Panicked {
+                location: info.location().map(ToString::to_string).unwrap_or_default(),
+                message: info.payload_as_str().map(str::to_owned),
+                backtrace,
+            };
+            // Reporting can reenter; never invoke logging while holding LATEST.
+            let reported = crate::foundation::report_panic(info, panicked.backtrace.as_deref());
+            LATEST.with(|latest| *latest.borrow_mut() = Some(panicked));
+            if !reported {
                 previous(info);
             }
         }));
@@ -72,10 +75,13 @@ pub(crate) fn into_error(panic: &(dyn Any + Send)) -> Error {
     // The latest panic on this thread is this one, unless this one skipped
     // the hook, as `resume_unwind` does, and an earlier one was caught where
     // nothing took its location: then their messages differ.
-    let location = LATEST
+    let captured = LATEST
         .with(|latest| latest.borrow_mut().take())
-        .filter(|latest| latest.message.as_deref() == message)
-        .map(|latest| latest.location);
+        .filter(|latest| latest.message.as_deref() == message);
+    let location = captured
+        .as_ref()
+        .map(|latest| latest.location.as_str())
+        .filter(|location| !location.is_empty());
 
     let message = message.unwrap_or("the handler panicked");
     let message = match location {
@@ -83,7 +89,15 @@ pub(crate) fn into_error(panic: &(dyn Any + Send)) -> Error {
         None => format!("Panic: {message}"),
     };
 
-    Error::msg(StatusCode::INTERNAL_SERVER_ERROR, message).without_location()
+    let mut error = Error::msg(StatusCode::INTERNAL_SERVER_ERROR, message).without_location();
+    // Even when the hook was skipped, don't log the catch boundary's trace
+    // as though it were the panic's stack.
+    error.panic = Some(Box::new(captured.unwrap_or(Panicked {
+        location: String::new(),
+        message: None,
+        backtrace: None,
+    })));
+    error
 }
 
 #[cfg(test)]

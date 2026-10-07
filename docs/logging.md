@@ -262,13 +262,14 @@ The values belong to the request, and are gone when it ends; work in [`Applicati
 <a name="errors-and-panics"></a>
 ## Errors and Panics
 
-Failures your handlers return are logged by the [error handler](errors.md), with their type, where they were made and the errors that caused them, and with the request's context like every other message. A handler that panics is logged with the file and line it panicked at. In the default `pretty` format, a failure looks like this:
+Failures your handlers return are logged by the [error handler](errors.md), with their type, where they were made and the errors that caused them, and with the request's context like every other message. A handler that panics is logged with the file and line it panicked at. In the default `pretty` format, with backtraces enabled, a failure looks like this:
 
 ```text
-14:03:08 ERROR   error reported  [4bf92f35 GET /reports route=/reports]
+14:03:08 ERROR   error reported  code=2  [4bf92f35 GET /reports route=/reports]
     std::io::error::Error: No such file or directory (os error 2)
       at src/http/handlers/reports.rs:42:31
     Caused by: the disk is full
+      #0 src/http/handlers/reports.rs:42 in app::reports::export
 ```
 
 And in the `text` format:
@@ -355,10 +356,10 @@ The header is only trusted on Cloud, and only when it's 1 to 128 letters, digits
 The failures [the error handler](errors.md) logs, and the panics it catches, are one record each, with an `exception` in their context, as Laravel Cloud shows exceptions of a Laravel application:
 
 ```json
-{"class":"std::io::error::Error","message":"No such file or directory (os error 2)","code":0,"file":"src/http/handlers/reports.rs:42:31","trace":[],"previous":{"class":"Error","message":"the disk is full","code":0,"file":"","trace":[]}}
+{"class":"std::io::error::Error","message":"No such file or directory (os error 2)","code":2,"file":"src/http/handlers/reports.rs:42:31","trace":["src/http/handlers/reports.rs:42 in app::reports::export"],"previous":{"class":"Error","message":"the disk is full","code":0,"file":"","trace":[]}}
 ```
 
-The errors that caused the failure are its `previous` chain, nested to a depth of nine. The `trace` of a failure reported by the error handler is empty; only a panic reported by the panic hook has frames, and only when `RUST_BACKTRACE` is set. An error you log yourself as a field of `&dyn std::error::Error` becomes an `exception` too, with the errors it was caused by:
+The errors that caused the failure are its `previous` chain, nested to a depth of nine. The `code` is the raw OS code of the first IO error in the source chain, or `0` when none is available. With `RUST_BACKTRACE=1` (or `RUST_LIB_BACKTRACE=1`), captured errors and panics include up to 100 `trace` frames, innermost first, as `path:line in symbol`. Panics capture their trace before unwinding. Named frames without source information keep their symbol; unnamed or `<unknown>` frames without a source are skipped. Without a captured backtrace, `trace` is still present as `[]`. The `file` keeps the error or panic's location; a panic without one uses its innermost source frame. Pretty logging prints the first ten frames below the causes, followed by the remaining count. An error you log yourself as a field of `&dyn std::error::Error` becomes an `exception` too, with the errors it was caused by:
 
 ```rust
 tracing::error!(error = &error as &dyn std::error::Error, "The receipt wasn't sent");
