@@ -17,6 +17,8 @@ use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{Layer, Registry};
 
+mod pretty;
+
 use super::Application;
 use crate::config::logging::{Destination, LogChannel, LogFormat, Logging};
 use crate::context::Context;
@@ -117,7 +119,8 @@ impl Application {
         let mut guards = Vec::with_capacity(config.channels.len());
 
         for channel in &config.channels {
-            let (writer, guard, ansi) = self.writer(channel, config)?;
+            let (writer, guard, terminal) = self.writer(channel, config)?;
+            let ansi = pretty::colors(terminal, std::env::var_os("NO_COLOR").as_deref());
             layers.push(channel_layer(channel, config, writer, ansi));
             guards.push(guard);
         }
@@ -178,6 +181,27 @@ fn channel_layer(channel: &LogChannel, config: &Logging, writer: NonBlocking, an
     let layer = tracing_subscriber::fmt::layer().with_writer(writer);
 
     match channel.format.unwrap_or(config.format) {
+        // Its own field format per destination, for the reason of `ChannelFields`.
+        LogFormat::Pretty => {
+            let format = pretty::Pretty { ansi };
+            match channel.destination {
+                Destination::Stderr => layer
+                    .fmt_fields(pretty::PrettyFields::<0>)
+                    .event_format(format)
+                    .with_filter(filter)
+                    .boxed(),
+                Destination::Stdout => layer
+                    .fmt_fields(pretty::PrettyFields::<1>)
+                    .event_format(format)
+                    .with_filter(filter)
+                    .boxed(),
+                Destination::Daily => layer
+                    .fmt_fields(pretty::PrettyFields::<2>)
+                    .event_format(format)
+                    .with_filter(filter)
+                    .boxed(),
+            }
+        }
         LogFormat::Text => {
             let layer = layer.with_ansi(ansi).event_format(WithContext {
                 // Set on the format too, as `WithContext` may write it to
@@ -342,8 +366,18 @@ mod tests {
         let (second_writer, second_guard) = tracing_appender::non_blocking(second.clone());
         let config = Logging::default();
         let layers = vec![
-            channel_layer(&LogChannel::stderr(), &config, first_writer, false),
-            channel_layer(&LogChannel::daily(), &config, second_writer, false),
+            channel_layer(
+                &LogChannel::stderr().format(LogFormat::Text),
+                &config,
+                first_writer,
+                false,
+            ),
+            channel_layer(
+                &LogChannel::daily().format(LogFormat::Text),
+                &config,
+                second_writer,
+                false,
+            ),
         ];
 
         tracing::subscriber::with_default(Registry::default().with(layers), || {

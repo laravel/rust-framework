@@ -13,7 +13,7 @@ use super::{Env, UnknownValue};
 /// | Field | Variable | Default |
 /// | --- | --- | --- |
 /// | `level` | `RUST_LOG`, or else `LOG_LEVEL` | `info` |
-/// | `format` | `LOG_FORMAT` | `text` |
+/// | `format` | `LOG_FORMAT`, `pretty`, `text` or `json` | `pretty` |
 /// | `channels` | `LOG_CHANNEL`, such as `daily,stderr` | `stderr` |
 /// | a channel's `level` | `LOG_DAILY_LEVEL`, `LOG_STDERR_LEVEL`, `LOG_STDOUT_LEVEL` | `level` |
 /// | `path` | | `storage/logs` |
@@ -154,8 +154,12 @@ impl fmt::Display for LogLevel {
 /// How each log line is written.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum LogFormat {
-    /// One readable line per event, for people.
+    /// One short, colored line per event, with the time, level, fields and
+    /// request, and a failure's causes on lines of their own: the format
+    /// for developing.
     #[default]
+    Pretty,
+    /// One line per event, as `tracing` writes it, for people.
     Text,
     /// One JSON object per line, for log aggregators.
     Json,
@@ -166,9 +170,10 @@ impl FromStr for LogFormat {
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value.to_ascii_lowercase().as_str() {
+            "pretty" => Ok(Self::Pretty),
             "text" => Ok(Self::Text),
             "json" => Ok(Self::Json),
-            _ => Err(UnknownValue::new(value, "text, json")),
+            _ => Err(UnknownValue::new(value, "pretty, text, json")),
         }
     }
 }
