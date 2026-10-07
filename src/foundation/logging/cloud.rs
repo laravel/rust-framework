@@ -610,6 +610,7 @@ fn is_internal(symbol: &str) -> bool {
         "alloc::",
         "anyhow::",
         "rust_begin_unwind",
+        "__rustc::",
         "laravel::error::",
         "laravel::exceptions::panic::",
     ]
@@ -1665,7 +1666,7 @@ mod tests {
     #[test]
     fn internal_frames_are_dropped_only_before_the_first_frame_of_the_code() {
         let frames = trace_frames(
-            "0: std::panicking::begin_panic_handler\n1: core::panicking::panic_fmt\n2: <anyhow::Error as core::convert::From<E>>::from\n3: app::handler\n             at src/a.rs:3:1\n4: core::ops::function::FnOnce::call_once\n5: app::main",
+            "0: std::panicking::begin_panic_handler\n1: core::panicking::panic_fmt\n2: __rustc::rust_begin_unwind\n3: <anyhow::Error as core::convert::From<E>>::from\n4: app::handler\n             at src/a.rs:3:1\n5: core::ops::function::FnOnce::call_once\n6: app::main",
         );
         assert_eq!(
             frames,
