@@ -1,6 +1,6 @@
 # Laravel Omega
 
-A full-stack Rust web framework, inspired by PHP Laravel. This crate is the framework, `laravel/framework`'s counterpart; new applications start from the [`laravel-omega-skeleton`](../laravel-omega-skeleton) skeleton.
+A full-stack Rust web framework, inspired by PHP Laravel. This crate is the framework, `laravel/framework`'s counterpart; new applications start from the [`laravel-omega-skeleton`](../omega) skeleton.
 
 Laravel Omega is built on [Axum](https://docs.rs/axum). Handlers are Axum handlers, so any Axum extractor or Tower layer works, but applications program against Laravel Omega's own API: its router, requests, middleware, errors and test client.
 

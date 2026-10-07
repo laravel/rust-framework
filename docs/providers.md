@@ -237,4 +237,4 @@ Providers run in the order they're added, one hook at a time:
 9. Every provider's `commands`, then the application's `with_commands`.
 10. When the application boots: every service is built, then every provider's `boot` runs, then the application's `booted` callbacks.
 
-The [example package](../../laravel-omega-package/README.md) shows configuration, services, routes, middleware and embedded views in use, with tests from outside the framework. See [Package Development](packages.md) for the full set of hooks.
+The [example package](../../omega-package/README.md) shows configuration, services, routes, middleware and embedded views in use, with tests from outside the framework. See [Package Development](packages.md) for the full set of hooks.

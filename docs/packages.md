@@ -30,7 +30,7 @@ A package is a library crate that depends on `laravel`. Turn off Laravel Omega's
 
 ```toml
 [dependencies]
-laravel-omega = { path = "../laravel-omega", default-features = false }
+laravel-omega = { path = "../omega-framework", default-features = false }
 ```
 
 These sibling paths are needed in the current workspace; published packages will use versions.
@@ -198,7 +198,7 @@ Your views are rendered by the application's engine for their extension, so a pa
 
 ```toml
 [dev-dependencies]
-laravel-omega = { path = "../laravel-omega", default-features = false, features = ["minijinja"] }
+laravel-omega = { path = "../omega-framework", default-features = false, features = ["minijinja"] }
 ```
 
 While you work on your package, debug mode reads its views from your package's directory rather than the binary, so your edits show without a rebuild. Adding a file is different: Cargo can't watch a directory, so touch a source file, or rebuild, for the binary to include it.
