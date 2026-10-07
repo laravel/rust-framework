@@ -510,7 +510,7 @@ Laravel Omega isn't a copy of PHP Laravel: it aims to feel like it, with the sam
 | The `local` disk's files take the `umask`'s permissions, and only its directories are private | Its files are private too: `0600` |
 | `Storage::fake` empties `storage/framework/testing/disks/{disk}`, and drops the disk's URL | Each fake has a temporary directory of its own, and keeps the disk's URL and visibility |
 | Asking for a disk that isn't configured throws | It panics, naming the disk; a `FILESYSTEM_DISK` that isn't a disk stops the application from starting |
-| An S3 disk's `visibility` is sent as an ACL with every write, and `setVisibility` changes a file's ACL | A disk's `visibility` is its bucket's: files aren't given ACLs, and `set_visibility` to another visibility is an error, unless the disk sets `acl(true)`. Laravel Cloud's buckets and new Amazon S3 buckets refuse ACLs |
+| An S3 disk's `visibility` is sent as an ACL with every write, and `setVisibility` changes a file's ACL | A disk's `visibility` is its bucket's: files aren't given ACLs, and `set_visibility` to another visibility is an error, unless the disk sets `acl(true)`. Laravel Cloud's buckets and new Amazon S3 buckets have no ACLs |
 | A Laravel Cloud bucket's disk has no `visibility` set | It's public when Laravel Cloud gives it a URL, and private otherwise |
 | `AWS_DEFAULT_REGION` and `AWS_ENDPOINT` | `AWS_REGION` and `AWS_ENDPOINT_URL` too, which Laravel Cloud sets for applications that aren't PHP |
 | An S3 disk's `temporary_url` option changes its temporary URLs' host, and `temporaryUploadUrl` presigns uploads | Not yet |

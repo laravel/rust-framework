@@ -124,7 +124,7 @@ With it, your application has an `s3` disk, configured from the variables PHP La
 | `AWS_ENDPOINT`, or `AWS_ENDPOINT_URL` | The endpoint, for a service other than Amazon S3 | Amazon S3 |
 | `AWS_USE_PATH_STYLE_ENDPOINT` | Whether the bucket is in the endpoint's path, as MinIO usually needs | `false` |
 
-Without an access key, credentials come from the AWS SDK's default chain: its environment variables, profile files, a web identity token, or a container's or EC2 instance's role.
+Without an access key, credentials come from the AWS SDK's default chain: its environment variables, profile files, a web identity token, or a container's or EC2 instance's role. Profiles may get credentials from a `credential_process`, but not from SSO: export SSO credentials into the environment with `aws configure export-credentials --format env` instead.
 
 ```ini
 FILESYSTEM_DISK=s3
@@ -135,7 +135,7 @@ AWS_BUCKET=media
 AWS_ENDPOINT=https://<account>.r2.cloudflarestorage.com
 ```
 
-Add more buckets as disks in a config file, with `S3Disk`. Its `root` keeps a disk's files in a directory of the bucket:
+Add more buckets as disks in a config file, with `S3Disk`. Its `root` keeps a disk's files in a directory of the bucket; a root that steps out of the bucket, such as `../other`, stops your application from starting:
 
 ```rust
 use laravel::config::filesystems::S3Disk;
@@ -154,7 +154,7 @@ pub fn configure(config: &mut Config, env: &Env) {
 }
 ```
 
-Files larger than 16 MB, such as large uploads, are uploaded in parts, streamed from the upload's temporary file. A write that fails or is cancelled aborts its upload. Downloads and `get` read a file into memory, so serve large private files with [temporary URLs](#temporary-urls) instead.
+Files larger than 16 MB, such as large uploads, are uploaded in parts, streamed from the upload's temporary file. A write that fails or is cancelled aborts its upload. `copy` and `rename` copy files larger than 5 GB, S3's limit for one copy, in parts too, and keep a file's own visibility on disks with ACLs. Downloads and `get` read a file into memory, so serve large private files with [temporary URLs](#temporary-urls) instead.
 
 A bucket's files are public or private as the bucket is: anyone may read a public bucket's files, at their [URL](#file-urls), and a private bucket's files only through a [temporary URL](#temporary-urls). Set the disk's `visibility` to say which its bucket is. Files can have a visibility of their own only in buckets with ACLs, with `S3Disk::acl(true)`: see [File Visibility](#file-visibility).
 
@@ -246,7 +246,7 @@ let url = storage::disk("public").url("avatars/taylor.jpg")?;
 
 Each segment of the path is encoded for the URL, so a file named `me 1.jpg` is at `.../me%201.jpg`.
 
-An S3 disk's URLs are at its `url`, when it has one, such as `AWS_URL`. Otherwise they're the bucket's own, such as `https://media.s3.us-east-1.amazonaws.com/avatars/taylor.jpg`, which only work for a public bucket. A disk's `root` is in the URL.
+An S3 disk's URLs are at its `url`, when it has one, such as `AWS_URL`. Otherwise they're the bucket's own, such as `https://media.s3.us-east-1.amazonaws.com/avatars/taylor.jpg`, which only work for a public bucket. A disk's `root` is in the URL. A disk whose bucket is an access point, given by its ARN as Laravel Cloud may give it, has URLs only when it has a `url`.
 
 <a name="temporary-urls"></a>
 ### Temporary URLs
@@ -334,7 +334,7 @@ use laravel::storage::Visibility;
 storage::disk("public").set_visibility("avatars/taylor.jpg", Visibility::Private).await?;
 ```
 
-On an S3 disk, every file has the disk's visibility, which is its bucket's. Making a file the visibility it has does nothing, and making it another fails with `storage::Error::FixedVisibility`. For a bucket with ACLs, `S3Disk::acl(true)` gives each file a visibility of its own, kept in its ACL, as PHP Laravel does: files are written with the disk's visibility, and `set_visibility` changes one's. Laravel Cloud's buckets, Cloudflare R2's and Amazon S3 buckets made since April 2023 refuse ACLs.
+On an S3 disk, every file has the disk's visibility, which is its bucket's. Making a file the visibility it has does nothing, and making it another fails with `storage::Error::FixedVisibility`. For a bucket with ACLs, `S3Disk::acl(true)` gives each file a visibility of its own, kept in its ACL, as PHP Laravel does: files are written with the disk's visibility, and `set_visibility` changes one's. Laravel Cloud's buckets have no ACLs, since Cloudflare R2 has none, and neither do Amazon S3 buckets made since April 2023, unless their ACLs were enabled. `copy` and `rename` keep a file's visibility.
 
 <a name="deleting-files"></a>
 ## Deleting Files

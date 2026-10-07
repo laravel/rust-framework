@@ -19,6 +19,7 @@ use laravel::config::Env;
 use laravel::config::filesystems::S3Disk;
 use laravel::config::session::Driver;
 use laravel::crypt::{Cipher, Encrypter};
+use laravel::foundation::StartupError;
 use laravel::http::middleware::BodyLimit;
 use laravel::routing::{Path as RouteParameter, Router};
 use laravel::storage::{self, Visibility};
@@ -79,10 +80,12 @@ impl Server {
     }
 
     /// An application whose default disk, `s3`, is in its own directory of
-    /// the bucket, with `acl`, the same directory with ACLs.
+    /// the bucket, with `acl`, the same directory with ACLs, and
+    /// `public-acl`, the same, whose files are public by default.
     fn app(&self, root: &str) -> Application {
         let s3 = self.disk(root);
         let acl = self.disk(root).acl(true);
+        let public_acl = self.disk(root).acl(true).visibility(Visibility::Public);
 
         Application::configure()
             .with_env(Env::from_iter([("APP_URL", "https://example.com")]))
@@ -91,6 +94,7 @@ impl Server {
                 config.session.driver = Driver::Array;
                 config.filesystems.disks.insert("s3".into(), s3.into());
                 config.filesystems.disks.insert("acl".into(), acl.into());
+                config.filesystems.disks.insert("public-acl".into(), public_acl.into());
                 config.filesystems.default = "s3".into();
             })
             .with_routing(|routing, _| {
@@ -338,6 +342,7 @@ async fn private_files_have_temporary_urls() {
             .unwrap();
 
         assert!(url.contains("X-Amz-Signature="), "{url}");
+        assert!(url.contains("X-Amz-Expires=60&"), "{url}");
         assert_eq!(http_get(&url).await, (200, b"%PDF-1.7".to_vec()));
         // The bucket is private, so its plain URL is refused.
         assert_eq!(http_get(&public_url).await.0, 403);
@@ -496,4 +501,46 @@ async fn names_with_any_characters_are_kept() {
         assert_eq!(http_get(&url).await, (200, b"odd".to_vec()));
     })
     .await;
+}
+
+/// Needs a server with ACLs, such as moto: set `OMEGA_TEST_S3_ACL`.
+#[tokio::test]
+async fn files_keep_their_own_visibility_when_moved() {
+    if std::env::var_os("OMEGA_TEST_S3_ACL").is_none() {
+        return;
+    }
+    with_app("acl-moves", |app, _| async move {
+        app.scope(async {
+            let disk = storage::disk("public-acl");
+            disk.put("a.txt", "a").await?;
+            assert_eq!(disk.visibility("a.txt").await?, Visibility::Public);
+            disk.set_visibility("a.txt", Visibility::Private).await?;
+
+            disk.rename("a.txt", "b.txt").await?;
+            disk.copy("b.txt", "c.txt").await?;
+
+            assert_eq!(disk.visibility("b.txt").await?, Visibility::Private);
+            assert_eq!(disk.visibility("c.txt").await?, Visibility::Private);
+            Ok::<_, laravel::Error>(())
+        })
+        .await
+        .unwrap();
+    })
+    .await;
+}
+
+#[test]
+fn a_root_outside_the_bucket_stops_the_application_from_starting() {
+    let error = Application::configure()
+        .with_config(|config, _| {
+            let disk = S3Disk::new("acme").root("../other");
+            config.filesystems.disks.insert("tenant".into(), disk.into());
+        })
+        .try_create()
+        .unwrap_err();
+
+    assert_eq!(
+        error,
+        StartupError::InvalidDisk("tenant".to_owned(), storage::Error::OutsideRoot("../other".to_owned()))
+    );
 }

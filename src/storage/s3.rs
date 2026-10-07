@@ -33,6 +33,10 @@ const MULTIPART_THRESHOLD: u64 = 16 * 1024 * 1024;
 const PART_SIZE: u64 = 16 * 1024 * 1024;
 /// How many parts of a file are uploaded at once.
 const CONCURRENT_PARTS: usize = 4;
+/// Files larger than this, S3's limit for one copy, are copied in parts.
+const COPY_THRESHOLD: u64 = 5 * 1024 * 1024 * 1024;
+/// The size of each part of a copy, unless a file needs bigger ones.
+const COPY_PART_SIZE: u64 = 512 * 1024 * 1024;
 /// What S3 calls everyone, in an ACL.
 const ALL_USERS: &str = "http://acs.amazonaws.com/groups/global/AllUsers";
 /// What a key's segments can't hold as they are in a URL: all but letters,
@@ -63,6 +67,10 @@ pub(crate) struct S3Filesystem {
     path_style: bool,
     visibility: Visibility,
     acl: bool,
+    /// The sizes above which files are copied in parts, and of the parts,
+    /// which tests make smaller.
+    copy_threshold: u64,
+    copy_part_size: u64,
 }
 
 impl S3Filesystem {
@@ -79,6 +87,8 @@ impl S3Filesystem {
             path_style: disk.use_path_style_endpoint,
             visibility: disk.visibility,
             acl: disk.acl,
+            copy_threshold: COPY_THRESHOLD,
+            copy_part_size: COPY_PART_SIZE,
         }
     }
 
@@ -178,58 +188,135 @@ impl S3Filesystem {
         F: Fn(u64, u64) -> Fut,
         Fut: Future<Output = Result<ByteStream>>,
     {
-        let bucket = self.bucket()?;
         let key = self.file_key(path, "write")?;
+        let part_size = PART_SIZE.max(size.div_ceil(10_000));
+        let acl = self.canned_acl(self.visibility);
+        let (part, key_ref) = (&part, &key);
+        self.multipart(
+            "write",
+            path,
+            &key,
+            size,
+            part_size,
+            Some(content_type),
+            acl,
+            |upload_id, number, offset, length| async move {
+                let uploaded = self
+                    .client()
+                    .upload_part()
+                    .bucket(self.bucket()?)
+                    .key(key_ref)
+                    .upload_id(upload_id)
+                    .part_number(number)
+                    .content_length(i64::try_from(length).map_err(anyhow::Error::from)?)
+                    .body(part(offset, length).await?)
+                    .send()
+                    .await
+                    .map_err(|error| self.failed(error, "write", path))?;
+                Ok(uploaded.e_tag().map(str::to_owned))
+            },
+        )
+        .await
+    }
+
+    /// Copy a file too large for one request in parts.
+    async fn copy_parts(
+        &self,
+        from: &str,
+        source: &str,
+        destination: &str,
+        size: u64,
+        content_type: Option<String>,
+        acl: Option<ObjectCannedAcl>,
+    ) -> Result<()> {
+        let part_size = self.copy_part_size.max(size.div_ceil(10_000));
+        let copy_source = self.copy_source(source);
+        let copy_source = &copy_source;
+        self.multipart(
+            "copy",
+            from,
+            destination,
+            size,
+            part_size,
+            content_type,
+            acl,
+            |upload_id, number, offset, length| async move {
+                let copied = self
+                    .client()
+                    .upload_part_copy()
+                    .bucket(self.bucket()?)
+                    .key(destination)
+                    .upload_id(upload_id)
+                    .part_number(number)
+                    .copy_source(copy_source)
+                    .copy_source_range(format!("bytes={offset}-{}", offset + length - 1))
+                    .send()
+                    .await
+                    .map_err(|error| self.failed(error, "copy", from))?;
+                Ok(copied
+                    .copy_part_result()
+                    .and_then(|result| result.e_tag())
+                    .map(str::to_owned))
+            },
+        )
+        .await
+    }
+
+    /// Write a file in parts, each of which `part` sends to the upload, by
+    /// its number, offset and length, returning its ETag. An upload that's
+    /// given up on, even when its request is cancelled, is aborted, so its
+    /// parts don't keep costing.
+    #[allow(clippy::too_many_arguments, reason = "a private helper for the two kinds of parts")]
+    async fn multipart<F, Fut>(
+        &self,
+        action: &str,
+        path: &str,
+        key: &str,
+        size: u64,
+        part_size: u64,
+        content_type: Option<String>,
+        acl: Option<ObjectCannedAcl>,
+        part: F,
+    ) -> Result<()>
+    where
+        F: Fn(String, i32, u64, u64) -> Fut,
+        Fut: Future<Output = Result<Option<String>>>,
+    {
+        let bucket = self.bucket()?;
         let upload = self
             .client()
             .create_multipart_upload()
             .bucket(bucket)
-            .key(&key)
-            .content_type(content_type)
-            .set_acl(self.canned_acl(self.visibility))
+            .key(key)
+            .set_content_type(content_type)
+            .set_acl(acl)
             .send()
             .await
-            .map_err(|error| self.failed(error, "write", path))?;
-        let upload_id = upload
-            .upload_id()
-            .ok_or_else(|| anyhow::anyhow!("Unable to write [{path}]: the bucket started no upload"))?;
-        // An upload that's given up on, even when its request is cancelled,
-        // is aborted, so its parts don't keep costing.
+            .map_err(|error| self.failed(error, action, path))?;
+        let upload_id = upload.upload_id().ok_or_else(|| {
+            anyhow::anyhow!(
+                "Unable to {action} [{path}] on the `{}` disk: the bucket started no upload",
+                self.disk
+            )
+        })?;
         let mut abort = AbortUpload {
             client: Some(self.client().clone()),
             bucket: bucket.to_owned(),
-            key: key.clone(),
+            key: key.to_owned(),
             upload_id: upload_id.to_owned(),
         };
 
-        let part_size = PART_SIZE.max(size.div_ceil(10_000));
         let parts = (0..size.div_ceil(part_size).max(1)).map(|index| {
             let offset = index * part_size;
             (index, offset, part_size.min(size - offset))
         });
         let parts: Vec<CompletedPart> = futures_util::stream::iter(parts)
             .map(|(index, offset, length)| {
-                let (key, part) = (&key, &part);
+                let part = &part;
                 async move {
                     let number = i32::try_from(index + 1).map_err(anyhow::Error::from)?;
-                    let uploaded = self
-                        .client()
-                        .upload_part()
-                        .bucket(bucket)
-                        .key(key)
-                        .upload_id(upload_id)
-                        .part_number(number)
-                        .content_length(i64::try_from(length).map_err(anyhow::Error::from)?)
-                        .body(part(offset, length).await?)
-                        .send()
-                        .await
-                        .map_err(|error| self.failed(error, "write", path))?;
-                    Ok::<_, crate::Error>(
-                        CompletedPart::builder()
-                            .part_number(number)
-                            .set_e_tag(uploaded.e_tag().map(str::to_owned))
-                            .build(),
-                    )
+                    let e_tag = part(upload_id.to_owned(), number, offset, length).await?;
+                    Ok::<_, crate::Error>(CompletedPart::builder().part_number(number).set_e_tag(e_tag).build())
                 }
             })
             .buffered(CONCURRENT_PARTS)
@@ -239,14 +326,53 @@ impl S3Filesystem {
         self.client()
             .complete_multipart_upload()
             .bucket(bucket)
-            .key(&key)
+            .key(key)
             .upload_id(upload_id)
             .multipart_upload(CompletedMultipartUpload::builder().set_parts(Some(parts)).build())
             .send()
             .await
-            .map_err(|error| self.failed(error, "write", path))?;
+            .map_err(|error| self.failed(error, action, path))?;
         abort.client = None;
         Ok(())
+    }
+
+    /// Where a copy's source is: the bucket and key, or an access point's
+    /// ARN, `/object/` and the key.
+    fn copy_source(&self, key: &str) -> String {
+        let key = encode_key(key);
+        if is_access_point(&self.bucket) {
+            format!("{}/object/{key}", self.bucket)
+        } else {
+            format!("{}/{key}", self.bucket)
+        }
+    }
+
+    /// A file's visibility, from its ACL.
+    async fn file_visibility(&self, key: &str, path: &str) -> Result<Visibility> {
+        let acl = match self
+            .client()
+            .get_object_acl()
+            .bucket(self.bucket()?)
+            .key(key)
+            .send()
+            .await
+        {
+            Ok(acl) => acl,
+            Err(error) if is_missing(&error) => return Err(Error::NotFound(path.to_owned()).into()),
+            Err(error) => return Err(self.failed(error, "check", path)),
+        };
+        let public = acl.grants().iter().any(|grant| {
+            let everyone = grant
+                .grantee()
+                .is_some_and(|grantee| *grantee.r#type() == Type::Group && grantee.uri() == Some(ALL_USERS));
+            let readable = matches!(grant.permission(), Some(Permission::Read | Permission::FullControl));
+            everyone && readable
+        });
+        Ok(if public {
+            Visibility::Public
+        } else {
+            Visibility::Private
+        })
     }
 
     /// The URL of a key at the bucket's endpoint, as the AWS SDKs give it.
@@ -504,28 +630,42 @@ impl Filesystem for S3Filesystem {
         let bucket = self.bucket()?;
         let source = self.file_key(from, "copy")?;
         let destination = self.file_key(to, "copy")?;
+        let head = match self.client().head_object().bucket(bucket).key(&source).send().await {
+            Ok(head) => head,
+            Err(error) if is_missing(&error) => return Err(Error::NotFound(from.to_owned()).into()),
+            Err(error) => return Err(self.failed(error, "copy", from)),
+        };
         // S3 refuses to copy a file onto itself.
         if source == destination {
-            return match self.metadata(from).await? {
-                Some(metadata) if metadata.is_file() => Ok(()),
-                _ => Err(Error::NotFound(from.to_owned()).into()),
-            };
+            return Ok(());
+        }
+        // The copy keeps the file's own visibility, as Flysystem's does.
+        let acl = if self.acl {
+            self.canned_acl(self.file_visibility(&source, from).await?)
+        } else {
+            None
+        };
+        let size = head
+            .content_length()
+            .and_then(|size| u64::try_from(size).ok())
+            .unwrap_or_default();
+        if size > self.copy_threshold {
+            let content_type = head.content_type().map(str::to_owned);
+            return self
+                .copy_parts(from, &source, &destination, size, content_type, acl)
+                .await;
         }
 
-        let copied = self
-            .client()
+        self.client()
             .copy_object()
             .bucket(bucket)
-            .copy_source(format!("{bucket}/{}", encode_key(&source)))
+            .copy_source(self.copy_source(&source))
             .key(destination)
-            .set_acl(self.canned_acl(self.visibility))
+            .set_acl(acl)
             .send()
-            .await;
-        match copied {
-            Ok(_) => Ok(()),
-            Err(error) if is_missing(&error) => Err(Error::NotFound(from.to_owned()).into()),
-            Err(error) => Err(self.failed(error, "copy", from)),
-        }
+            .await
+            .map_err(|error| self.failed(error, "copy", from))?;
+        Ok(())
     }
 
     async fn rename(&self, from: &str, to: &str) -> Result<()> {
@@ -631,26 +771,7 @@ impl Filesystem for S3Filesystem {
             return Ok(self.visibility);
         }
 
-        let acl = self
-            .client()
-            .get_object_acl()
-            .bucket(self.bucket()?)
-            .key(self.key(path)?)
-            .send()
-            .await
-            .map_err(|error| self.failed(error, "check", path))?;
-        let public = acl.grants().iter().any(|grant| {
-            let everyone = grant
-                .grantee()
-                .is_some_and(|grantee| *grantee.r#type() == Type::Group && grantee.uri() == Some(ALL_USERS));
-            let readable = matches!(grant.permission(), Some(Permission::Read | Permission::FullControl));
-            everyone && readable
-        });
-        Ok(if public {
-            Visibility::Public
-        } else {
-            Visibility::Private
-        })
+        self.file_visibility(&self.key(path)?, path).await
     }
 
     async fn set_visibility(&self, path: &str, visibility: Visibility) -> Result<()> {
@@ -685,6 +806,7 @@ impl Filesystem for S3Filesystem {
         let key = self.key(path).ok()?;
         match &self.url {
             Some(url) => Some(format!("{url}/{}", encode_key(&key))),
+            None if is_access_point(&self.bucket) => None,
             None => Some(self.endpoint_url(self.bucket().ok()?, &key)),
         }
     }
@@ -693,10 +815,13 @@ impl Filesystem for S3Filesystem {
         let bucket = self.bucket()?;
         let key = self.file_key(path, "sign a URL to")?;
         let now = crate::clock::system_now();
+        // Whole seconds, rounded up, since the expiration was reckoned from
+        // a moment ago.
         let expires_in = Timestamp::try_from(now)
             .ok()
             .and_then(|now| Duration::try_from(expires_at.duration_since(now)).ok())
             .filter(|expires_in| !expires_in.is_zero())
+            .map(|expires_in| Duration::from_secs(expires_in.as_secs() + u64::from(expires_in.subsec_nanos() > 0)))
             .ok_or_else(|| anyhow::anyhow!("Unable to sign a URL to [{path}]: its expiration has passed"))?;
         let presigning = PresigningConfig::builder()
             .start_time(now)
@@ -802,6 +927,12 @@ fn timestamp(time: &DateTime) -> Option<Timestamp> {
     Timestamp::new(time.secs(), i32::try_from(time.subsec_nanos()).ok()?).ok()
 }
 
+/// Whether a bucket is an access point, by its ARN, which has no URL of
+/// its own to give.
+fn is_access_point(bucket: &str) -> bool {
+    bucket.starts_with("arn:")
+}
+
 /// Whether a bucket's name can be a label of a host name.
 fn is_host_label(bucket: &str) -> bool {
     !bucket.is_empty()
@@ -888,6 +1019,70 @@ mod tests {
             disk.url("a+b & c (1)/caf\u{e9}.jpg").as_deref(),
             Some("https://cdn.example.com/a%2Bb%20%26%20c%20%281%29/caf%C3%A9.jpg")
         );
+    }
+
+    #[test]
+    fn access_points_are_copied_from_by_their_arn() {
+        let arn = "arn:aws:s3:us-east-2:123456789012:accesspoint/environment-bucket";
+        let access_point = filesystem(S3Disk::new(arn).endpoint("https://s3-accesspoint.us-east-2.amazonaws.com"));
+        assert_eq!(
+            access_point.copy_source("a b/c.jpg"),
+            format!("{arn}/object/a%20b/c.jpg")
+        );
+
+        let bucket = filesystem(S3Disk::new("acme"));
+        assert_eq!(bucket.copy_source("a b/c.jpg"), "acme/a%20b/c.jpg");
+    }
+
+    #[test]
+    fn access_points_have_urls_only_at_the_disks_url() {
+        let arn = "arn:aws:s3:us-east-2:123456789012:accesspoint/environment-bucket";
+        let disk = S3Disk::new(arn).endpoint("https://s3-accesspoint.us-east-2.amazonaws.com");
+        assert_eq!(filesystem(disk.clone()).url("a.jpg"), None);
+
+        let served = filesystem(disk.url("https://media.example.com"));
+        assert_eq!(served.url("a.jpg").as_deref(), Some("https://media.example.com/a.jpg"));
+    }
+
+    /// Copies larger than one request may make, against the server the
+    /// integration tests use, with small parts.
+    #[tokio::test]
+    async fn large_files_are_copied_in_parts() {
+        let var = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+        let Some(endpoint) = var("OMEGA_TEST_S3_ENDPOINT") else {
+            return;
+        };
+        let root = format!("laravel-tests/copy-parts-{}", std::process::id());
+        let disk = S3Disk::new(var("OMEGA_TEST_S3_BUCKET").unwrap_or_else(|| "omega-test".to_owned()))
+            .credentials(
+                var("OMEGA_TEST_S3_KEY").unwrap_or_else(|| "minioadmin".to_owned()),
+                var("OMEGA_TEST_S3_SECRET").unwrap_or_else(|| "minioadmin".to_owned()),
+            )
+            .endpoint(endpoint)
+            .use_path_style_endpoint(true)
+            .root(root);
+        let mut disk = S3Filesystem::new("s3", &disk);
+        disk.copy_threshold = 6 * 1024 * 1024;
+        disk.copy_part_size = 5 * 1024 * 1024;
+
+        let contents: Vec<u8> = (0..12 * 1024 * 1024).map(|index| (index % 249) as u8).collect();
+        Filesystem::write(&disk, "large.css", Bytes::from(contents.clone()))
+            .await
+            .unwrap();
+        Filesystem::rename(&disk, "large.css", "moved/large.css").await.unwrap();
+
+        let copied = Filesystem::read(&disk, "moved/large.css").await.unwrap().unwrap();
+        let head = disk
+            .client()
+            .head_object()
+            .bucket(&disk.bucket)
+            .key(disk.key("moved/large.css").unwrap());
+        let content_type = head.send().await.unwrap().content_type().map(str::to_owned);
+        Filesystem::delete_directory(&disk, "").await.unwrap();
+
+        assert!(copied == contents);
+        assert_eq!(content_type.as_deref(), Some("text/css"));
+        assert_eq!(Filesystem::read(&disk, "large.css").await.unwrap(), None);
     }
 
     #[test]

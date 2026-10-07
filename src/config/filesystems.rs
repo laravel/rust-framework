@@ -212,7 +212,8 @@ mod s3 {
     ///
     /// Without a `key` and `secret`, credentials come from the AWS SDK's
     /// default chain: its environment variables, profile files, a web
-    /// identity token, or a container's or EC2 instance's role.
+    /// identity token, or a container's or EC2 instance's role. Profiles
+    /// may use `credential_process`, but not SSO.
     #[derive(Clone, PartialEq, Eq)]
     #[non_exhaustive]
     pub struct S3Disk {
@@ -355,9 +356,9 @@ mod s3 {
         /// Give each file a visibility of its own, kept in its ACL, as PHP
         /// Laravel does: files are written with the disk's visibility, and
         /// [`set_visibility`](crate::storage::Disk::set_visibility) changes
-        /// one's. Only for buckets with ACLs: Laravel Cloud's, which are on
-        /// Cloudflare R2, and Amazon S3 buckets made since April 2023 refuse
-        /// them.
+        /// one's. Only for buckets that have ACLs. Laravel Cloud's buckets
+        /// don't, since Cloudflare R2 has none, and neither do Amazon S3
+        /// buckets made since April 2023, unless their ACLs were enabled.
         ///
         /// Without ACLs, the default, every file has the disk's visibility,
         /// and giving one another is an error.

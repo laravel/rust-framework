@@ -26,7 +26,7 @@ s3 = ["dep:aws-config", "dep:aws-sdk-s3"]
 aes = "0.9"
 aes-gcm = "0.11"
 anyhow = "1"
-aws-config = { version = "1", default-features = false, features = ["rt-tokio", "default-https-client"], optional = true }
+aws-config = { version = "1", default-features = false, features = ["rt-tokio", "default-https-client", "credentials-process"], optional = true }
 aws-sdk-s3 = { version = "1", default-features = false, features = ["rt-tokio", "default-https-client", "http-1x"], optional = true }
 axum = { version = "0.8", features = ["original-uri", "matched-path"] }
 base64 = "0.23"

@@ -615,6 +615,21 @@ pub(crate) fn hash_name(extension: Option<&str>) -> String {
     name
 }
 
+/// The first disk in the configuration that's invalid, and why.
+#[cfg(feature = "s3")]
+pub(crate) fn invalid_disk(filesystems: &crate::config::Filesystems) -> Option<(String, Error)> {
+    filesystems.disks.iter().find_map(|(name, disk)| match disk {
+        DiskConfig::S3(disk) => path::normalize(&disk.root).err().map(|error| (name.clone(), error)),
+        DiskConfig::Local(_) => None,
+    })
+}
+
+/// Disks on the local filesystem can't be invalid.
+#[cfg(not(feature = "s3"))]
+pub(crate) fn invalid_disk(_: &crate::config::Filesystems) -> Option<(String, Error)> {
+    None
+}
+
 /// Disks to add to the application, by name: from its config's local disks,
 /// then providers' and the application's [`disks`](crate::foundation::ServiceProvider::disks)
 /// hooks, which may replace them.
