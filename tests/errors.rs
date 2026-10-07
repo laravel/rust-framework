@@ -40,6 +40,11 @@ async fn invite() -> laravel::Result<&'static str> {
     Err(InvalidInput::new().with("email", "That email is already invited."))?
 }
 
+// The name moved from `std::io::error::Error` to `core::io::error::Error` in Rust 1.98.
+fn io_error_type() -> &'static str {
+    std::any::type_name::<std::io::Error>()
+}
+
 async fn disk() -> laravel::Result<&'static str> {
     Err(std::io::Error::other("the disk is full"))?
 }
@@ -325,7 +330,7 @@ async fn failures_are_reported() {
 
     assert_eq!(
         *reported.lock().unwrap(),
-        ["the disk is full", "every: std::io::error::Error"]
+        ["the disk is full".to_string(), format!("every: {}", io_error_type())]
     );
 }
 
@@ -342,7 +347,7 @@ async fn failures_can_be_reported_without_failing_the_request() {
 
     let reported = reported.lock().unwrap();
     assert_eq!(reported.len(), 2, "{reported:?}");
-    assert_eq!(reported[1], "every: std::io::error::Error");
+    assert_eq!(reported[1], format!("every: {}", io_error_type()));
 }
 
 #[tokio::test]
@@ -383,7 +388,7 @@ async fn only_failures_get_the_debug_page() {
     app.get("/disk")
         .await
         .assert_server_error()
-        .assert_see("std::io::error::Error");
+        .assert_see(io_error_type());
     app.post("/users")
         .form(&[("name", "Taylor")])
         .await
@@ -403,7 +408,7 @@ async fn failures_say_where_they_happened_in_debug_mode() {
 
     app.get("/disk")
         .await
-        .assert_see("std::io::error::Error at tests/errors.rs:");
+        .assert_see(&format!("{} at tests/errors.rs:", io_error_type()));
 }
 
 #[tokio::test]

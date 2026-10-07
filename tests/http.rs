@@ -496,7 +496,7 @@ async fn errors_show_their_details_in_debug_mode() {
         .await
         .assert_server_error()
         .assert_see("the disk is full")
-        .assert_see("std::io::error::Error");
+        .assert_see(std::any::type_name::<std::io::Error>());
 }
 
 #[tokio::test]
@@ -506,7 +506,7 @@ async fn json_errors_show_their_details_in_debug_mode() {
     app.get("/broken")
         .header("accept", "application/json")
         .await
-        .assert_json(json!({ "message": "the disk is full", "exception": "std::io::error::Error" }));
+        .assert_json(json!({ "message": "the disk is full", "exception": std::any::type_name::<std::io::Error>() }));
 }
 
 #[tokio::test]
