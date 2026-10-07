@@ -2,7 +2,7 @@
 
 use super::Env;
 
-/// Route actions and page types for the frontend, from `wayfinder:generate`.
+/// Route actions and page types for the frontend.
 ///
 /// | Field | Variable | Default |
 /// | --- | --- | --- |

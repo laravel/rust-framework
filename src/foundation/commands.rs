@@ -77,8 +77,7 @@ impl RouteList {
     }
 }
 
-/// Write TypeScript actions for the application's routes, for the frontend:
-/// `resources/js/actions`, with their runtime in `resources/js/wayfinder`.
+/// Write the frontend's route actions and learned page types.
 #[derive(clap::Parser)]
 #[command(name = "wayfinder:generate")]
 struct WayfinderGenerate {

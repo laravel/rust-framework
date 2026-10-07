@@ -18,7 +18,7 @@ impl Application {
     ///
     /// - `serve [--host=127.0.0.1] [--port=8000]`: serve the application.
     /// - `route:list [--json] [--handler=..] [--path=..] [-v]`: list the routes.
-    /// - `wayfinder:generate [--path=..] [--check]`: write the routes' TypeScript actions.
+    /// - `wayfinder:generate [--path=..] [--check]`: write the route actions and page types.
     /// - `key:generate [--show] [--force]`: set `APP_KEY` in `.env`.
     ///
     /// Commands run in the app's own binary, so they see its routes:

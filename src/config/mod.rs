@@ -89,7 +89,7 @@ pub struct Config {
     pub logging: Logging,
     /// Serving the application: its address, and how it shuts down.
     pub server: Server,
-    /// Route actions for the frontend.
+    /// Route actions and page types for the frontend.
     pub wayfinder: Wayfinder,
     /// The application's own sections, by type.
     sections: Sections,
