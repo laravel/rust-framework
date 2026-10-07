@@ -182,8 +182,13 @@ pub enum LogFormat {
     Text,
     /// One JSON object per line, for log aggregators.
     Json,
-    /// One JSON object per line in Laravel Cloud's Monolog shape.
-    // ponytail: a stand-in until the cloud-core lane adds the real formatter.
+    /// Laravel Cloud's compact Monolog JSON, with request context and exceptions.
+    ///
+    /// ```
+    /// use laravel::config::logging::{LogChannel, LogFormat};
+    /// let channel = LogChannel::stdout().format(LogFormat::Cloud);
+    /// assert_eq!(channel.format, Some(LogFormat::Cloud));
+    /// ```
     Cloud,
 }
 
