@@ -23,9 +23,11 @@ const pages = new Map();
 let nextPage = 1;
 
 class Failure extends Error {
-    constructor(message, { unavailable = false } = {}) {
+    // `missing`: no element matched, as opposed to several.
+    constructor(message, { unavailable = false, missing = false } = {}) {
         super(message);
         this.unavailable = unavailable;
+        this.missing = missing;
     }
 }
 
@@ -253,10 +255,14 @@ const quoted = JSON.stringify;
 
 // The ways to find an element, in order: the first that matches wins. A
 // guessed name is looked for as the purpose suggests: a button to press, a
-// field to fill, and so on.
+// field to fill, and so on. Only visible elements count, before `has` and
+// `nth` narrow them, except file inputs, which are often hidden for style.
 function strategies(root, target, purpose) {
     const ways = explicit(root, target) ?? guessed(root, target.guess, purpose);
     return ways.map(([description, locator]) => {
+        if (purpose !== 'file') {
+            locator = locator.filter({ visible: true });
+        }
         if (target.has !== undefined) {
             // Built from the page, as Playwright requires, and matched inside each element.
             const inner = strategies(typeof root.page === 'function' ? root.page() : root, target.has, 'content');
@@ -360,13 +366,11 @@ async function count(locator, description, target) {
     }
 }
 
-// The one element the target means, waiting for it to appear. Only visible
-// elements count, except for file inputs, which are often hidden for style.
+// The one element the target means, waiting for it to appear.
 async function find(root, target, purpose, timeout, ways = strategies(root, target, purpose)) {
     const deadline = Date.now() + timeout;
     for (;;) {
-        for (const [description, locator] of ways) {
-            const candidates = purpose === 'file' ? locator : locator.filter({ visible: true });
+        for (const [description, candidates] of ways) {
             const matches = await count(candidates, description, target);
             if (matches === 1) {
                 return candidates;
@@ -380,7 +384,9 @@ async function find(root, target, purpose, timeout, ways = strategies(root, targ
         }
 
         if (Date.now() >= deadline) {
-            throw new Failure(`No visible element matches ${ways.map(([description]) => description).join(', or ')}${hint(target)}.`);
+            throw new Failure(`No visible element matches ${ways.map(([description]) => description).join(', or ')}${hint(target)}.`, {
+                missing: true,
+            });
         }
         await sleep(50);
     }
@@ -389,7 +395,7 @@ async function find(root, target, purpose, timeout, ways = strategies(root, targ
 // How many visible elements the target means, by the first way that finds any.
 async function visible(root, target) {
     for (const [description, locator] of strategies(root, target, 'content')) {
-        const matches = await count(locator.filter({ visible: true }), description, target);
+        const matches = await count(locator, description, target);
         if (matches > 0) {
             return matches;
         }
@@ -435,27 +441,48 @@ function containing(root, text) {
     return root.getByText(new RegExp(escaped)).filter({ visible: true });
 }
 
-// The checks behind each assertion, given the page, what steps are scoped
-// to, and the assertion's arguments.
+// The scope, or `null` once it's gone, for assertions that something isn't
+// shown: nothing is shown in a closed dialog.
+async function scopeIfPresent(scope) {
+    try {
+        return await scope();
+    } catch (error) {
+        if (error instanceof Failure && error.missing) {
+            return null;
+        }
+        throw error;
+    }
+}
+
+// The checks behind each assertion, given the page, a function finding what
+// steps are scoped to, and the assertion's arguments. Only assertions about
+// elements look for the scope, so those about the page pass after it's gone.
 const assertions = {
-    see: async (page, scope, { text }) => ({ ok: (await containing(scope, text).count()) > 0 }),
-    dontSee: async (page, scope, { text }) => ({ ok: (await containing(scope, text).count()) === 0 }),
-    visible: async (page, scope, { target }) => ({ ok: (await visible(scope, target)) > 0 }),
-    missing: async (page, scope, { target }) => ({ ok: (await visible(scope, target)) === 0 }),
+    see: async (page, scope, { text }) => ({ ok: (await containing(await scope(), text).count()) > 0 }),
+    dontSee: async (page, scope, { text }) => {
+        const root = await scopeIfPresent(scope);
+        return { ok: root === null || (await containing(root, text).count()) === 0 };
+    },
+    visible: async (page, scope, { target }) => ({ ok: (await visible(await scope(), target)) > 0 }),
+    missing: async (page, scope, { target }) => {
+        const root = await scopeIfPresent(scope);
+        return { ok: root === null || (await visible(root, target)) === 0 };
+    },
     count: async (page, scope, { target, count }) => {
-        const actual = await visible(scope, target);
+        const root = count === 0 ? await scopeIfPresent(scope) : await scope();
+        const actual = root === null ? 0 : await visible(root, target);
         return { ok: actual === count, actual };
     },
     value: async (page, scope, { target, value }) => {
-        const actual = await (await find(scope, target, 'field', 0)).inputValue();
+        const actual = await (await find(await scope(), target, 'field', 0)).inputValue();
         return { ok: actual === value, actual };
     },
     checked: async (page, scope, { target, checked }) => {
-        const actual = await (await find(scope, target, 'field', 0)).isChecked();
+        const actual = await (await find(await scope(), target, 'field', 0)).isChecked();
         return { ok: actual === checked, actual };
     },
     enabled: async (page, scope, { target, enabled }) => {
-        const actual = await (await find(scope, target, 'click', 0)).isEnabled();
+        const actual = await (await find(await scope(), target, 'click', 0)).isEnabled();
         return { ok: actual === enabled, actual };
     },
     url: async (page, scope, { url }) => {
@@ -694,8 +721,8 @@ const operations = {
     // assertion share one deadline.
     async assert(request) {
         const page = entry(request.page).page;
-        const check = async () => assertions[request.assertion](page, await root({ ...request, timeout: 0 }), request);
-        return eventually(check, request.timeout);
+        const scope = () => root({ ...request, timeout: 0 });
+        return eventually(() => assertions[request.assertion](page, scope, request), request.timeout);
     },
 };
 

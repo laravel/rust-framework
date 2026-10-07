@@ -13,5 +13,11 @@
 <p id="searched"></p>
 <button onclick="this.textContent = 'Clicked'">Click me</button>
 <a href="/form.html">Sign up</a>
+<nav hidden><a href="#">Docs</a></nav>
+<nav>
+    <a href="#" onclick="document.getElementById('docs').textContent = 'First docs'">Docs</a>
+    <a href="#" onclick="document.getElementById('docs').textContent = 'Second docs'">Docs</a>
+</nav>
+<p id="docs"></p>
 </body>
 </html>

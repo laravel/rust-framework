@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use laravel::Application;
-use laravel::testing::browser::{VisitsPages, css, label, role, test_id};
+use laravel::testing::browser::{VisitsPages, css, label, role, test_id, text};
 
 use super::{app, failure, impatient, order};
 
@@ -234,4 +234,26 @@ async fn hints_follow_how_elements_are_found(app: Application) {
         page.click(css("label").has("Plan: Pro"));
     });
     assert!(message.contains(r#"use `text("Plan: Pro")`"#), "{message}");
+}
+
+#[laravel::test(browser, app = app)]
+async fn scoped_pages_assert_on_the_page_once_their_scope_is_gone(app: Application) {
+    app.visit("/elements.html")
+        .within(css("ul"))
+        .assert_see("Apples")
+        .navigate("/form.html")
+        .assert_path_is("/form.html")
+        .assert_title("Sign up")
+        .assert_dont_see("Apples")
+        .assert_missing("Pears")
+        .assert_count(css("li"), 0);
+}
+
+#[laravel::test(browser, app = app)]
+async fn nth_counts_only_visible_elements(app: Application) {
+    // A hidden "Docs" link comes first, as in a collapsed mobile menu.
+    app.visit("/elements.html")
+        .assert_count(text("Docs"), 2)
+        .click(text("Docs").nth(1))
+        .assert_see("Second docs");
 }
