@@ -852,8 +852,6 @@ impl Page {
     #[track_caller]
     fn step(&self, op: &str, title: &str, mut arguments: Value) -> &Self {
         locate(&mut arguments, title);
-        // Inertia visits are counted from the last action.
-        arguments["action"] = true.into();
         arguments["scope"] = self.scope_json();
         arguments["timeout"] = millis(self.tab.test.timeout).into();
         self.call(op, arguments);

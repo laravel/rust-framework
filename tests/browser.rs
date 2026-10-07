@@ -4,7 +4,6 @@
 //! Static pages they visit are in `tests/fixtures/browser/public`.
 
 mod diagnostics;
-mod inertia;
 mod pages;
 
 use std::panic::AssertUnwindSafe;
@@ -16,16 +15,15 @@ use laravel::config::browser::Trace;
 use laravel::config::session::Driver;
 use laravel::crypt::{Cipher, Encrypter};
 use laravel::foundation::ApplicationBuilder;
+use laravel::http::Html;
 use laravel::http::middleware::ValidateSignature;
 use laravel::http::sse::{Event, EventStream};
-use laravel::http::{Html, Json, StatusCode};
 use laravel::routing::Router;
 use laravel::stream::{self, StreamExt};
 use laravel::testing::browser::{__run, VisitsPages, css, text};
 use laravel::time::Timestamp;
 use laravel::time::tz::TimeZone;
-use laravel::{Application, Redirect, Request, Response};
-use serde_json::{Value, json};
+use laravel::{Application, Request};
 
 fn configure() -> ApplicationBuilder {
     Application::configure()
@@ -54,11 +52,6 @@ fn configure() -> ApplicationBuilder {
                 route.post("/notes", upload_notes);
                 route.get("/checkout", checkout);
                 route.get("/orders/{order}", order);
-                route.get("/dashboard", dashboard);
-                route.get("/users", users);
-                route.post("/dashboard", save_dashboard);
-                route.get("/comments", comments);
-                route.get("/leave", leave);
                 route.get("/syncing", syncing);
             });
         })
@@ -189,45 +182,6 @@ async fn checkout() -> laravel::Result<Html> {
     Err(anyhow::anyhow!("connection refused")
         .context("the payment gateway timed out")
         .into())
-}
-
-/// The partial reload `inertia.html` makes, as an Inertia page answers it.
-async fn dashboard() -> Json<Value> {
-    Json(json!({
-        "component": "Dashboard",
-        "props": { "stats": 2 },
-        "url": "/inertia.html",
-        "version": "1",
-    }))
-}
-
-/// A partial reload the server answers slowly.
-async fn users() -> Json<Value> {
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    Json(json!({
-        "component": "Dashboard",
-        "props": { "user": "Abigail" },
-        "url": "/inertia.html",
-        "version": "1",
-    }))
-}
-
-/// A form post, redirected to the page, as Laravel answers one.
-async fn save_dashboard() -> Redirect {
-    Redirect::to("/dashboard")
-}
-
-/// A redirect to a URL with a fragment, as inertia-omega answers an Inertia
-/// request for one: a 409 the client follows with a visit.
-async fn comments() -> Response {
-    Response::new((StatusCode::CONFLICT, [("x-inertia-redirect", "/dashboard#comments")]))
-}
-
-/// An external redirect, as inertia-omega answers an Inertia request for one:
-/// a 409 with the absolute location.
-async fn leave() -> Response {
-    let location = laravel::url::to("/elements.html");
-    Response::new((StatusCode::CONFLICT, [("x-inertia-location", location)]))
 }
 
 /// A page that reports an error, with its cause, and still renders.

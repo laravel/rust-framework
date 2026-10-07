@@ -15,14 +15,13 @@
 - [Devices and Browser Options](#devices-and-browser-options)
 - [JavaScript Errors](#javascript-errors)
 - [Other Sites](#other-sites)
-- [Testing Inertia Pages](#testing-inertia-pages)
 - [Configuring the Browser](#configuring-the-browser)
 - [Debugging Failures](#debugging-failures)
 
 <a name="introduction"></a>
 ## Introduction
 
-[HTTP tests](testing.md) send requests straight through your application, which makes them fast, but they don't run your frontend. Browser tests drive your application in a real browser with [Playwright](https://playwright.dev), so they test what your users actually see: client-side rendering, forms, navigation and JavaScript.
+[HTTP tests](testing.md) send requests straight through your application, which makes them fast, but they don't run your frontend. Browser tests drive your application in a real browser with [Playwright](https://playwright.dev), so they test what your users actually see: client-side rendering, forms, navigation and JavaScript. Use both: browser tests for what users see, and HTTP tests for what the server sends, such as an [Inertia page's props](testing.md#testing-inertia-pages).
 
 ```rust
 use laravel::Application;
@@ -308,33 +307,6 @@ app.visit("/checkout")
 ```
 
 `fake_url` answers with HTML, or JSON when the body starts with `{` or `[`.
-
-<a name="testing-inertia-pages"></a>
-## Testing Inertia Pages
-
-For [Inertia](inertia.md) applications, `inertia` returns the page the client shows, with the assertions of [HTTP tests](testing.md#testing-inertia-pages). It waits until Inertia has started and no visit is in progress:
-
-```rust
-let page = app.visit("/users");
-page.click("Next page");
-
-page.inertia().component("Users/Index").equals("users.current_page", 2);
-```
-
-`inertia_visit` returns the request the last action made, and the server's answer to it. Actions are steps that do something, such as `click`, `fill` and `navigate`; assertions and reads don't count. A visit the page started earlier, such as a deferred prop still loading, isn't the action's, even when it's answered later:
-
-```rust
-page.press("Refresh stats");
-
-page.inertia_visit()
-    .assert_status(200)
-    .assert_partial(&["stats"])
-    .page()
-    .has("stats")
-    .missing("users");
-```
-
-After a partial reload, `inertia_visit().page()` is the server's answer, with only the props it reloaded, while `inertia()` is the client's page with them merged in. A visit's assertions are `assert_status`, `assert_partial`, `assert_partial_except`, `assert_reset`, `assert_error_bag` and `assert_location`, for a `409` that sends the browser to another URL with a full page load. When an action makes several requests, such as a form post and a partial reload its page starts, `inertia_visits` returns them all. A request the server redirected is one visit: its `method()` is the request the page made, such as `POST`, and its `url()` and `page()` are the server's final answer.
 
 <a name="configuring-the-browser"></a>
 ## Configuring the Browser

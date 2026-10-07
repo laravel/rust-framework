@@ -42,15 +42,11 @@
 
 mod artifacts;
 mod driver;
-#[cfg(feature = "inertia")]
-mod inertia;
 mod page;
 #[cfg(unix)]
 mod shared;
 mod target;
 
-#[cfg(feature = "inertia")]
-pub use self::inertia::InertiaVisit;
 pub use self::page::Page;
 pub use self::target::{Target, css, label, role, test_id, text};
 
