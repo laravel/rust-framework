@@ -519,11 +519,11 @@ async fn packages_can_add_disks_kept_elsewhere() {
 #[test]
 fn the_default_disk_must_exist() {
     let error = Application::configure()
-        .with_env(Env::from_iter([("FILESYSTEM_DISK", "s3")]))
+        .with_env(Env::from_iter([("FILESYSTEM_DISK", "ftp")]))
         .try_create()
         .unwrap_err();
 
-    assert_eq!(error, StartupError::DefaultDisk("s3".to_owned()));
+    assert_eq!(error, StartupError::DefaultDisk("ftp".to_owned()));
 }
 
 #[tokio::test]
@@ -536,7 +536,7 @@ async fn disks_can_be_added_in_config_files() {
             config
                 .filesystems
                 .disks
-                .insert("backups".into(), LocalDisk::new("storage/backups"));
+                .insert("backups".into(), LocalDisk::new("storage/backups").into());
         })
         .create();
 
@@ -548,13 +548,13 @@ async fn disks_can_be_added_in_config_files() {
 }
 
 #[tokio::test]
-#[should_panic(expected = "The application has no `s3` disk")]
+#[should_panic(expected = "The application has no `ftp` disk")]
 async fn unknown_disks_are_a_mistake() {
     let root = TempDir::new("storage-unknown");
     let app = app(&root);
 
     app.scope(async {
-        storage::disk("s3");
+        storage::disk("ftp");
     })
     .await;
 }
@@ -602,4 +602,47 @@ async fn directories_arent_replaced_by_links() {
     app.command("storage:unlink").await.assert_successful();
 
     assert!(root.join("public/storage/keep.txt").is_file());
+}
+
+#[tokio::test]
+async fn local_disks_have_no_temporary_urls_but_fakes_do() {
+    let root = TempDir::new("storage-temporary-urls");
+    let app = app(&root);
+
+    app.scope(async {
+        let error = storage::disk("local")
+            .temporary_url("a.txt", std::time::Duration::from_secs(60))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<storage::Error>(),
+            Some(&storage::Error::NoTemporaryUrls("local".to_owned()))
+        );
+    })
+    .await;
+
+    app.fake_storage("public");
+    app.fake_storage("local");
+    app.scope(async {
+        let expires = laravel::time::Timestamp::from_second(2_000_000_000).unwrap();
+        assert_eq!(
+            storage::disk("public")
+                .temporary_url("avatars/me 1.jpg", expires)
+                .await
+                .unwrap(),
+            "https://example.com/storage/avatars/me%201.jpg?expiration=2000000000"
+        );
+        // An expiration too far away to reckon never comes.
+        let forever = storage::disk("public")
+            .temporary_url("a.txt", std::time::Duration::MAX)
+            .await
+            .unwrap();
+        assert!(forever.ends_with(&format!("?expiration={}", laravel::time::Timestamp::MAX.as_second())));
+        // A disk without a URL's are at the application's.
+        assert_eq!(
+            storage::disk("local").temporary_url("a.txt", expires).await.unwrap(),
+            "https://example.com/a.txt?expiration=2000000000"
+        );
+    })
+    .await;
 }

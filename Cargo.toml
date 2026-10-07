@@ -18,11 +18,16 @@ default = ["inertia", "minijinja"]
 inertia = ["dep:inertia-omega"]
 ## The built-in view engine: MiniJinja, for `.html` views in Jinja's syntax.
 minijinja = ["dep:minijinja"]
+## Disks on S3-compatible object storage, such as Amazon S3, Cloudflare R2,
+## MinIO and Laravel Cloud's buckets: `config::filesystems::S3Disk`.
+s3 = ["dep:aws-config", "dep:aws-sdk-s3"]
 
 [dependencies]
 aes = "0.9"
 aes-gcm = "0.11"
 anyhow = "1"
+aws-config = { version = "1", default-features = false, features = ["rt-tokio", "default-https-client", "credentials-process"], optional = true }
+aws-sdk-s3 = { version = "1", default-features = false, features = ["rt-tokio", "default-https-client", "http-1x"], optional = true }
 axum = { version = "0.8", features = ["original-uri", "matched-path"] }
 base64 = "0.23"
 bytes = "1"

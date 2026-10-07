@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::Application;
+use crate::config::filesystems::DiskConfig;
 use crate::storage::{Disk, LocalFilesystem, path};
 
 impl Application {
@@ -36,11 +37,9 @@ impl Application {
     /// Panics when the temporary directory can't be made.
     #[track_caller]
     pub fn fake_storage(&self, name: &str) -> FakeDisk {
-        let disk = self.config().filesystems.disks.get(name);
-        let filesystem = match LocalFilesystem::temporary(
-            disk.map(|disk| disk.visibility).unwrap_or_default(),
-            disk.and_then(|disk| disk.url.clone()),
-        ) {
+        let visibility = self.config().filesystems.disks.get(name).map(DiskConfig::visibility);
+        let url = self.storage().disk(name).and_then(|disk| disk.root_url());
+        let filesystem = match LocalFilesystem::temporary(visibility.unwrap_or_default(), url) {
             Ok(filesystem) => filesystem,
             Err(error) => panic!("A temporary directory for the `{name}` disk can't be made: {error}"),
         };

@@ -99,7 +99,10 @@ pub trait Expiration {
 /// That long from now.
 impl Expiration for Duration {
     fn expires_at(self) -> SystemTime {
-        crate::clock::system_now() + self
+        // A duration too long to add never expires, as a span's doesn't.
+        crate::clock::system_now()
+            .checked_add(self)
+            .unwrap_or_else(|| jiff::Timestamp::MAX.into())
     }
 }
 

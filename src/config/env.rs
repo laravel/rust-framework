@@ -127,6 +127,13 @@ impl Env {
         }
     }
 
+    /// Record that `key` is invalid, without quoting its value, which may
+    /// be a secret: [`get`](Self::get) quotes it.
+    #[cfg(feature = "s3")]
+    pub(crate) fn invalid(&self, key: &str, error: impl fmt::Display) {
+        self.record(key, format!("`{key}` is invalid: {error}"));
+    }
+
     fn record(&self, key: &str, message: String) {
         let mut problems = self.problems.lock().unwrap_or_else(PoisonError::into_inner);
 

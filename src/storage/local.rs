@@ -263,37 +263,32 @@ impl Filesystem for LocalFilesystem {
 
     fn url(&self, path: &str) -> Option<String> {
         let url = self.url.as_deref()?;
-        let path: Vec<String> = path
-            .split('/')
-            .map(|segment| percent_encoding::utf8_percent_encode(segment, SEGMENT).to_string())
-            .collect();
+        Some(format!("{url}/{}", path::encode_url(path)))
+    }
 
-        Some(format!("{url}/{}", path.join("/")))
+    /// A fake's temporary URLs are its files' URLs, or the application's,
+    /// with when they expire, as PHP Laravel's fakes give them.
+    async fn temporary_url(&self, path: &str, expires_at: Timestamp) -> Result<Option<String>> {
+        if self._temporary.is_none() {
+            return Ok(None);
+        }
+        let url = match &self.url {
+            Some(url) => url.clone(),
+            None => crate::context::Context::current()
+                .map(|context| context.config().app.url.trim_end_matches('/').to_owned())
+                .unwrap_or_default(),
+        };
+        Ok(Some(format!(
+            "{url}/{}?expiration={}",
+            path::encode_url(path),
+            expires_at.as_second()
+        )))
     }
 
     fn local_path(&self, path: &str) -> Option<PathBuf> {
         Some(self.full_path(path))
     }
 }
-
-/// What a URL's path segment can't hold as it is.
-const SEGMENT: &percent_encoding::AsciiSet = &percent_encoding::CONTROLS
-    .add(b' ')
-    .add(b'"')
-    .add(b'#')
-    .add(b'%')
-    .add(b'/')
-    .add(b'<')
-    .add(b'>')
-    .add(b'?')
-    .add(b'[')
-    .add(b'\\')
-    .add(b']')
-    .add(b'^')
-    .add(b'`')
-    .add(b'{')
-    .add(b'|')
-    .add(b'}');
 
 /// The permissions for a visibility, as Flysystem gives them.
 #[cfg(unix)]

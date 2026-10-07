@@ -182,7 +182,7 @@ pub trait ServiceProvider: Send + Sync + 'static {
     }
 
     /// Add disks to the application: a package's own, or those of a
-    /// [`Filesystem`](crate::storage::Filesystem) it provides, such as S3,
+    /// [`Filesystem`](crate::storage::Filesystem) it provides, such as SFTP,
     /// usually from its config section. The application's disks in
     /// [`config.filesystems`](crate::config::Filesystems) are added first,
     /// so a disk here replaces one by the same name.
@@ -190,9 +190,9 @@ pub trait ServiceProvider: Send + Sync + 'static {
     /// ```
     /// # use laravel::storage::{Entry, Filesystem, Metadata, Visibility};
     /// # use laravel::axum::body::Bytes;
-    /// # struct S3;
-    /// # impl S3 { fn new(bucket: &str) -> Self { S3 } }
-    /// # impl Filesystem for S3 {
+    /// # struct Sftp;
+    /// # impl Sftp { fn new(host: &str) -> Self { Sftp } }
+    /// # impl Filesystem for Sftp {
     /// #     async fn read(&self, _: &str) -> laravel::Result<Option<Bytes>> { Ok(None) }
     /// #     async fn write(&self, _: &str, _: Bytes) -> laravel::Result<()> { Ok(()) }
     /// #     async fn metadata(&self, _: &str) -> laravel::Result<Option<Metadata>> { Ok(None) }
@@ -208,11 +208,11 @@ pub trait ServiceProvider: Send + Sync + 'static {
     /// use laravel::foundation::ServiceProvider;
     /// use laravel::storage::Disks;
     ///
-    /// struct S3ServiceProvider;
+    /// struct SftpServiceProvider;
     ///
-    /// impl ServiceProvider for S3ServiceProvider {
+    /// impl ServiceProvider for SftpServiceProvider {
     ///     fn disks(&self, disks: &mut Disks, config: &Config) {
-    ///         disks.add("s3", S3::new("my-bucket"));
+    ///         disks.add("sftp", Sftp::new("files.example.com"));
     ///     }
     /// }
     /// ```

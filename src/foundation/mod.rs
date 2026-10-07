@@ -375,7 +375,7 @@ impl ApplicationBuilder {
         self
     }
 
-    /// Add disks, such as a package's S3 driver's, or replace those in
+    /// Add disks, such as a package's SFTP driver's, or replace those in
     /// [`config.filesystems`](crate::config::Filesystems). Runs after every
     /// service provider's [`disks`](ServiceProvider::disks) hook.
     pub fn with_disks(mut self, configure: impl FnOnce(&mut Disks, &Config) + 'static) -> Self {
@@ -497,6 +497,9 @@ impl ApplicationBuilder {
         }
         let views = views.build(&config);
 
+        if let Some((disk, error)) = crate::storage::invalid_disk(&config.filesystems) {
+            return Err(StartupError::InvalidDisk(disk, error));
+        }
         let mut disks = Disks::from_config(&config);
         for provider in self.providers.iter() {
             provider.provider.disks(&mut disks, &config);
@@ -611,6 +614,10 @@ pub enum StartupError {
     /// `FILESYSTEM_DISK` names a disk the application doesn't have.
     #[error("The default disk, `{0}`, isn't one of the application's disks: check FILESYSTEM_DISK")]
     DefaultDisk(String),
+    /// A disk in `config.filesystems` is invalid, such as an S3 disk whose
+    /// `root` steps out of its bucket.
+    #[error("The `{0}` disk is invalid: {1}")]
+    InvalidDisk(String, crate::storage::Error),
     /// Two log channels write to the same destination, such as `stderr`.
     #[error("The `{0}` log channel is listed twice: each destination may have one channel")]
     DuplicateLogChannel(&'static str),

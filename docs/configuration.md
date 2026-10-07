@@ -230,7 +230,7 @@ See [Serving Your Application](console.md#serving-your-application).
 | Field | Variable | Default |
 | --- | --- | --- |
 | `default` | `FILESYSTEM_DISK` | `local` |
-| `disks` | | `local`, in `storage/app/private`, and `public`, in `storage/app/public` at `APP_URL/storage` |
+| `disks` | | `local`, in `storage/app/private`, and `public`, in `storage/app/public` at `APP_URL/storage`; with the `s3` feature, `s3`, from the `AWS_*` variables, and Laravel Cloud's buckets |
 | `links` | | `public/storage` to `storage/app/public` |
 
 See [File Storage](filesystem.md#configuration).
