@@ -211,24 +211,30 @@ struct Errors {
 }
 
 impl Errors {
-    /// List the errors, for a failure's message.
+    /// List the errors, with their causes, for a failure's message. They're
+    /// copied out of the locks first: formatting runs the application's code.
     fn describe(&self, message: &mut String) {
-        let failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner);
-        let reports = self.reports.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let reports = self.reports.0.lock().unwrap_or_else(PoisonError::into_inner).clone();
         if failed.is_empty() && reports.is_empty() {
             return;
         }
 
         message.push_str("\n  the application reported:");
-        for (request, error) in failed.iter() {
-            let _ = write!(message, "\n    {request}: {error} ({})", error.type_name());
-            for cause in error.chain().skip(1) {
-                let _ = write!(message, "\n      caused by: {cause}");
-            }
+        for (request, error) in &failed {
+            describe_error(message, &format!("{request}: "), error);
         }
-        for error in reports.iter() {
-            let _ = write!(message, "\n    {error} ({})", error.type_name());
+        for error in &reports {
+            describe_error(message, "", error);
         }
+    }
+}
+
+/// Write an error and its causes into a failure's message.
+fn describe_error(message: &mut String, prefix: &str, error: &Error) {
+    let _ = write!(message, "\n    {prefix}{error} ({})", error.type_name());
+    for cause in error.chain().skip(1) {
+        let _ = write!(message, "\n      caused by: {cause}");
     }
 }
 

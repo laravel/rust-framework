@@ -7,6 +7,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::Page;
+use crate::http::{IntoStatusCode, StatusCode};
 use crate::inertia::AssertablePage;
 
 impl Page {
@@ -75,7 +76,8 @@ impl Page {
 pub struct InertiaVisit {
     method: String,
     url: String,
-    status: u16,
+    #[serde(deserialize_with = "status_code")]
+    status: StatusCode,
     /// The request's `X-Inertia-*` headers.
     request: Map<String, Value>,
     /// The response's headers.
@@ -96,7 +98,7 @@ impl InertiaVisit {
     }
 
     /// The response's status.
-    pub fn status(&self) -> u16 {
+    pub fn status(&self) -> StatusCode {
         self.status
     }
 
@@ -119,7 +121,8 @@ impl InertiaVisit {
     ///
     /// Panics when the assertion fails.
     #[track_caller]
-    pub fn assert_status(&self, status: u16) -> &Self {
+    pub fn assert_status(&self, status: impl IntoStatusCode) -> &Self {
+        let status = status.into_status_code();
         assert!(
             self.status == status,
             "Expected {} to answer {status}, but it answered {}",
@@ -187,8 +190,11 @@ impl InertiaVisit {
     #[track_caller]
     pub fn assert_location(&self, url: &str) -> &Self {
         let actual = self.response.get("x-inertia-location").and_then(Value::as_str);
+        // A path matches the absolute URL the server sends.
+        let base = url::Url::parse(&self.url).ok();
+        let resolve = |url: &str| base.as_ref().and_then(|base| base.join(url).ok());
         assert!(
-            self.status == 409 && actual == Some(url),
+            self.status == StatusCode::CONFLICT && actual.is_some_and(|actual| resolve(actual) == resolve(url)),
             "Expected {} to answer 409 with the location {url:?}, but it answered {} with {actual:?}",
             self.describe(),
             self.status
@@ -221,4 +227,9 @@ impl InertiaVisit {
     fn describe(&self) -> String {
         format!("{} {}", self.method, self.url)
     }
+}
+
+fn status_code<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<StatusCode, D::Error> {
+    let status = u16::deserialize(deserializer)?;
+    StatusCode::from_u16(status).map_err(serde::de::Error::custom)
 }

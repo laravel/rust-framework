@@ -161,6 +161,9 @@ async fn javascript_errors_after_the_last_step_fail_the_test(app: Application) {
         message.contains("They happened after the page's last step."),
         "{message}"
     );
+    // With the diagnostics of any other failure.
+    assert!(message.contains("\n  page: http://127.0.0.1:"), "{message}");
+    assert!(message.contains("\n  screenshot: "), "{message}");
 }
 
 #[laravel::test(browser, app = app)]
@@ -279,4 +282,54 @@ async fn targets_can_require_several_contents(app: Application) {
         billing.to_string(),
         r#"css("section").has(role("heading", "Billing")).has(text("Name"))"#
     );
+}
+
+#[laravel::test(browser, app = patient)]
+async fn steps_share_one_deadline(app: Application) {
+    let page = app.visit("/late.html");
+    page.assert_see("Waiting");
+
+    // The scope appears late; the button never does.
+    let started = Instant::now();
+    let message = failure(|| {
+        page.within(css("#late")).click("Missing");
+    });
+
+    assert!(
+        message.contains(r#"No visible element matches a button or link named "Missing""#),
+        "{message}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_millis(1700),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[laravel::test(browser, app = impatient)]
+async fn radio_labels_count_within_their_group(app: Application) {
+    // Shipping and billing both have a "Standard" option.
+    app.visit("/form.html")
+        .radio("billing", "Standard")
+        .assert_checked(css("input[name=billing]"))
+        .assert_not_checked(css("input[name=shipping]"));
+}
+
+#[laravel::test(browser, app = impatient)]
+async fn buttons_and_fields_are_enabled_or_not(app: Application) {
+    app.visit("/elements.html").assert_enabled("Search");
+    app.visit("/form.html")
+        .assert_enabled("Sign up")
+        .assert_disabled("Archive");
+}
+
+#[laravel::test(browser, app = impatient)]
+async fn press_only_presses_buttons(app: Application) {
+    let page = app.visit("/form.html");
+
+    let message = failure(|| {
+        page.press("query");
+    });
+
+    assert!(message.contains(r#"the button with the name "query""#), "{message}");
 }

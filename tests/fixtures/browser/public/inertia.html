@@ -7,6 +7,7 @@
 <button onclick="reload()">Reload stats</button>
 <button onclick="save()">Save stats</button>
 <button onclick="comment()">Comment</button>
+<button onclick="visit('/leave')">Leave</button>
 <button onclick="document.body.append(Object.assign(document.createElement('iframe'), { srcdoc: '<p>Preview</p>' }))">Add a frame</button>
 <script>
     const page = { component: 'Dashboard', props: { user: 'Taylor', stats: 1 }, url: '/inertia.html', version: '1' };
@@ -23,6 +24,10 @@
     async function visit(url, options = {}) {
         fire('start', { visit: {} });
         let response = await fetch(url, { ...options, headers: { 'X-Inertia': 'true', ...options.headers } });
+        if (response.status === 409 && response.headers.get('X-Inertia-Location')) {
+            window.location.href = response.headers.get('X-Inertia-Location');
+            return;
+        }
         if (response.status === 409 && response.headers.get('X-Inertia-Redirect')) {
             // Followed after a moment, as a slower page would.
             await new Promise((resolve) => setTimeout(resolve, 300));

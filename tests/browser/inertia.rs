@@ -2,6 +2,7 @@
 //! the Kitchen Sink port and the skeleton test the real one.
 
 use laravel::Application;
+use laravel::http::StatusCode;
 use laravel::testing::browser::{VisitsPages, css, text};
 
 use super::{app, failure, impatient};
@@ -22,7 +23,8 @@ async fn the_last_actions_visits_are_the_servers_answers(app: Application) {
     page.press("Reload stats");
 
     let visit = page.inertia_visit();
-    assert_eq!((visit.method(), visit.status()), ("GET", 200));
+    assert_eq!((visit.method(), visit.status()), ("GET", StatusCode::OK));
+    visit.assert_status(StatusCode::OK);
     assert!(visit.url().ends_with("/dashboard"), "{}", visit.url());
     visit.assert_partial(&["stats"]).page().has("stats").missing("user");
     assert_eq!(page.inertia_visits().len(), 1);
@@ -122,4 +124,13 @@ async fn frames_leave_the_pages_inertia_app_alone(app: Application) {
     page.script::<()>("new Promise((resolve) => setTimeout(resolve, 200))");
 
     page.inertia().component("Dashboard");
+}
+
+#[laravel::test(browser, app = app)]
+async fn locations_match_by_path(app: Application) {
+    let page = app.visit("/inertia.html");
+    page.press("Leave");
+
+    // The server sends an absolute URL, with the test server's port.
+    page.inertia_visit().assert_location("/elements.html");
 }

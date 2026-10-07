@@ -23,7 +23,7 @@ use crate::url::RouteParams;
 ///
 /// - `click` looks for a button or link with that text, then any element with
 ///   that text, then one with that `id` or `name`. `press` only looks for
-///   buttons.
+///   buttons: with that text, then with that `id` or `name`.
 /// - `fill` and the other field steps look for a field with that label, then
 ///   that `id` or `name`, then that placeholder.
 /// - Assertions such as `assert_visible` look for that text, then that `id`
@@ -806,27 +806,7 @@ impl Page {
     #[track_caller]
     pub(super) fn fail(&self, message: &str) -> ! {
         let mut message = message.to_owned();
-        let test = &self.tab.test;
-        if let Some(&id) = self.tab.id.get() {
-            if let Ok(Value::String(url)) = test.driver.call("url", json!({ "page": id }), GRACE) {
-                let _ = write!(message, "\n  page: {url}");
-            }
-            if let Ok(Value::Array(lines)) = test.driver.call("console", json!({ "page": id }), GRACE)
-                && !lines.is_empty()
-            {
-                message.push_str("\n  console:");
-                for line in lines.iter().filter_map(Value::as_str) {
-                    let _ = write!(message, "\n    {line}");
-                }
-            }
-        }
-        test.errors.describe(&mut message);
-        if let Some(screenshot) = self.tab.capture() {
-            let _ = write!(message, "\n  screenshot: {}", display(&screenshot));
-        }
-        if let Some(trace) = &self.tab.settings().trace {
-            let _ = write!(message, "\n  trace: {}", display(trace));
-        }
+        self.tab.describe(&mut message);
         panic!("{message}");
     }
 }
@@ -846,6 +826,33 @@ fn locate(arguments: &mut Value, title: &str) {
 }
 
 impl Tab {
+    /// Add what a failure's message says about the tab: where it was, its
+    /// recent console lines, what the application reported meanwhile, and
+    /// the screenshot and trace it leaves.
+    fn describe(&self, message: &mut String) {
+        let test = &self.test;
+        if let Some(&id) = self.id.get() {
+            if let Ok(Value::String(url)) = test.driver.call("url", json!({ "page": id }), GRACE) {
+                let _ = write!(message, "\n  page: {url}");
+            }
+            if let Ok(Value::Array(lines)) = test.driver.call("console", json!({ "page": id }), GRACE)
+                && !lines.is_empty()
+            {
+                message.push_str("\n  console:");
+                for line in lines.iter().filter_map(Value::as_str) {
+                    let _ = write!(message, "\n    {line}");
+                }
+            }
+        }
+        test.errors.describe(message);
+        if let Some(screenshot) = self.capture() {
+            let _ = write!(message, "\n  screenshot: {}", display(&screenshot));
+        }
+        if let Some(trace) = &self.settings().trace {
+            let _ = write!(message, "\n  trace: {}", display(trace));
+        }
+    }
+
     /// Take a failure's screenshot of the tab, once.
     fn capture(&self) -> Option<PathBuf> {
         let id = self.id.get()?;
@@ -905,15 +912,20 @@ impl Drop for Tab {
         };
         // Errors after the last step still fail the test. A test failing
         // otherwise, such as by `assert_eq!`, gets the page's screenshot.
-        let errors = if std::thread::panicking() {
+        let failure = if std::thread::panicking() {
             self.capture();
             None
         } else {
-            self.javascript_errors()
+            // Described while the tab is still open.
+            self.javascript_errors().map(|errors| {
+                let mut message = format!("{errors}\n  They happened after the page's last step.");
+                self.describe(&mut message);
+                message
+            })
         };
         let _ = self.test.driver.call("close", json!({ "page": id }), GRACE);
-        if let Some(errors) = errors {
-            panic!("{errors}\n  They happened after the page's last step.");
+        if let Some(message) = failure {
+            panic!("{message}");
         }
     }
 }

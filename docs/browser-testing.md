@@ -183,7 +183,7 @@ app.visit("/settings")
 
 Steps find elements by what a person would see:
 
-- `click` looks for a button or link with that text, then any element with that text, then one with that `id` or `name`. `press` looks for a button.
+- `click` looks for a button or link with that text, then any element with that text, then one with that `id` or `name`. `press` looks for a button with that text, then a button with that `id` or `name`.
 - `fill` and the other field steps look for the field with that label, then that `id` or `name`, then that placeholder.
 - Assertions such as `assert_visible` look for that text, then that `id` or `name`.
 

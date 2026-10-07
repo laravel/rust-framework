@@ -324,7 +324,13 @@ function guessed(root, name, purpose) {
                 [`the placeholder ${quoted(name)}`, root.getByPlaceholder(name, { exact: true })],
             ];
         case 'press':
-            return [[`a button named ${quoted(name)}`, root.getByRole('button', { name, exact: true })], ...byAttributes];
+            return [
+                [`a button named ${quoted(name)}`, root.getByRole('button', { name, exact: true })],
+                ...byAttributes.map(([description, locator]) => [
+                    description.replace('the ', 'the button with the '),
+                    locator.and(root.getByRole('button')),
+                ]),
+            ];
         case 'click':
             return [
                 [`a button or link named ${quoted(name)}`, root.getByRole('button', { name, exact: true }).or(root.getByRole('link', { name, exact: true }))],
@@ -409,14 +415,25 @@ async function visible(root, target) {
     return 0;
 }
 
+// How long a request has left of its timeout, which its scopes, its element
+// and the action share. Never 0, which Playwright reads as no timeout.
+function left({ deadline }) {
+    return Math.max(1, deadline - Date.now());
+}
+
 // What steps are scoped to, by `within`: the page, or the one element each
-// scope finds inside the last.
-async function root({ page: id, scope = [], timeout }) {
-    let root = entry(id).page;
-    for (const target of scope) {
-        root = await find(root, target, 'scope', timeout);
+// scope finds inside the last, waiting for them for up to `timeout`.
+async function root(request, timeout = left(request)) {
+    let root = entry(request.page).page;
+    for (const target of request.scope ?? []) {
+        root = await find(root, target, 'scope', timeout === 0 ? 0 : left(request));
     }
     return root;
+}
+
+// The one element a step's target means, within its scopes.
+async function element(request, purpose) {
+    return find(await root(request), request.target, purpose, left(request));
 }
 
 // Retry an assertion until it holds or time runs out, as web-first
@@ -488,7 +505,9 @@ const assertions = {
         return { ok: actual === checked, actual };
     },
     enabled: async (page, scope, { target, enabled }) => {
-        const actual = await (await find(await scope(), target, 'click', 0)).isEnabled();
+        const root = await scope();
+        const ways = [...strategies(root, target, 'press'), ...strategies(root, target, 'field')];
+        const actual = await (await find(root, target, 'press', 0, ways)).isEnabled();
         return { ok: actual === enabled, actual };
     },
     url: async (page, scope, { url }) => {
@@ -641,27 +660,27 @@ const operations = {
     },
 
     async click(request) {
-        await (await find(await root(request), request.target, 'click', request.timeout)).click();
+        await (await element(request, 'click')).click({ timeout: left(request) });
     },
 
     async press(request) {
-        await (await find(await root(request), request.target, 'press', request.timeout)).click();
+        await (await element(request, 'press')).click({ timeout: left(request) });
     },
 
     async hover(request) {
-        await (await find(await root(request), request.target, 'click', request.timeout)).hover();
+        await (await element(request, 'click')).hover({ timeout: left(request) });
     },
 
     async fill(request) {
-        await (await find(await root(request), request.target, 'field', request.timeout)).fill(request.value);
+        await (await element(request, 'field')).fill(request.value, { timeout: left(request) });
     },
 
     async select(request) {
-        await (await find(await root(request), request.target, 'field', request.timeout)).selectOption(request.option);
+        await (await element(request, 'field')).selectOption(request.option, { timeout: left(request) });
     },
 
     async check(request) {
-        await (await find(await root(request), request.target, 'field', request.timeout)).setChecked(request.checked);
+        await (await element(request, 'field')).setChecked(request.checked, { timeout: left(request) });
     },
 
     async radio(request) {
@@ -669,25 +688,28 @@ const operations = {
         const { name, value } = request;
         const ways = [
             [`the radio button ${quoted(name)} with the value ${quoted(value)}`, scope.locator(`input[type=radio]${attribute('name', name)}${attribute('value', value)}`)],
-            [`the radio button labelled ${quoted(value)}`, scope.getByRole('radio', { name: value, exact: true })],
+            [
+                `the radio button ${quoted(name)} labelled ${quoted(value)}`,
+                scope.getByRole('radio', { name: value, exact: true }).and(scope.locator(attribute('name', name))),
+            ],
         ];
-        await (await find(scope, {}, 'field', request.timeout, ways)).check();
+        await (await find(scope, {}, 'field', left(request), ways)).check({ timeout: left(request) });
     },
 
     async attach(request) {
-        await (await find(await root(request), request.target, 'file', request.timeout)).setInputFiles(request.files);
+        await (await element(request, 'file')).setInputFiles(request.files, { timeout: left(request) });
     },
 
     async keys(request) {
-        await (await find(await root(request), request.target, 'field', request.timeout)).press(request.keys);
+        await (await element(request, 'field')).press(request.keys, { timeout: left(request) });
     },
 
     async text(request) {
-        return (await find(await root(request), request.target, 'content', request.timeout)).innerText();
+        return (await element(request, 'content')).innerText({ timeout: left(request) });
     },
 
     async value(request) {
-        return (await find(await root(request), request.target, 'field', request.timeout)).inputValue();
+        return (await element(request, 'field')).inputValue({ timeout: left(request) });
     },
 
     // The client's page, once it has one and no visit is in flight.
@@ -733,7 +755,7 @@ const operations = {
     // assertion share one deadline.
     async assert(request) {
         const page = entry(request.page).page;
-        const scope = () => root({ ...request, timeout: 0 });
+        const scope = () => root(request, 0);
         return eventually(() => assertions[request.assertion](page, scope, request), request.timeout);
     },
 };
@@ -770,6 +792,9 @@ async function handle(line) {
         return;
     }
 
+    if (request.timeout !== undefined) {
+        request.deadline = Date.now() + request.timeout;
+    }
     try {
         const operation = operations[request.op];
         if (!operation) {

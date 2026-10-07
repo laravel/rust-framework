@@ -55,6 +55,8 @@ pub(crate) fn configure() -> ApplicationBuilder {
                 route.get("/dashboard", dashboard);
                 route.post("/dashboard", save_dashboard);
                 route.get("/comments", comments);
+                route.get("/leave", leave);
+                route.get("/syncing", syncing);
             });
         })
 }
@@ -198,6 +200,19 @@ async fn save_dashboard() -> laravel::Redirect {
 /// request for one: a 409 the client follows with a visit.
 async fn comments() -> laravel::Response {
     laravel::Response::new((StatusCode::CONFLICT, [("x-inertia-redirect", "/dashboard#comments")]))
+}
+
+/// An external redirect, as inertia-omega answers an Inertia request for one:
+/// a 409 with the absolute location.
+async fn leave() -> laravel::Response {
+    let location = laravel::url::to("/elements.html");
+    laravel::Response::new((StatusCode::CONFLICT, [("x-inertia-location", location)]))
+}
+
+/// A page that reports an error, with its cause, and still renders.
+async fn syncing() -> Html {
+    laravel::report(anyhow::anyhow!("the warehouse is closed").context("the stock sync failed"));
+    page("<p>Synced</p>")
 }
 
 pub(crate) async fn order(request: Request) -> String {
@@ -404,6 +419,13 @@ async fn failures_list_what_the_application_reported(app: Application) {
         "{message}"
     );
     assert!(message.contains("caused by: connection refused"), "{message}");
+
+    let page = app.visit("/syncing");
+    let message = failure(|| {
+        page.assert_see("Out of stock");
+    });
+    assert!(message.contains("the stock sync failed"), "{message}");
+    assert!(message.contains("caused by: the warehouse is closed"), "{message}");
 }
 
 /// An application whose `public/hot` says Vite is running where nothing is.
