@@ -1,22 +1,27 @@
 //! Installing the application's logger, from its `logging` configuration
 //! and the layers it was given.
 
+pub(super) mod panic;
+mod socket;
+
 use std::fmt;
 use std::io::IsTerminal;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use tracing::{Event, Subscriber};
-use tracing_appender::non_blocking::{NonBlocking, WorkerGuard};
+use tracing_appender::non_blocking::WorkerGuard;
 use tracing_appender::rolling::{self, Rotation};
 use tracing_subscriber::field::RecordFields;
 use tracing_subscriber::filter::{FilterExt, filter_fn};
 use tracing_subscriber::fmt::format::{DefaultFields, JsonFields, Writer};
-use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields};
+use tracing_subscriber::fmt::writer::BoxMakeWriter;
+use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields, MakeWriter};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{Layer, Registry};
 
+use self::socket::CloudWriter;
 use super::Application;
 use crate::config::logging::{Destination, LogChannel, LogFormat, Logging};
 use crate::context::Context;
@@ -119,7 +124,7 @@ impl Application {
         for channel in &config.channels {
             let (writer, guard, ansi) = self.writer(channel, config)?;
             layers.push(channel_layer(channel, config, writer, ansi));
-            guards.push(guard);
+            guards.extend(guard);
         }
         layers.extend(self.log_layers.take().0);
 
@@ -127,21 +132,32 @@ impl Application {
             .with(layers)
             .try_init()
             .map_err(|_| LoggingError::AlreadyInstalled)?;
+        panic::enable();
 
         Ok(LogGuard(guards))
     }
 
     /// The channel's writer, on a background thread so logging never slows
-    /// a request, and whether it's a terminal that shows colors.
-    fn writer(&self, channel: &LogChannel, config: &Logging) -> Result<(NonBlocking, WorkerGuard, bool), LoggingError> {
+    /// a request, and whether it's a terminal that shows colors. The `cloud`
+    /// channel writes on the logging thread, as its lines must stay whole.
+    fn writer(
+        &self,
+        channel: &LogChannel,
+        config: &Logging,
+    ) -> Result<(BoxMakeWriter, Option<WorkerGuard>, bool), LoggingError> {
         Ok(match channel.destination {
+            Destination::Cloud => (
+                BoxMakeWriter::new(Arc::new(CloudWriter::new(&config.cloud_socket))),
+                None,
+                false,
+            ),
             Destination::Stderr => {
                 let (writer, guard) = tracing_appender::non_blocking(std::io::stderr());
-                (writer, guard, std::io::stderr().is_terminal())
+                (BoxMakeWriter::new(writer), Some(guard), std::io::stderr().is_terminal())
             }
             Destination::Stdout => {
                 let (writer, guard) = tracing_appender::non_blocking(std::io::stdout());
-                (writer, guard, std::io::stdout().is_terminal())
+                (BoxMakeWriter::new(writer), Some(guard), std::io::stdout().is_terminal())
             }
             Destination::Daily => {
                 let path = self.config().app.base_path.join(&config.path);
@@ -157,14 +173,17 @@ impl Application {
                     })?;
 
                 let (writer, guard) = tracing_appender::non_blocking(files);
-                (writer, guard, false)
+                (BoxMakeWriter::new(writer), Some(guard), false)
             }
         })
     }
 }
 
 /// A channel's layer: its format, writing to its writer, filtered to its level.
-fn channel_layer(channel: &LogChannel, config: &Logging, writer: NonBlocking, ansi: bool) -> BoxedLayer {
+fn channel_layer<W>(channel: &LogChannel, config: &Logging, writer: W, ansi: bool) -> BoxedLayer
+where
+    W: for<'writer> MakeWriter<'writer> + Send + Sync + 'static,
+{
     // The request's span is kept whatever the channel's level, so a channel
     // that only takes warnings still tags them with the request's fields.
     let filter = channel
@@ -192,12 +211,14 @@ fn channel_layer(channel: &LogChannel, config: &Logging, writer: NonBlocking, an
                 Destination::Stderr => layer.fmt_fields(ChannelFields::<0>).with_filter(filter).boxed(),
                 Destination::Stdout => layer.fmt_fields(ChannelFields::<1>).with_filter(filter).boxed(),
                 Destination::Daily => layer.fmt_fields(ChannelFields::<2>).with_filter(filter).boxed(),
+                Destination::Cloud => layer.fmt_fields(ChannelFields::<3>).with_filter(filter).boxed(),
             }
         }
         // Each line carries every span it's in, so an event in a span of
         // the application's own still has the request's fields (its ID,
         // method, path and route), in the first.
-        LogFormat::Json => layer
+        // ponytail: `Cloud` is lane 1's Monolog format; until it lands it's JSON.
+        LogFormat::Json | LogFormat::Cloud => layer
             .fmt_fields(JsonFields::new())
             .event_format(WithContext {
                 format: tracing_subscriber::fmt::format()

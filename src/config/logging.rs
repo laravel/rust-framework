@@ -13,11 +13,15 @@ use super::{Env, UnknownValue};
 /// | Field | Variable | Default |
 /// | --- | --- | --- |
 /// | `level` | `RUST_LOG`, or else `LOG_LEVEL` | `info` |
-/// | `format` | `LOG_FORMAT` | `text` |
-/// | `channels` | `LOG_CHANNEL`, such as `daily,stderr` | `stderr` |
-/// | a channel's `level` | `LOG_DAILY_LEVEL`, `LOG_STDERR_LEVEL`, `LOG_STDOUT_LEVEL` | `level` |
+/// | `format` | `LOG_FORMAT` | `text`, or `cloud` on Laravel Cloud |
+/// | `channels` | `LOG_CHANNEL`, such as `daily,stderr` | `stderr`, or `cloud` on Laravel Cloud |
+/// | a channel's `level` | `LOG_DAILY_LEVEL`, `LOG_STDERR_LEVEL`, `LOG_STDOUT_LEVEL`, `LOG_CLOUD_LEVEL` | `level` |
 /// | `path` | | `storage/logs` |
 /// | `days` | `LOG_DAILY_DAYS` | `14` |
+/// | `cloud_socket` | `LARAVEL_CLOUD_LOG_SOCKET` | `unix:///tmp/cloud-init.sock` |
+///
+/// On Laravel Cloud (`LARAVEL_CLOUD=1`), logs go to the `cloud` channel in
+/// the `cloud` format, unless `LOG_CHANNEL` or `LOG_FORMAT` say otherwise.
 ///
 /// Lines are written to every channel, like PHP Laravel's `stack`. A channel
 /// may have a level and format of its own:
@@ -47,6 +51,10 @@ pub struct Logging {
     pub path: PathBuf,
     /// How many days of files the `daily` channel keeps.
     pub days: usize,
+    /// Where the `cloud` channel writes: `unix:///path`, `tcp://host:port` or
+    /// `host:port`. Lines go to standard output when it can't be reached,
+    /// or isn't an address.
+    pub cloud_socket: String,
 }
 
 impl Default for Logging {
@@ -57,6 +65,7 @@ impl Default for Logging {
             channels: vec![LogChannel::stderr()],
             path: PathBuf::from("storage/logs"),
             days: 14,
+            cloud_socket: "unix:///tmp/cloud-init.sock".to_owned(),
         }
     }
 }
@@ -67,20 +76,30 @@ impl Logging {
     /// channel may have a level of its own, such as `LOG_DAILY_LEVEL`.
     pub fn from_env(env: &Env) -> Self {
         let default = Self::default();
+        // Laravel Cloud sets `LARAVEL_CLOUD=1`: its logs belong in its socket,
+        // unless the application chose a channel or format itself.
+        let on_cloud = env.get::<String>("LARAVEL_CLOUD").is_some_and(|value| value == "1");
+        let default_channels = if on_cloud {
+            vec![LogChannel::cloud()]
+        } else {
+            default.channels
+        };
+        let default_format = if on_cloud { LogFormat::Cloud } else { default.format };
 
         Self {
             level: env
                 .get("RUST_LOG")
                 .or_else(|| env.get("LOG_LEVEL"))
                 .unwrap_or(default.level),
-            format: env.get("LOG_FORMAT").unwrap_or(default.format),
+            format: env.get("LOG_FORMAT").unwrap_or(default_format),
             channels: env
                 .get::<Channels>("LOG_CHANNEL")
-                .map_or(default.channels, |channels| channels.0)
+                .map_or(default_channels, |channels| channels.0)
                 .into_iter()
                 .map(|channel| channel.with_env_level(env))
                 .collect(),
             days: env.get("LOG_DAILY_DAYS").unwrap_or(default.days),
+            cloud_socket: env.get("LARAVEL_CLOUD_LOG_SOCKET").unwrap_or(default.cloud_socket),
             ..default
         }
     }
@@ -159,6 +178,9 @@ pub enum LogFormat {
     Text,
     /// One JSON object per line, for log aggregators.
     Json,
+    /// One JSON object per line in Laravel Cloud's Monolog shape.
+    // ponytail: a stand-in until the cloud-core lane adds the real formatter.
+    Cloud,
 }
 
 impl FromStr for LogFormat {
@@ -168,7 +190,8 @@ impl FromStr for LogFormat {
         match value.to_ascii_lowercase().as_str() {
             "text" => Ok(Self::Text),
             "json" => Ok(Self::Json),
-            _ => Err(UnknownValue::new(value, "text, json")),
+            "cloud" => Ok(Self::Cloud),
+            _ => Err(UnknownValue::new(value, "text, json, cloud")),
         }
     }
 }
@@ -195,6 +218,8 @@ pub enum Destination {
     Stdout,
     /// A file per day, in [`Logging::path`], keeping [`Logging::days`] of them.
     Daily,
+    /// Laravel Cloud's log socket, [`Logging::cloud_socket`].
+    Cloud,
 }
 
 impl Logging {
@@ -218,6 +243,7 @@ impl Destination {
             Self::Stderr => "stderr",
             Self::Stdout => "stdout",
             Self::Daily => "daily",
+            Self::Cloud => "cloud",
         }
     }
 }
@@ -236,6 +262,13 @@ impl LogChannel {
     /// A file per day, in [`Logging::path`], keeping [`Logging::days`] of them.
     pub fn daily() -> Self {
         Self::to(Destination::Daily)
+    }
+
+    /// Laravel Cloud's log socket, [`Logging::cloud_socket`], where lines
+    /// from every process stay whole. Lines go to standard output when it
+    /// can't be reached.
+    pub fn cloud() -> Self {
+        Self::to(Destination::Cloud)
     }
 
     /// The channel's level from the environment, such as `LOG_DAILY_LEVEL`,
@@ -285,7 +318,8 @@ impl FromStr for LogChannel {
             "stderr" => Ok(Self::stderr()),
             "stdout" => Ok(Self::stdout()),
             "daily" => Ok(Self::daily()),
-            _ => Err(UnknownValue::new(value, "stderr, stdout, daily")),
+            "cloud" => Ok(Self::cloud()),
+            _ => Err(UnknownValue::new(value, "stderr, stdout, daily, cloud")),
         }
     }
 }
@@ -393,6 +427,59 @@ mod tests {
         Logging::from_env(&env);
 
         assert!(env.validate().is_err());
+    }
+
+    /// The logging configured by an environment.
+    fn from_vars(vars: &[(&str, &str)]) -> Logging {
+        Logging::from_env(&Env::from_iter(vars.iter().copied()))
+    }
+
+    #[test]
+    fn laravel_cloud_logs_to_its_socket_in_its_format() {
+        let logging = from_vars(&[("LARAVEL_CLOUD", "1")]);
+
+        assert_eq!(logging.channels, [LogChannel::cloud()]);
+        assert_eq!(logging.format, LogFormat::Cloud);
+    }
+
+    #[test]
+    fn only_a_cloud_of_exactly_one_is_laravel_cloud() {
+        for value in ["0", "true", "yes", "2", " 1", ""] {
+            let logging = from_vars(&[("LARAVEL_CLOUD", value)]);
+
+            assert_eq!(logging.channels, Logging::default().channels, "{value:?}");
+            assert_eq!(logging.format, LogFormat::default(), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn explicit_channels_and_formats_win_on_laravel_cloud() {
+        let logging = from_vars(&[("LARAVEL_CLOUD", "1"), ("LOG_CHANNEL", "stderr")]);
+        assert_eq!(logging.channels, [LogChannel::stderr()]);
+        assert_eq!(logging.format, LogFormat::Cloud, "the format is its own variable");
+
+        let logging = from_vars(&[("LARAVEL_CLOUD", "1"), ("LOG_FORMAT", "json")]);
+        assert_eq!(logging.channels, [LogChannel::cloud()]);
+        assert_eq!(logging.format, LogFormat::Json);
+    }
+
+    #[test]
+    fn the_cloud_channel_is_listed_and_has_a_level() {
+        let env = Env::from_iter([("LOG_CHANNEL", "cloud,daily"), ("LOG_CLOUD_LEVEL", "warn")]);
+
+        assert_eq!(
+            Logging::from_env(&env).channels,
+            [LogChannel::cloud().level("warn"), LogChannel::daily()]
+        );
+    }
+
+    #[test]
+    fn the_cloud_socket_is_where_laravel_cloud_puts_it_unless_told_otherwise() {
+        assert_eq!(from_vars(&[]).cloud_socket, "unix:///tmp/cloud-init.sock");
+        assert_eq!(
+            from_vars(&[("LARAVEL_CLOUD_LOG_SOCKET", "tcp://127.0.0.1:9000")]).cloud_socket,
+            "tcp://127.0.0.1:9000"
+        );
     }
 
     #[test]

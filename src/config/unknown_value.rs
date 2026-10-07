@@ -5,7 +5,7 @@
 /// use laravel::config::{UnknownValue, logging::LogFormat};
 ///
 /// let error: UnknownValue = "yaml".parse::<LogFormat>().unwrap_err();
-/// assert_eq!(error.to_string(), "`yaml` isn't one of: text, json");
+/// assert_eq!(error.to_string(), "`yaml` isn't one of: text, json, cloud");
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("`{value}` isn't one of: {expected}")]
