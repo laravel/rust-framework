@@ -249,7 +249,7 @@ async fn the_application_gives_out_the_services_its_handlers_get() {
 }
 
 #[tokio::test]
-#[should_panic(expected = "There's no `container::Database` service")]
+#[should_panic(expected = "There's no `integration::container::Database` service")]
 async fn the_application_names_a_missing_service() {
     app(|_| {}).resolve::<Database>().await;
 }
@@ -405,7 +405,9 @@ async fn the_applications_failing_factories_name_the_application() {
 
     let error = app.boot().await.expect_err("booting should fail").to_string();
     assert!(
-        error.contains("Building `container::Database`, registered by the application, failed: connection refused"),
+        error.contains(
+            "Building `integration::container::Database`, registered by the application, failed: connection refused"
+        ),
         "{error}"
     );
 }
@@ -441,10 +443,15 @@ async fn missing_dependencies_fail_the_boot() {
     .await;
 
     assert!(
-        error.contains("There's no `container::Database` service, which `container::Mailer` needs"),
+        error.contains(
+            "There's no `integration::container::Database` service, which `integration::container::Mailer` needs"
+        ),
         "{error}"
     );
-    assert!(error.contains("registered by `container::NeedsDatabase`"), "{error}");
+    assert!(
+        error.contains("registered by `integration::container::NeedsDatabase`"),
+        "{error}"
+    );
 }
 
 struct A;
@@ -474,7 +481,7 @@ async fn cycles_fail_the_boot() {
     .await;
 
     assert!(
-        error.contains("`container::A` depends on itself: container::A → container::B → container::A"),
+        error.contains("`integration::container::A` depends on itself: integration::container::A → integration::container::B → integration::container::A"),
         "{error}"
     );
 }
@@ -634,7 +641,7 @@ async fn failing_factories_fail_the_boot() {
 
     assert!(
         error.contains(
-            "Building `container::Database`, registered by `container::Unreachable`, failed: connection refused"
+            "Building `integration::container::Database`, registered by `integration::container::Unreachable`, failed: connection refused"
         ),
         "{error}"
     );
@@ -658,7 +665,7 @@ async fn failing_boots_fail_every_time() {
     for _ in 0..2 {
         let error = app.boot().await.expect_err("booting should fail").to_string();
         assert!(
-            error.contains("Booting `container::FailsToBoot` failed: the license expired"),
+            error.contains("Booting `integration::container::FailsToBoot` failed: the license expired"),
             "{error}"
         );
     }
@@ -689,7 +696,7 @@ async fn missing_services_are_server_errors() {
         .header("accept", "application/json")
         .await
         .assert_server_error()
-        .assert_see("There's no `container::Database` service");
+        .assert_see("There's no `integration::container::Database` service");
 }
 
 /// Adds a header to every web response, using a service.
@@ -831,5 +838,5 @@ fn providers_routes_are_listed() {
         app.routes().handled_by(mailer).next().map(|route| route.uri.as_str()),
         Some("/mailer")
     );
-    assert!(app.providers().names().eq(["container::DatabaseProvider"]));
+    assert!(app.providers().names().eq(["integration::container::DatabaseProvider"]));
 }

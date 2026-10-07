@@ -8,9 +8,10 @@ use crate::error::Result;
 
 /// The absolute URL of the route a handler handles.
 ///
-/// Parameters fill the route's `{placeholders}`: a single value, a tuple of
+/// Parameters fill domain placeholders first, then the path: a single value, a tuple of
 /// values in order, or `[("name", value)]` pairs. Named parameters that
-/// aren't in the URI are added to the query string.
+/// aren't in the domain or URI are added to the query string. Trailing optional
+/// parameters may be omitted.
 ///
 /// ```no_run
 /// # mod users { pub async fn index() {} pub async fn show() {} }
@@ -28,7 +29,7 @@ use crate::error::Result;
 ///
 /// # Errors
 ///
-/// Fails when the handler handles no route, or routes with different URIs,
+/// Fails when the handler handles no route, or routes with different URIs or domains,
 /// or when a parameter is missing.
 ///
 /// # Panics
@@ -41,11 +42,11 @@ where
     H: RouteHandler<T>,
 {
     let context = Context::expect("laravel::url::route()");
-    let path = context
+    let destination = context
         .routes()
-        .path(HandlerId::of(handler), parameters.into_params())?;
+        .destination(HandlerId::of(handler), parameters.into_params(), context.root())?;
 
-    Ok(format!("{}{path}", context.root()))
+    Ok(destination.url())
 }
 
 /// The absolute URL of the route whose handler's path ends with `name`, such
@@ -54,9 +55,9 @@ where
 #[cfg(feature = "minijinja")]
 pub(crate) fn route_named(name: &str, params: Params) -> Result<String> {
     let context = Context::expect("route()");
-    let path = context.routes().path_named(name, params)?;
+    let destination = context.routes().destination_named(name, params, context.root())?;
 
-    Ok(format!("{}{path}", context.root()))
+    Ok(destination.url())
 }
 
 /// The absolute URL of a path: `url("/about")` is `http://localhost/about`.
@@ -163,6 +164,16 @@ impl<T: RouteParam + ?Sized> RouteParam for &T {
 pub struct Params {
     pub(crate) positional: Vec<String>,
     pub(crate) named: Vec<(String, String)>,
+}
+
+impl Params {
+    pub(super) fn take(&mut self, name: &str) -> Option<String> {
+        match self.named.iter().position(|(key, _)| key == name) {
+            Some(index) => Some(self.named.remove(index).1),
+            None if !self.positional.is_empty() => Some(self.positional.remove(0)),
+            None => None,
+        }
+    }
 }
 
 /// Conversion into route [`Params`]: implemented for `()`, a single

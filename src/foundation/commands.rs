@@ -2,20 +2,25 @@
 
 use std::path::{Path, PathBuf};
 
-use super::Application;
+use super::{Application, ServiceProvider};
+use crate::config::Config;
 use crate::config::dotenv;
-use crate::console::{Builtin, Commands, Console, clap};
+use crate::console::{Commands, Console, clap};
 use crate::crypt::Encrypter;
 use crate::routing::RouteInfo;
 
-pub(super) fn register(commands: &mut Commands) {
-    commands.add_builtin::<Serve>();
-    commands.add_builtin::<RouteList>();
-    commands.add_builtin::<KeyGenerate>();
-    commands.add_builtin::<StorageLink>();
-    commands.add_builtin::<StorageUnlink>();
-    commands.add_builtin::<List>();
-    commands.add_builtin::<Help>();
+pub(super) struct ConsoleServiceProvider;
+
+impl ServiceProvider for ConsoleServiceProvider {
+    fn commands(&self, commands: &mut Commands, _: &Config) {
+        commands.add::<Serve>();
+        commands.add::<RouteList>();
+        commands.add::<KeyGenerate>();
+        commands.add::<StorageLink>();
+        commands.add::<StorageUnlink>();
+        commands.add::<List>();
+        commands.add::<Help>();
+    }
 }
 
 /// Serve the application.
@@ -30,8 +35,9 @@ struct Serve {
     port: Option<u16>,
 }
 
-impl Builtin for Serve {
-    async fn handle(self, app: &Application, _: clap::Command, console: &mut Console) -> crate::Result<u8> {
+#[crate::console::command]
+impl Serve {
+    async fn handle(self, app: &Application, console: &mut Console) -> crate::Result<u8> {
         if console.is_captured() {
             console.error("The serve command requires the application's binary. Use HTTP requests to test the application in-process.")?;
             return Ok(1);
@@ -59,15 +65,13 @@ struct RouteList {
     /// Only include URIs containing this text.
     #[arg(long)]
     path: Option<String>,
-    /// Show each route's middleware.
-    #[arg(short = 'v', long)]
-    verbose: bool,
 }
 
-impl Builtin for RouteList {
-    async fn handle(self, app: &Application, _: clap::Command, console: &mut Console) -> crate::Result<u8> {
+#[crate::console::command]
+impl RouteList {
+    async fn handle(self, app: &Application, console: &mut Console) -> crate::Result<()> {
         route_list(app, &self, console)?;
-        Ok(0)
+        Ok(())
     }
 }
 
@@ -83,9 +87,10 @@ struct KeyGenerate {
     force: bool,
 }
 
-impl Builtin for KeyGenerate {
-    async fn handle(self, app: &Application, _: clap::Command, console: &mut Console) -> crate::Result<u8> {
-        let key = Encrypter::generate_key(app.config().app.cipher);
+#[crate::console::command]
+impl KeyGenerate {
+    async fn handle(self, console: &mut Console) -> crate::Result<u8> {
+        let key = Encrypter::generate_key(crate::config().app.cipher);
         if self.show {
             console.line(key)?;
             return Ok(0);
@@ -118,8 +123,9 @@ struct StorageLink {
     force: bool,
 }
 
-impl Builtin for StorageLink {
-    async fn handle(self, app: &Application, _: clap::Command, console: &mut Console) -> crate::Result<u8> {
+#[crate::console::command]
+impl StorageLink {
+    async fn handle(self, app: &Application, console: &mut Console) -> crate::Result<u8> {
         for (link, target) in links(app) {
             // A broken link doesn't exist as far as `exists` is concerned, so
             // it's replaced, as PHP Laravel's `file_exists` lets it be.
@@ -153,8 +159,9 @@ impl Builtin for StorageLink {
 #[command(name = "storage:unlink")]
 struct StorageUnlink;
 
-impl Builtin for StorageUnlink {
-    async fn handle(self, app: &Application, _: clap::Command, console: &mut Console) -> crate::Result<u8> {
+#[crate::console::command]
+impl StorageUnlink {
+    async fn handle(self, app: &Application, console: &mut Console) -> crate::Result<u8> {
         for (link, _) in links(app) {
             if link.exists() && link.symlink_metadata().is_ok_and(|metadata| metadata.is_symlink()) {
                 remove_link(&link).map_err(|error| failed(error, "remove", &link))?;
@@ -228,10 +235,12 @@ fn failed(error: std::io::Error, action: &str, link: &Path) -> crate::Error {
 #[command(name = "list")]
 struct List;
 
-impl Builtin for List {
-    async fn handle(self, _: &Application, mut definition: clap::Command, console: &mut Console) -> crate::Result<u8> {
+#[crate::console::command]
+impl List {
+    async fn handle(self, console: &mut Console) -> crate::Result<()> {
+        let mut definition = crate::console::commands();
         console.line(definition.render_help().to_string().trim_end())?;
-        Ok(0)
+        Ok(())
     }
 }
 
@@ -243,9 +252,10 @@ struct Help {
     command: Option<String>,
 }
 
-impl Builtin for Help {
-    async fn handle(self, _: &Application, mut definition: clap::Command, console: &mut Console) -> crate::Result<u8> {
-        definition.build();
+#[crate::console::command]
+impl Help {
+    async fn handle(self, console: &mut Console) -> crate::Result<u8> {
+        let mut definition = crate::console::commands();
         let Some(name) = self.command else {
             console.line(definition.render_help().to_string().trim_end())?;
             return Ok(0);
@@ -272,14 +282,14 @@ impl Builtin for Help {
 /// yet: a fresh checkout starts from it, as a new PHP Laravel project's
 /// Composer scripts copy it.
 ///
-/// Only a missing `.env` falls back. Any other failure, such as a file that
-/// isn't UTF-8, is an error: the example would be written over the real
-/// file, losing its secrets.
+/// Only missing files fall back. Other read failures must not discard the
+/// real file's secrets or the example's settings.
 fn read_env_file(path: &Path, example: &Path) -> std::io::Result<String> {
     match std::fs::read_to_string(path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            Ok(std::fs::read_to_string(example).unwrap_or_default())
-        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => match std::fs::read_to_string(example) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+            result => result,
+        },
         result => result,
     }
 }
@@ -349,17 +359,23 @@ fn route_list(application: &Application, options: &RouteList, console: &mut Cons
         return Ok(());
     }
 
+    let verbose = console.is_verbose();
     let rows = routes.iter().map(|route| {
         let mut handler = route.handler.clone();
-        if options.verbose {
+        if verbose {
             for middleware in &route.middleware {
                 handler.push_str("\n⇂ ");
                 handler.push_str(middleware);
             }
         }
-        [route.methods.join("|"), route.uri.clone(), handler]
+        [
+            route.methods.join("|"),
+            route.domain.clone().unwrap_or_default(),
+            route.uri.clone(),
+            handler,
+        ]
     });
-    console.table(["Method", "URI", "Handler"], rows)?;
+    console.table(["Method", "Domain", "URI", "Handler"], rows)?;
     console.line(format!("Showing [{}] routes", routes.len()))?;
     Ok(())
 }
@@ -442,6 +458,27 @@ mod tests {
         let result = read_env_file(&directory.join(".env"), &directory.join(".env.example"));
 
         assert!(result.is_err());
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn an_example_file_that_cant_be_read_is_an_error() {
+        let directory = directory("unreadable-example");
+        std::fs::write(directory.join(".env.example"), b"APP_KEY=\n# caf\xe9\n").unwrap();
+
+        let result = read_env_file(&directory.join(".env"), &directory.join(".env.example"));
+
+        assert!(result.is_err());
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn missing_env_and_example_files_start_empty() {
+        let directory = directory("missing-both");
+
+        let contents = read_env_file(&directory.join(".env"), &directory.join(".env.example")).unwrap();
+
+        assert!(contents.is_empty());
         let _ = std::fs::remove_dir_all(directory);
     }
 }

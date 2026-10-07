@@ -22,7 +22,7 @@ mod values;
 
 use std::fmt;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use serde::Serialize;
 
@@ -33,12 +33,12 @@ use self::values::Values;
 pub use self::values::{add, add_hidden, all, forget, forget_hidden, get, get_hidden, has};
 use crate::clock::Clock;
 use crate::config::Config;
+use crate::console::{Commands, clap};
 use crate::container::Services;
-use crate::cookie::Jar;
 use crate::crypt::{AppEncrypter, Encrypter};
 use crate::error::Result;
 use crate::exceptions::{ExceptionHandler, RecordReports};
-use crate::foundation::{Boot, Shutdown};
+use crate::foundation::{Background, Boot, Shutdown};
 use crate::routing::RouteTable;
 use crate::session::Session;
 use crate::view::{ViewData, Views};
@@ -69,14 +69,13 @@ tokio::task_local! {
 ///     Ok(())
 /// }
 /// ```
-///
-/// Once a response is sent, its context can still be read, but cookies
-/// queued from then on are dropped.
 #[derive(Clone)]
 pub struct Context(Arc<State>);
 
 struct State {
     app: Arc<Shared>,
+    console_definition: OnceLock<clap::Command>,
+    command_signals: OnceLock<crate::console::signals::Callbacks>,
     memos: Memos,
     /// Data shared with every view rendered in this context.
     /// Shared, so reading it for a render is free; `share` copies it only
@@ -91,6 +90,7 @@ struct State {
 /// What every context of an application shares.
 #[derive(Debug)]
 pub(crate) struct Shared {
+    pub(crate) commands: Commands,
     pub(crate) routes: Arc<RouteTable>,
     pub(crate) config: Arc<Config>,
     pub(crate) encrypter: AppEncrypter,
@@ -108,7 +108,6 @@ pub(crate) struct RequestState {
     /// The scheme and host of the request, such as `https://example.com`.
     root: String,
     referer: Option<String>,
-    cookies: Jar,
     /// The session, once `StartSession` has started it: the innermost's,
     /// as with the `Session` extractor, should there be two.
     session: Mutex<Option<Session>>,
@@ -119,11 +118,10 @@ pub(crate) struct RequestState {
 }
 
 impl RequestState {
-    pub(crate) fn new(root: String, referer: Option<String>, cookies: Jar) -> Self {
+    pub(crate) fn new(root: String, referer: Option<String>) -> Self {
         Self {
             root,
             referer,
-            cookies,
             session: Mutex::default(),
             htmx_vary: AtomicU8::new(0),
             reports: None,
@@ -142,6 +140,8 @@ impl Context {
     pub(crate) fn new(app: Arc<Shared>, request: Option<RequestState>) -> Self {
         Self(Arc::new(State {
             app,
+            console_definition: OnceLock::new(),
+            command_signals: OnceLock::new(),
             memos: Memos::default(),
             view_data: Mutex::default(),
             values: Mutex::default(),
@@ -205,6 +205,11 @@ impl Context {
         &self.0.app.exceptions
     }
 
+    /// Admit background work while the application is running.
+    pub(crate) fn background(&self) -> Option<Background> {
+        self.0.app.shutdown.background()
+    }
+
     /// Resolves once the server begins to stop.
     pub(crate) fn shutdown(&self) -> impl Future<Output = ()> + Send + 'static {
         self.0.app.shutdown.begun()
@@ -223,6 +228,29 @@ impl Context {
 
     pub(crate) fn routes(&self) -> &RouteTable {
         &self.0.app.routes
+    }
+
+    pub(crate) fn set_console_definition(&self, definition: clap::Command) {
+        let _ = self.0.console_definition.set(definition);
+    }
+
+    pub(crate) fn set_command_signals(&self, callbacks: crate::console::signals::Callbacks) {
+        let _ = self.0.command_signals.set(callbacks);
+    }
+
+    pub(crate) fn command_signals(&self) -> Option<&crate::console::signals::Callbacks> {
+        self.0.command_signals.get()
+    }
+
+    pub(crate) fn console_definition(&self) -> clap::Command {
+        let mut definition = self
+            .0
+            .console_definition
+            .get()
+            .cloned()
+            .unwrap_or_else(|| self.0.app.commands.definition());
+        definition.build();
+        definition
     }
 
     /// The scheme and host URLs start with: the request's, or else the
@@ -327,11 +355,6 @@ impl Context {
     pub(crate) fn memos(&self) -> &Memos {
         &self.0.memos
     }
-
-    /// The request's cookie jar.
-    pub(crate) fn cookies(&self) -> Option<&Jar> {
-        Some(&self.0.request.as_ref()?.cookies)
-    }
 }
 
 #[cfg(test)]
@@ -341,6 +364,7 @@ impl Shared {
         let config = Arc::new(Config::default());
 
         Arc::new(Self {
+            commands: Commands::default(),
             routes: Arc::default(),
             encrypter: AppEncrypter::new(Err(crate::crypt::KeyError::Missing)),
             boot: Arc::new(Boot::new(

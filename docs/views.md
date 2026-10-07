@@ -254,7 +254,7 @@ What an engine is given:
 
 Errors in a template should be `laravel::view::TemplateError`s, with the template's file and line, so the [debug page](errors.md#debug-mode) shows the template's source around the line. Engines should also offer templates Laravel Omega's helpers, in their own syntax: `laravel::view::vite`, `laravel::view::vite_react_refresh`, `laravel::view::js`, `laravel::url::to`, `laravel::session::csrf_token`, `laravel::session::csrf_field`, the session's values, and `laravel::view::Attributes` for components' attributes.
 
-To drop MiniJinja entirely, turn off Laravel Omega's default features and keep the ones you use: `laravel-omega = { path = "../laravel-omega", default-features = false, features = ["inertia"] }`.
+To drop MiniJinja entirely, turn off Laravel Omega's default features and keep the ones you use: `laravel-omega = { path = "../omega-framework", default-features = false, features = ["inertia"] }`.
 
 <a name="coming-from-laravel"></a>
 ## Coming From PHP Laravel

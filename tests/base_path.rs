@@ -14,7 +14,7 @@ use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
 use laravel::{Application, Request};
 
-mod support;
+use crate::support;
 
 use support::TempDir;
 

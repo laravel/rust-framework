@@ -13,7 +13,6 @@ use tower_http::catch_panic::CatchPanicLayer;
 use tracing::Instrument;
 
 use crate::context::{Context, InContext, RequestState, Shared};
-use crate::cookie::Jar;
 use crate::exceptions::{RecordReports, ResponseBoundary};
 use crate::http::RequestId;
 use crate::http::middleware::TrustProxies;
@@ -32,7 +31,7 @@ pub(super) struct Kernel {
 /// Wrap the router in the kernel, from the inside out: requests get the
 /// application's services, panics become errors, errors are rendered, and
 /// every request first has its proxies checked, then gets the
-/// application's context (whose queued cookies are sent) and a log line.
+/// application's context and a log line.
 pub(super) fn wrap(router: axum::Router, kernel: Kernel, boundary: ResponseBoundary) -> axum::Router {
     let kernel = Arc::new(kernel);
     let app = Arc::clone(&kernel.app);
@@ -96,7 +95,6 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
                     .get(header::REFERER)
                     .and_then(|value| value.to_str().ok())
                     .map(str::to_owned),
-                Jar::new(&kernel.app.config, request.headers()),
             )
             .recording_reports(request.extensions().get::<RecordReports>().cloned()),
         ),
@@ -132,12 +130,6 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
     }
 
     let _entered = span.enter();
-
-    // The `web` group sends queued cookies, encrypted. Routes without it
-    // still send theirs, as they are.
-    if let Some(cookies) = context.cookies() {
-        cookies.close(response.headers_mut());
-    }
 
     if response.extensions_mut().remove::<Flash>().is_some() {
         tracing::warn!(

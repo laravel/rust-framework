@@ -23,6 +23,6 @@ pub use crate::http::{
 };
 #[cfg(feature = "inertia")]
 pub use crate::inertia::{Inertia, props};
-pub use crate::routing::{Path, Router};
+pub use crate::routing::{Params, Router};
 pub use crate::session::Session;
 pub use crate::view::{Html, View, data, view};

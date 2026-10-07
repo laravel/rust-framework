@@ -11,8 +11,10 @@ repository = "https://github.com/laravel/omega-framework"
 proc-macro = true
 
 [dependencies]
+jiff = { version = "0.2.37", default-features = false, features = ["std"] }
 proc-macro2 = "1"
 quote = "1"
+regex = "1"
 syn = { version = "2", default-features = false, features = ["derive", "full", "parsing", "proc-macro", "printing"] }
 
 [lints.clippy]

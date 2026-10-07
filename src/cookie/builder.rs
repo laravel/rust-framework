@@ -1,19 +1,21 @@
-//! Cookies to queue: [`Cookie`].
+//! Cookies to send with a response: [`Cookie`].
 
 use cookie::time::{Duration, OffsetDateTime};
 use jiff::{Timestamp, ZonedArithmetic};
 
 use crate::config::session::SameSite;
 
-/// A cookie to [queue](super::queue), like PHP Laravel's `cookie(..)`:
+/// A cookie to send with [`Response::with_cookie`](crate::Response::with_cookie):
 ///
 /// ```no_run
-/// use laravel::cookie::{self, Cookie};
+/// use laravel::cookie::Cookie;
+/// use laravel::Response;
 /// use laravel::time::ToSpan;
 ///
 /// # fn example() {
-/// cookie::queue(Cookie::new("remember", "1").max_age(30.days()));
-/// cookie::queue(Cookie::new("theme", "dark").forever().http_only(false));
+/// let response = Response::new("Saved")
+///     .with_cookie(Cookie::new("remember", "1").max_age(30.days()))
+///     .with_cookie(Cookie::new("theme", "dark").forever().http_only(false));
 /// # }
 /// ```
 ///
@@ -22,7 +24,7 @@ use crate::config::session::SameSite;
 /// the session cookie's `Path`, `Domain`, `Secure` and `SameSite`, and is
 /// `HttpOnly`.
 #[derive(Debug, Clone)]
-#[must_use = "a cookie does nothing unless it's queued"]
+#[must_use = "a cookie does nothing unless it's attached to a response"]
 pub struct Cookie(cookie::Cookie<'static>);
 
 impl Cookie {
@@ -100,5 +102,17 @@ impl<N: Into<String>, V: Into<String>> From<(N, V)> for Cookie {
 impl From<Cookie> for cookie::Cookie<'static> {
     fn from(cookie: Cookie) -> Self {
         cookie.0
+    }
+}
+
+impl From<&str> for Cookie {
+    fn from(name: &str) -> Self {
+        Self::new(name, "")
+    }
+}
+
+impl From<String> for Cookie {
+    fn from(name: String) -> Self {
+        Self::new(name, "")
     }
 }

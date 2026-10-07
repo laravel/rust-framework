@@ -1,0 +1,42 @@
+//! Expand trailing optional segments while retaining the logical route's URI.
+
+pub(super) fn paths(uri: &str) -> Result<Vec<String>, String> {
+    if !uri.contains('?') {
+        return Ok(vec![uri.to_owned()]);
+    }
+    let mut segments = Vec::new();
+    let mut first_optional = None;
+    for segment in uri.trim_start_matches('/').split('/') {
+        if segment.contains('?') {
+            let name = segment.strip_prefix('{').and_then(|name| name.strip_suffix("?}"));
+            if name.is_none_or(|name| name.is_empty() || name.contains(['{', '}', '*', '?'])) {
+                return Err("optional parameters must occupy a whole trailing segment: `{name?}`".to_owned());
+            }
+            first_optional.get_or_insert(segments.len());
+            segments.push(format!("{{{}}}", name.unwrap()));
+        } else {
+            if first_optional.is_some() {
+                return Err("only trailing parameters may be optional".to_owned());
+            }
+            segments.push(segment.to_owned());
+        }
+    }
+    let minimum = first_optional.unwrap_or(segments.len());
+    Ok((minimum..=segments.len())
+        .rev()
+        .map(|length| format!("/{}", segments[..length].join("/")))
+        .collect())
+}
+
+/// The concrete paths used to select and compile a scoped fallback.
+pub(super) fn fallback_paths(uri: &str) -> Result<Vec<String>, String> {
+    if uri.contains('?') {
+        return Err("fallback prefixes cannot contain optional parameters".to_owned());
+    }
+    let prefix = uri.trim_end_matches("{fallback}").trim_end_matches('/');
+    if prefix.is_empty() {
+        Ok(Vec::new())
+    } else {
+        Ok(vec![prefix.to_owned(), format!("{prefix}/{{*fallback}}")])
+    }
+}

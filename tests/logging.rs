@@ -13,7 +13,7 @@ use laravel::{Application, Request};
 use serde_json::Value;
 use tracing_subscriber::fmt::MakeWriter;
 
-mod support;
+use crate::support;
 
 use support::TempDir;
 

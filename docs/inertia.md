@@ -74,7 +74,7 @@ Handlers take an `Inertia` argument, and render a page component by name, with i
 ```rust
 use laravel::inertia::{Inertia, Response, props};
 
-pub async fn show(inertia: Inertia, users: Inject<Users>, Path(id): Path<u64>) -> laravel::Result<Response> {
+pub async fn show(inertia: Inertia, users: Inject<Users>, Params(id): Params<u64>) -> laravel::Result<Response> {
     let user = users.find(id).await?.or_abort(404)?;
 
     Ok(inertia.render("Users/Show", props! { "user" => user }))
@@ -139,7 +139,7 @@ A prop that may fail is made with `inertia::try_lazy`, whose callback returns a 
 <a name="validation-errors"></a>
 ### Validation Errors
 
-Use [typed validation](validation.md) with `Valid<T>`, or call `request.validate::<T>()?`. Failed validation redirects back with errors, shared through the page's `errors` prop for Inertia's form helpers. Old input is flashed without passwords; Inertia's form helpers retain their client-side input state.
+Use [typed validation](validation.md) with `Valid<T>`, or call `request.validate::<T>().await?`. Failed validation redirects back with errors, shared through the page's `errors` prop for Inertia's form helpers. Old input is flashed without passwords; Inertia's form helpers retain their client-side input state.
 
 For errors discovered in the handler, use Laravel Omega's redirect:
 

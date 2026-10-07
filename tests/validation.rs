@@ -11,8 +11,6 @@ use laravel::{Application, Redirect, Request};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-mod support;
-
 #[derive(Debug, Deserialize, Serialize, Validate)]
 struct NewUser {
     #[validate(required, max_length = 5)]
@@ -27,7 +25,7 @@ async fn store(Valid(user): Valid<NewUser>) -> Json<NewUser> {
 }
 
 async fn manual(request: Request) -> laravel::Result<Redirect> {
-    let _: NewUser = request.validate()?;
+    let _: NewUser = request.validate().await?;
     Ok(Redirect::to("/done"))
 }
 
@@ -104,7 +102,14 @@ async fn required_overrides_inferred_nullable_input() {
         );
         request.load_input().await.unwrap();
         assert_eq!(
-            request.validate::<RequiredOption>().unwrap_err().errors()["value"],
+            request
+                .validate::<RequiredOption>()
+                .await
+                .unwrap_err()
+                .downcast_ref::<laravel::validation::InvalidInput>()
+                .unwrap()
+                .clone()
+                .errors()["value"],
             ["The value field is required."]
         );
     }
@@ -187,8 +192,8 @@ async fn extractor_forms_and_manual_errors_use_the_same_session_contract() {
         .assert_session_has_errors(&["name"]);
 }
 
-#[test]
-fn rule_semantics_and_messages_match_classic_fixtures() {
+#[tokio::test]
+async fn rule_semantics_and_messages_match_classic_fixtures() {
     let fixtures: Vec<Value> = serde_json::from_str(include_str!("fixtures/validation.json")).unwrap();
     for fixture in fixtures {
         let mut rules = Vec::new();
@@ -208,7 +213,14 @@ fn rule_semantics_and_messages_match_classic_fixtures() {
         }
         let errors = rules
             .validate(fixture["input"].as_object().unwrap())
+            .await
             .err()
+            .map(|error| {
+                error
+                    .downcast_ref::<laravel::validation::InvalidInput>()
+                    .unwrap()
+                    .clone()
+            })
             .unwrap_or_default();
         assert_eq!(
             serde_json::to_value(errors).unwrap(),
@@ -219,8 +231,8 @@ fn rule_semantics_and_messages_match_classic_fixtures() {
     }
 }
 
-#[test]
-fn classic_presence_and_string_rules() {
+#[tokio::test]
+async fn classic_presence_and_string_rules() {
     let required = Rules::new().field("value", [Rule::Required, Rule::String, Rule::MaxLength(2)]);
     for value in [
         json!({}),
@@ -229,22 +241,35 @@ fn classic_presence_and_string_rules() {
         json!({"value": []}),
         json!({"value": {}}),
     ] {
-        let errors = required.validate(value.as_object().unwrap()).unwrap_err();
+        let errors = required
+            .validate(value.as_object().unwrap())
+            .await
+            .unwrap_err()
+            .downcast_ref::<laravel::validation::InvalidInput>()
+            .unwrap()
+            .clone();
         assert_eq!(errors.errors()["value"], ["The value field is required."]);
     }
     let presence = Rules::new().field("value", [Rule::Required]);
     for value in [json!(0), json!(false), json!("0")] {
-        presence.validate(json!({"value": value}).as_object().unwrap()).unwrap();
+        presence
+            .validate(json!({"value": value}).as_object().unwrap())
+            .await
+            .unwrap();
     }
     let string = Rules::new().field("value", [Rule::String]);
     for input in [json!({}), json!({"value": ""}), json!({"value": " \t"})] {
-        string.validate(input.as_object().unwrap()).unwrap();
+        string.validate(input.as_object().unwrap()).await.unwrap();
     }
     for value in [json!(null), json!(123), json!(true), json!([]), json!({})] {
         assert_eq!(
             string
                 .validate(json!({"value":value}).as_object().unwrap())
+                .await
                 .unwrap_err()
+                .downcast_ref::<laravel::validation::InvalidInput>()
+                .unwrap()
+                .clone()
                 .errors()["value"],
             ["The value field must be a string."]
         );
@@ -252,16 +277,25 @@ fn classic_presence_and_string_rules() {
     string
         .nullable("value")
         .validate(json!({"value":null}).as_object().unwrap())
+        .await
         .unwrap();
 }
 
-#[test]
-fn max_length_counts_unicode_scalars_inclusively() {
+#[tokio::test]
+async fn max_length_counts_unicode_scalars_inclusively() {
     let rules = Rules::new().field("value", [Rule::String, Rule::MaxLength(2)]);
     for text in ["éé", "🙂🙂", "e\u{301}"] {
-        rules.validate(json!({"value":text}).as_object().unwrap()).unwrap();
+        rules
+            .validate(json!({"value":text}).as_object().unwrap())
+            .await
+            .unwrap();
     }
-    assert!(rules.validate(json!({"value":"ééé"}).as_object().unwrap()).is_err());
+    assert!(
+        rules
+            .validate(json!({"value":"ééé"}).as_object().unwrap())
+            .await
+            .is_err()
+    );
 }
 
 #[derive(Debug, Deserialize, Validate)]
@@ -278,14 +312,20 @@ struct Renamed {
     defaulted: String,
 }
 
-#[test]
-fn rules_use_serde_names_aliases_and_submitted_values_before_defaults() {
+#[tokio::test]
+async fn rules_use_serde_names_aliases_and_submitted_values_before_defaults() {
     let request = Request::from_http(
         http::Request::get("/?firstName=long&label=&defaulted=x")
             .body(laravel::axum::body::Body::empty())
             .unwrap(),
     );
-    let errors = request.validate::<Renamed>().unwrap_err();
+    let errors = request
+        .validate::<Renamed>()
+        .await
+        .unwrap_err()
+        .downcast_ref::<laravel::validation::InvalidInput>()
+        .unwrap()
+        .clone();
     assert!(errors.errors().contains_key("firstName"));
     assert_eq!(errors.errors()["label"], ["The label field is required."]);
     let request = Request::from_http(
@@ -294,7 +334,14 @@ fn rules_use_serde_names_aliases_and_submitted_values_before_defaults() {
             .unwrap(),
     );
     assert_eq!(
-        request.validate::<Renamed>().unwrap_err().errors()["defaulted"],
+        request
+            .validate::<Renamed>()
+            .await
+            .unwrap_err()
+            .downcast_ref::<laravel::validation::InvalidInput>()
+            .unwrap()
+            .clone()
+            .errors()["defaulted"],
         ["The defaulted field is required."]
     );
 }
@@ -339,7 +386,7 @@ async fn dotted_rule_and_decoding_paths_share_one_report() {
 #[tokio::test]
 async fn html_and_htmx_can_render_the_same_field_errors() {
     use laravel::http::IntoResponse;
-    let root = support::TempDir::with_files(
+    let root = crate::support::TempDir::with_files(
         "validation",
         &[(
             "resources/views/form.html",
@@ -359,13 +406,18 @@ async fn html_and_htmx_can_render_the_same_field_errors() {
                 route.get("/form", || async { laravel::view("form", ()) });
                 route.post("/form", manual);
                 route.post("/htmx", |request: Request| async move {
-                    match request.validate::<NewUser>() {
-                        Ok(_) => "saved".into_response(),
-                        Err(errors) => (
-                            StatusCode::UNPROCESSABLE_ENTITY,
-                            laravel::view("form", ()).with_errors(&errors).fragment("form"),
-                        )
-                            .into_response(),
+                    match request.validate::<NewUser>().await {
+                        Ok(_) => Ok("saved".into_response()),
+                        Err(error) => {
+                            let Some(errors) = error.downcast_ref::<laravel::validation::InvalidInput>() else {
+                                return Err(error);
+                            };
+                            Ok((
+                                StatusCode::UNPROCESSABLE_ENTITY,
+                                laravel::view("form", ()).with_errors(errors).fragment("form"),
+                            )
+                                .into_response())
+                        }
                     }
                 });
             });

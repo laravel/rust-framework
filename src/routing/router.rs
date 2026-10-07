@@ -46,6 +46,7 @@ pub struct Router {
 #[derive(Debug, Clone, Default)]
 struct Attributes {
     prefix: String,
+    domain: Option<String>,
     middleware: MiddlewareGroup,
 }
 
@@ -184,6 +185,21 @@ impl Router {
         RouteGroup::new(self).prefix(prefix)
     }
 
+    /// Group routes on a host, optionally capturing labels such as `{account}`.
+    ///
+    /// ```
+    /// use laravel::routing::Router;
+    ///
+    /// fn routes(route: &mut Router) {
+    ///     route.domain("{account}.example.com").group(|route| {
+    ///         route.get("/dashboard", || async { "Dashboard" });
+    ///     });
+    /// }
+    /// ```
+    pub fn domain(&mut self, domain: &str) -> RouteGroup<'_> {
+        RouteGroup::new(self).domain(domain)
+    }
+
     /// Start a group of routes that share middleware.
     pub fn middleware(&mut self, middleware: impl IntoMiddleware) -> RouteGroup<'_> {
         RouteGroup::new(self).middleware(middleware)
@@ -198,6 +214,7 @@ impl Router {
         Route {
             methods: methods.to_vec(),
             uri: join(&self.attributes.prefix, uri),
+            domain: self.attributes.domain.clone(),
             middleware: self.attributes.middleware.clone(),
             excluded: Vec::new(),
             handler_name: handler_name.to_owned(),
@@ -231,6 +248,35 @@ impl<'a> RouteGroup<'a> {
         self
     }
 
+    /// Set the group's host pattern, replacing an inherited domain.
+    /// Parameters capture whole labels: `{account}.example.com`.
+    ///
+    /// ```
+    /// use laravel::routing::Router;
+    ///
+    /// fn routes(route: &mut Router) {
+    ///     route.prefix("/admin").domain("admin.example.com").group(|route| {
+    ///         route.get("/", || async { "Admin" });
+    ///     });
+    /// }
+    /// ```
+    pub fn domain(mut self, domain: &str) -> Self {
+        self.attributes.domain = Some(
+            domain
+                .split('.')
+                .map(|label| {
+                    if label.starts_with('{') {
+                        label.to_owned()
+                    } else {
+                        label.to_ascii_lowercase()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("."),
+        );
+        self
+    }
+
     /// Add middleware to the group's routes.
     pub fn middleware(mut self, middleware: impl IntoMiddleware) -> Self {
         self.attributes.middleware.append(middleware);
@@ -257,6 +303,7 @@ impl<'a> RouteGroup<'a> {
 pub struct Route {
     pub(crate) methods: Vec<Method>,
     pub(crate) uri: String,
+    pub(crate) domain: Option<String>,
     pub(crate) middleware: MiddlewareGroup,
     /// Middleware the route opted out of, including its group's.
     pub(crate) excluded: Vec<TypeId>,
@@ -331,6 +378,9 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for RawParams {
     type Rejection = std::convert::Infallible;
 
     async fn from_request_parts(parts: &mut http::request::Parts, state: &S) -> Result<Self, Self::Rejection> {
+        if let Some(route) = parts.extensions.get::<super::CurrentRoute>() {
+            return Ok(Self(route.params().to_vec()));
+        }
         let params = axum::extract::RawPathParams::from_request_parts(parts, state)
             .await
             .map(|params| {

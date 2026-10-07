@@ -2,9 +2,12 @@
 
 - [Introduction](#introduction)
 - [Writing Commands](#writing-commands)
+- [Quiet and Verbose Output](#quiet-and-verbose-output)
 - [Interacting with Users](#interacting-with-users)
 - [Showing Progress](#showing-progress)
+- [Trapping Signals](#trapping-signals)
 - [Registering Commands](#registering-commands)
+- [Inspecting Registered Commands](#inspecting-registered-commands)
 - [Testing Commands](#testing-commands)
 - [Serving Your Application](#serving-your-application)
     - [Stopping Gracefully](#stopping-gracefully)
@@ -72,13 +75,36 @@ cargo run -- mail:send --help
 
 Import `clap` from `laravel::console` in each module using its derives. Your application does not need a separate clap dependency. Optional values use `Option<T>`, switches use `bool` with `#[arg(long)]`, and repeated values use `Vec<T>`. Clap also supports enum values and reusable argument groups.
 
-The `command` attribute adapts your async `handle` method to the runner. It consumes `self`, and may take one `&mut Console` and any number of `Inject<T>` service parameters, in any order. Parameters resolve from the booted application's container; a missing service fails the command with instructions to register it. Generic command impls and generic `handle` methods are not supported.
+The `command` attribute adapts your async `handle` method to the runner. It consumes `self`, and may take one `&mut Console` and any number of `Inject<T>` service parameters, in any order. Services resolve from the booted application's container; a missing service fails the command with instructions to register it. Generic command impls and generic `handle` methods are not supported.
+
+Framework commands use this same attribute and `commands.add`, registered by an internal service provider.
 
 Keep commands focused on coordinating input, services and output. Put reusable application behavior in [services](container.md), as you would for HTTP handlers.
 
 ### Output and Exit Status
 
-Write ordinary output with `console.line` or `console.info`, and diagnostics with `console.warn` or `console.error`. Each accepts text and returns an I/O result, so use `?` when writing can fail. Informational lines are green, warnings yellow, and errors red on terminals. Redirected streams and captured test output have no added styling. Set `NO_COLOR=1` to disable styling; `console.line` always writes plain text. Use it for JSON and other machine-readable output.
+Use `console.info`, `console.warn` and `console.error` for messages. They use Cliclack's informational, warning and error markers with its sidebar formatting on terminal stderr. Each accepts text and returns an I/O result, so use `?` when writing can fail. Redirected streams and captured test output have no added styling. Set `NO_COLOR=1` to disable styling.
+
+Use `console.line` for stdout results such as JSON and other machine-readable output. Tables also use stdout. Informational messages use stderr, so they do not mix with results when stdout is piped or redirected.
+
+Use `console.step("Installing dependencies...")?` to mark a step and `console.success("Installed.")?` to mark success. Both use Cliclack's message styles on stderr, keeping stdout available for command results. Redirected, captured and color-disabled output uses plain lines.
+
+Use `console.new_line()?` to write a blank line to stdout. Call it again for each additional blank line:
+
+```rust
+console.line("Import complete.")?;
+console.new_line()?;
+console.line("Next steps...")?;
+```
+
+`line` adds no styling and preserves any escape sequences you supply. For custom colors, add `console = "0.16"` to your application's dependencies and format the text before passing it to `line`:
+
+```rust
+console.line(console::style("Hello!").cyan().bold().to_string())?;
+console.line(format!("Status: {}", console::style("ready").green()))?;
+```
+
+The `console` crate detects stdout color support. Styling you supply is controlled by that crate rather than Omega's message formatting; literal ANSI sequences are also preserved in captured tests.
 
 A handler returning `()` or `Ok(())` succeeds with status `0`. Return `u8` or `laravel::Result<u8>` to choose another status. Returned errors and caught panics produce status `1`, print their message to stderr, and follow the application's [exception reporting](errors.md#reporting-errors) policy. Invalid input to a registered command produces status `2`. Help produces status `0` without invoking `handle`, but still boots the application.
 
@@ -86,6 +112,58 @@ Use `console.table` to format headers and rows, including Unicode and multiline 
 
 ```rust
 console.table(["Name", "Queue"], [["Taylor", "high"], ["Jess", "default"]])?;
+```
+
+<a name="quiet-and-verbose-output"></a>
+## Quiet and Verbose Output
+
+Every command inherits the global `--quiet` (`-q`) and `--verbose` (`-v`) options. Command structs do not need fields for them. Flags may appear before or after the command name:
+
+```shell
+cargo run -q -- mail:send 42 -v
+cargo run -q -- mail:send 42 -vv
+cargo run -q -- mail:send 42 -vvv
+cargo run -q -- mail:send 42 --quiet
+```
+
+The `-q` before `--` controls Cargo's build messages; the options after `--` control your application's console.
+
+| Option | `Verbosity` | Output |
+| --- | --- | --- |
+| `-q`, `--quiet` | `Quiet` | Errors only. |
+| None | `Normal` | Ordinary messages and progress. |
+| `-v`, `--verbose` | `Verbose` | Also includes verbose details. |
+| `-vv` | `VeryVerbose` | Also includes very verbose details. |
+| `-vvv` or higher | `Debug` | Also includes debugging details. |
+
+Use the detail methods to write plain diagnostic lines to stderr. Each method writes at its minimum level and every higher level:
+
+```rust
+console.info("Importing users...")?;
+console.verbose("Reading users.csv")?;
+console.very_verbose("Checking each user record")?;
+console.debug("Using the configured importer")?;
+console.success("Import complete.")?;
+```
+
+For expensive diagnostics or output using another style, check the level before doing the work:
+
+```rust
+if console.is_verbose() {
+    console.table(["Stage", "Duration"], timings)?;
+}
+```
+
+`is_verbose()` is true at `-v`, `-vv` and `-vvv`; `is_very_verbose()` is true at `-vv` and `-vvv`; `is_debug()` is true at `-vvv` or higher. `is_quiet()` checks quiet mode. For an exact level, compare `console.verbosity()` with a variant of `laravel::console::Verbosity`.
+
+Quiet suppresses ordinary output on both streams, including `line`, `new_line`, `info`, `warn`, `success`, `step`, notes, tables, help, command listings and JSON results. `console.error` and runner errors remain visible. Progress is hidden, but `spin` closures and `progress_each` callbacks still execute normally. Output settings do not change command exit statuses, error reporting or the application's [logging configuration](logging.md).
+
+Quiet and verbose flags cannot be combined. The names `quiet` and `verbose`, their long options and their short options `q` and `v`, are reserved by the framework; commands must not define their own copies. The `route:list` command uses the shared verbose setting to show middleware.
+
+Quiet does not disable prompts. Use `--no-interaction` as well when a command must run unattended:
+
+```shell
+cargo run -q -- mail:send 42 --quiet --no-interaction
 ```
 
 <a name="interacting-with-users"></a>
@@ -103,6 +181,20 @@ if console.confirm("Send the emails?").default(false).await? {
 ```
 
 `ask` and `choice` return strings; `confirm` returns a boolean. Choice defaults are values, rather than indices, and must appear in the choices. Menus require at least one option and unique option values. An empty set of choices or invalid default returns an error.
+
+### Multiline Input
+
+Add `.multiline()` to `ask` for a longer answer. Enter inserts a newline. Press **Escape** to preview the answer, then **Enter** to submit it. Start typing to resume editing; Escape from the preview cancels. Without a placeholder, a prompt with a default initially shows its preview, so Enter accepts it:
+
+```rust
+let description = console.ask("Describe your project")
+    .multiline()
+    .placeholder("What does it do?")
+    .required(true)
+    .await?;
+```
+
+Multiline answers are strings and use the same defaults, validation and `expects_question` test helper as other text input. Multiline applies only to `ask` and cannot be combined with autocomplete.
 
 ### Passwords and Validation
 
@@ -127,6 +219,66 @@ let password = console.password("Password?")
 
 Invalid terminal answers can be corrected before proceeding. Scripted answers and noninteractive defaults must pass the same validation. Callbacks run inside the command's application context, so helpers such as `config` and `resolve` work. Validation callbacks may capture owned values; they must be `Send + Sync + 'static`. Password defaults stay hidden, and password answers are redacted from prompt and test expectation debug output. Keep passwords out of your own output and validation messages.
 
+### Option Labels and Hints
+
+Pass `Choice` options when an option's visible label should differ from its stored value. Use `hint` for secondary information:
+
+```rust
+use laravel::console::Choice;
+
+let environment = console.choice("Environment?", [
+    Choice::new("production", "Production").hint("Live customer traffic"),
+    Choice::new("staging", "Staging").hint("Testing environment"),
+]).default("staging").await?;
+```
+
+The returned value is `"production"` or `"staging"`. Defaults, validators and scripted test answers use these values, rather than labels. `Choice` also works with `multiselect`; options may share a label but must have unique values. Plain string options remain shorthand for matching values and labels.
+
+### Typed Choices
+
+`Choice<T>` preserves the stored value's type. Use enum variants, numeric IDs, or application values directly:
+
+```rust
+use laravel::console::Choice;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Environment {
+    Production,
+    Staging,
+}
+
+let environment: Environment = console.choice("Environment?", [
+    Choice::new(Environment::Production, "Production").hint("Live customer traffic"),
+    Choice::new(Environment::Staging, "Staging").hint("Testing environment"),
+])
+    .default(Environment::Staging)
+    .searchable()
+    .validate(|environment: &Environment| {
+        if *environment == Environment::Production {
+            Err("Use staging for this operation.")
+        } else {
+            Ok(())
+        }
+    })
+    .await?;
+```
+
+The menu returns `Environment` directly. Defaults and validators use the same type; selecting an option never parses its label. Values must implement `Clone + Eq + Send + 'static`. They don't need `Display`, `Debug`, `Hash`, or serialization traits. Options must have unique values; labels may repeat.
+
+Typed values also work with `multiselect`, which returns `Vec<T>` in menu order:
+
+```rust
+let ids: Vec<u64> = console.multiselect("Records?", [
+    Choice::new(10u64, "Taylor"),
+    Choice::new(20u64, "Jess"),
+])
+    .default([20u64])
+    .required(true)
+    .await?;
+```
+
+Plain string options such as `["default", "high"]` still return owned `String` values. An explicit `Choice::new("high", "High")` now stores `&str`; use `Choice::new("high".to_owned(), "High")` when you need a `String`. Use owned values for text or objects borrowed from temporary data. Menu builders expose selection options; multiline, placeholders, and autocomplete belong to `ask`.
+
 ### Multiple and Searchable Choices
 
 Use `multiselect` to choose several values. Space toggles the highlighted option and Enter submits the selection. An empty selection is allowed unless you set `required(true)`:
@@ -138,7 +290,7 @@ let roles = console.multiselect("Which roles?", ["admin", "editor", "viewer"])
     .await?;
 ```
 
-`multiselect` returns a `Vec<String>` in menu order, including in tests and with defaults. Default and scripted selections must belong to the menu and cannot contain duplicates. To select nothing without interaction, provide an explicit empty default, such as `.default(Vec::<String>::new())`.
+With plain string options, `multiselect` returns a `Vec<String>` in menu order, including in tests and with defaults. Default and scripted selections must belong to the menu and cannot contain duplicates. To select nothing without interaction, provide an explicit empty default, such as `.default(Vec::<String>::new())`.
 
 Add `.searchable()` to either `choice` or `multiselect` to filter the options by typing. You can also validate a selected value or set of values with `.validate(...)`; a rejected terminal selection reopens the menu with the previous selection.
 
@@ -167,7 +319,7 @@ Prompts write to stderr, leaving stdout available for command results. They requ
 
 Pass the global `--no-interaction` option (or `-n`) to use defaults without asking. When stdin or stderr is redirected, the same behavior applies automatically. Every prompt requires an explicit `.default(...)` in this mode; without one, it returns `PromptError::NonInteractive`, which produces status `1` when propagated. This includes confirmations: specify `.default(false)` when declining is appropriate for unattended execution.
 
-Ctrl+C cancels a prompt. Escape dismisses visible autocomplete suggestions, or cancels the prompt otherwise. Cancellation returns `PromptError::Cancelled`; propagating this error exits with status `130` without reporting an application failure.
+Ctrl+C cancels a prompt. Escape dismisses visible autocomplete suggestions, previews multiline editing, or cancels the prompt otherwise. Cancellation returns `PromptError::Cancelled`; propagating this error exits with status `130` without reporting an application failure.
 
 For custom terminal UI, `console.is_interactive()` checks whether real terminal stdin and stderr are available. It returns false in captured tests and with `--no-interaction`; scripted answers to the console's built-in prompt helpers still work in tests.
 
@@ -189,9 +341,86 @@ for record in records {
 progress.finish("Imported.")?;
 ```
 
-`advance` saturates at the total. `position` and `length` expose the completed count and optional total; spinners have no total. `set_message` updates the active message. Finish a handle with `finish`, `cancel`, or `fail`. These consume the handle; cancellation and failure messages do not choose the command's exit status. Return a status or error from your handler separately.
+`advance` saturates at the total. `position` and `length` expose the completed count and optional total; spinners have no total. `with_message` updates the active label and `with_hint` displays subdued text below the bar. Both return `&mut Self` for chaining; an empty hint clears it. Finish a handle with `finish`, `cancel`, or `fail`. These consume the handle; cancellation and failure messages do not choose the command's exit status. Return a status or error from your handler separately.
 
 Progress handles borrow the console until they finish, keeping other console output and prompts from interfering with the active display. An unfinished handle cleans up and prints a cancellation message when dropped, including when work returns an error, panics, or its future is cancelled. Output goes to stderr. Redirected streams, captured tests, `NO_COLOR`, and `--no-interaction` use plain start and finish messages without per-tick output.
+
+### Processing Collections
+
+Use `progress_each` to process a collection and advance automatically after each successful callback:
+
+```rust
+let updated = console.progress_each("Updating users", users, |user, mut progress| async move {
+    progress
+        .with_message(format!("Updating {}", user.name))
+        .with_hint(format!("Created on {}", user.created_at));
+
+    update_user(user).await
+}).await?;
+```
+
+The callback returns `laravel::Result<T>`, and `progress_each` returns a `Vec<T>` in input order. Items run sequentially. The total comes from the input's `ExactSizeIterator`: vectors, arrays, slices and ranges with a known length work without collecting another copy. For streams or iterators with an unknown length, use a spinner or manual progress handle.
+
+The callback always receives an owned `ProgressUpdate`, which can move into its async block. It offers `with_message`, `with_hint`, `position` and `length`; the helper controls advancing and finishing. Use `|item, _progress|` when you don't need presentation updates. At callback entry, `position` counts previously completed items. The same application context is active throughout the operation.
+
+The first callback error stops iteration, leaves the failed item uncounted, and returns the original error after cleaning up the bar. Prompt cancellation uses the cancellation style; a panic or dropped future also cancels the display. An updater retained beyond completion cannot restart or change the finished display. The successful completion message is the original label; hints appear only while work is active. Redirected and captured output remains limited to start and finish lines.
+
+You can also update a manual bar or spinner:
+
+```rust
+progress.with_message("Importing users").with_hint("Saving profiles...");
+```
+
+### Running Work with a Spinner
+
+Use `spin` to run an async closure and return its result while displaying a spinner:
+
+```rust
+let connection = console.spin("Connecting...", || async {
+    service.connect().await
+}).await?;
+```
+
+The closure returns `laravel::Result<T>`. It runs once on the command's task, so application helpers and injected services work as usual. On success, the spinner finishes with its original label. On error, it displays a failure message and returns the original error; prompt cancellation displays a cancellation message. A panic or dropped future also clears the spinner. The console stays borrowed during the closure, so complete prompts before starting it. Async work should yield to keep the command responsive.
+
+### Grouped Progress
+
+Use `progress_group` to show several progress bars and spinners under a common heading. Each child uses the same methods as a standalone progress handle, and multiple children can remain active together:
+
+```rust
+let group = console.progress_group("Deploying application")?;
+let assets = group.spinner("Building assets...")?;
+let mut records = group.progress(records_to_import.len() as u64, "Importing records...")?;
+
+let (built, imported) = tokio::join!(
+    async {
+        builder.build().await?;
+        assets.finish("Assets built.")?;
+        Ok::<(), laravel::Error>(())
+    },
+    async {
+        for record in records_to_import {
+            importer.import(record).await?;
+            records.advance(1);
+        }
+        records.finish("Records imported.")?;
+        Ok::<(), laravel::Error>(())
+    },
+);
+built?;
+imported?;
+group.finish("Deployment prepared.")?;
+```
+
+Finish or drop all children before finishing the group. The group borrows the console until it finishes, and each child borrows the group. Use `finish`, `cancel`, or `fail` for the group's final message. Interactive groups end with a styled closing message and a blank line before the next activity. Cliclack renders a common final status for the entire group: child failures take precedence over cancellation, which takes precedence over success. These display states do not set the command's exit status.
+
+Unfinished children and groups cancel on drop, including on errors, panics and cancellation. Captured and redirected output writes the heading and each child's start/finish messages without animation. Applications using `tokio::join!` need a Tokio dependency with the `macros` feature.
+
+Try these features together in the framework's example:
+
+```shell
+cargo run --example console -- console:showcase
+```
 
 ### Stopping Long-Running Work
 
@@ -213,37 +442,66 @@ tokio::select! {
 }
 ```
 
-The signal branch drops the work future. For work that needs an asynchronous graceful stop, send it a cancellation signal and await its cleanup before returning. Captured tests never install signal handlers; their shutdown future remains pending, so test service cancellation through application-controlled signals.
+The signal branch drops the work future. Use a [trap callback](#trapping-signals) when work should finish its current item and clean up before stopping. Captured tests never install signal handlers; their `console.shutdown()` future remains pending. Applications using `tokio::select!` directly need a Tokio dependency with the `macros` feature.
 
-To finish the current item before stopping, set a flag and continue awaiting the same work future. The loop checks the flag before starting another item:
+<a name="trapping-signals"></a>
+## Trapping Signals
+
+Use `self.trap(signals, callback)?` to register a callback for a signal. Import the `Command` trait to make this method available. Registrations belong to the current command invocation; no guard or explicit listener is needed.
+
+For example, a Unix worker command can request a graceful stop on Ctrl+C or SIGTERM:
 
 ```rust
-use std::sync::atomic::{AtomicBool, Ordering};
+use laravel::console::{Command, Console, Signal, clap};
+use laravel::container::Inject;
 
-let stopping = AtomicBool::new(false);
-let shutdown = console.shutdown();
-let work = async {
-    for record in records {
-        if stopping.load(Ordering::Relaxed) {
-            break;
-        }
-        importer.import(record).await?;
-    }
-    Ok::<(), laravel::Error>(())
-};
-tokio::pin!(work);
+#[derive(clap::Parser)]
+#[command(name = "work", about = "Process pending jobs")]
+pub struct Work;
 
-tokio::select! {
-    biased;
-    () = shutdown => {
-        stopping.store(true, Ordering::Relaxed);
-        work.await?;
+#[laravel::console::command]
+impl Work {
+    async fn handle(self, worker: Inject<Worker>, console: &mut Console) -> laravel::Result<()> {
+        let stopping_worker = worker.clone();
+
+        self.trap([Signal::Interrupt, Signal::Terminate], move |_| {
+            stopping_worker.request_stop();
+        })?;
+
+        worker.run().await?;
+        worker.flush().await?;
+
+        console.info("Stopped cleanly.")?;
+        Ok(())
     }
-    result = &mut work => result?,
 }
 ```
 
-This follows the same pattern as a Laravel Classic `trap` callback that sets a stop flag. Returning `Ok(())` after the loop exits is a successful graceful stop; returning `PromptError::Cancelled` instead exits with status `130`. Applications using `tokio::select!` directly need a Tokio dependency with the `macros` feature.
+`Worker` is your application's service. Its `request_stop` method tells `run` to finish its current job and return. The callback requests that stop; the handler awaits it and performs asynchronous cleanup through `flush`. The framework does not automatically cancel the handler or choose an exit status. Returning `Ok(())` is a successful graceful stop; returning `PromptError::Cancelled` exits with status `130`.
+
+`Signal::Interrupt` supports Ctrl+C on Unix and Windows. For portable Ctrl+C-only handling, pass that single signal:
+
+```rust
+self.trap(Signal::Interrupt, move |_| worker.request_stop())?;
+```
+
+On Unix, the named signals are `Interrupt`, `Terminate`, `Hangup`, `Quit`, `User1` and `User2`. Pass `Signal::Unix(number)` for another supported Unix signal; numbers matching a named signal are delivered as that named variant. Registration returns an error for an empty selection, an unsupported or uncatchable signal, or an OS failure. Signals such as SIGKILL and SIGSTOP cannot be trapped, and fatal fault signals such as SIGSEGV are rejected.
+
+Traps also support actions other than shutdown:
+
+```rust
+self.trap(Signal::Hangup, move |_| settings.request_reload())?;
+```
+
+Here, `request_reload` is another application-defined method. Signal callbacks are synchronous `FnMut` closures: they may retain mutable state between calls, but must own their captures and cannot borrow the handler's `self` or console. Cloning an injected service shares that service with the callback.
+
+Callbacks run on the command's task, in its [application context](context.md), while it waits for asynchronous work. Framework helpers such as `config` and `resolve` are available. Keep callbacks short and await cleanup in the handler. A synchronous loop that never yields prevents callbacks from running; CPU-intensive loops should yield between batches or move blocking work to a separate worker. Register traps after interactive prompts have finished; trapping Ctrl+C does not change prompt cancellation behavior.
+
+Multiple `trap` calls are additive. Every matching callback runs in registration order, and repeated signals invoke the callbacks again. Selecting the same signal twice in one trap does not duplicate its callback. OS notifications may coalesce, so callbacks should not depend on receiving an exact count of signals. Trapping Ctrl+C does not add an automatic second-press force-exit policy.
+
+Callbacks are removed when the command returns, fails, panics, or its future is cancelled. A callback panic is reported like a handler panic and produces exit status `1`. Async callbacks are not supported; propagate cleanup errors from the handler normally.
+
+Real OS signals affect the process. If several command invocations are active, each receives its matching signals. Nested invocations own separate registrations. When no Omega listener remains, a signal's default OS action applies, including normal termination. Omega retains its underlying OS hooks to coordinate this behavior with the server and `console.shutdown()`; it does not restore previous third-party signal handlers. Use the framework's signal APIs consistently for signals it manages.
 
 <a name="registering-commands"></a>
 ## Registering Commands
@@ -284,6 +542,25 @@ Configuration is final when these hooks run, but services have not booted yet. F
 
 `cargo run -- list` includes registered commands and their descriptions. `cargo run -- help mail:send` displays a registered command's help.
 
+<a name="inspecting-registered-commands"></a>
+## Inspecting Registered Commands
+
+Use `laravel::console::commands()` to inspect the current application's complete Clap definition:
+
+```rust
+let definition = laravel::console::commands();
+
+for command in definition.get_subcommands() {
+    console.line(command.get_name())?;
+}
+
+let mail = definition.find_subcommand("mail:send");
+```
+
+The definition includes framework, package and application commands, with their final descriptions, aliases, arguments, defaults, global options and help. Registering a replacement changes both execution and this metadata. The helper returns an owned copy; modifying it does not change registration.
+
+The helper works in command handlers, HTTP handlers and `Application::scope`. CLI invocations retain their executable name for help and usage; other application contexts use `app`. Calling it outside an application context is a programmer error. The framework's `list` and `help` commands use this same helper.
+
 <a name="testing-commands"></a>
 ## Testing Commands
 
@@ -295,12 +572,12 @@ use laravel::testing::MakesConsoleRequests;
 app.command("mail:send 42 --queue=high")
     .await
     .assert_successful()
-    .assert_output_contains("Sent.");
+    .assert_error_output_contains("Sent.");
 ```
 
 Each invocation boots normally, uses a fresh context, and captures stdout and stderr independently. It does not install logging, handle process signals, export `.env` into the process environment or start a subprocess.
 
-The string form supports quoting and escapes without executing a shell or expanding variables. Use `command_args(["mail:send", "42", "--queue=high"])` for exact arguments, including OS strings for non-UTF-8 paths. The result provides `output`, `error_output`, `exit_code`, `assert_exit_code`, `assert_failed` and `assert_error_output_contains`.
+The string form supports quoting and escapes without executing a shell or expanding variables. Use `command_args(["mail:send", "42", "--queue=high"])` for exact arguments, including OS strings for non-UTF-8 paths. The result provides `output`, `error_output`, `exit_code`, `assert_exit_code`, `assert_failed` and `assert_error_output_contains`. Use `output` and `assert_output_contains` for `line` and tables; use `error_output` and `assert_error_output_contains` for `info`, `warn`, `error`, `step` and `success` messages.
 
 Supply prompt answers before awaiting the command:
 
@@ -312,7 +589,7 @@ app.command("mail:send")
     .await
     .assert_successful()
     .assert_asked("Which queue?")
-    .assert_output_contains("Sent.");
+    .assert_error_output_contains("Sent.");
 ```
 
 Expectations match the question text, prompt type and invocation order. Unused expectations, unexpected prompts and answers outside a choice's options fail the test automatically, even if the command catches a prompt error. Without scripted answers, tests use noninteractive defaults. `questions()` returns every requested question in order. Prompt rendering is separate from captured stdout and stderr.
@@ -328,6 +605,31 @@ app.command("user:create")
 ```
 
 Autocomplete uses `expects_question`, and searchable single choices use `expects_choice`. Scripted answers must pass the command's validation; invalid answers fail the test even when the command handles the validation error. Notes and progress messages are captured on stderr without terminal styling.
+
+For typed menus, supply the actual stored values. These examples use the `Environment` enum above and a command that asks both questions:
+
+```rust
+app.command("setup")
+    .expects_choice("Environment?", Environment::Staging)
+    .expects_multiselect("Records?", [10u64, 20u64])
+    .await
+    .assert_successful();
+```
+
+Typed expectations must use the menu's value type, including the numeric type (`20u64`, rather than `20u32`). Wrong types fail with a diagnostic naming the question and both types, including for empty multiselect answers. String expectations work with both owned and borrowed string menus. Test answers must be owned or static; convert dynamically borrowed text with `.to_owned()`. Invalid values, duplicates, and rejected validation still fail automatically.
+
+Deliver simulated signals to command traps with `sends_signal`:
+
+```rust
+use laravel::console::Signal;
+
+app.command("work")
+    .sends_signal(Signal::Interrupt)
+    .await
+    .assert_successful();
+```
+
+The runner delivers each signal once a matching trap has registered and the handler yields. Chain `sends_signal` calls to deliver multiple notifications in order, including repeated signals. They reach this invocation's callbacks only; they do not install OS handlers or signal the test process. Unused signals fail the test after the command ends, including when the handler fails. This tests the command's stop request, completion of its current work and cleanup through the normal runner.
 
 Framework, package and application commands share the same runner. For example, test route listing or inspect a generated key without starting a subprocess:
 
@@ -384,7 +686,7 @@ cargo run -- route:list
 
 | Option | What it does |
 | --- | --- |
-| `-v` | Shows each route's middleware. |
+| `-v`, `-vv`, `-vvv` | Shows each route's middleware using global verbosity. |
 | `--path=admin` | Only lists routes whose URI contains `admin`. |
 | `--handler=users` | Only lists routes whose handler's path contains `users`. |
 | `--json` | Prints the routes as JSON, for other tools to read. |

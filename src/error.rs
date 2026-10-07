@@ -151,7 +151,8 @@ impl Error {
         self.headers.as_deref()
     }
 
-    /// Whether this is an HTTP error from [`abort`], rather than a failure.
+    /// Whether this contains an [`HttpError`] from an abort helper.
+    /// Reporting depends on the status: `abort(500)` is still a failure.
     pub fn is_http(&self) -> bool {
         self.is::<HttpError>()
     }
@@ -274,7 +275,8 @@ impl fmt::Debug for Error {
     }
 }
 
-/// An HTTP error, from [`abort`]: the equivalent of PHP Laravel's `HttpException`.
+/// The cause inside an [`Error`] created by an abort helper: an HTTP status
+/// and optional message, equivalent to Laravel Classic's `HttpException`.
 #[derive(Debug)]
 pub struct HttpError {
     status: StatusCode,

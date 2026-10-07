@@ -7,7 +7,7 @@ use laravel::crypt::{Cipher, Encrypter};
 use laravel::exceptions::Exceptions;
 use laravel::foundation::StartupError;
 use laravel::http::{IntoResponse, Json, Method, Middleware, MiddlewareGroup, Next, Response, StatusCode};
-use laravel::routing::Path;
+use laravel::routing::Params;
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
 use laravel::{Application, OrAbort, Redirect, Request};
@@ -38,7 +38,7 @@ struct Traced {
 
 impl Middleware for Traced {
     async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
-        let route = request.route().map_or("-", |route| route.uri()).to_owned();
+        let route = request.current_route().map_or("-", |route| route.uri()).to_owned();
         self.trace.0.lock().unwrap().push(format!("{} ({route})", self.name));
 
         Ok(next.run(request).await)
@@ -71,7 +71,7 @@ async fn home() -> &'static str {
     "Welcome home"
 }
 
-async fn show_user(Path(user): Path<u64>) -> laravel::Result<String> {
+async fn show_user(Params(user): Params<u64>) -> laravel::Result<String> {
     let name = [(1, "Taylor"), (2, "Jess")]
         .into_iter()
         .find(|(id, _)| *id == user)
@@ -111,7 +111,7 @@ async fn echo(request: Request) -> Json<serde_json::Value> {
         "name": request.string("name"),
         "tags": request.input("tags"),
         "admin": request.boolean("admin"),
-        "handler": request.route().map(|route| route.handler()),
+        "handler": request.current_route().map(|route| route.handler()),
         "is_echo": request.route_is(echo),
     }))
 }
@@ -129,7 +129,7 @@ async fn urls() -> laravel::Result<Json<serde_json::Value>> {
     })))
 }
 
-async fn show_invoice(Path(invoice): Path<u64>) -> String {
+async fn show_invoice(Params(invoice): Params<u64>) -> String {
     format!("Invoice {invoice}")
 }
 
@@ -174,6 +174,7 @@ fn app(debug: bool, trace: &Trace) -> Application {
                     route.post("/echo/lowercase", echo).middleware(LowercaseNames);
                     route.post("/echo/imported", echo).middleware(TagImported);
                     route.get("/urls", urls);
+                    route.get("/list", || async { "<li>One</li><li>Two</li><li>Three</li>" });
                     route.get("/invoices/invoice-{invoice}", show_invoice);
                     route.post("/back", || async { Redirect::back() });
                     route.get("/broken", broken);
@@ -218,6 +219,21 @@ async fn routes_requests_to_handlers() {
     let app = app(false, &Trace::default());
 
     app.get("/").await.assert_ok().assert_see("Welcome home");
+}
+
+#[tokio::test]
+async fn bodies_are_asserted_to_contain_texts_in_order() {
+    let app = app(false, &Trace::default());
+
+    app.get("/list").await.assert_see_in_order(&["One", "Two", "Three"]);
+}
+
+#[tokio::test]
+#[should_panic(expected = "not `One` after those before it")]
+async fn texts_out_of_order_fail_the_assertion() {
+    let app = app(false, &Trace::default());
+
+    app.get("/list").await.assert_see_in_order(&["Two", "One"]);
 }
 
 #[tokio::test]
@@ -372,7 +388,7 @@ async fn requests_expose_json_input_and_the_route() {
         .await
         .assert_ok()
         .assert_json(
-            json!({ "name": "Taylor", "tags": ["a", "b"], "admin": true, "handler": "http::echo", "is_echo": true }),
+            json!({ "name": "Taylor", "tags": ["a", "b"], "admin": true, "handler": "integration::http::echo", "is_echo": true }),
         );
 }
 
@@ -428,16 +444,16 @@ async fn redirects_to_routes() {
 }
 
 #[rstest]
-#[case::no_route("/unrouted", "`http::unrouted` doesn't handle any route")]
-#[case::redirecting_to_no_route("/redirect-unrouted", "`http::unrouted` doesn't handle any route")]
+#[case::no_route("/unrouted", "`integration::http::unrouted` doesn't handle any route")]
+#[case::redirecting_to_no_route("/redirect-unrouted", "`integration::http::unrouted` doesn't handle any route")]
 #[case::several_routes(
     "/ambiguous",
-    "`http::home` handles more than one route (/, /admin/open): give each its own handler, or make the others \
+    "`integration::http::home` handles more than one route (/, /admin/open): give each its own handler, or make the others \
      redirects with `route.redirect(..)`"
 )]
 #[case::missing_parameter(
     "/missing-parameter",
-    "Missing parameter `user` for `http::show_user` (/users/{user})"
+    "Missing parameter `user` for `integration::http::show_user` (/users/{user})"
 )]
 #[tokio::test]
 async fn urls_need_a_handler_of_one_route_and_its_parameters(#[case] uri: &str, #[case] message: &str) {

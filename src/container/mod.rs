@@ -418,11 +418,11 @@ pub(crate) fn boot_error(message: impl Into<String>) -> Error {
 ///
 /// ```
 /// use laravel::container::Container;
-/// # pub struct Events;
-/// # impl Events { fn listen(&mut self, event: &str) {} }
+/// # pub struct Mailer;
+/// # impl Mailer { fn set_sender(&mut self, sender: &str) {} }
 ///
 /// fn boot(app: &mut Container) -> laravel::Result<()> {
-///     app.resolve_mut::<Events>().listen("payment.succeeded");
+///     app.resolve_mut::<Mailer>().set_sender("receipts@example.com");
 ///     Ok(())
 /// }
 /// ```
@@ -461,8 +461,8 @@ impl Container {
     }
 
     /// A service, to change: while the application boots, services are
-    /// its own, so a provider can wire them together, such as by adding
-    /// listeners. Once it has booted, they're shared, read-only.
+    /// its own, so a provider can wire them together, such as by configuring
+    /// a built client. Once it has booted, they're shared, read-only.
     ///
     /// # Panics
     ///

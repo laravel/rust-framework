@@ -6,8 +6,7 @@ use std::str::FromStr;
 
 use tracing_subscriber::EnvFilter;
 
-use super::Env;
-use super::session::UnknownValue;
+use super::{Env, UnknownValue};
 
 /// Logging.
 ///

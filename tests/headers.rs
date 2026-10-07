@@ -1,6 +1,6 @@
 //! Headers sent with any response: `with_header` and `with_headers`.
 
-mod support;
+use crate::support;
 
 use laravel::config::Env;
 use laravel::crypt::{Cipher, Encrypter};
@@ -29,7 +29,9 @@ fn app() -> WithDir {
         .with_routing(|routing, _| {
             routing.web(|route: &mut Router| {
                 route.get("/view", || async {
-                    view("hello", data! { name => "Taylor" }).with_header("cache-control", "no-store")
+                    view("hello", data! { name => "Taylor" })
+                        .with_header("cache-control", "no-store")
+                        .with_cookie(("theme", "dark"))
                 });
                 // Flash data and headers, in either order.
                 route.get("/redirect", || async {
@@ -62,27 +64,38 @@ fn app() -> WithDir {
                         .with_header("content-type", "text/csv")
                 });
                 route.get("/file", || async {
-                    File::new("public/notes.txt").with_header("x-notes", "yes")
+                    File::new("public/notes.txt")
+                        .with_header("x-notes", "yes")
+                        .with_cookie(("theme", "dark"))
                 });
                 route.get("/file-type", || async {
                     File::new("public/notes.txt").with_header("content-type", "text/markdown")
                 });
                 route.get("/download", || async {
-                    Download::new("a.csv", "a,b").with_header("x-export", "1")
+                    Download::new("a.csv", "a,b")
+                        .with_header("x-export", "1")
+                        .with_cookie(("theme", "dark"))
                 });
                 route.get("/streamed", || async {
-                    Streamed::new(laravel::stream::iter(["a", "b"])).with_header("x-stream", "1")
+                    Streamed::new(laravel::stream::iter(["a", "b"]))
+                        .with_header("x-stream", "1")
+                        .with_cookie(("theme", "dark"))
                 });
                 route.get("/json-stream", || async {
-                    JsonStream::new(laravel::stream::iter([1, 2])).with_header("x-stream", "json")
+                    JsonStream::new(laravel::stream::iter([1, 2]))
+                        .with_header("x-stream", "json")
+                        .with_cookie(("theme", "dark"))
                 });
                 route.get("/events", || async {
                     EventStream::new(laravel::stream::iter([Event::new("ping", "")]))
                         .without_end_event()
                         .with_header("x-stream", "events")
+                        .with_cookie(("theme", "dark"))
                 });
                 route.get("/htmx-redirect", || async {
-                    Redirect::to("/view").with_header("x-saved", "1")
+                    Redirect::to("/view")
+                        .with_header("x-saved", "1")
+                        .with_cookie(("theme", "dark"))
                 });
             });
         })
@@ -192,4 +205,26 @@ async fn headers_survive_htmx_turning_a_redirect_into_hx_redirect() {
 #[should_panic(expected = "a valid header value")]
 fn invalid_headers_panic_where_they_are_added() {
     let _ = "plain".with_header("x-bad", "line\nbreak");
+}
+
+#[tokio::test]
+async fn response_types_carry_cookies_through_finishing_and_encryption() {
+    let app = app();
+    let mut paths = vec![
+        "/file",
+        "/download",
+        "/streamed",
+        "/json-stream",
+        "/events",
+        "/htmx-redirect",
+    ];
+    if cfg!(feature = "minijinja") {
+        paths.push("/view");
+    }
+    for path in paths {
+        let response = app.get(path).await;
+        let theme = response.cookie("theme").expect("the response carries its cookie");
+        assert_ne!(theme, "dark", "{path} must encrypt cookies");
+    }
+    assert!(app.get("/htmx-redirect").htmx().await.cookie("theme").is_some());
 }

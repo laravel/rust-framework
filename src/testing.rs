@@ -45,7 +45,8 @@ use crate::error::Error;
 use crate::exceptions::{Handled, RecordReports};
 use crate::foundation::Application;
 use crate::http::IntoStatusCode;
-use crate::routing::{HandlerId, RouteHandler, RouteParams, RouteTable};
+use crate::routing::{HandlerId, RouteHandler, RouteTable};
+use crate::url::RouteParams;
 use crate::view::RenderedView;
 
 /// How much of the body a failed assertion shows, in bytes.
@@ -724,8 +725,11 @@ impl TestResponse {
     where
         H: RouteHandler<T>,
     {
-        let expected = match self.routes.path(HandlerId::of(handler), parameters.into_params()) {
-            Ok(expected) => expected,
+        let expected = match self
+            .routes
+            .destination(HandlerId::of(handler), parameters.into_params(), &self.root)
+        {
+            Ok(expected) => format!("{}{}", expected.root, expected.path),
             Err(error) => panic!("{error}"),
         };
 
@@ -770,6 +774,28 @@ impl TestResponse {
             "expected the response to contain `{text}`.\n\n{}",
             self.summary()
         );
+        self
+    }
+
+    /// Assert that the body contains the texts in the given order, as
+    /// with a list sorted by date.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails.
+    #[track_caller]
+    pub fn assert_see_in_order(&self, texts: &[&str]) -> &Self {
+        let body = self.text();
+        let mut rest = body.as_str();
+        for text in texts {
+            let Some(position) = rest.find(text) else {
+                panic!(
+                    "expected the response to contain {texts:?} in order, but not `{text}` after those before it.\n\n{}",
+                    self.summary()
+                );
+            };
+            rest = &rest[position + text.len()..];
+        }
         self
     }
 
@@ -961,31 +987,71 @@ impl TestResponse {
     where
         H: RouteHandler<T>,
     {
-        let expected = match self.routes.path(HandlerId::of(handler), parameters.into_params()) {
-            Ok(expected) => expected,
+        let expected = match self
+            .routes
+            .destination(HandlerId::of(handler), parameters.into_params(), &self.root)
+        {
+            Ok(expected) => format!("{}{}", expected.root, expected.path),
             Err(error) => panic!("{error}"),
         };
 
         self.assert_hx_redirect(&expected)
     }
 
-    /// Assert that htmx is told to load the path like a boosted link, with
-    /// `HX-Location`.
+    /// Assert that htmx is told to load the path or URL like a boosted link,
+    /// with `HX-Location`. As with [`assert_hx_redirect`](Self::assert_hx_redirect),
+    /// a path is at the request's own scheme and host, so it matches a
+    /// location made with [`laravel::url::route`](crate::url::route).
     ///
     /// # Panics
     ///
     /// Panics when the assertion fails.
     #[track_caller]
-    pub fn assert_hx_location(&self, path: &str) -> &Self {
-        let location = self.header("hx-location").unwrap_or_default();
-        let matches = location == path
-            || serde_json::from_str::<serde_json::Value>(location).is_ok_and(|location| location["path"] == path);
+    pub fn assert_hx_location(&self, expected: &str) -> &Self {
+        let Some(location) = self.header("hx-location") else {
+            panic!(
+                "expected `HX-Location` to load `{expected}`, but there's none.\n\n{}",
+                self.summary()
+            );
+        };
+        // With swap options, htmx's location is JSON, with the path in `path`.
+        let path = match serde_json::from_str::<serde_json::Value>(location) {
+            Ok(serde_json::Value::Object(options)) => options
+                .get("path")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            _ => location.to_owned(),
+        };
         assert!(
-            matches,
-            "expected `HX-Location` to load `{path}`, but it's `{location}`.\n\n{}",
+            self.url(&path) == self.url(expected),
+            "expected `HX-Location` to load `{expected}`, but it's `{location}`.\n\n{}",
             self.summary()
         );
         self
+    }
+
+    /// Assert that htmx is told to load the route a handler handles like a
+    /// boosted link, with `HX-Location`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails, or the handler doesn't handle
+    /// exactly one route.
+    #[track_caller]
+    pub fn assert_hx_location_to_route<H, T>(&self, handler: H, parameters: impl RouteParams) -> &Self
+    where
+        H: RouteHandler<T>,
+    {
+        let expected = match self
+            .routes
+            .destination(HandlerId::of(handler), parameters.into_params(), &self.root)
+        {
+            Ok(expected) => format!("{}{}", expected.root, expected.path),
+            Err(error) => panic!("{error}"),
+        };
+
+        self.assert_hx_location(&expected)
     }
 
     /// Assert that htmx is told to trigger an event, by any of the

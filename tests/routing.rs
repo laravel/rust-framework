@@ -1,0 +1,718 @@
+//! Domain groups and trailing optional parameters through real applications.
+
+use laravel::config::Env;
+use laravel::crypt::{Cipher, Encrypter};
+use laravel::http::middleware::{BodyLimit, ValidateSignature};
+use laravel::http::{Json, Method, Middleware, Next, Response};
+use laravel::routing::{Params, Router};
+use laravel::testing::{MakesConsoleRequests, MakesHttpRequests};
+use laravel::{Application, Redirect, Request};
+use serde::Deserialize;
+use serde_json::json;
+
+fn configure(routes: impl FnOnce(&mut Router) + Send + 'static) -> laravel::foundation::ApplicationBuilder {
+    Application::configure()
+        .with_env(Env::from_iter([("APP_ENV", "testing")]))
+        .with_config(|config, _| {
+            config.app.url = "http://example.com:8000".to_owned();
+            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
+        })
+        .with_routing(move |routing, _| {
+            routing.routes(routes);
+        })
+}
+
+#[derive(Deserialize)]
+struct TenantUser {
+    account: String,
+    user: u64,
+}
+
+async fn user(Params(params): Params<TenantUser>, request: Request) -> Json<serde_json::Value> {
+    Json(json!({
+        "account": params.account,
+        "user": params.user,
+        "domain": request.current_route().unwrap().domain(),
+        "uri": request.current_route().unwrap().uri(),
+    }))
+}
+
+#[tokio::test]
+async fn domains_take_precedence_and_supply_parameters_to_handlers_and_middleware() {
+    struct Account;
+    impl Middleware for Account {
+        async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
+            assert_eq!(request.route("account"), Some("acme"));
+            assert_eq!(request.route("user"), Some("42"));
+            Ok(next.run(request).await)
+        }
+    }
+    let app = configure(|route| {
+        route.get("/users/{user}", || async { "generic" });
+        route
+            .domain("{account}.example.com")
+            .middleware(Account)
+            .group(|route| {
+                route.get("/users/{user}", user);
+            });
+    })
+    .create();
+    app.get("/users/42")
+        .header("host", "ACME.EXAMPLE.COM:9000")
+        .await
+        .assert_ok()
+        .assert_json(json!({"account": "acme", "user": 42,
+            "domain": "{account}.example.com", "uri": "/users/{user}"}));
+    for host in ["example.com", "other.test", "deep.acme.example.com"] {
+        app.get("/users/42")
+            .header("host", host)
+            .await
+            .assert_ok()
+            .assert_see("generic");
+    }
+}
+
+#[tokio::test]
+async fn fixed_domains_and_nested_groups_can_share_paths() {
+    let app = configure(|route| {
+        route.domain("admin.example.com").prefix("/admin").group(|route| {
+            route.get("/", || async { "admin" });
+            route.group(|route| {
+                route.get("/inherited", || async { "inherited" });
+            });
+            route.domain("staff.example.com").group(|route| {
+                route.get("/", || async { "staff" });
+            });
+        });
+    })
+    .create();
+    app.get("/admin")
+        .header("host", "admin.example.com")
+        .await
+        .assert_see("admin");
+    app.get("/admin/inherited")
+        .header("host", "admin.example.com")
+        .await
+        .assert_see("inherited");
+    app.get("/admin")
+        .header("host", "staff.example.com")
+        .await
+        .assert_see("staff");
+    app.get("/admin").await.assert_not_found();
+}
+
+#[tokio::test]
+async fn domains_capture_multiple_labels_before_path_parameters() {
+    let app = configure(|route| {
+        route.domain("{region}.{account}.example.com").group(|route| {
+            route.get(
+                "/users/{user}",
+                |Params((region, account, user)): Params<(String, String, u64)>| async move {
+                    format!("{region}/{account}/{user}")
+                },
+            );
+        });
+    })
+    .create();
+    app.get("/users/42")
+        .header("host", "eu.acme.example.com")
+        .await
+        .assert_see("eu/acme/42");
+    app.get("/users/invalid")
+        .header("host", "eu.acme.example.com")
+        .await
+        .assert_not_found();
+    app.get("/users/%FF")
+        .header("host", "eu.acme.example.com")
+        .await
+        .assert_not_found();
+}
+
+#[derive(Deserialize)]
+struct Archive {
+    year: Option<u16>,
+    month: Option<u8>,
+}
+
+async fn archive(Params(params): Params<Archive>, request: Request) -> Json<serde_json::Value> {
+    Json(json!({"year": params.year, "month": params.month, "uri": request.current_route().unwrap().uri()}))
+}
+
+#[tokio::test]
+async fn optional_parameters_are_absent_or_typed_and_keep_the_logical_route() {
+    let app = configure(|route| {
+        route.get("/archive/{year?}/{month?}", archive);
+    })
+    .create();
+    for (uri, year, month) in [
+        ("/archive", None, None),
+        ("/archive/2026", Some(2026), None),
+        ("/archive/2026/10/", Some(2026), Some(10)),
+    ] {
+        app.get(uri)
+            .await
+            .assert_ok()
+            .assert_json(json!({"year": year, "month": month,
+            "uri": "/archive/{year?}/{month?}"}));
+    }
+    app.get("/archive/no").await.assert_not_found();
+    app.get("/archive/2026/999").await.assert_not_found();
+    app.get("/archive/2026/10/extra").await.assert_not_found();
+    assert_eq!(app.routes().len(), 1);
+}
+
+#[tokio::test]
+async fn root_optional_parameters_and_static_routes_work() {
+    let app = configure(|route| {
+        route.get("/{name?}", |Params(name): Params<Option<String>>| async move {
+            name.unwrap_or("World".to_owned())
+        });
+        route.get("/about", || async { "About" });
+    })
+    .create();
+    app.get("/").await.assert_see("World");
+    app.get("/Taylor").await.assert_see("Taylor");
+    app.get("/about").await.assert_see("About");
+}
+
+async fn home() -> &'static str {
+    "Home"
+}
+
+#[tokio::test]
+async fn root_route_urls_match_url_to() {
+    let app = configure(|route| {
+        route.get("/", home);
+    })
+    .create();
+    app.scope(async {
+        assert_eq!(laravel::url::route(home, ()).unwrap(), laravel::url::to("/"));
+        assert_eq!(
+            laravel::url::route(home, [("page", 2)]).unwrap(),
+            laravel::url::to("/?page=2")
+        );
+    })
+    .await;
+}
+
+#[derive(Deserialize)]
+struct TenantPage {
+    account: String,
+    page: Option<u64>,
+}
+
+async fn page(Params(params): Params<TenantPage>) -> String {
+    format!("{}:{}", params.account, params.page.unwrap_or(1))
+}
+
+#[tokio::test]
+async fn domains_and_optional_parameters_work_together_with_links_and_redirects() {
+    let app = configure(|route| {
+        route.domain("{account}.example.com").group(|route| {
+            route.get("/posts/{page?}", page);
+            route.permanent_redirect("/old/{page?}", "/posts/{page?}");
+        });
+        route.get("/redirect", || async { Redirect::route(page, [("account", "acme")]) });
+    })
+    .create();
+    app.get("/posts")
+        .header("host", "acme.example.com")
+        .await
+        .assert_see("acme:1");
+    app.get("/posts/2")
+        .header("host", "acme.example.com")
+        .await
+        .assert_see("acme:2");
+    app.get("/old")
+        .header("host", "acme.example.com")
+        .await
+        .assert_redirect_to("/posts");
+    app.get("/old/2")
+        .header("host", "acme.example.com")
+        .await
+        .assert_redirect_to("/posts/2");
+    app.get("/redirect")
+        .await
+        .assert_redirect_to_route(page, [("account", "acme")]);
+    app.scope(async {
+        assert_eq!(
+            laravel::url::route(page, [("account", "acme")]).unwrap(),
+            "http://acme.example.com:8000/posts"
+        );
+        assert_eq!(
+            laravel::url::route(page, ("acme", 2)).unwrap(),
+            "http://acme.example.com:8000/posts/2"
+        );
+        assert_eq!(
+            laravel::url::route(page, [("account", "acme"), ("tab", "all")]).unwrap(),
+            "http://acme.example.com:8000/posts?tab=all"
+        );
+        assert!(
+            laravel::url::route(page, ())
+                .unwrap_err()
+                .to_string()
+                .contains("account")
+        );
+        assert!(laravel::url::route(page, [("account", "evil.com")]).is_err());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn optional_routes_generate_unambiguous_urls() {
+    let app = configure(|route| {
+        route.get("/archive/{year?}/{month?}", archive);
+    })
+    .create();
+    app.scope(async {
+        assert_eq!(
+            laravel::url::route(archive, ()).unwrap(),
+            "http://example.com:8000/archive"
+        );
+        assert_eq!(
+            laravel::url::route(archive, 2026).unwrap(),
+            "http://example.com:8000/archive/2026"
+        );
+        assert_eq!(
+            laravel::url::route(archive, (2026, 10)).unwrap(),
+            "http://example.com:8000/archive/2026/10"
+        );
+        assert!(laravel::url::route(archive, [("month", 10)]).is_err());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn host_matching_respects_proxy_trust() {
+    let app = configure(|route| {
+        route.domain("{account}.example.com").group(|route| {
+            route.get("/posts/{page?}", page);
+        });
+    })
+    .with_middleware(|middleware, _| {
+        middleware.trust_proxies(["10.0.0.0/8"]);
+    })
+    .create();
+    app.get("/posts")
+        .header("host", "internal.test")
+        .header("x-forwarded-host", "acme.example.com")
+        .with_ip("10.0.0.1".parse::<std::net::IpAddr>().unwrap())
+        .await
+        .assert_see("acme:1");
+    app.get("/posts")
+        .header("x-forwarded-host", "acme.example.com")
+        .with_ip("192.0.2.1".parse::<std::net::IpAddr>().unwrap())
+        .await
+        .assert_not_found();
+}
+
+#[tokio::test]
+async fn domain_fallbacks_are_scoped_and_do_not_hide_generic_routes_or_files() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::create_dir(directory.path().join("public")).unwrap();
+    std::fs::create_dir(directory.path().join("public/admin")).unwrap();
+    std::fs::write(directory.path().join("public/admin/hello.txt"), "file").unwrap();
+    let base = directory.path().to_owned();
+    let app = configure(|route| {
+        route.get("/admin/shared", || async { "shared" });
+        route.fallback(|| async { "generic fallback" });
+        route.domain("{account}.example.com").prefix("/admin").group(|route| {
+            route.fallback(|request: Request| async move { format!("{} fallback", request.route("account").unwrap()) });
+        });
+        route
+            .domain("{account}.example.com")
+            .prefix("/teams/{team}")
+            .group(|route| {
+                route.fallback(|request: Request| async move {
+                    format!(
+                        "{}:{} fallback",
+                        request.route("account").unwrap(),
+                        request.route("team").unwrap()
+                    )
+                });
+            });
+    })
+    .with_config(move |config, _| {
+        config.app.base_path = base;
+    })
+    .create();
+    app.get("/admin/no")
+        .header("host", "acme.example.com")
+        .await
+        .assert_see("acme fallback");
+    app.get("/admin")
+        .header("host", "acme.example.com")
+        .await
+        .assert_redirect_to("/admin/");
+    app.get("/administer")
+        .header("host", "acme.example.com")
+        .await
+        .assert_see("generic fallback");
+    app.get("/admin/no")
+        .header("host", "other.test")
+        .await
+        .assert_see("generic fallback");
+    app.get("/admin/shared")
+        .header("host", "acme.example.com")
+        .await
+        .assert_see("shared");
+    app.get("/admin/hello.txt")
+        .header("host", "acme.example.com")
+        .await
+        .assert_see("file");
+    app.get("/teams/omega/missing")
+        .header("host", "acme.example.com")
+        .await
+        .assert_see("acme:omega fallback");
+}
+
+#[tokio::test]
+async fn methods_and_limits_survive_domain_dispatch() {
+    let app = configure(|route| {
+        route.domain("admin.example.com").group(|route| {
+            route.get("/users", || async { "admin" });
+            route.delete("/users", || async { "deleted" });
+            route
+                .post("/tiny/{id?}", |request: Request| async move {
+                    request.all().len().to_string()
+                })
+                .middleware(BodyLimit::bytes(10));
+        });
+        route.post("/users", || async { "generic POST" });
+    })
+    .create();
+    app.post("/users")
+        .header("host", "admin.example.com")
+        .await
+        .assert_see("generic POST");
+    app.request(Method::HEAD, "/users")
+        .header("host", "admin.example.com")
+        .await
+        .assert_ok();
+    app.put("/users")
+        .header("host", "admin.example.com")
+        .await
+        .assert_status(405)
+        .assert_header("allow", "DELETE, GET, HEAD, POST");
+    app.request(Method::OPTIONS, "/users")
+        .header("host", "admin.example.com")
+        .await
+        .assert_ok()
+        .assert_header("allow", "DELETE, GET, HEAD, POST");
+    app.post("/users")
+        .header("host", "admin.example.com")
+        .form(&json!({"_method": "DELETE"}))
+        .await
+        .assert_ok()
+        .assert_see("deleted");
+    app.post("/tiny")
+        .header("host", "admin.example.com")
+        .form(&json!({"long": "abcdefghijkl"}))
+        .await
+        .assert_status(413);
+    app.post("/tiny/1")
+        .header("host", "admin.example.com")
+        .form(&json!({"long": "abcdefghijkl"}))
+        .await
+        .assert_status(413);
+}
+
+#[tokio::test]
+async fn signed_urls_cover_the_generated_domain() {
+    let app = configure(|route| {
+        route.domain("{account}.example.com").group(|route| {
+            route.get("/posts/{page?}", page).middleware(ValidateSignature::new());
+        });
+    })
+    .create();
+    let url = app
+        .scope(async { laravel::url::signed_route(page, [("account", "acme")]).unwrap() })
+        .await;
+    let path = url.strip_prefix("http://acme.example.com:8000").unwrap();
+    app.get(path).header("host", "acme.example.com:8000").await.assert_ok();
+    app.get(path)
+        .header("host", "other.example.com:8000")
+        .await
+        .assert_status(403);
+}
+
+#[tokio::test]
+async fn route_listing_includes_domains_and_logical_optional_patterns() {
+    let app = configure(|route| {
+        route.domain("{account}.example.com").group(|route| {
+            route.get("/posts/{page?}", page);
+        });
+    })
+    .create();
+    let result = app.command("route:list --json").await;
+    result.assert_successful();
+    let routes: serde_json::Value = serde_json::from_str(result.output()).unwrap();
+    assert_eq!(routes.as_array().unwrap().len(), 1);
+    assert_eq!(routes[0]["domain"], "{account}.example.com");
+    assert_eq!(routes[0]["uri"], "/posts/{page?}");
+    app.command("route:list")
+        .await
+        .assert_successful()
+        .assert_output_contains("{account}.example.com");
+}
+
+#[test]
+fn malformed_patterns_and_optional_route_conflicts_fail_at_startup() {
+    for (uri, message) in [
+        ("/posts/{id?}/edit", "only trailing"),
+        ("/posts/post-{id?}", "whole trailing"),
+        ("/posts/{*path?}", "whole trailing"),
+    ] {
+        let error = configure(move |route| {
+            route.get(uri, || async {});
+        })
+        .try_create()
+        .unwrap_err();
+        assert!(error.to_string().contains(message), "{error}");
+    }
+    let error = configure(|route| {
+        route.get("/posts", || async {});
+        route.get("/posts/{page?}", || async {});
+    })
+    .try_create()
+    .unwrap_err();
+    assert!(error.to_string().contains("registered twice"), "{error}");
+    for domain in [
+        "https://example.com",
+        "example.com:8000",
+        "{account}.{account}.example.com",
+        "{account?}.example.com",
+    ] {
+        let error = configure(move |route| {
+            route.domain(domain).group(|route| {
+                route.get("/", || async {});
+            });
+        })
+        .try_create()
+        .unwrap_err();
+        assert!(error.to_string().contains("domain"), "{error}");
+    }
+    let error = configure(|route| {
+        route.domain("{account}.example.com").group(|route| {
+            route.get("/{account}", || async {});
+        });
+    })
+    .try_create()
+    .unwrap_err();
+    assert!(error.to_string().contains("both the domain and path"), "{error}");
+}
+
+#[tokio::test]
+async fn handlers_on_different_domains_require_distinct_identities() {
+    let app = configure(|route| {
+        for domain in ["one.example.com", "two.example.com"] {
+            route.domain(domain).group(|route| {
+                route.get("/posts/{page?}", page);
+            });
+        }
+    })
+    .create();
+    let error = app.scope(async { laravel::url::route(page, ()).unwrap_err() }).await;
+    assert!(error.to_string().contains("more than one route"), "{error}");
+}
+
+#[tokio::test]
+async fn root_domain_fallbacks_compose_with_parameterized_prefixes() {
+    let app = configure(|route| {
+        route.domain("{account}.example.com").group(|route| {
+            route.fallback(|request: Request| async move { format!("{} root", request.route("account").unwrap()) });
+            route.prefix("/{locale}").group(|route| {
+                route.fallback(|request: Request| async move {
+                    format!(
+                        "{} {}",
+                        request.route("account").unwrap(),
+                        request.route("locale").unwrap()
+                    )
+                });
+            });
+        });
+    })
+    .create();
+    app.get("/")
+        .header("host", "acme.example.com")
+        .await
+        .assert_see("acme root");
+    app.get("/en/missing")
+        .header("host", "acme.example.com")
+        .await
+        .assert_see("acme en");
+    app.get("/en/missing")
+        .header("host", "example.com")
+        .await
+        .assert_not_found();
+}
+
+async fn pairs(Params(params): Params<Vec<(String, String)>>) -> Json<Vec<(String, String)>> {
+    Json(params)
+}
+
+#[tokio::test]
+async fn parameter_pairs_work_with_domain_routes() {
+    let app = configure(|route| {
+        route.get("/ordinary/{id}", pairs);
+        route.domain("admin.example.com").group(|route| {
+            route.get("/domain/{id}", pairs);
+        });
+    })
+    .create();
+    app.get("/ordinary/42").await.assert_ok();
+    app.get("/domain/42")
+        .header("host", "admin.example.com")
+        .await
+        .assert_ok()
+        .assert_json(json!([["id", "42"]]));
+}
+
+#[tokio::test]
+async fn interleaved_domains_follow_matching_route_registration_order() {
+    let app = configure(|route| {
+        route.domain("{account}.example.com").group(|route| {
+            route.get("/other", || async { "other" });
+        });
+        route.domain("admin.example.com").group(|route| {
+            route.get("/dashboard", || async { "specific" });
+        });
+        route.domain("{account}.example.com").group(|route| {
+            route.get("/dashboard", || async { "broad" });
+        });
+    })
+    .create();
+    app.get("/dashboard")
+        .header("host", "admin.example.com")
+        .await
+        .assert_see("specific");
+}
+
+#[tokio::test]
+async fn interleaved_domain_fallbacks_follow_registration_order() {
+    let app = configure(|route| {
+        route.domain("{account}.example.com").group(|route| {
+            route.get("/other", || async { "other" });
+        });
+        route.domain("admin.example.com").group(|route| {
+            route.fallback(|| async { "specific" });
+        });
+        route.domain("{account}.example.com").group(|route| {
+            route.fallback(|| async { "broad" });
+        });
+    })
+    .create();
+    app.get("/missing")
+        .header("host", "admin.example.com")
+        .await
+        .assert_see("specific");
+}
+
+#[tokio::test]
+async fn optional_parameters_can_be_collected_as_named_pairs() {
+    let app = configure(|route| {
+        route.get("/archive/{year?}/{month?}", pairs);
+    })
+    .create();
+    app.get("/archive").await.assert_ok().assert_json(json!([]));
+    app.get("/archive/2026").await.assert_json(json!([["year", "2026"]]));
+    app.get("/archive/2026/10")
+        .await
+        .assert_json(json!([["year", "2026"], ["month", "10"]]));
+}
+
+#[tokio::test]
+async fn domain_parameters_preserve_supported_path_types_and_programmer_errors() {
+    #[derive(Deserialize)]
+    struct Unsupported {
+        id: Vec<String>,
+    }
+    let app = configure(|route| {
+        route.domain("admin.example.com").group(|route| {
+            route.get("/pairs/{id}", |Params(params): Params<Vec<(String, u64)>>| async move {
+                Json(params)
+            });
+            route.get("/values/{id}", |Params(params): Params<Vec<u64>>| async move {
+                Json(params)
+            });
+            route.get("/ignored/{id}", |Params(()): Params<()>| async { "ignored" });
+            route.get("/unsupported/{id}", |Params(params): Params<Unsupported>| async move {
+                Json(params.id)
+            });
+        });
+        route.domain("{account}.example.com").group(|route| {
+            route.get("/named/{id}", pairs);
+        });
+    })
+    .create();
+    app.get("/pairs/42")
+        .header("host", "admin.example.com")
+        .await
+        .assert_json(json!([["id", 42]]));
+    app.get("/values/42")
+        .header("host", "admin.example.com")
+        .await
+        .assert_json(json!([42]));
+    app.get("/ignored/42")
+        .header("host", "admin.example.com")
+        .await
+        .assert_see("ignored");
+    app.get("/unsupported/42")
+        .header("host", "admin.example.com")
+        .await
+        .assert_status(500);
+    app.get("/named/42")
+        .header("host", "acme.example.com")
+        .await
+        .assert_json(json!([["account", "acme"], ["id", "42"]]));
+}
+
+#[tokio::test]
+async fn request_route_helpers_keep_route_parameters_separate_from_input() {
+    struct BeforeRouting;
+    impl Middleware for BeforeRouting {
+        async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
+            assert!(request.current_route().is_none());
+            assert_eq!(request.route("account"), None);
+            assert_eq!(request.route("user"), None);
+            Ok(next.run(request).await)
+        }
+    }
+
+    let app = configure(|route| {
+        route.domain("{account}.example.com").group(|route| {
+            route.post(
+                "/users/{user}",
+                |Params(params): Params<TenantUser>, request: Request| async move {
+                    let route = request.current_route().unwrap();
+                    Json(json!({
+                        "typed_account": params.account,
+                        "typed_user": params.user,
+                        "route_account": request.route("account"),
+                        "route_user": request.route("user"),
+                        "missing": request.route("missing"),
+                        "input_account": request.string("account"),
+                        "input_user": request.integer("user"),
+                        "uri": route.uri(),
+                        "domain": route.domain(),
+                    }))
+                },
+            );
+        });
+    })
+    .with_middleware(|middleware, _| {
+        middleware.append(BeforeRouting);
+    })
+    .create();
+    app.post("/users/42")
+        .json(&json!({"account": "submitted", "user": 99}))
+        .header("host", "acme.example.com")
+        .await
+        .assert_ok()
+        .assert_json(json!({
+            "typed_account": "acme", "typed_user": 42,
+            "route_account": "acme", "route_user": "42", "missing": null,
+            "input_account": "submitted", "input_user": 99,
+            "uri": "/users/{user}", "domain": "{account}.example.com",
+        }));
+}

@@ -4,7 +4,7 @@ use laravel::crypt::{Cipher, Encrypter};
 use laravel::http::Json;
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
-use laravel::validation::{Field, Rule, Rules, Valid, Validate, ValidationRule};
+use laravel::validation::{Field, Rule, RuleError, Rules, Valid, Validate, ValidationRule};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -78,7 +78,7 @@ async fn nested_and_list_rules_collect_errors_with_scoped_conditions() {
         "shipments.0.destination.city":["The shipments.0.destination.city field must not be greater than 5 characters."],
         "shipments.0.destination.postal_code":["The shipments.0.destination.postal code field is required when shipments.0.destination.country is US."],
         "shipments.1.instructions":["The shipments.1.instructions field is prohibited when shipments.1.delivery is pickup."],
-        "tags":["The tags field must contain distinct values."],
+        "tags":["The tags field has a duplicate value."],
         "contact_code":["The contact code field is required when phone / contact name is present."],
         "password":["The password field confirmation does not match."]
     }}));
@@ -338,11 +338,14 @@ async fn conditional_scalar_values_use_request_form_conversions_without_recovery
 
 struct SameAsSibling;
 impl ValidationRule for SameAsSibling {
-    fn validate(&self, field: &Field<'_>) -> Result<(), String> {
+    async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
         if field.value == field.get("expected") {
             Ok(())
         } else {
-            Err(format!("The {} field must match its sibling.", field.name))
+            Err(RuleError::invalid(format!(
+                "The {} field must match its sibling.",
+                field.name
+            )))
         }
     }
 }
@@ -378,8 +381,8 @@ async fn custom_rule_sibling_access_uses_the_current_object_scope() {
         .assert_json(json!({"errors":{"items.1.actual":["The items.1.actual field must match its sibling."]}}));
 }
 
-#[test]
-fn distinct_compares_original_json_values_strictly_and_ignores_object_key_order() {
+#[tokio::test]
+async fn distinct_compares_original_json_values_strictly_and_ignores_object_key_order() {
     let rules = Rules::new().field("items", [Rule::Distinct]);
     for values in [
         json!(["a", "a"]),
@@ -388,17 +391,25 @@ fn distinct_compares_original_json_values_strictly_and_ignores_object_key_order(
         json!([[1], [1]]),
         json!([null, null]),
     ] {
-        assert!(rules.validate(json!({"items":values}).as_object().unwrap()).is_err());
+        assert!(
+            rules
+                .validate(json!({"items":values}).as_object().unwrap())
+                .await
+                .is_err()
+        );
     }
     for values in [json!([1, "1", 1.0]), json!(["a", "A"]), json!([])] {
-        rules.validate(json!({"items":values}).as_object().unwrap()).unwrap();
+        rules
+            .validate(json!({"items":values}).as_object().unwrap())
+            .await
+            .unwrap();
     }
     let input = json!({"items":(0..10_000).collect::<Vec<_>>()});
-    rules.validate(input.as_object().unwrap()).unwrap();
+    rules.validate(input.as_object().unwrap()).await.unwrap();
 }
 
-#[test]
-fn collection_and_conditional_semantics_match_classic_fixtures() {
+#[tokio::test]
+async fn collection_and_conditional_semantics_match_classic_fixtures() {
     let fixtures: Vec<serde_json::Value> =
         serde_json::from_str(include_str!("fixtures/validation-composition.json")).unwrap();
     for fixture in fixtures {
@@ -441,7 +452,7 @@ fn collection_and_conditional_semantics_match_classic_fixtures() {
             "confirmed" => Rules::new().field("value", [Rule::Confirmed]),
             _ => unreachable!("fixture kind"),
         };
-        let result = rules.validate(fixture["input"].as_object().unwrap());
+        let result = rules.validate(fixture["input"].as_object().unwrap()).await;
         if kind == "distinct" {
             assert_eq!(
                 result.is_ok(),
@@ -451,7 +462,16 @@ fn collection_and_conditional_semantics_match_classic_fixtures() {
             );
         } else {
             assert_eq!(
-                serde_json::to_value(result.err().unwrap_or_default()).unwrap(),
+                serde_json::to_value(
+                    result
+                        .err()
+                        .map(|error| error
+                            .downcast_ref::<laravel::validation::InvalidInput>()
+                            .unwrap()
+                            .clone())
+                        .unwrap_or_default()
+                )
+                .unwrap(),
                 fixture["errors"],
                 "{}",
                 fixture["name"]

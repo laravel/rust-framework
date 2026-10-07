@@ -10,7 +10,7 @@ use super::Application;
 use crate::config::dotenv;
 use crate::console::Console;
 use crate::context::Context;
-use futures_util::FutureExt;
+use futures_util::{FutureExt, future::FusedFuture};
 
 impl Application {
     /// Run the console command given on the command line, serving the
@@ -66,7 +66,7 @@ impl Application {
                         Ok(mut arguments) => {
                             let input = arguments
                                 .iter()
-                                .position(|argument| argument != "-n" && argument != "--no-interaction");
+                                .position(|argument| !crate::console::is_global_option(argument));
                             if input.is_none()
                                 || input.is_some_and(|index| {
                                     arguments[index].to_str().is_some_and(|argument| {
@@ -76,7 +76,7 @@ impl Application {
                             {
                                 arguments.insert(input.unwrap_or(arguments.len()), OsString::from("serve"));
                             }
-                            self.commands.run(self, program, arguments, console).await
+                            self.shared.commands.run(self, program, arguments, console).await
                         }
                         Err(error) => {
                             console.error(error)?;
@@ -134,6 +134,15 @@ impl Application {
             .map_err(|error| std::io::Error::other(format!("The application failed to boot: {error}")))?;
 
         let listener = tokio::net::TcpListener::bind(address).await?;
+        self.serve_on(listener, console, shutdown_signal()).await
+    }
+
+    async fn serve_on(
+        self,
+        listener: tokio::net::TcpListener,
+        console: &mut Console,
+        shutdown: impl Future<Output = ()> + Send + 'static,
+    ) -> std::io::Result<()> {
         let address = listener.local_addr()?;
         let grace = self.config().server.shutdown_timeout;
         let shared = Arc::clone(&self.shared);
@@ -149,7 +158,7 @@ impl Application {
             self.router.into_make_service_with_connect_info::<SocketAddr>(),
         )
         .with_graceful_shutdown(async move {
-            shutdown_signal().await;
+            shutdown.await;
             shared.shutdown.begin();
             tracing::info!(target: "laravel::server", "Stopping: finishing requests in progress, for up to {grace:?}");
             let _ = stopping.send(());
@@ -165,20 +174,30 @@ impl Application {
             }
         };
 
-        let mut server = std::pin::pin!(server.into_future());
+        let mut server = std::pin::pin!(server.into_future().fuse());
         tokio::select! {
-            result = server.as_mut() => {
+            result = async {
+                let result = server.as_mut().await;
+                if result.is_err() { self.shared.shutdown.cut_off(); }
+                self.shared.shutdown.background_finished().await;
+                result
+            } => {
                 tracing::info!(target: "laravel::server", "Stopped");
                 result
             }
             () = deadline => {
-                tracing::warn!(target: "laravel::server", "Stopped with requests still in progress after {grace:?}");
+                tracing::warn!(target: "laravel::server", "Stopped with work still in progress after {grace:?}");
 
                 // Dropping the server leaves connections running in tasks of
                 // their own, so the requests are cut off first, then given a
                 // moment to send that and close.
                 self.shared.shutdown.cut_off();
-                let _ = tokio::time::timeout(CLOSING, server).await;
+                let _ = tokio::time::timeout(CLOSING, async {
+                    let connections = async {
+                        if !server.is_terminated() { let _ = server.await; }
+                    };
+                    let _ = tokio::join!(connections, self.shared.shutdown.background_finished());
+                }).await;
                 Ok(())
             }
         }
@@ -190,15 +209,23 @@ const CLOSING: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Wait to be told to stop: Ctrl+C, or `SIGTERM` where there are signals.
 pub(crate) async fn shutdown_signal() {
+    #[cfg(unix)]
+    let interrupt = async {
+        if let Ok(interrupt) = crate::console::signals::Listener::new(crate::console::Signal::Interrupt) {
+            let _ = interrupt.receive().await;
+        }
+    };
+
+    #[cfg(not(unix))]
     let interrupt = async {
         let _ = tokio::signal::ctrl_c().await;
     };
 
     #[cfg(unix)]
     let terminate = async {
-        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-            Ok(mut terminate) => {
-                terminate.recv().await;
+        match crate::console::signals::Listener::new(crate::console::Signal::Terminate) {
+            Ok(terminate) => {
+                let _ = terminate.receive().await;
             }
             Err(_) => std::future::pending().await,
         }
@@ -210,5 +237,83 @@ pub(crate) async fn shutdown_signal() {
     tokio::select! {
         () = interrupt => {}
         () = terminate => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::event::{self, Event};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+    use tokio::sync::Notify;
+
+    #[tokio::test]
+    async fn an_idle_server_waits_for_background_events_then_enforces_its_deadline() {
+        for complete in [true, false] {
+            struct Payload(Arc<AtomicUsize>);
+            impl Drop for Payload {
+                fn drop(&mut self) {
+                    self.0.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+            let entered = Arc::new(Notify::new());
+            let release = Arc::new(Notify::new());
+            let dropped = Arc::new(AtomicUsize::new(0));
+            let app = Application::configure()
+                .with_env(crate::config::Env::default())
+                .with_config(|config, _| {
+                    config.server.shutdown_timeout = Duration::from_millis(200);
+                })
+                .with_events({
+                    let entered = Arc::clone(&entered);
+                    let release = Arc::clone(&release);
+                    move |events, _| {
+                        events.listen(move |event: Event<Payload>| {
+                            let entered = Arc::clone(&entered);
+                            let release = Arc::clone(&release);
+                            async move {
+                                entered.notify_one();
+                                release.notified().await;
+                                drop(event);
+                            }
+                        });
+                    }
+                })
+                .create();
+            app.scope(async {
+                event::dispatch_background(Payload(Arc::clone(&dropped))).unwrap();
+            })
+            .await;
+            tokio::time::timeout(Duration::from_secs(5), entered.notified())
+                .await
+                .unwrap();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let observer = app.clone();
+            let (stop, stopped) = tokio::sync::oneshot::channel();
+            let mut server = tokio::spawn(async move {
+                app.serve_on(listener, &mut Console::captured(), async {
+                    let _ = stopped.await;
+                })
+                .await
+            });
+            stop.send(()).unwrap();
+            tokio::time::timeout(Duration::from_secs(5), observer.shared.shutdown.begun())
+                .await
+                .unwrap();
+            assert!(!server.is_finished(), "background work holds the idle server open");
+            if complete {
+                release.notify_one();
+            }
+            let result = tokio::time::timeout(Duration::from_secs(5), &mut server).await;
+            if result.is_err() {
+                server.abort();
+            }
+            result
+                .expect("shutdown is bounded")
+                .expect("server did not panic")
+                .unwrap();
+            assert_eq!(dropped.load(Ordering::SeqCst), 1);
+        }
     }
 }

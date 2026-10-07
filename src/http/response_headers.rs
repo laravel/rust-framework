@@ -1,4 +1,5 @@
-//! Headers sent with a response: `with_header`, `with_headers` and htmx's
+//! Cookies and headers sent with a response: `with_cookie`, `without_cookie`,
+//! `with_header`, `with_headers` and htmx's
 //! `with_hx_*`, on every response type of Laravel Omega's, and through
 //! [`ResponseExt`] on the rest.
 
@@ -87,6 +88,11 @@ pub(crate) trait HeaderTarget {
     /// The headers to send.
     fn header_map(&mut self) -> &mut HeaderMap;
 
+    /// The policy for cookies added after encryption middleware returned.
+    fn cookie_encryption(&self) -> Option<&crate::cookie::CookieEncryption> {
+        None
+    }
+
     /// Fail the response: a header's value couldn't be sent.
     fn fail(&mut self, failure: String);
 }
@@ -108,12 +114,44 @@ macro_rules! pending_headers {
 
 pub(crate) use pending_headers;
 
-/// `with_header`, `with_headers` and the `with_hx_*` methods for a response
+/// Cookie, header and `with_hx_*` methods for a response
 /// type that is a [`HeaderTarget`], so every one of Laravel Omega's has the
 /// same methods, which return the type itself and so chain with its own in
 /// any order.
 macro_rules! header_methods {
     () => {
+        /// Send a cookie with this response. A `(name, value)` pair uses
+        /// the default attributes; [`Cookie`](crate::cookie::Cookie) sets its own.
+        /// Replaces a cookie with the same name, path and domain.
+        ///
+        /// ```
+        /// use laravel::{Redirect, Response};
+        ///
+        /// let response = Response::new("Saved").with_cookie(("theme", "dark"));
+        /// let redirect = Redirect::to("/").with_cookie(("theme", "dark"));
+        /// ```
+        pub fn with_cookie(mut self, cookie: impl Into<$crate::cookie::Cookie>) -> Self {
+            $crate::cookie::attach(&mut self, cookie.into(), false);
+            self
+        }
+
+        /// Remove a browser cookie by sending an expired cookie. A name
+        /// uses the default path and domain; pass a [`Cookie`](crate::cookie::Cookie)
+        /// to match a custom scope. Incoming request values stay unchanged.
+        ///
+        /// ```
+        /// use laravel::Response;
+        /// use laravel::cookie::Cookie;
+        ///
+        /// let response = Response::new("Signed out")
+        ///     .without_cookie("remember")
+        ///     .without_cookie(Cookie::new("tour", "").path("/admin"));
+        /// ```
+        pub fn without_cookie(mut self, cookie: impl Into<$crate::cookie::Cookie>) -> Self {
+            $crate::cookie::attach(&mut self, cookie.into(), true);
+            self
+        }
+
         /// Send a header with the response, like PHP Laravel's `header`. It
         /// replaces any of the same name, including one the response would
         /// otherwise have:
@@ -274,7 +312,7 @@ macro_rules! header_methods {
 
 pub(crate) use header_methods;
 
-/// `with_header`, `with_headers` and the `with_hx_*` methods for responses
+/// Cookie, header and `with_hx_*` methods for responses
 /// that aren't Laravel Omega's, such as `Json`, strings and tuples: each
 /// makes the response a [`Response`], which has the rest of the methods.
 /// Laravel Omega's own responses have these methods themselves, returning
@@ -290,6 +328,29 @@ pub(crate) use header_methods;
 ///
 /// It's in [`laravel::prelude`](crate::prelude).
 pub trait ResponseExt: IntoResponse + Sized {
+    /// Send a cookie with this response, replacing the same name, path and domain.
+    ///
+    /// ```
+    /// use laravel::http::{Json, ResponseExt};
+    ///
+    /// let response = Json(["ok"]).with_cookie(("theme", "dark"));
+    /// ```
+    fn with_cookie(self, cookie: impl Into<crate::cookie::Cookie>) -> Response {
+        Response::new(self).with_cookie(cookie)
+    }
+
+    /// Remove a browser cookie. Pass a name, or a [`Cookie`](crate::cookie::Cookie)
+    /// with the path and domain used when setting it.
+    ///
+    /// ```
+    /// use laravel::http::ResponseExt;
+    ///
+    /// let response = "Signed out".without_cookie("remember");
+    /// ```
+    fn without_cookie(self, cookie: impl Into<crate::cookie::Cookie>) -> Response {
+        Response::new(self).without_cookie(cookie)
+    }
+
     /// Send a header with the response. It replaces any of the same name.
     ///
     /// # Panics

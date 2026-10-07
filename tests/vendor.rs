@@ -10,7 +10,7 @@ use laravel::http::Method;
 use laravel::testing::MakesHttpRequests;
 use laravel::view::ViewConfig;
 
-mod support;
+use crate::support;
 
 use support::TempDir;
 

@@ -169,12 +169,6 @@ async fn once_computes_a_value_once_per_scope() {
     assert_eq!(next, ("Team 1".to_owned(), 2));
 }
 
-#[tokio::test]
-#[should_panic(expected = "`laravel::cookie::get()` can only be used while handling a request")]
-async fn request_helpers_need_a_request() {
-    scoped_app().scope(async { laravel::cookie::get("theme") }).await;
-}
-
 #[test]
 #[should_panic(expected = "`laravel::url::to()` can only be used inside the application")]
 fn helpers_need_the_application() {

@@ -1,0 +1,65 @@
+//! The integration tests, as one binary: each test binary links the whole
+//! framework, so one binary links once, rather than once per file.
+//!
+//! Files that need a process or crate root to themselves, such as one that
+//! sets the panic hook, are test binaries of their own, listed in `Cargo.toml`.
+
+mod support;
+
+mod base_path;
+mod cache_headers;
+mod concurrency;
+mod config;
+mod console;
+mod console_choices;
+mod console_interaction;
+mod console_presentation;
+mod console_signals;
+mod console_verbosity;
+mod container;
+mod context;
+mod context_values;
+mod cookies;
+mod defaults;
+mod errors;
+mod event_fakes;
+mod events;
+mod files;
+mod headers;
+mod htmx;
+mod http;
+mod inertia;
+mod logging;
+mod requests;
+mod root_views;
+mod routing;
+mod s3;
+mod server;
+mod signed;
+mod sse;
+mod storage;
+mod streamed;
+mod streaming;
+mod time;
+mod uploads;
+mod validation;
+mod validation_addresses;
+mod validation_async;
+mod validation_catalog;
+mod validation_classic;
+mod validation_comparisons;
+mod validation_composition;
+mod validation_dates;
+mod validation_datetime;
+mod validation_decimals;
+mod validation_membership;
+mod validation_messages;
+mod validation_numeric;
+mod validation_patterns;
+mod validation_rules;
+mod validation_shapes;
+mod validation_time;
+mod vendor;
+mod view_engines;
+mod views;
+mod web;

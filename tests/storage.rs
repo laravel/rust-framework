@@ -10,12 +10,12 @@ use laravel::config::filesystems::LocalDisk;
 use laravel::config::session::Driver;
 use laravel::crypt::{Cipher, Encrypter};
 use laravel::foundation::StartupError;
-use laravel::routing::{Path as RouteParameter, Router};
+use laravel::routing::{Params, Router};
 use laravel::storage::{self, Entry, Filesystem, Metadata, Visibility};
 use laravel::testing::{MakesConsoleRequests, MakesHttpRequests};
 use laravel::{Application, OrAbort, Request};
 
-mod support;
+use crate::support;
 
 use support::TempDir;
 
@@ -41,18 +41,12 @@ fn app(root: &Path) -> Application {
                     let avatar = request.file("avatar").or_abort(422)?;
                     storage::disk("public").put_file_as("avatars", avatar, "me.png").await
                 });
-                route.get(
-                    "/reports/{name}",
-                    |RouteParameter(name): RouteParameter<String>| async move {
-                        storage::disk("local").download(&format!("reports/{name}")).await
-                    },
-                );
-                route.get(
-                    "/images/{name}",
-                    |RouteParameter(name): RouteParameter<String>| async move {
-                        storage::disk("public").response(&format!("images/{name}")).await
-                    },
-                );
+                route.get("/reports/{name}", |Params(name): Params<String>| async move {
+                    storage::disk("local").download(&format!("reports/{name}")).await
+                });
+                route.get("/images/{name}", |Params(name): Params<String>| async move {
+                    storage::disk("public").response(&format!("images/{name}")).await
+                });
             });
         })
         .create()
@@ -466,12 +460,9 @@ fn app_with_memory_disk(root: &Path) -> Application {
         })
         .with_routing(|routing, _| {
             routing.web(|route: &mut Router| {
-                route.get(
-                    "/files/{name}",
-                    |RouteParameter(name): RouteParameter<String>| async move {
-                        storage::default_disk().download(&name).await
-                    },
-                );
+                route.get("/files/{name}", |Params(name): Params<String>| async move {
+                    storage::default_disk().download(&name).await
+                });
             });
         })
         .create()
@@ -570,7 +561,7 @@ async fn the_public_disk_is_linked_into_public() {
     app.command("storage:link")
         .await
         .assert_successful()
-        .assert_output_contains("link has been connected to");
+        .assert_error_output_contains("link has been connected to");
     assert_eq!(std::fs::read_to_string(link.join("a.txt")).unwrap(), "a");
     assert!(std::fs::read_link(&link).unwrap().is_absolute());
 
@@ -585,7 +576,7 @@ async fn the_public_disk_is_linked_into_public() {
     app.command("storage:unlink")
         .await
         .assert_successful()
-        .assert_output_contains("link has been deleted");
+        .assert_error_output_contains("link has been deleted");
     assert!(link.symlink_metadata().is_err());
     assert!(root.join("storage/app/public/a.txt").is_file());
 }

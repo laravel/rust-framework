@@ -4,7 +4,7 @@
 //! docker run -d --rm -p 9000:9000 -e MINIO_ROOT_USER=omega -e MINIO_ROOT_PASSWORD=omega-secret pgsty/minio server /data
 //! aws --endpoint-url http://127.0.0.1:9000 s3 mb s3://omega-test
 //! OMEGA_TEST_S3_ENDPOINT=http://127.0.0.1:9000 OMEGA_TEST_S3_KEY=omega OMEGA_TEST_S3_SECRET=omega-secret \
-//!     cargo test --features s3 --test s3
+//!     cargo test --features s3 --test integration s3::
 //! ```
 //!
 //! The bucket is `OMEGA_TEST_S3_BUCKET`, `omega-test` by default, and each
@@ -21,7 +21,7 @@ use laravel::config::session::Driver;
 use laravel::crypt::{Cipher, Encrypter};
 use laravel::foundation::StartupError;
 use laravel::http::middleware::BodyLimit;
-use laravel::routing::{Path as RouteParameter, Router};
+use laravel::routing::{Params, Router};
 use laravel::storage::{self, Visibility};
 use laravel::testing::MakesHttpRequests;
 use laravel::{Application, OrAbort, Request};
@@ -104,12 +104,9 @@ impl Server {
                             request.file("avatar").or_abort(422)?.store("avatars").await
                         })
                         .middleware(BodyLimit::megabytes(64));
-                    route.get(
-                        "/reports/{name}",
-                        |RouteParameter(name): RouteParameter<String>| async move {
-                            storage::disk("s3").download(&format!("reports/{name}")).await
-                        },
-                    );
+                    route.get("/reports/{name}", |Params(name): Params<String>| async move {
+                        storage::disk("s3").download(&format!("reports/{name}")).await
+                    });
                     route.get("/invoice", || async {
                         storage::disk("s3")
                             .temporary_url("invoice.pdf", Duration::from_secs(60))

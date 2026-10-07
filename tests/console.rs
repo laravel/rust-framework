@@ -38,6 +38,7 @@ impl SendEmails {
     async fn handle(
         self,
         mailer: MailerDependency,
+        app: &Application,
         console: &mut Console,
         sequence: Inject<Sequence>,
     ) -> laravel::Result<()> {
@@ -52,8 +53,129 @@ impl SendEmails {
             laravel::config().app.name,
         ))?;
         assert!(std::ptr::eq(&*sequence, &*laravel::resolve::<Sequence>()));
+        let resolved = app.resolve::<Mailer>().await;
+        assert!(std::ptr::eq(&*mailer, &*resolved));
+        assert!(std::ptr::eq(app.config(), &*laravel::config()));
         Ok(())
     }
+}
+
+#[derive(clap::Parser)]
+#[command(name = "inspect:commands")]
+struct InspectCommands;
+
+#[laravel::console::command]
+impl InspectCommands {
+    async fn handle(self, console: &mut Console, app: &laravel::Application) -> laravel::Result<()> {
+        let mut definition = laravel::console::commands();
+        console.line(&app.config().app.name)?;
+        for command in definition.get_subcommands() {
+            console.line(command.get_name())?;
+        }
+        let mail = definition.find_subcommand("email:send").expect("the alias resolves");
+        assert_eq!(mail.get_about().unwrap().to_string(), "Send marketing emails to a user");
+        assert!(
+            mail.get_arguments()
+                .any(|argument| argument.get_id() == "no-interaction")
+        );
+        assert!(mail.get_arguments().any(|argument| argument.get_id() == "queue"));
+        definition = definition.subcommand(clap::Command::new("local:only"));
+        assert!(definition.find_subcommand("local:only").is_some());
+        assert!(laravel::console::commands().find_subcommand("local:only").is_none());
+        let context = laravel::context::Context::current().unwrap();
+        tokio::spawn(context.scope(async {
+            assert!(
+                laravel::console::commands()
+                    .find_subcommand("inspect:commands")
+                    .is_some()
+            );
+        }))
+        .await?;
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn command_introspection_is_scoped_and_returns_detached_complete_metadata() {
+    let app = configure()
+        .with_commands(|commands, _| {
+            commands.add::<InspectCommands>();
+        })
+        .create();
+    app.command("inspect:commands")
+        .await
+        .assert_successful()
+        .assert_output_contains("mail:send")
+        .assert_output_contains("route:list")
+        .assert_output_contains("inspect:commands");
+    app.scope(async {
+        let definition = laravel::console::commands();
+        assert_eq!(definition.get_name(), "app");
+        assert!(definition.find_subcommand("email:send").is_some());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn concurrent_applications_have_separate_command_definitions() {
+    let first = configure()
+        .with_commands(|commands, _| {
+            commands.add::<InspectCommands>();
+        })
+        .create();
+    let second = Application::configure().with_env(Env::default()).create();
+    tokio::join!(
+        first.scope(async {
+            tokio::task::yield_now().await;
+            assert!(
+                laravel::console::commands()
+                    .find_subcommand("inspect:commands")
+                    .is_some()
+            );
+            first.command("inspect:commands").await.assert_successful();
+        }),
+        second.scope(async {
+            tokio::task::yield_now().await;
+            assert!(
+                laravel::console::commands()
+                    .find_subcommand("inspect:commands")
+                    .is_none()
+            );
+            second.command("list").await.assert_successful();
+        }),
+    );
+}
+
+#[tokio::test]
+async fn http_handlers_can_inspect_their_applications_commands() {
+    use laravel::testing::MakesHttpRequests;
+
+    async fn inspect() -> String {
+        laravel::console::commands()
+            .get_subcommands()
+            .map(clap::Command::get_name)
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    configure()
+        .with_routing(|routing, _| {
+            routing.api(|route| {
+                route.get("/commands", inspect);
+            });
+        })
+        .create()
+        .get("/api/commands")
+        .await
+        .assert_ok()
+        .assert_see("mail:send")
+        .assert_see("route:list");
+}
+
+#[test]
+#[should_panic(expected = "laravel::console::commands()")]
+fn command_introspection_requires_application_context() {
+    laravel::console::commands();
 }
 
 async fn next_number() -> usize {
@@ -87,7 +209,7 @@ async fn typed_input_and_injected_services_run_after_boot() {
         .command("mail:send 42 --queue=high")
         .await
         .assert_successful()
-        .assert_output_contains("1: user=42 queue=high from=booted@example.com app=Marketing");
+        .assert_error_output_contains("1: user=42 queue=high from=booted@example.com app=Marketing");
 }
 
 #[tokio::test]
@@ -96,11 +218,11 @@ async fn defaults_aliases_and_fresh_contexts_share_the_booted_application() {
     app.command("email:send 1")
         .await
         .assert_successful()
-        .assert_output_contains("1: user=1 queue=default");
+        .assert_error_output_contains("1: user=1 queue=default");
     app.command("mail:send 2")
         .await
         .assert_successful()
-        .assert_output_contains("2: user=2 queue=default");
+        .assert_error_output_contains("2: user=2 queue=default");
     assert!(laravel::context::Context::current().is_none());
 }
 
@@ -276,6 +398,16 @@ async fn routes_are_listed_and_filtered_through_the_command_client() {
         .assert_output_contains("POST")
         .assert_output_contains("/api/posts")
         .assert_output_contains("⇂");
+    for command in [
+        "-vv route:list --path=posts",
+        "route:list --verbose --path=posts",
+        "route:list -vvv --path=posts",
+    ] {
+        app.command(command)
+            .await
+            .assert_successful()
+            .assert_output_contains("⇂");
+    }
     app.command("route:list --path=missing")
         .await
         .assert_successful()
@@ -407,7 +539,7 @@ async fn provider_commands_see_final_config_and_application_registration_runs_la
         .command("mail:send 42")
         .await
         .assert_successful()
-        .assert_output_contains("from=provider@example.com app=Final configuration");
+        .assert_error_output_contains("from=provider@example.com app=Final configuration");
 
     let app = Application::configure()
         .with_env(Env::default())
@@ -450,11 +582,14 @@ async fn concurrent_commands_share_boot_and_have_separate_contexts() {
     );
     first
         .assert_successful()
-        .assert_output_contains("user=1 queue=default from=booted@example.com");
+        .assert_error_output_contains("user=1 queue=default from=booted@example.com");
     second
         .assert_successful()
-        .assert_output_contains("user=2 queue=default from=booted@example.com");
-    assert_ne!(first.output().split(':').next(), second.output().split(':').next());
+        .assert_error_output_contains("user=2 queue=default from=booted@example.com");
+    assert_ne!(
+        first.error_output().split(':').next(),
+        second.error_output().split(':').next()
+    );
     assert_eq!(builds.load(Ordering::SeqCst), 1);
 }
 
@@ -704,10 +839,10 @@ async fn scripted_prompts_drive_the_real_handler_without_terminal_output() {
         .assert_asked("Queue?")
         .assert_output_contains("Taylor Otwell")
         .assert_output_contains("high")
-        .assert_output_contains("Sent.");
+        .assert_error_output_contains("Sent.");
     assert_eq!(result.questions(), ["Name?", "Queue?", "Send?"]);
     assert!(!result.output().contains('\x1b'));
-    assert!(result.error_output().is_empty());
+    assert_eq!(result.error_output(), "Sent.\n");
 }
 
 #[tokio::test]

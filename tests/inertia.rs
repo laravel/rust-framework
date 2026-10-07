@@ -3,7 +3,7 @@
 use laravel::config::Env;
 use laravel::config::session::Driver;
 use laravel::crypt::{Cipher, Encrypter};
-use laravel::http::IntoResponse;
+use laravel::http::{IntoResponse, ResponseExt};
 use laravel::inertia::{self, HttpResponse, Inertia, Props, Response, ValidationErrors, props};
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
@@ -52,6 +52,15 @@ fn app() -> Application {
                         .render("Home", props! { "greeting" => "Hello" })
                         .with_header("x-page", "home")
                         .encrypt_history(true)
+                });
+                route.get("/cookies", |inertia: Inertia| async move {
+                    inertia
+                        .render("Home", props! { "greeting" => "Hello" })
+                        .with_cookie(("theme", "dark"))
+                        .without_cookie("tour")
+                });
+                route.get("/theme", |request: Request| async move {
+                    request.cookie("theme").unwrap_or_default()
                 });
                 route.get("/admin", || async {
                     Err::<(), _>(laravel::abort_with(403, "Admins only."))
@@ -313,4 +322,27 @@ async fn inertia_visits_keep_the_pages_headers() {
         .await
         .assert_ok()
         .assert_header("x-page", "home");
+}
+
+#[tokio::test]
+async fn inertia_pages_keep_response_cookies_when_the_placeholder_is_finished() {
+    let app = app();
+    let response = app
+        .get("/cookies")
+        .header("x-inertia", "true")
+        .header("x-inertia-version", "1")
+        .await;
+    response
+        .assert_ok()
+        .assert_inertia()
+        .component("Home")
+        .equals("greeting", "Hello");
+    let theme = response.cookie("theme").expect("the page carries its cookie");
+    assert_ne!(theme, "dark");
+    app.get("/theme").with_cookies_from(&response).await.assert_see("dark");
+    assert!(response.headers().get_all("set-cookie").iter().any(|value| {
+        value
+            .to_str()
+            .is_ok_and(|value| value.starts_with("tour=") && value.contains("Max-Age=0"))
+    }));
 }

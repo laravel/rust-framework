@@ -12,7 +12,7 @@ use laravel::testing::MakesHttpRequests;
 use laravel::view::{Engine, Html, Template, ViewConfig, data, view};
 use laravel::{Application, Request, Response};
 
-mod support;
+use crate::support;
 
 use support::TempDir;
 

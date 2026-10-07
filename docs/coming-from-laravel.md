@@ -5,7 +5,7 @@
     - [The Compiler Is Your First Test](#the-compiler-is-your-first-test)
     - [Errors Are Values](#errors-are-values)
     - [Everything Is Async](#everything-is-async)
-    - [Nothing Is Discovered, Everything Is Declared](#nothing-is-discovered-everything-is-declared)
+    - [Modules and Dependencies Are Explicit](#nothing-is-discovered-everything-is-declared)
     - [Your Application Has No Service Providers](#your-application-has-no-service-providers)
     - [Mistakes Stop the Application From Starting](#mistakes-stop-the-application-from-starting)
 - [A Little Rust for PHP Developers](#a-little-rust-for-php-developers)
@@ -43,7 +43,7 @@ You'll spend a little more time getting your code to compile, and a lot less tim
 <a name="errors-are-values"></a>
 ### Errors Are Values
 
-PHP throws exceptions; Rust returns them. A function that can fail returns a `Result`, which is either `Ok(value)` or `Err(error)`, and the `?` operator returns the error to the caller for you, much like letting an exception bubble up:
+PHP throws exceptions; Rust returns errors. A function that can fail returns a `Result`, which is either `Ok(value)` or `Err(error)`, and the `?` operator returns the error to the caller for you, much like letting an exception bubble up:
 
 ```php
 public function show(int $id)
@@ -55,7 +55,7 @@ public function show(int $id)
 ```
 
 ```rust
-pub async fn show(inertia: Inertia, users: Inject<Users>, Path(id): Path<u64>) -> laravel::Result<Response> {
+pub async fn show(inertia: Inertia, users: Inject<Users>, Params(id): Params<u64>) -> laravel::Result<Response> {
     let user = users.find(id).await?.or_abort(404)?;   // returns early, and Laravel renders a 404
 
     Ok(inertia.render("Users/Show", props! { "user" => user }))
@@ -76,7 +76,7 @@ let user = users.find(id).await?;
 The good news is that `.await` reads like ordinary sequential code, and it marks exactly where your code might wait. Your handlers are `async fn`s, and that's most of what you need to know to begin.
 
 <a name="nothing-is-discovered-everything-is-declared"></a>
-### Nothing Is Discovered, Everything Is Declared
+### Modules and Dependencies Are Explicit
 
 PHP Laravel finds things for you: package discovery, reflection-based dependency injection, controllers resolved from strings. Rust has no runtime reflection, so in Laravel Omega things are declared instead:
 
@@ -85,6 +85,8 @@ PHP Laravel finds things for you: package discovery, reflection-based dependency
 - **Dependencies** are asked for explicitly: a handler names the services it needs as its arguments, rather than having them injected into a constructor.
 
 It's a little more typing, and it makes dependencies visible where they are used.
+
+Event listeners are discovered automatically when a compiled function in the `app` crate has `#[listener]`. Package listeners and applications with other library names opt into discovery explicitly. See [Events](events.md#discovering-tagged-listeners).
 
 <a name="your-application-has-no-service-providers"></a>
 ### Your Application Has No Service Providers
@@ -161,7 +163,7 @@ pub async fn store(users: Inject<Users>, request: Request) -> laravel::Result<Re
 }
 ```
 
-A controller becomes a module of [handlers](handlers.md), functions rather than a class, and each handler asks for what it needs as arguments. Input that doesn't match `NewUser` is rejected with a `422`. This checks the input's shape, not business rules: the Rust example doesn't yet check whether `email` is a valid address. Use [`Valid<T>`](validation.md) to add declared rules and automatic form redirects; email-format rules are not implemented yet.
+A controller becomes a module of [handlers](handlers.md), functions rather than a class, and each handler asks for what it needs as arguments. Input that doesn't match `NewUser` is rejected with a `422`. This checks the input's shape, not business rules: the Rust example doesn't yet check whether `email` is a valid address. Use [`Valid<T>`](validation.md) to add declared rules and automatic form redirects; declare `#[validate(required, email)]` on the email field.
 
 <a name="a-middleware"></a>
 ### A Middleware
@@ -218,8 +220,8 @@ Application::configure()
             Ok(Stripe::new(&app.config().section::<Services>().stripe_key))
         });
     })
-    .booted(|app| {
-        app.resolve_mut::<Events>().listen(send_receipt);
+    .with_events(|events, _| {
+        events.listen(send_receipt);
     })
 ```
 
@@ -316,7 +318,7 @@ See [HTTP Tests](testing.md).
 | `$request->json()->all()` | `request.json::<T>()?` |
 | `$request->file('avatar')`, `hasFile`, `allFiles` | `request.file("avatar")`, `has_file`, `all_files`, and `files("photos")` for a list |
 | `FormRequest` | A `Deserialize` + `Validate` input struct, extracted with `Valid<T>`; authorization stays in handlers or middleware |
-| `$request->validate([...])` | `request.validate::<T>()?` |
+| `$request->validate([...])` | `request.validate::<T>().await?` |
 | `redirect()->back()->withErrors(..)` | `Redirect::back().with_errors(errors)` |
 | `old('name')` | `request.old("name")`, or `old('name', default)` in a template |
 | `@error('name')` | `{% if errors.name %}{{ errors.name[0] }}{% endif %}` |
@@ -342,7 +344,7 @@ See [HTTP Tests](testing.md).
 | `$exceptions->render(fn (CardDeclined $e, Request $request) => ...)` | `exceptions.render(\|error: &CardDeclined, request, status\| ..)` |
 | `$exceptions->shouldRenderJsonWhen(fn ($request) => $request->is('api/*'))` | Nothing: `api` routes always expect JSON |
 | `$request->session()->flash(...)`, `session()->flash(...)` | `request.session()?.flash(..)` |
-| `Cookie::get(...)`, `Cookie::queue(...)`, `Cookie::forget(...)` | `laravel::cookie::get(..)`, `laravel::cookie::queue(..)`, `laravel::cookie::forget(..)` |
+| `$request->cookie(...)`, `$response->withCookie(...)`, `$response->withoutCookie(...)` | `request.cookie(..)`, `response.with_cookie(..)`, `response.without_cookie(..)` |
 | `cookie('remember', '1', 60 * 24 * 30)`, `Cookie::forever(...)` | `Cookie::new("remember", "1").max_age(30.days())`, `.forever()` |
 | `Crypt::encryptString(...)` | `laravel::crypt::encrypt_string(..)` |
 | `once(fn () => ...)` | `laravel::once(\|\| async { .. }).await` |
@@ -392,10 +394,13 @@ Laravel Omega isn't a copy of PHP Laravel: it aims to feel like it, with the sam
 | PHP Laravel | Laravel Omega |
 | --- | --- |
 | The fallback route answers `GET` requests only | It answers every method |
-| Optional parameters (`{id?}`) and `where` constraints | Neither; a parameter that doesn't parse into its `Path` type is a `404`, as a failed constraint is |
+| `where` constraints restrict route matching | Not yet; a parameter that does not parse into its `Params` type is a `404` |
 | `route()` can be relative | URLs from `route()` are always absolute |
 | Query strings encode spaces as `%20`; parameters keep `/` and `@` | Spaces are `+`; `/` and `@` in a parameter are encoded |
 | Signed URLs can be relative, and their parameters are sorted | They're absolute, in the order given; links PHP Laravel signs absolutely validate here, and the other way around |
+| Optional route parameters can have defaults on handler arguments | Trailing whole segments are optional; handlers use `Option` fields or `Params<Option<T>>` and choose defaults in Rust |
+| Domain placeholders can appear within a host label | Domain parameters capture whole labels; the host pattern has no scheme or port |
+| URL parameter defaults can be set for the request | Domain parameters must be supplied explicitly when generating a URL |
 | Every signature failure says "Invalid signature." | An expired link says "This link has expired." |
 
 <a name="differs-requests"></a>
@@ -431,7 +436,7 @@ Laravel Omega isn't a copy of PHP Laravel: it aims to feel like it, with the sam
 
 | PHP Laravel | Laravel Omega |
 | --- | --- |
-| Queued cookies are only sent by routes in the `web` group | They're sent by every route; outside `web`, unencrypted |
+| Cookies can be queued independently of the returned response | Attach cookies directly with `with_cookie` or `without_cookie`; discarded responses do not send cookies. Outside `web`, cookies are unencrypted |
 | CSRF protection is off in tests | It's on: the test client sends requests as the same site, so they pass |
 | `invalidate()` leaves the session without a CSRF token until `regenerateToken()` | It generates a new one |
 
@@ -452,15 +457,32 @@ Laravel Omega isn't a copy of PHP Laravel: it aims to feel like it, with the sam
 | Laravel Classic | Laravel Omega |
 | --- | --- |
 | `nullable` is declared in the rules | The derive infers nullable input from `Option<T>`; manual rules use `.nullable("field")` |
-| `max` measures strings, numbers, arrays and files | `max_length` measures string characters; `min_items` and `max_items` count collection entries |
-| Form validation redirects; htmx flows need application handling | htmx failures stay `422`; catch `request.validate()` errors to render the form fragment |
+| `min` and `max` measure strings, numbers, arrays and files | `min_length` and `max_length` measure string characters; `min_items` and `max_items` count collection entries; `min_value`, `max_value` and `between` compare numeric values |
+| `decimal` counts places after converting numeric input to PHP text | `decimal` counts the submitted numeric string or the JSON decoder's number representation. JSON integral floats retain `.0` here; use strings to preserve trailing zeroes. `multiple_of` uses exact decimal digits within Omega's finite numeric domain; zero or nonfinite divisors fail |
+| `gt`, `gte`, `lt` and `lte` compare numbers, string lengths, collection counts or file sizes, and can accept literal numeric bounds | These rules compare submitted numeric values against another input field, relative to the declaring object. Missing, null or nonnumeric references fail; messages use the reference's label when it is invalid or absent. Literal bounds use `min_value`, `max_value` or `between` |
+| `date` accepts multiple formats; before/after rules also accept date-time values, literal bounds and relative expressions | `date` requires a real `YYYY-MM-DD` calendar date with a year from `0001` through `9999`. `datetime` requires an RFC 3339 timestamp with an explicit offset, rejecting leap seconds and fractions longer than nine digits. Before/after rules compare scoped field references of the same kind; timestamps compare instants with nanosecond precision. Missing, null or malformed references fail. Typed values use `laravel::time::civil::Date` and `laravel::time::Timestamp` |
+| `date_equals` can compare parsed dates against literal dates or field references | `date_equals` compares scoped field references using the same canonical formats as before/after rules, including nanosecond precision for timestamps |
+| `date_format` uses PHP date-format characters and its default message names the first format | `date_format` uses Jiff strftime directives, checks real components and exact text round-tripping, and lists all accepted formats in the message. Alternate-format input stays `String`; handlers parse it explicitly |
+| `timezone` can filter timezone identifiers by region or country | `timezone` uses Jiff's bundled IANA database, including aliases and case-insensitive names, without region or country filters |
+| Custom rules execute synchronously | Custom rules use `async fn validate`, can await services, and separate invalid input from operational errors |
+| RFC email validation with selectable modes, including DNS checks | Single mailbox syntax with Unicode and IDNA domains; display names, comments, domain literals and controls are rejected, with 64/254-byte limits. DNS checks belong in async custom rules |
+| `url` accepts a broad default protocol list | `url` defaults to HTTP and HTTPS; `url("https", "wss")` selects schemes. An explicit `scheme://` and host are required, and malformed syntax is rejected |
+| A versioned `uuid` rule can accept additional parser formats | UUID rules always require hyphenated text. `uuid = 1` through `uuid = 8` restrict the version and RFC variant; `uuid = 0` requires nil. Fields can decode into `uuid::Uuid`, `ulid::Ulid` or standard library IP types |
+| `regex` and `not_regex` use PCRE patterns with delimiters | Rust regex syntax without delimiters; inline flags and Unicode classes are supported, but look-around and backreferences are not. Derive patterns are checked at compile time and compiled once for reuse. Use `\A` and `\z` for whole-value checks; Rust's default `$` rejects a terminal newline |
+| `in` and `not_in` compare against configured choices | `one_of` and `not_one_of` preserve that behavior with names that avoid Rust keywords |
+| `bail` stops rules on an attribute | `bail` stops that field; a failed parent also skips typed child validation and decoding messages |
+| Form validation redirects; htmx flows need application handling | htmx failures stay `422`; catch `request.validate().await` errors to render the form fragment |
 | Nested wildcard paths such as `items.*.name` | Bare `#[validate]` on a typed list uses the item type's rules; `each(...)` applies rules to scalar entries. Typed lists require numeric keys |
 | Nested object rules use dotted paths | Bare `#[validate]` runs the child type's rules; object and list traversal build child rules lazily. Explicit `nested` and `each` remain supported |
 | `validated()` selects fields from the rule set | `Valid<T>` returns the struct's declared fields; serde ignores extra keys by default. Maps and `serde_json::Value` keep their contents |
 | `distinct` uses loose comparisons by default and applies to item paths | `distinct` checks the whole collection with strict JSON equality and reports on the collection field; object key order is ignored |
+| `contains` compares loosely; membership builders turn configured values into strings | `contains` and `doesnt_contain` use strict submitted JSON equality and preserve parameter types. Both check collection values, ignoring object key order; integers, floats and strings differ |
+| `array_keys` and `required_array_keys` constrain PHP array keys | `allowed_keys` and `required_keys` check literal JSON object keys or decimal array indices. Dots and asterisks are ordinary key characters, with no escaping or wildcard expansion |
+| `list` requires consecutive keys starting at zero | The optional `list` rule preserves that behavior, checking original keys and their order before decoding. Without it, typed `Vec` fields continue to accept sparse numeric keys |
+| `same` and `different` compare PHP arrays strictly | Strict submitted JSON comparisons, including object key order; JSON arrays and objects retain distinct shapes |
 | Conditional rule parameters use PHP's loose comparisons | String expectations match exactly; boolean and numeric expectations use the typed request decoder's scalar conversions. References are relative to the current input object |
 | Custom messages and attribute names | Field `messages(...)` and `label` declarations, with separate settings inside scalar `each(...)`; typed children own their settings. Error keys preserve submitted names and indices |
-| A large rule catalog and translations | Built-in shape, collection and conditional rules plus application and package `ValidationRule` implementations; translation catalogs and application-wide message overrides are not yet available |
+| A large rule catalog and translations | Built-in shape, text, format, collection, presence and conditional rules plus application and package `ValidationRule` implementations; translation catalogs and application-wide message overrides are not yet available |
 
 <a name="differs-views"></a>
 ### Views and Templates
@@ -497,6 +519,8 @@ Laravel Omega isn't a copy of PHP Laravel: it aims to feel like it, with the sam
 | `route:list` sorts by URI, filters with `--action`, `--method`, `--name` and more | Routes are listed in order, filtered with `--handler` and `--path` |
 | `serve` tries the next port when one is taken | It fails |
 | `confirm` defaults to declining | Every prompt needs an explicit default when interaction is disabled, including confirmations |
+| A `trap` callback can change fields on the command directly | `self.trap(signals, callback)?` uses an owned synchronous callback; share a service or stop flag with the handler, and await cleanup there |
+| `untrap` restores previous signal handlers | Traps end with the invocation; Omega retains its OS hooks and applies the default signal action when no Omega listener remains |
 
 <a name="differs-storage"></a>
 ### File Storage
@@ -521,6 +545,8 @@ Laravel Omega isn't a copy of PHP Laravel: it aims to feel like it, with the sam
 
 | PHP Laravel | Laravel Omega |
 | --- | --- |
+| Events can use string names, wildcards and propagation controls | [Events](events.md) are typed structs with async listeners; tagged listeners in `app` are discovered automatically, other crates opt in, and errors stop dispatch |
+| Event facade fakes remain active until replaced or a scoped callback ends | [Event fakes](events.md#testing-events) belong to an application and remain active while their handle is alive; assertions inspect typed payloads |
 | The container autowires classes, resolves interfaces, and has `bind`, `scoped`, `extend` and tags | Services are registered instances and singletons, found by type and built at boot |
 | `once` is keyed by its call site and captured variables, per object | By call site, per request, and a closure can't capture: use `once_for` with a key. A result that's an error is kept too |
 | `assertSee` escapes its text, and `assertViewHas` sees shared data | `assert_see` matches the raw text, and `assert_view_has` sees the view's own data |

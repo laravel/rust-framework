@@ -5,7 +5,7 @@ use laravel::crypt::{Cipher, Encrypter};
 use laravel::http::Json;
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
-use laravel::validation::{Field, Rule, Rules, Valid, Validate, ValidationRule};
+use laravel::validation::{Field, Rule, RuleError, Rules, Valid, Validate, ValidationRule};
 use laravel::{Application, Request};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -16,10 +16,10 @@ mod package {
     pub struct Slug;
 
     impl ValidationRule for Slug {
-        fn validate(&self, field: &Field<'_>) -> Result<(), String> {
+        async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
             match field.value.and_then(Value::as_str) {
                 Some(value) if value.chars().all(|c| c.is_ascii_lowercase() || c == '-') => Ok(()),
-                _ => Err(format!("The {} field must be a slug.", field.name)),
+                _ => Err(RuleError::invalid(format!("The {} field must be a slug.", field.name))),
             }
         }
     }
@@ -38,7 +38,7 @@ mod package {
     }
 
     impl ValidationRule for StartsWith {
-        fn validate(&self, field: &Field<'_>) -> Result<(), String> {
+        async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
             if field
                 .value
                 .and_then(Value::as_str)
@@ -46,7 +46,10 @@ mod package {
             {
                 Ok(())
             } else {
-                Err(format!("The {} field must start with {}.", field.name, self.0))
+                Err(RuleError::invalid(format!(
+                    "The {} field must start with {}.",
+                    field.name, self.0
+                )))
             }
         }
     }
@@ -279,12 +282,16 @@ struct Recording {
 }
 
 impl ValidationRule for Recording {
-    fn validate(&self, field: &Field<'_>) -> Result<(), String> {
+    async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
         self.seen
             .lock()
             .unwrap()
             .push((field.name.to_owned(), field.value.cloned()));
-        if self.fail { Err("Rejected.".to_owned()) } else { Ok(()) }
+        if self.fail {
+            Err(RuleError::invalid("Rejected.".to_owned()))
+        } else {
+            Ok(())
+        }
     }
 
     fn implicit(&self) -> bool {
@@ -292,8 +299,8 @@ impl ValidationRule for Recording {
     }
 }
 
-#[test]
-fn custom_rules_follow_presence_nullable_and_required_stop_behavior() {
+#[tokio::test]
+async fn custom_rules_follow_presence_nullable_and_required_stop_behavior() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let rule = |implicit, fail| {
         Rule::custom(Recording {
@@ -304,14 +311,18 @@ fn custom_rules_follow_presence_nullable_and_required_stop_behavior() {
     };
     let ordinary = Rules::new().field("value", [rule(false, false)]);
     for input in [json!({}), json!({"value":""}), json!({"value":" \t"})] {
-        ordinary.validate(input.as_object().unwrap()).unwrap();
+        ordinary.validate(input.as_object().unwrap()).await.unwrap();
     }
     assert!(seen.lock().unwrap().is_empty());
-    ordinary.validate(json!({"value":null}).as_object().unwrap()).unwrap();
+    ordinary
+        .validate(json!({"value":null}).as_object().unwrap())
+        .await
+        .unwrap();
     assert_eq!(seen.lock().unwrap().pop().unwrap(), ("value".into(), Some(Value::Null)));
     ordinary
         .nullable("value")
         .validate(json!({"value":null}).as_object().unwrap())
+        .await
         .unwrap();
     assert!(seen.lock().unwrap().is_empty());
     let implicit = Rules::new()
@@ -319,27 +330,41 @@ fn custom_rules_follow_presence_nullable_and_required_stop_behavior() {
         .field("value", [rule(true, true), rule(true, false)]);
     for input in [json!({}), json!({"value":""}), json!({"value":null})] {
         assert_eq!(
-            implicit.validate(input.as_object().unwrap()).unwrap_err().errors()["value"],
+            implicit
+                .validate(input.as_object().unwrap())
+                .await
+                .unwrap_err()
+                .downcast_ref::<laravel::validation::InvalidInput>()
+                .unwrap()
+                .clone()
+                .errors()["value"],
             ["Rejected."]
         );
     }
     assert_eq!(seen.lock().unwrap().len(), 6);
     seen.lock().unwrap().clear();
-    Rules::new()
+    let _ = Rules::new()
         .field("value", [Rule::Required, rule(false, true)])
         .validate(json!({}).as_object().unwrap())
-        .unwrap_err();
+        .await
+        .unwrap_err()
+        .downcast_ref::<laravel::validation::InvalidInput>()
+        .unwrap()
+        .clone();
     assert!(seen.lock().unwrap().is_empty());
 }
 
 struct MatchesRoot;
 
 impl ValidationRule for MatchesRoot {
-    fn validate(&self, field: &Field<'_>) -> Result<(), String> {
+    async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
         if field.input.get("expected") == field.value {
             Ok(())
         } else {
-            Err(format!("The {} field must match expected.", field.name))
+            Err(RuleError::invalid(format!(
+                "The {} field must match expected.",
+                field.name
+            )))
         }
     }
 }
@@ -371,13 +396,22 @@ async fn nested_custom_rules_receive_original_paths_and_complete_input() {
     );
     request.load_input().await.unwrap();
     assert_eq!(
-        serde_json::to_value(request.validate::<MatchingBatch>().unwrap_err()).unwrap(),
+        serde_json::to_value(
+            request
+                .validate::<MatchingBatch>()
+                .await
+                .unwrap_err()
+                .downcast_ref::<laravel::validation::InvalidInput>()
+                .unwrap()
+                .clone()
+        )
+        .unwrap(),
         json!({"items.0.label":["The items.0.label field must match expected."]})
     );
 }
 
-#[test]
-fn custom_rule_execution_and_list_paths_match_classic_fixtures() {
+#[tokio::test]
+async fn custom_rule_execution_and_list_paths_match_classic_fixtures() {
     let fixtures: Vec<Value> = serde_json::from_str(include_str!("fixtures/validation-rules.json")).unwrap();
     for fixture in fixtures {
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -404,7 +438,14 @@ fn custom_rule_execution_and_list_paths_match_classic_fixtures() {
         }
         let errors = rules
             .validate(fixture["input"].as_object().unwrap())
+            .await
             .err()
+            .map(|error| {
+                error
+                    .downcast_ref::<laravel::validation::InvalidInput>()
+                    .unwrap()
+                    .clone()
+            })
             .unwrap_or_default();
         assert_eq!(
             serde_json::to_value(errors).unwrap(),

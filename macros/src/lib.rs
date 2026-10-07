@@ -1,8 +1,9 @@
 //! Laravel Omega's procedural macros. Use them through the `laravel` crate, which
-//! re-exports them as `laravel::embed!`, `#[laravel::test]`, `#[laravel::console::command]`
-//! and `laravel::validation::Validate`.
+//! re-exports them as `laravel::embed!`, `#[laravel::test]`, `#[laravel::console::command]`,
+//! `#[laravel::event::listener]` and `laravel::validation::Validate`.
 
 mod command;
+mod listener;
 mod testing;
 mod validation;
 
@@ -29,6 +30,19 @@ pub fn command(args: TokenStream, input: TokenStream) -> TokenStream {
             .into();
     }
     command::expand(parse_macro_input!(input as syn::ItemImpl))
+        .unwrap_or_else(|error| error.to_compile_error())
+        .into()
+}
+
+/// Register an async event listener for opt-in discovery.
+#[proc_macro_attribute]
+pub fn listener(args: TokenStream, input: TokenStream) -> TokenStream {
+    if !args.is_empty() {
+        return syn::Error::new(proc_macro2::Span::call_site(), "`listener` takes no arguments")
+            .to_compile_error()
+            .into();
+    }
+    listener::expand(parse_macro_input!(input as syn::ItemFn))
         .unwrap_or_else(|error| error.to_compile_error())
         .into()
 }

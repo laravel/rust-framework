@@ -86,6 +86,10 @@ impl HeaderTarget for Response {
         self.0.headers_mut()
     }
 
+    fn cookie_encryption(&self) -> Option<&crate::cookie::CookieEncryption> {
+        self.0.extensions().get()
+    }
+
     // A response is built as it goes, so a header that can't be sent makes
     // it the error at once.
     fn fail(&mut self, failure: String) {

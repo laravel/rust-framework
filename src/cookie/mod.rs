@@ -1,33 +1,26 @@
-//! Cookies, like PHP Laravel's `Cookie` facade: reading those the browser
-//! sent, queueing them to send with the response, and encrypting them with
-//! [`EncryptCookies`].
+//! Cookie attributes and encryption. Read cookies with
+//! [`Request::cookie`](crate::Request::cookie) and send them with
+//! [`Response::with_cookie`](crate::Response::with_cookie).
 //!
 //! ```no_run
-//! use laravel::cookie::{self, Cookie};
+//! use laravel::{Request, Response};
+//! use laravel::cookie::Cookie;
 //! use laravel::time::ToSpan;
 //!
-//! async fn toggle_theme() -> &'static str {
-//!     let theme = match cookie::get("theme").as_deref() {
+//! async fn toggle_theme(request: Request) -> Response {
+//!     let theme = match request.cookie("theme").as_deref() {
 //!         Some("dark") => "light",
 //!         _ => "dark",
 //!     };
 //!
-//!     cookie::queue(("theme", theme)); // until the browser closes
-//!     cookie::queue(Cookie::new("remember", "1").max_age(30.days()));
-//!     cookie::forget("tour");
-//!
-//!     theme
+//!     Response::new(theme)
+//!         .with_cookie(("theme", theme))
+//!         .with_cookie(Cookie::new("remember", "1").max_age(30.days()))
+//!         .without_cookie("tour")
 //! }
 //! ```
-//!
-//! Queued cookies are sent with the response, even when it's an error or a
-//! redirect. Unless they set their own, they get the session cookie's
-//! `Path`, `Domain`, `Secure` and `SameSite` attributes, and `HttpOnly`.
-//! The `web` group's [`EncryptCookies`] encrypts them like every other
-//! cookie.
 
 mod builder;
-mod jar;
 
 pub use self::builder::Cookie;
 pub use crate::config::session::SameSite;
@@ -35,10 +28,6 @@ use hmac::{Hmac, KeyInit, Mac};
 use http::{HeaderMap, HeaderValue, header};
 use sha1::Sha1;
 
-pub(crate) use self::jar::Jar;
-pub use self::jar::{forget, get, has, has_queued, queue, unqueue};
-
-use crate::context::Context;
 use crate::crypt::Encrypter;
 use crate::error::{Error, Result};
 use crate::http::middleware::{Middleware, Next};
@@ -50,9 +39,6 @@ use crate::http::{Request, Response};
 /// Cookie values are bound to their name, so an encrypted value can't be
 /// moved to another cookie. Values that fail to decrypt are dropped, as if
 /// the browser hadn't sent them.
-///
-/// [Queued](queue) cookies are added to the response here, as by
-/// PHP Laravel's `AddQueuedCookiesToResponse`, so they're encrypted too.
 #[derive(Debug, Clone, Default)]
 pub struct EncryptCookies {
     except: Vec<String>,
@@ -78,7 +64,7 @@ impl EncryptCookies {
         self.except.iter().any(|except| except == name)
     }
 
-    /// Decrypt the request's cookies, for the request and its cookie jar.
+    /// Decrypt the request's cookies.
     fn decrypt(&self, request: &mut Request, encrypter: &Encrypter) {
         let cookies: Vec<(String, String)> = parse(request.headers())
             .filter_map(|cookie| {
@@ -113,10 +99,6 @@ impl EncryptCookies {
             && let Ok(value) = HeaderValue::try_from(header)
         {
             headers.insert(header::COOKIE, value);
-        }
-
-        if let Some(jar) = Context::current().as_ref().and_then(Context::cookies) {
-            jar.receive(cookies);
         }
     }
 
@@ -164,21 +146,100 @@ impl Middleware for EncryptCookies {
         self.decrypt(&mut request, &encrypter);
         request.extensions_mut().insert(CookiesDecrypted);
 
-        // The kernel sends cookies queued after this returns, or when it
-        // never does because of a panic, so it encrypts them the same way.
-        let context = Context::current();
-        if let Some(jar) = context.as_ref().and_then(Context::cookies) {
-            jar.encrypt_with(self.clone(), encrypter.clone());
-        }
-
         let mut response = next.run(request).await;
-
-        if let Some(jar) = context.as_ref().and_then(Context::cookies) {
-            jar.send_queued(response.headers_mut());
-        }
         self.encrypt(response.headers_mut(), &encrypter)?;
+        // Middleware outside this layer can still attach cookies to this
+        // response. Keep its policy so those cookies are encrypted once.
+        response.extensions_mut().insert(CookieEncryption {
+            middleware: self.clone(),
+            encrypter,
+        });
 
         Ok(response)
+    }
+}
+
+/// The encryption policy of a response that passed through `EncryptCookies`.
+#[derive(Debug, Clone)]
+pub(crate) struct CookieEncryption {
+    middleware: EncryptCookies,
+    encrypter: Encrypter,
+}
+
+impl CookieEncryption {
+    pub(crate) fn encrypt(&self, headers: &mut HeaderMap) -> Result<()> {
+        self.middleware.encrypt(headers, &self.encrypter)
+    }
+}
+
+/// Attach a cookie to this response, replacing one with the same name,
+/// path and domain while preserving other `Set-Cookie` headers.
+pub(crate) fn attach(target: &mut impl crate::http::response_headers::HeaderTarget, cookie: Cookie, removal: bool) {
+    let mut cookie = ::cookie::Cookie::from(cookie);
+    let context = crate::context::Context::current();
+    let defaults;
+    let config = match &context {
+        Some(context) => context.config().as_ref(),
+        None => {
+            defaults = crate::config::Config::default();
+            &defaults
+        }
+    };
+    let session = &config.session;
+
+    if cookie.path().is_none() {
+        cookie.set_path(session.path.clone());
+    }
+    if cookie.domain().is_none()
+        && let Some(domain) = &session.domain
+    {
+        cookie.set_domain(domain.clone());
+    }
+    if cookie.secure().is_none() {
+        cookie.set_secure(session.secure.unwrap_or_else(|| config.app.url.starts_with("https://")));
+    }
+    if cookie.http_only().is_none() {
+        cookie.set_http_only(true);
+    }
+    if cookie.same_site().is_none() {
+        cookie.set_same_site(::cookie::SameSite::from(session.same_site));
+    }
+    if removal {
+        cookie.make_removal();
+    }
+
+    let Some(value) = to_header(&cookie) else {
+        target.fail(format!("The `{}` cookie isn't a valid header", cookie.name()));
+        return;
+    };
+    let mut headers = HeaderMap::new();
+    headers.append(header::SET_COOKIE, value);
+    if let Some(encryption) = target.cookie_encryption()
+        && let Err(error) = encryption.encrypt(&mut headers)
+    {
+        target.fail(error.to_string());
+        return;
+    }
+
+    let target_headers = target.header_map();
+    let retained: Vec<_> = target_headers
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter(|value| {
+            parse_set_cookie(value).is_none_or(|existing| {
+                existing.name() != cookie.name()
+                    || existing.path() != cookie.path()
+                    || existing.domain() != cookie.domain()
+            })
+        })
+        .cloned()
+        .collect();
+    target_headers.remove(header::SET_COOKIE);
+    for value in retained {
+        target_headers.append(header::SET_COOKIE, value);
+    }
+    for value in headers.get_all(header::SET_COOKIE) {
+        target_headers.append(header::SET_COOKIE, value.clone());
     }
 }
 

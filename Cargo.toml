@@ -7,10 +7,26 @@ description = "Laravel Omega: a full-stack Rust web framework, inspired by PHP L
 license = "MIT"
 repository = "https://github.com/laravel/omega-framework"
 exclude = ["macros"]
+# Integration tests share one binary, so a run links once: see `tests/main.rs`.
+autotests = false
 
 # Applications write `use laravel::…`, whatever the package is called.
 [lib]
 name = "laravel"
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"
+
+# Sets the process's panic hook, so it runs alone.
+[[test]]
+name = "panic_locations"
+path = "tests/panic_locations.rs"
+
+# Needs the crate root to itself, as an application's `app::testing`.
+[[test]]
+name = "testing_attribute"
+path = "tests/testing_attribute.rs"
 
 [features]
 default = ["inertia", "minijinja"]
@@ -39,6 +55,7 @@ comfy-table = { version = "7.2", default-features = false }
 console = "0.16"
 deunicode = "1"
 dotenvy = "0.15"
+email_address = { version = "0.2.9", default-features = false }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 getrandom = "0.4"
 hex = "0.4"
@@ -46,9 +63,11 @@ hmac = "0.13"
 http = "1"
 http-body = "1"
 http-body-util = "0.1"
+idna = "1"
 indexmap = { version = "2", features = ["serde"] }
 infer = "0.19"
 inertia-omega = { path = "../inertia-omega", default-features = false, features = ["axum", "ssr"], optional = true }
+inventory = "0.3"
 ipnet = "2"
 jiff = { version = "0.2.37", features = ["serde", "tzdb-bundle-always"] }
 # The version Axum's router uses, so route conflicts are detected exactly as Axum would.
@@ -57,6 +76,7 @@ mime_guess = "2"
 multer = "3"
 minijinja = { version = "2", optional = true, features = ["loader", "json", "urlencode", "loop_controls", "preserve_order"] }
 laravel-omega-macros = { path = "macros", version = "0.1.0" }
+num-bigint = "0.5"
 percent-encoding = "2"
 regex = "1"
 serde = { version = "1", features = ["derive"] }
@@ -74,13 +94,24 @@ tower-http = { version = "0.7", features = ["catch-panic", "cors", "fs"] }
 tracing = "0.1"
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
-laravel-omega-vite = { path = "../laravel-omega-vite" }
+url = "2"
+ulid = { version = "1", default-features = false, features = ["std", "serde"] }
+uuid = { version = "1", default-features = false, features = ["std", "serde"] }
+laravel-omega-vite = { path = "../omega-vite" }
+
+[target.'cfg(unix)'.dependencies]
+signal-hook = { version = "0.3.18", default-features = false }
 
 [dev-dependencies]
 # Axum's own `Multipart`, to prove method spoofing leaves upload bodies for it.
 axum = { version = "0.8", features = ["multipart"] }
 rstest = { version = "0.26", default-features = false }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+
+# Line tables keep file and line numbers in backtraces, with smaller binaries
+# that link faster than full debug info.
+[profile.dev]
+debug = "line-tables-only"
 
 [lints.clippy]
 all = { level = "warn", priority = -1 }

@@ -17,6 +17,7 @@ use super::url::RouteParams;
 use crate::config::app::App;
 use crate::context::Context;
 use crate::error::{Error, Result};
+use crate::url::InvalidSignature;
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -171,7 +172,10 @@ where
             .push((EXPIRES.to_owned(), unix_seconds(expires).to_string()));
     }
 
-    let path = context.routes().path(HandlerId::of(handler), params)?;
+    let super::table::Destination { root, path } =
+        context
+            .routes()
+            .destination(HandlerId::of(handler), params, context.root())?;
     let (path, query) = path
         .split_once('?')
         .map_or((path.as_str(), None), |(path, query)| (path, Some(query)));
@@ -182,22 +186,10 @@ where
             "URLs can't be signed without an `APP_KEY`: run `cargo run -- key:generate`",
         )
     })?;
-    let signature = hex::encode(mac(key, &payload(context.root(), path, query)).finalize().into_bytes());
+    let signature = hex::encode(mac(key, &payload(&root, path, query)).finalize().into_bytes());
 
     let query = query.map_or_else(String::new, |query| format!("{query}&"));
-    Ok(format!("{}{path}?{query}{SIGNATURE}={signature}", context.root()))
-}
-
-/// Why a request's signature isn't valid. Both are `403 Forbidden`s.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum InvalidSignature {
-    /// The signature is missing, or doesn't match the URL: it was changed,
-    /// or never signed.
-    #[error("Invalid signature.")]
-    Incorrect,
-    /// The signature is correct, but its time has passed.
-    #[error("This link has expired.")]
-    Expired,
+    Ok(format!("{}{path}?{query}{SIGNATURE}={signature}", root))
 }
 
 /// Check a request's signature: its URL, as it arrived, against the

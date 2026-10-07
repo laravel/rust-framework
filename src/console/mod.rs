@@ -30,7 +30,7 @@
 //!
 //! laravel::testing::__run(async {
 //!     use laravel::testing::MakesConsoleRequests;
-//!     app.command("greet Taylor").await.assert_successful().assert_output_contains("Hello, Taylor!");
+//!     app.command("greet Taylor").await.assert_successful().assert_error_output_contains("Hello, Taylor!");
 //! });
 //! ```
 
@@ -49,11 +49,15 @@ use crate::error::Result;
 mod output;
 mod progress;
 mod prompt;
+pub(crate) mod signals;
+mod verbosity;
 
 pub use output::Console;
-pub use progress::Progress;
-pub(crate) use prompt::{Answer, ExpectedKind, ExpectedPrompt};
-pub use prompt::{Prompt, PromptError, Suggest};
+pub use progress::{Progress, ProgressGroup, ProgressUpdate};
+pub(crate) use prompt::{Answer, ChoiceAnswer, ExpectedKind, ExpectedPrompt};
+pub use prompt::{Choice, ChoicePrompt, MultiselectPrompt, Prompt, PromptError, Suggest};
+pub use signals::{Signal, Signals};
+pub use verbosity::Verbosity;
 
 /// Argument definitions and derives, re-exported so commands need no direct clap dependency.
 pub use clap;
@@ -93,13 +97,88 @@ pub use laravel_omega_macros::command;
 /// Its clap definition supplies the name, description, arguments and options.
 /// Every invocation boots the application and receives a fresh application context.
 pub trait Command: clap::Parser + Send + 'static {
+    /// Register a synchronous callback for one or more signals during this invocation.
+    ///
+    /// Import `Command` to use `self.trap`. Callbacks run on the command's task,
+    /// in its application context, whenever it yields. Keep callbacks short:
+    /// request a stop here, then await cleanup in the handler. Registrations end
+    /// when the handler returns, fails, panics or is cancelled. No guard is needed.
+    ///
+    /// ```no_run
+    /// use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+    /// use laravel::console::{Command, Signal, clap};
+    ///
+    /// #[derive(clap::Parser)]
+    /// #[command(name = "work")]
+    /// struct Work;
+    ///
+    /// #[laravel::console::command]
+    /// impl Work {
+    ///     async fn handle(self) -> laravel::Result<()> {
+    ///         let stopping = Arc::new(AtomicBool::new(false));
+    ///         let stop = Arc::clone(&stopping);
+    ///         self.trap(Signal::Interrupt, move |_| stop.store(true, Ordering::Relaxed))?;
+    ///         while !stopping.load(Ordering::Relaxed) {
+    ///             // Finish each item before checking whether to stop.
+    ///             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    ///         }
+    ///         Ok(())
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// Multiple traps are additive. Each matching callback receives the signal in
+    /// registration order. A signal does not automatically stop the handler or
+    /// change its exit status. OS notifications can coalesce. Captured tests only
+    /// deliver signals supplied by [`TestCommand::sends_signal`](crate::testing::TestCommand::sends_signal).
+    ///
+    /// # Errors
+    ///
+    /// Fails for an empty signal selection, an unsupported or uncatchable signal,
+    /// an OS registration failure, or an invocation that has already finished.
+    ///
+    /// # Panics
+    ///
+    /// Panics outside a command invocation. Callback panics are handled like
+    /// command panics: reported failures with exit status `1`.
+    #[track_caller]
+    fn trap(&self, signals: impl Into<Signals>, callback: impl FnMut(Signal) + Send + 'static) -> std::io::Result<()> {
+        let context = Context::expect("Command::trap()");
+        let Some(callbacks) = context.command_signals() else {
+            panic!("`Command::trap()` can only be used inside a command invocation");
+        };
+        callbacks.register(signals.into(), callback)
+    }
+
     /// Execute the command, returning a numeric exit status.
     ///
     /// # Errors
     ///
     /// A failure is reported through the application's exception handler and
     /// printed to stderr, with exit status `1`.
-    fn handle(self, console: &mut Console) -> impl Future<Output = Result<u8>> + Send;
+    fn handle(self, app: &Application, console: &mut Console) -> impl Future<Output = Result<u8>> + Send;
+}
+
+/// The current application's complete console definition, including every command.
+///
+/// Returns an owned metadata copy: changing it does not change registered commands.
+/// Global options and help are built, and CLI invocations retain their executable name.
+/// In HTTP handlers and application scopes, the executable name defaults to `app`.
+///
+/// ```
+/// # let app = laravel::Application::configure().with_env(laravel::config::Env::default()).create();
+/// # laravel::testing::__run(app.scope(async {
+/// let definition = laravel::console::commands();
+/// assert!(definition.find_subcommand("route:list").is_some());
+/// # }));
+/// ```
+///
+/// # Panics
+///
+/// Panics outside the application, like other application context helpers.
+#[track_caller]
+pub fn commands() -> clap::Command {
+    Context::expect("laravel::console::commands()").console_definition()
 }
 
 /// What a command's inherent `handle` method may return.
@@ -163,16 +242,7 @@ mod sealed {
     impl<T: Send + Sync + 'static> Dependency for crate::container::Inject<T> {}
 }
 
-pub(crate) trait Builtin: clap::Parser + Send + 'static {
-    fn handle(
-        self,
-        app: &Application,
-        definition: clap::Command,
-        console: &mut Console,
-    ) -> impl Future<Output = Result<u8>> + Send;
-}
-
-type Run = for<'a> fn(clap::ArgMatches, &'a Application, clap::Command, &'a mut Console) -> BoxFuture<'a, Result<u8>>;
+type Run = for<'a> fn(clap::ArgMatches, &'a Application, &'a mut Console) -> BoxFuture<'a, Result<u8>>;
 
 struct Registered {
     definition: clap::Command,
@@ -205,10 +275,10 @@ impl Commands {
             definition.get_name().to_owned(),
             Registered {
                 definition,
-                run: |matches, _, _, console| {
+                run: |matches, app, console| {
                     Box::pin(async move {
                         let command = C::from_arg_matches(&matches)?;
-                        Command::handle(command, console).await
+                        Command::handle(command, app, console).await
                     })
                 },
             },
@@ -216,20 +286,7 @@ impl Commands {
         self
     }
 
-    pub(crate) fn add_builtin<C: Builtin>(&mut self) {
-        let definition = C::command();
-        self.0.insert(
-            definition.get_name().to_owned(),
-            Registered {
-                definition,
-                run: |matches, app, definition, console| {
-                    Box::pin(async move { C::from_arg_matches(&matches)?.handle(app, definition, console).await })
-                },
-            },
-        );
-    }
-
-    fn definition(&self) -> clap::Command {
+    pub(crate) fn definition(&self) -> clap::Command {
         clap::Command::new("app")
             .about("The application's console")
             .disable_help_subcommand(true)
@@ -239,15 +296,28 @@ impl Commands {
                     .long("no-interaction")
                     .short('n')
                     .global(true)
+                    .display_order(usize::MAX - 3)
                     .help("Use prompt defaults without asking questions")
                     .action(clap::ArgAction::SetTrue),
             )
+            .arg(
+                clap::Arg::new("quiet")
+                    .long("quiet")
+                    .short('q')
+                    .global(true)
+                    .display_order(usize::MAX - 2)
+                    .conflicts_with("verbose")
+                    .help("Suppress ordinary output and progress, while retaining errors")
+                    .action(clap::ArgAction::SetTrue),
+            )
+            .arg(verbose_option())
             .subcommands(self.0.values().map(|command| command.definition.clone()))
     }
 
     pub(crate) fn validate(&self) -> Result<(), String> {
         let mut names = HashMap::new();
         for command in self.0.values() {
+            validate_global_options(&command.definition)?;
             let owner = command.definition.get_name();
             for name in std::iter::once(owner).chain(command.definition.get_all_aliases()) {
                 if let Some(previous) = names.insert(name, owner) {
@@ -266,26 +336,168 @@ impl Commands {
         arguments: Vec<OsString>,
         console: &mut Console,
     ) -> Result<u8> {
-        let mut root = self.definition();
-        let mut matches = match root.try_get_matches_from_mut(std::iter::once(program).chain(arguments)) {
+        let definition = self.definition();
+        let mut root = with_local_verbosity(definition.clone());
+        let mut matches = match root.try_get_matches_from_mut(std::iter::once(program.clone()).chain(arguments.clone()))
+        {
             Ok(matches) => matches,
             Err(error) => {
                 let code = u8::try_from(error.exit_code()).unwrap_or(2);
                 if error.use_stderr() {
                     console.error(error.to_string().trim_end())?;
                 } else {
+                    // Help exits parsing before matches are returned. Reparse
+                    // without display actions to honor output flags as well.
+                    if let Ok(matches) = without_display_actions(with_local_verbosity(definition.clone()))
+                        .ignore_errors(true)
+                        .try_get_matches_from(std::iter::once(program).chain(arguments))
+                    {
+                        console.set_verbosity(Verbosity::from_matches(&matches));
+                    }
                     console.line(error.to_string().trim_end())?;
                 }
                 return Ok(code);
             }
         };
+        if matches.get_flag("quiet") && verbosity::verbose_count(&matches) > 0 {
+            let error = clap::Error::raw(
+                clap::error::ErrorKind::ArgumentConflict,
+                "the argument '--quiet' cannot be used with '--verbose'",
+            )
+            .format(&mut root);
+            console.error(error.to_string().trim_end())?;
+            return Ok(2);
+        }
+        console.set_verbosity(Verbosity::from_matches(&matches));
         if matches.get_flag("no-interaction") {
             console.disable_interaction();
         }
         let (name, matches) = matches.remove_subcommand().expect("a subcommand is required");
         let registered = &self.0[&name];
-        (registered.run)(matches, app, root, console).await
+        let mut definition = definition.bin_name(root.get_bin_name().unwrap_or("app"));
+        definition.build();
+        let context = Context::expect("console command execution");
+        context.set_console_definition(definition);
+        let (callbacks, signals) = signals::SignalScope::new(console.is_captured(), console.signals.clone());
+        context.set_command_signals(callbacks);
+        signals.run((registered.run)(matches, app, console)).await?
     }
+}
+
+fn validate_global_options(command: &clap::Command) -> Result<(), String> {
+    for argument in command.get_arguments() {
+        let reserved = matches!(argument.get_id().as_str(), "quiet" | "verbose")
+            || argument.get_short().is_some_and(|short| matches!(short, 'q' | 'v'))
+            || argument
+                .get_long()
+                .is_some_and(|long| matches!(long, "quiet" | "verbose"))
+            || argument
+                .get_all_short_aliases()
+                .into_iter()
+                .flatten()
+                .any(|short| matches!(short, 'q' | 'v'))
+            || argument
+                .get_all_aliases()
+                .into_iter()
+                .flatten()
+                .any(|long| matches!(long, "quiet" | "verbose"));
+        if reserved {
+            return Err(format!(
+                "Command `{}` defines argument `{}`, which conflicts with the console's reserved quiet or verbose options. Remove it and use `Console::verbosity()` instead.",
+                command.get_name(),
+                argument.get_id(),
+            ));
+        }
+    }
+    for child in command.get_subcommands() {
+        validate_global_options(child)?;
+    }
+    Ok(())
+}
+
+fn with_local_verbosity(mut command: clap::Command) -> clap::Command {
+    // Clap propagates a global counter's last value rather than adding counts
+    // across subcommands. Give each command a local copy for parsing instead.
+    command = if command.get_arguments().any(|arg| arg.get_id() == "verbose") {
+        command.mut_arg("verbose", |arg| arg.global(false))
+    } else {
+        command.arg(verbose_option().global(false))
+    };
+    let children: Vec<_> = command
+        .get_subcommands()
+        .map(|child| child.get_name().to_owned())
+        .collect();
+    for name in children {
+        command = command.mut_subcommand(name, with_local_verbosity);
+    }
+    command
+}
+
+fn without_display_actions(mut command: clap::Command) -> clap::Command {
+    if !command.is_disable_help_flag_set() && !command.get_arguments().any(|arg| arg.get_id() == "help") {
+        command = command.arg(
+            clap::Arg::new("help")
+                .long("help")
+                .short('h')
+                .action(clap::ArgAction::SetTrue),
+        );
+    }
+    if !command.is_disable_version_flag_set()
+        && (command.get_version().is_some() || command.get_long_version().is_some())
+        && !command.get_arguments().any(|arg| arg.get_id() == "version")
+    {
+        command = command.arg(
+            clap::Arg::new("version")
+                .long("version")
+                .short('V')
+                .action(clap::ArgAction::SetTrue),
+        );
+    }
+    command = command.disable_help_flag(true).disable_version_flag(true);
+    let display: Vec<_> = command
+        .get_arguments()
+        .filter(|arg| {
+            matches!(
+                arg.get_action(),
+                clap::ArgAction::Help
+                    | clap::ArgAction::HelpShort
+                    | clap::ArgAction::HelpLong
+                    | clap::ArgAction::Version
+            )
+        })
+        .map(|arg| arg.get_id().clone())
+        .collect();
+    for id in display {
+        command = command.mut_arg(id, |arg| arg.action(clap::ArgAction::SetTrue));
+    }
+    let children: Vec<_> = command
+        .get_subcommands()
+        .map(|child| child.get_name().to_owned())
+        .collect();
+    for name in children {
+        command = command.mut_subcommand(name, without_display_actions);
+    }
+    command
+}
+
+fn verbose_option() -> clap::Arg {
+    clap::Arg::new("verbose")
+        .long("verbose")
+        .short('v')
+        .global(true)
+        .display_order(usize::MAX - 1)
+        .help("Increase output detail (-v, -vv, -vvv)")
+        .action(clap::ArgAction::Count)
+}
+
+pub(crate) fn is_global_option(argument: &std::ffi::OsStr) -> bool {
+    let Some(argument) = argument.to_str() else {
+        return false;
+    };
+    matches!(argument, "--no-interaction" | "--quiet" | "--verbose")
+        || argument
+            .strip_prefix('-')
+            .is_some_and(|flags| !flags.is_empty() && flags.chars().all(|flag| matches!(flag, 'n' | 'q' | 'v')))
 }
 
 impl std::fmt::Debug for Commands {

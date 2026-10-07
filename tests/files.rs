@@ -8,7 +8,7 @@ use laravel::http::{File, HeaderValue, Middleware, Next, Request, Response};
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
 
-mod support;
+use crate::support;
 
 use support::{TempDir, WithDir};
 

@@ -532,7 +532,8 @@ impl<'a, I: Iterator<Item = (String, &'a Value)>> de::SeqAccess<'a> for Items<'_
                 }
                 None => child,
             };
-            return seed.deserialize(child).map(Some);
+            let path = child.path.clone();
+            return seed.deserialize(child).map(Some).map_err(|failure| failure.at(&path));
         }
     }
 }
@@ -558,8 +559,9 @@ impl<'a> de::SeqAccess<'a> for Placeholders<'_, 'a, '_> {
             return Ok(None);
         }
         self.index += 1;
-        seed.deserialize(self.parent.child((self.index - 1).to_string(), Slot::Placeholder))
-            .map(Some)
+        let child = self.parent.child((self.index - 1).to_string(), Slot::Placeholder);
+        let path = child.path.clone();
+        seed.deserialize(child).map(Some).map_err(|failure| failure.at(&path))
     }
 }
 
@@ -662,7 +664,9 @@ impl<'a> de::MapAccess<'a> for Fields<'_, 'a, '_> {
         {
             self.parent.state.record(&child.path, &failed.message);
         }
-        seed.deserialize(child)
+        // A type may reject its parsed value after returning from the deserializer.
+        let path = child.path.clone();
+        seed.deserialize(child).map_err(|failure| failure.at(&path))
     }
 }
 

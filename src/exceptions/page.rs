@@ -93,7 +93,7 @@ pub(super) fn debug(error: &Error, status: StatusCode, request: &Request) -> Str
     }
 
     let mut rows = vec![("Method", request.method().to_string()), ("URL", request.full_url())];
-    if let Some(route) = request.route() {
+    if let Some(route) = request.current_route() {
         rows.push(("Handler", route.handler().to_owned()));
         rows.push(("URI", route.uri().to_owned()));
         for (key, value) in route.params() {

@@ -16,7 +16,7 @@ pub use self::boot::BootResult;
 use self::kernel::Kernel;
 pub use self::logging::{LogGuard, LogLayers, LoggingError};
 pub use self::provider::{Providers, ServiceProvider};
-pub(crate) use self::shutdown::Shutdown;
+pub(crate) use self::shutdown::{Background, Shutdown};
 use crate::clock::Clock;
 use crate::config::{Config, Env, InvalidEnv};
 use crate::console::Commands;
@@ -25,6 +25,7 @@ use crate::context::{Context, Shared};
 use crate::crypt::{AppEncrypter, Encrypter, KeyError};
 use crate::embed::Embedded;
 use crate::error::Result;
+use crate::event::Dispatcher;
 use crate::exceptions::{ExceptionHandler, Exceptions, ResponseBoundary};
 use crate::http::MiddlewareConfig;
 use crate::routing::assets::Assets;
@@ -63,7 +64,6 @@ pub struct Application {
     router: axum::Router,
     shared: Arc<Shared>,
     providers: Providers,
-    commands: Arc<Commands>,
     log_layers: Arc<logging::PendingLayers>,
     /// The `.env` file's contents, for [`run`](Self::run) to load into the
     /// process's environment.
@@ -84,9 +84,11 @@ impl Application {
             services: Vec::new(),
             booted: Vec::new(),
             providers: Providers::default(),
+            framework_providers: provider::framework(),
             routing: Vec::new(),
             exceptions: Vec::new(),
             commands: Vec::new(),
+            events: Vec::new(),
         }
     }
 
@@ -168,7 +170,7 @@ impl Application {
         container::inject(&services).unwrap_or_else(|| panic!("{}", container::missing::<T>()))
     }
 
-    /// The application's service providers, in the order they run.
+    /// The explicitly registered service providers, in order, excluding internal providers.
     pub fn providers(&self) -> &Providers {
         &self.providers
     }
@@ -237,6 +239,7 @@ type ServicesFile = Box<dyn FnOnce(&mut Registrar)>;
 type ExceptionsFile = Box<dyn FnOnce(&mut Exceptions, &Config)>;
 type ViewsFile = Box<dyn FnOnce(&mut ViewConfig, &Config)>;
 type DisksFile = Box<dyn FnOnce(&mut Disks, &Config)>;
+type EventsFile = Box<dyn FnOnce(&mut Dispatcher, &Config)>;
 type CommandsFile = Box<dyn FnOnce(&mut Commands, &Config)>;
 
 /// Configures an [`Application`].
@@ -251,9 +254,11 @@ pub struct ApplicationBuilder {
     services: Vec<ServicesFile>,
     booted: Vec<boot::Booted>,
     providers: Providers,
+    framework_providers: Providers,
     routing: Vec<RoutingFile>,
     exceptions: Vec<ExceptionsFile>,
     commands: Vec<CommandsFile>,
+    events: Vec<EventsFile>,
 }
 
 impl ApplicationBuilder {
@@ -273,7 +278,7 @@ impl ApplicationBuilder {
     }
 
     /// Add service providers: packages' and the application's own, which
-    /// run in the order they're added.
+    /// run in the order they're added, after the framework's internal providers.
     pub fn with_providers(mut self, configure: impl FnOnce(&mut Providers)) -> Self {
         configure(&mut self.providers);
         self
@@ -299,6 +304,21 @@ impl ApplicationBuilder {
         self
     }
 
+    /// Register event listeners with the final configuration, after every provider's
+    /// `events` hook and automatic discovery of tagged listeners in the `app` crate.
+    /// Listeners run in the order they are registered.
+    ///
+    /// ```
+    /// use laravel::{Application, event::Event};
+    /// struct OrderPlaced;
+    /// async fn record(_: Event<OrderPlaced>) {}
+    /// Application::configure().with_events(|events, _| { events.listen(record); });
+    /// ```
+    pub fn with_events(mut self, configure: impl FnOnce(&mut Dispatcher, &Config) + 'static) -> Self {
+        self.events.push(Box::new(configure));
+        self
+    }
+
     /// Wire services together after all services are built and providers
     /// have booted. Callbacks run once, in registration order.
     ///
@@ -307,13 +327,12 @@ impl ApplicationBuilder {
     ///
     /// ```
     /// use laravel::Application;
-    /// # pub struct Events;
-    /// # impl Events { fn listen(&mut self, listener: fn()) {} }
-    /// # fn send_receipt() {}
+    /// # pub struct Mailer;
+    /// # impl Mailer { fn set_sender(&mut self, sender: &str) {} }
     ///
     /// Application::configure()
     ///     .booted(|app| {
-    ///         app.resolve_mut::<Events>().listen(send_receipt);
+    ///         app.resolve_mut::<Mailer>().set_sender("receipts@example.com");
     ///     })
     ///     # ;
     /// ```
@@ -440,12 +459,15 @@ impl ApplicationBuilder {
     pub fn try_create(self) -> Result<Application, StartupError> {
         crate::exceptions::panic::capture_locations();
 
+        let mut providers = self.framework_providers;
+        providers.extend(self.providers.clone());
+
         // Providers set their config defaults first, so the application's
         // config files have the last word on values. Then, with the config
         // final, providers decide which services, routes and middleware to add.
         let mut env = self.env.unwrap_or_else(Env::from_process);
         let mut config = Config::from_env(&env);
-        for provider in self.providers.iter() {
+        for provider in providers.iter() {
             provider.provider.config(&mut config, &env);
         }
         for configure in self.config_files {
@@ -461,8 +483,18 @@ impl ApplicationBuilder {
         }
 
         let config = Arc::new(config);
+        let mut events = Dispatcher::default();
+        for provider in providers.iter() {
+            provider.provider.events(&mut events, &config);
+        }
+        events.discover("app");
+        for configure in self.events {
+            configure(&mut events, &config);
+        }
+
         let mut registrar = Registrar::new(Arc::clone(&config));
-        for provider in self.providers.iter() {
+        registrar.instance(events);
+        for provider in providers.iter() {
             registrar.provider(Some(provider.name));
             provider.provider.register(&mut registrar);
         }
@@ -473,7 +505,7 @@ impl ApplicationBuilder {
         let bindings = registrar.into_bindings();
 
         let mut middleware = MiddlewareConfig::default();
-        for provider in self.providers.iter() {
+        for provider in providers.iter() {
             provider.provider.middleware(&mut middleware, &config);
         }
         for configure in self.middleware {
@@ -481,7 +513,7 @@ impl ApplicationBuilder {
         }
 
         let mut routing = Routing::default();
-        for provider in self.providers.iter() {
+        for provider in providers.iter() {
             provider.provider.routes(&mut routing, &config);
         }
         for configure in self.routing {
@@ -489,7 +521,7 @@ impl ApplicationBuilder {
         }
 
         let mut views = ViewConfig::new(&config);
-        for provider in self.providers.iter() {
+        for provider in providers.iter() {
             provider.provider.views(&mut views, &config);
         }
         for configure in self.views {
@@ -501,7 +533,7 @@ impl ApplicationBuilder {
             return Err(StartupError::InvalidDisk(disk, error));
         }
         let mut disks = Disks::from_config(&config);
-        for provider in self.providers.iter() {
+        for provider in providers.iter() {
             provider.provider.disks(&mut disks, &config);
         }
         for configure in self.disks {
@@ -510,7 +542,7 @@ impl ApplicationBuilder {
         let storage = Storage::new(&config.filesystems.default, disks).map_err(StartupError::DefaultDisk)?;
 
         let mut log_layers = LogLayers::default();
-        for provider in self.providers.iter() {
+        for provider in providers.iter() {
             provider.provider.logging(&mut log_layers, &config);
         }
         for configure in self.logging {
@@ -527,7 +559,7 @@ impl ApplicationBuilder {
         }
 
         let mut exceptions = Exceptions::default();
-        for provider in self.providers.iter() {
+        for provider in providers.iter() {
             provider.provider.exceptions(&mut exceptions, &config);
         }
         for configure in self.exceptions {
@@ -535,8 +567,7 @@ impl ApplicationBuilder {
         }
 
         let mut commands = Commands::default();
-        commands::register(&mut commands);
-        for provider in self.providers.iter() {
+        for provider in providers.iter() {
             provider.provider.commands(&mut commands, &config);
         }
         for configure in self.commands {
@@ -560,13 +591,9 @@ impl ApplicationBuilder {
         .map_err(StartupError::Routes)?;
 
         let shared = Arc::new(Shared {
+            commands,
             routes: Arc::new(table),
-            boot: Arc::new(Boot::new(
-                Arc::clone(&config),
-                bindings,
-                self.providers.clone(),
-                self.booted,
-            )),
+            boot: Arc::new(Boot::new(Arc::clone(&config), bindings, providers, self.booted)),
             encrypter: AppEncrypter::new(encrypter),
             config,
             views,
@@ -588,7 +615,6 @@ impl ApplicationBuilder {
             router,
             shared,
             providers: self.providers,
-            commands: Arc::new(commands),
             log_layers: Arc::new(logging::PendingLayers::new(log_layers)),
             dotenv,
         })

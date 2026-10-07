@@ -131,8 +131,10 @@ impl Middleware for StartSession {
         }
 
         // Save the URL after handling, so redirects still see the previous page.
-        let remember =
-            *request.method() == Method::GET && request.route().is_some() && !request.ajax() && !request.prefetch();
+        let remember = *request.method() == Method::GET
+            && request.current_route().is_some()
+            && !request.ajax()
+            && !request.prefetch();
         let current_url = remember.then(|| request.full_url());
 
         let encrypter = config.encrypt.then(|| request.encrypter().cloned()).transpose()?;

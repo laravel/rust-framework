@@ -30,20 +30,22 @@
 
 When you start a new Laravel Omega project, error handling is already configured for you. Failures your handlers return are logged, and every error is rendered as a friendly response: JSON for clients that expect it, and a page for everyone else. You may customize how errors are reported and rendered in `src/app.rs`, with `with_exceptions`.
 
+The `laravel::exceptions::Exceptions` configuration controls how returned errors are reported and rendered. Its name follows Laravel Classic's exception handler; Rust errors remain values returned through `Result`.
+
 <a name="returning-errors"></a>
 ## Returning Errors
 
 Handlers and middleware that can fail return `laravel::Result`. Errors compatible with `anyhow::Error` convert into Laravel Omega's `Error` with `?`. Unless you give the error a status, it responds with `500 Internal Server Error`:
 
 ```rust
-pub async fn show(users: Inject<Users>, Path(id): Path<u64>) -> laravel::Result<Json<User>> {
+pub async fn show(users: Inject<Users>, Params(id): Params<u64>) -> laravel::Result<Json<User>> {
     let user = users.find(id).await?;   // a database error becomes a 500
 
     // ...
 }
 ```
 
-The original error is kept inside, with its type and the errors that caused it, so your logs, your error tracker and the debug page can show exactly what went wrong.
+Laravel Omega's `Error` wraps the original error and carries its HTTP status, headers and location. The original error's type and causes are kept, so your logs, your error tracker and the debug page can show exactly what went wrong.
 
 Under the hood, Laravel Omega's `Error` is built on [anyhow](https://docs.rs/anyhow), an error library for Rust applications. So code that returns `anyhow::Result`, whether your own or a library's, converts with `?` too.
 
@@ -104,6 +106,8 @@ laravel::abort!(409, "The name `{name}` is taken.");
 ```
 
 The message takes the same arguments as `format!`.
+
+The abort helpers return a `laravel::Error` containing a `laravel::HttpError`, which holds the status and optional message. Reporting depends on the status: `abort(500)` is a reported failure, while `abort(404)` is an expected outcome.
 
 `abort!` is shorthand for returning an error built by the `abort` and `abort_with` functions. Use the functions when you need the error as a value, such as to [add headers](#headers) to it, or to turn a missing value into one:
 

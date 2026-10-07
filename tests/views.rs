@@ -11,7 +11,7 @@ use laravel::time::ToSpan;
 use laravel::view::{Html, View, data, view};
 use laravel::{Application, Request};
 
-mod support;
+use crate::support;
 
 use support::TempDir;
 
@@ -309,14 +309,14 @@ async fn linking_to_routes_explains_what_went_wrong() {
     assert!(
         ambiguous.contains(
             "`posts::show` could be the handler of more than one route: name more of its path, \
-             such as `views::admin::posts::show` or `views::posts::show`"
+             such as `integration::views::admin::posts::show` or `integration::views::posts::show`"
         ),
         "{ambiguous}"
     );
 
     let unknown = error("unknown").await;
     assert!(
-        unknown.contains("No route's handler is `users::show`: did you mean `views::admin::posts::show`, `views::comments::show`, `views::posts::show`?"),
+        unknown.contains("No route's handler is `users::show`: did you mean `integration::views::admin::posts::show`, `integration::views::comments::show`, `integration::views::posts::show`?"),
         "{unknown}"
     );
 

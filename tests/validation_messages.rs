@@ -1,5 +1,5 @@
 #[cfg(feature = "minijinja")]
-mod support;
+use crate::support;
 
 use laravel::Application;
 use laravel::config::{Env, session::Driver};
@@ -7,7 +7,7 @@ use laravel::crypt::{Cipher, Encrypter};
 use laravel::http::{Json, Request};
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
-use laravel::validation::{Field, Rule, Rules, Valid, Validate, ValidationRule};
+use laravel::validation::{Field, Rule, RuleError, Rules, Valid, Validate, ValidationRule};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -211,7 +211,16 @@ async fn decoding_messages_use_metadata_but_parse_keeps_its_defaults() {
     );
     request.load_input().await.unwrap();
     assert_eq!(
-        serde_json::to_value(request.validate::<Decode>().unwrap_err()).unwrap(),
+        serde_json::to_value(
+            request
+                .validate::<Decode>()
+                .await
+                .unwrap_err()
+                .downcast_ref::<laravel::validation::InvalidInput>()
+                .unwrap()
+                .clone()
+        )
+        .unwrap(),
         json!({
             "number": ["Supply your account number."], "enabled": ["Pick yes or no."],
             "text": ["Send text."], "scores.0": ["Score #1 must be whole."]
@@ -223,12 +232,12 @@ async fn decoding_messages_use_metadata_but_parse_keeps_its_defaults() {
     assert_eq!(invalid.errors()["text"], ["The text field must be a string."]);
 }
 
-#[test]
-fn labels_and_parameters_are_literal_and_custom_errors_keep_their_wording() {
+#[tokio::test]
+async fn labels_and_parameters_are_literal_and_custom_errors_keep_their_wording() {
     struct Custom;
     impl ValidationRule for Custom {
-        fn validate(&self, field: &Field<'_>) -> Result<(), String> {
-            Err(format!("{}: literal :attribute", field.label()))
+        async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
+            Err(RuleError::invalid(format!("{}: literal :attribute", field.label())))
         }
     }
     let rules = Rules::new()
@@ -242,7 +251,11 @@ fn labels_and_parameters_are_literal_and_custom_errors_keep_their_wording() {
     assert_eq!(
         rules
             .validate(json!({"name": "long"}).as_object().unwrap())
+            .await
             .unwrap_err()
+            .downcast_ref::<laravel::validation::InvalidInput>()
+            .unwrap()
+            .clone()
             .errors()["name"],
         [
             "Name :max / NAME :MAX / name :max / 1 / :unknown",
@@ -255,14 +268,18 @@ fn labels_and_parameters_are_literal_and_custom_errors_keep_their_wording() {
     assert_eq!(
         rules
             .validate(json!({"other": ":attribute"}).as_object().unwrap())
+            .await
             .unwrap_err()
+            .downcast_ref::<laravel::validation::InvalidInput>()
+            .unwrap()
+            .clone()
             .errors()["value"],
         ["The value field is required when mode :value is :attribute."]
     );
 }
 
-#[test]
-fn parent_and_entry_required_overrides_do_not_leak_or_change_nullable_behavior() {
+#[tokio::test]
+async fn parent_and_entry_required_overrides_do_not_leak_or_change_nullable_behavior() {
     #[derive(Validate)]
     #[expect(dead_code, reason = "only rules are exercised")]
     struct Tags {
@@ -277,13 +294,21 @@ fn parent_and_entry_required_overrides_do_not_leak_or_change_nullable_behavior()
     assert_eq!(
         rules
             .validate(json!({"tags": []}).as_object().unwrap())
+            .await
             .unwrap_err()
+            .downcast_ref::<laravel::validation::InvalidInput>()
+            .unwrap()
+            .clone()
             .errors()["tags"],
         ["Choose tags."]
     );
     let errors = rules
         .validate(json!({"tags": [null]}).as_object().unwrap())
-        .unwrap_err();
+        .await
+        .unwrap_err()
+        .downcast_ref::<laravel::validation::InvalidInput>()
+        .unwrap()
+        .clone();
     assert_eq!(
         serde_json::to_value(errors).unwrap(),
         json!({"tags.0": ["Fill tag #1."]})
@@ -291,12 +316,13 @@ fn parent_and_entry_required_overrides_do_not_leak_or_change_nullable_behavior()
     assert!(
         Input::rules()
             .validate(json!({"name": "ok", "tags": null}).as_object().unwrap())
+            .await
             .is_ok()
     );
 }
 
-#[test]
-fn builtin_message_overrides_and_labels_match_classic_fixtures() {
+#[tokio::test]
+async fn builtin_message_overrides_and_labels_match_classic_fixtures() {
     let fixtures: Vec<Value> = serde_json::from_str(include_str!("fixtures/validation-messages.json")).unwrap();
     for fixture in fixtures {
         let mut rules = match fixture["kind"].as_str().unwrap() {
@@ -350,7 +376,14 @@ fn builtin_message_overrides_and_labels_match_classic_fixtures() {
         }
         let errors = rules
             .validate(fixture["input"].as_object().unwrap())
+            .await
             .err()
+            .map(|error| {
+                error
+                    .downcast_ref::<laravel::validation::InvalidInput>()
+                    .unwrap()
+                    .clone()
+            })
             .unwrap_or_default();
         assert_eq!(
             serde_json::to_value(errors).unwrap(),
@@ -396,7 +429,16 @@ async fn inferred_decoder_failures_keep_their_message_identities_on_replay() {
     );
     request.load_input().await.unwrap();
     assert_eq!(
-        serde_json::to_value(request.validate::<Decode>().unwrap_err()).unwrap(),
+        serde_json::to_value(
+            request
+                .validate::<Decode>()
+                .await
+                .unwrap_err()
+                .downcast_ref::<laravel::validation::InvalidInput>()
+                .unwrap()
+                .clone()
+        )
+        .unwrap(),
         json!({
             "letter": ["One character, please."], "amount": ["Send a number."], "small": ["Number is too large."],
             "choice": ["Choose yes."], "nonzero": ["Choose a nonzero value."], "enabled": ["Pick something."]
@@ -497,13 +539,18 @@ async fn customized_messages_render_in_htmx_form_fragments() {
         .with_routing(|routing, _| {
             routing.web(|route: &mut Router| {
                 route.post("/form", |request: Request| async move {
-                    match request.validate::<Input>() {
-                        Ok(_) => "saved".into_response(),
-                        Err(errors) => (
-                            StatusCode::UNPROCESSABLE_ENTITY,
-                            laravel::view("form", ()).with_errors(&errors).fragment("form"),
-                        )
-                            .into_response(),
+                    match request.validate::<Input>().await {
+                        Ok(_) => Ok("saved".into_response()),
+                        Err(error) => {
+                            let Some(errors) = error.downcast_ref::<laravel::validation::InvalidInput>() else {
+                                return Err(error);
+                            };
+                            Ok((
+                                StatusCode::UNPROCESSABLE_ENTITY,
+                                laravel::view("form", ()).with_errors(errors).fragment("form"),
+                            )
+                                .into_response())
+                        }
                     }
                 });
             });

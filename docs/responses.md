@@ -3,6 +3,7 @@
 - [Creating Responses](#creating-responses)
     - [Strings and JSON](#strings-and-json)
     - [Status Codes and Headers](#status-codes-and-headers)
+    - [Cookies](#cookies)
     - [HTML](#html)
 - [Redirects](#redirects)
     - [Redirecting to Routes](#redirecting-to-routes)
@@ -74,7 +75,7 @@ inertia.render("Reports/Show", props! { report }).with_headers([("x-report-id", 
 
 A header replaces any of the same name, including one the response would have had, such as a file's `Content-Type`. Other responses, such as `Json`, strings and tuples, get the same methods from `ResponseExt`, which is in `laravel::prelude`. They become a `laravel::Response`, described next.
 
-When a handler's branches respond in different ways, make each a `laravel::Response`, Laravel Omega's own, from anything that can be a response. It has `with_header`, `with_headers`, `with_status`, and `with` to flash data to the session, as a redirect does:
+When a handler's branches respond in different ways, make each a `laravel::Response`, Laravel Omega's own, from anything that can be a response. It has `with_header`, `with_headers`, `with_cookie`, `without_cookie`, `with_status`, and `with` to flash data to the session, as a redirect does:
 
 ```rust
 use laravel::Response;
@@ -89,6 +90,21 @@ pub async fn show(request: Request) -> laravel::Result<Response> {
 ```
 
 It dereferences to the `http` crate's response, for `headers_mut()`, `status()` and the rest. `into_http()` gives that response itself, which [`IntoResponse`](#responses-of-your-own) returns as `HttpResponse`.
+
+<a name="cookies"></a>
+### Cookies
+
+Attach browser cookies to the response with `with_cookie`, and delete them with `without_cookie`. These methods are available on Laravel Omega's response types and through `ResponseExt`:
+
+```rust
+use laravel::{Redirect, Response};
+
+let response = Response::new("Saved").with_cookie(("theme", "dark"));
+
+let redirect = Redirect::to("/").without_cookie("remember");
+```
+
+Read incoming cookies with `request.cookie("theme")`. See [Cookies](cookies.md) for lifetimes, attributes, deletion scopes and encryption.
 
 <a name="html"></a>
 ### HTML
@@ -202,7 +218,7 @@ Names that aren't plain ASCII, such as `Résumé.pdf`, are sent exactly, with a 
 To display a file, such as an image or a PDF, directly in the user's browser instead of downloading it, return `File::new`:
 
 ```rust
-pub async fn invoice(Path(id): Path<u64>) -> File {
+pub async fn invoice(Params(id): Params<u64>) -> File {
     File::new(format!("storage/invoices/{id}.pdf"))
 }
 ```
@@ -233,7 +249,7 @@ For content your application makes rather than a file on disk, such as a PDF it 
 use laravel::http::Download;
 use laravel::stream::StreamExt;
 
-pub async fn invoice(invoices: Inject<Invoices>, Path(id): Path<u64>) -> laravel::Result<Download> {
+pub async fn invoice(invoices: Inject<Invoices>, Params(id): Params<u64>) -> laravel::Result<Download> {
     let pdf = invoices.pdf(id).await?;
 
     Ok(Download::new(format!("Invoice {id}.pdf"), pdf))
@@ -344,7 +360,7 @@ Axum's own `Sse` works as well, but doesn't end when the server stops.
 A handler that can fail returns `laravel::Result`. An error becomes a response too, rendered by your application's [error handler](errors.md):
 
 ```rust
-pub async fn show(users: Inject<Users>, Path(id): Path<u64>) -> laravel::Result<Json<User>> {
+pub async fn show(users: Inject<Users>, Params(id): Params<u64>) -> laravel::Result<Json<User>> {
     let user = users.find(id).await.or_abort(404)?;
 
     Ok(Json(user))

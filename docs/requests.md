@@ -49,7 +49,7 @@ pub async fn store(Valid(user): Valid<NewUser>) -> laravel::Result<Redirect> {
 }
 ```
 
-`Valid<T>` reads the request body, so it must be the handler's last argument. The handler receives input that fits its type and rules. Failed validation returns JSON with `422`, or redirects browser forms back with errors and old input. See [Validation](validation.md) for rules, Inertia and htmx flows, and `request.validate::<T>()` when you need to handle errors yourself.
+`Valid<T>` reads the request body, so it must be the handler's last argument. The handler receives input that fits its type and rules. Failed validation returns JSON with `422`, or redirects browser forms back with errors and old input. See [Validation](validation.md) for rules, Inertia and htmx flows, and `request.validate::<T>().await` when you need to handle errors yourself.
 
 Take a `Request` for endpoints that need untyped input, files or headers. `Request::parse::<T>()` decodes input without evaluating validation rules or changing its existing `422` error behavior.
 
@@ -92,6 +92,8 @@ if *request.method() == Method::POST {
     // ...
 }
 ```
+
+Read domain and path parameters with `request.route("user")`. Use `request.current_route()` to inspect the [matched route](routing.md#accessing-the-current-route), including its URI pattern, domain and handler.
 
 The client's IP address, as reported by a [trusted proxy](middleware.md#trusting-proxies) or the connection itself, is available from `request.ip()`.
 
@@ -405,4 +407,4 @@ To read a cookie the browser sent, use `cookie`. With the `web` middleware group
 let theme = request.cookie("theme");     // Option<String>
 ```
 
-To also see cookies queued for the response, and to queue cookies of your own, use [`laravel::cookie`](cookies.md)'s functions.
+To set or delete browser cookies, attach them to the response with [`with_cookie` and `without_cookie`](cookies.md#sending-cookies). Response cookies do not change the values on the incoming request.

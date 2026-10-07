@@ -20,9 +20,9 @@ use crate::config::Config;
 use crate::crypt::{AppEncrypter, Encrypter, KeyError};
 use crate::error::{Error, Result};
 use crate::http::middleware::{BodyLimit, TrustedClient};
-use crate::routing::{CurrentRoute, Group, InvalidSignature, RouteHandler, signed};
+use crate::routing::{CurrentRoute, Group, RouteHandler, signed};
 use crate::session::Session;
-use crate::validation::InvalidInput;
+use crate::url::InvalidSignature;
 
 /// The configuration of requests handled outside of an application, such
 /// as in unit tests: the defaults, without reading the environment.
@@ -434,8 +434,8 @@ impl Request {
     }
 
     /// A cookie's value, as the browser sent it. With the `web` group,
-    /// values are already decrypted. [`laravel::cookie`](crate::cookie) also sees
-    /// the cookies queued for the response.
+    /// values are already decrypted. Cookies attached to a response do not
+    /// change the request's values.
     pub fn cookie(&self, name: &str) -> Option<String> {
         crate::cookie::parse(&self.parts.headers)
             .find(|cookie| cookie.name() == name)
@@ -549,7 +549,10 @@ impl Request {
     /// XMLHttpRequest without preferring HTML.
     pub fn expects_json(&self) -> bool {
         // API routes return JSON errors even without an Accept header.
-        if self.route().is_some_and(|route| route.group() == Some(Group::Api)) {
+        if self
+            .current_route()
+            .is_some_and(|route| route.group() == Some(Group::Api))
+        {
             return true;
         }
 
@@ -607,7 +610,18 @@ impl Request {
     }
 
     /// The matched route, once the request has been routed.
-    pub fn route(&self) -> Option<&CurrentRoute> {
+    /// Returns `None` before routing or when no route matched.
+    ///
+    /// ```
+    /// # fn inspect(request: laravel::Request) {
+    /// if let Some(route) = request.current_route() {
+    ///     let uri = route.uri();
+    ///     let domain = route.domain();
+    ///     # let _ = (uri, domain);
+    /// }
+    /// # }
+    /// ```
+    pub fn current_route(&self) -> Option<&CurrentRoute> {
         self.extension::<CurrentRoute>()
     }
 
@@ -618,12 +632,21 @@ impl Request {
     where
         H: RouteHandler<T>,
     {
-        self.route().is_some_and(|route| route.is(handler))
+        self.current_route().is_some_and(|route| route.is(handler))
     }
 
-    /// A parameter of the matched route, such as `user` in `/users/{user}`.
-    pub fn route_param(&self, name: &str) -> Option<&str> {
-        self.route()?.param(name)
+    /// A domain or path parameter of the matched route, such as `user` in `/users/{user}`.
+    /// Returns `None` when the parameter is absent or no route has matched.
+    ///
+    /// ```
+    /// # fn inspect(request: laravel::Request) {
+    /// let account = request.route("account");
+    /// let user = request.route("user");
+    /// # let _ = (account, user);
+    /// # }
+    /// ```
+    pub fn route(&self, name: &str) -> Option<&str> {
+        self.current_route()?.param(name)
     }
 
     /// A value from the request extensions, such as one added by middleware.
@@ -877,35 +900,54 @@ impl Request {
     ///
     /// JSON/API requests receive `422`. Browser requests with a session
     /// redirect back with errors and old input; passwords are not flashed.
-    pub fn validate<T: DeserializeOwned + crate::validation::Validate>(&self) -> std::result::Result<T, InvalidInput> {
-        let rules = T::rules();
-        let validation = rules.validate_input(&self.input);
-        let decoded = super::typed::deserialize_input_with::<T>(&self.input, &|path, message| {
-            validation.decoding_message(path, message)
-        });
-        let mut errors = validation.errors;
-        if let Err(invalid) = &decoded {
-            for (field, messages) in invalid.errors() {
-                // Failed requirements also stop child decoding messages. Other
-                // rules, such as collection limits, still collect child errors.
-                if !errors.errors().contains_key(field)
-                    && !validation
-                        .stopped
-                        .iter()
-                        .any(|parent| field.strip_prefix(parent).is_some_and(|rest| rest.starts_with('.')))
-                {
-                    for message in messages {
-                        errors.add(field, message);
+    /// Operational failures in async rules abort validation and reach the normal
+    /// exception handler. Use `error.downcast_ref::<InvalidInput>()` to catch
+    /// field failures while propagating other errors.
+    ///
+    /// ```no_run
+    /// # async fn store(request: laravel::Request) -> laravel::Result<()> {
+    /// #[derive(serde::Deserialize, laravel::validation::Validate)]
+    /// struct Input { #[validate(bail, required)] name: String }
+    /// let input: Input = request.validate().await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn validate<T: DeserializeOwned + crate::validation::Validate>(
+        &self,
+    ) -> impl std::future::Future<Output = Result<T>> + Send + '_ {
+        // Borrow only normalized input: the request body itself is not Sync.
+        let input = &self.input;
+        async move {
+            let rules = T::rules();
+            let mut validation = rules.validate_input(input).await?;
+            let decoded = super::typed::deserialize_input_with::<T>(input, &|path, message| {
+                validation.decoding_message(path, message)
+            });
+            let mut errors = std::mem::take(&mut validation.errors);
+            if let Err(invalid) = &decoded {
+                for (field, messages) in invalid.errors() {
+                    let field = validation.submitted_path(field);
+                    // Failed requirements and bail also stop child decoding messages. Other
+                    // rules, such as collection limits, still collect child errors.
+                    if !errors.errors().contains_key(&field)
+                        && !validation
+                            .stopped
+                            .iter()
+                            .any(|parent| field.strip_prefix(parent).is_some_and(|rest| rest.starts_with('.')))
+                    {
+                        for message in messages {
+                            errors.add(&field, message);
+                        }
                     }
                 }
             }
-        }
-        if errors.is_empty() {
-            // An unsuccessful decode always contributes at least one error.
-            decoded
-        } else {
-            errors.input = Some(Box::new(crate::validation::old_input(&self.input)));
-            Err(errors)
+            if errors.is_empty() {
+                // An unsuccessful decode always contributes at least one error.
+                decoded.map_err(Into::into)
+            } else {
+                errors.input = Some(Box::new(crate::validation::old_input(input)));
+                Err(errors.into())
+            }
         }
     }
 

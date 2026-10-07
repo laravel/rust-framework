@@ -9,8 +9,9 @@ use serde_json::Value;
 use super::IntoStatusCode;
 use crate::context::Context;
 use crate::error::{Error, Result};
-use crate::routing::{RouteHandler, RouteParams};
+use crate::routing::RouteHandler;
 use crate::session::Flash;
+use crate::url::RouteParams;
 use crate::url::route;
 use crate::validation::InvalidInput;
 

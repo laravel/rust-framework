@@ -142,9 +142,11 @@ Once every service is built, each provider's `boot` method receives the `Contain
 ```rust
 Application::configure()
     .booted(|app| {
-        app.resolve_mut::<Events>().listen(send_receipt);
+        app.resolve_mut::<Mailer>().set_sender("receipts@example.com");
     })
 ```
+
+Register event listeners through [`with_events`](events.md#registering-listeners).
 
 A `booted` callback returns nothing, or a `laravel::Result` when it can fail, so it can use `?`. An error stops the application from booting.
 
@@ -240,7 +242,7 @@ impl Visits {
 
 `record` takes `&self`, not `&mut self`, so any request can call it. Services that talk to something else, such as a database pool or an HTTP client, usually need none of this: the pool or client does it for you.
 
-To change a service while your application boots instead, such as to add listeners, use `resolve_mut` in a provider's `boot` hook or a `booted` callback, the only time a service has a single owner. See [Wiring Services Together](#wiring-services-together).
+To change a service while your application boots instead, such as to configure a built client, use `resolve_mut` in a provider's `boot` hook or a `booted` callback, the only time a service has a single owner. See [Wiring Services Together](#wiring-services-together).
 
 <a name="locks-and-await"></a>
 ### Locks and `.await`

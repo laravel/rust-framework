@@ -39,6 +39,8 @@
 
 #![warn(missing_docs)]
 
+extern crate self as laravel;
+
 mod clock;
 pub mod config;
 pub mod console;
@@ -48,6 +50,7 @@ pub mod cookie;
 pub mod crypt;
 pub mod embed;
 mod error;
+pub mod event;
 pub mod exceptions;
 pub mod foundation;
 mod html;

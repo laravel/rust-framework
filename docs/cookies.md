@@ -2,56 +2,71 @@
 
 - [Introduction](#introduction)
 - [Reading Cookies](#reading-cookies)
-- [Queueing Cookies](#queueing-cookies)
+- [Sending Cookies](#sending-cookies)
     - [Cookie Attributes](#cookie-attributes)
-    - [Forgetting Cookies](#forgetting-cookies)
+    - [Deleting Cookies](#deleting-cookies)
 - [Cookies and Encryption](#cookies-and-encryption)
     - [Excluding Cookies From Encryption](#excluding-cookies-from-encryption)
 
 <a name="introduction"></a>
 ## Introduction
 
-`laravel::cookie` is your application's cookie jar, much like PHP Laravel's `Cookie` facade: its functions read the cookies the browser sent with the current request, and queue cookies to send back with the response. The `web` group encrypts cookies unless you exclude them, so clients can't read or forge their values. Routes outside it, such as your API's, send theirs as they are.
+Read cookies from the incoming `Request` and attach cookies to the `Response` you return. `laravel::cookie` contains the `Cookie` builder and encryption middleware. The `web` group encrypts cookies unless you exclude them, so clients can't read or forge their values. Routes outside it, such as your API's, send theirs as they are.
 
 <a name="reading-cookies"></a>
 ## Reading Cookies
 
 ```rust
-use laravel::cookie;
+let theme = request.cookie("theme"); // Option<String>
 
-let theme = cookie::get("theme");       // Option<String>
-
-if cookie::has("theme") {
+if request.cookie("theme").is_some() {
     // ...
 }
 ```
 
-`get` sees queued cookies, too, so the rest of the request reads a cookie the way the browser will on the next request. To read only what the browser sent, use `request.cookie("theme")`.
+With the `web` group, values are already decrypted. Setting or deleting a response cookie does not change what `request.cookie` returns: it reads what the browser sent on this request.
 
-<a name="queueing-cookies"></a>
-## Queueing Cookies
+<a name="sending-cookies"></a>
+## Sending Cookies
 
-You may queue a cookie from anywhere while handling a request. It's sent with the response, even when the response is an error or a redirect. A `(name, value)` pair is a cookie that lasts until the browser closes:
+Attach a cookie with `with_cookie`. A `(name, value)` pair is a cookie that lasts until the browser closes:
 
 ```rust
-cookie::queue(("theme", "dark"));
+use laravel::Response;
+
+Response::new("Saved").with_cookie(("theme", "dark"))
 ```
 
-Queueing a cookie with the same name again replaces it. To check whether a cookie is queued, or to stop it from being sent, use `has_queued` and `unqueue`.
+Redirects, views, files and streams have the same methods. Other response types, such as `Json`, get them from `ResponseExt`, which is in `laravel::prelude`:
+
+```rust
+use laravel::Redirect;
+use laravel::http::{Json, ResponseExt};
+
+let redirect = Redirect::to("/").with_cookie(("theme", "dark"));
+
+let response = Json(["saved"]).with_cookie(("theme", "dark"));
+```
+
+Cookies with different names, paths or domains are sent together. Attaching another cookie with the same name, path and domain replaces the earlier one.
+
+A cookie belongs to the response carrying it. If you discard that response, return an error or panic before returning it, its cookies are not sent. An error response you explicitly return can carry cookies like any other response. Middleware can attach cookies to the response it gets from `next.run(request)`.
 
 <a name="cookie-attributes"></a>
 ### Cookie Attributes
 
-For anything more, build a cookie with `Cookie`, like PHP Laravel's `cookie()` helper. Its lifetime is a [span](time.md), such as `30.days()`:
+For anything more, build a cookie with `Cookie`. Its lifetime is a [span](time.md), such as `30.days()`:
 
 ```rust
-use laravel::cookie::{self, Cookie, SameSite};
+use laravel::cookie::{Cookie, SameSite};
+use laravel::Response;
 use laravel::time::ToSpan;
 
-cookie::queue(Cookie::new("remember", "1").max_age(30.days()));
-cookie::queue(Cookie::new("theme", "dark").forever());                        // 400 days, as long as browsers allow
-cookie::queue(Cookie::new("promo", "1").expires(laravel::now().end_of_day()?)); // until a time
-cookie::queue(Cookie::new("embed", "1").same_site(SameSite::None).secure(true));
+Response::new("Saved")
+    .with_cookie(Cookie::new("remember", "1").max_age(30.days()))
+    .with_cookie(Cookie::new("theme", "dark").forever()) // 400 days, as long as browsers allow
+    .with_cookie(Cookie::new("promo", "1").expires(laravel::now().end_of_day()?))
+    .with_cookie(Cookie::new("embed", "1").same_site(SameSite::None).secure(true))
 ```
 
 | Method | Attribute | |
@@ -64,16 +79,27 @@ cookie::queue(Cookie::new("embed", "1").same_site(SameSite::None).secure(true));
 | `http_only(bool)` | `HttpOnly` | Kept from JavaScript. `false` lets scripts read it. |
 | `same_site(SameSite)` | `SameSite` | `Lax`, `Strict` or `None`: when it's sent with requests from other sites. |
 
-Without `max_age`, `expires` or `forever`, a cookie lasts until the browser closes. Unless a cookie sets its own, it gets your session cookie's `Path`, `Domain`, `Secure` and `SameSite` attributes, and is `HttpOnly`, so JavaScript can't read it.
+Without `max_age`, `expires` or `forever`, a cookie lasts until the browser closes. Unless a cookie sets its own, it gets your session cookie's `Path`, `Domain`, `Secure` and `SameSite` attributes, and is `HttpOnly`, so JavaScript can't read it. These defaults are applied when you attach the cookie, using the current application's configuration. Outside an application context, the defaults are `Path=/`, no domain, `SameSite=Lax`, `HttpOnly` and no `Secure`.
 
-<a name="forgetting-cookies"></a>
-### Forgetting Cookies
+<a name="deleting-cookies"></a>
+### Deleting Cookies
 
-To remove a cookie from the browser, forget it, which queues an expired cookie of the same name:
+Use `without_cookie` to send an expired cookie, asking the browser to remove it:
 
 ```rust
-cookie::forget("tour");
+let response = Response::new("Deleted").without_cookie("tour");
+
+let redirect = Redirect::to("/").without_cookie("remember");
 ```
+
+A name uses the default path and domain. To delete a cookie set with a custom path or domain, pass a `Cookie` with that same scope:
+
+```rust
+Response::new("Deleted")
+    .without_cookie(Cookie::new("tour", "").path("/admin").domain("example.com"))
+```
+
+Deleting a cookie replaces any cookie already attached with the same name, path and domain. It leaves incoming request values unchanged.
 
 <a name="cookies-and-encryption"></a>
 ## Cookies and Encryption
@@ -95,8 +121,8 @@ use laravel::cookie::EncryptCookies;
 })
 ```
 
-For JavaScript to read it, also turn off `HttpOnly` when queueing the cookie:
+For JavaScript to read it, also turn off `HttpOnly` when attaching the cookie:
 
 ```rust
-laravel::cookie::queue(Cookie::new("theme", "dark").http_only(false));
+Response::new("Saved").with_cookie(Cookie::new("theme", "dark").http_only(false))
 ```

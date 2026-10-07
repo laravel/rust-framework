@@ -10,6 +10,7 @@
     - [The Disks Method](#the-disks-method)
     - [The Logging Method](#the-logging-method)
     - [The Exceptions Method](#the-exceptions-method)
+    - [The Events Method](#the-events-method)
     - [The Commands Method](#the-commands-method)
 - [Registering Providers](#registering-providers)
 - [Your Application Doesn't Need One](#your-application-doesnt-need-one)
@@ -18,7 +19,9 @@
 <a name="introduction"></a>
 ## Introduction
 
-Service providers are how packages plug into a Laravel Omega application. A provider can add services, configuration, routes, middleware, views and console commands.
+Service providers are how packages plug into a Laravel Omega application. A provider can add services, configuration, routes, middleware, views, events and console commands.
+
+The framework also has internal service providers, including one for its console commands. They use the same hooks and run before package and application providers in every phase, including boot. The application's builder callbacks run last in each phase. `app.providers()` lists only providers explicitly registered by the application; internal providers are managed by the framework.
 
 Your application doesn't need one. `src/app.rs` has a builder method for every provider hook, and it always runs after every provider, so a fresh application has no providers of its own. As your application grows, you may still group parts of it into providers, such as a `BillingServiceProvider`. See [Your Application Doesn't Need One](#your-application-doesnt-need-one).
 
@@ -74,7 +77,7 @@ The `boot` method runs once every provider has registered and every service is b
 
 ```rust
 fn boot(&self, app: &mut Container) -> laravel::Result<()> {
-    app.resolve_mut::<Events>().listen(send_receipt);
+    app.resolve_mut::<Mailer>().set_sender("receipts@example.com");
 
     Ok(())
 }
@@ -153,6 +156,21 @@ fn exceptions(&self, exceptions: &mut Exceptions, config: &Config) {
 
 Your application's own `with_exceptions` runs after every provider's `exceptions`, so its status mappings and renderers take precedence over the package's. A renderer can return `None` to let an earlier one handle the error.
 
+<a name="the-events-method"></a>
+### The Events Method
+
+The `events` hook registers [event listeners](events.md) with the final configuration, before services are built:
+
+```rust
+use laravel::event::Dispatcher;
+
+fn events(&self, events: &mut Dispatcher, _config: &Config) {
+    events.listen(send_receipt);
+}
+```
+
+Listeners resolve their `Inject<T>` arguments when an event is dispatched. Providers run first, then tagged listeners in the `app` crate are discovered automatically, then the application's `with_events` callbacks run. Packages may discover their own `#[listener]` functions by calling `events.discover(env!("CARGO_CRATE_NAME"))` here.
+
 <a name="the-commands-method"></a>
 ### The Commands Method
 
@@ -200,6 +218,7 @@ PHP Laravel applications start with an `AppServiceProvider`. Laravel Omega appli
 | `logging` | `with_logging` |
 | `exceptions` | `with_exceptions` |
 | `commands` | `with_commands` |
+| `events` | `with_events` |
 
 ```rust
 Application::configure()
@@ -208,8 +227,8 @@ Application::configure()
             Ok(Stripe::new(&app.config().section::<StripeConfig>().key))
         });
     })
-    .booted(|app| {
-        app.resolve_mut::<Events>().listen(send_receipt);
+    .with_events(|events, _| {
+        events.listen(send_receipt);
     })
 ```
 
@@ -223,14 +242,15 @@ When a closure grows past a few lines, give it a name, as the route files do: `.
 Providers run in the order they're added, one hook at a time:
 
 1. Every provider's `config` sets its defaults, then the application's `with_config` runs.
-2. Every provider's `register`, then the application's `with_services`, with the final configuration.
-3. Every provider's `middleware`, then the application's `with_middleware`.
-4. Every provider's `routes`, then the application's `with_routing`.
-5. Every provider's `views`, then the application's `with_views`.
-6. Every provider's `disks`, then the application's `with_disks`.
-7. Every provider's `logging`, then the application's `with_logging`.
-8. Every provider's `exceptions`, then the application's `with_exceptions`.
-9. Every provider's `commands`, then the application's `with_commands`.
-10. When the application boots: every service is built, then every provider's `boot` runs, then the application's `booted` callbacks.
+2. Every provider's `events`, then automatic listener discovery in the `app` crate, then the application's `with_events`, with the final configuration.
+3. Every provider's `register`, then the application's `with_services`.
+4. Every provider's `middleware`, then the application's `with_middleware`.
+5. Every provider's `routes`, then the application's `with_routing`.
+6. Every provider's `views`, then the application's `with_views`.
+7. Every provider's `disks`, then the application's `with_disks`.
+8. Every provider's `logging`, then the application's `with_logging`.
+9. Every provider's `exceptions`, then the application's `with_exceptions`.
+10. Every provider's `commands`, then the application's `with_commands`.
+11. When the application boots: every service is built, then every provider's `boot` runs, then the application's `booted` callbacks.
 
-The [example package](../../laravel-omega-package/README.md) shows configuration, services, routes, middleware and embedded views in use, with tests from outside the framework. See [Package Development](packages.md) for the full set of hooks.
+The [example package](../../omega-package/README.md) shows configuration, services, routes, middleware and embedded views in use, with tests from outside the framework. See [Package Development](packages.md) for the full set of hooks.

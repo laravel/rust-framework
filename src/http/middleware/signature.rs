@@ -17,7 +17,7 @@ use crate::http::{Request, Response};
 /// # }
 /// ```
 ///
-/// The error is an [`InvalidSignature`](crate::routing::InvalidSignature),
+/// The error is an [`InvalidSignature`](crate::url::InvalidSignature),
 /// which says whether the link was expired or never valid, so you can
 /// render a page offering a new link for the first.
 #[derive(Debug, Clone, Default)]

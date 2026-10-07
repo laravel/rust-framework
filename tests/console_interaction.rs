@@ -109,7 +109,7 @@ impl Input {
                     prompt = prompt.default(default);
                 }
                 if self.invalid_configuration {
-                    prompt = prompt.searchable();
+                    prompt = prompt.multiline().autocomplete(["valid"]);
                 }
                 let value = prompt.await?;
                 console.line(format!("Accepted {} characters.", value.len()))?;
@@ -155,7 +155,10 @@ impl Activity {
         progress.advance(u64::MAX);
         let position = progress.position();
         assert_eq!(progress.length(), if self.spinner { None } else { Some(3) });
-        progress.set_message("Working...");
+        progress
+            .with_message("Working...")
+            .with_hint("A temporary hint")
+            .with_hint("");
         match self.outcome.as_str() {
             "finish" => progress.finish("Done.")?,
             "cancel" => progress.cancel("Cancelled explicitly.")?,
@@ -273,7 +276,7 @@ async fn defaults_must_pass_validation_and_match_menu_values() {
         .command("input text --default=valid --invalid-configuration -n")
         .await
         .assert_failed()
-        .assert_error_output_contains("search is only available");
+        .assert_error_output_contains("multiline input cannot use autocomplete");
 }
 
 #[tokio::test]

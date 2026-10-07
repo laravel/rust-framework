@@ -21,23 +21,26 @@ This guide follows an application from startup through a request and back out wi
 <a name="creating-the-application"></a>
 ### Creating the Application
 
-Your application begins in `src/app.rs`, with `Application::configure()`. Like PHP Laravel's `bootstrap/app.php`, it describes your application: its config files, service providers, routes, middleware and error handling. The builder collects your choices; services are built later, during boot.
+Your application begins in `src/app.rs`, with `Application::configure()`. Like PHP Laravel's `bootstrap/app.php`, it describes your application: its config files, service providers, routes, middleware and error handling. The builder collects your choices; event listeners are registered during configuration, and services are built later, during boot.
 
 When the application is created, by `try_create()` in your `main` function or `create()` in your tests, Laravel Omega puts it together, in this order:
 
 1. **Configuration.** The environment and the working directory's `.env` file are read into an `Env` value. Every service provider sets its config defaults, then your config files run, so your application has the last word. If any environment variable was invalid, the application stops here, listing them all.
-2. **Services.** With the configuration final, every service provider registers its services.
-3. **Middleware and routes.** Every provider adds its middleware, then your `with_middleware` runs. Every provider adds its routes, then your `with_routing` runs. Both receive the final configuration.
-4. **Checking.** The encryption key is checked, and every route is validated: two routes for the same method and URI, or paths that conflict, stop the application with a list of every problem.
+2. **Events.** Every provider's `events` hook runs, tagged listeners in the `app` crate are discovered automatically, then your `with_events` callbacks run, with the final configuration.
+3. **Services.** Every service provider declares its services, then your `with_services` callbacks run. Services are built later.
+4. **Middleware and routes.** Every provider adds its middleware, then your `with_middleware` runs. Every provider adds its routes, then your `with_routing` runs. Both receive the final configuration.
+5. **Views, logging and exceptions.** Providers configure these systems, with the application's builder callbacks running last in each phase. The encryption key is checked before exception handling is configured.
+6. **Console commands.** Framework commands register first, followed by provider commands, then your `with_commands` callbacks. Command definitions are validated; conflicting names or aliases stop startup.
+7. **Routes are checked.** Two routes for the same method and URI, or paths that conflict, stop the application with a list of every problem.
 
 Because all of this happens when the application is created, it happens in every test, too. A mistake in your routes fails your test suite right away, never in the middle of a request.
 
 <a name="booting"></a>
 ### Booting
 
-Your services are built when the application boots: just before it starts serving, or on the first request a test sends. Each service is built once, in the order its dependencies need, and then every provider's `boot` method runs, with every service built and ready to be wired together.
+Your services are built when the application boots: before any console invocation (including serving, help and listings), or on the first request a test sends. Entering `Application::scope` or resolving a service through the application also boots it. Each service is built once, in the order its dependencies need, then every provider's `boot` method runs, followed by the application's `booted` callbacks.
 
-From then on, requests share the built services. A service that needs mutable state uses its own synchronization.
+From then on, requests and command invocations share the built services. Each gets a fresh context, while the application boots only once. A service that needs mutable state uses its own synchronization.
 
 <a name="handling-a-request"></a>
 ## Handling a Request
@@ -49,13 +52,13 @@ Every request first passes through Laravel Omega's HTTP kernel, which does the w
 
 1. **Trusted proxies.** `X-Forwarded-*` headers are removed unless the request came through a [trusted proxy](middleware.md#trusting-proxies), so clients can't pretend to be on another host, scheme or IP address.
 2. **The request ID and log span.** The request gets its [ID](logging.md#request-ids), and everything that follows runs in a span that tags every log line with it.
-3. **The context.** The request gets its [context](context.md), which helpers such as `laravel::url::route` and `laravel::cookie::get` read.
+3. **The context.** The request gets its [context](context.md), which helpers such as `laravel::url::route` and `laravel::resolve` read.
 4. **Errors and panics.** Failures are [rendered as responses](errors.md), with route boundaries handling errors close to their source. The kernel catches any remaining panics and renders a `500`.
 5. **Services.** The application boots, if it hasn't yet, and the request gets its services.
 
 Requests for the [health route](routing.md#the-health-route) are answered here, once the application has booted, before any middleware runs.
 
-On the way back out, the kernel sends any cookies you queued, returns the request's ID in `X-Request-Id`, and logs a line with the method, path, status and duration.
+On the way back out, the kernel returns the request's ID in `X-Request-Id`, and logs a line with the method, path, status and duration.
 
 <a name="global-middleware-and-routing"></a>
 ### Global Middleware and Routing

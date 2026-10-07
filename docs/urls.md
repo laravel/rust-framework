@@ -3,6 +3,7 @@
 - [Introduction](#introduction)
 - [URLs for Routes](#urls-for-routes)
     - [Route Parameters](#route-parameters)
+    - [Domain Parameters](#domain-parameters)
     - [Your Own Types as Parameters](#your-own-types-as-parameters)
     - [When Linking Fails](#when-linking-fails)
 - [URLs for Paths](#urls-for-paths)
@@ -54,13 +55,44 @@ laravel::url::route(users::show, [("user", "1"), ("tab", "posts")])?;  // "http:
 
 Values are percent-encoded for you.
 
+Omit trailing optional parameters to generate a shorter URL:
+
+```rust
+// route.get("/archive/{year?}/{month?}", archive::show);
+
+laravel::url::route(archive::show, ())?;          // "http://example.com/archive"
+laravel::url::route(archive::show, 2026)?;        // "http://example.com/archive/2026"
+laravel::url::route(archive::show, (2026, 10))?;   // "http://example.com/archive/2026/10"
+```
+
+Optional segments cannot be skipped: supplying only `month` fails because the URL would be read as `year`.
+
+<a name="domain-parameters"></a>
+### Domain Parameters
+
+For a domain route, the route's domain supplies the URL's host:
+
+```rust
+// route.domain("{account}.example.com").group(|route| {
+//     route.get("/users/{user}", users::show);
+// });
+
+laravel::url::route(users::show, [("account", "acme"), ("user", "42")])?;
+// "http://acme.example.com/users/42"
+
+laravel::url::route(users::show, ("acme", 42))?;
+// "http://acme.example.com/users/42"
+```
+
+Positional parameters fill the domain first, then the path. Domain parameters must be supplied explicitly, even while handling a request on that domain, and each value must be a single host label. The scheme and port come from the request, or `APP_URL` in an application scope. Extra named parameters still become query parameters. Redirects, template helpers and signed URLs use the same domain-aware generation.
+
 <a name="your-own-types-as-parameters"></a>
 ### Your Own Types as Parameters
 
 Strings and integers are parameters out of the box. To pass your own types, such as models, implement `RouteParam`:
 
 ```rust
-use laravel::routing::RouteParam;
+use laravel::url::RouteParam;
 
 impl RouteParam for User {
     fn to_route_param(&self) -> String {
@@ -77,7 +109,7 @@ let url = laravel::url::route(users::show, &user)?;
 Generating a route's URL returns a `laravel::Result`, since it can fail:
 
 - when the handler handles no route;
-- when the handler handles routes with different URIs, so there's no telling which one you mean. Give each route its own handler, or make the others [redirect routes](routing.md#redirect-routes);
+- when the handler handles routes with different URIs or domains, so there's no telling which one you mean. Give each route its own handler, or make the others [redirect routes](routing.md#redirect-routes);
 - when a parameter is missing.
 
 In a handler that returns `laravel::Result`, the `?` operator turns a failure into an error response, reported and rendered by the [error handler](errors.md). Debug mode shows the cause; production hides the details.
@@ -174,7 +206,7 @@ Signed URLs are validated against the scheme and host the request was made to. I
 When someone visits a signed URL that has an invalid or expired signature, they receive a `403` response. The error is an `InvalidSignature`, which tells you why: `InvalidSignature::Incorrect` when the URL was changed or never signed, or `InvalidSignature::Expired` when a temporary link's time has passed. To customize the response, such as offering a fresh link when one expired, register a [renderer](errors.md#rendering-errors):
 
 ```rust
-use laravel::routing::InvalidSignature;
+use laravel::url::InvalidSignature;
 
 exceptions.render(|invalid: &InvalidSignature, _request, status| {
     (*invalid == InvalidSignature::Expired).then_some((status, "This link has expired. Please request a new one."))

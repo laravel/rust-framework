@@ -12,7 +12,7 @@
 <a name="introduction"></a>
 ## Introduction
 
-Some of Laravel Omega's most convenient helpers, such as `laravel::url::route`, `laravel::resolve`, `laravel::cookie::get` and `laravel::once`, work without being passed anything. During a request, they read a task-local **context**: the application's routes, services and configuration, plus values for the current work, such as the request's cookies. You can also create a context for work outside HTTP.
+Some of Laravel Omega's most convenient helpers, such as `laravel::url::route`, `laravel::resolve` and `laravel::once`, work without being passed anything. During a request, they read a task-local **context**: the application's routes, services and configuration, plus values for the current work. You can also create a context for work outside HTTP.
 
 ```rust
 pub fn team_url(team: &Team) -> laravel::Result<String> {
@@ -95,7 +95,7 @@ async fn the_current_team_is_found(_app: laravel::Application) {
 }
 ```
 
-Inside a scope, `resolve`, the `url` helpers, the `crypt` helpers and `once` all work. There's no request, so URLs start with your `APP_URL`, and request helpers such as `laravel::cookie::get` aren't available. Each scope memoizes separately, just like each request. Queued jobs and console commands will run in scopes too, once Laravel Omega has them.
+Inside a scope, `resolve`, the `url` helpers, the `crypt` helpers and `once` all work. There's no request, so URLs start with your `APP_URL`. Each scope memoizes separately, just like each request. Queued jobs and console commands will run in scopes too, once Laravel Omega has them.
 
 <a name="spawned-tasks"></a>
 ## Spawned Tasks

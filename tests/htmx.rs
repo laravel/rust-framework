@@ -14,7 +14,7 @@ use laravel::validation::InvalidInput;
 use laravel::view::{Html, View, data, view};
 use laravel::{Application, Redirect};
 
-mod support;
+use crate::support;
 
 use support::{TempDir, WithDir};
 
@@ -96,6 +96,9 @@ fn app(debug: bool) -> WithDir {
                         .with_hx_push_url("false")
                 });
                 route.get("/location", || async { htmx::location("/tasks") });
+                route.get("/location-to-route", || async {
+                    htmx::Location::route(index, ()).map(|location| location.target("#main"))
+                });
                 route.get("/location-options", || async {
                     htmx::location("/tasks").target("#main").swap("outerHTML")
                 });
@@ -289,6 +292,33 @@ async fn response_headers_steer_htmx() {
         .assert_header("hx-refresh", "true")
         .assert_header("hx-trigger-after-settle", "done")
         .assert_hx_trigger("done");
+}
+
+#[tokio::test]
+async fn locations_are_asserted_by_path_url_or_route() {
+    let app = app(false);
+
+    app.get("/location-to-route")
+        .await
+        .assert_hx_location("/tasks")
+        .assert_hx_location("http://localhost/tasks")
+        .assert_hx_location_to_route(index, ());
+    app.get("/location")
+        .await
+        .assert_hx_location("http://localhost/tasks")
+        .assert_hx_location_to_route(index, ());
+}
+
+#[tokio::test]
+#[should_panic(expected = "expected `HX-Location` to load `/elsewhere`, but it's `/tasks`")]
+async fn locations_elsewhere_fail_the_assertion() {
+    app(false).get("/location").await.assert_hx_location("/elsewhere");
+}
+
+#[tokio::test]
+#[should_panic(expected = "expected `HX-Location` to load `/tasks`, but there's none")]
+async fn missing_locations_fail_the_assertion() {
+    app(false).get("/tasks").await.assert_hx_location("/tasks");
 }
 
 #[tokio::test]

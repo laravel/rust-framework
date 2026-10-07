@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::Duration;
 
-use super::{App, Env};
+use super::{App, Env, UnknownValue};
 
 /// Sessions.
 ///
@@ -197,23 +197,6 @@ impl FromStr for SameSite {
             "strict" => Ok(Self::Strict),
             "none" => Ok(Self::None),
             _ => Err(UnknownValue::new(value, "lax, strict, none")),
-        }
-    }
-}
-
-/// A configuration value that isn't one of the known options.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("`{value}` isn't one of: {expected}")]
-pub struct UnknownValue {
-    value: String,
-    expected: &'static str,
-}
-
-impl UnknownValue {
-    pub(crate) fn new(value: &str, expected: &'static str) -> Self {
-        Self {
-            value: value.to_owned(),
-            expected,
         }
     }
 }

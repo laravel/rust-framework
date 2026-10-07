@@ -56,18 +56,13 @@ async fn read_cookie(request: Request) -> String {
     request.cookie("theme").unwrap_or_else(|| "none".to_owned())
 }
 
-async fn queue_cookie() -> &'static str {
-    laravel::cookie::queue(("theme", "dark"));
-    "queued"
+async fn response_cookie() -> Response {
+    Response::new("set").with_cookie(("theme", "dark"))
 }
 
-async fn queue_cookie_then_fail() -> laravel::Result<()> {
-    laravel::cookie::queue(("theme", "dark"));
+async fn cookie_then_fail() -> laravel::Result<Response> {
+    let _response = Response::new("discarded").with_cookie(("theme", "dark"));
     Err(laravel::abort(422))
-}
-
-async fn read_jar() -> String {
-    laravel::cookie::get("theme").unwrap_or_else(|| "none".to_owned())
 }
 
 async fn echo(request: Request) -> Json<serde_json::Value> {
@@ -96,20 +91,18 @@ fn routes(route: &mut Router) {
     });
     route.get("/cookie", set_cookie);
     route.get("/theme", read_cookie);
-    route.get("/queue", queue_cookie);
-    route.get("/queue-then-fail", queue_cookie_then_fail);
-    route.get("/queue-then-panic", || async {
-        laravel::cookie::queue(("theme", "dark"));
+    route.get("/response-cookie", response_cookie);
+    route.get("/cookie-then-fail", cookie_then_fail);
+    route.get("/cookie-then-panic", || async {
+        let _response = Response::new("discarded").with_cookie(("theme", "dark"));
         panic!("the handler failed");
         #[expect(unreachable_code, reason = "the handler's response type")]
         "unreachable"
     });
-    route.get("/jar", read_jar);
-    route.get("/queue-unusual", || async {
-        laravel::cookie::queue(("theme", "dark; café+"));
-        "queued"
+    route.get("/cookie-unusual", || async {
+        Response::new("set").with_cookie(("theme", "dark; café+"))
     });
-    route.get("/forget", || async { laravel::cookie::forget("theme") });
+    route.get("/forget", || async { Response::new("deleted").without_cookie("theme") });
     route.post("/echo", echo);
     route.get("/token", |request: Request| async move {
         Ok::<_, laravel::Error>(request.session()?.token())
@@ -127,7 +120,7 @@ fn app(driver: Driver) -> Application {
         .with_config(move |config, _| configure(config, driver))
         .with_routing(|routing, _| {
             routing.web(routes).api(|route| {
-                route.get("/queue", queue_cookie);
+                route.get("/response-cookie", response_cookie);
                 route.get("/has-session", |request: Request| async move {
                     request.session().is_ok().to_string()
                 });
@@ -210,11 +203,11 @@ async fn a_semicolon_in_the_url_doesnt_end_a_cookie_session() {
 }
 
 #[tokio::test]
-async fn queued_cookies_keep_values_with_semicolons_and_non_ascii_text() {
+async fn response_cookies_keep_values_with_semicolons_and_non_ascii_text() {
     let app = app(Driver::Array);
-    let response = app.get("/queue-unusual").await;
+    let response = app.get("/cookie-unusual").await;
 
-    app.get("/jar")
+    app.get("/theme")
         .with_cookies_from(&response)
         .await
         .assert_see("dark; café+");
@@ -391,7 +384,7 @@ async fn tests_start_sessions_with_values_and_assert_what_they_saved(#[case] dri
 #[should_panic(expected = "the route has no session")]
 async fn session_assertions_need_a_session() {
     app(Driver::Array)
-        .get("/api/queue")
+        .get("/api/response-cookie")
         .await
         .assert_session_missing("anything");
 }
@@ -429,70 +422,110 @@ async fn values_encrypted_for_another_cookie_are_dropped() {
 }
 
 #[tokio::test]
-async fn queued_cookies_are_sent_encrypted() {
+async fn response_cookies_are_sent_encrypted() {
     let app = app(Driver::Array);
-    let theme = app.get("/queue").await.cookie("theme").unwrap();
+    let theme = app.get("/response-cookie").await.cookie("theme").unwrap();
 
     assert_ne!(theme, "dark");
-    app.get("/jar").cookie("theme", &theme).await.assert_see("dark");
+    app.get("/theme").cookie("theme", &theme).await.assert_see("dark");
 }
 
 #[tokio::test]
-async fn queued_cookies_are_sent_with_errors() {
-    let response = app(Driver::Array).get("/queue-then-fail").await;
+async fn cookies_on_discarded_responses_arent_sent_with_errors() {
+    let response = app(Driver::Array).get("/cookie-then-fail").await;
 
     response.assert_unprocessable();
-    assert!(response.cookie("theme").is_some());
+    assert!(response.cookie("theme").is_none());
 }
 
 #[tokio::test]
-async fn queued_cookies_are_sent_encrypted_after_a_panic() {
+async fn cookies_on_discarded_responses_arent_sent_after_a_panic() {
     let app = app(Driver::Array);
-    let response = app.get("/queue-then-panic").await;
+    let response = app.get("/cookie-then-panic").await;
 
     response.assert_server_error();
-    let theme = response.cookie("theme").unwrap();
-    assert_ne!(theme, "dark");
-    app.get("/jar").cookie("theme", &theme).await.assert_see("dark");
+    assert!(response.cookie("theme").is_none());
 }
 
-/// Queues a cookie after the `web` group's middleware have returned.
-struct QueueAfterResponse;
+/// Adds a cookie after the `web` group's middleware have returned.
+struct CookieAfterResponse;
 
-impl Middleware for QueueAfterResponse {
+impl Middleware for CookieAfterResponse {
     async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
         let response = next.run(request).await;
-        laravel::cookie::queue(("theme", "dark"));
-        Ok(response)
+        Ok(response.with_cookie(("theme", "light")).without_cookie("tour"))
     }
 }
 
 #[tokio::test]
-async fn cookies_queued_by_outer_middleware_are_sent_encrypted() {
+async fn cookies_added_by_outer_middleware_are_sent_encrypted() {
     let app = Application::configure()
         .with_env(Env::default())
         .with_config(|config, _| configure(config, Driver::Array))
         .with_routing(|routing, _| {
             routing.web(routes).api(|route| {
-                route.get("/queue", queue_cookie);
+                route.get("/response-cookie", response_cookie);
             });
         })
         .with_middleware(|middleware, _| {
-            middleware.append(QueueAfterResponse);
+            middleware.append(CookieAfterResponse);
         })
         .create();
 
-    let theme = app.get("/show").await.cookie("theme").unwrap();
-    assert_ne!(theme, "dark");
-    app.get("/jar").cookie("theme", &theme).await.assert_see("dark");
+    let theme = app.get("/response-cookie").await.cookie("theme").unwrap();
+    assert_ne!(theme, "light");
+    app.get("/theme").cookie("theme", &theme).await.assert_see("light");
+
+    let saved = remember_taylor(&app).await;
+    app.get("/show")
+        .with_cookies_from(&saved)
+        .await
+        .assert_json(json!({ "name": "Taylor", "status": "Saved!" }));
+    let deleted = saved
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .find(|value| value.starts_with("tour="))
+        .unwrap();
+    assert!(deleted.contains("Max-Age=0"));
 
     // Without the `web` group, cookies are sent as they are.
-    assert_eq!(app.get("/api/queue").await.cookie("theme").as_deref(), Some("dark"));
+    assert_eq!(
+        app.get("/api/response-cookie").await.cookie("theme").as_deref(),
+        Some("light")
+    );
 }
 
 #[tokio::test]
-async fn queued_cookies_are_sent_without_the_web_group() {
-    let response = app(Driver::Array).get("/api/queue").await;
+async fn outer_middleware_respects_cookie_encryption_exceptions() {
+    let app = Application::configure()
+        .with_env(Env::default())
+        .with_config(|config, _| configure(config, Driver::Array))
+        .with_routing(|routing, _| {
+            routing.web(routes);
+        })
+        .with_middleware(|middleware, _| {
+            middleware.replace(laravel::cookie::EncryptCookies::except(["theme"]));
+            middleware.append(CookieAfterResponse);
+        })
+        .create();
+    let response = app.get("/response-cookie").await;
+    assert_eq!(response.cookie("theme").as_deref(), Some("light"));
+    assert_eq!(
+        response
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .filter(|value| value.to_str().is_ok_and(|value| value.starts_with("theme=")))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn response_cookies_are_sent_without_the_web_group() {
+    let response = app(Driver::Array).get("/api/response-cookie").await;
 
     assert_eq!(response.cookie("theme").as_deref(), Some("dark"));
 }
@@ -633,7 +666,10 @@ async fn excepted_cookies_are_sent_as_they_are() {
         })
         .create();
 
-    assert_eq!(app.get("/queue").await.cookie("theme").as_deref(), Some("dark"));
+    assert_eq!(
+        app.get("/response-cookie").await.cookie("theme").as_deref(),
+        Some("dark")
+    );
     app.get("/theme").cookie("theme", "light").await.assert_see("light");
 }
 
@@ -642,8 +678,8 @@ async fn only_routed_pages_are_remembered_as_previous() {
     let app = app(Driver::Array);
 
     for request in [
-        app.get("/jar").header("x-requested-with", "XMLHttpRequest"),
-        app.get("/jar").header("purpose", "prefetch"),
+        app.get("/theme").header("x-requested-with", "XMLHttpRequest"),
+        app.get("/theme").header("purpose", "prefetch"),
         app.post("/echo"),
         app.get("/no-such-page"),
     ] {

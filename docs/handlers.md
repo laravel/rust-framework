@@ -29,7 +29,7 @@ pub async fn index(inertia: Inertia, users: Inject<Users>) -> Response {
     inertia.render("Users/Index", props! { "users" => users.all().await })
 }
 
-pub async fn show(inertia: Inertia, users: Inject<Users>, Path(id): Path<u64>) -> laravel::Result<Response> {
+pub async fn show(inertia: Inertia, users: Inject<Users>, Params(id): Params<u64>) -> laravel::Result<Response> {
     let user = users.find(id).await?.or_abort(404)?;
 
     Ok(inertia.render("Users/Show", props! { "user" => user }))
@@ -77,7 +77,7 @@ A handler asks for what it needs through its arguments, which are extractors. La
 | `Inject<T>` | A [service](container.md) from the container. |
 | `Section<T>` | A [config section](configuration.md#your-own-config-sections) of your own. |
 | `Inertia` | [Inertia](inertia.md), to render pages. |
-| `Path<T>` | The [route parameters](routing.md#route-parameters). |
+| `Params<T>` | The [route parameters](routing.md#route-parameters). |
 | `Json<T>` | A JSON body, deserialized into `T`. |
 
 Any Axum extractor works, too, and so does any type of your own that implements Axum's `FromRequestParts` or `FromRequest`.

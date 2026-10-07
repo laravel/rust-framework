@@ -15,6 +15,7 @@ use serde::Serialize;
 use tower_http::services::ServeDir;
 
 use super::assets::{Assets, ServeAssets};
+use super::domain::Domain;
 use super::handler::{HandlerId, RouteHandler};
 use super::router::{ANY, Route, method_filter};
 use super::url::{Params, encode_segment};
@@ -32,7 +33,7 @@ pub(crate) enum Group {
 }
 
 /// The route that matched the current request, available to middleware
-/// and handlers through [`Request::route`](crate::Request::route).
+/// and handlers through [`Request::current_route`](crate::Request::current_route).
 #[derive(Debug, Clone)]
 pub struct CurrentRoute {
     route: Arc<RouteIdentity>,
@@ -45,6 +46,7 @@ struct RouteIdentity {
     handler_type: Option<TypeId>,
     handler: String,
     uri: String,
+    domain: Option<String>,
     group: Option<Group>,
 }
 
@@ -65,6 +67,19 @@ impl CurrentRoute {
     /// The URI pattern, such as `/users/{user}`.
     pub fn uri(&self) -> &str {
         &self.route.uri
+    }
+
+    /// The domain pattern, if this route is restricted to a host.
+    ///
+    /// ```
+    /// use laravel::Request;
+    ///
+    /// async fn show(request: Request) -> String {
+    ///     request.current_route().and_then(|route| route.domain()).unwrap_or("any host").to_owned()
+    /// }
+    /// ```
+    pub fn domain(&self) -> Option<&str> {
+        self.route.domain.as_deref()
     }
 
     /// A parameter value.
@@ -93,6 +108,8 @@ pub struct RouteInfo {
     pub methods: Vec<String>,
     /// The URI pattern.
     pub uri: String,
+    /// The domain pattern, or `None` for routes on any host.
+    pub domain: Option<String>,
     /// The path of the handler, such as `app::http::handlers::users::show`.
     pub handler: String,
     /// The type names of the route's middleware, outermost first.
@@ -136,16 +153,16 @@ impl RouteTable {
         self.handlers.get(&handler).into_iter().flatten().copied()
     }
 
-    /// The path of the route a handler handles, with its parameters filled in.
-    pub(crate) fn path(&self, handler: HandlerId, params: Params) -> Result<String> {
-        self.handler_path(handler.type_id, handler.name, params)
+    /// The destination of the route a handler handles, with its parameters filled in.
+    pub(crate) fn destination(&self, handler: HandlerId, params: Params, root: &str) -> Result<Destination> {
+        self.handler_destination(handler.type_id, handler.name, params, root)
     }
 
-    /// The path of the route whose handler's path ends with `name`, such as
+    /// The destination of the route whose handler's path ends with `name`, such as
     /// `posts::show` for `app::http::handlers::posts::show`: how templates,
     /// which can't name a handler, link to its route.
     #[cfg(feature = "minijinja")]
-    pub(crate) fn path_named(&self, name: &str, params: Params) -> Result<String> {
+    pub(crate) fn destination_named(&self, name: &str, params: Params, root: &str) -> Result<Destination> {
         let ends_with = |handler: &str, name: &str| {
             handler == name || handler.strip_suffix(name).is_some_and(|parent| parent.ends_with("::"))
         };
@@ -161,7 +178,7 @@ impl RouteTable {
             .filter(|(handler, _)| ends_with(handler, name))
             .collect();
         match matches.as_slice() {
-            [(handler, type_id)] => self.handler_path(*type_id, handler, params),
+            [(handler, type_id)] => self.handler_destination(*type_id, handler, params, root),
             [] => {
                 let last = name.rsplit("::").next().unwrap_or(name);
                 let similar: Vec<String> = handlers
@@ -194,40 +211,66 @@ impl RouteTable {
         }
     }
 
-    fn handler_path(&self, handler: TypeId, handler_name: &str, params: Params) -> Result<String> {
-        let mut uris: Vec<&str> = self
+    fn handler_destination(
+        &self,
+        handler: TypeId,
+        handler_name: &str,
+        mut params: Params,
+        root: &str,
+    ) -> Result<Destination> {
+        let mut destinations: Vec<_> = self
             .indexes(handler)
-            .map(|index| self.routes[index].uri.as_str())
+            .map(|index| (&self.routes[index].uri, &self.routes[index].domain))
             .collect();
-        uris.sort_unstable();
-        uris.dedup();
+        destinations.sort_unstable();
+        destinations.dedup();
 
-        let uri = match uris.as_slice() {
-            [uri] => *uri,
-            [] => {
-                return Err(Error::msg(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("`{handler_name}` doesn't handle any route"),
-                ));
-            }
+        let (uri, domain) = match destinations.as_slice() {
+            [(uri, domain)] => (*uri, *domain),
+            [] => return Err(Error::msg(500, format!("`{handler_name}` doesn't handle any route"))),
             _ => {
                 return Err(Error::msg(
-                    StatusCode::INTERNAL_SERVER_ERROR,
+                    500,
                     format!(
                         "`{handler_name}` handles more than one route ({}): give each its own handler, \
-                         or make the others redirects with `route.redirect(..)`",
-                        uris.join(", ")
+                 or make the others redirects with `route.redirect(..)`",
+                        destinations
+                            .iter()
+                            .map(|(uri, domain)| match domain {
+                                Some(domain) => format!("{domain}{uri}"),
+                                None => (*uri).clone(),
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ")
                     ),
                 ));
             }
         };
+        let root = match domain {
+            Some(pattern) => Domain::parse(pattern)
+                .map_err(|error| Error::msg(500, error))?
+                .root(root, &mut params)?,
+            None => root.to_owned(),
+        };
+        let path = fill(uri, params)
+            .map_err(|param| Error::msg(500, format!("Missing parameter `{param}` for `{handler_name}` ({uri})")))?;
+        Ok(Destination { root, path })
+    }
+}
 
-        fill(uri, params).map_err(|param| {
-            Error::msg(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Missing parameter `{param}` for `{handler_name}` ({uri})"),
-            )
-        })
+#[derive(Debug)]
+pub(crate) struct Destination {
+    pub(crate) root: String,
+    pub(crate) path: String,
+}
+
+impl Destination {
+    /// The absolute URL, without the root path's slash, as `url::to("/")`
+    /// and PHP Laravel's `route()` give it: `http://localhost`, or
+    /// `http://localhost?page=2`.
+    pub(crate) fn url(self) -> String {
+        let path = self.path.strip_prefix('/').filter(|rest| rest.is_empty() || rest.starts_with('?'));
+        format!("{}{}", self.root, path.unwrap_or(&self.path))
     }
 }
 
@@ -238,32 +281,35 @@ impl RouteTable {
 ///
 /// Fails with the name of the first parameter without a value.
 pub(crate) fn fill(uri: &str, params: Params) -> std::result::Result<String, &str> {
-    let Params {
-        mut positional,
-        mut named,
-    } = params;
-    positional.reverse();
-
+    let mut params = params;
     let mut path = String::new();
+    let mut omitted = None;
 
     for segment in uri.split('/').filter(|segment| !segment.is_empty()) {
         let Segment { text, parameter } = Segment::parse(segment);
-        path.push('/');
-        path.push_str(&text);
-
         let Some(parameter) = parameter else {
+            path.push('/');
+            path.push_str(&text);
             continue;
         };
-        let (name, wildcard) = match parameter.strip_prefix('*') {
-            Some(name) => (name, true),
-            None => (parameter, false),
-        };
-
-        let value = match named.iter().position(|(key, _)| key == name) {
-            Some(index) => named.remove(index).1,
-            None => positional.pop().ok_or(name)?,
-        };
-
+        let (parameter, optional) = parameter
+            .strip_suffix('?')
+            .map_or((parameter, false), |name| (name, true));
+        let (name, wildcard) = parameter
+            .strip_prefix('*')
+            .map_or((parameter, false), |name| (name, true));
+        let value = params.take(name);
+        if optional && (value.is_none() || value.as_deref() == Some("")) {
+            omitted.get_or_insert(name);
+            continue;
+        }
+        // An omitted segment cannot be skipped: `/a/{b?}/{c?}` cannot link to `c` alone.
+        if let Some(name) = omitted {
+            return Err(name);
+        }
+        let value = value.ok_or(name)?;
+        path.push('/');
+        path.push_str(&text);
         if wildcard {
             path.push_str(&value.split('/').map(encode_segment).collect::<Vec<_>>().join("/"));
         } else {
@@ -275,9 +321,9 @@ pub(crate) fn fill(uri: &str, params: Params) -> std::result::Result<String, &st
         path.push('/');
     }
 
-    if !named.is_empty() {
+    if !params.named.is_empty() {
         path.push('?');
-        path.push_str(&serde_urlencoded::to_string(&named).unwrap_or_default());
+        path.push_str(&serde_urlencoded::to_string(&params.named).unwrap_or_default());
     }
 
     Ok(path)
@@ -298,7 +344,7 @@ pub(crate) fn redirect_destination(destination: &str, params: &[(String, String)
             destination.split('/').any(|segment| {
                 Segment::parse(segment)
                     .parameter
-                    .is_some_and(|parameter| parameter.trim_start_matches('*') == name)
+                    .is_some_and(|parameter| parameter.trim_start_matches('*').trim_end_matches('?') == name)
             })
         })
         .cloned()
@@ -317,13 +363,13 @@ pub(crate) fn redirect_destination(destination: &str, params: &[(String, String)
 /// A segment of a route's URI, in the router's syntax: static text, with
 /// `{{` and `}}` for braces, then perhaps a parameter, which runs to the
 /// segment's end: `{user}`, `user-{id}`, or the wildcard `{*path}`.
-struct Segment<'a> {
+pub(super) struct Segment<'a> {
     text: String,
-    parameter: Option<&'a str>,
+    pub(super) parameter: Option<&'a str>,
 }
 
 impl<'a> Segment<'a> {
-    fn parse(segment: &'a str) -> Self {
+    pub(super) fn parse(segment: &'a str) -> Self {
         let mut text = String::new();
         let mut characters = segment.char_indices().peekable();
 
@@ -344,10 +390,18 @@ impl<'a> Segment<'a> {
 }
 
 /// The routes of the application's route files.
+#[derive(Default)]
 pub(crate) struct RouteFiles {
     pub(crate) routes: Vec<(Option<Group>, Route)>,
     /// Fallback routes, at `{prefix}/{fallback}`, in the order they were added.
     pub(crate) fallbacks: Vec<(Option<Group>, Route)>,
+}
+
+#[derive(Default)]
+struct DomainRoutes {
+    files: RouteFiles,
+    orders: Vec<usize>,
+    fallback_orders: Vec<usize>,
 }
 
 /// Validate the routes and compile them into an Axum router.
@@ -358,22 +412,20 @@ pub(crate) fn compile(
     public_path: &Path,
     assets: Arc<Assets>,
 ) -> std::result::Result<(axum::Router, RouteTable), Vec<String>> {
-    validate(&files.routes)?;
-
+    let mut problems = Vec::new();
+    let mut partitions: IndexMap<Option<String>, DomainRoutes> = IndexMap::new();
+    let mut table = RouteTable::default();
     let group_middleware = |group: Option<Group>| match group {
         Some(Group::Web) => middleware.web.clone(),
         Some(Group::Api) => middleware.api.clone(),
         None => MiddlewareGroup::new(),
     };
-
-    let mut table = RouteTable::default();
-    let mut by_uri: IndexMap<String, MethodRouter> = IndexMap::new();
-
-    for (group, route) in files.routes {
+    let mut record = |group: Option<Group>, route: &Route| {
         let group_middleware = group_middleware(group).without(&route.excluded);
         let info = RouteInfo {
             methods: method_names(&route.methods),
             uri: route.uri.clone(),
+            domain: route.domain.clone(),
             handler: route.handler_name.clone(),
             middleware: group_middleware
                 .names()
@@ -381,18 +433,134 @@ pub(crate) fn compile(
                 .map(str::to_owned)
                 .collect(),
         };
-
         if let Some(handler) = route.handler_type {
             table.handlers.entry(handler).or_default().push(table.routes.len());
         }
         table.routes.push(info);
+    };
+    for (order, (group, route)) in files.routes.into_iter().enumerate() {
+        record(group, &route);
+        let partition = partitions.entry(route.domain.clone()).or_default();
+        partition.files.routes.push((group, route));
+        partition.orders.push(order);
+    }
+    let mut fallbacks = IndexMap::new();
+    for (group, route) in files.fallbacks {
+        fallbacks.insert((route.domain.clone(), route.uri.clone()), (group, route));
+    }
+    for (order, (_, (group, route))) in fallbacks.into_iter().enumerate() {
+        record(group, &route);
+        let partition = partitions.entry(route.domain.clone()).or_default();
+        partition.files.fallbacks.push((group, route));
+        partition.fallback_orders.push(order);
+    }
 
+    let mut compiled = Vec::new();
+    for (pattern, partition) in partitions {
+        let DomainRoutes {
+            files,
+            orders,
+            fallback_orders,
+        } = partition;
+        let domain = match pattern.as_deref().map(Domain::parse).transpose() {
+            Ok(domain) => domain,
+            Err(error) => {
+                problems.push(format!("domain `{}`: {error}", pattern.as_deref().unwrap_or_default()));
+                continue;
+            }
+        };
+        let mut validation = validate(&files.routes, domain.as_ref()).err().unwrap_or_default();
+        validation.extend(validate(&files.fallbacks, domain.as_ref()).err().unwrap_or_default());
+        if !validation.is_empty() {
+            problems.extend(validation);
+            continue;
+        }
+        let mut methods_by_path: IndexMap<String, Vec<(Method, usize)>> = IndexMap::new();
+        for ((_, route), order) in files.routes.iter().zip(orders) {
+            for uri in super::pattern::paths(&route.uri).expect("validated route") {
+                methods_by_path
+                    .entry(uri)
+                    .or_default()
+                    .extend(route.methods.iter().cloned().map(|method| (method, order)));
+            }
+        }
+        let mut paths = matchit::Router::new();
+        for (uri, methods) in methods_by_path {
+            paths.insert(uri, methods).expect("validated route");
+        }
+        let mut fallbacks = matchit::Router::new();
+        let mut root_fallback = None;
+        let mut fallback_problems = Vec::new();
+        for ((_, route), order) in files.fallbacks.iter().zip(fallback_orders) {
+            match super::pattern::fallback_paths(&route.uri) {
+                Ok(paths) => {
+                    if paths.is_empty() {
+                        root_fallback = Some(order);
+                    }
+                    for path in paths {
+                        if let Err(error) = fallbacks.insert(path, order) {
+                            fallback_problems.push(format!("fallback `{}` can't be registered: {error}", route.uri));
+                        }
+                    }
+                }
+                Err(error) => fallback_problems.push(format!("fallback `{}`: {error}", route.uri)),
+            }
+        }
+        if !fallback_problems.is_empty() {
+            problems.extend(fallback_problems);
+            continue;
+        }
+        let router = compile_paths(files, middleware, boundary, public_path, Arc::clone(&assets));
+        compiled.push(super::dispatch::HostRoutes {
+            domain,
+            paths,
+            fallbacks,
+            root_fallback,
+            router,
+        });
+    }
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+    // The generic router also owns the final file/404 fallback when no domain applies.
+    if compiled.iter().all(|routes| routes.domain.is_some()) {
+        let router = compile_paths(RouteFiles::default(), middleware, boundary, public_path, assets);
+        compiled.push(super::dispatch::HostRoutes {
+            domain: None,
+            paths: matchit::Router::new(),
+            fallbacks: matchit::Router::new(),
+            root_fallback: None,
+            router,
+        });
+    }
+    Ok((super::dispatch::router(compiled), table))
+}
+
+fn compile_paths(
+    files: RouteFiles,
+    middleware: &MiddlewareConfig,
+    boundary: &ResponseBoundary,
+    public_path: &Path,
+    assets: Arc<Assets>,
+) -> axum::Router {
+    let group_middleware = |group: Option<Group>| match group {
+        Some(Group::Web) => middleware.web.clone(),
+        Some(Group::Api) => middleware.api.clone(),
+        None => MiddlewareGroup::new(),
+    };
+
+    let mut by_uri: IndexMap<String, MethodRouter> = IndexMap::new();
+
+    for (group, route) in files.routes {
+        let group_middleware = group_middleware(group).without(&route.excluded);
         let uri = route.uri.clone();
         let compiled = compile_route(route, group, &group_middleware, boundary);
 
         // Routes for other methods on the same URI share one method router.
-        let method_router = by_uri.entry(uri).or_default();
-        *method_router = std::mem::take(method_router).merge(compiled);
+        for uri in super::pattern::paths(&uri).expect("validated route") {
+            let method_router = by_uri.entry(uri).or_default();
+            *method_router = std::mem::take(method_router).merge(compiled.clone());
+        }
     }
 
     let mut router = axum::Router::new();
@@ -419,17 +587,6 @@ pub(crate) fn compile(
     let mut root_fallback = None;
     for (prefix, (group, route)) in fallbacks {
         let group_middleware = group_middleware(group).without(&route.excluded);
-        table.routes.push(RouteInfo {
-            methods: method_names(&route.methods),
-            uri: route.uri.clone(),
-            handler: route.handler_name.clone(),
-            middleware: group_middleware
-                .names()
-                .chain(route.middleware.names())
-                .map(str::to_owned)
-                .collect(),
-        });
-
         let compiled = compile_route(route, group, &group_middleware, boundary);
         if prefix.is_empty() {
             root_fallback = Some(compiled);
@@ -442,7 +599,7 @@ pub(crate) fn compile(
     let fallback =
         fallback.fallback_service(root_fallback.unwrap_or_else(|| axum::routing::get(not_found).fallback(not_found)));
 
-    let router = router
+    router
         .fallback_service(
             ServeDir::new(public_path)
                 .call_fallback_on_method_not_allowed(true)
@@ -456,9 +613,7 @@ pub(crate) fn compile(
             } else {
                 abort(405).into_response()
             }
-        });
-
-    Ok((router, table))
+        })
 }
 
 async fn not_found() -> Error {
@@ -478,6 +633,7 @@ fn compile_route(
         handler_type: route.handler_type,
         handler: route.handler_name,
         uri: route.uri,
+        domain: route.domain,
         group,
     });
 
@@ -505,7 +661,7 @@ fn compile_route(
 
                 async move {
                     let (mut parts, body) = request.into_parts();
-                    let params = RawPathParams::from_request_parts(&mut parts, &())
+                    let mut params: Vec<_> = RawPathParams::from_request_parts(&mut parts, &())
                         .await
                         .map(|params| {
                             params
@@ -515,6 +671,13 @@ fn compile_route(
                         })
                         .unwrap_or_default();
 
+                    if let Some(super::dispatch::DomainParams(domain)) =
+                        parts.extensions.remove::<super::dispatch::DomainParams>()
+                    {
+                        let mut combined = domain;
+                        combined.append(&mut params);
+                        params = combined;
+                    }
                     tracing::Span::current().record("route", route.uri.as_str());
                     parts.extensions.insert(CurrentRoute { route, params });
                     if let Some(body_limit) = body_limit {
@@ -529,42 +692,60 @@ fn compile_route(
 
 /// Check every route up front, collecting all problems with clear messages,
 /// instead of failing on the first one deep inside the router.
-fn validate(routes: &[(Option<Group>, Route)]) -> std::result::Result<(), Vec<String>> {
+fn validate(routes: &[(Option<Group>, Route)], domain: Option<&Domain>) -> std::result::Result<(), Vec<String>> {
     let mut problems = Vec::new();
     let mut matcher = matchit::Router::new();
-    let mut methods_by_uri: IndexMap<&str, Vec<(&Method, &str)>> = IndexMap::new();
+    let mut methods_by_uri: IndexMap<String, Vec<(&Method, &str)>> = IndexMap::new();
 
     for (_, route) in routes {
-        if route.uri.contains('?') {
-            problems.push(format!("`{}`: optional parameters aren't supported yet", route.uri));
-            continue;
+        let paths = match super::pattern::paths(&route.uri) {
+            Ok(paths) => paths,
+            Err(error) => {
+                problems.push(format!("`{}`: {error}", route.uri));
+                continue;
+            }
+        };
+        if let Some(domain) = domain {
+            let path_names = route
+                .uri
+                .split('/')
+                .filter_map(|segment| Segment::parse(segment).parameter)
+                .map(|name| name.trim_start_matches('*').trim_end_matches('?'))
+                .collect::<Vec<_>>();
+            for name in domain.parameters().filter(|name| path_names.contains(name)) {
+                problems.push(format!(
+                    "`{}`: parameter `{name}` appears in both the domain and path",
+                    route.uri
+                ));
+            }
         }
-
         if method_filter(&route.methods).is_none() {
             problems.push(unroutable_methods(route));
             continue;
         }
 
-        let seen = methods_by_uri.entry(&route.uri).or_default();
+        for uri in paths {
+            let seen = methods_by_uri.entry(uri.clone()).or_default();
 
-        if seen.is_empty()
-            && let Err(error) = matcher.insert(route.uri.as_str(), ())
-        {
-            problems.push(format!(
-                "`{}` ({}) can't be registered: {error}",
-                route.uri, route.handler_name
-            ));
-        }
-
-        for method in &route.methods {
-            if let Some((_, other)) = seen.iter().find(|(seen, _)| *seen == method) {
+            if seen.is_empty()
+                && let Err(error) = matcher.insert(uri.clone(), ())
+            {
                 problems.push(format!(
-                    "`{method} {}` is registered twice: by {other} and by {}",
+                    "`{}` ({}) can't be registered: {error}",
                     route.uri, route.handler_name
                 ));
             }
+
+            for method in &route.methods {
+                if let Some((_, other)) = seen.iter().find(|(seen, _)| *seen == method) {
+                    problems.push(format!(
+                        "`{method} {}` is registered twice: by {other} and by {}",
+                        route.uri, route.handler_name
+                    ));
+                }
+            }
+            seen.extend(route.methods.iter().map(|method| (method, route.handler_name.as_str())));
         }
-        seen.extend(route.methods.iter().map(|method| (method, route.handler_name.as_str())));
     }
 
     if problems.is_empty() { Ok(()) } else { Err(problems) }
@@ -647,6 +828,7 @@ mod tests {
         table.routes.push(RouteInfo {
             methods: vec!["GET".into()],
             uri: "/users/{user}".to_owned(),
+            domain: None,
             handler: "users::show".to_owned(),
             middleware: Vec::new(),
         });
@@ -657,7 +839,10 @@ mod tests {
         table.handlers.insert(show.type_id, vec![0]);
 
         assert_eq!(
-            table.path(show, params(&[], &[])).unwrap_err().to_string(),
+            table
+                .destination(show, params(&[], &[]), "http://localhost")
+                .unwrap_err()
+                .to_string(),
             "Missing parameter `user` for `users::show` (/users/{user})"
         );
     }

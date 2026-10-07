@@ -17,7 +17,7 @@ use laravel::testing::MakesHttpRequests;
 use laravel::view::{Html, data, view};
 use serde_json::json;
 
-mod support;
+use crate::support;
 
 use support::{TempDir, WithDir};
 

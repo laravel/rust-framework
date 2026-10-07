@@ -9,7 +9,10 @@ use serde_json::{Map, Value};
 
 use super::headers;
 use crate::http::response_headers::{HeaderTarget, PendingHeaders, header_methods, pending_headers};
+use crate::error::Result;
 use crate::http::{HttpResponse, Response};
+use crate::routing::RouteHandler;
+use crate::url::RouteParams;
 
 /// When the browser triggers an event.
 #[derive(Debug, Clone, Copy)]
@@ -142,6 +145,36 @@ pending_headers!(Location);
 
 impl Location {
     header_methods!();
+
+    /// Load the route a handler handles, as [`Redirect::route`](crate::Redirect::route)
+    /// redirects to it:
+    ///
+    /// ```no_run
+    /// use laravel::htmx;
+    ///
+    /// # mod tasks { pub async fn show() {} }
+    /// async fn store() -> laravel::Result<htmx::Location> {
+    ///     // ...
+    ///     Ok(htmx::Location::route(tasks::show, 1)?.target("#main"))
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`route`](crate::url::route) does: when the handler handles
+    /// no route, or routes with different URIs, or when a parameter is
+    /// missing.
+    ///
+    /// # Panics
+    ///
+    /// Panics outside of the application: see [`Context`](crate::context::Context).
+    #[track_caller]
+    pub fn route<H, T>(handler: H, parameters: impl RouteParams) -> Result<Self>
+    where
+        H: RouteHandler<T>,
+    {
+        crate::url::route(handler, parameters).map(location)
+    }
 
     /// Swap the page into this element, by CSS selector, rather than the
     /// `<body>`.

@@ -40,13 +40,13 @@ Add htmx to your pages, with its [head-support](https://htmx.org/extensions/head
         <script src="https://unpkg.com/htmx-ext-head-support@2"></script>
         {% block head %}{% endblock %}
     </head>
-    <body hx-boost="true" hx-ext="head-support">
+    <body hx-ext="head-support">
         {% block content %}{% endblock %}
     </body>
 </html>
 ```
 
-`hx-boost` makes your links and forms load the next page with htmx, without a full page load, and the extension keeps the `<head>` in step, as [described below](#keeping-the-head-up-to-date).
+When htmx loads a whole page, such as for an [`htmx::location`](#redirects), the extension keeps the `<head>` in step, as [described below](#keeping-the-head-up-to-date).
 
 `htmx_config()` renders htmx's `<meta name="htmx-config">` tag, and a small script, setting htmx up to:
 
@@ -169,7 +169,13 @@ pub async fn store(request: Request) -> laravel::Result<htmx::Location> {
 }
 ```
 
-A boosted page loaded this way is the whole page, so [keep the head up to date](#keeping-the-head-up-to-date), and choose [fragments](#fragments) by target, which it doesn't have.
+To load a route, use `htmx::Location::route`, as with `Redirect::route`:
+
+```rust
+Ok(htmx::Location::route(tasks::show, task.id)?.target("#main"))
+```
+
+A page loaded this way is the whole page, so [keep the head up to date](#keeping-the-head-up-to-date), and choose [fragments](#fragments) by target, which it doesn't have.
 
 <a name="response-headers"></a>
 ## Response Headers
@@ -368,7 +374,7 @@ app.post("/tasks")
     .assert_hx_redirect_to_route(tasks::index, ());
 ```
 
-A redirect after an htmx request reaches it as [`HX-Redirect`](#redirects), so assert it with `assert_hx_redirect_to_route` or `assert_hx_redirect`, where a request without htmx uses `assert_redirect_to_route` or `assert_redirect_to`.
+A redirect after an htmx request reaches it as [`HX-Redirect`](#redirects), so assert it with `assert_hx_redirect_to_route` or `assert_hx_redirect`, where a request without htmx uses `assert_redirect_to_route` or `assert_redirect_to`. Assert an [`htmx::location`](#redirects) with `assert_hx_location_to_route` or `assert_hx_location`.
 
 | Request | |
 | --- | --- |
@@ -382,5 +388,6 @@ A redirect after an htmx request reaches it as [`HX-Redirect`](#redirects), so a
 | `assert_fragment_is(block)` | That the view rendered only the block. |
 | `assert_hx_redirect(path)` | That htmx is told to navigate to the path or URL, with `HX-Redirect`. A path is at the request's own scheme and host. |
 | `assert_hx_redirect_to_route(handler, params)` | That htmx is told to navigate to the route a handler handles. |
-| `assert_hx_location(path)` | That htmx is told to load the path, with `HX-Location`. |
+| `assert_hx_location(path)` | That htmx is told to load the path or URL, with `HX-Location`. A path is at the request's own scheme and host. |
+| `assert_hx_location_to_route(handler, params)` | That htmx is told to load the route a handler handles, with `HX-Location`. |
 | `assert_hx_trigger(event)` | That htmx is told to trigger the event. |

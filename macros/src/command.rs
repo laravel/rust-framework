@@ -43,6 +43,7 @@ pub(crate) fn expand(implementation: ItemImpl) -> syn::Result<TokenStream> {
     }
 
     let mut console = false;
+    let mut application = false;
     let mut resolve = Vec::new();
     let mut arguments = Vec::new();
     for (index, argument) in signature.inputs.iter().skip(1).enumerate() {
@@ -59,6 +60,15 @@ pub(crate) fn expand(implementation: ItemImpl) -> syn::Result<TokenStream> {
             }
             console = true;
             arguments.push(quote! { __laravel_console });
+        } else if is_application(ty) {
+            if application {
+                return Err(syn::Error::new_spanned(
+                    argument,
+                    "`handle` takes at most one `&Application`",
+                ));
+            }
+            application = true;
+            arguments.push(quote! { __laravel_application });
         } else {
             let name = format_ident!("__laravel_dependency_{index}");
             resolve.push(quote! {
@@ -79,7 +89,11 @@ pub(crate) fn expand(implementation: ItemImpl) -> syn::Result<TokenStream> {
 
         #(#conditions)*
         impl ::laravel::console::Command for #ty {
-            async fn handle(self, __laravel_console: &mut ::laravel::console::Console) -> ::laravel::Result<u8> {
+            async fn handle(
+                self,
+                __laravel_application: &::laravel::Application,
+                __laravel_console: &mut ::laravel::console::Console,
+            ) -> ::laravel::Result<u8> {
                 #(#resolve)*
                 ::laravel::console::CommandResult::into_result(
                     <#ty>::handle(self, #(#arguments),*).await
@@ -92,6 +106,11 @@ pub(crate) fn expand(implementation: ItemImpl) -> syn::Result<TokenStream> {
 fn is_console(ty: &Type) -> bool {
     matches!(ty, Type::Reference(reference) if reference.mutability.is_some()
         && matches!(&*reference.elem, Type::Path(path) if path.path.segments.last().is_some_and(|segment| segment.ident == "Console")))
+}
+
+fn is_application(ty: &Type) -> bool {
+    matches!(ty, Type::Reference(reference) if reference.mutability.is_none()
+        && matches!(&*reference.elem, Type::Path(path) if path.path.segments.last().is_some_and(|segment| segment.ident == "Application")))
 }
 
 #[cfg(test)]
@@ -110,6 +129,10 @@ mod tests {
             ),
             (
                 "impl Example { async fn handle(self, a: &mut Console, b: &mut Console) {} }",
+                "at most one",
+            ),
+            (
+                "impl Example { async fn handle(self, a: &Application, b: &Application) {} }",
                 "at most one",
             ),
         ] {
