@@ -87,6 +87,13 @@ axum = { version = "0.8", features = ["multipart"] }
 rstest = { version = "0.26", default-features = false }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 
+# Line tables keep backtraces readable at a fraction of full debug info; dependencies need none.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [lints.clippy]
 all = { level = "warn", priority = -1 }
 format_collect = "warn"

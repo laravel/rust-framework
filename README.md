@@ -49,3 +49,27 @@ cargo test
 cargo test --no-default-features
 cargo clippy --all-targets -- -D warnings
 ```
+
+### Supported Rust versions
+
+Laravel Omega supports Rust 1.91 and later. Install the toolchains once, then check them all:
+
+```bash
+for minor in $(seq 91 99); do rustup toolchain install 1.$minor --profile minimal; done
+cargo install cargo-sweep --locked
+
+scripts/msrv.sh          # cargo test on 1.91 and 1.99, cargo check on the versions between
+scripts/msrv.sh --full   # cargo test on every version
+```
+
+The script reports which toolchains failed and exits non-zero. Edit `FIRST` and `LAST` at the top of
+[`scripts/msrv.sh`](scripts/msrv.sh) to change the range.
+
+Every toolchain shares `target/msrv`, built without debug info. Before each run the script stamps the directory, and
+afterwards `cargo sweep` removes whatever the run did not use, so dependencies stay cached while the directory stops
+growing. It refuses to start with less than 10G free (`MSRV_MIN_FREE_GB`). To reclaim the space entirely, run
+`rm -rf target/msrv`; `cargo clean` also removes it, along with the rest of `target`.
+
+Keep local testing clean. Test every toolchain through `scripts/msrv.sh` rather than setting a new `CARGO_TARGET_DIR`
+under `/tmp` for each experiment: a target directory per toolchain and per experiment is how builds once grew to over
+200G. Use one target directory, let the script sweep it, and delete any scratch directory you do create when you finish.
