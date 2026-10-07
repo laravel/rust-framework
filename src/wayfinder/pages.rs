@@ -8,14 +8,14 @@
 //! runs render the same pages, so they learn the types too, in each test
 //! binary's own process: the records are how they meet.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
 use std::time::SystemTime;
 
 use ::inertia::typescript::{PageShape, PropShape};
+use anyhow::Context as _;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -55,7 +55,11 @@ impl Recorder {
     /// A failure is logged: learning types never fails a request.
     pub(crate) fn record(&self, page: &PageShape) {
         if let Err(error) = self.try_record(page) {
-            tracing::warn!("The types of page `{}` couldn't be recorded: {error:#}", page.component);
+            tracing::warn!(
+                component = page.component,
+                error = format!("{error:#}"),
+                "a page's types couldn't be recorded"
+            );
         }
     }
 
@@ -63,27 +67,18 @@ impl Recorder {
         let record = Record::render(page, self.handler.clone())?;
         let contents = serde_json::to_string_pretty(&record)?;
         let path = self.records.join(record.file_name());
+        let types = self.output.join(TYPES);
 
-        // Most renders repeat one already recorded.
-        static RECORDED: Mutex<Option<HashMap<PathBuf, String>>> = Mutex::new(None);
-        let unchanged = |recorded: &Option<HashMap<PathBuf, String>>| {
-            recorded.as_ref().and_then(|recorded| recorded.get(&path)) == Some(&contents)
-        };
-        if unchanged(&RECORDED.lock().unwrap_or_else(PoisonError::into_inner)) {
+        // Every write of a record rewrites the types file under this lock, so
+        // an unchanged record with a types file means there's nothing to do.
+        let _lock = lock(&self.records).with_context(|| format!("Failed to lock {}", self.records.display()))?;
+        if fs::read_to_string(&path).is_ok_and(|current| current == contents) && types.is_file() {
             return Ok(());
         }
-
-        let _lock = lock(&self.records)?;
-        if fs::read_to_string(&path).ok().as_ref() != Some(&contents) {
-            write_file(&path, &contents)?;
-            let types = types_file(&load(&self.records)?);
-            write_file(&self.output.join(TYPES), &types)?;
-        }
-        RECORDED
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get_or_insert_default()
-            .insert(path, contents);
+        write_file(&path, &contents).with_context(|| format!("Failed to write {}", path.display()))?;
+        let file =
+            types_file(&load(&self.records).with_context(|| format!("Failed to read {}", self.records.display()))?);
+        write_file(&types, &file).with_context(|| format!("Failed to write {}", types.display()))?;
         Ok(())
     }
 }

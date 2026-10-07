@@ -342,3 +342,34 @@ async fn generating_without_learned_pages_removes_the_types() {
 
     assert_eq!(types(dir.path()), None);
 }
+
+#[tokio::test]
+async fn pages_are_learned_again_after_generating_forgets_them() {
+    let dir = tempfile::tempdir().unwrap();
+    visit_every_page(&app(dir.path(), true, routes)).await;
+    app(dir.path(), true, |_| {})
+        .command("wayfinder:generate")
+        .await
+        .assert_successful();
+
+    visit_every_page(&app(dir.path(), true, routes)).await;
+
+    assert_eq!(types(dir.path()).as_deref(), Some(TYPES));
+}
+
+#[tokio::test]
+async fn pages_are_learned_again_after_their_records_are_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path(), true, routes);
+    visit_every_page(&app).await;
+
+    fs::remove_dir_all(dir.path().join("storage/framework/wayfinder")).unwrap();
+    for uri in ["/orders/1", "/dashboard"] {
+        app.get(uri).await.assert_ok();
+    }
+
+    let types = types(dir.path()).unwrap();
+    assert!(types.contains("export type Show"), "{types}");
+    assert!(types.contains("export type Dashboard"), "{types}");
+    assert!(!types.contains("export type TwoFactor"), "{types}");
+}
