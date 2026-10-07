@@ -116,15 +116,14 @@ impl WayfinderGenerate {
         let output = if self.check {
             crate::wayfinder::render(&app.route_table())
         } else {
-            wayfinder(app).map_err(|error| anyhow::Error::new(error).context("Failed to read the page types"))?
+            wayfinder(app)?
         };
         for warning in &output.warnings {
             console.warn(warning)?;
         }
 
         if self.check {
-            let outdated = crate::wayfinder::outdated(&dir, &output)
-                .map_err(|error| anyhow::Error::new(error).context("Failed to read the route actions"))?;
+            let outdated = crate::wayfinder::outdated(&dir, &output)?;
             if outdated.is_empty() {
                 console.info("The route actions are up to date.")?;
                 return Ok(0);
@@ -140,8 +139,7 @@ impl WayfinderGenerate {
             return Ok(1);
         }
 
-        crate::wayfinder::write(&dir, &output)
-            .map_err(|error| anyhow::Error::new(error).context("Failed to write the route actions"))?;
+        crate::wayfinder::write(&dir, &output)?;
         console.info(format!(
             "Generated actions for {} handlers in {}.",
             output.actions,
@@ -157,7 +155,7 @@ fn generate_route_actions(app: &Application, console: &mut Console) -> std::io::
     let config = app.config();
     let output = match wayfinder(app) {
         Ok(output) => output,
-        Err(error) => return console.warn(format!("The page types couldn't be read: {error}")),
+        Err(error) => return console.warn(format!("The page types couldn't be updated: {error:#}")),
     };
     for warning in &output.warnings {
         console.warn(warning)?;
@@ -168,7 +166,7 @@ fn generate_route_actions(app: &Application, console: &mut Console) -> std::io::
             relative(&config.app.resource_path("js/actions"), &config.app.base_path)
         )),
         Ok(_) => Ok(()),
-        Err(error) => console.warn(format!("The route actions couldn't be written: {error}")),
+        Err(error) => console.warn(format!("The route actions couldn't be written: {error:#}")),
     }
 }
 
@@ -178,7 +176,7 @@ fn generate_route_actions(app: &Application, console: &mut Console) -> std::io::
     not(feature = "inertia"),
     expect(clippy::unnecessary_wraps, reason = "reading page types can fail")
 )]
-fn wayfinder(app: &Application) -> std::io::Result<crate::wayfinder::Output> {
+fn wayfinder(app: &Application) -> anyhow::Result<crate::wayfinder::Output> {
     let routes = app.route_table();
     #[cfg_attr(not(feature = "inertia"), expect(unused_mut, reason = "page types need Inertia"))]
     let mut output = crate::wayfinder::render(&routes);

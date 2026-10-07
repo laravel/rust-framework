@@ -82,18 +82,20 @@ impl Recorder {
 
 /// The types file, from every page recorded, forgetting the pages of
 /// handlers that are no longer routed. `None` when no page has been.
-pub(crate) fn render(config: &Config, routes: &RouteTable) -> io::Result<Option<String>> {
+pub(crate) fn render(config: &Config, routes: &RouteTable) -> anyhow::Result<Option<String>> {
     let dir = records_dir(config);
     if !dir.is_dir() {
         return Ok(None);
     }
-    let _lock = lock(&dir)?;
+    let _lock = lock(&dir).with_context(|| format!("Failed to lock {}", dir.display()))?;
     let handlers: HashSet<&str> = routes.iter().map(|route| route.handler.as_str()).collect();
 
     let mut records = Vec::new();
-    for (path, record) in load_paths(&dir)? {
+    for (path, record) in load_paths(&dir).with_context(|| format!("Failed to read {}", dir.display()))? {
         match &record.handler {
-            Some(handler) if !handlers.contains(handler.as_str()) => fs::remove_file(path)?,
+            Some(handler) if !handlers.contains(handler.as_str()) => {
+                fs::remove_file(&path).with_context(|| format!("Failed to remove {}", path.display()))?;
+            }
             _ => records.push(record),
         }
     }

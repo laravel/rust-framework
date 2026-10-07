@@ -225,6 +225,20 @@ async fn check_fails_when_a_generated_file_is_stale() {
 }
 
 #[tokio::test]
+async fn failures_name_the_file() {
+    let dir = TempDir::new("wayfinder");
+    // A file where the actions' directory goes.
+    dir.write("resources/js/actions/wayfinder", "");
+
+    app(&dir)
+        .command("wayfinder:generate")
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains("Failed to write")
+        .assert_error_output_contains("resources/js/actions/wayfinder/");
+}
+
+#[tokio::test]
 async fn paths_outside_the_application_are_refused() {
     let dir = TempDir::new("wayfinder");
     let app = app(&dir.join("app"));

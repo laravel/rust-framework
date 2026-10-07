@@ -13,6 +13,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use anyhow::Context as _;
 use http::Method;
 use indexmap::IndexMap;
 
@@ -187,21 +188,22 @@ pub(crate) fn render(routes: &RouteTable) -> Output {
 /// Write the files that changed into `dir`, and remove generated files
 /// that are no longer generated. A file is replaced in one step, so Vite
 /// and `tsc` never see it half written, and the directory is never wiped.
-pub(crate) fn write(dir: &Path, output: &Output) -> io::Result<Written> {
+pub(crate) fn write(dir: &Path, output: &Output) -> anyhow::Result<Written> {
     let mut written = Written::default();
 
     for (path, contents) in &output.files {
         let path = dir.join(path);
-        if write_file(&path, contents)? {
+        if write_file(&path, contents).with_context(|| format!("Failed to write {}", path.display()))? {
             written.changed.push(path);
         }
     }
 
     for path in stale_generated(dir, output)? {
-        fs::remove_file(&path)?;
+        fs::remove_file(&path).with_context(|| format!("Failed to remove {}", path.display()))?;
         written.removed.push(path);
     }
-    remove_empty_directories(&dir.join("actions"))?;
+    let actions = dir.join("actions");
+    remove_empty_directories(&actions).with_context(|| format!("Failed to tidy {}", actions.display()))?;
 
     Ok(written)
 }
@@ -222,7 +224,7 @@ pub(super) fn write_file(path: &Path, contents: &str) -> io::Result<bool> {
 
 /// The files in `dir` that [`write`] would change or remove, other than the
 /// page types, which aren't committed.
-pub(crate) fn outdated(dir: &Path, output: &Output) -> io::Result<Vec<PathBuf>> {
+pub(crate) fn outdated(dir: &Path, output: &Output) -> anyhow::Result<Vec<PathBuf>> {
     let types = dir.join(TYPES);
     let mut outdated: Vec<PathBuf> = output
         .files
@@ -238,10 +240,11 @@ pub(crate) fn outdated(dir: &Path, output: &Output) -> io::Result<Vec<PathBuf>> 
 
 /// Generated files under `actions/`, and the page types, that the output
 /// no longer has.
-fn stale_generated(dir: &Path, output: &Output) -> io::Result<Vec<PathBuf>> {
+fn stale_generated(dir: &Path, output: &Output) -> anyhow::Result<Vec<PathBuf>> {
     let generated: BTreeSet<PathBuf> = output.files.keys().map(|path| dir.join(path)).collect();
     let mut stale = Vec::new();
-    let mut candidates = files_in(&dir.join("actions"))?;
+    let actions = dir.join("actions");
+    let mut candidates = files_in(&actions).with_context(|| format!("Failed to read {}", actions.display()))?;
     candidates.push(dir.join(TYPES));
     for path in candidates {
         if !generated.contains(&path)
