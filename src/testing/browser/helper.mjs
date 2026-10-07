@@ -229,13 +229,19 @@ function explicit(root, target) {
         return [[`the CSS selector ${quoted(target.css)}`, root.locator(target.css)]];
     }
     if (target.text !== undefined) {
-        return [[`the text ${quoted(target.text)}`, root.getByText(target.text, { exact: true })]];
+        return [[`the text ${quoted(target.text)}`, root.getByText(target.text, { exact: true }), root.getByText(target.text)]];
     }
     if (target.role !== undefined) {
-        return [[`the ${target.role} named ${quoted(target.name)}`, root.getByRole(target.role, { name: target.name, exact: true })]];
+        return [
+            [
+                `the ${target.role} named ${quoted(target.name)}`,
+                root.getByRole(target.role, { name: target.name, exact: true }),
+                root.getByRole(target.role, { name: target.name }),
+            ],
+        ];
     }
     if (target.label !== undefined) {
-        return [[`the field labelled ${quoted(target.label)}`, root.getByLabel(target.label, { exact: true })]];
+        return [[`the field labelled ${quoted(target.label)}`, root.getByLabel(target.label, { exact: true }), root.getByLabel(target.label)]];
     }
     if (target.testId !== undefined) {
         const id = target.testId;
@@ -256,18 +262,18 @@ function guessed(root, name, purpose) {
         [`the id ${quoted(name)}`, root.locator(attribute("id", name))],
         [`the name ${quoted(name)}`, root.locator(attribute("name", name))],
     ];
-    const byText = [`the text ${quoted(name)}`, root.getByText(name, { exact: true })];
+    const byText = [`the text ${quoted(name)}`, root.getByText(name, { exact: true }), root.getByText(name)];
     switch (purpose) {
         case "field":
         case "file":
             return [
-                [`the field labelled ${quoted(name)}`, root.getByLabel(name, { exact: true })],
+                [`the field labelled ${quoted(name)}`, root.getByLabel(name, { exact: true }), root.getByLabel(name)],
                 ...byAttributes,
-                [`the placeholder ${quoted(name)}`, root.getByPlaceholder(name, { exact: true })],
+                [`the placeholder ${quoted(name)}`, root.getByPlaceholder(name, { exact: true }), root.getByPlaceholder(name)],
             ];
         case "press":
             return [
-                [`a button named ${quoted(name)}`, root.getByRole("button", { name, exact: true })],
+                [`a button named ${quoted(name)}`, root.getByRole("button", { name, exact: true }), root.getByRole("button", { name })],
                 ...byAttributes.map(([description, locator]) => [
                     description.replace("the ", "the button with the "),
                     locator.and(root.getByRole("button")),
@@ -275,7 +281,11 @@ function guessed(root, name, purpose) {
             ];
         case "click":
             return [
-                [`a button or link named ${quoted(name)}`, root.getByRole("button", { name, exact: true }).or(root.getByRole("link", { name, exact: true }))],
+                [
+                    `a button or link named ${quoted(name)}`,
+                    root.getByRole("button", { name, exact: true }).or(root.getByRole("link", { name, exact: true })),
+                    root.getByRole("button", { name }).or(root.getByRole("link", { name })),
+                ],
                 byText,
                 ...byAttributes,
             ];
@@ -376,12 +386,36 @@ async function find(root, target, purpose, timeout, ways = strategies(root, targ
         }
 
         if (Date.now() >= deadline) {
-            throw new Failure(`No visible element matches ${ways.map(([description]) => description).join(", or ")}${hint(target)}.`, {
+            const near = await nearMatches(root, target, purpose).catch(() => []);
+            const listed = near.length > 0 ? `\n  These contain the name, but don't match it exactly:\n${near.map((match) => `    ${match}`).join("\n")}` : "";
+            throw new Failure(`No visible element matches ${ways.map(([description]) => description).join(", or ")}${hint(target)}.${listed}`, {
                 missing: true,
             });
         }
         await sleep(50);
     }
+}
+
+// Visible elements whose name contains one a target looks for exactly,
+// such as a heading with a badge, which its exact name misses. Names
+// inside \`has\` count too, since they're often the part that's off.
+async function nearMatches(root, target, purpose) {
+    const ways = explicit(root, target) ?? (target.guess === undefined ? [] : guessed(root, target.guess, purpose));
+    const near = [];
+    for (const [, , loose] of ways) {
+        if (loose !== undefined) {
+            const matches = loose.filter({ visible: true });
+            const shown = Math.min(await matches.count(), 3);
+            for (let n = 0; n < shown; n++) {
+                near.push(await describe(matches.nth(n)));
+            }
+        }
+    }
+    const page = typeof root.page === "function" ? root.page() : root;
+    for (const has of target.has ?? []) {
+        near.push(...(await nearMatches(page, has, "content")));
+    }
+    return [...new Set(near)].slice(0, 3);
 }
 
 // How many visible elements the target means, by the first way that finds any.

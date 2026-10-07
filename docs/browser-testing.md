@@ -206,7 +206,7 @@ let billing = css("[data-slot=card]").has(role("heading", "Billing"));
 page.assert_visible(billing).click(css("li").nth(2));
 ```
 
-Steps only consider visible elements, except for file inputs, which are often hidden behind a styled button. When several visible elements match, the step fails and lists them, rather than picking one.
+Steps only consider visible elements, except for file inputs, which are often hidden behind a styled button. Names match exactly. When several visible elements match, the step fails and lists them, rather than picking one. When none does, it lists those whose name contains the one it looked for, such as a heading with a badge.
 
 <a name="scoping-steps"></a>
 ### Scoping Steps

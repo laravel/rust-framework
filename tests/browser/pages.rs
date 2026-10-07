@@ -371,3 +371,28 @@ async fn element_messages_say_where_they_looked(app: Application) {
         "{message}"
     );
 }
+
+#[laravel::test(browser, app = impatient)]
+async fn missing_elements_list_partial_matches(app: Application) {
+    let page = app.visit("/elements.html");
+
+    // The name inside `has` is the part that's off, as for a heading with a badge.
+    let message = failure(|| {
+        page.within(css("[data-slot=card]").has(role("heading", "Bill")))
+            .press("Save");
+    });
+    assert!(
+        message.contains("These contain the name, but don't match it exactly:\n    <h2>Billing"),
+        "{message}"
+    );
+
+    let message = failure(|| {
+        page.click("Sign");
+    });
+    assert!(message.contains("\n    <a href=\"/form.html\">Sign up"), "{message}");
+
+    let message = failure(|| {
+        page.click("Nothing like this");
+    });
+    assert!(!message.contains("These contain the name"), "{message}");
+}
