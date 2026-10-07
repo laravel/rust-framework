@@ -228,9 +228,11 @@ function build<M extends readonly [Method, ...Method[]]>(
     }
     if (options?.mergeQuery) {
         if (typeof window !== 'undefined') {
-            // A merged key replaces all of its values, such as `tags[]` or `filter[status]` for `tags` or `filter`.
+            // A merged key replaces all of its values, such as `tags[]` or `filter[status]` for `tags` or `filter`,
+            // and parameters given by name replace the page's.
             const merged = Object.keys(options.mergeQuery);
-            const replaced = (name: string) => merged.some((key) => name === key || name.startsWith(`${key}[`));
+            const replaced = (name: string) =>
+                params.named.has(name) || merged.some((key) => name === key || name.startsWith(`${key}[`));
             for (const [name, value] of new URLSearchParams(window.location.search)) {
                 if (!replaced(name)) {
                     query.append(name, value);

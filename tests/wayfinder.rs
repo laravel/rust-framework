@@ -344,28 +344,38 @@ fn runtime_cases() -> Vec<(&'static str, &'static str, &'static str, Value, Valu
     ]
 }
 
-/// Each case: `users.index.url`'s arguments, the page's query string, if
-/// there's a page, and the URL it builds.
-fn query_cases() -> Vec<(Value, Option<&'static str>, &'static str)> {
+/// Each case: the `users` action whose `url` to call, its arguments, the
+/// page's query string, if there's a page, and the URL it builds.
+fn query_cases() -> Vec<(&'static str, Value, Option<&'static str>, &'static str)> {
     vec![
         (
+            "index",
             json!([{ "query": { "page": 2, "tags": ["rust", "php"], "filter": { "status": "open" }, "active": true, "archived": false } }]),
             None,
             "/users?page=2&tags%5B%5D=rust&tags%5B%5D=php&filter%5Bstatus%5D=open&active=1&archived=0",
         ),
         // A merged key replaces all of its values, and `null` removes them.
         (
+            "index",
             json!([{ "mergeQuery": { "tags": ["b"], "filter": null } }]),
             Some("?tags[]=a&filter[status]=open&page=3"),
             "/users?page=3&tags%5B%5D=b",
         ),
         (
+            "index",
             json!([{ "mergeQuery": { "page": 2 } }]),
             Some("?constructor=x&page=1"),
             "/users?constructor=x&page=2",
         ),
         // Without a page, as when rendering on the server, the values are added.
-        (json!([{ "mergeQuery": { "page": 2 } }]), None, "/users?page=2"),
+        ("index", json!([{ "mergeQuery": { "page": 2 } }]), None, "/users?page=2"),
+        // Parameters given by name replace the page's.
+        (
+            "show",
+            json!([{ "user": 1, "tab": "posts" }, { "mergeQuery": { "page": 2 } }]),
+            Some("?tab=info&page=1"),
+            "/users/1?tab=posts&page=2",
+        ),
     ]
 }
 
@@ -402,8 +412,8 @@ async fn generated_urls_match_url_route() {
         .chain(runtime.iter().map(|(module, export, member, args, _)| {
             json!({ "module": module, "export": export, "member": member, "args": args })
         }))
-        .chain(queries.iter().map(|(args, search, _)| {
-            json!({ "module": "users", "export": "index", "member": "url", "args": args, "search": search })
+        .chain(queries.iter().map(|(export, args, search, _)| {
+            json!({ "module": "users", "export": export, "member": "url", "args": args, "search": search })
         }))
         .chain([json!({
             "module": "teams", "export": "show", "member": "url",
@@ -456,8 +466,8 @@ console.log(JSON.stringify(calls.map(({ module, export: name, member, args, port
     assert_eq!(ported, "http://acme.example.com:8000/members/7");
     assert_eq!(ported_actual, [json!("//acme.example.com:8000/members/7")]);
 
-    for ((args, search, expected), actual) in queries.iter().zip(query_actual) {
-        assert_eq!(actual, &json!(expected), "users.index.url({args}) on {search:?}");
+    for ((export, args, search, expected), actual) in queries.iter().zip(query_actual) {
+        assert_eq!(actual, &json!(expected), "users.{export}.url({args}) on {search:?}");
     }
 
     for ((module, export, member, args, expected), actual) in runtime.iter().zip(others) {
