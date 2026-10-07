@@ -54,10 +54,12 @@ The actions go in `resources/js/actions`, and the small runtime they share in `r
 <a name="generating-as-the-server-starts"></a>
 ### Generating as the Server Starts
 
-Your routes only change when your application is compiled again, so the server can write the actions itself when it starts. Turn this on with `generate`, as the application skeleton does. It also [learns your pages' types](#page-types):
+Your routes only change when your application is compiled again, so the server can write the actions itself when it starts. Turn this on with `generate` in a [config file](configuration.md#config-files), as the application skeleton does, so `WAYFINDER_GENERATE=false` in `.env` can still turn it off. It also [learns your pages' types](#page-types):
 
 ```rust
-config.wayfinder.generate = true;
+pub fn configure(config: &mut Config, env: &Env) {
+    config.wayfinder.generate = env.get("WAYFINDER_GENERATE").unwrap_or(true);
+}
 ```
 
 In [debug mode](configuration.md#debug-mode), `serve` then writes the actions before it starts listening. They always match the routes being served, and Vite picks up the changed files as you restart the server. A file that can't be written is reported as a warning, without stopping the server. Outside of debug mode, `serve` never writes files.
@@ -72,7 +74,7 @@ cargo run -- wayfinder:generate
 npm run build
 ```
 
-If you commit the generated files instead, check that they're up to date in CI with `--check`, which fails when any would change. It writes nothing, and leaves the [page types](#page-types) alone, since those are learned rather than committed:
+If you commit the actions instead, commit `resources/js/actions` and the runtime they import, `resources/js/wayfinder/index.ts`, but not `resources/js/wayfinder/types.ts`: the [page types](#page-types) are learned as pages render, rather than committed. Check that the actions are up to date in CI with `--check`, which fails when any would change. It writes nothing, and leaves the page types alone:
 
 ```bash
 cargo run -- wayfinder:generate --check
@@ -238,7 +240,7 @@ Pages are recorded by handler and component. `wayfinder:generate` forgets the pa
 <a name="type-checking-in-ci"></a>
 ### Type-Checking in CI
 
-The learned pages aren't committed: like the actions, `resources/js/wayfinder` is generated. In CI, run your tests before checking your frontend's types, so every page your tests visit is typed:
+The learned pages aren't committed: `resources/js/wayfinder/types.ts` and the records in `storage/framework/wayfinder` are written as pages render. In CI, run your tests before checking your frontend's types, so every page your tests visit is typed:
 
 ```bash
 cargo test
