@@ -46,6 +46,7 @@ Logging is configured by the `logging` section of your [configuration](configura
 | `path` | | `storage/logs` |
 | `days` | `LOG_DAILY_DAYS` | `14` |
 | `cloud_socket` | `LARAVEL_CLOUD_LOG_SOCKET` | `unix:///tmp/cloud-init.sock` |
+| `cloud_channel` | `APP_ENV`, or else `LARAVEL_CLOUD_ENV_NAME` | `local` |
 
 <a name="log-levels"></a>
 ### Log Levels
@@ -318,9 +319,11 @@ Each line is a JSON object with the seven keys of a Monolog record:
 | `message` | The message. |
 | `context` | The message's fields, the fields of the spans it was written in, such as the request's ID, method, path and route, and the values added with [`context::add`](#adding-context). |
 | `level`, `level_name` | The [level](#cloud-levels). |
-| `channel` | `APP_ENV`, or else `LARAVEL_CLOUD_ENV_NAME`, or else `local`. |
+| `channel` | `logging.cloud_channel`: `APP_ENV`, or else `LARAVEL_CLOUD_ENV_NAME`, or else `local`. |
 | `datetime` | When it was logged, in UTC. |
 | `extra.logger` | The module that logged it, such as `app::orders`. |
+
+The channel name is read from your application's environment when its configuration is created. Set `logging.cloud_channel` in your configuration to override it.
 
 When a name is in more than one place, a message's own fields win over the context's values, and those win over the spans'. A task you spawn from a handler keeps the context's values when you run it with `Context::scope`, but the request's own fields belong to its span, which a spawned task doesn't enter. Instrument the task with the request's span too, to keep them, and the Cloud request ID:
 
@@ -355,13 +358,13 @@ The failures [the error handler](errors.md) logs, and the panics it catches, are
 {"class":"std::io::error::Error","message":"No such file or directory (os error 2)","code":0,"file":"src/http/handlers/reports.rs:42:31","trace":[],"previous":{"class":"Error","message":"the disk is full","code":0,"file":"","trace":[]}}
 ```
 
-The errors that caused the failure are its `previous` chain, nested to a depth of nine. The `trace` of a failure is empty; only a panic outside a request has frames, and only when `RUST_BACKTRACE` is set. An error you log yourself as a field of `&dyn std::error::Error` becomes an `exception` too, with the errors it was caused by:
+The errors that caused the failure are its `previous` chain, nested to a depth of nine. The `trace` of a failure reported by the error handler is empty; only a panic reported by the panic hook has frames, and only when `RUST_BACKTRACE` is set. An error you log yourself as a field of `&dyn std::error::Error` becomes an `exception` too, with the errors it was caused by:
 
 ```rust
 tracing::error!(error = &error as &dyn std::error::Error, "The receipt wasn't sent");
 ```
 
-A panic with no request or command to catch it, such as one in a task you spawned, is logged once, as an `Uncaught exception` at `CRITICAL`, with the name of the thread in its context. It replaces the lines Rust's own panic message prints to standard error, which would show up as an entry per line.
+A panic with no reporting boundary to catch it, such as one in a task you spawned or while a response body streams, is logged once, as an `Uncaught exception` at `CRITICAL`, with the name of the thread in its context. It keeps any active context and span, and replaces the lines Rust's own panic message prints to standard error, which would show up as an entry per line.
 
 <a name="cloud-levels"></a>
 ### Levels
@@ -374,7 +377,7 @@ A panic with no request or command to catch it, such as one in a task you spawne
 | `INFO` | `200` | `INFO` |
 | `WARN` | `300` | `WARNING` |
 | `ERROR` | `400` | `ERROR` |
-| A panic outside a request | `500` | `CRITICAL` |
+| A panic outside a reporting boundary | `500` | `CRITICAL` |
 
 There's no source for `NOTICE`, `ALERT` or `EMERGENCY`: `tracing` has no such levels, so the dashboard never shows them.
 

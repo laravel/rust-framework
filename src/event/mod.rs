@@ -28,10 +28,8 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::future::Future;
 use std::ops::Deref;
-use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
-use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 use tracing::Instrument;
 
@@ -294,7 +292,7 @@ pub fn dispatch_background<E: Send + Sync + 'static>(event: E) -> Result<()> {
                 let result = tokio::select! {
                     biased;
                     () = cut_off => return,
-                    result = AssertUnwindSafe(dispatcher.run_listeners(event)).catch_unwind() => result,
+                    result = crate::exceptions::panic::catch(dispatcher.run_listeners(event)) => result,
                 };
                 let result = result.unwrap_or_else(|panic| Err(crate::exceptions::panic::into_error(&*panic)));
                 if let Err(error) = result {
@@ -402,6 +400,7 @@ inventory::collect!(__Registration);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures_util::FutureExt;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
     use tokio::sync::Notify;

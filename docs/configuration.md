@@ -194,7 +194,7 @@ Here are the variables Laravel Omega's own sections read, and their defaults.
 | `cipher` | `APP_CIPHER` | `AES-256-CBC` |
 | `signed_url_ignore` | `APP_SIGNED_URL_IGNORE`, comma-separated | none |
 | `base_path` | `APP_BASE_PATH` | `.`, the working directory |
-| `laravel_cloud` | `LARAVEL_CLOUD`, set by Laravel Cloud | `false` |
+| `laravel_cloud` | `LARAVEL_CLOUD=1` exactly, set by Laravel Cloud | `false` |
 
 **`config.server`**
 

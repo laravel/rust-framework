@@ -2,7 +2,6 @@
 
 use std::ffi::OsString;
 use std::net::SocketAddr;
-use std::panic::AssertUnwindSafe;
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -60,7 +59,7 @@ impl Application {
     ) -> u8 {
         Context::new(Arc::clone(&self.shared), None)
             .scope(async {
-                let result = AssertUnwindSafe(async {
+                let result = crate::exceptions::panic::catch(async {
                     self.boot().await?;
                     match arguments {
                         Ok(mut arguments) => {
@@ -84,7 +83,6 @@ impl Application {
                         }
                     }
                 })
-                .catch_unwind()
                 .await
                 .unwrap_or_else(|panic| Err(crate::exceptions::panic::into_error(&*panic)));
 

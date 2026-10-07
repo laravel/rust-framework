@@ -3,14 +3,12 @@
 //!
 //! Each of those lines is a log entry of its own on Laravel Cloud. A panic
 //! in a request or command is reported by the error handler, with the
-//! request's fields, so only panics without an application context, such as
-//! a spawned task's, are logged here.
+//! request's fields. Other panics, including a body's or spawned task's,
+//! are logged here while their context and span are still active.
 
 use std::backtrace::{Backtrace, BacktraceStatus};
 use std::panic::PanicHookInfo;
 use std::sync::atomic::{AtomicBool, Ordering};
-
-use crate::context::Context;
 
 /// What a panic's message, and its backtrace, are cut to, so a huge payload
 /// can't make the hook allocate without bound.
@@ -37,13 +35,13 @@ pub(crate) fn report(info: &PanicHookInfo<'_>) -> bool {
     }
 
     // A formatter catches user Debug/Display panics and writes its own marker.
-    if super::cloud::is_formatting() {
+    if super::formatting::is_formatting() {
         return true;
     }
 
-    // A panic in a request or command becomes an error, which the error
-    // handler reports once, with the request's fields.
-    if Context::current().is_none() {
+    // The catching boundary reports its own panic; context alone doesn't
+    // mean a body or spawned task has such a boundary.
+    if !crate::exceptions::panic::is_caught() {
         log(info);
     }
     true
@@ -97,6 +95,7 @@ mod tests {
     use tracing_subscriber::fmt::MakeWriter;
 
     use super::*;
+    use crate::context::Context;
 
     #[derive(Clone, Default)]
     struct Lines(Arc<Mutex<Vec<u8>>>);
@@ -159,13 +158,16 @@ mod tests {
     }
 
     #[test]
-    fn a_panic_in_the_application_is_left_to_the_error_handler() {
+    fn a_panic_at_a_reporting_boundary_is_left_to_the_error_handler() {
         let context = Context::new(crate::context::Shared::empty(), None);
 
         let records = records(|| {
-            context.sync_scope(|| {
-                let _ = panic::catch_unwind(|| panic!("the handler failed"));
-            });
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(context.scope(crate::exceptions::panic::catch(async { panic!("the handler failed") })))
+                .unwrap_err();
         });
 
         assert!(records.is_empty(), "{records:#?}");
@@ -200,5 +202,107 @@ mod tests {
         assert_eq!(cut("abcdef", 3), "abc");
         assert_eq!(cut("aé", 2), "a");
         assert_eq!(cut("😀", 3), "");
+    }
+
+    #[test]
+    fn scoped_task_panics_are_reported_once() {
+        let output = records(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let context = Context::new(crate::context::Shared::empty(), None);
+                    context
+                        .clone()
+                        .scope(crate::exceptions::panic::catch(async {
+                            let failure = tokio::spawn(context.scope(async { panic!("scoped task failed") }))
+                                .await
+                                .unwrap_err();
+                            assert!(failure.is_panic());
+                        }))
+                        .await
+                        .unwrap();
+                });
+        });
+        assert_eq!(output.len(), 1, "{output:?}");
+        assert_eq!(output[0]["fields"]["error"], "scoped task failed");
+    }
+
+    #[test]
+    fn streamed_body_panics_are_reported_once() {
+        use crate::testing::MakesHttpRequests;
+        let output = records(|| {
+            let app = crate::Application::configure()
+                .with_env(crate::config::Env::default())
+                .with_routing(|routing, _| {
+                    routing.api(|route: &mut crate::routing::Router| {
+                        route.get("/body-panic", || async {
+                            axum::body::Body::from_stream(futures_util::stream::once(async {
+                                panic!("streamed body failed");
+                                #[expect(unreachable_code, reason = "the stream's item type")]
+                                Ok::<_, io::Error>(bytes::Bytes::new())
+                            }))
+                        });
+                    });
+                })
+                .create();
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let failure = tokio::spawn(async move {
+                        app.get("/api/body-panic").await;
+                    })
+                    .await
+                    .unwrap_err();
+                    assert!(failure.is_panic());
+                });
+        });
+        let failures: Vec<_> = output.iter().filter(|record| record["level"] == "ERROR").collect();
+        assert_eq!(failures.len(), 1, "{output:?}");
+        assert_eq!(failures[0]["fields"]["error"], "streamed body failed");
+        assert_eq!(failures[0]["span"]["path"], "/api/body-panic");
+    }
+
+    #[test]
+    fn boot_and_command_panics_are_reported_once() {
+        use crate::testing::MakesConsoleRequests;
+        #[derive(crate::console::clap::Parser)]
+        #[command(name = "panic")]
+        struct Panics;
+        impl crate::console::Command for Panics {
+            async fn handle(self, _: &crate::Application, _: &mut crate::console::Console) -> crate::Result<u8> {
+                panic!("command failed")
+            }
+        }
+        for boot in [false, true] {
+            let output = records(|| {
+                let mut builder = crate::Application::configure()
+                    .with_env(crate::config::Env::default())
+                    .with_commands(|commands, _| {
+                        commands.add::<Panics>();
+                    });
+                if boot {
+                    builder = builder.booted(|_| -> () { panic!("boot failed") });
+                }
+                let app = builder.create();
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(async {
+                        app.command("panic").await.assert_exit_code(1);
+                    });
+            });
+            assert_eq!(output.len(), 1, "{output:?}");
+            assert_eq!(output[0]["fields"]["message"], "error reported");
+            assert!(output[0]["fields"]["error"].as_str().unwrap().contains(if boot {
+                "boot failed"
+            } else {
+                "command failed"
+            }));
+        }
     }
 }

@@ -1,8 +1,7 @@
 //! Monolog records for Laravel Cloud. Platform fields stay inside `context`.
 
-use std::cell::Cell;
 use std::error::Error;
-use std::fmt::{self, Write as _};
+use std::fmt;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -19,9 +18,12 @@ use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields};
 use tracing_subscriber::layer::{Context as LayerContext, Layer};
 use tracing_subscriber::registry::LookupSpan;
 
+#[cfg(test)]
+use super::formatting::is_formatting;
+use super::formatting::{FormattingGuard, chars, render};
 use crate::context::Context;
 
-const LINE: usize = 262_144;
+const LINE: usize = super::formatting::LIMIT;
 const STRING: usize = 16_384;
 const ITEMS: usize = 1000;
 const DEPTH: usize = 9;
@@ -30,44 +32,18 @@ const OVER: &str = "Over normalization budget, aborting normalization";
 const NOTE: &str = "context dropped: record exceeded 256 KiB";
 const SUFFIX: &str = " [truncated]";
 
-thread_local! {
-    static FORMATTING: Cell<bool> = const { Cell::new(false) };
-}
-
-/// A panic caught by the formatter belongs to its fallback, not the panic hook.
-pub(super) fn is_formatting() -> bool {
-    FORMATTING.try_with(Cell::get).unwrap_or(false)
-}
-
-struct FormattingGuard(bool);
-
-impl FormattingGuard {
-    fn enter() -> Self {
-        let previous = is_formatting();
-        // During thread teardown there is no live flag to update.
-        let _ = FORMATTING.try_with(|flag| flag.set(true));
-        Self(previous)
-    }
-}
-
-impl Drop for FormattingGuard {
-    fn drop(&mut self) {
-        // During thread teardown there is no live flag to restore.
-        let _ = FORMATTING.try_with(|flag| flag.set(self.0));
-    }
-}
-
 /// Captures span fields before locking extensions: a Debug implementation may log.
 pub(super) struct SpanFields;
 
 #[derive(Default)]
-struct StoredFields(Arc<Map<String, Value>>);
+pub(super) struct StoredFields(pub(super) Arc<Map<String, Value>>);
 
 impl<S> Layer<S> for SpanFields
 where
     S: Subscriber + for<'a> LookupSpan<'a>,
 {
     fn on_new_span(&self, attrs: &Attributes<'_>, id: &Id, ctx: LayerContext<'_, S>) {
+        let _formatting = FormattingGuard::enter();
         let mut fields = Fields::default();
         attrs.record(&mut fields);
         if let Some(span) = ctx.span(id) {
@@ -80,6 +56,7 @@ where
     }
 
     fn on_record(&self, id: &Id, record: &Record<'_>, ctx: LayerContext<'_, S>) {
+        let _formatting = FormattingGuard::enter();
         let mut fields = Fields::default();
         record.record(&mut fields);
         let Some(span) = ctx.span(id) else {
@@ -124,17 +101,10 @@ pub(super) struct CloudFormat {
 }
 
 impl CloudFormat {
-    pub(super) fn from_env() -> Self {
-        let channel = ["APP_ENV", "LARAVEL_CLOUD_ENV_NAME"]
-            .into_iter()
-            .find_map(|key| std::env::var(key).ok().filter(|value| !value.is_empty()))
-            .unwrap_or_else(|| "local".to_owned());
-        Self { channel: String::new() }.channel(&channel)
-    }
-
-    pub(super) fn channel(mut self, channel: &str) -> Self {
-        self.channel = chars(channel, LINE).to_owned();
-        self
+    pub(super) fn new(channel: &str) -> Self {
+        Self {
+            channel: chars(channel, LINE).to_owned(),
+        }
     }
 }
 
@@ -362,11 +332,6 @@ fn encode(record: &CloudRecord) -> Option<String> {
     String::from_utf8(buffer.0).ok()
 }
 
-fn chars(value: &str, limit: usize) -> &str {
-    let end = value.char_indices().nth(limit).map_or(value.len(), |(index, _)| index);
-    &value[..end]
-}
-
 fn cut(value: &mut String, bytes: usize) {
     if value.len() <= bytes {
         return;
@@ -377,45 +342,6 @@ fn cut(value: &mut String, bytes: usize) {
     }
     value.truncate(end);
     value.push_str(SUFFIX);
-}
-
-struct Bounded {
-    output: String,
-    left: usize,
-    full: bool,
-}
-
-impl fmt::Write for Bounded {
-    fn write_str(&mut self, value: &str) -> fmt::Result {
-        let prefix = chars(value, self.left);
-        self.output.push_str(prefix);
-        self.left -= prefix.chars().count();
-        if prefix.len() != value.len() {
-            self.full = true;
-            Err(fmt::Error)
-        } else {
-            Ok(())
-        }
-    }
-}
-
-fn render(value: &impl fmt::Debug, limit: usize) -> String {
-    let name = std::any::type_name_of_val(value);
-    let unprintable = || format!("[unprintable {name}]");
-    if std::thread::panicking() {
-        return unprintable();
-    }
-    let _formatting = FormattingGuard::enter();
-    let mut writer = Bounded {
-        output: String::new(),
-        left: limit,
-        full: false,
-    };
-    match catch_unwind(AssertUnwindSafe(|| write!(&mut writer, "{value:?}"))) {
-        Ok(Ok(())) => writer.output,
-        Ok(Err(_)) if writer.full => writer.output,
-        _ => unprintable(),
-    }
 }
 
 #[derive(Default)]
@@ -745,7 +671,7 @@ mod tests {
     fn capture(action: impl FnOnce()) -> Vec<Value> {
         let lines = Lines::default();
         let (writer, guard) = tracing_appender::non_blocking(lines.clone());
-        let format = CloudFormat::from_env().channel("test");
+        let format = CloudFormat::new("test");
         let layer = SpanFields.and_then(
             tracing_subscriber::fmt::layer()
                 .with_writer(writer)
@@ -1254,7 +1180,7 @@ mod tests {
         use crate::testing::MakesHttpRequests;
         let output = capture(|| {
             let app = crate::Application::configure()
-                .with_env(crate::config::Env::from_iter([("APP_KEY", "")]))
+                .with_env(crate::config::Env::from_iter([("LARAVEL_CLOUD", "1")]))
                 .with_routing(|routing, _| {
                     routing.api(|route: &mut crate::routing::Router| {
                         route.get("/logs", || async {
@@ -1284,13 +1210,8 @@ mod tests {
             .filter(|record| matches!(record["message"].as_str(), Some("from handler" | "from body")))
             .collect();
         assert_eq!(records.len(), 2);
-        let trusted = std::env::var("LARAVEL_CLOUD").ok().as_deref() == Some("1");
         for record in records {
-            if trusted {
-                assert_eq!(record["context"]["cloud_request_id"], "platform-id");
-            } else {
-                assert!(record["context"].get("cloud_request_id").is_none());
-            }
+            assert_eq!(record["context"]["cloud_request_id"], "platform-id");
             assert_eq!(record["context"]["path"], "/api/logs");
         }
     }
@@ -1314,5 +1235,169 @@ mod tests {
                 .starts_with("[unprintable ")
         );
         assert!(!is_formatting());
+    }
+
+    #[test]
+    fn cloud_uses_the_app_environment_snapshot() {
+        use crate::testing::MakesHttpRequests;
+        let app = crate::Application::configure()
+            .with_env(crate::config::Env::from_iter([
+                ("LARAVEL_CLOUD", "1"),
+                ("APP_ENV", "configured-environment"),
+            ]))
+            .with_routing(|routing, _| {
+                routing.api(|route: &mut crate::routing::Router| {
+                    route.get("/log", || async {
+                        tracing::info!("configured handler");
+                        "ok"
+                    });
+                });
+            })
+            .create();
+        let lines = Lines::default();
+        let (writer, guard) = tracing_appender::non_blocking(lines.clone());
+        let layer = super::super::channel_layer(
+            &crate::config::logging::LogChannel::stdout(),
+            &app.config().logging,
+            writer,
+            false,
+        );
+        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    app.get("/api/log")
+                        .header("Cloud-Request-ID", "platform-id")
+                        .await
+                        .assert_ok();
+                });
+        });
+        drop(guard);
+        let output = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+        let records: Vec<Value> = output.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert_eq!(records.len(), 2, "{output}");
+        for record in records {
+            assert_eq!(record["channel"], "configured-environment");
+            assert_eq!(record["context"]["cloud_request_id"], "platform-id");
+        }
+    }
+
+    #[test]
+    fn cloud_channel_and_request_trust_honor_config_overrides() {
+        use crate::testing::MakesHttpRequests;
+        let app = crate::Application::configure()
+            .with_env(crate::config::Env::from_iter([
+                ("LARAVEL_CLOUD", "1"),
+                ("APP_ENV", "staging"),
+            ]))
+            .with_config(|config, _| {
+                config.app.laravel_cloud = false;
+                config.logging.cloud_channel = "payments".to_owned();
+            })
+            .with_routing(|routing, _| {
+                routing.api(|route: &mut crate::routing::Router| {
+                    route.get("/log", || async { "ok" });
+                });
+            })
+            .create();
+        let lines = Lines::default();
+        let (writer, guard) = tracing_appender::non_blocking(lines.clone());
+        let layer = super::super::channel_layer(
+            &crate::config::logging::LogChannel::stdout(),
+            &app.config().logging,
+            writer,
+            false,
+        );
+        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    app.get("/api/log")
+                        .header("Cloud-Request-ID", "untrusted")
+                        .await
+                        .assert_ok();
+                });
+        });
+        drop(guard);
+        let output = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+        let record: Value = serde_json::from_str(output.trim()).unwrap();
+        assert_eq!(record["channel"], "payments");
+        assert!(record["context"].get("cloud_request_id").is_none());
+    }
+
+    #[test]
+    fn handler_body_and_scoped_task_panics_each_emit_one_cloud_record() {
+        use crate::testing::MakesHttpRequests;
+        use tracing::Instrument;
+        crate::exceptions::panic::capture_locations();
+        super::super::panic::enable();
+        let output = capture(|| {
+            let app = Arc::new(
+                crate::Application::configure()
+                    .with_env(crate::config::Env::from_iter([("LARAVEL_CLOUD", "1")]))
+                    .with_routing(|routing, _| {
+                        routing.api(|route: &mut crate::routing::Router| {
+                            async fn handler_panic() -> &'static str {
+                                panic!("handler failed")
+                            }
+                            route.get("/panic", handler_panic);
+                            route.get("/task", || async {
+                                let context = Context::current().unwrap();
+                                let task = context
+                                    .scope(async { panic!("task failed") })
+                                    .instrument(tracing::Span::current());
+                                assert!(tokio::spawn(task).await.unwrap_err().is_panic());
+                                "ok"
+                            });
+                            route.get("/body", || async {
+                                axum::body::Body::from_stream(futures_util::stream::once(async {
+                                    panic!("body failed");
+                                    #[expect(unreachable_code, reason = "the stream's item type")]
+                                    Ok::<_, io::Error>(bytes::Bytes::new())
+                                }))
+                            });
+                        });
+                    })
+                    .create(),
+            );
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    app.get("/api/panic")
+                        .header("Cloud-Request-ID", "platform-id")
+                        .await
+                        .assert_status(500);
+                    app.get("/api/task")
+                        .header("Cloud-Request-ID", "platform-id")
+                        .await
+                        .assert_ok();
+                    let failure = tokio::spawn(async move {
+                        app.get("/api/body").header("Cloud-Request-ID", "platform-id").await;
+                    })
+                    .await
+                    .unwrap_err();
+                    assert!(failure.is_panic());
+                });
+        });
+        let failures: Vec<_> = output
+            .iter()
+            .filter(|record| record["context"]["exception"].is_object())
+            .collect();
+        assert_eq!(failures.len(), 3, "{output:?}");
+        for (record, (message, path)) in failures.iter().zip([
+            ("handler failed", "/api/panic"),
+            ("task failed", "/api/task"),
+            ("body failed", "/api/body"),
+        ]) {
+            assert_eq!(record["context"]["exception"]["message"], message);
+            assert_eq!(record["context"]["cloud_request_id"], "platform-id");
+            assert_eq!(record["context"]["path"], path);
+        }
     }
 }

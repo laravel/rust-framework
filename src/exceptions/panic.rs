@@ -3,8 +3,10 @@
 
 use std::any::Any;
 use std::cell::RefCell;
+use std::panic::AssertUnwindSafe;
 use std::sync::Once;
 
+use futures_util::FutureExt;
 use http::StatusCode;
 
 use crate::error::Error;
@@ -19,6 +21,20 @@ thread_local! {
 struct Panicked {
     location: String,
     message: Option<String>,
+}
+
+tokio::task_local! {
+    static CATCHING: ();
+}
+
+/// Only a boundary which turns the panic into a reported error suppresses the hook.
+pub(crate) fn is_caught() -> bool {
+    CATCHING.try_with(|()| ()).is_ok()
+}
+
+pub(crate) async fn catch<F: Future>(future: F) -> Result<F::Output, Box<dyn Any + Send>> {
+    // Task-local scope is entered for each poll; spawned tasks don't inherit it.
+    CATCHING.scope((), AssertUnwindSafe(future).catch_unwind()).await
 }
 
 /// Remember where panics happen, keeping whatever the process already does

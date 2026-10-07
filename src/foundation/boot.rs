@@ -3,7 +3,6 @@
 
 use std::any::Any;
 use std::fmt;
-use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
 use futures_util::FutureExt;
@@ -77,12 +76,10 @@ impl Boot {
 
         // A panic would make every later caller panic too, so it fails the
         // boot instead.
-        let boot = AssertUnwindSafe(pending.boot())
-            .catch_unwind()
-            .map(|booted| match booted {
-                Ok(booted) => booted.map(Arc::new).map_err(|error| Arc::from(error.to_string())),
-                Err(panic) => Err(Arc::from(format!("Booting panicked: {}", panic_message(&*panic)))),
-            });
+        let boot = crate::exceptions::panic::catch(pending.boot()).map(|booted| match booted {
+            Ok(booted) => booted.map(Arc::new).map_err(|error| Arc::from(error.to_string())),
+            Err(panic) => Err(Arc::from(format!("Booting panicked: {}", panic_message(&*panic)))),
+        });
 
         Self {
             boot: boot.boxed().shared(),

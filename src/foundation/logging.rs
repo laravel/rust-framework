@@ -2,6 +2,7 @@
 //! and the layers it was given.
 
 mod cloud;
+mod formatting;
 pub(super) mod panic;
 mod pretty;
 mod socket;
@@ -200,32 +201,10 @@ where
     let layer = tracing_subscriber::fmt::layer().with_writer(writer);
 
     match channel.format.unwrap_or(config.format) {
-        // Its own field format per destination, for the reason of `ChannelFields`.
-        LogFormat::Pretty => {
-            let format = pretty::Pretty { ansi };
-            match channel.destination {
-                Destination::Stderr => layer
-                    .fmt_fields(pretty::PrettyFields::<0>)
-                    .event_format(format)
-                    .with_filter(filter)
-                    .boxed(),
-                Destination::Stdout => layer
-                    .fmt_fields(pretty::PrettyFields::<1>)
-                    .event_format(format)
-                    .with_filter(filter)
-                    .boxed(),
-                Destination::Daily => layer
-                    .fmt_fields(pretty::PrettyFields::<2>)
-                    .event_format(format)
-                    .with_filter(filter)
-                    .boxed(),
-                Destination::Cloud => layer
-                    .fmt_fields(pretty::PrettyFields::<3>)
-                    .event_format(format)
-                    .with_filter(filter)
-                    .boxed(),
-            }
-        }
+        LogFormat::Pretty => cloud::SpanFields
+            .and_then(layer.fmt_fields(cloud::NoFields).event_format(pretty::Pretty { ansi }))
+            .with_filter(filter)
+            .boxed(),
         LogFormat::Text => {
             let layer = layer.with_ansi(ansi).event_format(WithContext {
                 // Set on the format too, as `WithContext` may write it to
@@ -250,7 +229,7 @@ where
             .and_then(
                 layer
                     .fmt_fields(cloud::NoFields)
-                    .event_format(cloud::CloudFormat::from_env()),
+                    .event_format(cloud::CloudFormat::new(&config.cloud_channel)),
             )
             .with_filter(filter.or(filter_fn(|metadata| metadata.is_span())))
             .boxed(),

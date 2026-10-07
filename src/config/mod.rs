@@ -314,6 +314,10 @@ mod tests {
                 .app
                 .laravel_cloud
         );
+        for value in ["", "0", "true", "yes", "01", " 1", "1\n"] {
+            let env = Env::from_iter([("LARAVEL_CLOUD", value)]);
+            assert!(!Config::from_env(&env).app.laravel_cloud, "{value:?}");
+        }
     }
 
     #[test]

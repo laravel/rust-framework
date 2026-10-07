@@ -6,13 +6,11 @@ pub(crate) mod panic;
 use std::convert::Infallible;
 use std::error::Error as StdError;
 use std::fmt;
-use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use axum::body::Body;
 use axum::response::{Html, IntoResponse, Response};
-use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 use http::{HeaderMap, HeaderName, header};
 use serde_json::{Value, json};
@@ -548,9 +546,7 @@ where
 
             // Render panics here so outer middleware see the finished response.
             let request = axum::extract::Request::from_parts(parts, body);
-            let handled = AssertUnwindSafe(async move { inner.call(request).await })
-                .catch_unwind()
-                .await;
+            let handled = panic::catch(async move { inner.call(request).await }).await;
             let mut response = match handled {
                 Ok(response) => response?,
                 Err(panic) => panic::into_error(&*panic).into_response(),

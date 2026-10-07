@@ -1,6 +1,5 @@
 //! The HTTP kernel: what wraps every request.
 
-use std::any::Any;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -9,7 +8,6 @@ use axum::middleware::Next;
 use axum::response::Html;
 use axum::response::{IntoResponse, Response};
 use http::{HeaderValue, Method, StatusCode, header};
-use tower_http::catch_panic::CatchPanicLayer;
 use tracing::Instrument;
 
 use crate::context::{Context, InContext, RequestState, Shared};
@@ -40,7 +38,7 @@ pub(super) fn wrap(router: axum::Router, kernel: Kernel, boundary: ResponseBound
         .layer(axum::middleware::from_fn(
             move |request: axum::extract::Request, next: Next| with_services(request, next, Arc::clone(&app)),
         ))
-        .layer(CatchPanicLayer::custom(panic_response))
+        .layer(axum::middleware::from_fn(catch_panics))
         // Laravel Omega enforces its own body limit, for its input and Axum's
         // extractors alike: see `BodyLimit`.
         .layer(DefaultBodyLimit::disable())
@@ -74,7 +72,7 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
     let id = RequestId::of(request.headers());
     request.extensions_mut().insert(id.clone());
 
-    let cloud_request_id = cloud_request_id(request.headers(), std::env::var("LARAVEL_CLOUD").ok().as_deref());
+    let cloud_request_id = cloud_request_id(request.headers(), kernel.app.config.app.laravel_cloud);
 
     // Every event while handling the request carries its ID, method and
     // path, and its route once one matches.
@@ -215,17 +213,16 @@ const UNHEALTHY: &str = r#"<!DOCTYPE html><html lang="en"><head><meta charset="u
 
 /// A panic outside every route's error boundary, such as in a global
 /// middleware.
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "`CatchPanicLayer` hands over the panic by value"
-)]
-fn panic_response(panic: Box<dyn Any + Send + 'static>) -> Response {
-    crate::exceptions::panic::into_error(&*panic).into_response()
+async fn catch_panics(request: axum::extract::Request, next: Next) -> Response {
+    match crate::exceptions::panic::catch(next.run(request)).await {
+        Ok(response) => response,
+        Err(panic) => crate::exceptions::panic::into_error(&*panic).into_response(),
+    }
 }
 
 /// Only Cloud's own header is trusted, and only on Cloud.
-fn cloud_request_id<'a>(headers: &'a http::HeaderMap, cloud: Option<&str>) -> Option<&'a str> {
-    if cloud != Some("1") {
+fn cloud_request_id(headers: &http::HeaderMap, cloud: bool) -> Option<&str> {
+    if !cloud {
         return None;
     }
     let value = headers.get("cloud-request-id")?.to_str().ok()?;
@@ -254,11 +251,9 @@ mod cloud_request_tests {
         let mut headers = http::HeaderMap::new();
         headers.insert("Cloud-Request-ID", HeaderValue::from_static("cloud-id"));
         headers.insert("X-Request-ID", HeaderValue::from_static("user-id"));
-        assert_eq!(cloud_request_id(&headers, Some("1")), Some("cloud-id"));
-        for cloud in [None, Some("0"), Some("true"), Some("01"), Some("1\n")] {
-            assert_eq!(cloud_request_id(&headers, cloud), None);
-        }
+        assert_eq!(cloud_request_id(&headers, true), Some("cloud-id"));
+        assert_eq!(cloud_request_id(&headers, false), None);
         headers.remove("Cloud-Request-ID");
-        assert_eq!(cloud_request_id(&headers, Some("1")), None);
+        assert_eq!(cloud_request_id(&headers, true), None);
     }
 }

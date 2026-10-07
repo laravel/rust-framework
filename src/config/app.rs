@@ -51,7 +51,7 @@ pub struct App {
     /// isn't started from its root, such as by a process manager.
     pub base_path: PathBuf,
     /// Whether the application runs on [Laravel Cloud](https://cloud.laravel.com),
-    /// which sets `LARAVEL_CLOUD=1`: PHP Laravel's `laravel_cloud()`. Its
+    /// which sets `LARAVEL_CLOUD=1` (exactly): PHP Laravel's `laravel_cloud()`. Its
     /// load balancers are trusted as proxies unless the application says
     /// which to trust.
     pub laravel_cloud: bool,
@@ -97,7 +97,7 @@ impl App {
                 .get::<String>("APP_SIGNED_URL_IGNORE")
                 .map_or(default.signed_url_ignore, |parameters| list(&parameters)),
             base_path: env.get("APP_BASE_PATH").unwrap_or(default.base_path),
-            laravel_cloud: env.get("LARAVEL_CLOUD").unwrap_or(default.laravel_cloud),
+            laravel_cloud: env.get::<String>("LARAVEL_CLOUD").is_some_and(|value| value == "1"),
         }
     }
 

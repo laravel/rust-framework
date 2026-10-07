@@ -15,15 +15,16 @@ use std::fmt::{self, Write as _};
 
 use serde_json::Value;
 use tracing::field::{Field, Visit};
-use tracing::span::Record;
 use tracing::{Event, Level, Subscriber};
-use tracing_subscriber::field::RecordFields;
 use tracing_subscriber::fmt::format::Writer;
-use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields, FormattedFields};
+use tracing_subscriber::fmt::{FmtContext, FormatEvent};
 use tracing_subscriber::registry::LookupSpan;
 
 use super::REQUEST_TARGET;
+use super::cloud::{NoFields, StoredFields};
+use super::formatting::{LIMIT, chars, json, render};
 use crate::context::Context;
+use std::sync::Arc;
 
 /// Whether a destination shows colors: it's a terminal, and the user hasn't
 /// asked for none with `NO_COLOR`, which counts when it's set to something.
@@ -34,38 +35,6 @@ pub(super) fn colors(terminal: bool, no_color: Option<&OsStr>) -> bool {
 /// The format of a channel with the `pretty` format.
 pub(super) struct Pretty {
     pub(super) ansi: bool,
-}
-
-/// What separates the fields of a span: a control character, which a value
-/// never contains, as values are escaped.
-const SEPARATOR: char = '\u{1f}';
-
-/// How a pretty channel keeps its spans' fields (`key=value`, escaped, and
-/// separated by [`SEPARATOR`]), as a type of its own, for the reason
-/// [`ChannelFields`](super::ChannelFields) is: every channel that shared
-/// the type would add a field recorded later to them again.
-pub(super) struct PrettyFields<const CHANNEL: usize>;
-
-impl<'writer, const CHANNEL: usize> FormatFields<'writer> for PrettyFields<CHANNEL> {
-    fn format_fields<R: RecordFields>(&self, mut writer: Writer<'writer>, fields: R) -> fmt::Result {
-        let mut visitor = Fields::default();
-        fields.record(&mut visitor);
-
-        for (index, (key, value)) in visitor.0.iter().enumerate() {
-            if index > 0 {
-                writer.write_char(SEPARATOR)?;
-            }
-            write!(writer, "{key}={value}")?;
-        }
-        Ok(())
-    }
-
-    fn add_fields(&self, current: &'writer mut FormattedFields<Self>, fields: &Record<'_>) -> fmt::Result {
-        if !current.fields.is_empty() {
-            current.fields.push(SEPARATOR);
-        }
-        self.format_fields(current.as_writer(), fields)
-    }
 }
 
 /// Recorded fields as text: strings as they are, and everything else as
@@ -86,15 +55,28 @@ impl Fields {
 
 impl Visit for Fields {
     fn record_str(&mut self, field: &Field, value: &str) {
-        self.0.push((field.name(), escape(value)));
+        self.0.push((field.name(), escape(chars(value, LIMIT))));
     }
 
     fn record_error(&mut self, field: &Field, value: &(dyn std::error::Error + 'static)) {
-        self.0.push((field.name(), escape(&value.to_string())));
+        self.0
+            .push((field.name(), escape(&render(&format_args!("{value}"), LIMIT))));
     }
 
     fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
-        self.0.push((field.name(), escape(&format!("{value:?}"))));
+        self.0.push((field.name(), escape(&render(&value, LIMIT))));
+    }
+    fn record_bool(&mut self, field: &Field, value: bool) {
+        self.0.push((field.name(), value.to_string()));
+    }
+    fn record_i64(&mut self, field: &Field, value: i64) {
+        self.0.push((field.name(), value.to_string()));
+    }
+    fn record_u64(&mut self, field: &Field, value: u64) {
+        self.0.push((field.name(), value.to_string()));
+    }
+    fn record_f64(&mut self, field: &Field, value: f64) {
+        self.0.push((field.name(), value.to_string()));
     }
 }
 
@@ -197,7 +179,7 @@ impl Line {
                 let _ = write!(line, "\n      at {}", indent(location));
             }
             for cause in &exception.causes {
-                let _ = write!(line, "\n    Caused by: {}", indent(cause));
+                let _ = write!(line, "\n    Caused by: {}", indent(&escape(cause)));
             }
         }
         for block in &self.blocks {
@@ -266,21 +248,20 @@ fn request_tag(fields: &[(String, String)]) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" "))
 }
 
-/// The key and value of each field a span's recorded.
-fn span_fields(stored: &str) -> impl Iterator<Item = (String, String)> {
-    stored
-        .split(SEPARATOR)
-        .filter_map(|field| field.split_once('='))
-        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+fn value_text(value: &Value) -> String {
+    match value {
+        Value::String(text) => escape(chars(text, LIMIT)),
+        other => escape(&json(other, LIMIT)),
+    }
 }
 
-impl<S, const CHANNEL: usize> FormatEvent<S, PrettyFields<CHANNEL>> for Pretty
+impl<S> FormatEvent<S, NoFields> for Pretty
 where
     S: Subscriber + for<'span> LookupSpan<'span>,
 {
     fn format_event(
         &self,
-        ctx: &FmtContext<'_, S, PrettyFields<CHANNEL>>,
+        ctx: &FmtContext<'_, S, NoFields>,
         mut writer: Writer<'_>,
         event: &Event<'_>,
     ) -> fmt::Result {
@@ -292,6 +273,10 @@ where
             message: recorded.take("message").unwrap_or_default(),
             ..Line::default()
         };
+
+        if event.metadata().target() == "laravel::panic" && std::thread::panicking() {
+            line.message = "Uncaught exception".to_owned();
+        }
 
         // What the error handler logs for a failure.
         if recorded.has("error") && recorded.has("type") {
@@ -319,9 +304,14 @@ where
         let mut spans: Vec<(String, String)> = Vec::new();
         let scope = ctx.event_scope().into_iter().flat_map(|scope| scope.from_root());
         for span in scope {
-            let extensions = span.extensions();
-            let stored = extensions.get::<FormattedFields<PrettyFields<CHANNEL>>>();
-            let fields = stored.into_iter().flat_map(|stored| span_fields(&stored.fields));
+            let snapshot = span
+                .extensions()
+                .get::<StoredFields>()
+                .map(|stored| Arc::clone(&stored.0));
+            let fields = snapshot
+                .iter()
+                .flat_map(|stored| stored.iter())
+                .map(|(key, value)| (key.to_owned(), value_text(value)));
 
             if span.metadata().target() == REQUEST_TARGET {
                 line.request = request_tag(&fields.collect::<Vec<_>>());
@@ -344,11 +334,7 @@ where
         // the context of the code that logged it.
         if let Some(context) = Context::current() {
             for (key, value) in &context.values().logged {
-                let value = match value {
-                    Value::String(text) => escape(text),
-                    other => escape(&other.to_string()),
-                };
-                line.fields.push((escape(key), value));
+                line.fields.push((escape(chars(key, LIMIT)), value_text(value)));
             }
         }
 
@@ -678,5 +664,149 @@ mod tests {
         let lines = written(true, || tracing::error!("down"));
 
         assert!(lines[0].contains("\x1b[31mERROR  \x1b[0m down"), "{lines:?}");
+    }
+
+    #[test]
+    fn span_debug_can_reenter_pretty_without_a_lock() {
+        let (sent, received) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            struct Logging;
+            impl fmt::Debug for Logging {
+                fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    tracing::info!("from debug");
+                    f.write_str("rendered")
+                }
+            }
+            let lines = written(false, || {
+                let span = tracing::info_span!("work", value = tracing::field::Empty);
+                let _entered = span.enter();
+                span.record("value", tracing::field::debug(Logging));
+                tracing::info!("after record");
+            });
+            sent.send(lines).unwrap();
+        });
+        let lines = received.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        assert!(lines.last().unwrap().contains("value=rendered"), "{lines:?}");
+    }
+
+    #[test]
+    fn pretty_user_formatters_are_bounded_and_panic_safe() {
+        crate::exceptions::panic::capture_locations();
+        super::super::panic::enable();
+        #[derive(Debug)]
+        struct Broken;
+        impl fmt::Display for Broken {
+            fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
+                panic!("broken display")
+            }
+        }
+        impl std::error::Error for Broken {}
+        struct Panics;
+        impl fmt::Debug for Panics {
+            fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
+                panic!("broken debug")
+            }
+        }
+        struct Fails;
+        impl fmt::Debug for Fails {
+            fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
+                Err(fmt::Error)
+            }
+        }
+        struct Huge;
+        impl fmt::Debug for Huge {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                for _ in 0..500_000 {
+                    f.write_str("雪")?;
+                }
+                Ok(())
+            }
+        }
+        let output = std::panic::catch_unwind(|| {
+            written(false, || {
+                tracing::info!(display = %Broken, panics = ?Panics, failed = ?Fails, huge = ?Huge, "safe");
+                tracing::error!(error = &Broken as &(dyn std::error::Error + 'static), "typed");
+            })
+        })
+        .expect("logging must not panic");
+        assert_eq!(output.len(), 2, "{output:?}");
+        assert_eq!(output[0].matches("[unprintable ").count(), 3);
+        assert!(output[1].contains("[unprintable "));
+        assert!(output[0].len() < 1_000_000, "unbounded output: {}", output[0].len());
+    }
+
+    #[test]
+    fn decoded_causes_cannot_emit_terminal_controls() {
+        let lines = written(false, || {
+            tracing::error!(
+                error = "outer", r#type = "Failure",
+                causes = ?vec!["bad\x1b[31m\r\t\0\u{85}\nnext"],
+                "error reported"
+            );
+        });
+        let output = lines.join("\n");
+        assert!(output.chars().all(|ch| !ch.is_control() || ch == '\n'), "{output:?}");
+        assert!(output.contains(r"bad\x1b[31m\x0d\x09\x00\x85"), "{output:?}");
+        assert!(output.contains("\n    next"), "{output:?}");
+    }
+
+    #[test]
+    fn pretty_does_not_call_user_formatters_during_unwinding() {
+        const CHILD: &str = "OMEGA_PRETTY_UNWIND_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "foundation::logging::pretty::tests::pretty_does_not_call_user_formatters_during_unwinding",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .current_dir(std::env::temp_dir())
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        crate::exceptions::panic::capture_locations();
+        super::super::panic::enable();
+        struct Panics;
+        impl fmt::Debug for Panics {
+            fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
+                panic!("must not format while unwinding")
+            }
+        }
+        struct LogOnDrop;
+        impl Drop for LogOnDrop {
+            fn drop(&mut self) {
+                tracing::info!(value = ?Panics, "during unwinding");
+            }
+        }
+        let context = Context::new(crate::context::Shared::empty(), None);
+        let lines = written(false, || {
+            context.sync_scope(|| {
+                crate::context::add("user_id", 42);
+                crate::context::add("labels", ["one"]);
+                let _ = std::panic::catch_unwind(|| {
+                    let _log = LogOnDrop;
+                    panic!("original panic")
+                });
+            });
+        });
+        assert_eq!(
+            lines.iter().filter(|line| line.contains("Uncaught exception")).count(),
+            1
+        );
+        assert!(lines.last().unwrap().contains("value=[unprintable "), "{lines:?}");
+        for line in lines
+            .iter()
+            .filter(|line| line.contains("Uncaught exception") || line.contains("value="))
+        {
+            assert!(line.contains(r#"user_id=42 labels=["one"]"#), "{lines:?}");
+        }
     }
 }

@@ -19,6 +19,7 @@ use super::{Env, UnknownValue};
 /// | `path` | | `storage/logs` |
 /// | `days` | `LOG_DAILY_DAYS` | `14` |
 /// | `cloud_socket` | `LARAVEL_CLOUD_LOG_SOCKET` | `unix:///tmp/cloud-init.sock` |
+/// | `cloud_channel` | `APP_ENV`, or else `LARAVEL_CLOUD_ENV_NAME` | `local` |
 ///
 /// On Laravel Cloud (`LARAVEL_CLOUD=1`), logs go to the `cloud` channel in
 /// the `cloud` format, unless `LOG_CHANNEL` or `LOG_FORMAT` say otherwise.
@@ -55,6 +56,15 @@ pub struct Logging {
     /// `host:port`. Lines go to standard output when it can't be reached,
     /// or isn't an address.
     pub cloud_socket: String,
+    /// The `channel` name in Cloud-format records. An explicit value here
+    /// overrides the environment, independently of the event's target.
+    ///
+    /// ```
+    /// use laravel::config::logging::Logging;
+    /// let logging = Logging { cloud_channel: "payments".into(), ..Logging::default() };
+    /// assert_eq!(logging.cloud_channel, "payments");
+    /// ```
+    pub cloud_channel: String,
 }
 
 impl Default for Logging {
@@ -66,6 +76,7 @@ impl Default for Logging {
             path: PathBuf::from("storage/logs"),
             days: 14,
             cloud_socket: "unix:///tmp/cloud-init.sock".to_owned(),
+            cloud_channel: "local".to_owned(),
         }
     }
 }
@@ -100,6 +111,10 @@ impl Logging {
                 .collect(),
             days: env.get("LOG_DAILY_DAYS").unwrap_or(default.days),
             cloud_socket: env.get("LARAVEL_CLOUD_LOG_SOCKET").unwrap_or(default.cloud_socket),
+            cloud_channel: env
+                .get("APP_ENV")
+                .or_else(|| env.get("LARAVEL_CLOUD_ENV_NAME"))
+                .unwrap_or(default.cloud_channel),
             ..default
         }
     }
@@ -489,6 +504,24 @@ mod tests {
         assert_eq!(
             from_vars(&[("LARAVEL_CLOUD_LOG_SOCKET", "tcp://127.0.0.1:9000")]).cloud_socket,
             "tcp://127.0.0.1:9000"
+        );
+    }
+
+    #[test]
+    fn the_cloud_channel_name_uses_the_environment_snapshot() {
+        assert_eq!(Logging::default().cloud_channel, "local");
+        assert_eq!(from_vars(&[]).cloud_channel, "local");
+        assert_eq!(
+            from_vars(&[("LARAVEL_CLOUD_ENV_NAME", "staging")]).cloud_channel,
+            "staging"
+        );
+        assert_eq!(
+            from_vars(&[("APP_ENV", "production"), ("LARAVEL_CLOUD_ENV_NAME", "staging")]).cloud_channel,
+            "production"
+        );
+        assert_eq!(
+            from_vars(&[("APP_ENV", ""), ("LARAVEL_CLOUD_ENV_NAME", "staging")]).cloud_channel,
+            "staging"
         );
     }
 
