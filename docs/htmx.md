@@ -239,7 +239,14 @@ pub async fn store(tasks: Inject<Tasks>, request: Request) -> laravel::Result<Vi
 
 The content may be a view, such as another block, or `Html`. The target may also start with one of htmx's swap styles, such as `beforeend:#log` to add to the end of an element rather than replace what's in it.
 
-Each piece is wrapped in a `<div>`, which htmx removes as it swaps. Table rows can't be wrapped in a `<div>`: give them an `hx-swap-oob` of their own, in a `<template>`, as [htmx explains](https://htmx.org/attributes/hx-swap-oob/).
+Each piece is wrapped in a `<div>`, removed as it swaps. For `outerHTML`, [`htmx_config()`](#installation) removes this transport wrapper so the content itself replaces the target. Include the target's `id` in the replacement if later requests will update it again:
+
+```rust
+view("tasks.index", data! { tasks })
+    .with_oob("outerHTML:#task-count", Html::raw("<span id=\"task-count\">3</span>"))
+```
+
+Table rows can't be wrapped in a `<div>`: give them an `hx-swap-oob` of their own, in a `<template>`, as [htmx explains](https://htmx.org/attributes/hx-swap-oob/).
 
 <a name="validation"></a>
 ## Validation

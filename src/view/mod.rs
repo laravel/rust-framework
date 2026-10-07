@@ -210,9 +210,11 @@ impl View {
     /// }
     /// ```
     ///
-    /// Each is wrapped in a `<div>`, which htmx removes as it swaps. Table
-    /// rows can't be wrapped in a `<div>`: give those an `hx-swap-oob` of
-    /// their own, in a `<template>`, as htmx's documentation explains.
+    /// Each is wrapped in a `<div>`, removed as it swaps. For `outerHTML`,
+    /// [`htmx::config`](crate::htmx::config) removes the wrapper so the content
+    /// itself replaces the target. Table rows can't be wrapped in a `<div>`:
+    /// give those an `hx-swap-oob` of their own, in a `<template>`, as htmx's
+    /// documentation explains.
     pub fn with_oob(mut self, target: impl Into<String>, content: impl Into<Oob>) -> Self {
         self.oob.push((crate::htmx::oob::swap(target.into()), content.into()));
         self

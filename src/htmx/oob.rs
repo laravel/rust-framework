@@ -40,7 +40,12 @@ impl Oob {
             Content::Html(html) => html,
         };
 
-        markup.push_str(r#"<div hx-swap-oob=""#);
+        markup.push_str("<div");
+        if swap.starts_with("outerHTML:") {
+            // htmx retains outerHTML's wrapper; our config unwraps only these.
+            markup.push_str(" data-laravel-oob");
+        }
+        markup.push_str(r#" hx-swap-oob=""#);
         markup.push_str(&escape(swap));
         markup.push_str(r#"">"#);
         markup.push_str(content.as_str());

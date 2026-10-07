@@ -147,6 +147,11 @@ fn app(debug: bool) -> WithDir {
                         .fragment("list")
                         .with_oob("#list li:first-child", Html::raw("First"))
                 });
+                route.get("/replace-count", || async {
+                    view("tasks", data! { tasks => tasks() })
+                        .fragment("list")
+                        .with_oob("outerHTML:#count", Html::raw(r#"<span id="count">3</span>"#))
+                });
             });
         })
         .create();
@@ -371,6 +376,19 @@ async fn out_of_band_targets_may_be_selectors_with_colons() {
 }
 
 #[tokio::test]
+async fn outer_html_out_of_band_content_marks_its_transport_wrapper() {
+    let html = app(false).get("/replace-count").htmx().await.assert_ok().text();
+
+    assert_eq!(
+        html,
+        concat!(
+            "<li>Write docs</li><li>Ship it</li>",
+            r##"<div data-laravel-oob hx-swap-oob="outerHTML:#count"><span id="count">3</span></div>"##,
+        )
+    );
+}
+
+#[tokio::test]
 async fn invalid_forms_are_rendered_with_their_errors() {
     let app = app(false);
 
@@ -409,6 +427,9 @@ async fn htmx_is_configured_to_swap_invalid_forms_and_show_error_pages() {
     assert!(production.contains(r#"<script>"#) && production.contains("laravel:error"));
     // The CSRF token is sent from the cookie, as Axios sends it.
     assert!(production.contains(r#"event.detail.headers["X-XSRF-TOKEN"]"#));
+    // outerHTML swaps use the content, not with_oob's transport wrapper.
+    assert!(production.contains("htmx:oobBeforeSwap"));
+    assert!(production.contains("fragment.replaceChildren(...wrapper.childNodes)"));
     // Indicator styles are the page's, so head-support's merge keeps them.
     assert!(
         production.contains("&quot;includeIndicatorStyles&quot;:false"),

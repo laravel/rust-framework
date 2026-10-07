@@ -229,10 +229,11 @@ pub fn config() -> Html {
     );
 
     Html::raw(format!(
-        r#"<meta name="htmx-config" content="{}"><style>{INDICATOR_STYLES}</style><script>{}{}</script>"#,
+        r#"<meta name="htmx-config" content="{}"><style>{INDICATOR_STYLES}</style><script>{}{}{}</script>"#,
         escape(CONFIG),
         include_str!("errors.js"),
-        include_str!("csrf.js")
+        include_str!("csrf.js"),
+        include_str!("oob.js")
     ))
 }
 
