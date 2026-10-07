@@ -193,7 +193,11 @@ pub(crate) async fn order(request: Request) -> String {
 
 /// The message a step panicked with.
 pub(crate) fn failure(step: impl FnOnce()) -> String {
-    let panic = std::panic::catch_unwind(AssertUnwindSafe(step)).expect_err("the step should fail");
+    panic_message(&*std::panic::catch_unwind(AssertUnwindSafe(step)).expect_err("the step should fail"))
+}
+
+/// A panic's message, as `panic!` formatted it.
+pub(crate) fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
     panic
         .downcast_ref::<String>()
         .cloned()

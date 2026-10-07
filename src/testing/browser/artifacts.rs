@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use crate::config::browser::Trace;
 
@@ -14,6 +15,19 @@ pub(super) struct Artifacts {
     trace: Trace,
     /// How many browser windows the test opened, to number their traces.
     windows: AtomicUsize,
+    /// How many failure screenshots the test took, to number them.
+    failures: AtomicUsize,
+    /// The files the harness handed out, which a passing test doesn't keep.
+    disposable: Mutex<Vec<(Kind, PathBuf)>>,
+}
+
+/// What the harness made a file for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// A failure's screenshot, kept only when the test fails.
+    Failure,
+    /// A window's trace, kept as the `trace` setting says.
+    Trace,
 }
 
 impl Artifacts {
@@ -25,6 +39,8 @@ impl Artifacts {
             directory,
             trace,
             windows: AtomicUsize::new(0),
+            failures: AtomicUsize::new(0),
+            disposable: Mutex::new(Vec::new()),
         }
     }
 
@@ -34,19 +50,31 @@ impl Artifacts {
             return None;
         }
         let window = self.windows.fetch_add(1, Ordering::Relaxed) + 1;
-        self.path(&format!("trace-{window}.zip"))
+        let path = self.path(&format!("trace-{window}.zip"))?;
+        self.handed_out(Kind::Trace, &path);
+        Some(path)
     }
 
-    /// Where a screenshot goes: `<name>.png`, or numbered after it for a
-    /// name that's taken, unless `replace` is set.
-    pub(super) fn screenshot(&self, name: &str, replace: bool) -> Option<PathBuf> {
-        let mut path = self.path(&format!("{name}.png"))?;
-        let mut number = 1;
-        while !replace && path.exists() {
-            number += 1;
-            path = self.directory.join(format!("{name}-{number}.png"));
-        }
+    /// Where a screenshot the test takes goes: `<name>.png`, kept whether
+    /// the test passes or not.
+    pub(super) fn screenshot(&self, name: &str) -> Option<PathBuf> {
+        self.path(&format!("{name}.png"))
+    }
+
+    /// Where a failure's screenshot goes: `failure.png`, then numbered.
+    pub(super) fn failure(&self) -> Option<PathBuf> {
+        let file = match self.failures.fetch_add(1, Ordering::Relaxed) {
+            0 => "failure.png".to_owned(),
+            taken => format!("failure-{}.png", taken + 1),
+        };
+        let path = self.path(&file)?;
+        self.handed_out(Kind::Failure, &path);
         Some(path)
+    }
+
+    fn handed_out(&self, kind: Kind, path: &Path) {
+        let mut disposable = self.disposable.lock().unwrap_or_else(PoisonError::into_inner);
+        disposable.push((kind, path.to_path_buf()));
     }
 
     /// A path in the test's directory, creating it.
@@ -55,23 +83,25 @@ impl Artifacts {
         Some(self.directory.join(file))
     }
 
-    /// Keep traces only as the setting says, and point at what a failed
-    /// test left, on its output and in a GitHub Actions job summary.
+    /// Keep failure screenshots and traces only as the test's outcome and
+    /// the setting say, and point at what a failed test left, on its output
+    /// and in a GitHub Actions job summary.
     pub(super) fn finish(&self, failed: bool) {
+        let disposable = std::mem::take(&mut *self.disposable.lock().unwrap_or_else(PoisonError::into_inner));
+        if !failed {
+            for (kind, path) in &disposable {
+                if *kind == Kind::Failure || self.trace == Trace::RetainOnFailure {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+        }
+
         let Ok(entries) = std::fs::read_dir(&self.directory) else {
             return;
         };
         let mut files: Vec<String> = entries
             .filter_map(Result::ok)
             .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .filter(|file| {
-                // A passing test keeps only the screenshots it took, and
-                // traces when they're always kept.
-                let discard = !failed
-                    && (file.starts_with("failure")
-                        || (self.trace == Trace::RetainOnFailure && file.starts_with("trace-")));
-                !(discard && std::fs::remove_file(self.directory.join(file)).is_ok())
-            })
             .collect();
         if files.is_empty() {
             let _ = std::fs::remove_dir(&self.directory);
@@ -87,7 +117,10 @@ impl Artifacts {
         for file in &files {
             let _ = write!(note, "\n  {file}");
         }
-        if files.iter().any(|file| file.starts_with("trace-")) {
+        if disposable
+            .iter()
+            .any(|(kind, path)| *kind == Kind::Trace && path.exists())
+        {
             note.push_str("\nOpen a trace with `npx playwright show-trace <file>`.");
         }
         // Captured, so it's shown with the test's failure.

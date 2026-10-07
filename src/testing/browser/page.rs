@@ -517,7 +517,7 @@ impl Page {
     /// take the screenshot.
     #[track_caller]
     pub fn screenshot(&self, name: &str) -> &Self {
-        let Some(path) = self.tab.test.artifacts.screenshot(name, true) else {
+        let Some(path) = self.tab.test.artifacts.screenshot(name) else {
             panic!("the screenshot's directory can't be created");
         };
         self.call("screenshot", json!({ "path": path }));
@@ -743,7 +743,7 @@ impl Tab {
         if self.captured.swap(true, Ordering::Relaxed) {
             return None;
         }
-        let path = self.test.artifacts.screenshot("failure", false)?;
+        let path = self.test.artifacts.failure()?;
         let taken = self
             .test
             .driver
