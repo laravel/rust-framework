@@ -8,13 +8,10 @@ export type Method = 'get' | 'head' | 'post' | 'put' | 'patch' | 'delete' | 'opt
 /** A value for a route parameter. */
 export type ParamValue = string | number | bigint;
 
-export type QueryValue =
-    | ParamValue
-    | boolean
-    | null
-    | undefined
-    | readonly QueryValue[]
-    | { readonly [key: string]: QueryValue };
+type QueryScalar = ParamValue | boolean | null | undefined;
+
+/** A query value: arrays hold values, and objects may nest. */
+export type QueryValue = QueryScalar | readonly QueryScalar[] | { readonly [key: string]: QueryValue };
 
 export type QueryParams = Record<string, QueryValue>;
 
@@ -25,7 +22,7 @@ export interface RouteQueryOptions {
     mergeQuery?: QueryParams;
 }
 
-/** What Inertia's `router`, `<Form>` and `useForm` accept. */
+/** A route's URL and method: what Inertia's `router`, `<Form>` and `useForm` accept for `get`, `post`, `put`, `patch` and `delete`. */
 export interface RouteDefinition<M extends Method = Method> {
     url: string;
     method: M;
@@ -182,7 +179,9 @@ function build<M extends readonly [Method, ...Method[]]>(
             }
             return value.toLowerCase();
         });
-        root = `//${labels.join('.')}`;
+        // Like `url::route`, keep the current page's port, such as `:8000` in development.
+        const port = typeof window !== 'undefined' && window.location.port ? `:${window.location.port}` : '';
+        root = `//${labels.join('.')}${port}`;
     }
 
     let path = '';

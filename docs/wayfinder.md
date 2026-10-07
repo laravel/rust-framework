@@ -25,7 +25,7 @@ update.patch(1); // { url: '/users/1', method: 'patch' }
 
 There's nothing to keep in sync by hand: when a route's URI changes, so does its action, and when a handler is renamed or removed, every page that still imports it fails to type-check.
 
-An action is an object with a `url` and a `method`, which Inertia's `router`, `<Form>` and `useForm` accept wherever they take a URL:
+An action is an object with a `url` and a `method`. For a `GET`, `POST`, `PUT`, `PATCH` or `DELETE` route, Inertia's `router`, `<Form>` and `useForm` accept it wherever they take a URL:
 
 ```ts
 router.visit(show(1));
@@ -101,7 +101,7 @@ index({ query: { page: 2, tags: ['rust', 'php'] } }); // '/users?page=2&tags%5B%
 show(1, { query: { tab: 'posts' } }); // '/users/1?tab=posts'
 ```
 
-Arrays and objects use PHP's bracket syntax, which Laravel Omega's [input](requests.md) understands, and booleans become `1` and `0`. In the browser, `mergeQuery` keeps the current page's query string and changes the given values.
+Arrays of values and nested objects use PHP's bracket syntax, which Laravel Omega's [input](requests.md) understands, and booleans become `1` and `0`. In the browser, `mergeQuery` keeps the current page's query string and changes the given values.
 
 <a name="methods-and-forms"></a>
 ### Methods and Forms
@@ -145,4 +145,4 @@ Some routes have no action:
 - A handler that handles more than one URI, which `url::route` can't link to either: the command warns about it.
 - Two handlers whose names are the same in camelCase, such as `show_user` and `showUser`: the command warns about them.
 
-URLs are relative to your site's root, so they work wherever the application is served. A route with a [domain](routing.md#domain-routing) gets a URL without a scheme, such as `//acme.example.com/users/1`, which the browser completes with the page's scheme.
+URLs are relative to your site's root, so they work wherever the application is served. A route with a [domain](routing.md#domain-routing) gets a URL without a scheme, such as `//acme.example.com/users/1`, which the browser completes with the page's scheme. In the browser, it keeps the page's port as `url::route` keeps the request's, such as `//acme.localhost:8000/users/1` in development. During server-side rendering, there's no page to take a port from.

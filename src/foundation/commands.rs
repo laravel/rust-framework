@@ -1,6 +1,6 @@
 //! Framework commands registered before package and application commands.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use super::{Application, ServiceProvider};
 use crate::config::Config;
@@ -95,7 +95,21 @@ impl WayfinderGenerate {
     async fn handle(self, app: &Application, console: &mut Console) -> crate::Result<u8> {
         let config = app.config();
         let dir = match self.path {
-            Some(path) => config.app.base_path.join(path),
+            // Inside the application only: pruning removes files there.
+            Some(path)
+                if path
+                    .components()
+                    .all(|part| matches!(part, Component::Normal(_) | Component::CurDir)) =>
+            {
+                config.app.base_path.join(path)
+            }
+            Some(path) => {
+                console.error(format!(
+                    "`--path` must be a directory inside the application, such as `resources/js`, not `{}`.",
+                    path.display()
+                ))?;
+                return Ok(1);
+            }
             None => config.app.resource_path("js"),
         };
         let output = crate::wayfinder::render(&app.route_table());

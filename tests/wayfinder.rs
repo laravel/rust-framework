@@ -66,13 +66,19 @@ fn routes(route: &mut Router) {
 }
 
 fn app(base_path: &Path) -> Application {
+    app_at(base_path, "http://localhost")
+}
+
+fn app_at(base_path: &Path, url: &str) -> Application {
     Application::configure()
         .with_env(Env::default())
         .with_config({
             let base_path = base_path.to_owned();
+            let url = url.to_owned();
             move |config, _| {
                 config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
                 config.app.base_path = base_path;
+                config.app.url = url;
             }
         })
         .with_routing(|routing, _| {
@@ -182,6 +188,20 @@ async fn check_fails_when_the_actions_are_out_of_date() {
         .assert_successful()
         .assert_error_output_contains("The route actions are up to date.");
     assert!(dir.path().join("frontend/actions/wayfinder/users.ts").exists());
+}
+
+#[tokio::test]
+async fn paths_outside_the_application_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(&dir.path().join("app"));
+
+    for path in ["../outside", "/tmp/outside"] {
+        app.command_args(["wayfinder:generate", &format!("--path={path}")])
+            .await
+            .assert_exit_code(1)
+            .assert_error_output_contains("`--path` must be a directory inside the application");
+    }
+    assert!(!dir.path().join("outside").exists());
 }
 
 /// Each case: the module and export to call, the call's arguments, and the
@@ -313,12 +333,21 @@ async fn generated_urls_match_url_route() {
         fs::write(&path, contents).unwrap();
     }
     let runtime = runtime_cases();
+    // In the browser, a domain keeps the page's port, as `url::route` keeps the request's.
+    let ported = app_at(dir.path(), "http://localhost:8000")
+        .scope(async { laravel::url::route(teams::show, [("team", "Acme"), ("member", "7")]) })
+        .await
+        .unwrap();
     let calls: Vec<Value> = cases
         .iter()
         .map(|(module, export, args, _)| json!({ "module": module, "export": export, "member": "url", "args": args }))
         .chain(runtime.iter().map(|(module, export, member, args, _)| {
             json!({ "module": module, "export": export, "member": member, "args": args })
         }))
+        .chain([json!({
+            "module": "teams", "export": "show", "member": "url",
+            "args": [{ "team": "Acme", "member": 7 }], "port": "8000",
+        })])
         .collect();
     fs::write(js.join("calls.json"), serde_json::to_string(&calls).unwrap()).unwrap();
     fs::write(
@@ -332,10 +361,11 @@ import * as profiles from './actions/wayfinder/profiles.ts';
 import * as teams from './actions/wayfinder/teams.ts';
 import * as probes from './actions/wayfinder/probes.ts';
 
-type Call = { module: string; export: string; member: string; args: unknown[] };
+type Call = { module: string; export: string; member: string; args: unknown[]; port?: string };
 const modules: Record<string, Record<string, unknown>> = { users, files, archive, profiles, teams, probes };
 const calls: Call[] = JSON.parse(readFileSync(new URL('./calls.json', import.meta.url), 'utf8'));
-console.log(JSON.stringify(calls.map(({ module, export: name, member, args }) => {
+console.log(JSON.stringify(calls.map(({ module, export: name, member, args, port }) => {
+    (globalThis as any).window = port ? { location: { port, search: '' } } : undefined;
     const target = member
         .split('.')
         .reduce((value: any, key) => value?.[key], modules[module][name]);
@@ -360,6 +390,9 @@ console.log(JSON.stringify(calls.map(({ module, export: name, member, args }) =>
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let actual: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
     let (urls, others) = actual.split_at(cases.len());
+    let (others, ported_actual) = others.split_at(runtime.len());
+    assert_eq!(ported, "http://acme.example.com:8000/members/7");
+    assert_eq!(ported_actual, [json!("//acme.example.com:8000/members/7")]);
 
     for ((module, export, member, args, expected), actual) in runtime.iter().zip(others) {
         assert_eq!(actual, expected, "{module}.{export}.{member}({args})");
@@ -391,9 +424,22 @@ async fn generated_types_reject_invalid_calls() {
     let dir = tempfile::tempdir().unwrap();
     app(dir.path()).command("wayfinder:generate").await.assert_successful();
     let js = dir.path().join("resources/js");
+    let inertia = tsc.join("../../../@inertiajs/core");
     fs::write(
         js.join("tsconfig.json"),
-        r#"{ "compilerOptions": { "target": "ESNext", "module": "ESNext", "moduleResolution": "bundler", "strict": true, "noEmit": true, "skipLibCheck": true }, "include": ["**/*.ts"] }"#,
+        json!({
+            "compilerOptions": {
+                "target": "ESNext",
+                "module": "ESNext",
+                "moduleResolution": "bundler",
+                "strict": true,
+                "noEmit": true,
+                "skipLibCheck": true,
+                "paths": { "@inertiajs/core": [inertia] },
+            },
+            "include": ["**/*.ts"],
+        })
+        .to_string(),
     )
     .unwrap();
     fs::write(
@@ -403,6 +449,7 @@ import { deleteMethod, show, update } from './actions/wayfinder/users';
 import { show as archive } from './actions/wayfinder/archive';
 import { show as team } from './actions/wayfinder/teams';
 import { optionsOnly } from './actions/wayfinder/probes';
+import type { UrlMethodPair } from '@inertiajs/core';
 
 show(1);
 show({ user: 1 });
@@ -419,6 +466,8 @@ team({ team: 'acme', member: 1 });
 team(['acme', 1]);
 optionsOnly.options();
 const pair: { url: string; method: 'get' } = show(1);
+const visit: UrlMethodPair = update(1);
+const patch: UrlMethodPair = update.patch(1);
 
 // @ts-expect-error a required parameter is missing
 show();
@@ -432,8 +481,12 @@ archive([undefined, 10]);
 optionsOnly.form();
 // @ts-expect-error both of the route's parameters are required
 team('acme');
+// @ts-expect-error query arrays hold values, not objects
+show(1, { query: { filters: [{ id: 1 }] } });
+// @ts-expect-error Inertia can't visit with OPTIONS
+const options: UrlMethodPair = optionsOnly();
 
-export { pair };
+export { options, pair, patch, visit };
 ",
     )
     .unwrap();
