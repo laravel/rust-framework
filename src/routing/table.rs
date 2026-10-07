@@ -400,6 +400,7 @@ impl<'a> Segment<'a> {
 
 /// A segment's parameter, as `url::route` fills it: `page?` is optional,
 /// and `*path` is a wildcard, which keeps its slashes.
+#[derive(Clone, Copy)]
 pub(crate) struct Placeholder<'a> {
     pub(crate) name: &'a str,
     pub(crate) optional: bool,

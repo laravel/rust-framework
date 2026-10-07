@@ -43,7 +43,7 @@ impl Domain {
         &self.labels
     }
 
-    pub(super) fn parameters(&self) -> impl Iterator<Item = &str> {
+    pub(crate) fn parameters(&self) -> impl Iterator<Item = &str> {
         self.labels.iter().filter_map(|label| match label {
             Label::Parameter(name) => Some(name.as_str()),
             Label::Literal(_) => None,

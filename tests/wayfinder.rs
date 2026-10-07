@@ -37,6 +37,10 @@ mod teams {
     pub async fn show() {}
 }
 
+mod packages {
+    pub async fn show() {}
+}
+
 mod probes {
     pub async fn options_only() {}
 }
@@ -60,6 +64,8 @@ fn routes(route: &mut Router) {
     route.get("/archive/{year?}/{month?}", archive::show);
     route.get("/user-{id}", profiles::show);
     route.options("/probe", probes::options_only);
+    // A reserved word, which can't label a tuple element in TypeScript.
+    route.get("/packages/{package}", packages::show);
     route.domain("{team}.example.com").group(|route| {
         route.get("/members/{member}", teams::show);
     });
@@ -108,7 +114,7 @@ async fn actions_are_generated_for_each_handler_module() {
     app.command("wayfinder:generate")
         .await
         .assert_successful()
-        .assert_error_output_contains("Generated actions for 9 handlers in resources/js/actions.")
+        .assert_error_output_contains("Generated actions for 10 handlers in resources/js/actions.")
         .assert_error_output_contains("`wayfinder::pages::shared` handles more than one route")
         .assert_error_output_contains(
             "`wayfinder::pages::showUser` and `wayfinder::pages::show_user` share the TypeScript name `showUser`",
@@ -491,6 +497,7 @@ import { deleteMethod, show, update } from './actions/wayfinder/users';
 import { show as archive } from './actions/wayfinder/archive';
 import { show as team } from './actions/wayfinder/teams';
 import { optionsOnly } from './actions/wayfinder/probes';
+import { show as package_ } from './actions/wayfinder/packages';
 import type { UrlMethodPair } from '@inertiajs/core';
 
 show(1);
@@ -507,6 +514,8 @@ archive(undefined, { query: { page: 2 } });
 team({ team: 'acme', member: 1 });
 team(['acme', 1]);
 optionsOnly.options();
+package_('omega');
+package_({ package: 'omega' });
 const pair: { url: string; method: 'get' } = show(1);
 const visit: UrlMethodPair = update(1);
 const patch: UrlMethodPair = update.patch(1);

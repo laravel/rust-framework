@@ -57,32 +57,29 @@ impl Written {
 }
 
 /// An action for one handler: its routes' shared URI, and their methods.
-struct Action {
+struct Action<'a> {
     handler: String,
     /// The Rust function's name, such as `submit_validation`.
     function: String,
     methods: Vec<&'static str>,
     uri: String,
     domain: Option<String>,
-    /// The domain's labels, as the runtime fills them.
-    host: Vec<Label>,
+    /// The parsed domain, as the runtime fills it.
+    host: Option<Domain>,
     /// The URI's segments: static text, then perhaps a parameter.
-    segments: Vec<(String, Option<Parameter>)>,
+    segments: Vec<(String, Option<Placeholder<'a>>)>,
 }
 
-impl Action {
+impl Action<'_> {
     /// The parameters it fills, in the order `url::route` fills them: the
     /// domain's, then the URI's.
-    fn parameters(&self) -> Vec<Parameter> {
-        let domain = self.host.iter().filter_map(|label| match label {
-            Label::Literal(_) => None,
-            Label::Parameter(name) => Some(Parameter {
-                name: name.clone(),
-                optional: false,
-                wildcard: false,
-            }),
+    fn parameters(&self) -> Vec<Placeholder<'_>> {
+        let domain = self.host.iter().flat_map(Domain::parameters).map(|name| Placeholder {
+            name,
+            optional: false,
+            wildcard: false,
         });
-        let uri = self.segments.iter().filter_map(|(_, parameter)| parameter.clone());
+        let uri = self.segments.iter().filter_map(|(_, placeholder)| *placeholder);
         domain.chain(uri).collect()
     }
 }
@@ -121,16 +118,13 @@ pub(crate) fn render(routes: &RouteTable) -> Output {
 
         let (uri, domain) = (&links[0].uri, &links[0].domain);
         // Routes are only registered with domains that parse.
-        let host = match domain.as_deref().map(Domain::parse) {
-            Some(Ok(domain)) => domain.labels().to_vec(),
-            Some(Err(_)) | None => Vec::new(),
-        };
+        let host = domain.as_deref().and_then(|domain| Domain::parse(domain).ok());
         let segments = uri
             .split('/')
             .filter(|segment| !segment.is_empty())
             .map(|segment| {
                 let Segment { text, parameter } = Segment::parse(segment);
-                (text, parameter.map(Parameter::parse))
+                (text, parameter.map(Placeholder::parse))
             })
             .collect();
         modules.entry(module).or_default().push(Action {
@@ -377,12 +371,12 @@ fn module_file(module: &[String], actions: &[(String, &Action)]) -> String {
             None => action.uri.clone(),
         };
 
-        let _ = writeln!(
-            file,
-            "\n/** `{} {uri}`: `{}` */",
+        let summary = format!(
+            "`{} {uri}`: `{}`",
             action.methods.join("|").to_uppercase(),
             action.handler
         );
+        let _ = writeln!(file, "\n/** {} */", comment(&summary));
         let _ = writeln!(
             file,
             "export const {} = $action<{}, [{methods}]>({{",
@@ -394,7 +388,8 @@ fn module_file(module: &[String], actions: &[(String, &Action)]) -> String {
         let _ = writeln!(file, "    uri: {},", quote(&action.uri));
         if let Some(domain) = &action.domain {
             let _ = writeln!(file, "    domain: {},", quote(domain));
-            let _ = writeln!(file, "    host: [{}],", host(&action.host));
+            let labels = action.host.as_ref().map(Domain::labels).unwrap_or_default();
+            let _ = writeln!(file, "    host: [{}],", host(labels));
         }
         let _ = writeln!(file, "    segments: [{}],", segments(&action.segments));
         file.push_str("});\n");
@@ -416,37 +411,13 @@ fn module_file(module: &[String], actions: &[(String, &Action)]) -> String {
     file
 }
 
-/// A route parameter, as an action's arguments name it.
-#[derive(Clone)]
-struct Parameter {
-    name: String,
-    optional: bool,
-    wildcard: bool,
-}
-
-impl Parameter {
-    /// A URI's parameter, such as `page?` or `*path`, as `url::route` reads it.
-    fn parse(parameter: &str) -> Self {
-        let Placeholder {
-            name,
-            optional,
-            wildcard,
-        } = Placeholder::parse(parameter);
-        Self {
-            name: name.to_owned(),
-            optional,
-            wildcard,
-        }
-    }
-}
-
 /// The TypeScript type of an action's arguments: its parameters by name,
 /// in order, or a single value when one parameter at most is required.
 ///
 /// Optional parameters are trailing, and one can't be given without those
 /// before it, as `url::route` refuses: so there's a type for each run of
 /// them, `{ year?: .. }` or `{ year: ..; month?: .. }`, but not `{ month: .. }`.
-fn arguments(parameters: &[Parameter]) -> String {
+fn arguments(parameters: &[Placeholder]) -> String {
     if parameters.is_empty() {
         return "void".to_owned();
     }
@@ -458,7 +429,10 @@ fn arguments(parameters: &[Parameter]) -> String {
     } else {
         (required..parameters.len()).collect()
     };
-    let labelled = parameters.iter().all(|parameter| is_identifier(&parameter.name));
+    // Tuple elements are labelled by name, which a reserved word can't be.
+    let labelled = parameters
+        .iter()
+        .all(|parameter| is_identifier(parameter.name) && !RESERVED.contains(&parameter.name));
 
     let mut types = Vec::new();
     for &given in &runs {
@@ -466,7 +440,7 @@ fn arguments(parameters: &[Parameter]) -> String {
             .iter()
             .enumerate()
             .map(|(index, parameter)| {
-                let name = property(&parameter.name);
+                let name = property(parameter.name);
                 match index.cmp(&given) {
                     Ordering::Less => format!("{name}: $Value"),
                     Ordering::Equal => format!("{name}?: $Value | null"),
@@ -516,14 +490,14 @@ fn host(labels: &[Label]) -> String {
 }
 
 /// The URI's segments, for the runtime: static text, or text then a parameter.
-fn segments(segments: &[(String, Option<Parameter>)]) -> String {
+fn segments(segments: &[(String, Option<Placeholder>)]) -> String {
     segments
         .iter()
         .map(|(text, parameter)| {
             let Some(parameter) = parameter else {
                 return quote(text);
             };
-            let mut options = format!("name: {}", quote(&parameter.name));
+            let mut options = format!("name: {}", quote(parameter.name));
             if parameter.optional {
                 options.push_str(", optional: true");
             }
@@ -534,6 +508,12 @@ fn segments(segments: &[(String, Option<Parameter>)]) -> String {
         })
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// Text for a JSDoc comment, which a `*/`, as in the URI `/files/*/raw`,
+/// would otherwise end.
+fn comment(text: &str) -> String {
+    text.replace("*/", "*\\/")
 }
 
 /// `submit_validation` as `submitValidation`.
@@ -688,8 +668,8 @@ mod tests {
 
     #[test]
     fn arguments_are_typed_by_their_parameters() {
-        let parameter = |name: &str, optional| Parameter {
-            name: name.to_owned(),
+        let parameter = |name, optional| Placeholder {
+            name,
             optional,
             wildcard: false,
         };
@@ -724,7 +704,7 @@ mod tests {
             .into_iter()
             .map(|segment| {
                 let Segment { text, parameter } = Segment::parse(segment);
-                (text, parameter.map(Parameter::parse))
+                (text, parameter.map(Placeholder::parse))
             })
             .collect();
 
@@ -732,6 +712,22 @@ mod tests {
             super::segments(&segments),
             "'files', ['', { name: 'path', optional: true, wildcard: true }], ['user-', { name: 'id' }], '{literal}'"
         );
+    }
+
+    #[test]
+    fn comments_cant_be_ended_by_their_text() {
+        assert_eq!(comment("`GET /files/*/raw`"), r"`GET /files/*\/raw`");
+    }
+
+    #[test]
+    fn reserved_words_dont_label_arguments() {
+        let parameter = Placeholder {
+            name: "package",
+            optional: false,
+            wildcard: false,
+        };
+
+        assert_eq!(arguments(&[parameter]), "{ package: $Value } | [$Value] | $Value");
     }
 
     #[test]
