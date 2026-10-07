@@ -16,9 +16,12 @@
 //! ```
 //!
 //! Data is kept by the configured [driver](crate::config::session::Driver):
-//! in files, in the encrypted session cookie itself, or in memory.
+//! in files, in the encrypted session cookie itself, in memory, or in Redis
+//! with the `redis` feature.
 
 mod middleware;
+#[cfg(feature = "redis")]
+mod redis;
 mod store;
 
 use std::fmt;

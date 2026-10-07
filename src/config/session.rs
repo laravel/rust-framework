@@ -12,6 +12,7 @@ use super::{App, Env, UnknownValue};
 /// | Field | Variable | Default |
 /// | --- | --- | --- |
 /// | `driver` | `SESSION_DRIVER` | `cookie` |
+/// | `connection` | `SESSION_CONNECTION` | `default`, with the `redis` feature |
 /// | `lifetime` | `SESSION_LIFETIME`, in minutes | 120 minutes |
 /// | `expire_on_close` | `SESSION_EXPIRE_ON_CLOSE` | `false` |
 /// | `encrypt` | `SESSION_ENCRYPT` | `false` |
@@ -27,6 +28,10 @@ use super::{App, Env, UnknownValue};
 pub struct Session {
     /// Where session data is kept.
     pub driver: Driver,
+    /// The Redis connection sessions use, from `config.redis`.
+    /// `SESSION_CONNECTION`, default `default`.
+    #[cfg(feature = "redis")]
+    pub connection: String,
     /// How long an idle session lasts.
     pub lifetime: Duration,
     /// Whether the session ends when the browser closes.
@@ -56,6 +61,8 @@ impl Default for Session {
     fn default() -> Self {
         Self {
             driver: Driver::default(),
+            #[cfg(feature = "redis")]
+            connection: "default".to_owned(),
             lifetime: Duration::from_mins(120),
             expire_on_close: false,
             encrypt: false,
@@ -75,9 +82,15 @@ impl Session {
     /// Read the section from the environment, over its defaults.
     pub fn from_env(env: &Env) -> Self {
         let default = Self::default();
+        #[cfg(feature = "redis")]
+        let connection = env
+            .get("SESSION_CONNECTION")
+            .unwrap_or_else(|| default.connection.clone());
 
         Self {
             driver: env.get("SESSION_DRIVER").unwrap_or(default.driver),
+            #[cfg(feature = "redis")]
+            connection,
             lifetime: env
                 .get("SESSION_LIFETIME")
                 .map_or(default.lifetime, |Minutes(lifetime)| lifetime),
@@ -151,6 +164,9 @@ pub enum Driver {
     Cookie,
     /// In memory, for tests: lost when the process exits.
     Array,
+    /// Redis or Valkey, on [`Session::connection`].
+    #[cfg(feature = "redis")]
+    Redis,
 }
 
 impl FromStr for Driver {
@@ -161,8 +177,26 @@ impl FromStr for Driver {
             "file" => Ok(Self::File),
             "cookie" => Ok(Self::Cookie),
             "array" => Ok(Self::Array),
-            _ => Err(UnknownValue::new(value, "file, cookie, array")),
+            #[cfg(feature = "redis")]
+            "redis" => Ok(Self::Redis),
+            #[cfg(not(feature = "redis"))]
+            "redis" => Err(UnknownValue::new(
+                value,
+                "file, cookie, array; the `redis` feature is required",
+            )),
+            _ => Err(UnknownValue::new(value, known_drivers())),
         }
+    }
+}
+
+fn known_drivers() -> &'static str {
+    #[cfg(feature = "redis")]
+    {
+        "file, cookie, array, redis"
+    }
+    #[cfg(not(feature = "redis"))]
+    {
+        "file, cookie, array"
     }
 }
 
@@ -229,9 +263,27 @@ mod tests {
     #[test]
     fn unknown_drivers_list_the_known_ones() {
         assert_eq!(
-            "redis".parse::<Driver>().unwrap_err().to_string(),
-            "`redis` isn't one of: file, cookie, array"
+            "database".parse::<Driver>().unwrap_err().to_string(),
+            format!("`database` isn't one of: {}", known_drivers())
         );
+    }
+
+    #[cfg(not(feature = "redis"))]
+    #[test]
+    fn the_redis_driver_needs_the_feature() {
+        let error = "redis".parse::<Driver>().unwrap_err().to_string();
+
+        assert!(error.contains("`redis` feature"), "{error}");
+    }
+
+    #[cfg(feature = "redis")]
+    #[test]
+    fn redis_uses_the_default_connection() {
+        assert_eq!("REDIS".parse::<Driver>().unwrap(), Driver::Redis);
+        assert_eq!(Session::default().connection, "default");
+
+        let session = Session::from_env(&Env::from_iter([("SESSION_CONNECTION", "cache")]));
+        assert_eq!(session.connection, "cache");
     }
 
     #[test]

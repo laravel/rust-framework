@@ -65,6 +65,12 @@ impl StartSession {
                 ))),
                 Driver::Array => Some(Box::new(ArrayStore::default())),
                 Driver::Cookie => None,
+                #[cfg(feature = "redis")]
+                Driver::Redis => Some(Box::new(super::redis::RedisSessionStore::new(
+                    &config.app.name,
+                    &config.session.connection,
+                    Context::expect("the Redis session driver").redis(),
+                ))),
             })
             .as_deref()
     }

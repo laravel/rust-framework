@@ -87,7 +87,7 @@ fn cache_prefix(name: &str) -> String {
     format!("{}-cache-", slug(name))
 }
 
-fn slug(value: &str) -> String {
+pub(crate) fn slug(value: &str) -> String {
     let mut slug = String::new();
     let mut dash = false;
 
