@@ -321,7 +321,7 @@ page.click("Next page");
 page.inertia().component("Users/Index").equals("users.current_page", 2);
 ```
 
-`inertia_visit` returns the request the last action made, and the server's answer to it. Actions are steps that do something, such as `click`, `fill` and `navigate`; assertions and reads don't count:
+`inertia_visit` returns the request the last action made, and the server's answer to it. Actions are steps that do something, such as `click`, `fill` and `navigate`; assertions and reads don't count. A visit the page started earlier, such as a deferred prop still loading, isn't the action's, even when it's answered later:
 
 ```rust
 page.press("Refresh stats");

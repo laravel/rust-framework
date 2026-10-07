@@ -20,6 +20,19 @@ async fn the_clients_page_is_read_once_its_visits_finish(app: Application) {
 }
 
 #[laravel::test(browser, app = app)]
+async fn visits_started_before_an_action_arent_its_own(app: Application) {
+    let page = app.visit("/inertia.html");
+
+    // Answered after the next action, which it didn't make.
+    page.press("Load users slowly");
+    page.press("Reload stats");
+
+    let visits = page.inertia_visits();
+    assert_eq!(visits.len(), 1);
+    visits[0].assert_partial(&["stats"]);
+}
+
+#[laravel::test(browser, app = app)]
 async fn the_last_actions_visits_are_the_servers_answers(app: Application) {
     let page = app.visit("/inertia.html");
     page.press("Reload stats");

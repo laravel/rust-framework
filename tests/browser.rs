@@ -55,6 +55,7 @@ fn configure() -> ApplicationBuilder {
                 route.get("/checkout", checkout);
                 route.get("/orders/{order}", order);
                 route.get("/dashboard", dashboard);
+                route.get("/users", users);
                 route.post("/dashboard", save_dashboard);
                 route.get("/comments", comments);
                 route.get("/leave", leave);
@@ -195,6 +196,17 @@ async fn dashboard() -> Json<Value> {
     Json(json!({
         "component": "Dashboard",
         "props": { "stats": 2 },
+        "url": "/inertia.html",
+        "version": "1",
+    }))
+}
+
+/// A partial reload the server answers slowly.
+async fn users() -> Json<Value> {
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    Json(json!({
+        "component": "Dashboard",
+        "props": { "user": "Abigail" },
         "url": "/inertia.html",
         "version": "1",
     }))

@@ -148,7 +148,19 @@ const CONSOLE_LINES = 10;
 // Keep a page's uncaught exceptions and `console.error` lines, and its
 // recent console lines of any kind. A window is shared by its tabs.
 function track(page, window, baseURL) {
-    const entry = { page, window, errors: [], console: [], inertia: inertiaState(), visits: [], mark: 0 };
+    const entry = {
+        page,
+        window,
+        errors: [],
+        console: [],
+        inertia: inertiaState(),
+        // Inertia requests are numbered as they start, so an action's visits
+        // are those started after it, however late an earlier one is answered.
+        requests: new WeakMap(),
+        started: 0,
+        visits: [],
+        mark: 0,
+    };
     const origin = new URL(baseURL).origin;
     const remember = (line) => {
         entry.console.push(line);
@@ -170,6 +182,11 @@ function track(page, window, baseURL) {
             entry.errors.push(line);
         }
         remember(line);
+    });
+    page.on("request", (request) => {
+        if (request.headers()["x-inertia"] && !request.redirectedFrom()) {
+            entry.requests.set(request, entry.started++);
+        }
     });
     page.on("response", (response) => record(entry, response));
     entries.set(page, entry);
@@ -221,8 +238,9 @@ function record(entry, response) {
     while (made.redirectedFrom()) {
         made = made.redirectedFrom();
     }
-    entry.visits.push(
-        (async () => ({
+    entry.visits.push({
+        number: entry.requests.get(made) ?? entry.started,
+        answer: (async () => ({
             method: made.method(),
             url: response.url(),
             status: response.status(),
@@ -230,7 +248,7 @@ function record(entry, response) {
             response: await response.allHeaders().catch(() => ({})),
             page: response.status() === 409 ? null : await response.json().catch(() => null),
         }))(),
-    );
+    });
 }
 
 // Served from this machine, as the app and Vite are.
@@ -732,7 +750,8 @@ const operations = {
     // answered and the client is done, or answered with a 409.
     async visits({ page: id, timeout }) {
         const current = entry(id);
-        const since = () => current.visits.slice(current.mark);
+        const since = () =>
+            current.visits.filter((visit) => visit.number >= current.mark).map((visit) => visit.answer);
         const settled = await eventually(async () => {
             const visits = await Promise.all(since());
             const last = visits.at(-1);
@@ -770,7 +789,7 @@ function reply(message) {
 async function traced(request, step) {
     const marked = request.action && pages.get(request.page);
     if (marked) {
-        marked.mark = marked.visits.length;
+        marked.mark = marked.started;
         marked.step = request.step;
     }
     const window = request.at && pages.get(request.page)?.window;
