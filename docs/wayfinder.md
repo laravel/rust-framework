@@ -68,6 +68,12 @@ pub fn configure(config: &mut Config, env: &Env) {
 
 In [debug mode](configuration.md#debug-mode), `serve` then writes the actions before it starts listening. They always match the routes being served, and Vite picks up the changed files as you restart the server. A file that can't be written is reported as a warning, without stopping the server. Outside of debug mode, `serve` never writes files.
 
+To restart the server whenever your Rust code changes, so the actions follow your routes as you work, run it under a watcher such as [cargo-watch](https://crates.io/crates/cargo-watch):
+
+```shell
+cargo watch -x run
+```
+
 <a name="building-for-production"></a>
 ### Building for Production
 
