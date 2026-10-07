@@ -72,7 +72,7 @@ cargo run -- wayfinder:generate
 npm run build
 ```
 
-If you commit the generated files instead, check that they're up to date in CI with `--check`, which fails when any would change:
+If you commit the generated files instead, check that they're up to date in CI with `--check`, which fails when any would change. It writes nothing, and leaves the [page types](#page-types) alone, since those are learned rather than committed:
 
 ```bash
 cargo run -- wayfinder:generate --check
