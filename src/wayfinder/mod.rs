@@ -17,7 +17,7 @@ use http::Method;
 use indexmap::IndexMap;
 
 use crate::routing::domain::{Domain, Label};
-use crate::routing::table::{Link, RouteTable, Segment};
+use crate::routing::table::{Link, Placeholder, RouteTable, Segment};
 
 #[cfg(feature = "inertia")]
 pub(crate) mod pages;
@@ -64,6 +64,27 @@ struct Action {
     methods: Vec<&'static str>,
     uri: String,
     domain: Option<String>,
+    /// The domain's labels, as the runtime fills them.
+    host: Vec<Label>,
+    /// The URI's segments: static text, then perhaps a parameter.
+    segments: Vec<(String, Option<Parameter>)>,
+}
+
+impl Action {
+    /// The parameters it fills, in the order `url::route` fills them: the
+    /// domain's, then the URI's.
+    fn parameters(&self) -> Vec<Parameter> {
+        let domain = self.host.iter().filter_map(|label| match label {
+            Label::Literal(_) => None,
+            Label::Parameter(name) => Some(Parameter {
+                name: name.clone(),
+                optional: false,
+                wildcard: false,
+            }),
+        });
+        let uri = self.segments.iter().filter_map(|(_, parameter)| parameter.clone());
+        domain.chain(uri).collect()
+    }
 }
 
 /// Render the actions of every route with a handler to link to.
@@ -98,12 +119,28 @@ pub(crate) fn render(routes: &RouteTable) -> Output {
             continue;
         }
 
+        let (uri, domain) = (&links[0].uri, &links[0].domain);
+        // Routes are only registered with domains that parse.
+        let host = match domain.as_deref().map(Domain::parse) {
+            Some(Ok(domain)) => domain.labels().to_vec(),
+            Some(Err(_)) | None => Vec::new(),
+        };
+        let segments = uri
+            .split('/')
+            .filter(|segment| !segment.is_empty())
+            .map(|segment| {
+                let Segment { text, parameter } = Segment::parse(segment);
+                (text, parameter.map(Parameter::parse))
+            })
+            .collect();
         modules.entry(module).or_default().push(Action {
             handler: handler.to_owned(),
             function,
             methods,
-            uri: links[0].uri.clone(),
-            domain: links[0].domain.clone(),
+            uri: uri.clone(),
+            domain: domain.clone(),
+            host,
+            segments,
         });
     }
 
@@ -306,7 +343,7 @@ fn methods<'a>(registered: impl Iterator<Item = &'a Method>) -> Vec<&'static str
 /// A module's file: one action per handler, and a default export of them all.
 fn module_file(module: &[String], actions: &[(String, &Action)]) -> String {
     let runtime = format!("{}wayfinder", "../".repeat(module.len()));
-    let takes_parameters = actions.iter().any(|(_, action)| !parameters(action).is_empty());
+    let takes_parameters = actions.iter().any(|(_, action)| !action.parameters().is_empty());
     let mut file = format!(
         "{HEADER}\n// The routes of {}.\n\nimport {{ action as $action{} }} from {};\n",
         module.join("::"),
@@ -319,7 +356,6 @@ fn module_file(module: &[String], actions: &[(String, &Action)]) -> String {
     );
 
     for (name, action) in actions {
-        let parameters = parameters(action);
         let methods = action
             .methods
             .iter()
@@ -331,21 +367,27 @@ fn module_file(module: &[String], actions: &[(String, &Action)]) -> String {
             None => action.uri.clone(),
         };
 
-        let _ = write!(
+        let _ = writeln!(
             file,
-            "\n/** `{} {uri}`: `{}` */\nexport const {} = $action<{}, [{methods}]>({{\n    handler: {},\n    methods: [{methods}],\n    uri: {},\n",
+            "\n/** `{} {uri}`: `{}` */",
             action.methods.join("|").to_uppercase(),
-            action.handler,
-            export_name(name),
-            arguments(&parameters),
-            quote(&action.handler),
-            quote(&action.uri),
+            action.handler
         );
+        let _ = writeln!(
+            file,
+            "export const {} = $action<{}, [{methods}]>({{",
+            export_name(name),
+            arguments(&action.parameters())
+        );
+        let _ = writeln!(file, "    handler: {},", quote(&action.handler));
+        let _ = writeln!(file, "    methods: [{methods}],");
+        let _ = writeln!(file, "    uri: {},", quote(&action.uri));
         if let Some(domain) = &action.domain {
             let _ = writeln!(file, "    domain: {},", quote(domain));
-            let _ = writeln!(file, "    host: [{}],", host(domain));
+            let _ = writeln!(file, "    host: [{}],", host(&action.host));
         }
-        let _ = writeln!(file, "    segments: [{}],\n}});", segments(&action.uri));
+        let _ = writeln!(file, "    segments: [{}],", segments(&action.segments));
+        file.push_str("});\n");
     }
 
     let entries = actions
@@ -365,43 +407,27 @@ fn module_file(module: &[String], actions: &[(String, &Action)]) -> String {
 }
 
 /// A route parameter, as an action's arguments name it.
+#[derive(Clone)]
 struct Parameter {
     name: String,
     optional: bool,
+    wildcard: bool,
 }
 
-/// The parameters an action fills, in the order `url::route` fills them:
-/// the domain's, then the URI's.
-fn parameters(action: &Action) -> Vec<Parameter> {
-    let mut parameters = Vec::new();
-    if let Some(domain) = action.domain.as_deref().and_then(|domain| Domain::parse(domain).ok()) {
-        for label in domain.labels() {
-            if let Label::Parameter(name) = label {
-                parameters.push(Parameter {
-                    name: name.clone(),
-                    optional: false,
-                });
-            }
+impl Parameter {
+    /// A URI's parameter, such as `page?` or `*path`, as `url::route` reads it.
+    fn parse(parameter: &str) -> Self {
+        let Placeholder {
+            name,
+            optional,
+            wildcard,
+        } = Placeholder::parse(parameter);
+        Self {
+            name: name.to_owned(),
+            optional,
+            wildcard,
         }
     }
-    for segment in action.uri.split('/').filter(|segment| !segment.is_empty()) {
-        if let Some(parameter) = Segment::parse(segment).parameter {
-            let (name, optional) = parse_parameter(parameter);
-            parameters.push(Parameter {
-                name: name.to_owned(),
-                optional,
-            });
-        }
-    }
-    parameters
-}
-
-/// A parameter's name, and whether it's optional, as `fill` reads `page?` and `*path`.
-fn parse_parameter(parameter: &str) -> (&str, bool) {
-    let (parameter, optional) = parameter
-        .strip_suffix('?')
-        .map_or((parameter, false), |name| (name, true));
-    (parameter.strip_prefix('*').unwrap_or(parameter), optional)
 }
 
 /// The TypeScript type of an action's arguments: its parameters by name,
@@ -468,40 +494,33 @@ fn arguments(parameters: &[Parameter]) -> String {
 }
 
 /// The domain's labels, for the runtime: text, or a parameter.
-fn host(domain: &str) -> String {
-    Domain::parse(domain)
-        .map(|domain| {
-            domain
-                .labels()
-                .iter()
-                .map(|label| match label {
-                    Label::Literal(text) => quote(text),
-                    Label::Parameter(name) => format!("{{ name: {} }}", quote(name)),
-                })
-                .collect::<Vec<_>>()
-                .join(", ")
+fn host(labels: &[Label]) -> String {
+    labels
+        .iter()
+        .map(|label| match label {
+            Label::Literal(text) => quote(text),
+            Label::Parameter(name) => format!("{{ name: {} }}", quote(name)),
         })
-        .unwrap_or_default()
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// The URI's segments, for the runtime: static text, or text then a parameter.
-fn segments(uri: &str) -> String {
-    uri.split('/')
-        .filter(|segment| !segment.is_empty())
-        .map(|segment| {
-            let Segment { text, parameter } = Segment::parse(segment);
+fn segments(segments: &[(String, Option<Parameter>)]) -> String {
+    segments
+        .iter()
+        .map(|(text, parameter)| {
             let Some(parameter) = parameter else {
-                return quote(&text);
+                return quote(text);
             };
-            let (name, optional) = parse_parameter(parameter);
-            let mut options = format!("name: {}", quote(name));
-            if optional {
+            let mut options = format!("name: {}", quote(&parameter.name));
+            if parameter.optional {
                 options.push_str(", optional: true");
             }
-            if parameter.trim_end_matches('?').starts_with('*') {
+            if parameter.wildcard {
                 options.push_str(", wildcard: true");
             }
-            format!("[{}, {{ {options} }}]", quote(&text))
+            format!("[{}, {{ {options} }}]", quote(text))
         })
         .collect::<Vec<_>>()
         .join(", ")
@@ -662,6 +681,7 @@ mod tests {
         let parameter = |name: &str, optional| Parameter {
             name: name.to_owned(),
             optional,
+            wildcard: false,
         };
 
         assert_eq!(arguments(&[]), "void");
@@ -685,6 +705,22 @@ mod tests {
         assert_eq!(
             arguments(&[parameter("user", false), parameter("page", true)]),
             "{ user: $Value; page?: $Value | null } | [user: $Value, page?: $Value] | $Value"
+        );
+    }
+
+    #[test]
+    fn segments_describe_their_parameters() {
+        let segments: Vec<_> = ["files", "{*path?}", "user-{id}", "{{literal}}"]
+            .into_iter()
+            .map(|segment| {
+                let Segment { text, parameter } = Segment::parse(segment);
+                (text, parameter.map(Parameter::parse))
+            })
+            .collect();
+
+        assert_eq!(
+            super::segments(&segments),
+            "'files', ['', { name: 'path', optional: true, wildcard: true }], ['user-', { name: 'id' }], '{literal}'"
         );
     }
 
