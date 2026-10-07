@@ -294,9 +294,8 @@ macro_rules! header_methods {
             self
         }
 
-        /// Navigate to a URL with a full page load (`HX-Redirect`). After an
-        /// htmx request, the `web` group turns a redirect into this, so a
-        /// `Redirect` usually does it for you.
+        /// Navigate to a URL with a full page load (`HX-Redirect`). Send this
+        /// on a non-3xx response: htmx doesn't process headers on redirects.
         pub fn with_hx_redirect(mut self, url: impl AsRef<str>) -> Self {
             $crate::htmx::response::url(&mut self, "hx-redirect", url.as_ref());
             self

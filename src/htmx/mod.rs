@@ -15,8 +15,9 @@
 //! ```
 //!
 //! The `web` group's [`HandleHtmx`] middleware does the rest: it adds the
-//! `Vary` header that keeps caches from mixing fragments and pages up, and
-//! turns redirects into `HX-Redirect`, which htmx can see.
+//! `Vary` header that keeps caches from mixing fragments and pages up.
+//! Navigation is explicit: [`redirect`] for a full page load, [`location`]
+//! for htmx navigation, and ordinary redirects retain their HTTP semantics.
 
 pub(crate) mod headers;
 mod middleware;
@@ -59,7 +60,7 @@ pub(crate) mod vary {
 }
 
 /// What htmx says about a request, from its `HX-*` headers: a handler
-/// argument, or [`Request::htmx`](crate::Request::htmx).
+/// argument. For a boolean check, use [`Request::htmx`](crate::Request::htmx).
 ///
 /// Reading something here notes that the response depends on it, so
 /// [`HandleHtmx`] adds the header to the response's `Vary`.
@@ -99,19 +100,9 @@ impl Htmx {
     }
 
     /// Whether htmx made the request (`HX-Request`).
-    pub fn is_request(&self) -> bool {
+    pub(crate) fn is_request(&self) -> bool {
         varies(vary::REQUEST);
         self.request
-    }
-
-    /// Whether htmx made the request, and it's neither a boosted link or
-    /// form nor a history restore, which want the whole page. It's also true
-    /// when htmx loads a whole page some other way, such as an
-    /// [`location`], so to choose between a fragment and the page, ask
-    /// [`is_targeting`](Self::is_targeting) instead.
-    pub fn is_partial(&self) -> bool {
-        varies(vary::REQUEST | vary::BOOSTED | vary::HISTORY_RESTORE);
-        self.request && !self.boosted && !self.history_restore
     }
 
     /// Whether a boosted link or form made the request (`HX-Boosted`).

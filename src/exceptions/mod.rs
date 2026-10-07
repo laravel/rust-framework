@@ -358,9 +358,7 @@ impl ExceptionHandler {
 
         // htmx swaps the HTML it gets into the page, so it gets Laravel Omega's own
         // pages, rather than ones another frontend, such as Inertia, renders.
-        let pages = request
-            .extension::<ErrorPages>()
-            .filter(|_| !request.htmx().is_request());
+        let pages = request.extension::<ErrorPages>().filter(|_| !request.htmx());
         if let Some(pages) = pages {
             return (pages.0)(status, &message);
         }

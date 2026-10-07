@@ -953,7 +953,7 @@ impl TestResponse {
     }
 
     /// Assert that htmx is told to navigate to the given path or URL, with
-    /// `HX-Redirect`, such as after a redirect. As with
+    /// `HX-Redirect`, such as from [`crate::htmx::redirect`]. As with
     /// [`assert_redirect_to`](Self::assert_redirect_to), a path is at the
     /// request's own scheme and host, so it matches a redirect's full URL.
     ///
@@ -974,7 +974,7 @@ impl TestResponse {
 
     /// Assert that htmx is told to navigate to the route a handler handles,
     /// with `HX-Redirect`: [`assert_redirect_to_route`](Self::assert_redirect_to_route)
-    /// for htmx's requests, whose redirects `HandleHtmx` turns into `HX-Redirect`.
+    /// for explicit htmx navigation responses.
     ///
     /// # Panics
     ///

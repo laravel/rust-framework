@@ -38,7 +38,7 @@ fn tasks() -> Vec<&'static str> {
 }
 
 async fn index(htmx: Htmx) -> View {
-    view("tasks", data! { tasks => tasks() }).fragment_if(htmx.is_partial(), "list")
+    view("tasks", data! { tasks => tasks() }).fragment_if(htmx.is_targeting("list"), "list")
 }
 
 async fn targeted(htmx: Htmx) -> View {
@@ -86,7 +86,19 @@ fn app(debug: bool) -> WithDir {
                     format!("{:?} {:?}", htmx.prompt(), htmx.current_url())
                 });
                 route.get("/saved", || async { Redirect::to("/tasks") });
+                route.get("/redirect-with-body", || async {
+                    (StatusCode::TEMPORARY_REDIRECT, "redirect body").with_header("location", "/tasks")
+                });
                 route.get("/saved-to-route", || async { Redirect::route(index, ()) });
+                route.get("/redirected-to-route", || async {
+                    laravel::url::route(index, ()).map(htmx::redirect)
+                });
+                route.get("/request-type", |request: laravel::Request| async move {
+                    if request.htmx() { "htmx" } else { "browser" }
+                });
+                route.get("/optional", |htmx: Option<Htmx>| async move {
+                    if htmx.is_some() { "htmx" } else { "browser" }
+                });
                 route.get("/head", || async { view("head", ()) });
                 route.get("/headers", || async {
                     "ok".with_hx_trigger("saved")
@@ -110,7 +122,9 @@ fn app(debug: bool) -> WithDir {
                         .with_hx_push_url("/tâches")
                 });
                 route.get("/saved-and-told", || async {
-                    Redirect::to("/tasks").with_hx_trigger("saved").with("status", "Saved!")
+                    htmx::redirect("/tasks")
+                        .with_hx_trigger("saved")
+                        .with("status", "Saved!")
                 });
                 route.get("/retargeted", || async {
                     view("tasks", data! { tasks => tasks() })
@@ -137,7 +151,7 @@ fn app(debug: bool) -> WithDir {
                         .with_hx_trigger("d")
                 });
                 route.get("/bad-selector", || async { "".with_hx_retarget("#a\nb") });
-                route.get("/accented-redirect", || async { Redirect::to("/tâches") });
+                route.get("/accented-redirect", || async { htmx::redirect("/tâches") });
                 route.get("/unserializable", || async {
                     let detail = std::collections::HashMap::from([((1, 2), "a map with keys JSON can't have")]);
                     "".with_hx_trigger_detail("toast", detail)
@@ -216,32 +230,56 @@ async fn fragments_go_to_requests_that_target_them() {
 async fn responses_vary_on_the_htmx_headers_they_read() {
     let app = app(false);
 
-    assert_eq!(
-        vary(&app.get("/tasks").await),
-        ["HX-Request", "HX-Boosted", "HX-History-Restore-Request"]
-    );
+    assert_eq!(vary(&app.get("/tasks").await), ["HX-Target"]);
     assert!(vary(&app.get("/plain").htmx().await).is_empty());
     assert_eq!(vary(&app.get("/rename").htmx().await), ["HX-Current-URL", "HX-Prompt"]);
 }
 
 #[tokio::test]
-async fn redirects_after_htmx_requests_navigate_the_browser() {
+async fn ordinary_redirects_keep_native_http_semantics() {
     let app = app(false);
 
-    let response = app.get("/saved").htmx().await;
-    response
-        .assert_ok()
-        .assert_hx_redirect("/tasks")
-        .assert_header_missing("location");
-
-    app.get("/saved")
-        .htmx_boosted()
+    for response in [
+        app.get("/saved").await,
+        app.get("/saved").htmx().await,
+        app.get("/saved").htmx_boosted().await,
+        app.get("/saved")
+            .htmx()
+            .header("hx-history-restore-request", "true")
+            .await,
+    ] {
+        response
+            .assert_status(302)
+            .assert_header("location", "/tasks")
+            .assert_header_missing("hx-redirect");
+        assert!(vary(&response).is_empty());
+    }
+    app.get("/saved-to-route")
+        .htmx()
         .await
-        .assert_status(302)
-        .assert_header("location", "/tasks");
-    let response = app.get("/saved").await;
-    response.assert_status(302);
-    assert!(vary(&response).contains(&"HX-Request".to_owned()));
+        .assert_redirect_to_route(index, ());
+    let response = app.get("/redirect-with-body").htmx().await;
+    response
+        .assert_status(307)
+        .assert_header("location", "/tasks")
+        .assert_header_missing("hx-redirect");
+    assert_eq!(response.text(), "redirect body");
+}
+
+#[tokio::test]
+async fn request_htmx_is_a_boolean_and_optional_extraction_tracks_vary() {
+    let app = app(false);
+    for path in ["/request-type", "/optional"] {
+        for (value, expected) in [(None, "browser"), (Some("false"), "browser"), (Some("true"), "htmx")] {
+            let mut request = app.get(path);
+            if let Some(value) = value {
+                request = request.header("hx-request", value);
+            }
+            let response = request.await;
+            assert_eq!(response.assert_ok().text(), expected);
+            assert_eq!(vary(&response), ["HX-Request"]);
+        }
+    }
 }
 
 #[tokio::test]
@@ -249,19 +287,26 @@ async fn htmx_redirects_match_paths_urls_and_routes() {
     let app = app(false);
 
     // A redirect to a route is to its full URL, which a path matches too.
-    app.get("/saved-to-route")
+    app.get("/redirected-to-route")
         .htmx()
         .await
         .assert_hx_redirect("http://localhost/tasks")
         .assert_hx_redirect("/tasks")
         .assert_hx_redirect_to_route(index, ());
-    app.get("/saved").htmx().await.assert_hx_redirect_to_route(index, ());
+    app.get("/redirected")
+        .htmx()
+        .await
+        .assert_hx_redirect_to_route(index, ());
 }
 
 #[tokio::test]
 #[should_panic(expected = "unexpected `HX-Redirect`")]
 async fn htmx_redirects_elsewhere_fail_the_assertion() {
-    app(false).get("/saved").htmx().await.assert_hx_redirect("/elsewhere");
+    app(false)
+        .get("/redirected")
+        .htmx()
+        .await
+        .assert_hx_redirect("/elsewhere");
 }
 
 #[tokio::test]

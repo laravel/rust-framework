@@ -157,8 +157,9 @@ impl Error {
         self.is::<HttpError>()
     }
 
-    /// The error's type name, such as `std::io::Error`, as it was converted:
-    /// an error from anyhow is an `anyhow::Error`.
+    /// The error's diagnostic type name as it was converted: an error from
+    /// anyhow is an `anyhow::Error`. As with [`std::any::type_name`], the exact
+    /// spelling can change between Rust versions; use [`Self::is`] for identity.
     pub fn type_name(&self) -> &'static str {
         self.type_name
     }
@@ -497,7 +498,7 @@ mod tests {
 
     #[test]
     fn converted_errors_keep_their_type() {
-        assert_eq!(io_error().type_name(), "std::io::error::Error");
+        assert_eq!(io_error().type_name(), type_name::<std::io::Error>());
     }
 
     #[test]

@@ -403,9 +403,16 @@ impl Request {
             .trim()
     }
 
-    /// What htmx says about the request, from its `HX-*` headers.
-    pub fn htmx(&self) -> crate::htmx::Htmx {
-        crate::htmx::Htmx::from_headers(self.headers())
+    /// Whether htmx made the request (`HX-Request: true`). Records `HX-Request`
+    /// for `Vary`. Take [`crate::htmx::Htmx`] as a handler argument for header details.
+    ///
+    /// ```no_run
+    /// async fn show(request: laravel::Request) -> &'static str {
+    ///     if request.htmx() { "htmx" } else { "browser" }
+    /// }
+    /// ```
+    pub fn htmx(&self) -> bool {
+        crate::htmx::Htmx::from_headers(self.headers()).is_request()
     }
 
     /// All request headers.

@@ -55,6 +55,8 @@ When htmx loads a whole page, such as for an [`htmx::location`](#redirects), the
 - request whole pages to restore its history, rather than fragments;
 - send the [CSRF token](#csrf-protection) with its requests.
 
+Navigation is explicit: ordinary HTTP redirects are never rewritten by the framework.
+
 If you bundle htmx rather than load it from a CDN, import both in your entry point:
 
 ```js
@@ -83,7 +85,15 @@ Elements are compared by their markup, so keep anything that changes with every 
 <a name="reading-htmx-requests"></a>
 ## Reading htmx Requests
 
-htmx describes each of its requests in `HX-*` headers. Take `Htmx` as a handler argument to read them, or call `request.htmx()`:
+To check whether htmx made the request, use `request.htmx()`, a boolean that checks `HX-Request: true`:
+
+```rust
+pub async fn show(request: Request) -> &'static str {
+    if request.htmx() { "htmx" } else { "browser" }
+}
+```
+
+For the other `HX-*` headers, take `Htmx` as a handler argument:
 
 ```rust
 use laravel::htmx::Htmx;
@@ -97,8 +107,6 @@ pub async fn search(htmx: Htmx) -> View {
 
 | Method | |
 | --- | --- |
-| `is_request()` | Whether htmx made the request (`HX-Request`). |
-| `is_partial()` | Whether htmx made it, and it's neither a boosted link or form nor a history restore. It's also true when htmx loads a whole page some other way, such as an [`htmx::location`](#redirects), so to choose between a fragment and the page, ask `is_targeting(..)` instead. |
 | `is_boosted()` | Whether a boosted link or form made it (`HX-Boosted`). |
 | `is_history_restore()` | Whether htmx is restoring a page missing from its history cache. |
 | `is_targeting(id)` | Whether the response will be swapped into the element with this `id` (`HX-Target`). Usually the question you're asking. A leading `#` is ignored. |
@@ -108,6 +116,8 @@ pub async fn search(htmx: Htmx) -> View {
 | `prompt()` | The answer to an `hx-prompt`. |
 
 To handle htmx's requests only, take `Option<Htmx>`, which is `None` for any other request.
+
+An htmx request doesn't necessarily want a fragment: boosted navigation and `HX-Location` can load whole pages. Choose fragments by the target your page defines, rather than by whether the request came from htmx.
 
 <a name="fragments"></a>
 ## Fragments
@@ -147,16 +157,26 @@ A view may also render one block unconditionally, with `fragment("results")`, su
 <a name="redirects"></a>
 ## Redirects
 
-The browser follows a redirect before htmx sees it, so after an `hx-post`, htmx would swap the next page into the element that made the request. Laravel Omega's `HandleHtmx` middleware, in the `web` group, turns redirects after non-boosted htmx requests into `200` responses with `HX-Redirect`, and the browser navigates to it, as it would after a form. So redirects work as they always do:
+Ordinary `Redirect` responses keep native HTTP and htmx behavior. The browser follows the redirect within the AJAX request, and htmx handles the final response, usually swapping it into the original target. Laravel Omega doesn't rewrite status codes or navigation headers.
+
+Choose the navigation you want explicitly:
+
+| Response | Behavior |
+| --- | --- |
+| `Redirect::to(path)` | An ordinary HTTP redirect, followed within an htmx request. |
+| `htmx::redirect(path)` | `200` + `HX-Redirect`: a full browser navigation. |
+| `htmx::location(path)` | `200` + `HX-Location`: navigation through htmx, without a full reload. |
+
+For a full browser navigation after saving a form:
 
 ```rust
-pub async fn store(request: Request) -> laravel::Result<Redirect> {
+pub async fn store(request: Request) -> laravel::Result<Response> {
     // ...
-    Ok(Redirect::route(tasks::index, ())?.with("status", "Task created!"))
+    Ok(htmx::redirect(laravel::url::route(tasks::index, ())?).with("status", "Task created!"))
 }
 ```
 
-Boosted links and forms, and history restores, follow redirects themselves, since they swap whole pages.
+Send htmx response headers on non-3xx responses: the browser follows HTTP redirects before htmx can process their headers. Returning a fragment after an ordinary redirect is fine when it belongs in the original target; returning a whole page there may not be what you intended.
 
 To navigate like a boosted link instead, without a full page load, respond with `htmx::location`. It takes htmx's options for the swap, flash data with `with`, as a redirect does, and headers like any response:
 
@@ -285,6 +305,8 @@ pub async fn store(request: Request) -> (StatusCode, View) {
 
 htmx doesn't swap error responses by default. [`htmx_config()`](#installation) tells it to swap `422`s, which is what lets the form show its errors. Every view has an `errors`, empty unless it's given one, so the template needs no guard for a form shown without any.
 
+The handler owns form rendering. Catch failures from `request.validate::<T>().await` and return the form fragment with `422`; an uncaught validation error, including one from `Valid<T>`, uses the normal exception response rather than reconstructing your form.
+
 <a name="errors"></a>
 ## Errors
 
@@ -360,7 +382,7 @@ htmx's requests come from your own pages, so browsers mark them as `Sec-Fetch-Si
 <a name="caching"></a>
 ## Caching
 
-A URL that answers htmx with a fragment and a visit with the page is two responses, so caches, and the browser's history, must keep them apart, or a fragment shows up as a whole page. Responses say so with the `Vary` header, and Laravel Omega's `HandleHtmx` middleware adds it for you: reading `Htmx` notes which htmx headers the response depends on, such as `HX-Request` for `is_partial()`, and those are what it varies on.
+A URL that answers htmx with a fragment and a visit with the page is two responses, so caches must keep them apart, or a fragment shows up as a whole page. Laravel Omega's `HandleHtmx` middleware adds `Vary` for the headers you read: `request.htmx()` records `HX-Request`, and `htmx.is_targeting(..)` records `HX-Target`. Reading raw request headers bypasses this tracking, so set `Vary` yourself in that case. The middleware doesn't change status codes, bodies or redirects.
 
 <a name="testing"></a>
 ## Testing
@@ -381,7 +403,7 @@ app.post("/tasks")
     .assert_hx_redirect_to_route(tasks::index, ());
 ```
 
-A redirect after an htmx request reaches it as [`HX-Redirect`](#redirects), so assert it with `assert_hx_redirect_to_route` or `assert_hx_redirect`, where a request without htmx uses `assert_redirect_to_route` or `assert_redirect_to`. Assert an [`htmx::location`](#redirects) with `assert_hx_location_to_route` or `assert_hx_location`.
+The example assumes the handler explicitly returns [`htmx::redirect`](#redirects). Assert that with `assert_hx_redirect_to_route` or `assert_hx_redirect`. Ordinary `Redirect` responses use `assert_redirect_to_route` or `assert_redirect_to`, even for htmx requests. Assert an [`htmx::location`](#redirects) with `assert_hx_location_to_route` or `assert_hx_location`.
 
 | Request | |
 | --- | --- |

@@ -1,6 +1,7 @@
 //! Errors: statuses by type, headers, invalid input, and what tests can
 //! see of them.
 
+use std::any::type_name;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
@@ -325,7 +326,10 @@ async fn failures_are_reported() {
 
     assert_eq!(
         *reported.lock().unwrap(),
-        ["the disk is full", "every: std::io::error::Error"]
+        [
+            "the disk is full".to_owned(),
+            format!("every: {}", type_name::<std::io::Error>())
+        ]
     );
 }
 
@@ -342,7 +346,7 @@ async fn failures_can_be_reported_without_failing_the_request() {
 
     let reported = reported.lock().unwrap();
     assert_eq!(reported.len(), 2, "{reported:?}");
-    assert_eq!(reported[1], "every: std::io::error::Error");
+    assert_eq!(reported[1], format!("every: {}", type_name::<std::io::Error>()));
 }
 
 #[tokio::test]
@@ -383,7 +387,7 @@ async fn only_failures_get_the_debug_page() {
     app.get("/disk")
         .await
         .assert_server_error()
-        .assert_see("std::io::error::Error");
+        .assert_see(type_name::<std::io::Error>());
     app.post("/users")
         .form(&[("name", "Taylor")])
         .await
@@ -403,7 +407,7 @@ async fn failures_say_where_they_happened_in_debug_mode() {
 
     app.get("/disk")
         .await
-        .assert_see("std::io::error::Error at tests/errors.rs:");
+        .assert_see(&format!("{} at tests/errors.rs:", type_name::<std::io::Error>()));
 }
 
 #[tokio::test]

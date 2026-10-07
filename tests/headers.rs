@@ -192,12 +192,14 @@ async fn headers_replace_earlier_ones_and_the_responses_own() {
 }
 
 #[tokio::test]
-async fn headers_survive_htmx_turning_a_redirect_into_hx_redirect() {
+async fn headers_survive_an_ordinary_redirect_on_an_htmx_request() {
     app()
         .get("/htmx-redirect")
         .htmx()
         .await
-        .assert_hx_redirect("/view")
+        .assert_status(302)
+        .assert_header("location", "/view")
+        .assert_header_missing("hx-redirect")
         .assert_header("x-saved", "1");
 }
 

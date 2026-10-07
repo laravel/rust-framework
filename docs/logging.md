@@ -225,9 +225,11 @@ The values belong to the request, and are gone when it ends; work in [`Applicati
 Failures your handlers return are logged by the [error handler](errors.md), with their type, where they were made and the errors that caused them, and with the request's context like every other message. A handler that panics is logged with the file and line it panicked at:
 
 ```text
-ERROR request{id=… method=GET path=/reports}: error reported error=No such file or directory (os error 2) type="std::io::error::Error" location=src/http/handlers/reports.rs:42:31 causes=[]
+ERROR request{id=… method=GET path=/reports}: error reported error=No such file or directory (os error 2) type="core::io::error::Error" location=src/http/handlers/reports.rs:42:31 causes=[]
 ERROR request{id=… method=GET path=/reports}: error reported error=Panic at src/http/handlers/reports.rs:42:9: the disk is full type="laravel::error::Message" causes=[]
 ```
+
+Type names are diagnostic strings from Rust's `std::any::type_name` and can change between compiler versions. For example, Rust 1.99 names `std::io::Error` as `core::io::error::Error`; older versions may use `std::io::error::Error`. Match error types with `error.is::<E>()`, not these strings.
 
 <a name="sending-logs-elsewhere"></a>
 ## Sending Logs Elsewhere

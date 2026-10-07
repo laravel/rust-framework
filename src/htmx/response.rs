@@ -8,8 +8,8 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use super::headers;
-use crate::http::response_headers::{HeaderTarget, PendingHeaders, header_methods, pending_headers};
 use crate::error::Result;
+use crate::http::response_headers::{HeaderTarget, PendingHeaders, header_methods, pending_headers};
 use crate::http::{HttpResponse, Response};
 use crate::routing::RouteHandler;
 use crate::url::RouteParams;
@@ -119,9 +119,8 @@ pub fn location(path: impl Into<String>) -> Location {
 }
 
 /// A response that navigates the browser to a URL with a full page load:
-/// `HX-Redirect`, with an empty body. After an htmx request, the `web`
-/// group turns a `Redirect` into this, so it's for responses that need to
-/// be one regardless.
+/// `HX-Redirect`, with an empty body. Ordinary HTTP redirects are followed
+/// by the AJAX request instead; use this when the browser should navigate.
 pub fn redirect(url: impl AsRef<str>) -> Response {
     Response::new(()).with_hx_redirect(url)
 }
