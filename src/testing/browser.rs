@@ -32,7 +32,7 @@
 //! shows its window and sets how long steps wait. Pages only reach the
 //! application and Vite: requests to other sites fail, so tests don't depend
 //! on them. Under nextest, which runs each test in a process of its own, the
-//! processes share one browser.
+//! processes share one browser, on Unix.
 //!
 //! A failed test leaves a screenshot of its pages and a Playwright trace of
 //! each browser window in `target/browser-tests/<test>/`, for CI to keep:
@@ -59,7 +59,7 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::panic::AssertUnwindSafe;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Once, PoisonError};
 use std::time::Duration;
 
@@ -74,7 +74,6 @@ use crate::config::Config;
 use crate::error::Error;
 use crate::exceptions::{Handled, RecordReports};
 use crate::foundation::Application;
-use crate::routing::RouteTable;
 
 /// How long the helper gets beyond a step's own timeout, before it's
 /// considered stuck.
@@ -114,7 +113,7 @@ impl VisitsPages for Application {
         if self.config().app.url != test.origin {
             panic!("visit pages of the application the test received, which the browser can reach");
         }
-        test.serve(self);
+        test.serve();
         Page::new(test, url)
     }
 }
@@ -150,8 +149,6 @@ struct BrowserTest {
     /// The test's path, such as `checkout::customers_can_pay`.
     name: &'static str,
     artifacts: Arc<Artifacts>,
-    /// The application's routes, for `assert_route`.
-    routes: Arc<RouteTable>,
     /// The test's application, whose clock pages follow.
     application: Application,
     /// The reserved address, until the first visit serves the application.
@@ -177,7 +174,8 @@ impl BrowserTest {
     /// booted it. The address stays reserved until serving starts, so a
     /// failed check fails again on the next visit.
     #[track_caller]
-    fn serve(&self, application: &Application) {
+    fn serve(&self) {
+        let application = &self.application;
         let mut reserved = self.listener.lock().unwrap_or_else(PoisonError::into_inner);
         if reserved.is_none() {
             return;
@@ -258,15 +256,14 @@ async fn record(State(errors): State<Arc<Errors>>, mut request: Request, next: N
 /// behind, or the assets were never built.
 #[track_caller]
 fn check_vite(config: &Config) {
-    let hot = config.app.public_path("hot");
-    let Ok(url) = std::fs::read_to_string(&hot) else {
-        let uses_vite = ["ts", "js", "mts", "mjs"]
+    // Where the application's pages look for their assets.
+    let vite = crate::view::assets(config);
+    let hot = vite.hot_file_path();
+    let Ok(url) = std::fs::read_to_string(hot) else {
+        let uses_vite = ["ts", "js", "mts", "mjs", "cts", "cjs"]
             .iter()
             .any(|extension| config.app.base_path.join(format!("vite.config.{extension}")).exists());
-        let built = ["build/.vite/manifest.json", "build/manifest.json"]
-            .iter()
-            .any(|manifest| config.app.public_path(manifest).exists());
-        if uses_vite && !built {
+        if uses_vite && !vite.manifest_path().exists() {
             panic!(
                 "There are no assets for pages to load: build them with `npm run build`, or start Vite with `npm run dev`."
             );
@@ -274,19 +271,23 @@ fn check_vite(config: &Config) {
         return;
     };
     let url = url.trim();
-    let running = url::Url::parse(url)
-        .and_then(|url| url.socket_addrs(|| None).map_err(|_| url::ParseError::InvalidPort))
-        .is_ok_and(|addresses| {
-            addresses
-                .iter()
-                .any(|address| TcpStream::connect_timeout(address, Duration::from_millis(500)).is_ok())
-        });
-    if !running {
+    if !answers(url) {
         panic!(
             "Vite isn't running at {url}, which {} says it is: start it with `npm run dev`, or delete that file to use the built assets.",
             hot.display()
         );
     }
+}
+
+/// Whether something listens at a URL's address, such as Vite or a shared
+/// browser.
+fn answers(url: &str) -> bool {
+    let Some(addresses) = url::Url::parse(url).ok().and_then(|url| url.socket_addrs(|| None).ok()) else {
+        return false;
+    };
+    addresses
+        .iter()
+        .any(|address| TcpStream::connect_timeout(address, Duration::from_millis(500)).is_ok())
 }
 
 /// What a browser test returns: `()`, or a `Result` that fails it with `Err`.
@@ -354,7 +355,8 @@ where
     let base_path = std::path::absolute(&application.config().app.base_path)
         .expect("the application's base path can be made absolute");
     let settings = &application.config().browser;
-    let (driver, browser) = match launch(&base_path, settings.engine.name(), !settings.headed) {
+    let browser = json!({ "basePath": base_path, "engine": settings.engine.name(), "headless": !settings.headed });
+    let (driver, browser) = match launch(browser) {
         Ok(launched) => launched,
         Err(Failure::Unavailable(reason)) if std::env::var_os("CI").is_none() => {
             skip(&reason);
@@ -377,7 +379,6 @@ where
         timeout: settings.timeout,
         name,
         artifacts: Arc::clone(&artifacts),
-        routes: application.route_table(),
         application: application.clone(),
         listener: Mutex::new(Some(listener)),
         driver,
@@ -402,12 +403,12 @@ fn millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
-/// Start the browser, or connect to the one shared by the nextest run.
-fn launch(base_path: &Path, engine: &str, headless: bool) -> Result<(&'static Driver, Value), Failure> {
+/// Start the browser, as the helper's `launch` describes it, or connect to
+/// the one shared by the nextest run.
+fn launch(mut browser: Value) -> Result<(&'static Driver, Value), Failure> {
     let driver = driver()?;
-    let mut browser = json!({ "basePath": base_path, "engine": engine, "headless": headless });
     #[cfg(unix)]
-    if let Some(endpoint) = shared::endpoint(base_path, engine, headless) {
+    if let Some(endpoint) = shared::endpoint(&browser) {
         browser["endpoint"] = endpoint?.into();
     }
     driver.call("launch", browser.clone(), LAUNCH_TIMEOUT)?;

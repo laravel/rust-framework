@@ -14,7 +14,7 @@ use laravel::Application;
 use laravel::config::browser::Trace;
 use laravel::testing::browser::{__run, VisitsPages};
 
-use super::{app, configure, failure, impatient, order, panic_message};
+use super::{app, configure, failure, impatient, order, panic_message, traced};
 
 /// Where a test run as `name` leaves its files.
 fn artifacts(name: &str) -> PathBuf {
@@ -103,7 +103,9 @@ fn failed_steps_keep_a_screenshot_and_trace() {
 fn other_failures_keep_each_open_pages_screenshot() {
     let Some(message) = run("diagnostics::other_failure", app, |app| async move {
         let page = app.visit("/elements.html");
+        let other = app.visit("/form.html");
         page.assert_see("Apples");
+        other.assert_title("Sign up");
         assert_eq!(page.text("@total"), "$13");
     })
     .failure() else {
@@ -112,6 +114,7 @@ fn other_failures_keep_each_open_pages_screenshot() {
 
     assert!(message.contains("left: \"$12\""), "{message}");
     assert!(artifacts("diagnostics::other_failure").join("failure.png").is_file());
+    assert!(artifacts("diagnostics::other_failure").join("failure-2.png").is_file());
     assert!(artifacts("diagnostics::other_failure").join("trace-1.zip").is_file());
 }
 
@@ -142,11 +145,6 @@ fn passing_tests_keep_only_their_own_screenshots() {
 
 #[test]
 fn traces_can_be_kept_or_not_recorded() {
-    let traced = || {
-        configure()
-            .with_config(|config, _| config.browser.trace = Trace::On)
-            .create()
-    };
     let passed = run("diagnostics::traced", traced, |app| async move {
         app.visit("/elements.html").assert_see("Apples");
     });
@@ -174,11 +172,6 @@ fn traces_can_be_kept_or_not_recorded() {
 
 #[test]
 fn popups_the_page_opens_close_with_its_window() {
-    let traced = || {
-        configure()
-            .with_config(|config, _| config.browser.trace = Trace::On)
-            .create()
-    };
     let passed = run("diagnostics::popup", traced, |app| async move {
         let page = app.visit("/popup.html");
         page.click("Open elements");

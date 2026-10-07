@@ -62,10 +62,7 @@ impl Clock {
     }
 
     pub(crate) fn now(&self) -> SystemTime {
-        match self.stopped_at.load(Ordering::Relaxed) {
-            0 => SystemTime::now(),
-            nanos => UNIX_EPOCH + Duration::from_nanos(nanos),
-        }
+        self.stopped_at().unwrap_or_else(SystemTime::now)
     }
 
     /// Stop the clock at a time, or start it again with `None`.

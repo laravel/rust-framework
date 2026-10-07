@@ -520,8 +520,8 @@ const assertions = {
     },
     query: async (page, scope, { name, value }) => {
         const query = new URL(page.url()).searchParams;
-        const actual = query.has(name) ? query.get(name) : null;
-        return { ok: value === undefined ? actual !== null : actual === value, actual };
+        const actual = query.get(name);
+        return { ok: actual === value, actual };
     },
     queryMissing: async (page, scope, { name }) => {
         const query = new URL(page.url()).searchParams;
@@ -539,17 +539,18 @@ const operations = {
     },
 
     async open({ browser: launch, baseURL, options, timeout, trace, title, time }) {
+        // Before the context, which nothing would close if this threw.
+        const allowed = new Set((options.allowNetwork ?? []).map((origin) => new URL(origin).origin));
         const context = await (await browser(launch)).newContext({
             ...contextOptions(launch.basePath, options),
             baseURL,
         });
         context.setDefaultTimeout(timeout);
-        if (time !== null && time !== undefined) {
+        if (time !== null) {
             await context.clock.setFixedTime(time);
         }
         // Only the app and Vite answer, and sites the test allows, so tests
         // don't depend on other sites, such as a font server, being up and fast.
-        const allowed = new Set((options.allowNetwork ?? []).map((origin) => new URL(origin).origin));
         await context.route(
             (url) => url.protocol.startsWith('http') && !local(url) && !allowed.has(url.origin),
             (route) => route.abort('blockedbyclient'),
@@ -809,11 +810,13 @@ async function handle(line) {
     }
 }
 
-// The shared browser server's mode.
-async function serve([basePath, engine, headless, watched]) {
+// The shared browser server's mode: the browser as `launch` describes it,
+// and the process whose exit ends the run.
+async function serve([described, watched]) {
+    const { basePath, engine, headless } = JSON.parse(described);
     let server;
     try {
-        server = await playwright(basePath)[engine].launchServer({ headless: headless === 'true' });
+        server = await playwright(basePath)[engine].launchServer({ headless });
     } catch (error) {
         const failure = launchFailure(engine, error);
         reply({ error: { message: failure.message, unavailable: failure.unavailable ?? false } });

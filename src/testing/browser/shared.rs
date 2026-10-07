@@ -9,22 +9,21 @@
 use std::fs::OpenOptions;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufRead, BufReader};
-use std::net::TcpStream;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::driver::{Failure, HELPER};
+use super::driver::{Failure, helper};
 
 /// How long the browser server may take to start.
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// The endpoint of the run's shared browser, starting it if this is the
-/// run's first test to need it. `None` outside nextest, or when the target
-/// directory can't keep its record.
-pub(super) fn endpoint(base_path: &Path, engine: &str, headless: bool) -> Option<Result<String, Failure>> {
+/// The endpoint of the run's shared browser, as the helper's `launch`
+/// describes it, starting it if this is the run's first test to need it.
+/// `None` outside nextest, or when the target directory can't keep its record.
+pub(super) fn endpoint(browser: &Value) -> Option<Result<String, Failure>> {
     let run = std::env::var("NEXTEST_RUN_ID").ok()?;
     let nextest = std::os::unix::process::parent_id();
     let directory = super::artifacts::root();
@@ -32,7 +31,8 @@ pub(super) fn endpoint(base_path: &Path, engine: &str, headless: bool) -> Option
 
     // A browser per application, engine and window mode.
     let mut hasher = DefaultHasher::new();
-    (base_path, engine, headless).hash(&mut hasher);
+    browser.to_string().hash(&mut hasher);
+    let engine = browser["engine"].as_str().unwrap_or("browser");
     let name = format!("{engine}-{:016x}", hasher.finish());
 
     let lock = OpenOptions::new()
@@ -48,7 +48,7 @@ pub(super) fn endpoint(base_path: &Path, engine: &str, headless: bool) -> Option
         return Some(Ok(endpoint));
     }
 
-    let started = start(base_path, engine, headless, nextest);
+    let started = start(browser, nextest);
     if let Ok(endpoint) = &started {
         let _ = std::fs::write(&record, json!({ "run": run, "endpoint": endpoint }).to_string());
     }
@@ -64,20 +64,14 @@ fn current(record: &Path, run: &str) -> Option<String> {
         return None;
     }
     let endpoint = record.get("endpoint")?.as_str()?;
-    let address = url::Url::parse(endpoint).ok()?.socket_addrs(|| None).ok()?;
-    let answers = address
-        .iter()
-        .any(|address| TcpStream::connect_timeout(address, Duration::from_millis(500)).is_ok());
-    answers.then(|| endpoint.to_owned())
+    super::answers(endpoint).then(|| endpoint.to_owned())
 }
 
 /// Start a browser server that lives as long as the nextest run does.
-fn start(base_path: &Path, engine: &str, headless: bool, nextest: u32) -> Result<String, Failure> {
-    let mut command = Command::new("node");
+fn start(browser: &Value, nextest: u32) -> Result<String, Failure> {
+    let mut command = helper();
     command
-        .args(["--input-type=module", "--eval", HELPER, "serve"])
-        .arg(base_path)
-        .args([engine, if headless { "true" } else { "false" }, &nextest.to_string()])
+        .args(["serve", &browser.to_string(), &nextest.to_string()])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());

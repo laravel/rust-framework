@@ -200,7 +200,7 @@ async fn scoped_assertions_wait_once(app: Application) {
     let page = app.visit("/late.html");
     page.assert_see("Waiting");
 
-    // The scope appears after 800ms; the text never does.
+    // The scope appears after 950ms; the text never does.
     let started = Instant::now();
     let message = failure(|| {
         page.within(css("#late")).assert_see("Never");
@@ -332,4 +332,31 @@ async fn press_only_presses_buttons(app: Application) {
     });
 
     assert!(message.contains(r#"the button with the name "query""#), "{message}");
+}
+
+#[laravel::test(browser, app = impatient)]
+async fn urls_and_origins_are_checked_against_the_application(app: Application) {
+    // Relative to the application, not the page's own URL.
+    app.visit("/orders/7").assert_url_is("orders/7");
+
+    let message = failure(|| {
+        let _ = app.visit("/network.html").allow_network("js.stripe.com");
+    });
+    assert!(
+        message.contains(r#"`allow_network` takes an origin, such as "https://js.stripe.com", not "js.stripe.com""#),
+        "{message}"
+    );
+}
+
+#[laravel::test(browser, app = impatient)]
+async fn element_messages_say_where_they_looked(app: Application) {
+    let page = app.visit("/elements.html");
+
+    let message = failure(|| {
+        page.within(css("section").nth(1)).assert_value("Name", "Taylor");
+    });
+    assert!(
+        message.contains(r#"Expected "Name" within css("section").nth(1) to have the value "Taylor""#),
+        "{message}"
+    );
 }

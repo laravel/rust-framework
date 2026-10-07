@@ -107,7 +107,7 @@ Set `CI=true` to fail them instead.
 
 When the `CI` environment variable is set, as CI services set it, they fail instead, so a misconfigured pipeline can't pass by skipping them.
 
-Tests running at the same time share one browser, each in a window of its own. [cargo-nextest](https://nexte.st) runs each test in a process of its own; its processes share one browser too, which exits with the run.
+Tests running at the same time share one browser, each in a window of its own. [cargo-nextest](https://nexte.st) runs each test in a process of its own; on Unix, its processes share one browser too, which exits with the run.
 
 <a name="assets-vite-and-ssr"></a>
 ### Assets, Vite and SSR

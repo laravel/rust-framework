@@ -153,8 +153,15 @@ impl Page {
 
     /// Let the page reach another site, such as `"https://js.stripe.com"`:
     /// pages only reach the application and Vite, by default.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the origin isn't an absolute URL.
     #[track_caller]
     pub fn allow_network(self, origin: &str) -> Self {
+        if url::Url::parse(origin).is_err() {
+            panic!("`allow_network` takes an origin, such as \"https://js.stripe.com\", not {origin:?}");
+        }
         self.append("allow_network", "allowNetwork", origin.into())
     }
 
@@ -401,7 +408,7 @@ impl Page {
             "visible",
             &format!("assert_visible {target}"),
             json!({ "target": target.json() }),
-            |_| format!("Expected {target}{} to be visible, but it wasn't", self.scoped()),
+            |_| format!("Expected {} to be visible, but it wasn't", self.subject(&target)),
         )
     }
 
@@ -413,7 +420,7 @@ impl Page {
             "missing",
             &format!("assert_missing {target}"),
             json!({ "target": target.json() }),
-            |_| format!("Expected {target}{} to be missing, but it was visible", self.scoped()),
+            |_| format!("Expected {} to be missing, but it was visible", self.subject(&target)),
         )
     }
 
@@ -425,7 +432,7 @@ impl Page {
             "count",
             &format!("assert_count {target} {count}"),
             json!({ "target": target.json(), "count": count }),
-            |actual| format!("Expected {count} of {target}{}, but there were {actual}", self.scoped()),
+            |actual| format!("Expected {count} of {}, but there were {actual}", self.subject(&target)),
         )
     }
 
@@ -437,7 +444,12 @@ impl Page {
             "value",
             &format!("assert_value {field} {value:?}"),
             json!({ "target": field.json(), "value": value }),
-            |actual| format!("Expected {field} to have the value {value:?}, but it had {actual}"),
+            |actual| {
+                format!(
+                    "Expected {} to have the value {value:?}, but it had {actual}",
+                    self.subject(&field)
+                )
+            },
         )
     }
 
@@ -449,7 +461,7 @@ impl Page {
             "checked",
             &format!("assert_checked {field}"),
             json!({ "target": field.json(), "checked": true }),
-            |_| format!("Expected {field} to be checked, but it wasn't"),
+            |_| format!("Expected {} to be checked, but it wasn't", self.subject(&field)),
         )
     }
 
@@ -461,7 +473,7 @@ impl Page {
             "checked",
             &format!("assert_not_checked {field}"),
             json!({ "target": field.json(), "checked": false }),
-            |_| format!("Expected {field} not to be checked, but it was"),
+            |_| format!("Expected {} not to be checked, but it was", self.subject(&field)),
         )
     }
 
@@ -473,7 +485,7 @@ impl Page {
             "enabled",
             &format!("assert_enabled {target}"),
             json!({ "target": target.json(), "enabled": true }),
-            |_| format!("Expected {target} to be enabled, but it was disabled"),
+            |_| format!("Expected {} to be enabled, but it was disabled", self.subject(&target)),
         )
     }
 
@@ -485,7 +497,7 @@ impl Page {
             "enabled",
             &format!("assert_disabled {target}"),
             json!({ "target": target.json(), "enabled": false }),
-            |_| format!("Expected {target} to be disabled, but it was enabled"),
+            |_| format!("Expected {} to be disabled, but it was enabled", self.subject(&target)),
         )
     }
 
@@ -493,10 +505,14 @@ impl Page {
     /// waiting for a navigation in progress.
     #[track_caller]
     pub fn assert_url_is(&self, url: &str) -> &Self {
+        // Relative to the application, wherever the page is.
+        let absolute = url::Url::parse(&self.tab.test.origin)
+            .and_then(|origin| origin.join(url))
+            .map_or_else(|_| url.to_owned(), String::from);
         self.expect(
             "url",
             &format!("assert_url_is {url:?}"),
-            json!({ "url": url }),
+            json!({ "url": absolute }),
             |actual| format!("Expected the page's URL to be {url:?}, but it was {actual}"),
         )
     }
@@ -526,7 +542,8 @@ impl Page {
     {
         let test = &self.tab.test;
         match test
-            .routes
+            .application
+            .routes()
             .destination(HandlerId::of(handler), parameters.into_params(), &test.origin)
         {
             Ok(expected) => self.assert_url_is(&format!("{}{}", expected.root, expected.path)),
@@ -710,6 +727,11 @@ impl Page {
 
     fn scope_json(&self) -> Value {
         self.scope.iter().map(|target| target.json().clone()).collect()
+    }
+
+    /// An element as a message names it, with where steps are scoped to.
+    fn subject(&self, target: &Target) -> String {
+        format!("{target}{}", self.scoped())
     }
 
     /// Where steps are scoped to, for messages.

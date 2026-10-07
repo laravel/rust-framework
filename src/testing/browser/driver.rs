@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-pub(super) const HELPER: &str = include_str!("helper.mjs");
+const HELPER: &str = include_str!("helper.mjs");
 
 /// How many lines of the helper's own error output a failure shows.
 const STDERR_LINES: usize = 20;
@@ -90,6 +90,14 @@ struct Pending {
     exited: bool,
 }
 
+/// A command running the helper. With `serve` and its arguments, it runs the
+/// browser server nextest's processes share.
+pub(super) fn helper() -> Command {
+    let mut command = Command::new("node");
+    command.args(["--input-type=module", "--eval", HELPER]);
+    command
+}
+
 /// The process's driver, started on first use.
 pub(super) fn driver() -> Result<&'static Driver, Failure> {
     static DRIVER: OnceLock<Result<Driver, Failure>> = OnceLock::new();
@@ -98,8 +106,7 @@ pub(super) fn driver() -> Result<&'static Driver, Failure> {
 
 impl Driver {
     fn start() -> Result<Self, Failure> {
-        let mut child = Command::new("node")
-            .args(["--input-type=module", "--eval", HELPER])
+        let mut child = helper()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

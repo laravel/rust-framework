@@ -13,6 +13,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use laravel::config::Env;
+use laravel::config::browser::Trace;
 use laravel::config::session::Driver;
 use laravel::crypt::{Cipher, Encrypter};
 use laravel::foundation::ApplicationBuilder;
@@ -63,6 +64,13 @@ pub(crate) fn configure() -> ApplicationBuilder {
 
 pub(crate) fn app() -> Application {
     configure().create()
+}
+
+/// An application that keeps the trace of every browser window.
+pub(crate) fn traced() -> Application {
+    configure()
+        .with_config(|config, _| config.browser.trace = Trace::On)
+        .create()
 }
 
 /// An application whose browser steps give up quickly, for tests of failures.
@@ -446,9 +454,9 @@ fn without_vite() -> Application {
 
 /// A Vite application whose assets were never built.
 fn unbuilt() -> Application {
-    let base_path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("browser-unbuilt");
+    let base_path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("browser-unbuilt-commonjs");
     std::fs::create_dir_all(&base_path).unwrap();
-    std::fs::write(base_path.join("vite.config.ts"), "export default {};").unwrap();
+    std::fs::write(base_path.join("vite.config.cjs"), "module.exports = {};").unwrap();
 
     configure()
         .with_config(move |config, _| config.app.base_path = base_path)
