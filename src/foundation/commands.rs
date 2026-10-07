@@ -104,7 +104,7 @@ impl WayfinderGenerate {
             }
             Some(path) => {
                 console.error(format!(
-                    "`--path` must be a directory inside the application, such as `resources/js`, not `{}`.",
+                    "--path must be a directory inside the application, such as resources/js, not {}.",
                     path.display()
                 ))?;
                 return Ok(1);
@@ -128,7 +128,7 @@ impl WayfinderGenerate {
                 return Ok(0);
             }
             console.error(format!(
-                "The route actions are out of date, so run `wayfinder:generate`: {}",
+                "The route actions are out of date: {}. Run wayfinder:generate to update them.",
                 outdated
                     .iter()
                     .map(|path| relative(path, &config.app.base_path))
@@ -140,8 +140,9 @@ impl WayfinderGenerate {
 
         crate::wayfinder::write(&dir, &output)?;
         console.info(format!(
-            "Generated actions for {} handlers in {}.",
+            "Generated the route actions for {} {} in {}.",
             output.actions,
+            if output.actions == 1 { "handler" } else { "handlers" },
             relative(&dir.join("actions"), &config.app.base_path)
         ))?;
         Ok(0)
@@ -154,7 +155,7 @@ fn generate_route_actions(app: &Application, console: &mut Console) -> std::io::
     let config = app.config();
     let output = match wayfinder(app) {
         Ok(output) => output,
-        Err(error) => return console.warn(format!("The page types couldn't be updated: {error:#}")),
+        Err(error) => return console.warn(format!("Failed to update the page types: {error:#}")),
     };
     for warning in &output.warnings {
         console.warn(warning)?;
@@ -165,7 +166,7 @@ fn generate_route_actions(app: &Application, console: &mut Console) -> std::io::
             relative(&config.app.resource_path("js/actions"), &config.app.base_path)
         )),
         Ok(_) => Ok(()),
-        Err(error) => console.warn(format!("The route actions couldn't be written: {error:#}")),
+        Err(error) => console.warn(format!("Failed to write the route actions: {error:#}")),
     }
 }
 

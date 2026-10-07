@@ -53,8 +53,8 @@ impl Recorder {
     pub(crate) fn record(&self, page: &PageShape) {
         if let Err(error) = self.try_record(page) {
             tracing::warn!(
-                component = page.component,
-                error = format!("{error:#}"),
+                component = %page.component,
+                error = %format_args!("{error:#}"),
                 "a page's types couldn't be recorded"
             );
         }

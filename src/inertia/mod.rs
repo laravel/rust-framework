@@ -359,7 +359,8 @@ fn error_pages(inertia: Inertia, component: String) -> ErrorPages {
 }
 
 /// The conventional configuration: the application's root view, Vite's
-/// manifest as the asset version, and SSR when enabled.
+/// manifest as the asset version, SSR when enabled, and, when Wayfinder
+/// generates in debug mode, a recorder of the pages' types.
 ///
 /// The manifest, Vite's hot file and the SSR bundle are checked for changes
 /// only in debug mode. In production they change only with a deploy, which
@@ -371,12 +372,15 @@ fn config<T: Middleware>(middleware: &T, root_view: AppRootView<T>, request: &Re
     let settings = request.shared_config();
     let vite = crate::view::assets(&settings);
 
-    let mut config = Config::new().root_view(root_view);
-    if settings.wayfinder.generate && settings.app.debug {
+    let config = Config::new().root_view(root_view);
+
+    let config = if settings.wayfinder.generate && settings.app.debug {
         let handler = request.current_route().map(|route| route.handler().to_owned());
         let recorder = crate::wayfinder::pages::Recorder::new(&settings, handler);
-        config = config.observe_pages(move |page| recorder.record(page));
-    }
+        config.observe_pages(move |page| recorder.record(page))
+    } else {
+        config
+    };
 
     let config = match middleware.version() {
         Some(version) => config.version(version),

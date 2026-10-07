@@ -50,7 +50,7 @@ export type Call<A> = [A] extends [void]
       ? [args?: A, options?: RouteQueryOptions]
       : [args: A, options?: RouteQueryOptions];
 
-/** A route's functions: call it for its main method's URL and method, or use `url`, a method, or `form`. */
+/** A route's action: call it for its main method's URL and method, or use `url`, a method, or `form`. */
 export type Action<A, M extends readonly [Method, ...Method[]]> = ((...call: Call<A>) => RouteDefinition<M[0]>) & {
     /** The route's URL. */
     url: (...call: Call<A>) => string;
@@ -82,7 +82,7 @@ export interface Definition<M extends readonly [Method, ...Method[]]> {
     uri: string;
     domain?: string;
     /** The domain's labels: text, or a parameter's name. */
-    host?: (string | { name: string })[];
+    labels?: (string | { name: string })[];
     segments: Segment[];
 }
 
@@ -90,7 +90,7 @@ export interface Definition<M extends readonly [Method, ...Method[]]> {
 export function action<A, M extends readonly [Method, ...Method[]]>(definition: Definition<M>): Action<A, M> {
     const takesParameters =
         definition.segments.some((segment) => typeof segment !== 'string') ||
-        (definition.host ?? []).some((label) => typeof label !== 'string');
+        (definition.labels ?? []).some((label) => typeof label !== 'string');
 
     const url = (call: unknown[]): string => {
         const [args, options] = takesParameters ? call : [undefined, call[0]];
@@ -174,8 +174,8 @@ function build<M extends readonly [Method, ...Method[]]>(
         new Error(`Missing parameter \`${name}\` for \`${definition.handler}\` (${definition.uri})`);
 
     let root = '';
-    if (definition.host) {
-        const labels = definition.host.map((label) => {
+    if (definition.labels) {
+        const labels = definition.labels.map((label) => {
             if (typeof label === 'string') {
                 return label;
             }

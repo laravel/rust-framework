@@ -18,7 +18,7 @@ use http::Method;
 use indexmap::IndexMap;
 
 use crate::routing::domain::{Domain, Label};
-use crate::routing::table::{Link, Placeholder, RouteTable, Segment};
+use crate::routing::table::{Link, Parameter, RouteTable, Segment};
 
 #[cfg(feature = "inertia")]
 pub(crate) mod pages;
@@ -57,7 +57,8 @@ impl Written {
     }
 }
 
-/// An action for one handler: its routes' shared URI, and their methods.
+/// An action for one handler: its routes' shared URI and their methods, as
+/// the runtime's `action` receives them in a definition.
 struct Action<'a> {
     handler: String,
     /// The Rust function's name, such as `submit_validation`.
@@ -65,22 +66,26 @@ struct Action<'a> {
     methods: Vec<&'static str>,
     uri: String,
     domain: Option<String>,
-    /// The parsed domain, as the runtime fills it.
-    host: Option<Domain>,
+    /// The domain, parsed: the labels the runtime fills.
+    parsed_domain: Option<Domain>,
     /// The URI's segments: static text, then perhaps a parameter.
-    segments: Vec<(String, Option<Placeholder<'a>>)>,
+    segments: Vec<(String, Option<Parameter<'a>>)>,
 }
 
 impl Action<'_> {
     /// The parameters it fills, in the order `url::route` fills them: the
     /// domain's, then the URI's.
-    fn parameters(&self) -> Vec<Placeholder<'_>> {
-        let domain = self.host.iter().flat_map(Domain::parameters).map(|name| Placeholder {
-            name,
-            optional: false,
-            wildcard: false,
-        });
-        let uri = self.segments.iter().filter_map(|(_, placeholder)| *placeholder);
+    fn parameters(&self) -> Vec<Parameter<'_>> {
+        let domain = self
+            .parsed_domain
+            .iter()
+            .flat_map(Domain::parameters)
+            .map(|name| Parameter {
+                name,
+                optional: false,
+                wildcard: false,
+            });
+        let uri = self.segments.iter().filter_map(|(_, parameter)| *parameter);
         domain.chain(uri).collect()
     }
 }
@@ -106,8 +111,17 @@ pub(crate) fn render(routes: &RouteTable) -> Output {
         destinations.sort_unstable();
         destinations.dedup();
         if destinations.len() > 1 {
+            let uris = destinations
+                .iter()
+                .map(|(uri, domain)| match domain {
+                    Some(domain) => format!("{domain}{uri}"),
+                    None => (*uri).clone(),
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
             warnings.push(format!(
-                "`{handler}` handles more than one route, so it has no action: `url::route` can't link to it either"
+                "`{handler}` handles more than one route ({uris}), so it has no action: give each its own handler, \
+                 or make the others redirects with `route.redirect(..)`."
             ));
             continue;
         }
@@ -119,13 +133,13 @@ pub(crate) fn render(routes: &RouteTable) -> Output {
 
         let (uri, domain) = (&links[0].uri, &links[0].domain);
         // Routes are only registered with domains that parse.
-        let host = domain.as_deref().and_then(|domain| Domain::parse(domain).ok());
+        let parsed_domain = domain.as_deref().and_then(|domain| Domain::parse(domain).ok());
         let segments = uri
             .split('/')
             .filter(|segment| !segment.is_empty())
             .map(|segment| {
                 let Segment { text, parameter } = Segment::parse(segment);
-                (text, parameter.map(Placeholder::parse))
+                (text, parameter.map(Parameter::parse))
             })
             .collect();
         modules.entry(module).or_default().push(Action {
@@ -134,7 +148,7 @@ pub(crate) fn render(routes: &RouteTable) -> Output {
             methods,
             uri: uri.clone(),
             domain: domain.clone(),
-            host,
+            parsed_domain,
             segments,
         });
     }
@@ -158,7 +172,7 @@ pub(crate) fn render(routes: &RouteTable) -> Output {
                 exported.push((camel.clone(), *action));
             } else {
                 warnings.push(format!(
-                    "{} share the TypeScript name `{name}`, so none of them has an action",
+                    "{} share the TypeScript name `{name}`, so none of them has an action: rename one of them.",
                     colliding
                         .iter()
                         .map(|(_, action)| format!("`{}`", action.handler))
@@ -186,8 +200,7 @@ pub(crate) fn render(routes: &RouteTable) -> Output {
 }
 
 /// Write the files that changed into `dir`, and remove generated files
-/// that are no longer generated. A file is replaced in one step, so Vite
-/// and `tsc` never see it half written, and the directory is never wiped.
+/// that are no longer generated, without ever wiping the directory.
 pub(crate) fn write(dir: &Path, output: &Output) -> anyhow::Result<Written> {
     let mut written = Written::default();
 
@@ -210,7 +223,7 @@ pub(crate) fn write(dir: &Path, output: &Output) -> anyhow::Result<Written> {
 
 /// Replace a file in one step, so Vite and `tsc` never see it half written,
 /// unless it's already current. Returns whether it changed.
-pub(super) fn write_file(path: &Path, contents: &str) -> io::Result<bool> {
+fn write_file(path: &Path, contents: &str) -> io::Result<bool> {
     if fs::read_to_string(path).is_ok_and(|current| current == contents) {
         return Ok(false);
     }
@@ -391,8 +404,8 @@ fn module_file(module: &[String], actions: &[(String, &Action)]) -> String {
         let _ = writeln!(file, "    uri: {},", quote(&action.uri));
         if let Some(domain) = &action.domain {
             let _ = writeln!(file, "    domain: {},", quote(domain));
-            let labels = action.host.as_ref().map(Domain::labels).unwrap_or_default();
-            let _ = writeln!(file, "    host: [{}],", host(labels));
+            let domain_labels = action.parsed_domain.as_ref().map(Domain::labels).unwrap_or_default();
+            let _ = writeln!(file, "    labels: [{}],", labels(domain_labels));
         }
         let _ = writeln!(file, "    segments: [{}],", segments(&action.segments));
         file.push_str("});\n");
@@ -420,7 +433,7 @@ fn module_file(module: &[String], actions: &[(String, &Action)]) -> String {
 /// Optional parameters are trailing, and one can't be given without those
 /// before it, as `url::route` refuses: so there's a type for each run of
 /// them, `{ year?: .. }` or `{ year: ..; month?: .. }`, but not `{ month: .. }`.
-fn arguments(parameters: &[Placeholder]) -> String {
+fn arguments(parameters: &[Parameter]) -> String {
     if parameters.is_empty() {
         return "void".to_owned();
     }
@@ -435,7 +448,7 @@ fn arguments(parameters: &[Placeholder]) -> String {
     // Tuple elements are labelled by name, which a reserved word can't be.
     let labelled = parameters
         .iter()
-        .all(|parameter| is_identifier(parameter.name) && !RESERVED.contains(&parameter.name));
+        .all(|parameter| is_js_identifier(parameter.name) && !RESERVED.contains(&parameter.name));
 
     let mut types = Vec::new();
     for &given in &runs {
@@ -481,7 +494,7 @@ fn arguments(parameters: &[Placeholder]) -> String {
 }
 
 /// The domain's labels, for the runtime: text, or a parameter.
-fn host(labels: &[Label]) -> String {
+fn labels(labels: &[Label]) -> String {
     labels
         .iter()
         .map(|label| match label {
@@ -493,7 +506,7 @@ fn host(labels: &[Label]) -> String {
 }
 
 /// The URI's segments, for the runtime: static text, or text then a parameter.
-fn segments(segments: &[(String, Option<Placeholder>)]) -> String {
+fn segments(segments: &[(String, Option<Parameter>)]) -> String {
     segments
         .iter()
         .map(|(text, parameter)| {
@@ -599,7 +612,8 @@ const RESERVED: &[&str] = &[
     "yield",
 ];
 
-fn is_identifier(name: &str) -> bool {
+/// Whether a name is a JavaScript identifier, which may include `$`.
+fn is_js_identifier(name: &str) -> bool {
     let mut characters = name.chars();
     characters
         .next()
@@ -609,7 +623,7 @@ fn is_identifier(name: &str) -> bool {
 
 /// An object type's property name: quoted unless it's an identifier.
 fn property(name: &str) -> String {
-    if is_identifier(name) {
+    if is_js_identifier(name) {
         name.to_owned()
     } else {
         quote(name)
@@ -671,7 +685,7 @@ mod tests {
 
     #[test]
     fn arguments_are_typed_by_their_parameters() {
-        let parameter = |name, optional| Placeholder {
+        let parameter = |name, optional| Parameter {
             name,
             optional,
             wildcard: false,
@@ -707,7 +721,7 @@ mod tests {
             .into_iter()
             .map(|segment| {
                 let Segment { text, parameter } = Segment::parse(segment);
-                (text, parameter.map(Placeholder::parse))
+                (text, parameter.map(Parameter::parse))
             })
             .collect();
 
@@ -724,7 +738,7 @@ mod tests {
 
     #[test]
     fn reserved_words_dont_label_arguments() {
-        let parameter = Placeholder {
+        let parameter = Parameter {
             name: "package",
             optional: false,
             wildcard: false,

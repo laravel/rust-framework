@@ -300,11 +300,11 @@ pub(crate) fn fill(uri: &str, params: Params) -> std::result::Result<String, &st
             path.push_str(&text);
             continue;
         };
-        let Placeholder {
+        let Parameter {
             name,
             optional,
             wildcard,
-        } = Placeholder::parse(parameter);
+        } = Parameter::parse(parameter);
         let value = params.take(name);
         if optional && (value.is_none() || value.as_deref() == Some("")) {
             omitted.get_or_insert(name);
@@ -398,16 +398,16 @@ impl<'a> Segment<'a> {
     }
 }
 
-/// A segment's parameter, as `url::route` fills it: `page?` is optional,
-/// and `*path` is a wildcard, which keeps its slashes.
+/// A route parameter, as `url::route` fills it: `page?` is optional, and
+/// `*path` is a wildcard, which keeps its slashes.
 #[derive(Clone, Copy)]
-pub(crate) struct Placeholder<'a> {
+pub(crate) struct Parameter<'a> {
     pub(crate) name: &'a str,
     pub(crate) optional: bool,
     pub(crate) wildcard: bool,
 }
 
-impl<'a> Placeholder<'a> {
+impl<'a> Parameter<'a> {
     pub(crate) fn parse(parameter: &'a str) -> Self {
         let (parameter, optional) = parameter
             .strip_suffix('?')
