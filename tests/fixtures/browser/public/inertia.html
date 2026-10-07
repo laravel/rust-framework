@@ -1,0 +1,31 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width"></head>
+<body>
+<!-- Fires Inertia's document events and sends its headers, as its client does. -->
+<p id="stats"></p>
+<button onclick="reload()">Reload stats</button>
+<script>
+    const page = { component: 'Dashboard', props: { user: 'Taylor', stats: 1 }, url: '/inertia.html', version: '1' };
+    const fire = (type, detail) => document.dispatchEvent(new CustomEvent(`inertia:${type}`, { detail }));
+    const show = () => (document.getElementById('stats').textContent = `Stats: ${page.props.stats}`);
+
+    addEventListener('DOMContentLoaded', () => {
+        fire('navigate', { page });
+        show();
+    });
+
+    async function reload() {
+        fire('start', { visit: {} });
+        const response = await fetch('/dashboard', {
+            headers: { 'X-Inertia': 'true', 'X-Inertia-Partial-Component': 'Dashboard', 'X-Inertia-Partial-Data': 'stats' },
+        });
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        Object.assign(page.props, (await response.json()).props);
+        fire('success', { page });
+        fire('finish', { visit: {} });
+        show();
+    }
+</script>
+</body>
+</html>

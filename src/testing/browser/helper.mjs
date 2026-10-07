@@ -16,6 +16,8 @@ import { createInterface } from 'node:readline';
 const MINIMUM_VERSION = [1, 51];
 
 const playwrights = new Map();
+// Pages' entries by Playwright's page, for events the page sends.
+const entries = new WeakMap();
 const browsers = new Map();
 const pages = new Map();
 let nextPage = 1;
@@ -144,7 +146,7 @@ const CONSOLE_LINES = 10;
 // Keep a page's uncaught exceptions and `console.error` lines, and its
 // recent console lines of any kind. A window is shared by its tabs.
 function track(page, window, baseURL) {
-    const entry = { page, window, errors: [], console: [] };
+    const entry = { page, window, errors: [], console: [], inertia: inertiaState(), visits: [], mark: 0 };
     const origin = new URL(baseURL).origin;
     const remember = (line) => {
         entry.console.push(line);
@@ -167,9 +169,60 @@ function track(page, window, baseURL) {
         }
         remember(line);
     });
+    page.on('response', (response) => record(entry, response));
+    entries.set(page, entry);
     const id = nextPage++;
     pages.set(id, entry);
     return id;
+}
+
+// What the page's Inertia client is doing: whether it has a page yet, which,
+// and how many visits are in flight. A new document starts over.
+function inertiaState() {
+    return { ready: false, page: null, inFlight: 0 };
+}
+
+// Forwards the Inertia client's document events to `observe`, from the
+// start of every document, so full reloads, such as a 409's, are seen too.
+function forwardInertiaEvents() {
+    const send = (event) => window.__laravelInertia?.(event);
+    send({ type: 'document' });
+    for (const type of ['start', 'finish', 'navigate', 'success']) {
+        document.addEventListener(`inertia:${type}`, (event) => send({ type, page: event.detail?.page }));
+    }
+}
+
+function observe(entry, { type, page }) {
+    const state = entry.inertia;
+    if (type === 'document') {
+        entry.inertia = inertiaState();
+    } else if (type === 'start') {
+        state.inFlight += 1;
+    } else if (type === 'finish') {
+        state.inFlight = Math.max(0, state.inFlight - 1);
+    } else if (page) {
+        state.page = page;
+        state.ready = true;
+    }
+}
+
+// Keep the server's answer to an Inertia request: the last of any redirects.
+function record(entry, response) {
+    const request = response.request();
+    const headers = request.headers();
+    if (!headers['x-inertia'] || (response.status() >= 300 && response.status() < 400)) {
+        return;
+    }
+    entry.visits.push(
+        (async () => ({
+            method: request.method(),
+            url: response.url(),
+            status: response.status(),
+            request: Object.fromEntries(Object.entries(headers).filter(([name]) => name.startsWith('x-inertia'))),
+            response: await response.allHeaders(),
+            page: response.status() === 409 ? null : await response.json().catch(() => null),
+        }))(),
+    );
 }
 
 // Served from this machine, as the app and Vite are.
@@ -451,6 +504,13 @@ const operations = {
                 route.fulfill({ status: 200, contentType: fake.contentType, body: fake.body, headers: { 'access-control-allow-origin': '*' } }),
             );
         }
+        await context.exposeBinding('__laravelInertia', ({ page }, event) => {
+            const entry = entries.get(page);
+            if (entry) {
+                observe(entry, event);
+            }
+        });
+        await context.addInitScript(forwardInertiaEvents);
         if (trace) {
             await context.tracing.start({ title, screenshots: true, snapshots: true, sources: true });
         }
@@ -568,6 +628,41 @@ const operations = {
         return (await find(await root(request), request.target, 'field', request.timeout)).inputValue();
     },
 
+    // The client's page, once it has one and no visit is in flight.
+    async inertia({ page: id, timeout }) {
+        const current = entry(id);
+        const ready = () => current.inertia.ready && current.inertia.inFlight === 0;
+        const settled = await eventually(async () => ({ ok: ready() }), timeout);
+        if (!settled.ok) {
+            throw new Failure(
+                current.inertia.ready
+                    ? `An Inertia visit was still in progress after ${timeout}ms.`
+                    : `The page didn't start an Inertia app within ${timeout}ms.`,
+            );
+        }
+        return current.inertia.page;
+    },
+
+    // The Inertia requests since the last action, once at least one has been
+    // answered and the client is done, or answered with a 409.
+    async visits({ page: id, timeout }) {
+        const current = entry(id);
+        const since = () => current.visits.slice(current.mark);
+        const settled = await eventually(async () => {
+            const visits = await Promise.all(since());
+            const last = visits.at(-1);
+            return { ok: last !== undefined && (current.inertia.inFlight === 0 || last.status === 409) };
+        }, timeout);
+        if (!settled.ok) {
+            throw new Failure(
+                since().length === 0
+                    ? `${current.step ?? 'Opening the page'} started no Inertia visit within ${timeout}ms.`
+                    : `An Inertia visit was still in progress after ${timeout}ms.`,
+            );
+        }
+        return Promise.all(since());
+    },
+
     async assert(request) {
         const page = entry(request.page).page;
         const scope = await root(request);
@@ -582,6 +677,11 @@ function reply(message) {
 // Run a step as a group of the window's trace, at the test's line, so the
 // trace viewer shows each step where the test took it.
 async function traced(request, step) {
+    const marked = request.action && pages.get(request.page);
+    if (marked) {
+        marked.mark = marked.visits.length;
+        marked.step = request.step;
+    }
     const window = request.at && pages.get(request.page)?.window;
     if (!window?.trace) {
         return step();

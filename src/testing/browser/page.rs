@@ -568,6 +568,8 @@ impl Page {
     #[track_caller]
     fn step(&self, op: &str, mut arguments: Value) -> &Self {
         locate(&mut arguments, op);
+        // Inertia visits are counted from the last action.
+        arguments["action"] = true.into();
         arguments["scope"] = self.scope_json();
         arguments["timeout"] = millis(self.tab.test.timeout).into();
         self.call(op, arguments);
@@ -601,7 +603,7 @@ impl Page {
 
     /// Read a value from the page.
     #[track_caller]
-    fn read<T: DeserializeOwned>(&self, op: &str, mut arguments: Value) -> T {
+    pub(super) fn read<T: DeserializeOwned>(&self, op: &str, mut arguments: Value) -> T {
         arguments["scope"] = self.scope_json();
         arguments["timeout"] = millis(self.tab.test.timeout).into();
         let value = self.call(op, arguments);
@@ -683,7 +685,7 @@ impl Page {
     /// Fail the test, saying where the page was, and what went wrong in the
     /// application meanwhile.
     #[track_caller]
-    fn fail(&self, message: &str) -> ! {
+    pub(super) fn fail(&self, message: &str) -> ! {
         let mut message = message.to_owned();
         let test = &self.tab.test;
         if let Some(&id) = self.tab.id.get() {

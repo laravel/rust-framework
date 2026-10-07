@@ -4,6 +4,8 @@
 //! Static pages they visit are in `tests/fixtures/browser/public`.
 
 mod diagnostics;
+#[cfg(feature = "inertia")]
+mod inertia;
 mod pages;
 
 use std::panic::AssertUnwindSafe;
@@ -50,6 +52,7 @@ pub(crate) fn configure() -> ApplicationBuilder {
                 route.post("/notes", upload_notes);
                 route.get("/checkout", checkout);
                 route.get("/orders/{order}", order);
+                route.get("/dashboard", dashboard);
             });
         })
 }
@@ -172,6 +175,16 @@ async fn checkout() -> laravel::Result<Html> {
     Err(anyhow::anyhow!("connection refused")
         .context("the payment gateway timed out")
         .into())
+}
+
+/// The partial reload `inertia.html` makes, as an Inertia page answers it.
+async fn dashboard() -> laravel::http::Json<serde_json::Value> {
+    laravel::http::Json(serde_json::json!({
+        "component": "Dashboard",
+        "props": { "stats": 2 },
+        "url": "/inertia.html",
+        "version": "1",
+    }))
 }
 
 pub(crate) async fn order(request: Request) -> String {

@@ -1,0 +1,59 @@
+//! Inertia in the browser, against a page that acts as Inertia's client:
+//! the Kitchen Sink port and the skeleton test the real one.
+
+use laravel::Application;
+use laravel::testing::browser::{VisitsPages, text};
+
+use super::{app, failure, impatient};
+
+#[laravel::test(browser, app = app)]
+async fn the_clients_page_is_read_once_its_visits_finish(app: Application) {
+    let page = app.visit("/inertia.html");
+    page.inertia().component("Dashboard").equals("stats", 1);
+
+    page.press("Reload stats");
+    page.inertia().equals("user", "Taylor").equals("stats", 2);
+    page.assert_see("Stats: 2");
+}
+
+#[laravel::test(browser, app = app)]
+async fn the_last_actions_visits_are_the_servers_answers(app: Application) {
+    let page = app.visit("/inertia.html");
+    page.press("Reload stats");
+
+    let visit = page.inertia_visit();
+    assert_eq!((visit.method(), visit.status()), ("GET", 200));
+    assert!(visit.url().ends_with("/dashboard"), "{}", visit.url());
+    visit.assert_partial(&["stats"]).page().has("stats").missing("user");
+    assert_eq!(page.inertia_visits().len(), 1);
+
+    let message = failure(|| {
+        visit.assert_partial(&["user"]);
+    });
+    assert!(
+        message
+            .contains(r#"to be a partial reload of only ["user"], but its `x-inertia-partial-data` was Some("stats")"#),
+        "{message}"
+    );
+}
+
+#[laravel::test(browser, app = impatient)]
+async fn pages_without_inertia_or_visits_say_so(app: Application) {
+    let message = failure(|| {
+        let _ = app.visit("/elements.html").inertia();
+    });
+    assert!(
+        message.contains("The page didn't start an Inertia app within 300ms."),
+        "{message}"
+    );
+
+    let page = app.visit("/inertia.html");
+    page.click(text("Stats: 1"));
+    let message = failure(|| {
+        let _ = page.inertia_visit();
+    });
+    assert!(
+        message.contains(r#"click text("Stats: 1") started no Inertia visit within 300ms."#),
+        "{message}"
+    );
+}
