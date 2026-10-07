@@ -651,7 +651,7 @@ cargo run -- serve --host=0.0.0.0 --port=8080
 
 All commands use typed argument parsing. Unknown options, missing option values and invalid ports produce an error with exit status `2`, rather than being ignored. `--help` and `help <command>` show the registered command's help.
 
-The host and port come from the `server` section of your [configuration](configuration.md#the-built-in-sections), set by the `SERVER_HOST` and `SERVER_PORT` environment variables, and the options override them. In a container, listen on every interface with `SERVER_HOST=0.0.0.0`. If your application can't boot, such as when a service fails to build, the command explains why and exits, rather than serving a broken application.
+The host and port come from the `server` section of your [configuration](configuration.md#the-built-in-sections), set by the `SERVER_HOST` and `SERVER_PORT` environment variables, and the options override them. In a container, listen on every interface with `SERVER_HOST=0.0.0.0`. On [Laravel Cloud](deployment.md#laravel-cloud), the server listens on `[::]:$PORT`, where Cloud sends requests, unless you set these. If your application can't boot, such as when a service fails to build, the command explains why and exits, rather than serving a broken application.
 
 <a name="stopping-gracefully"></a>
 ### Stopping Gracefully

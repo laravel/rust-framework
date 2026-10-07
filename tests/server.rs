@@ -90,6 +90,65 @@ fn invalid_ports_stop_the_application() {
     );
 }
 
+/// The server section of an application created with this environment.
+fn server(env: &[(&str, &str)]) -> laravel::config::Server {
+    Application::configure()
+        .with_env(env.iter().copied().collect())
+        .create()
+        .config()
+        .server
+        .clone()
+}
+
+#[test]
+fn laravel_cloud_is_served_on_its_port_on_every_interface() {
+    let server = server(&[("LARAVEL_CLOUD", "1"), ("PORT", "3000")]);
+
+    assert_eq!(server.host, "::");
+    assert_eq!(server.port, 3000);
+}
+
+#[test]
+fn the_server_variables_win_on_laravel_cloud() {
+    let both = server(&[
+        ("LARAVEL_CLOUD", "1"),
+        ("PORT", "3000"),
+        ("SERVER_HOST", "0.0.0.0"),
+        ("SERVER_PORT", "8080"),
+    ]);
+    assert_eq!((both.host.as_str(), both.port), ("0.0.0.0", 8080));
+
+    let port = server(&[("LARAVEL_CLOUD", "1"), ("PORT", "3000"), ("SERVER_PORT", "8080")]);
+    assert_eq!((port.host.as_str(), port.port), ("::", 8080));
+
+    let host = server(&[("LARAVEL_CLOUD", "1"), ("PORT", "3000"), ("SERVER_HOST", "0.0.0.0")]);
+    assert_eq!((host.host.as_str(), host.port), ("0.0.0.0", 3000));
+}
+
+#[test]
+fn port_is_only_read_on_laravel_cloud() {
+    let server = server(&[("PORT", "3000")]);
+
+    assert_eq!(server.host, "127.0.0.1");
+    assert_eq!(server.port, 8000);
+
+    // Another tool's `PORT` can't stop the application, either.
+    Application::configure()
+        .with_env(Env::from_iter([("PORT", "auto")]))
+        .try_create()
+        .expect("`PORT` is ignored");
+}
+
+#[test]
+fn invalid_cloud_ports_stop_the_application() {
+    let error = Application::configure()
+        .with_env(Env::from_iter([("LARAVEL_CLOUD", "1"), ("PORT", "eighty")]))
+        .try_create()
+        .expect_err("the port should be invalid");
+
+    assert!(error.to_string().contains("`PORT` is set to `eighty`"), "{error}");
+}
+
 /// The client's IP address, as the application sees a request from a
 /// load balancer at 10.0.0.1 that forwards one from 203.0.113.7.
 async fn client_ip(env: &[(&str, &str)]) -> String {

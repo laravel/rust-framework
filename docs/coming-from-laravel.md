@@ -510,6 +510,7 @@ Laravel Omega isn't a copy of PHP Laravel: it aims to feel like it, with the sam
 | `key:generate` replaces a key outside production, and needs a `.env` with an `APP_KEY` line | It never replaces one without `--force`, and starts `.env` from `.env.example` when there isn't one |
 | `route:list` sorts by URI, filters with `--action`, `--method`, `--name` and more | Routes are listed in order, filtered with `--handler` and `--path` |
 | `serve` tries the next port when one is taken | It fails |
+| On Laravel Cloud, Cloud's web server runs the application | The application serves itself, on `[::]:$PORT` unless `SERVER_HOST` or `SERVER_PORT` is set |
 | `confirm` defaults to declining | Every prompt needs an explicit default when interaction is disabled, including confirmations |
 | A `trap` callback can change fields on the command directly | `self.trap(signals, callback)?` uses an owned synchronous callback; share a service or stop flag with the handler, and await cleanup there |
 | `untrap` restores previous signal handlers | Traps end with the invocation; Omega retains its OS hooks and applies the default signal action when no Omega listener remains |

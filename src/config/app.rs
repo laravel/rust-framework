@@ -97,7 +97,7 @@ impl App {
                 .get::<String>("APP_SIGNED_URL_IGNORE")
                 .map_or(default.signed_url_ignore, |parameters| list(&parameters)),
             base_path: env.get("APP_BASE_PATH").unwrap_or(default.base_path),
-            laravel_cloud: env.get("LARAVEL_CLOUD").unwrap_or(default.laravel_cloud),
+            laravel_cloud: on_laravel_cloud(env),
         }
     }
 
@@ -253,6 +253,12 @@ impl fmt::Display for Environment {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }
+}
+
+/// Whether the environment is Laravel Cloud's, for every section that
+/// configures itself for it.
+pub(super) fn on_laravel_cloud(env: &Env) -> bool {
+    env.get("LARAVEL_CLOUD").unwrap_or(false)
 }
 
 /// A comma-separated list: `a, b,c` is `["a", "b", "c"]`.

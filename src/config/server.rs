@@ -2,21 +2,21 @@
 
 use std::time::Duration;
 
-use super::Env;
+use super::{Env, app};
 
 /// Serving the application.
 ///
 /// | Field | Variable | Default |
 /// | --- | --- | --- |
-/// | `host` | `SERVER_HOST` | `127.0.0.1` |
-/// | `port` | `SERVER_PORT` | `8000` |
+/// | `host` | `SERVER_HOST` | `127.0.0.1`, or `::` on Laravel Cloud |
+/// | `port` | `SERVER_PORT` | `8000`, or `PORT` on Laravel Cloud |
 /// | `shutdown_timeout` | `SERVER_SHUTDOWN_TIMEOUT`, in seconds | 20 seconds |
 /// | `max_file_uploads` | `SERVER_MAX_FILE_UPLOADS` | `20` |
 /// | `max_input_vars` | `SERVER_MAX_INPUT_VARS` | `1000` |
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Server {
-    /// The address to listen on: `0.0.0.0` listens on every interface, as a
-    /// container needs.
+    /// The address to listen on: `0.0.0.0` listens on every IPv4 interface,
+    /// as a container needs, and `::` on every IPv4 and IPv6 interface.
     pub host: String,
     /// The port to listen on.
     pub port: u16,
@@ -47,12 +47,24 @@ impl Default for Server {
 
 impl Server {
     /// Read the section from the environment, over its defaults.
+    ///
+    /// On [Laravel Cloud](super::App::laravel_cloud), the server listens
+    /// where Cloud sends requests unless `SERVER_HOST` or `SERVER_PORT` say
+    /// otherwise: on the port in `PORT`, on every IPv4 and IPv6 interface,
+    /// since Cloud's startup probes connect over IPv6.
     pub fn from_env(env: &Env) -> Self {
         let default = Self::default();
+        let cloud = app::on_laravel_cloud(env);
 
         Self {
-            host: env.get("SERVER_HOST").unwrap_or(default.host),
-            port: env.get("SERVER_PORT").unwrap_or(default.port),
+            host: env
+                .get("SERVER_HOST")
+                .or_else(|| cloud.then(|| "::".to_owned()))
+                .unwrap_or(default.host),
+            port: env
+                .get("SERVER_PORT")
+                .or_else(|| if cloud { env.get("PORT") } else { None })
+                .unwrap_or(default.port),
             shutdown_timeout: env
                 .get("SERVER_SHUTDOWN_TIMEOUT")
                 .map_or(default.shutdown_timeout, Duration::from_secs),
