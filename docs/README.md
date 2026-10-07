@@ -23,6 +23,7 @@ The prelude brings in `Application`, `Request`, `Redirect`, `Router`, `Json`, `S
 - [Coming From PHP Laravel](coming-from-laravel.md)
 - [Configuration](configuration.md)
 - [Directory Structure](structure.md)
+- [Deployment](deployment.md)
 
 ## Architecture Concepts
 

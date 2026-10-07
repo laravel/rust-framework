@@ -77,6 +77,8 @@ Start your application from its root directory, or tell it where its files are w
 
 The skeleton provides a [health route](routing.md#the-health-route) at `/up`. During [graceful shutdown](console.md#stopping-gracefully), the server gives requests in progress time to finish, up to the configured deadline.
 
+To deploy to [Laravel Cloud](https://cloud.laravel.com), see [Deployment](deployment.md#laravel-cloud).
+
 <a name="next-steps"></a>
 ## Next Steps
 
