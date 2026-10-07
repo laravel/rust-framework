@@ -7,6 +7,7 @@
 mod support;
 
 mod base_path;
+mod browser;
 mod cache_headers;
 mod concurrency;
 mod config;

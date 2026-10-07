@@ -19,6 +19,7 @@
 //! # }
 //! ```
 
+pub mod browser;
 mod console;
 
 pub use self::console::{MakesConsoleRequests, TestCommand, TestCommandResult};

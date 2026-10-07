@@ -5,26 +5,33 @@ use syn::{FnArg, Ident, ItemFn, Path, Token};
 
 pub(crate) struct Args {
     app: Option<Path>,
+    browser: bool,
 }
 
 impl Parse for Args {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
-        if input.is_empty() {
-            return Ok(Self { app: None });
+        let mut args = Self {
+            app: None,
+            browser: false,
+        };
+        while !input.is_empty() {
+            let name: Ident = input.parse()?;
+            if name == "browser" && !args.browser {
+                args.browser = true;
+            } else if name == "app" && args.app.is_none() {
+                input.parse::<Token![=]>()?;
+                args.app = Some(input.parse()?);
+            } else {
+                return Err(syn::Error::new(
+                    name.span(),
+                    "expected `browser` or `app = path::to::factory`",
+                ));
+            }
+            if !input.is_empty() {
+                input.parse::<Token![,]>()?;
+            }
         }
-        let name: Ident = input.parse()?;
-        if name != "app" {
-            return Err(syn::Error::new(name.span(), "expected `app = path::to::factory`"));
-        }
-        input.parse::<Token![=]>()?;
-        let app = input.parse()?;
-        if input.peek(Token![,]) {
-            input.parse::<Token![,]>()?;
-        }
-        if !input.is_empty() {
-            return Err(input.error("expected only `app = path::to::factory`"));
-        }
-        Ok(Self { app: Some(app) })
+        Ok(args)
     }
 }
 
@@ -49,6 +56,12 @@ pub(crate) fn expand(args: Args, function: ItemFn) -> syn::Result<TokenStream> {
         ));
     }
     let application = !signature.inputs.is_empty();
+    if args.browser && (!application || signature.asyncness.is_none()) {
+        return Err(syn::Error::new_spanned(
+            signature,
+            "browser tests are `async` and take an `Application` argument",
+        ));
+    }
     if args.app.is_some() && !application {
         return Err(syn::Error::new_spanned(
             signature,
@@ -66,10 +79,22 @@ pub(crate) fn expand(args: Args, function: ItemFn) -> syn::Result<TokenStream> {
     let name = &sig.ident;
     let output = &sig.output;
     let await_test = sig.asyncness.as_ref().map(|_| quote! { .await });
+    let factory = args
+        .app
+        .map_or_else(|| quote! { ::app::testing::create }, |path| quote! { #path });
+    if args.browser {
+        return Ok(quote! {
+            #(#attrs)*
+            #[::core::prelude::v1::test]
+            #vis fn #name() #output {
+                #sig #block
+                ::laravel::testing::browser::__run(#factory, |application: ::laravel::Application| async move {
+                    application.scope(async { #name(application.clone()).await }).await
+                })
+            }
+        });
+    }
     let run = if application {
-        let factory = args
-            .app
-            .map_or_else(|| quote! { ::app::testing::create }, |path| quote! { #path });
         quote! {
             let application: ::laravel::Application = #factory();
             application.scope(async { #name(application.clone()) #await_test }).await
@@ -126,7 +151,22 @@ mod tests {
     #[test]
     fn invalid_signatures_have_actionable_errors() {
         for (args, function, expected) in [
-            ("flavor = current_thread", "async fn example() {}", "expected `app ="),
+            (
+                "flavor = current_thread",
+                "async fn example() {}",
+                "expected `browser` or `app =",
+            ),
+            (
+                "browser",
+                "fn example(app: Application) {}",
+                "browser tests are `async`",
+            ),
+            ("browser", "async fn example() {}", "browser tests are `async`"),
+            (
+                "browser, browser",
+                "async fn example(app: Application) {}",
+                "expected `browser` or",
+            ),
             ("app = create", "fn example() {}", "requires an `Application` argument"),
             (
                 "",

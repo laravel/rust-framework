@@ -456,6 +456,10 @@ impl ApplicationBuilder {
         for configure in self.config_files {
             configure(&mut config, &env);
         }
+        // A browser test serves the application at an address it reserved.
+        if let Some(origin) = crate::testing::browser::reserved_origin() {
+            config.app.url = origin;
+        }
 
         // Every variable has been read by now, by the framework, providers
         // and config files alike.

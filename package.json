@@ -1,0 +1,7 @@
+{
+    "private": true,
+    "description": "Playwright, for the framework's own browser tests: see tests/browser.rs.",
+    "devDependencies": {
+        "@playwright/test": "1.63.0"
+    }
+}
