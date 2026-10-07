@@ -397,6 +397,12 @@ async fn unbuilt_assets_fail_with_instructions(app: Application) {
         message.contains("There are no assets for pages to load: build them with `npm run build`"),
         "{message}"
     );
+
+    // The address stays reserved, so the next visit fails the same way.
+    let again = failure(|| {
+        let _ = app.visit("/");
+    });
+    assert_eq!(again, message);
 }
 
 #[laravel::test(browser, app = without_vite)]

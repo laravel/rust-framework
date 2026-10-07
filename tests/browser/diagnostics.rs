@@ -14,7 +14,7 @@ use laravel::Application;
 use laravel::config::browser::Trace;
 use laravel::testing::browser::{__run, VisitsPages};
 
-use super::{app, configure, failure, impatient, panic_message};
+use super::{app, configure, failure, impatient, order, panic_message};
 
 /// Where a test run as `name` leaves its files.
 fn artifacts(name: &str) -> PathBuf {
@@ -191,6 +191,16 @@ fn popups_the_page_opens_close_with_its_window() {
 
     // The window closed, so its trace was saved, though a popup was open.
     assert!(artifacts("diagnostics::popup").join("trace-1.zip").is_file());
+}
+
+#[test]
+fn tests_run_in_the_applications_scope() {
+    // `url::route` needs the application's context, as in a request.
+    let outcome = run("diagnostics::scoped", app, |_app| async move {
+        assert!(laravel::url::route(order, 7).unwrap().ends_with("/orders/7"));
+    });
+
+    assert!(outcome == Outcome::Passed || outcome == Outcome::Skipped, "{outcome:?}");
 }
 
 #[laravel::test(browser, app = app)]

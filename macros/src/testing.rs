@@ -91,9 +91,7 @@ pub(crate) fn expand(args: Args, function: ItemFn) -> syn::Result<TokenStream> {
                 ::laravel::testing::browser::__run(
                     ::core::concat!(::core::module_path!(), "::", ::core::stringify!(#name)),
                     #factory,
-                    |application: ::laravel::Application| async move {
-                        application.scope(async { #name(application.clone()).await }).await
-                    },
+                    |application: ::laravel::Application| #name(application),
                 )
             }
         });
@@ -137,6 +135,16 @@ mod tests {
                 .iter()
                 .all(|stmt| !matches!(stmt, syn::Stmt::Item(_)))
         );
+    }
+
+    #[test]
+    fn browser_tests_leave_the_application_scope_to_the_runner() {
+        let tokens = expansion("browser, app = crate::create", "async fn example(app: Application) {}")
+            .unwrap()
+            .to_string();
+
+        assert!(tokens.contains("testing :: browser :: __run"), "{tokens}");
+        assert!(!tokens.contains("scope"), "{tokens}");
     }
 
     #[test]

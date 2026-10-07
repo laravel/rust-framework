@@ -69,7 +69,7 @@ use axum::response::Response;
 use serde_json::{Value, json};
 
 use self::artifacts::Artifacts;
-use self::driver::{Driver, Failure, blocking, driver};
+use self::driver::{Driver, Failure, driver};
 use crate::config::Config;
 use crate::error::Error;
 use crate::exceptions::{Handled, RecordReports};
@@ -159,18 +159,18 @@ struct BrowserTest {
 }
 
 impl BrowserTest {
-    /// Serve the application, booting it first, unless it's already served.
+    /// Serve the application, unless it's already served. The test's scope
+    /// booted it. The address stays reserved until serving starts, so a
+    /// failed check fails again on the next visit.
     #[track_caller]
     fn serve(&self, application: &Application) {
-        let Some(listener) = self.listener.lock().unwrap_or_else(PoisonError::into_inner).take() else {
+        let mut reserved = self.listener.lock().unwrap_or_else(PoisonError::into_inner);
+        if reserved.is_none() {
             return;
-        };
-        check_vite(application.config());
-
-        let runtime = tokio::runtime::Handle::current();
-        if let Err(error) = blocking(|| runtime.block_on(application.boot())) {
-            panic!("The application failed to boot: {error}");
         }
+        check_vite(application.config());
+        let listener = reserved.take().expect("the address is still reserved");
+        drop(reserved);
 
         listener
             .set_nonblocking(true)
@@ -350,8 +350,12 @@ where
         driver,
         errors: Arc::default(),
     });
+    // The test runs in the application's scope, as a request would, which
+    // boots it first. It's only called now the browser has launched: a
+    // skipped test never runs.
+    let scoped = application.clone();
     let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-        runtime.block_on(TEST.scope(state, test(application)))
+        runtime.block_on(TEST.scope(state, scoped.scope(test(application))))
     }));
     // Requests still running, such as an open event stream, are cut off.
     runtime.shutdown_timeout(SHUTDOWN_TIMEOUT);
