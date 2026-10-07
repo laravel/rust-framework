@@ -36,6 +36,11 @@ pub(crate) fn report(info: &PanicHookInfo<'_>) -> bool {
         return false;
     }
 
+    // A formatter catches user Debug/Display panics and writes its own marker.
+    if super::cloud::is_formatting() {
+        return true;
+    }
+
     // A panic in a request or command becomes an error, which the error
     // handler reports once, with the request's fields.
     if Context::current().is_none() {
@@ -46,6 +51,14 @@ pub(crate) fn report(info: &PanicHookInfo<'_>) -> bool {
 
 fn log(info: &PanicHookInfo<'_>) {
     let message = cut(info.payload_as_str().unwrap_or("Box<dyn Any>"), MESSAGE_LIMIT);
+    let location = info.location().map(|location| {
+        format!(
+            "{}:{}:{}",
+            cut(location.file(), MESSAGE_LIMIT),
+            location.line(),
+            location.column()
+        )
+    });
     let thread = std::thread::current();
     // The backtrace is only captured when `RUST_BACKTRACE` says so.
     let backtrace = Backtrace::capture();
@@ -58,7 +71,7 @@ fn log(info: &PanicHookInfo<'_>) {
         severity = 500,
         error = message,
         r#type = "panic",
-        location = info.location().map(tracing::field::display),
+        location = location.as_deref(),
         thread = thread.name().unwrap_or("<unnamed>"),
         backtrace = backtrace.as_deref().map(|backtrace| cut(backtrace, BACKTRACE_LIMIT)),
         "Uncaught exception"

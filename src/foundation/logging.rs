@@ -1,6 +1,7 @@
 //! Installing the application's logger, from its `logging` configuration
 //! and the layers it was given.
 
+mod cloud;
 pub(super) mod panic;
 mod pretty;
 mod socket;
@@ -245,8 +246,15 @@ where
         // Each line carries every span it's in, so an event in a span of
         // the application's own still has the request's fields (its ID,
         // method, path and route), in the first.
-        // ponytail: `Cloud` is lane 1's Monolog format; until it lands it's JSON.
-        LogFormat::Json | LogFormat::Cloud => layer
+        LogFormat::Cloud => cloud::SpanFields
+            .and_then(
+                layer
+                    .fmt_fields(cloud::NoFields)
+                    .event_format(cloud::CloudFormat::from_env()),
+            )
+            .with_filter(filter.or(filter_fn(|metadata| metadata.is_span())))
+            .boxed(),
+        LogFormat::Json => layer
             .fmt_fields(JsonFields::new())
             .event_format(WithContext {
                 format: tracing_subscriber::fmt::format()

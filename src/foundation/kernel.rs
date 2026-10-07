@@ -74,6 +74,8 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
     let id = RequestId::of(request.headers());
     request.extensions_mut().insert(id.clone());
 
+    let cloud_request_id = cloud_request_id(request.headers(), std::env::var("LARAVEL_CLOUD").ok().as_deref());
+
     // Every event while handling the request carries its ID, method and
     // path, and its route once one matches.
     let span = tracing::info_span!(
@@ -83,6 +85,7 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
         method = %method,
         path = %path,
         route = tracing::field::Empty,
+        cloud_request_id = cloud_request_id,
     );
 
     let context = Context::new(
@@ -218,4 +221,44 @@ const UNHEALTHY: &str = r#"<!DOCTYPE html><html lang="en"><head><meta charset="u
 )]
 fn panic_response(panic: Box<dyn Any + Send + 'static>) -> Response {
     crate::exceptions::panic::into_error(&*panic).into_response()
+}
+
+/// Only Cloud's own header is trusted, and only on Cloud.
+fn cloud_request_id<'a>(headers: &'a http::HeaderMap, cloud: Option<&str>) -> Option<&'a str> {
+    if cloud != Some("1") {
+        return None;
+    }
+    let value = headers.get("cloud-request-id")?.to_str().ok()?;
+    valid_cloud_request_id(value).then_some(value)
+}
+
+fn valid_cloud_request_id(value: &str) -> bool {
+    (1..=128).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'-'))
+}
+
+#[cfg(test)]
+mod cloud_request_tests {
+    use super::*;
+
+    #[test]
+    fn cloud_request_ids_require_the_complete_allowlist_and_exact_cloud_environment() {
+        for value in ["abc", "aA0._:-", &"a".repeat(128)] {
+            assert!(valid_cloud_request_id(value));
+        }
+        for value in ["", "a\n", "a\r", "a b", "雪", "/id", &"a".repeat(129)] {
+            assert!(!valid_cloud_request_id(value), "{value:?}");
+        }
+        let mut headers = http::HeaderMap::new();
+        headers.insert("Cloud-Request-ID", HeaderValue::from_static("cloud-id"));
+        headers.insert("X-Request-ID", HeaderValue::from_static("user-id"));
+        assert_eq!(cloud_request_id(&headers, Some("1")), Some("cloud-id"));
+        for cloud in [None, Some("0"), Some("true"), Some("01"), Some("1\n")] {
+            assert_eq!(cloud_request_id(&headers, cloud), None);
+        }
+        headers.remove("Cloud-Request-ID");
+        assert_eq!(cloud_request_id(&headers, Some("1")), None);
+    }
 }
