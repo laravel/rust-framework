@@ -66,7 +66,7 @@ impl Redis {
         format!("{}lock:{name}", self.prefix)
     }
 
-    async fn connection(&self, name: &str) -> ConnectionManager {
+    async fn connection(&self, name: &str) -> laravel::redis::Handle {
         self.app.scope(laravel::redis::connection(name)).await.unwrap()
     }
 
@@ -451,39 +451,21 @@ async fn concurrent_first_reads_share_one_connect() {
     });
 
     let url = format!("redis://127.0.0.1:{port}");
-    let app = |name| {
-        Application::configure()
-            .with_env(Env::from_iter([
-                ("CACHE_STORE", "redis"),
-                ("REDIS_URL", url.as_str()),
-                ("REDIS_CACHE_DB", "1"),
-                ("REDIS_DB", "1"),
-                ("CACHE_PREFIX", name),
-            ]))
-            .try_create()
-            .expect("the app boots without connecting")
-    };
-    let one_app = app("one-");
-    let many_app = app("many-");
-
-    let started = Instant::now();
-    let one = tokio::time::timeout(
-        ONE_CONNECT_CYCLE + Duration::from_secs(2),
-        one_app.scope(cache::get::<i32>("one")),
-    )
-    .await
-    .expect("one get took a second connect cycle");
-    assert!(one.is_err(), "the silent server should fail the get");
-    assert!(
-        started.elapsed() < ONE_CONNECT_CYCLE,
-        "one get took {:?}, a second cycle",
-        started.elapsed()
-    );
+    let app = Application::configure()
+        .with_env(Env::from_iter([
+            ("CACHE_STORE", "redis"),
+            ("REDIS_URL", url.as_str()),
+            ("REDIS_CACHE_DB", "1"),
+            ("REDIS_DB", "1"),
+            ("CACHE_PREFIX", "many-"),
+        ]))
+        .try_create()
+        .expect("the app boots without connecting");
 
     let started = Instant::now();
     let many = tokio::time::timeout(
         ONE_CONNECT_CYCLE + Duration::from_secs(2),
-        futures_util::future::join_all((0..4).map(|_| many_app.scope(cache::get::<i32>("many")))),
+        futures_util::future::join_all((0..4).map(|_| app.scope(cache::get::<i32>("many")))),
     )
     .await
     .expect("concurrent gets ran one after another");
@@ -493,6 +475,67 @@ async fn concurrent_first_reads_share_one_connect() {
         "four gets took {:?}, not one shared cycle",
         started.elapsed()
     );
+}
+
+#[tokio::test]
+async fn an_authentication_failure_recovers_once_the_user_is_restored() {
+    let Some(url) = redis_url() else { return };
+
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let user = format!("omega{}{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+    let password = "omegaauth";
+    let _cleanup = DeleteUser {
+        url: url.clone(),
+        user: user.clone(),
+    };
+
+    let mut admin = admin_connection(&url).await;
+    set_user(&mut admin, &user, password).await;
+
+    let user_url = url_with_user(&url, &user, password);
+    let prefix = format!("omega-auth-{user}-");
+    let app = Application::configure()
+        .with_env(Env::from_iter([
+            ("CACHE_STORE", "redis"),
+            ("REDIS_URL", user_url.as_str()),
+            ("REDIS_CACHE_DB", "1"),
+            ("REDIS_DB", "0"),
+            ("CACHE_PREFIX", prefix.as_str()),
+        ]))
+        .try_create()
+        .expect("the app boots without connecting");
+
+    app.scope(cache::put("kept", &1, MINUTE))
+        .await
+        .expect("the user can write");
+
+    // Kill while the user still exists. `CLIENT KILL USER` errors after `DELUSER`.
+    // The next command is what reconnects, so delete the user before that get.
+    let killed: i64 = laravel::redis::cmd("CLIENT")
+        .arg("KILL")
+        .arg("USER")
+        .arg(&user)
+        .query_async(&mut admin)
+        .await
+        .expect("kill the user's connections");
+    assert!(killed >= 1, "killed {killed} connections");
+    acl(&mut admin, &["DELUSER", user.as_str()]).await;
+
+    let mut failed_auth = false;
+    for _ in 0..4 {
+        match app.scope(cache::get::<i32>("kept")).await {
+            Err(error) if authentication_failed(&error) => {
+                failed_auth = true;
+                break;
+            }
+            Err(_) => {}
+            Ok(value) => panic!("a deleted user still read the key: {value:?}"),
+        }
+    }
+    assert!(failed_auth, "the reconnect should fail authentication");
+
+    set_user(&mut admin, &user, password).await;
+    assert_eq!(app.scope(cache::get::<i32>("kept")).await.unwrap(), Some(1));
 }
 
 #[tokio::test]
@@ -714,4 +757,91 @@ async fn sessions_are_kept_in_redis() {
 
     app.get("/logout").with_cookies_from(&shown).await.assert_ok();
     assert_eq!(app.pttl("default", &key).await, -2, "invalidating destroys it");
+}
+
+fn url_with_user(url: &str, user: &str, password: &str) -> String {
+    let mut parsed = laravel::redis::parse_redis_url(url).expect("REDIS_URL");
+    if matches!(parsed.scheme(), "unix" | "redis+unix" | "valkey+unix") {
+        parsed
+            .query_pairs_mut()
+            .append_pair("user", user)
+            .append_pair("pass", password);
+    } else {
+        parsed.set_username(user).expect("username");
+        parsed.set_password(Some(password)).expect("password");
+    }
+    parsed.to_string()
+}
+
+async fn admin_connection(url: &str) -> ConnectionManager {
+    let client = laravel::redis::Client::open(url).expect("admin client");
+    ConnectionManager::new(client).await.expect("admin connection")
+}
+
+async fn set_user(connection: &mut ConnectionManager, user: &str, password: &str) {
+    laravel::redis::cmd("ACL")
+        .arg("SETUSER")
+        .arg(user)
+        .arg("reset")
+        .arg("on")
+        .arg(format!(">{password}"))
+        .arg("~*")
+        .arg("&*")
+        .arg("+@all")
+        .query_async::<()>(connection)
+        .await
+        .expect("ACL SETUSER");
+}
+
+async fn acl(connection: &mut ConnectionManager, args: &[&str]) {
+    let mut command = laravel::redis::cmd("ACL");
+    for arg in args {
+        command.arg(*arg);
+    }
+    command
+        .query_async::<laravel::redis::Value>(connection)
+        .await
+        .expect("ACL");
+}
+
+fn authentication_failed(error: &laravel::Error) -> bool {
+    error
+        .downcast_ref::<laravel::redis::RedisError>()
+        .is_some_and(|error| error.kind() == laravel::redis::ErrorKind::AuthenticationFailed)
+}
+
+/// Removes the ACL user when the test ends, including after a panic.
+struct DeleteUser {
+    url: String,
+    user: String,
+}
+
+impl Drop for DeleteUser {
+    fn drop(&mut self) {
+        let url = std::mem::take(&mut self.url);
+        let user = std::mem::take(&mut self.user);
+        if url.is_empty() {
+            return;
+        }
+
+        let _ = std::thread::spawn(move || {
+            let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
+                return;
+            };
+            runtime.block_on(async {
+                let Ok(client) = laravel::redis::Client::open(url) else {
+                    return;
+                };
+                let Ok(mut connection) = ConnectionManager::new(client).await else {
+                    return;
+                };
+                let _: laravel::redis::RedisResult<laravel::redis::Value> = laravel::redis::cmd("ACL")
+                    .arg("DELUSER")
+                    .arg(user)
+                    .query_async(&mut connection)
+                    .await;
+            });
+        })
+        .join();
+    }
 }

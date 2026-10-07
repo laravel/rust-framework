@@ -38,9 +38,9 @@ Redis connections are the `redis` section of your application's [configuration](
 
 When `REDIS_URL` is set, it gives the address instead of `REDIS_HOST` and `REDIS_PORT`, such as `redis://:secret@redis.internal:6379`. A username or password in the URL wins over `REDIS_USERNAME` and `REDIS_PASSWORD`. A database in the URL's path, such as `redis://redis.internal/2`, wins over `REDIS_DB` and `REDIS_CACHE_DB`, so both connections use it. Leave the path off to keep the cache in a database of its own.
 
-For a Unix socket, use a URL such as `unix:///run/redis.sock`. Its database comes from a `db` query, as in `unix:///run/redis.sock?db=2`, which also wins for both connections. Without one, `REDIS_DB` and `REDIS_CACHE_DB` apply. A password can be a `pass` query. A `REDIS_URL` that isn't a valid Redis URL stops the application from starting, as other [invalid values](configuration.md#invalid-values) do.
+For a Unix socket, use a URL such as `unix:///run/redis.sock`. Its database comes from a `db` query, as in `unix:///run/redis.sock?db=2`, which also wins for both connections. Without one, `REDIS_DB` and `REDIS_CACHE_DB` apply. A password can be a `pass` query. A `REDIS_URL` that isn't a valid Redis URL stops the application from starting, as other [invalid values](configuration.md#invalid-values) do. The error names the variable and leaves the value out, because the URL can contain a password.
 
-The cache keeps values on the `cache` connection and locks on `default`, so [flushing the cache](cache.md#removing-items) leaves locks, unless the URL puts both in one database. Sessions use `default`. `REDIS_CACHE_CONNECTION`, `REDIS_CACHE_LOCK_CONNECTION` and `SESSION_CONNECTION` choose other connections.
+The cache keeps values on the `cache` connection and locks on `default`, so [flushing the cache](cache.md#removing-items) leaves locks, unless both connections end up on the same database, such as through a database in the URL. Sessions use `default`. `REDIS_CACHE_CONNECTION`, `REDIS_CACHE_LOCK_CONNECTION` and `SESSION_CONNECTION` choose other connections.
 
 <a name="connections"></a>
 ### Connections
@@ -64,7 +64,7 @@ A `rediss://` URL connects with TLS. The server's certificate is checked against
 SSL_CERT_FILE=/etc/ssl/redis-ca.pem REDIS_URL=rediss://redis.internal:6380 cargo run
 ```
 
-TLS uses [rustls](https://docs.rs/rustls) with its `aws-lc-rs` crypto provider, the one Laravel Omega's default features already build. Laravel Omega doesn't install a provider: rustls uses `aws-lc-rs` when it's the only one compiled in, or the process default when your application installs one. If your application compiles in another provider too, such as `ring`, rustls can't choose, so install one with `CryptoProvider::install_default` before the first TLS connection.
+TLS uses [rustls](https://docs.rs/rustls) with its `aws-lc-rs` crypto provider. The first TLS connection installs `aws-lc-rs` as the process default when the application hasn't installed one. An application that installs its own provider first, such as `ring`, keeps that provider.
 
 Building `aws-lc-rs` compiles C code. Without Inertia, the `redis` feature is what brings it in. On macOS and Linux a C compiler is enough: Xcode's command line tools, or `gcc` or `clang`. CMake is only needed for unusual targets and builds.
 
@@ -84,7 +84,7 @@ let greeting: Option<String> = redis.get("greeting").await?;
 let size: u64 = laravel::redis::cmd("DBSIZE").query_async(&mut redis).await?;
 ```
 
-The connection is a redis-rs `ConnectionManager`. Clones share one multiplexed connection, so clone it freely rather than keeping it in a service. Like the [cache helpers](cache.md#introduction), `connection` finds your application when its future is awaited. A name that isn't configured is an error.
+`connection` returns a handle over a shared redis-rs `ConnectionManager`. Clones share that connection, so clone the handle freely rather than keeping it in a service. Like the [cache helpers](cache.md#introduction), `connection` finds your application when its future is awaited. A name that isn't configured is an error.
 
 Keys aren't prefixed: a command reads and writes exactly the key you give. `CACHE_PREFIX` applies only to the cache.
 
@@ -93,7 +93,7 @@ Keys aren't prefixed: a command reads and writes exactly the key you give. `CACH
 
 Nothing connects when the application starts, so it boots, and serves routes that don't need Redis, while Redis is down. Each connection opens on its first command, and commands that need it at the same moment share one attempt. Once open, a connection that drops reconnects on its own.
 
-A connection attempt that fails to reach the server isn't kept, so the next command tries again. A failure from the server itself, such as a wrong password or a database it doesn't have, is kept until the application restarts.
+A connection attempt that fails to reach the server isn't kept, so the next command tries again. A rejected password is dropped too, so the next command tries again after the credentials are fixed. Another failure from the server, such as a database it doesn't have, is kept until the application restarts.
 
 The timeouts are fixed, rather than configured:
 
@@ -102,4 +102,4 @@ The timeouts are fixed, rather than configured:
 
 So a refused connection fails in about 1.2 seconds, and a host that never answers in about 9.
 
-When an open connection is reset in the middle of a read, the cache and session stores try the read once more: getting values, a lock's owner, the rate limiter's count and a session. A timeout or a refused connection isn't tried again, since connecting already made 4 tries. Writes and scripts are never tried again, because they may already have run: a repeated rate-limiter hit would count twice.
+When a read fails with a network error, such as a connection reset or closed in the middle of it, the cache and session stores try it once more: getting values, a lock's owner, the rate limiter's count and a session. A timeout or a refused connection isn't tried again, since connecting already made 4 tries. Writes and scripts are never tried again, because they may already have run: a repeated rate-limiter hit would count twice.

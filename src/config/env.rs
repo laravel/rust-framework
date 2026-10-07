@@ -127,6 +127,16 @@ impl Env {
         }
     }
 
+    /// Record that `key` is invalid, without quoting the value.
+    ///
+    /// [`get`](Self::get) includes the value. Use this when the value may be a
+    /// secret, such as a URL with a password: the message names `key` and the
+    /// reason only.
+    #[cfg(feature = "redis")]
+    pub(crate) fn invalid(&self, key: &str, error: impl fmt::Display) {
+        self.record(key, format!("`{key}` is invalid: {error}"));
+    }
+
     fn record(&self, key: &str, message: String) {
         let mut problems = self.problems.lock().unwrap_or_else(PoisonError::into_inner);
 

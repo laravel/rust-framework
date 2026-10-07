@@ -2,7 +2,8 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::str::FromStr;
+
+use ::redis::IntoConnectionInfo;
 
 use super::Env;
 
@@ -22,7 +23,8 @@ use super::Env;
 /// connection. A database in a TCP URL's path, such as `redis://127.0.0.1/2`,
 /// wins over `database`. A Unix socket URL takes its database from the `db`
 /// query, not from the socket path. `rediss://` connects with TLS.
-/// `REDIS_CLIENT` is ignored.
+/// `REDIS_CLIENT` is ignored. An invalid `REDIS_URL` is reported at startup
+/// without the value, which may contain a password.
 ///
 /// ```
 /// use laravel::config::Env;
@@ -69,6 +71,8 @@ impl Default for Redis {
 impl Redis {
     /// Read the section from the environment, over its defaults.
     pub fn from_env(env: &Env) -> Self {
+        let url = configured_url(env);
+
         Self {
             connections: [("default", "REDIS_DB", 0_i64), ("cache", "REDIS_CACHE_DB", 1)]
                 .into_iter()
@@ -76,7 +80,7 @@ impl Redis {
                     (
                         name.to_owned(),
                         Connection {
-                            url: env.get::<RedisUrl>("REDIS_URL").map(|url| url.0),
+                            url: url.clone(),
                             host: env.get("REDIS_HOST").unwrap_or_else(|| "127.0.0.1".to_owned()),
                             port: env.get("REDIS_PORT").unwrap_or(6379),
                             username: env.get("REDIS_USERNAME"),
@@ -86,6 +90,23 @@ impl Redis {
                     )
                 })
                 .collect(),
+        }
+    }
+}
+
+/// `REDIS_URL` when [`IntoConnectionInfo`] accepts it.
+///
+/// A value `parse_redis_url` allows can still be rejected here, such as a
+/// database path that isn't a number. The recorded error names the variable
+/// and not the value.
+fn configured_url(env: &Env) -> Option<String> {
+    let value = env.get::<String>("REDIS_URL")?;
+
+    match value.as_str().into_connection_info() {
+        Ok(_) => Some(value),
+        Err(error) => {
+            env.invalid("REDIS_URL", error);
+            None
         }
     }
 }
@@ -125,21 +146,6 @@ impl fmt::Debug for Connection {
             .field("password", &self.password.as_ref().map(|_| "[redacted]"))
             .field("database", &self.database)
             .finish()
-    }
-}
-
-/// A `REDIS_URL` that [`parse_redis_url`](::redis::parse_redis_url) accepts.
-struct RedisUrl(String);
-
-impl FromStr for RedisUrl {
-    type Err = &'static str;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        if ::redis::parse_redis_url(value).is_some() {
-            Ok(Self(value.to_owned()))
-        } else {
-            Err("Redis URL did not parse")
-        }
     }
 }
 
@@ -220,12 +226,17 @@ mod tests {
 
     #[test]
     fn a_malformed_url_is_invalid_at_startup() {
-        let env = Env::from_iter([("REDIS_URL", "redis//host")]);
-        let redis = Redis::from_env(&env);
-        let message = env.validate().unwrap_err().to_string();
+        let password_url = "redis://:abc/def+ghi=@cache.internal:6379";
 
-        assert!(redis.connections["cache"].url.is_none());
-        assert!(message.contains("`REDIS_URL` is set to `redis//host`"), "{message}");
-        assert!(message.contains("Redis URL did not parse"), "{message}");
+        for url in [password_url, "redis://host/abc"] {
+            let env = Env::from_iter([("REDIS_URL", url)]);
+            let redis = Redis::from_env(&env);
+            let message = env.validate().unwrap_err().to_string();
+
+            assert!(redis.connections["cache"].url.is_none(), "{url}");
+            assert!(message.contains("`REDIS_URL`"), "{message}");
+            assert!(!message.contains("abc/def+ghi="), "{message}");
+            assert!(!message.contains(url), "{message}");
+        }
     }
 }

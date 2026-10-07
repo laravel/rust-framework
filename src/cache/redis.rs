@@ -78,7 +78,7 @@ impl Store for RedisStore {
             let values = Arc::clone(&values);
             let key = key.clone();
             async move {
-                let mut connection = values.manager().await?;
+                let mut connection = values.open()?;
                 ::redis::cmd("GET")
                     .arg(key)
                     .query_async(&mut connection)
@@ -101,7 +101,7 @@ impl Store for RedisStore {
             let values = Arc::clone(&values);
             let keys = keys.clone();
             async move {
-                let mut connection = values.manager().await?;
+                let mut connection = values.open()?;
                 ::redis::cmd("MGET")
                     .arg(keys)
                     .query_async(&mut connection)
@@ -113,7 +113,7 @@ impl Store for RedisStore {
     }
 
     async fn put(&self, key: &str, value: Vec<u8>, ttl: Duration) -> Result<bool> {
-        let mut connection = self.values.manager().await?;
+        let mut connection = self.values.open()?;
         set_command(&self.value_key(key), &value, Some(ttl), false)
             .query_async::<()>(&mut connection)
             .await?;
@@ -125,7 +125,7 @@ impl Store for RedisStore {
             return Ok(true);
         }
 
-        let mut connection = self.values.manager().await?;
+        let mut connection = self.values.open()?;
         let mut pipe = ::redis::pipe();
         pipe.atomic();
         let millis = px_millis(ttl);
@@ -142,7 +142,7 @@ impl Store for RedisStore {
     }
 
     async fn forever(&self, key: &str, value: Vec<u8>) -> Result<bool> {
-        let mut connection = self.values.manager().await?;
+        let mut connection = self.values.open()?;
         set_command(&self.value_key(key), &value, None, false)
             .query_async::<()>(&mut connection)
             .await?;
@@ -150,7 +150,7 @@ impl Store for RedisStore {
     }
 
     async fn add(&self, key: &str, value: Vec<u8>, ttl: Option<Duration>) -> Result<bool> {
-        let mut connection = self.values.manager().await?;
+        let mut connection = self.values.open()?;
         set_command(&self.value_key(key), &value, ttl, true)
             .query_async(&mut connection)
             .await
@@ -158,7 +158,7 @@ impl Store for RedisStore {
     }
 
     async fn increment(&self, key: &str, by: i64) -> Result<i64> {
-        let mut connection = self.values.manager().await?;
+        let mut connection = self.values.open()?;
         let redis_key = self.value_key(key);
 
         ::redis::cmd("INCRBY")
@@ -170,7 +170,7 @@ impl Store for RedisStore {
     }
 
     async fn touch(&self, key: &str, ttl: Duration) -> Result<bool> {
-        let mut connection = self.values.manager().await?;
+        let mut connection = self.values.open()?;
         let key = self.value_key(key);
 
         match px_millis(ttl) {
@@ -194,7 +194,7 @@ impl Store for RedisStore {
     }
 
     async fn forget(&self, key: &str) -> Result<bool> {
-        let mut connection = self.values.manager().await?;
+        let mut connection = self.values.open()?;
         ::redis::cmd("DEL")
             .arg(self.value_key(key))
             .query_async(&mut connection)
@@ -203,13 +203,13 @@ impl Store for RedisStore {
     }
 
     async fn flush(&self) -> Result<bool> {
-        let mut connection = self.values.manager().await?;
+        let mut connection = self.values.open()?;
         ::redis::cmd("FLUSHDB").query_async::<()>(&mut connection).await?;
         Ok(true)
     }
 
     async fn pull(&self, key: &str) -> Result<Option<Vec<u8>>> {
-        let mut connection = self.values.manager().await?;
+        let mut connection = self.values.open()?;
         ::redis::cmd("GETDEL")
             .arg(self.value_key(key))
             .query_async(&mut connection)
@@ -218,7 +218,7 @@ impl Store for RedisStore {
     }
 
     async fn acquire_lock(&self, name: &str, owner: &str, ttl: Option<Duration>) -> Result<bool> {
-        let mut connection = self.locks.manager().await?;
+        let mut connection = self.locks.open()?;
         set_command(&self.lock_key(name), owner.as_bytes(), ttl, true)
             .query_async(&mut connection)
             .await
@@ -226,14 +226,14 @@ impl Store for RedisStore {
     }
 
     async fn release_lock(&self, name: &str, owner: &str) -> Result<bool> {
-        let mut connection = self.locks.manager().await?;
+        let mut connection = self.locks.open()?;
         let mut call = RELEASE.key(self.lock_key(name));
         call.arg(owner);
         call.invoke_async(&mut connection).await.map_err(Error::from)
     }
 
     async fn force_release_lock(&self, name: &str) -> Result<()> {
-        let mut connection = self.locks.manager().await?;
+        let mut connection = self.locks.open()?;
         ::redis::cmd("DEL")
             .arg(self.lock_key(name))
             .query_async::<()>(&mut connection)
@@ -242,7 +242,7 @@ impl Store for RedisStore {
     }
 
     async fn refresh_lock(&self, name: &str, owner: &str, ttl: Option<Duration>) -> Result<bool> {
-        let mut connection = self.locks.manager().await?;
+        let mut connection = self.locks.open()?;
         let key = self.lock_key(name);
 
         match ttl.and_then(px_millis) {
@@ -267,7 +267,7 @@ impl Store for RedisStore {
             let locks = Arc::clone(&locks);
             let key = key.clone();
             async move {
-                let mut connection = locks.manager().await?;
+                let mut connection = locks.open()?;
                 ::redis::cmd("GET")
                     .arg(key)
                     .query_async(&mut connection)
@@ -279,7 +279,7 @@ impl Store for RedisStore {
     }
 
     async fn hit(&self, key: &str, window: Duration) -> Result<Hits> {
-        let mut connection = self.values.manager().await?;
+        let mut connection = self.values.open()?;
         let mut call = HIT.key(self.value_key(key));
         call.arg(px_millis(window).unwrap_or(0));
 
@@ -305,7 +305,7 @@ impl Store for RedisStore {
             let redis_key = redis_key.clone();
             let key = key.clone();
             async move {
-                let mut connection = values.manager().await?;
+                let mut connection = values.open()?;
                 let mut pipe = ::redis::pipe();
                 pipe.cmd("GET").arg(&redis_key).cmd("PTTL").arg(&redis_key);
                 let (value, pttl): (Option<Vec<u8>>, i64) = pipe.query_async(&mut connection).await?;

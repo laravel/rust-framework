@@ -250,7 +250,7 @@ See [Serving Your Application](console.md#serving-your-application).
 | `username` | `REDIS_USERNAME` | none |
 | `password` | `REDIS_PASSWORD` | none |
 
-Every connection shares `url`, `host`, `port`, `username` and `password`. A database in the URL wins over `REDIS_DB` and `REDIS_CACHE_DB`: its path, such as `redis://host/2`, or a socket's `db` query, such as `unix:///run/redis.sock?db=2`. A `REDIS_URL` that isn't a valid Redis URL stops the application from starting. `REDIS_CLIENT` and `REDIS_PREFIX` are not read. See [Redis](redis.md).
+Every connection shares `url`, `host`, `port`, `username` and `password`. A database in the URL wins over `REDIS_DB` and `REDIS_CACHE_DB`: its path, such as `redis://host/2`, or a socket's `db` query, such as `unix:///run/redis.sock?db=2`. A `REDIS_URL` that isn't a valid Redis URL stops the application from starting. That error names the variable and leaves the value out. `REDIS_CLIENT` and `REDIS_PREFIX` are not read. See [Redis](redis.md).
 
 **`config.logging`**: see [Logging](logging.md#configuration).
 

@@ -21,10 +21,11 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
 use std::panic::Location;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use ::redis::aio::ConnectionManager;
+use futures_util::FutureExt;
 
 pub use ::redis::*;
 
@@ -53,7 +54,7 @@ const MAX_BACKOFF: Duration = Duration::from_millis(500);
 ///
 /// Panics when awaited outside of the application: see [`Context`].
 #[track_caller]
-pub fn connection(name: &str) -> impl Future<Output = Result<ConnectionManager>> + Send {
+pub fn connection(name: &str) -> impl Future<Output = Result<Handle>> + Send {
     let caller = Caller::new();
     let name = name.to_owned();
 
@@ -61,7 +62,7 @@ pub fn connection(name: &str) -> impl Future<Output = Result<ConnectionManager>>
         let connections = caller.connections();
 
         match connections.get(&name) {
-            Some(lazy) => lazy.manager().await,
+            Some(lazy) => lazy.open(),
             None => Err(Unavailable(missing(&name, None)).into()),
         }
     }
@@ -131,10 +132,23 @@ impl Connections {
     }
 }
 
-/// One connection: its address, and the client once someone has opened it.
+/// One connection: its address, and the client once someone has asked for it.
+///
+/// The mutex is held only to clone or replace that client, never across an
+/// await. Building it does no I/O, so concurrent first callers share one connect.
 pub(crate) struct Lazy {
     source: Source,
-    cell: tokio::sync::OnceCell<ConnectionManager>,
+    state: Mutex<State>,
+}
+
+struct State {
+    next: u64,
+    current: Option<Stored>,
+}
+
+struct Stored {
+    generation: u64,
+    manager: ConnectionManager,
 }
 
 enum Source {
@@ -146,30 +160,144 @@ impl Lazy {
     fn ready(info: ConnectionInfo) -> Self {
         Self {
             source: Source::Ready(info),
-            cell: tokio::sync::OnceCell::new(),
+            state: Mutex::new(State { next: 0, current: None }),
         }
     }
 
     fn failed(message: String) -> Self {
         Self {
             source: Source::Failed(message),
-            cell: tokio::sync::OnceCell::new(),
+            state: Mutex::new(State { next: 0, current: None }),
         }
     }
 
-    /// The client. Concurrent first callers share one attempt, and a failed
-    /// or cancelled attempt isn't kept.
-    pub(crate) async fn manager(&self) -> Result<ConnectionManager> {
+    /// The client. Concurrent first callers share one manager, and so one connect.
+    fn manager(&self) -> Result<(u64, ConnectionManager)> {
         let info = match &self.source {
             Source::Failed(message) => return Err(Unavailable(message.clone()).into()),
             Source::Ready(info) => info.clone(),
         };
 
-        self.cell
-            .get_or_try_init(|| connect(info))
-            .await
-            .cloned()
-            .map_err(Error::from)
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(stored) = &state.current {
+            return Ok((stored.generation, stored.manager.clone()));
+        }
+
+        let manager = connect(info).map_err(Error::from)?;
+        let generation = state.next;
+        state.next += 1;
+        state.current = Some(Stored {
+            generation,
+            manager: manager.clone(),
+        });
+        Ok((generation, manager))
+    }
+
+    /// Drop the cached client when `error` is an authentication failure from
+    /// this generation. The next [`open`](Self::open) builds another, so a
+    /// password or ACL user fixed on the server works on the next command.
+    fn forget_authentication(&self, generation: u64, error: &::redis::RedisError) {
+        if error.kind() != ::redis::ErrorKind::AuthenticationFailed {
+            return;
+        }
+
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state
+            .current
+            .as_ref()
+            .is_some_and(|stored| stored.generation == generation)
+        {
+            state.current = None;
+        }
+    }
+
+    /// A handle whose commands drop this client after an authentication failure.
+    pub(crate) fn open(self: &Arc<Self>) -> Result<Handle> {
+        let (generation, inner) = self.manager()?;
+        Ok(Handle {
+            lazy: Arc::clone(self),
+            generation,
+            inner,
+        })
+    }
+}
+
+/// One shared connection to Redis.
+///
+/// Clones use the same multiplexed connection. Run commands with
+/// `AsyncCommands` or `cmd`. An authentication failure drops the connection,
+/// so the next command opens another.
+#[derive(Clone)]
+pub struct Handle {
+    lazy: Arc<Lazy>,
+    generation: u64,
+    inner: ConnectionManager,
+}
+
+impl Handle {
+    /// Use the cached client, or a replacement when an authentication failure
+    /// dropped ours.
+    fn prepare(&mut self) {
+        let current = {
+            let state = self.lazy.state.lock().unwrap_or_else(PoisonError::into_inner);
+            state
+                .current
+                .as_ref()
+                .map(|stored| (stored.generation, stored.manager.clone()))
+        };
+
+        match current {
+            Some((generation, _)) if generation == self.generation => {}
+            Some((generation, manager)) => {
+                self.generation = generation;
+                self.inner = manager;
+            }
+            None => {
+                if let Ok((generation, manager)) = self.lazy.manager() {
+                    self.generation = generation;
+                    self.inner = manager;
+                }
+            }
+        }
+    }
+
+    fn note(&mut self, error: &::redis::RedisError) {
+        self.lazy.forget_authentication(self.generation, error);
+    }
+}
+
+impl ::redis::aio::ConnectionLike for Handle {
+    fn req_packed_command<'a>(&'a mut self, cmd: &'a ::redis::Cmd) -> ::redis::RedisFuture<'a, ::redis::Value> {
+        async move {
+            self.prepare();
+            let result = self.inner.req_packed_command(cmd).await;
+            if let Err(error) = &result {
+                self.note(error);
+            }
+            result
+        }
+        .boxed()
+    }
+
+    fn req_packed_commands<'a>(
+        &'a mut self,
+        pipeline: &'a ::redis::Pipeline,
+        offset: usize,
+        count: usize,
+    ) -> ::redis::RedisFuture<'a, Vec<::redis::Value>> {
+        async move {
+            self.prepare();
+            let result = self.inner.req_packed_commands(pipeline, offset, count).await;
+            if let Err(error) = &result {
+                self.note(error);
+            }
+            result
+        }
+        .boxed()
+    }
+
+    fn get_db(&self) -> i64 {
+        self.inner.get_db()
     }
 }
 
@@ -209,7 +337,26 @@ fn missing(name: &str, variable: Option<&str>) -> String {
     }
 }
 
-async fn connect(info: ConnectionInfo) -> ::redis::RedisResult<ConnectionManager> {
+/// Install aws-lc-rs when the process has no crypto provider yet.
+///
+/// redis-rs builds its rustls config from the process default. With `ring`
+/// linked as well, that panics until a provider is installed. A provider the
+/// application already installed stays. A lost race is ignored.
+fn install_aws_lc_provider() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+
+    ONCE.call_once(|| {
+        if rustls::crypto::CryptoProvider::get_default().is_none() {
+            let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        }
+    });
+}
+
+fn connect(info: ConnectionInfo) -> ::redis::RedisResult<ConnectionManager> {
+    if matches!(info.addr(), ::redis::ConnectionAddr::TcpTls { .. }) {
+        install_aws_lc_provider();
+    }
+
     let client = ::redis::Client::open(info)?;
     let config = ::redis::aio::ConnectionManagerConfig::new()
         .set_connection_timeout(Some(CONNECT_TIMEOUT))
@@ -217,9 +364,9 @@ async fn connect(info: ConnectionInfo) -> ::redis::RedisResult<ConnectionManager
         .set_number_of_retries(CONNECT_RETRIES)
         .set_max_delay(MAX_BACKOFF);
 
-    // No I/O here. Concurrent commands share one connect, and an I/O
-    // failure is replaced rather than cached (`reconnect_if_io_error!`).
-    // A non-I/O failure, such as a bad password, stays cached.
+    // No I/O. Concurrent commands on one manager share its connect, and an
+    // I/O failure is replaced inside it. An authentication failure is dropped
+    // by [`Handle`], so the next command builds another manager.
     ConnectionManager::new_lazy_with_config(client, config)
 }
 
@@ -403,6 +550,18 @@ mod tests {
     #[test]
     fn a_rustls_client_config_builds_without_installing_a_provider() {
         let _ = rustls::ClientConfig::builder();
+    }
+
+    #[tokio::test]
+    async fn a_rediss_connect_installs_a_provider_when_none_is_set() {
+        // `new_lazy_with_config` wants a runtime. It does not connect.
+        // Another test in this process may already have installed a provider.
+        // The connect still has to leave one set, whichever that is.
+        let info = "rediss://127.0.0.1:1".parse::<ConnectionInfo>().unwrap();
+
+        connect(info).unwrap();
+
+        assert!(rustls::crypto::CryptoProvider::get_default().is_some());
     }
 
     #[test]

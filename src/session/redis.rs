@@ -41,7 +41,7 @@ impl SessionStore for RedisSessionStore {
             let connection = Arc::clone(&connection);
             let key = key.clone();
             async move {
-                let mut manager = connection.manager().await?;
+                let mut manager = connection.open()?;
                 manager.get(key).await.map_err(Error::from)
             }
         })
@@ -49,7 +49,7 @@ impl SessionStore for RedisSessionStore {
     }
 
     async fn write(&self, id: &str, payload: String, lifetime: Duration) -> Result<()> {
-        let mut manager = self.connection.manager().await?;
+        let mut manager = self.connection.open()?;
         set(&self.key(id), &payload, lifetime)
             .query_async::<()>(&mut manager)
             .await
@@ -57,7 +57,7 @@ impl SessionStore for RedisSessionStore {
     }
 
     async fn destroy(&self, id: &str) -> Result<()> {
-        let mut manager = self.connection.manager().await?;
+        let mut manager = self.connection.open()?;
         let _: () = manager.del(self.key(id)).await?;
         Ok(())
     }
