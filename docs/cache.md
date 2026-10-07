@@ -2,6 +2,7 @@
 
 - [Introduction](#introduction)
 - [Configuration](#configuration)
+    - [Redis](#redis)
 - [Retrieving Items](#retrieving-items)
 - [Storing Items](#storing-items)
 - [Remembering Values](#remembering-values)
@@ -37,7 +38,8 @@ The cache configuration is the `cache` section. `CACHE_STORE` chooses the store:
 
 - `file`, the default, keeps each value in a file under `storage/framework/cache/data`;
 - `array` keeps values in memory, and loses them when the process exits. Each application has its own, and expired values are swept now and then so memory doesn't grow while it runs. It is the store to use in tests, and it's fine for a single process, but each process has its own copy;
-- `null` keeps nothing. Every read misses, which turns the cache off. Locks are always acquired.
+- `null` keeps nothing. Every read misses, which turns the cache off. Locks are always acquired;
+- `redis` keeps values in [Redis or Valkey](#redis), shared by every process and server that uses it. It needs the `redis` feature.
 
 `CACHE_STORE=null` reads as unset, as other `null` environment values do, so it does not select the null store. The default, `file`, is used instead. Select the null store in a config file:
 
@@ -51,9 +53,26 @@ The file store's directory is `config.cache.path`. It is not read from the envir
 
 Every process using the directory, such as several servers on one host or a console command beside the server, shares the cache: each change takes an OS file lock on the directory's `.lock` file, so they take turns. Keep the directory on a local disk, or a filesystem with working file locks: an NFS mount without locking would let processes race.
 
-The file store removes an expired value when it's next read, and sweeps expired files in the background now and then, so values that are never read again, such as the rate limiter's counts for clients that don't come back, don't pile up on disk. The sweep runs after a number of changes that grows with the directory, so its cost per change stays constant, and it removes each file with the directory locked, after checking again that it's still expired. For a busy site, Redis is the better store.
+The file store removes an expired value when it's next read, and sweeps expired files in the background now and then, so values that are never read again, such as the rate limiter's counts for clients that don't come back, don't pile up on disk. The sweep runs after a number of changes that grows with the directory, so its cost per change stays constant, and it removes each file with the directory locked, after checking again that it's still expired. For a busy site, or several servers, [Redis](#redis) is the better store.
 
-Redis is the next store. Database, Memcached and DynamoDB stores are not here yet. Until then, you may [write a store of your own](#stores-of-your-own).
+Database, Memcached and DynamoDB stores are not here yet. Until then, you may [write a store of your own](#stores-of-your-own).
+
+<a name="redis"></a>
+### Redis
+
+The `redis` store needs Laravel Omega's `redis` feature, and uses the connections described in [Redis](redis.md). Values live on the `cache` connection, in database 1 by default. Locks live on the `default` connection, in database 0:
+
+| Field | Variable | Default |
+| --- | --- | --- |
+| `prefix` | `CACHE_PREFIX` | your app's name as a slug, plus `-cache-`, such as `my-app-cache-` |
+| `redis.connection` | `REDIS_CACHE_CONNECTION` | `cache` |
+| `redis.lock_connection` | `REDIS_CACHE_LOCK_CONNECTION` | `default` |
+
+A value is kept at `{prefix}{key}`, so `users.count` is `my-app-cache-users.count`. A lock is kept at `{prefix}lock:{name}`, so a lock never overwrites a value of the same name. Values are JSON, so you can read them with `redis-cli`.
+
+`flush` runs `FLUSHDB` on the cache connection: it removes everything in that database, including other applications' keys and keys without your prefix. Give the cache a database of its own. Locks survive a flush because they're on another connection. If both connections use the same database, such as when `REDIS_URL` names one, a flush removes locks too.
+
+The time to live is kept to the millisecond, rounded up, so it never becomes zero. Redis expires keys on its own clock: see [Testing](#testing).
 
 <a name="retrieving-items"></a>
 ## Retrieving Items
@@ -79,7 +98,7 @@ if laravel::cache::has("visits").await? {
 }
 ```
 
-`pull` returns the value and forgets the key:
+`pull` returns the value and forgets the key. The value is removed before it's decoded, so a value that isn't the type you ask for is gone, and `pull` returns the error. In Redis, `pull` is one atomic `GETDEL`, so when callers pull a key at once, only one receives the value. The other stores read and then forget the key, so callers racing on them can both receive it:
 
 ```rust
 let greeting: Option<String> = laravel::cache::pull("greeting").await?;
@@ -179,7 +198,7 @@ let users = laravel::cache::flexible(
 <a name="removing-items"></a>
 ## Removing Items
 
-`forget` removes one key and returns whether there was a value. `flush` removes every value in the store, including values other parts of the application keep there. Locks aren't values, so a held lock stays held:
+`forget` removes one key and returns whether there was a value. `flush` removes every value in the store, including values other parts of the application keep there. Locks aren't values, so a held lock stays held. [In Redis](#redis), `flush` clears the whole cache database:
 
 ```rust
 laravel::cache::forget("visits").await?;
@@ -252,7 +271,7 @@ let guard = match laravel::cache::lock("reports", Duration::from_secs(10)).block
 };
 ```
 
-`refresh` restarts the lock's time to live, while this owner holds it. To hand a held lock to another task or process, such as a queued job, `keep` it: the guard stops releasing it, and you pass on its owner. `restore_lock` rebuilds the lock from the owner, so the other side can release it:
+`refresh` restarts the lock's time to live, while this owner holds it. To hand a held lock to another task or process, such as a queued job, `keep` it: the guard stops releasing it, and you pass on its owner. `restore_lock` rebuilds the lock from the owner, so the other side can release it. A restored lock has no time to live of its own, so its `refresh` makes the lock permanent until it's released:
 
 ```rust
 let owner = guard.keep().owner().to_owned();
@@ -263,14 +282,14 @@ laravel::cache::restore_lock("reports", &owner).release().await?;
 
 On a `Lock`, `is_owned` reports whether this owner holds it, and `force_release` releases it whoever holds it.
 
-The array store's locks are atomic in the process. The file store's are atomic for every process using its directory, through an OS file lock. A store of your own must make its lock methods atomic if processes share it.
+The array store's locks are atomic in the process. The file store's are atomic for every process using its directory, through an OS file lock. The Redis store's are atomic for every process using the server: each is one command or Lua script. A store of your own must make its lock methods atomic if processes share it.
 
 <a name="stores-of-your-own"></a>
 ## Stores of Your Own
 
 Implement `Store` and pass it to `Cache::new`. Values arrive already serialized, as JSON, so an integer is its digits and the store can increment it in place. Expiring values always have a time to live above zero. The cache forgets a value put with none left before the store sees it.
 
-`add`, `increment`, `hit`, and the lock methods must be atomic. Processes that share the store race on them. A store such as Redis does each in one command. `many` and `put_many` have defaults that call `get` and `put` once per key. `decrement` defaults to `increment` by the negative amount. The `Store` trait's documentation shows each method against the Redis command it maps to.
+`add`, `increment`, `hit`, and the lock methods must be atomic. Processes that share the store race on them. A store such as Redis does each in one command. `many` and `put_many` have defaults that call `get` and `put` once per key. `pull` defaults to `get` and then `forget`. `decrement` defaults to `increment` by the negative amount. The `Store` trait's documentation shows each method against the Redis command it maps to.
 
 <a name="testing"></a>
 ## Testing
@@ -292,4 +311,15 @@ let greeting: Option<String> = app.scope(laravel::cache::get("greeting")).await.
 assert!(greeting.is_none());
 ```
 
-Time travel moves the clock the stores use, so a TTL expires without waiting. The same clock moves the rate limiter's windows. `block` is the exception: it waits on the system clock.
+Time travel moves the clock the array and file stores use, so a TTL expires without waiting. The same clock moves the rate limiter's windows. `block` is the exception: it waits on the system clock.
+
+The Redis store is another exception. Redis expires keys on the server's clock, which `travel` and `freeze_time` don't move, and the rate limiter's remaining time comes from the server too. To test expiry against Redis, use short real times to live and wait them out, with a margin:
+
+```rust
+use std::time::Duration;
+
+app.scope(laravel::cache::put("greeting", "Hello", Duration::from_millis(100))).await.unwrap();
+tokio::time::sleep(Duration::from_millis(300)).await;
+
+assert!(app.scope(laravel::cache::missing("greeting")).await.unwrap());
+```

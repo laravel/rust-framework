@@ -212,7 +212,7 @@ See [Serving Your Application](console.md#serving-your-application).
 
 | Field | Variable | Default |
 | --- | --- | --- |
-| `driver` | `SESSION_DRIVER` | `cookie` |
+| `driver` | `SESSION_DRIVER`: `cookie`, `file`, `array`, or `redis` with the `redis` feature | `cookie` |
 | `lifetime` | `SESSION_LIFETIME`, in minutes | 120 minutes |
 | `expire_on_close` | `SESSION_EXPIRE_ON_CLOSE` | `false` |
 | `encrypt` | `SESSION_ENCRYPT` | `false` |
@@ -224,15 +224,33 @@ See [Serving Your Application](console.md#serving-your-application).
 | `secure` | `SESSION_SECURE_COOKIE` | when `APP_URL` is `https` |
 | `http_only` | `SESSION_HTTP_ONLY` | `true` |
 | `same_site` | `SESSION_SAME_SITE` | `lax` |
+| `connection` | `SESSION_CONNECTION`, with the `redis` feature | `default` |
 
 **`config.cache`**
 
 | Field | Variable | Default |
 | --- | --- | --- |
-| `store` | `CACHE_STORE` | `file` |
+| `store` | `CACHE_STORE`: `file`, `array`, `null`, or `redis` with the `redis` feature | `file` |
 | `path` | | `storage/framework/cache/data` |
+| `prefix` | `CACHE_PREFIX` | the app's name as a slug, plus `-cache-`, such as `my-app-cache-` |
+| `redis.connection` | `REDIS_CACHE_CONNECTION`, with the `redis` feature | `cache` |
+| `redis.lock_connection` | `REDIS_CACHE_LOCK_CONNECTION`, with the `redis` feature | `default` |
 
-`CACHE_STORE=null` reads as unset, so the default store is used. Set the null store with `config.cache.store = laravel::config::cache::Driver::Null`. `path` is not an environment variable. A relative path is inside the [base path](#the-base-path). The stores are described in [Cache](cache.md).
+`CACHE_STORE=null` reads as unset, so the default store is used. Set the null store with `config.cache.store = laravel::config::cache::Driver::Null`. `path` is not an environment variable. A relative path is inside the [base path](#the-base-path). Only the Redis store uses `prefix`. The stores are described in [Cache](cache.md).
+
+**`config.redis`**, with the `redis` feature
+
+| Field | Variable | Default |
+| --- | --- | --- |
+| `connections["default"].database` | `REDIS_DB` | `0` |
+| `connections["cache"].database` | `REDIS_CACHE_DB` | `1` |
+| `url` | `REDIS_URL` | none |
+| `host` | `REDIS_HOST` | `127.0.0.1` |
+| `port` | `REDIS_PORT` | `6379` |
+| `username` | `REDIS_USERNAME` | none |
+| `password` | `REDIS_PASSWORD` | none |
+
+Every connection shares `url`, `host`, `port`, `username` and `password`. A database in the URL's path wins over `REDIS_DB` and `REDIS_CACHE_DB`. `REDIS_CLIENT` and `REDIS_PREFIX` are not read. See [Redis](redis.md).
 
 **`config.logging`**: see [Logging](logging.md#configuration).
 

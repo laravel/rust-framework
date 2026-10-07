@@ -653,10 +653,11 @@ The `cache:clear` command removes every value from the default [cache](cache.md)
 ```shell
 cargo run -- cache:clear
 cargo run -- cache:clear file
+cargo run -- cache:clear redis
 cargo run -- cache:forget users.count
 ```
 
-A command runs in its own process, so it clears stores that processes share, such as the file store, but not a running server's array store.
+A command runs in its own process, so it clears stores that processes share, such as the file and Redis stores, but not a running server's array store. Clearing the Redis store runs `FLUSHDB` on its database and leaves locks: see [Redis](cache.md#redis).
 
 <a name="serving-the-application-yourself"></a>
 ## Serving the Application Yourself

@@ -60,6 +60,7 @@ The prelude brings in `Application`, `Request`, `Redirect`, `Router`, `Json`, `S
 - [Events](events.md)
 - [Console](console.md)
 - [Dates and Time](time.md)
+- [Redis](redis.md)
 - [Package Development](packages.md)
 
 ## Security

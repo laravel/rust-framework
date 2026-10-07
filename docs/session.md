@@ -13,7 +13,7 @@
 <a name="introduction"></a>
 ## Introduction
 
-Sessions keep a user's data across requests, such as a shopping cart or a message after a redirect. Laravel Omega can keep the data in an encrypted cookie, files or a store of your own.
+Sessions keep a user's data across requests, such as a shopping cart or a message after a redirect. Laravel Omega can keep the data in an encrypted cookie, files, Redis or a store of your own.
 
 Sessions are started by the `StartSession` middleware, which the `web` [middleware group](middleware.md#middleware-groups) includes, so every route in your web route file has one. API routes are stateless, and have none.
 
@@ -24,9 +24,12 @@ Your application's session configuration is the `session` section of its [config
 
 - `cookie`, the default, keeps sessions in an encrypted cookie, so they need no storage;
 - `file` keeps sessions in `storage/framework/sessions`;
-- `array` keeps sessions in memory, and is primarily used during testing.
+- `array` keeps sessions in memory, and is primarily used during testing;
+- `redis` keeps sessions in [Redis or Valkey](redis.md), shared by every server. It needs Laravel Omega's `redis` feature.
 
 Sessions last for `SESSION_LIFETIME` minutes of inactivity, 120 by default. Cookie sessions are always encrypted. `SESSION_ENCRYPT=true` also encrypts the data stored by other drivers.
+
+The `redis` driver uses the `default` [connection](redis.md#configuration), or the one `SESSION_CONNECTION` names. A session is kept at `{app}-session:{id}`, where `{app}` is your app's name as a slug, such as `my-app-session:{id}`. It doesn't go through the cache, so `CACHE_PREFIX` doesn't apply and flushing the cache leaves sessions. Each write sets the key to expire after the session's lifetime, so Redis removes abandoned sessions itself and the `lottery` doesn't apply.
 
 > [!NOTE]
 > A database session driver will arrive with Laravel Omega's database layer. Until then, you may [write a store of your own](#session-stores-of-your-own).
@@ -147,18 +150,18 @@ The session also holds the user's [CSRF token](csrf.md), available as `session.t
 <a name="session-stores-of-your-own"></a>
 ## Session Stores of Your Own
 
-If none of the built-in drivers fit your needs, such as when you'd like to keep sessions in Redis, implement the `SessionStore` trait:
+If none of the built-in drivers fit your needs, such as when you'd like to keep sessions in another service, implement the `SessionStore` trait. Here's the shape of a store over a key-value service:
 
 ```rust
 use std::time::Duration;
 
 use laravel::session::SessionStore;
 
-pub struct RedisStore {
+pub struct KeyValueStore {
     // A connection pool...
 }
 
-impl SessionStore for RedisStore {
+impl SessionStore for KeyValueStore {
     async fn read(&self, id: &str, lifetime: Duration) -> laravel::Result<Option<String>> {
         // GET session:{id}
     }
@@ -181,8 +184,8 @@ Then, tell `StartSession` to use your store:
 use laravel::session::StartSession;
 
 .with_middleware(|middleware, _| {
-    middleware.replace(StartSession::with_store(RedisStore::new()));
+    middleware.replace(StartSession::with_store(KeyValueStore::new()));
 })
 ```
 
-Laravel Omega's own stores, `FileStore` and `ArrayStore`, are built on the same trait.
+Laravel Omega's own stores, including `FileStore` and `ArrayStore`, are built on the same trait.

@@ -298,6 +298,7 @@ See [HTTP Tests](testing.md).
 | `Cache::get('key')` | `laravel::cache::get::<T>("key").await?` |
 | `Cache::put('key', $value, now()->addMinutes(10))` | `laravel::cache::put("key", &value, 10.minutes()).await?` |
 | `Cache::store('array')` | `laravel::cache::store(Driver::Array)` |
+| `Redis::connection('cache')->get('key')` | `let value: Option<String> = laravel::redis::connection("cache").await?.get("key").await?;`, with `AsyncCommands` imported |
 | `RateLimiter::hit($key, 60)` | `laravel::rate_limiter::hit(key, Duration::from_secs(60)).await?` |
 | `->middleware('throttle:60,1')` | `.middleware(Throttle::per_minute(60))` |
 | `resources/views/errors/404.blade.php` | `resources/views/errors/404.html`, and `4xx.html`/`5xx.html` |
@@ -436,6 +437,7 @@ Laravel Omega isn't a copy of PHP Laravel: it aims to feel like it, with the sam
 | Cookies can be queued independently of the returned response | Attach cookies directly with `with_cookie` or `without_cookie`; discarded responses do not send cookies. Outside `web`, cookies are unencrypted |
 | CSRF protection is off in tests | It's on: the test client sends requests as the same site, so they pass |
 | `invalidate()` leaves the session without a CSRF token until `regenerateToken()` | It generates a new one |
+| The `redis` session driver keeps sessions through a Redis cache store, under the cache prefix unless `session.prefix` is set | It writes to its Redis connection directly, at `{app}-session:{id}`, so `CACHE_PREFIX` and flushing the cache don't touch sessions |
 
 <a name="differs-cache"></a>
 ### Cache and Rate Limiting
@@ -443,7 +445,7 @@ Laravel Omega isn't a copy of PHP Laravel: it aims to feel like it, with the sam
 | PHP Laravel | Laravel Omega |
 | --- | --- |
 | Cached values are PHP's `serialize` | JSON, so a PHP application and a Laravel Omega application can't read each other's entries |
-| Stores include `database`, `memcached`, `dynamodb` and `redis`. The default is `database` | `file` (the default), `array` and `null`. Redis is next |
+| Stores include `database`, `memcached`, `dynamodb` and `redis`. The default is `database` | `file` (the default), `array`, `null`, and `redis` with the `redis` feature. Memcached isn't planned |
 | `Cache::store('array')` names a store with a string | `cache::store(Driver::Array)` |
 | `Cache::increment('key')` adds 1 | `increment` takes an explicit `by`: `cache::increment("key", 1)` |
 | Requests that miss a `remember` key at the same time each run the closure | Within a process, they share one computation: the first runs it and the rest read its value |
@@ -457,6 +459,12 @@ Laravel Omega isn't a copy of PHP Laravel: it aims to feel like it, with the sam
 | `RateLimiter::attempt($key, $max, $callback, $seconds)` | `rate_limiter::attempt(key, max, decay, callback)`. The decay is a `Duration` and comes before the callback, and the attempt is counted before the callback runs |
 | The rate limiter keeps `key` and `key:timer`, and checks the limit before counting, so concurrent requests can slip over it | One key, counted and compared in one atomic store operation; refused attempts count too. There's no `resetAttempts`: `clear` forgets the count |
 | Named limiters (`RateLimiter::for`) and a user-based `throttle` | Not yet. `Throttle::by` counts by a key you choose |
+| `REDIS_PREFIX` goes before every key on a Redis connection, ahead of the cache prefix | There's no connection prefix. The cache uses `CACHE_PREFIX`, sessions their own, and [`laravel::redis`](redis.md) commands are unprefixed |
+| `REDIS_CLIENT` chooses phpredis or Predis | It's ignored: there's one client, redis-rs |
+| Redis timeouts, retries and backoff are per-connection options | They're fixed: 2-second connection attempts tried 3 more times, and 5 seconds per command. See [Connecting and Failures](redis.md#connecting-and-failures) |
+| Redis Cluster and Sentinel connections | Not supported |
+| A Redis lock's key is `{prefix}{name}`, the same as a cached value's, so they collide when locks and values share a database | Lock keys are `{prefix}lock:{name}`, so a lock never overwrites a cached value of the same name |
+| `Cache::pull` reads, then forgets | It removes the value first, as one `GETDEL` in Redis, so concurrent pulls give it to one caller. A value that isn't the type you ask for is removed, and `pull` returns the error |
 
 <a name="differs-middleware"></a>
 ### Middleware and Proxies
