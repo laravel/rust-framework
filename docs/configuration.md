@@ -239,7 +239,9 @@ See [Serving Your Application](console.md#serving-your-application).
 
 | Field | Variable | Default |
 | --- | --- | --- |
-| `generate` | `WAYFINDER_GENERATE` | `false`: see [Generating as the Server Starts](wayfinder.md#generating-as-the-server-starts) and [Page Types](wayfinder.md#page-types) |
+| `generate` | `WAYFINDER_GENERATE` | `false` |
+
+See [Generating as the Server Starts](wayfinder.md#generating-as-the-server-starts).
 
 <a name="debug-mode"></a>
 ## Debug Mode

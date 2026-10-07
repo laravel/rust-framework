@@ -264,6 +264,7 @@ See [HTTP Tests](testing.md).
 | `php artisan serve` | `cargo run`, which stops gracefully on `SIGTERM` |
 | `php artisan route:list` | `cargo run -- route:list` |
 | `php artisan key:generate` | `cargo run -- key:generate` |
+| `php artisan wayfinder:generate` | `cargo run -- wayfinder:generate`, or as the server starts: see [Wayfinder](wayfinder.md) |
 | Command `$signature` | A `clap::Parser` struct with typed arguments and options |
 | Command `$description` | A doc comment on the command struct, or `#[command(about = "...")]` |
 | `handle(Mailer $mailer)` | An async `handle` method with `Inject<Mailer>`, adapted by `#[laravel::console::command]` |
@@ -343,7 +344,6 @@ See [HTTP Tests](testing.md).
 | `HandleInertiaRequests::share()` | `inertia::Middleware::share` |
 | `view('users.index', [...])` and Blade | `view("users.index", data! { .. })`, with Jinja templates: see [Coming From Blade](templates.md#coming-from-blade) |
 | `@vite([...])` | `{{ vite(...) }}`, in a view |
-| Wayfinder's `php artisan wayfinder:generate` and its Vite plugin | `cargo run -- wayfinder:generate`, or generated as the server starts: see [Wayfinder](wayfinder.md) |
 | `@csrf`, `csrf_token()` | `{{ csrf_field() }}` and `{{ csrf_token() }}` in a view; `laravel::session::csrf_token()` in Rust |
 | `View::share(...)` | `views.share(..)` in `with_views`, or `laravel::view::share(..)` for one request |
 | `$this->mergeConfigFrom(...)` | A package's config section, with its defaults; apps change a setting with `config.section_mut::<T>()` |
@@ -485,7 +485,7 @@ Laravel Omega isn't a copy of PHP Laravel: it aims to feel like it, with the sam
 | Dates are Carbon objects, formatted with PHP's letters: `->format('F j, Y')` | Dates are [Jiff's](time.md), formatted in strftime's format: `.strftime("%B %-d, %Y")`, or `\|date("%B %-d, %Y")` in a template |
 
 <a name="differs-vite-inertia"></a>
-### Vite and Inertia
+### Vite, Inertia and Wayfinder
 
 | PHP Laravel | Laravel Omega |
 | --- | --- |

@@ -17,7 +17,7 @@
 <a name="introduction"></a>
 ## Introduction
 
-Just as Rust links to a route by its handler, with [`url::route`](urls.md), Wayfinder lets your frontend do the same. It generates a TypeScript function for each handler, which builds its route's URL exactly as `url::route` does:
+PHP Laravel's [Wayfinder](https://github.com/laravel/wayfinder) generates TypeScript functions for your routes, so your frontend links to them as your backend does. Laravel Omega's Wayfinder generates one for each handler, which builds its route's URL exactly as [`url::route`](urls.md) does:
 
 ```ts
 import { show, update } from '@/actions/app/http/handlers/users';
@@ -36,6 +36,10 @@ router.visit(show(1));
 form.submit(update(1));
 ```
 
+```tsx
+<Form action={store()}>...</Form>
+```
+
 ```vue
 <Form :action="store()">...</Form>
 ```
@@ -45,7 +49,7 @@ form.submit(update(1));
 
 The `wayfinder:generate` command writes the actions for every route with a handler to link to:
 
-```bash
+```shell
 cargo run -- wayfinder:generate
 ```
 
@@ -69,14 +73,14 @@ In [debug mode](configuration.md#debug-mode), `serve` then writes the actions be
 
 Run the command before building your frontend:
 
-```bash
+```shell
 cargo run -- wayfinder:generate
 npm run build
 ```
 
 If you commit the actions instead, commit `resources/js/actions` and the runtime they import, `resources/js/wayfinder/index.ts`, but not `resources/js/wayfinder/types.ts`: the [page types](#page-types) are learned as pages render, rather than committed. Check that the actions are up to date in CI with `--check`, which fails when any would change. It writes nothing, and leaves the page types alone:
 
-```bash
+```shell
 cargo run -- wayfinder:generate --check
 ```
 
@@ -128,6 +132,10 @@ HTML forms can only send `GET` and `POST`, so `form` gives a form's `action` and
 ```ts
 update.form(1); // { action: '/users/1?_method=PUT', method: 'post' }
 update.form.patch(1); // { action: '/users/1?_method=PATCH', method: 'post' }
+```
+
+```tsx
+<form {...update.form(user.id)}>...</form>
 ```
 
 ```vue
@@ -192,19 +200,17 @@ pub async fn show(inertia: Inertia, orders: Inject<Orders>, Params(id): Params<u
 
 Each page's props are then a type in the `Inertia.Pages` namespace, named after its component. There's nothing to import:
 
+```tsx
+export default function Show({ order, items }: Inertia.Pages.Orders.Show) {
+    order.status; // 'pending' | 'shipped'
+    items; // Item[] | undefined: deferred, so missing at first
+}
+```
+
 ```vue
 <script setup lang="ts">
 const props = defineProps<Inertia.Pages.Orders.Show>();
-
-props.order.status; // 'pending' | 'shipped'
-props.items; // Item[] | undefined: deferred, so missing at first
 </script>
-```
-
-```tsx
-export default function Show({ order, items }: Inertia.Pages.Orders.Show) {
-    // ...
-}
 ```
 
 The types your props use are named by their Rust module, such as `app.models.Order`, and the [shared props](inertia.md#shared-data) are `Inertia.SharedProps`, which Inertia's `usePage().props` knows too. The `Type` derive finds what it needs through the prelude, so import `laravel::prelude::*` where you derive it.
@@ -242,7 +248,7 @@ Pages are recorded by handler and component. `wayfinder:generate` forgets the pa
 
 The learned pages aren't committed: `resources/js/wayfinder/types.ts` and the records in `storage/framework/wayfinder` are written as pages render. In CI, run your tests before checking your frontend's types, so every page your tests visit is typed:
 
-```bash
+```shell
 cargo test
 cargo run -- wayfinder:generate
 npm run types:check
