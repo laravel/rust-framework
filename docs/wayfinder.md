@@ -217,7 +217,7 @@ Pages are recorded by handler and component. `wayfinder:generate` forgets the pa
 ### What the Types Say
 
 - Props follow their types' `serde` attributes: renamed fields, skipped fields, `skip_serializing_if`, flattening and every enum representation.
-- Deferred and optional props may be missing, as they are on the first render.
+- Deferred and optional props may be missing, as they are on the first render, as may a rescued prop, which is left out when it fails.
 - Dotted keys such as `"auth.user"` are nested objects, as Inertia sends them.
 - A value whose type doesn't derive `Type`, such as a third-party struct, is `unknown`. So are the fields of a props struct passed to `render` without `props!`: only `props!` sees each value's type.
 - A component rendered by several handlers with different props is either one's props.
