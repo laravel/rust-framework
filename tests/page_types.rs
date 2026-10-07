@@ -54,7 +54,7 @@ mod orders {
     use super::Untyped;
     use super::models::{Item, Order, Status};
 
-    fn order() -> Order {
+    pub fn order() -> Order {
         Order {
             id: 1,
             status: Status::Pending,
@@ -422,4 +422,26 @@ async fn modules_named_after_reserved_words_are_renamed() {
         "imports.ts",
         "const row: page_types.reserved.import_.Row = { id: 1 };\nexport { row };\n",
     );
+}
+
+#[tokio::test]
+async fn types_shared_by_pages_take_the_widest_big_integers() {
+    let dir = TempDir::new("page-types");
+    let app = app(&dir, true, |route| {
+        route.get("/preserving", |inertia: Inertia| async move {
+            inertia
+                .render("Preserving", props! { "order" => orders::order() })
+                .preserve_big_integers(true)
+        });
+        route.get("/plain", |inertia: Inertia| async move {
+            inertia.render("Plain", props! { "order" => orders::order() })
+        });
+    });
+
+    // The plain page renders last, but large ids still arrive as `BigInt`s on the other.
+    app.get("/preserving").await.assert_ok();
+    app.get("/plain").await.assert_ok();
+
+    let types = types(&dir).unwrap();
+    assert!(types.contains("            id: number | bigint,"), "{types}");
 }

@@ -150,6 +150,8 @@ struct Record {
     shared: String,
     /// The declaration of each type the props use, by its Rust path.
     types: BTreeMap<String, String>,
+    /// Whether 64-bit integers arrive as `BigInt`s, as declared in `types`.
+    preserve_big_integers: bool,
 }
 
 impl Record {
@@ -236,6 +238,7 @@ impl Record {
             props,
             shared,
             types: declarations,
+            preserve_big_integers: page.preserve_big_integers,
         })
     }
 
@@ -361,8 +364,16 @@ fn typescript_text(rendered: &str) -> String {
 /// The types file: every page's props, as `Inertia.Pages`, the shared props
 /// for Inertia's `usePage`, and the Rust types they use, by module path.
 fn types_file(records: &[Record]) -> String {
+    // A type declared both ways takes the wider `number | bigint`: the
+    // pages preserving big integers get them, so their declarations win.
+    let ordered: Vec<&Record> = records
+        .iter()
+        .filter(|record| !record.preserve_big_integers)
+        .chain(records.iter().filter(|record| record.preserve_big_integers))
+        .collect();
+
     let mut global = Namespace::default();
-    let shared = records.last().map_or("{}", |record| &record.shared);
+    let shared = ordered.last().map_or("{}", |record| &record.shared);
     let inertia = global.child("Inertia");
     inertia.declarations.push(
         "export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };".into(),
@@ -373,12 +384,12 @@ fn types_file(records: &[Record]) -> String {
 
     let mut pages: BTreeMap<Vec<String>, BTreeSet<&str>> = BTreeMap::new();
     let mut types: BTreeMap<&str, &str> = BTreeMap::new();
-    for record in records {
+    for record in ordered {
         pages
             .entry(page_path(&record.component))
             .or_default()
             .insert(&record.props);
-        // Later records are newer, so their declarations win.
+        // Later records are newer, or preserve big integers, so their declarations win.
         types.extend(
             record
                 .types
