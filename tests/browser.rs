@@ -16,9 +16,9 @@ use laravel::config::Env;
 use laravel::config::session::Driver;
 use laravel::crypt::{Cipher, Encrypter};
 use laravel::foundation::ApplicationBuilder;
-use laravel::http::Html;
 use laravel::http::middleware::ValidateSignature;
 use laravel::http::sse::{Event, EventStream};
+use laravel::http::{Html, StatusCode};
 use laravel::routing::Router;
 use laravel::stream::{self, StreamExt};
 use laravel::testing::browser::{VisitsPages, css, text};
@@ -53,6 +53,8 @@ pub(crate) fn configure() -> ApplicationBuilder {
                 route.get("/checkout", checkout);
                 route.get("/orders/{order}", order);
                 route.get("/dashboard", dashboard);
+                route.post("/dashboard", save_dashboard);
+                route.get("/comments", comments);
             });
         })
 }
@@ -187,6 +189,17 @@ async fn dashboard() -> laravel::http::Json<serde_json::Value> {
     }))
 }
 
+/// A form post, redirected to the page, as Laravel answers one.
+async fn save_dashboard() -> laravel::Redirect {
+    laravel::Redirect::to("/dashboard")
+}
+
+/// A redirect to a URL with a fragment, as inertia-omega answers an Inertia
+/// request for one: a 409 the client follows with a visit.
+async fn comments() -> laravel::Response {
+    laravel::Response::new((StatusCode::CONFLICT, [("x-inertia-redirect", "/dashboard#comments")]))
+}
+
 pub(crate) async fn order(request: Request) -> String {
     format!("Order {}", request.route("order").unwrap_or_default())
 }
@@ -246,6 +259,23 @@ async fn the_browsers_clock_follows_the_tests(app: Application) {
     app.travel_to("2031-01-01T00:00:00Z".parse::<Timestamp>().unwrap());
     page.click("Show the year").assert_see("Year 2031");
 
+    app.travel_back();
+    let year = laravel::time::Timestamp::now()
+        .to_zoned(laravel::time::tz::TimeZone::UTC)
+        .year();
+    page.click("Show the year").assert_see(&format!("Year {year}"));
+}
+
+#[laravel::test(browser, app = app)]
+async fn tabs_of_a_window_share_its_clock(app: Application) {
+    let page = app.visit("/clock.html");
+    page.assert_see("Year");
+    let other = page.open_tab("/clock.html");
+
+    app.travel_to("2031-01-01T00:00:00Z".parse::<Timestamp>().unwrap());
+    other.click("Show the year").assert_see("Year 2031");
+
+    // The window's clock moved through `other`, so `page` must move it back.
     app.travel_back();
     let year = laravel::time::Timestamp::now()
         .to_zoned(laravel::time::tz::TimeZone::UTC)

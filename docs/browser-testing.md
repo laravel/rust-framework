@@ -199,7 +199,7 @@ page.click(text("Total: $12"))
     .assert_visible(test_id("receipt"));
 ```
 
-`has` narrows a target to elements containing another, and `nth` picks one of several on purpose:
+`has` narrows a target to elements containing another (each of them, when chained), and `nth` picks one of several on purpose:
 
 ```rust
 let billing = css("[data-slot=card]").has(role("heading", "Billing"));
@@ -334,7 +334,7 @@ page.inertia_visit()
     .missing("users");
 ```
 
-After a partial reload, `inertia_visit().page()` is the server's answer, with only the props it reloaded, while `inertia()` is the client's page with them merged in. A visit's assertions are `assert_status`, `assert_partial`, `assert_partial_except`, `assert_reset`, `assert_error_bag` and `assert_location`, for a `409` that sends the browser to another URL with a full page load. When an action makes several requests, such as a form post and the page it redirects to, `inertia_visits` returns them all.
+After a partial reload, `inertia_visit().page()` is the server's answer, with only the props it reloaded, while `inertia()` is the client's page with them merged in. A visit's assertions are `assert_status`, `assert_partial`, `assert_partial_except`, `assert_reset`, `assert_error_bag` and `assert_location`, for a `409` that sends the browser to another URL with a full page load. When an action makes several requests, such as a form post and a partial reload its page starts, `inertia_visits` returns them all. A request the server redirected is one visit: its `method()` is the request the page made, such as `POST`, and its `url()` and `page()` are the server's final answer.
 
 <a name="configuring-the-browser"></a>
 ## Configuring the Browser

@@ -257,3 +257,26 @@ async fn nth_counts_only_visible_elements(app: Application) {
         .click(text("Docs").nth(1))
         .assert_see("Second docs");
 }
+
+#[laravel::test(browser, app = app)]
+async fn files_attach_to_inputs_found_as_fields(app: Application) {
+    let page = app.visit("/form.html");
+    page.attach("Photo", "notes.txt");
+
+    let name: String = page.script("document.querySelector('[aria-label=Photo]').files[0].name");
+    assert_eq!(name, "notes.txt");
+}
+
+#[laravel::test(browser, app = app)]
+async fn targets_can_require_several_contents(app: Application) {
+    // Both cards have a "Name" field: only one has both it and the Billing heading.
+    let billing = css("section").has(role("heading", "Billing")).has(text("Name"));
+    let page = app.visit("/elements.html");
+    page.within(billing.clone()).fill("Name", "Taylor");
+    page.assert_value(css("#billing-name"), "Taylor");
+
+    assert_eq!(
+        billing.to_string(),
+        r#"css("section").has(role("heading", "Billing")).has(text("Name"))"#
+    );
+}

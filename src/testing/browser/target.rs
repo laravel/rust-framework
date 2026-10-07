@@ -21,9 +21,14 @@ pub struct Target(Value);
 
 impl Target {
     /// Only elements containing another: `css("li").has(text("Taylor"))`.
+    /// Elements must contain each, when it's called more than once.
     #[must_use]
     pub fn has(mut self, inner: impl Into<Target>) -> Self {
-        self.0["has"] = inner.into().0;
+        let inner = inner.into().0;
+        match self.0.get_mut("has") {
+            Some(Value::Array(all)) => all.push(inner),
+            _ => self.0["has"] = Value::Array(vec![inner]),
+        }
         self
     }
 
@@ -73,7 +78,7 @@ impl fmt::Display for Target {
             let function = if kind == "testId" { "test_id" } else { kind };
             write!(formatter, "{function}({value:?})")?;
         }
-        if let Some(inner) = self.0.get("has") {
+        for inner in self.0.get("has").and_then(Value::as_array).into_iter().flatten() {
             write!(formatter, ".has({})", Self(inner.clone()))?;
         }
         if let Some(index) = self.0.get("nth") {

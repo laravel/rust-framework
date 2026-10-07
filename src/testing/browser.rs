@@ -283,19 +283,31 @@ fn check_vite(config: &Config) {
     }
 }
 
-/// What a test returns when it's skipped.
+/// What a browser test returns: `()`, or a `Result` that fails it with `Err`.
 #[doc(hidden)]
-pub trait __Skipped {
+pub trait __Outcome {
+    /// What the test returns when it's skipped.
     fn skipped() -> Self;
+
+    /// Whether the test failed by what it returned.
+    fn failed(&self) -> bool;
 }
 
-impl __Skipped for () {
+impl __Outcome for () {
     fn skipped() -> Self {}
+
+    fn failed(&self) -> bool {
+        false
+    }
 }
 
-impl<E> __Skipped for Result<(), E> {
+impl<E> __Outcome for Result<(), E> {
     fn skipped() -> Self {
         Ok(())
+    }
+
+    fn failed(&self) -> bool {
+        self.is_err()
     }
 }
 
@@ -309,7 +321,7 @@ impl<E> __Skipped for Result<(), E> {
 #[track_caller]
 pub fn __run<T, F>(name: &'static str, create: impl FnOnce() -> Application, test: impl FnOnce(Application) -> F) -> T
 where
-    T: __Skipped,
+    T: __Outcome,
     F: Future<Output = T>,
 {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("browser tests can listen on 127.0.0.1");
@@ -374,8 +386,9 @@ where
     }));
     // Requests still running, such as an open event stream, are cut off.
     runtime.shutdown_timeout(SHUTDOWN_TIMEOUT);
-    // The test's pages are closed, so their traces are saved.
-    artifacts.finish(result.is_err());
+    // The test's pages are closed, so their traces are saved. A test fails by
+    // panicking, or by returning an error.
+    artifacts.finish(result.as_ref().map_or(true, __Outcome::failed));
     result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 

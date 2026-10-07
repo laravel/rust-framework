@@ -209,16 +209,21 @@ function observe(entry, { type, page }) {
     }
 }
 
-// Keep the server's answer to an Inertia request: the last of any redirects.
+// Keep the server's answer to an Inertia request: the last of any redirects,
+// with the method of the request the page made, such as a form's `POST`.
 function record(entry, response) {
     const request = response.request();
     const headers = request.headers();
     if (!headers['x-inertia'] || (response.status() >= 300 && response.status() < 400)) {
         return;
     }
+    let made = request;
+    while (made.redirectedFrom()) {
+        made = made.redirectedFrom();
+    }
     entry.visits.push(
         (async () => ({
-            method: request.method(),
+            method: made.method(),
             url: response.url(),
             status: response.status(),
             request: Object.fromEntries(Object.entries(headers).filter(([name]) => name.startsWith('x-inertia'))),
@@ -263,9 +268,9 @@ function strategies(root, target, purpose) {
         if (purpose !== 'file') {
             locator = locator.filter({ visible: true });
         }
-        if (target.has !== undefined) {
+        for (const has of target.has ?? []) {
             // Built from the page, as Playwright requires, and matched inside each element.
-            const inner = strategies(typeof root.page === 'function' ? root.page() : root, target.has, 'content');
+            const inner = strategies(typeof root.page === 'function' ? root.page() : root, has, 'content');
             locator = locator.filter({ has: inner.map(([, locator]) => locator).reduce((all, locator) => all.or(locator)) });
             description += ` containing ${inner[0][0]}`;
         }
@@ -312,6 +317,7 @@ function guessed(root, name, purpose) {
     const byText = [`the text ${quoted(name)}`, root.getByText(name, { exact: true })];
     switch (purpose) {
         case 'field':
+        case 'file':
             return [
                 [`the field labelled ${quoted(name)}`, root.getByLabel(name, { exact: true })],
                 ...byAttributes,
@@ -349,7 +355,7 @@ function hint(target) {
     if (target.guess !== undefined && isCss(target.guess)) {
         return `. The name was read as CSS: use \`text(${quoted(target.guess)})\` to find it by its text`;
     }
-    return target.has ? hint(target.has) : '';
+    return (target.has ?? []).map(hint).find(Boolean) ?? '';
 }
 
 const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
@@ -535,9 +541,11 @@ const operations = {
                 route.fulfill({ status: 200, contentType: fake.contentType, body: fake.body, headers: { 'access-control-allow-origin': '*' } }),
             );
         }
-        await context.exposeBinding('__laravelInertia', ({ page }, event) => {
+        // Only the page's own document is its Inertia app: an iframe runs the
+        // init script too, and would otherwise reset the page's state.
+        await context.exposeBinding('__laravelInertia', ({ page, frame }, event) => {
             const entry = entries.get(page);
-            if (entry) {
+            if (entry && frame === page.mainFrame()) {
                 observe(entry, event);
             }
         });
@@ -705,7 +713,11 @@ const operations = {
         const settled = await eventually(async () => {
             const visits = await Promise.all(since());
             const last = visits.at(-1);
-            return { ok: last !== undefined && (current.inertia.inFlight === 0 || last.status === 409) };
+            // A 409 with a location sends the browser away with a full page
+            // load, so no client-side visit will finish. Any other 409, such
+            // as a redirect to a fragment, is followed by a visit.
+            const leaving = last?.status === 409 && last.response['x-inertia-location'] !== undefined;
+            return { ok: last !== undefined && (current.inertia.inFlight === 0 || leaving) };
         }, timeout);
         if (!settled.ok) {
             throw new Failure(

@@ -60,7 +60,8 @@ impl Page {
     }
 
     /// Every Inertia request the last action made, in order, such as a form
-    /// post and the page it redirected to.
+    /// post and a partial reload its page starts. A request the server
+    /// redirected is one visit, with the server's final answer.
     #[track_caller]
     pub fn inertia_visits(&self) -> Vec<InertiaVisit> {
         self.read("visits", json!({}))
@@ -83,7 +84,8 @@ pub struct InertiaVisit {
 }
 
 impl InertiaVisit {
-    /// The request's method, such as `GET`.
+    /// The method of the request the page made, such as `POST` for a form,
+    /// even when the server redirected it.
     pub fn method(&self) -> &str {
         &self.method
     }

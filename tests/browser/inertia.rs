@@ -2,7 +2,7 @@
 //! the Kitchen Sink port and the skeleton test the real one.
 
 use laravel::Application;
-use laravel::testing::browser::{VisitsPages, text};
+use laravel::testing::browser::{VisitsPages, css, text};
 
 use super::{app, failure, impatient};
 
@@ -89,4 +89,37 @@ async fn messages_name_the_step_as_the_test_wrote_it(app: Application) {
         message.contains(r#"radio "size" "large" started no Inertia visit"#),
         "{message}"
     );
+}
+
+#[laravel::test(browser, app = app)]
+async fn a_redirected_post_is_one_visit_with_the_posts_method(app: Application) {
+    let page = app.visit("/inertia.html");
+    page.press("Save stats").assert_see("Stats: 2");
+
+    let visits = page.inertia_visits();
+    assert_eq!(visits.len(), 1);
+    assert_eq!(visits[0].method(), "POST");
+    assert!(visits[0].url().ends_with("/dashboard"), "{}", visits[0].url());
+    visits[0].page().equals("stats", 2);
+}
+
+#[laravel::test(browser, app = app)]
+async fn a_redirect_to_a_fragment_is_followed_by_its_visit(app: Application) {
+    let page = app.visit("/inertia.html");
+    page.press("Comment");
+
+    // The 409 is followed by a visit, which `inertia_visit` waits for.
+    let visit = page.inertia_visit();
+    assert_eq!(visit.method(), "GET");
+    visit.page().equals("stats", 2);
+}
+
+#[laravel::test(browser, app = app)]
+async fn frames_leave_the_pages_inertia_app_alone(app: Application) {
+    let page = app.visit("/inertia.html");
+    page.press("Add a frame").assert_visible(css("iframe"));
+    // Time for the frame's document to load, which used to reset the page's state.
+    page.script::<()>("new Promise((resolve) => setTimeout(resolve, 200))");
+
+    page.inertia().component("Dashboard");
 }

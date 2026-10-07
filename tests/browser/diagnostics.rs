@@ -203,6 +203,20 @@ fn tests_run_in_the_applications_scope() {
     assert!(outcome == Outcome::Passed || outcome == Outcome::Skipped, "{outcome:?}");
 }
 
+#[test]
+fn tests_failing_with_an_error_keep_their_trace() {
+    let returned = __run("diagnostics::err_result", app, |app| async move {
+        app.visit("/elements.html").assert_see("Apples");
+        Err::<(), _>("the order wasn't saved")
+    });
+    // Skipped without Playwright, as `Ok`.
+    if returned.is_ok() {
+        return;
+    }
+
+    assert!(artifacts("diagnostics::err_result").join("trace-1.zip").is_file());
+}
+
 #[laravel::test(browser, app = app)]
 async fn pausing_needs_the_browsers_window(app: Application) {
     let message = failure(|| {

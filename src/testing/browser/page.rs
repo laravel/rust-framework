@@ -56,15 +56,16 @@ struct Tab {
     id: OnceLock<u64>,
     /// Whether a failure's screenshot was taken.
     captured: AtomicBool,
+    /// The application's time the window's clock was last set to, in
+    /// milliseconds since the epoch, or `None` for the system's. Shared by
+    /// the window's tabs, as the clock is.
+    clock: Arc<Mutex<Option<u64>>>,
 }
 
 #[derive(Debug, Default, Clone)]
 struct Settings {
     /// Where the window's trace is saved as it closes.
     trace: Option<PathBuf>,
-    /// The application's time the window's clock was last set to, in
-    /// milliseconds since the epoch, or `None` for the system's.
-    time: Option<u64>,
     /// Where the first step goes.
     url: String,
     /// The browser window's, for the helper.
@@ -86,6 +87,7 @@ impl Page {
                 settings: Mutex::new(settings),
                 id: OnceLock::new(),
                 captured: AtomicBool::new(false),
+                clock: Arc::default(),
             }),
             scope: Vec::new(),
         }
@@ -224,6 +226,7 @@ impl Page {
             settings: Mutex::new(settings),
             id: OnceLock::from(id.as_u64().expect("the helper numbers pages")),
             captured: AtomicBool::new(false),
+            clock: Arc::clone(&self.tab.clock),
         };
         let page = Self {
             tab: Arc::new(tab),
@@ -727,10 +730,10 @@ impl Page {
         let test = &self.tab.test;
         let trace = test.artifacts.trace();
         let time = test.stopped_at();
+        *self.tab.clock.lock().unwrap_or_else(PoisonError::into_inner) = time;
         let (url, options) = {
             let mut settings = self.tab.settings();
             settings.trace.clone_from(&trace);
-            settings.time = time;
             (settings.url.clone(), settings.options.clone())
         };
         let opened = test.driver.call(
@@ -779,11 +782,11 @@ impl Page {
         let test = &self.tab.test;
         let time = test.stopped_at();
         {
-            let mut settings = self.tab.settings();
-            if settings.time == time {
+            let mut clock = self.tab.clock.lock().unwrap_or_else(PoisonError::into_inner);
+            if *clock == time {
                 return;
             }
-            settings.time = time;
+            *clock = time;
         }
         if let Err(failure) = test.driver.call("clock", json!({ "page": id, "time": time }), GRACE) {
             self.fail(failure.message());
