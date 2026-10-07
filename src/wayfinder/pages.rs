@@ -205,7 +205,13 @@ impl Record {
         let mut inline = |object: &DataType| -> anyhow::Result<String> {
             let (rendered, references) = collect_references(|| primitives::inline(&typescript, &types, object));
             queue.extend(references);
-            Ok(typescript_text(&rendered?))
+            let rendered = rendered?;
+            // `specta`'s empty object type would make every shared prop `never`
+            // in the page's `SharedProps & {..}`.
+            if rendered == "Record<string, never>" {
+                return Ok("{}".to_owned());
+            }
+            Ok(typescript_text(&rendered))
         };
         let props = inline(&props)?;
         let shared = inline(&shared)?;

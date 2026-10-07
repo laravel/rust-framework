@@ -78,6 +78,10 @@ mod orders {
         inertia.render("Orders/Show", props! { "order" => order(), "editing" => true })
     }
 
+    pub async fn dashboard(inertia: Inertia) -> Response {
+        inertia.render("Dashboard", props! {})
+    }
+
     pub async fn two_factor(inertia: Inertia) -> Response {
         inertia.render("settings/two-factor", props! { "enabled" => false })
     }
@@ -130,6 +134,7 @@ fn routes(route: &mut Router) {
     route.get("/orders/1", orders::show);
     route.get("/orders/1/edit", orders::edit);
     route.get("/settings/two-factor", orders::two_factor);
+    route.get("/dashboard", orders::dashboard);
 }
 
 fn types(base_path: &Path) -> Option<String> {
@@ -137,7 +142,7 @@ fn types(base_path: &Path) -> Option<String> {
 }
 
 async fn visit_every_page(app: &Application) {
-    for uri in ["/orders/1", "/orders/1/edit", "/settings/two-factor"] {
+    for uri in ["/orders/1", "/orders/1/edit", "/settings/two-factor", "/dashboard"] {
         app.get(uri).await.assert_ok();
     }
 }
@@ -157,6 +162,10 @@ declare global {
                 user: page_types.models.User | null,
             },
         };
+
+        namespace Pages {
+            export type Dashboard = Inertia.SharedProps & {};
+        }
 
         namespace Pages.Orders {
             export type Show = Inertia.SharedProps & ({
@@ -260,6 +269,7 @@ const id: number = show.order.id;
 const status: 'pending' | 'shipped' = show.order.status;
 const note: string | null | undefined = show.order.note;
 const enabled: boolean = ({} as Inertia.Pages.Settings.TwoFactor).enabled;
+const dashboard: Inertia.Pages.Dashboard = { appName: 'Laravel', auth: { user: null } };
 if ('items' in show) {
     // @ts-expect-error deferred props are missing from the first render
     const sku: string = show.items[0].sku;
@@ -274,7 +284,7 @@ show.order.total_price;
 // @ts-expect-error a page that never rendered
 declare const unknown: Inertia.Pages.Orders.Index;
 
-export { enabled, id, name, note, status, user, wrong };
+export { dashboard, enabled, id, name, note, status, user, wrong };
 ",
     )
     .unwrap();
