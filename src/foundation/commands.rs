@@ -41,7 +41,7 @@ impl Serve {
             console.error("The serve command requires the application's binary. Use HTTP requests to test the application in-process.")?;
             return Ok(1);
         }
-        if app.config().wayfinder.generate_on_serve && app.config().app.debug {
+        if app.config().wayfinder.generate && app.config().app.debug {
             generate_route_actions(app, console)?;
         }
         let host = self.host.unwrap_or_else(|| app.config().server.host.clone());
@@ -112,7 +112,8 @@ impl WayfinderGenerate {
             }
             None => config.app.resource_path("js"),
         };
-        let output = crate::wayfinder::render(&app.route_table());
+        let output =
+            wayfinder(app).map_err(|error| anyhow::Error::new(error).context("Failed to read the page types"))?;
         for warning in &output.warnings {
             console.warn(warning)?;
         }
@@ -150,7 +151,10 @@ impl WayfinderGenerate {
 /// being served. A failure is reported without stopping the server.
 fn generate_route_actions(app: &Application, console: &mut Console) -> std::io::Result<()> {
     let config = app.config();
-    let output = crate::wayfinder::render(&app.route_table());
+    let output = match wayfinder(app) {
+        Ok(output) => output,
+        Err(error) => return console.warn(format!("The page types couldn't be read: {error}")),
+    };
     for warning in &output.warnings {
         console.warn(warning)?;
     }
@@ -162,6 +166,23 @@ fn generate_route_actions(app: &Application, console: &mut Console) -> std::io::
         Ok(_) => Ok(()),
         Err(error) => console.warn(format!("The route actions couldn't be written: {error}")),
     }
+}
+
+/// Everything Wayfinder generates: the route actions, and the types of the
+/// pages that have rendered.
+#[cfg_attr(
+    not(feature = "inertia"),
+    expect(clippy::unnecessary_wraps, reason = "reading page types can fail")
+)]
+fn wayfinder(app: &Application) -> std::io::Result<crate::wayfinder::Output> {
+    let routes = app.route_table();
+    #[cfg_attr(not(feature = "inertia"), expect(unused_mut, reason = "page types need Inertia"))]
+    let mut output = crate::wayfinder::render(&routes);
+    #[cfg(feature = "inertia")]
+    if let Some(types) = crate::wayfinder::pages::render(app.config(), &routes)? {
+        output.files.insert(crate::wayfinder::pages::TYPES.into(), types);
+    }
+    Ok(output)
 }
 
 /// A path relative to the application, for messages.

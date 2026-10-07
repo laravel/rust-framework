@@ -371,7 +371,12 @@ fn config<T: Middleware>(middleware: &T, root_view: AppRootView<T>, request: &Re
     let settings = request.shared_config();
     let vite = crate::view::assets(&settings);
 
-    let config = Config::new().root_view(root_view);
+    let mut config = Config::new().root_view(root_view);
+    if settings.wayfinder.generate && settings.app.debug {
+        let handler = request.current_route().map(|route| route.handler().to_owned());
+        let recorder = crate::wayfinder::pages::Recorder::new(&settings, handler);
+        config = config.observe_pages(move |page| recorder.record(page));
+    }
 
     let config = match middleware.version() {
         Some(version) => config.version(version),

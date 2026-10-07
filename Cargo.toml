@@ -15,7 +15,7 @@ name = "laravel"
 [features]
 default = ["inertia", "minijinja"]
 ## First-party Inertia support: `laravel::inertia`.
-inertia = ["dep:inertia-omega"]
+inertia = ["dep:inertia-omega", "dep:specta", "dep:specta-serde", "dep:specta-typescript", "dep:specta-util"]
 ## The built-in view engine: MiniJinja, for `.html` views in Jinja's syntax.
 minijinja = ["dep:minijinja"]
 
@@ -45,7 +45,7 @@ http-body-util = "0.1"
 idna = "1"
 indexmap = { version = "2", features = ["serde"] }
 infer = "0.19"
-inertia-omega = { path = "../inertia-omega", default-features = false, features = ["axum", "ssr"], optional = true }
+inertia-omega = { path = "../inertia-omega", default-features = false, features = ["axum", "ssr", "specta"], optional = true }
 inventory = "0.3"
 ipnet = "2"
 jiff = { version = "0.2.37", features = ["serde", "tzdb-bundle-always"] }
@@ -64,6 +64,11 @@ serde_urlencoded = "0.7"
 sha1 = "0.11"
 sha2 = "0.11"
 shlex = "2"
+# Pinned: specta 2 is still a release candidate, and its releases break.
+specta = { version = "=2.0.0-rc.25", features = ["derive", "indexmap", "jiff", "serde_json", "ulid", "url", "uuid"], optional = true }
+specta-serde = { version = "=0.0.12", optional = true }
+specta-typescript = { version = "=0.0.12", optional = true }
+specta-util = { version = "=0.0.12", optional = true }
 subtle = "2"
 tempfile = "3"
 thiserror = "2"

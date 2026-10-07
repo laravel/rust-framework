@@ -25,4 +25,10 @@ pub use crate::http::{
 pub use crate::inertia::{Inertia, props};
 pub use crate::routing::{Params, Router};
 pub use crate::session::Session;
+#[cfg(feature = "inertia")]
+pub use crate::typescript::Type;
+// What `#[derive(Type)]` refers to.
+#[cfg(feature = "inertia")]
+#[doc(hidden)]
+pub use crate::typescript::specta;
 pub use crate::view::{Html, View, data, view};

@@ -64,6 +64,8 @@ pub mod session;
 pub mod stream;
 pub mod testing;
 mod type_map;
+#[cfg(feature = "inertia")]
+pub mod typescript;
 pub mod url;
 pub mod validation;
 pub mod view;
