@@ -188,10 +188,11 @@ async fn tabs_share_storage_but_visits_dont(app: Application) {
     app.visit("/storage.html").assert_see("Theme: none");
 }
 
-/// An application whose steps wait one second, to time a failure.
+/// An application whose steps wait two seconds, to time a failure: one
+/// deadline takes about two seconds, and two would take nearly four.
 fn patient() -> Application {
     configure()
-        .with_config(|config, _| config.browser.timeout = Duration::from_secs(1))
+        .with_config(|config, _| config.browser.timeout = Duration::from_secs(2))
         .create()
 }
 
@@ -200,22 +201,18 @@ async fn scoped_assertions_wait_once(app: Application) {
     let page = app.visit("/late.html");
     page.assert_see("Waiting");
 
-    // The scope appears after 950ms; the text never does.
+    // The scope appears after 1.9s; the text never does.
     let started = Instant::now();
     let message = failure(|| {
         page.within(css("#late")).assert_see("Never");
     });
 
     assert!(
-        message.contains(r##"expected to see "Never" within css("#late"), but it didn't appear within 1s."##),
+        message.contains(r##"expected to see "Never" within css("#late"), but it didn't appear within 2s."##),
         "{message}"
     );
     // Finding the scope and the assertion share one deadline.
-    assert!(
-        started.elapsed() < Duration::from_millis(1500),
-        "{:?}",
-        started.elapsed()
-    );
+    assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
 }
 
 #[laravel::test(browser, app = impatient)]
@@ -310,11 +307,7 @@ async fn steps_share_one_deadline(app: Application) {
         message.contains(r#"No visible element matches a button or link named "Missing""#),
         "{message}"
     );
-    assert!(
-        started.elapsed() < Duration::from_millis(1700),
-        "{:?}",
-        started.elapsed()
-    );
+    assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
 }
 
 #[laravel::test(browser, app = impatient)]
