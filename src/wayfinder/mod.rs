@@ -112,22 +112,24 @@ pub(crate) fn render(routes: &RouteTable) -> Output {
     for (module, mut module_actions) in modules {
         module_actions.sort_by(|a, b| a.function.cmp(&b.function));
 
-        // Two functions whose names are the same in camelCase, such as
-        // `show_user` and `showUser`, can't both be exported.
-        let mut names: BTreeMap<String, Vec<&Action>> = BTreeMap::new();
+        // Two functions exported under the same name can't both be: `show_user`
+        // and `showUser`, or `delete` and `delete_method`, which reserved
+        // words' suffix makes `deleteMethod` too.
+        let mut names: BTreeMap<String, Vec<(String, &Action)>> = BTreeMap::new();
         for action in &module_actions {
-            names.entry(camel_case(&action.function)).or_default().push(action);
+            let name = camel_case(&action.function);
+            names.entry(export_name(&name)).or_default().push((name, action));
         }
         let mut exported = Vec::new();
         for (name, colliding) in names {
-            if let [action] = colliding.as_slice() {
-                exported.push((name, *action));
+            if let [(camel, action)] = colliding.as_slice() {
+                exported.push((camel.clone(), *action));
             } else {
                 warnings.push(format!(
                     "{} share the TypeScript name `{name}`, so none of them has an action",
                     colliding
                         .iter()
-                        .map(|action| format!("`{}`", action.handler))
+                        .map(|(_, action)| format!("`{}`", action.handler))
                         .collect::<Vec<_>>()
                         .join(" and ")
                 ));

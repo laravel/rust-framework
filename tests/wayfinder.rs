@@ -42,6 +42,9 @@ mod pages {
     pub async fn show_user() {}
     #[expect(non_snake_case, reason = "collides with `show_user` in camelCase")]
     pub async fn showUser() {}
+    pub async fn delete() {}
+    /// Collides with `delete`, which is exported as `deleteMethod`.
+    pub async fn delete_method() {}
 }
 
 fn routes(route: &mut Router) {
@@ -60,6 +63,8 @@ fn routes(route: &mut Router) {
     route.get("/two", pages::shared);
     route.get("/show-user", pages::show_user);
     route.get("/show-user-again", pages::showUser);
+    route.get("/pages/delete", pages::delete);
+    route.get("/pages/delete-method", pages::delete_method);
     route.get("/closure", || async { "closure" });
     route.redirect("/old", "/users");
     route.fallback(|| async { laravel::abort(404) });
@@ -103,6 +108,9 @@ async fn actions_are_generated_for_each_handler_module() {
         .assert_error_output_contains("`wayfinder::pages::shared` handles more than one route")
         .assert_error_output_contains(
             "`wayfinder::pages::showUser` and `wayfinder::pages::show_user` share the TypeScript name `showUser`",
+        )
+        .assert_error_output_contains(
+            "`wayfinder::pages::delete` and `wayfinder::pages::delete_method` share the TypeScript name `deleteMethod`",
         );
 
     let js = dir.path().join("resources/js");
