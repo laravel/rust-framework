@@ -12,6 +12,14 @@
     - [Request IDs](#request-ids)
     - [Adding Context](#adding-context)
 - [Errors and Panics](#errors-and-panics)
+- [Laravel Cloud](#laravel-cloud)
+    - [The Log Socket](#the-log-socket)
+    - [Log Lines](#cloud-log-lines)
+    - [Request IDs](#cloud-request-ids)
+    - [Exceptions](#cloud-exceptions)
+    - [Levels](#cloud-levels)
+    - [Large Records](#cloud-large-records)
+    - [Output Outside the Logger](#output-outside-the-logger)
 - [Sending Logs Elsewhere](#sending-logs-elsewhere)
     - [Sentry](#sentry)
     - [From Packages](#from-packages)
@@ -20,7 +28,7 @@
 <a name="introduction"></a>
 ## Introduction
 
-Logs help you follow requests and diagnose failures. Laravel Omega writes them to standard error, daily files, or both, with text and JSON formats.
+Logs help you follow requests and diagnose failures. Laravel Omega writes them to standard error, daily files, [Laravel Cloud](#laravel-cloud) or any mix, in a format for reading while you develop, or for log aggregators to index.
 
 Laravel Omega logs with [`tracing`](https://docs.rs/tracing), a logging and diagnostics library for async Rust. That means there's nothing new to learn if you've used it, and every crate in your application that logs with `tracing` (Laravel Omega, your packages, your database driver) writes to the same place, in the same format.
 
@@ -32,11 +40,12 @@ Logging is configured by the `logging` section of your [configuration](configura
 | Field | Variable | Default |
 | --- | --- | --- |
 | `level` | `RUST_LOG`, or else `LOG_LEVEL` | `info` |
-| `format` | `LOG_FORMAT` | `text` |
-| `channels` | `LOG_CHANNEL`, such as `stderr,daily` | `stderr` |
-| a channel's level | `LOG_DAILY_LEVEL`, `LOG_STDERR_LEVEL`, `LOG_STDOUT_LEVEL` | `level` |
+| `format` | `LOG_FORMAT` | `pretty`, or `cloud` on [Laravel Cloud](#laravel-cloud) |
+| `channels` | `LOG_CHANNEL`, such as `stderr,daily` | `stderr`, or `cloud` on Laravel Cloud |
+| a channel's level | `LOG_DAILY_LEVEL`, `LOG_STDERR_LEVEL`, `LOG_STDOUT_LEVEL`, `LOG_CLOUD_LEVEL` | `level` |
 | `path` | | `storage/logs` |
 | `days` | `LOG_DAILY_DAYS` | `14` |
+| `cloud_socket` | `LARAVEL_CLOUD_LOG_SOCKET` | `unix:///tmp/cloud-init.sock` |
 
 <a name="log-levels"></a>
 ### Log Levels
@@ -54,7 +63,26 @@ Rust developers often reach for `RUST_LOG` out of habit, so it works too, and wi
 <a name="formats"></a>
 ### Formats
 
-The `text` format writes one readable line per message, for people. In production, you'll likely want `json`, which writes one JSON object per line, for log aggregators to index:
+| Format | Writes |
+| --- | --- |
+| `pretty` | One short line per message, for developing. The default. |
+| `text` | One line per message, as `tracing` writes it. |
+| `json` | One JSON object per line, for log aggregators to index. |
+| `cloud` | One line of [Laravel Cloud](#laravel-cloud)'s JSON per message. The default on Cloud. |
+
+The `pretty` line starts with the time, in your local time zone (or UTC where the system has none), then the level, the message, its fields, and a tag for the request it was logged in. A failure gets lines of its own, with the errors that caused it:
+
+```text
+14:03:07 INFO    Looking up the user  user_id=42  [7f3a9c21 GET /users/1 route=/users/{user}]
+14:03:08 ERROR   error reported
+    std::io::error::Error: No such file or directory (os error 2)
+      at src/http/handlers/reports.rs:42:31
+    Caused by: the disk is full
+```
+
+Colors are only used when the channel writes to a terminal and the `NO_COLOR` environment variable is unset or empty. That goes for the `text` format too. Control characters in a message or a field, such as an escape sequence, are written escaped, so a logged value can't drive your terminal.
+
+In production, you'll likely want `json`, or `cloud` when you deploy to Laravel Cloud:
 
 ```ini
 LOG_FORMAT=json
@@ -70,6 +98,7 @@ Channels decide where log lines are written:
 | `stderr` | Standard error, where process managers and containers collect logs. The default. |
 | `stdout` | Standard output. |
 | `daily` | A file per day in `storage/logs`, such as `laravel.2026-10-04.log`, keeping the last `LOG_DAILY_DAYS` days. |
+| `cloud` | [Laravel Cloud](#laravel-cloud)'s log socket. |
 
 To write to more than one, list them. Every line goes to every channel, like PHP Laravel's `stack` channel. A new application writes to both your terminal and a daily file:
 
@@ -77,7 +106,7 @@ To write to more than one, list them. Every line goes to every channel, like PHP
 LOG_CHANNEL=stderr,daily
 ```
 
-Output is written on a background thread; formatting and queueing still happen where the event is logged.
+Output is written on a background thread; formatting and queueing still happen where the event is logged. The `cloud` channel is the exception: it [writes where the event is logged](#the-log-socket).
 
 <a name="channel-levels-and-formats"></a>
 ### Channel Levels and Formats
@@ -145,6 +174,12 @@ tracing::warn!(%user.email, ?retries, "The welcome email bounced");
 Every request runs inside a `request` span with its ID, method and path, and its route once one matches. Every message written while handling the request carries them automatically, including messages from your own code and from packages, with nothing for you to pass along:
 
 ```text
+14:03:07 INFO    Looking up the user  [4bf92f35 GET /users/1 route=/users/{user}]
+```
+
+The `pretty` tag shortens the ID to its first eight characters. The `text` format writes the span as `tracing` does, in full:
+
+```text
 INFO request{id=4bf92f3577b34da6a3ce929d0e0e4736 method=GET path=/users/1 route=/users/{user}}: app::users: Looking up the user
 ```
 
@@ -187,7 +222,11 @@ impl Middleware for IdentifyTenant {
 }
 ```
 
-In the `text` format, the values follow the message's own fields, and in `json`, they're the line's `context` object:
+In the `pretty` and `text` formats, the values follow the message's own fields, and in `json` and `cloud`, they're the line's `context` object:
+
+```text
+14:03:07 INFO    Order placed  order_id=1042 tenant=acme  [4bf92f35 POST /orders route=/orders]
+```
 
 ```text
 INFO request{id=4bf92f… method=POST path=/orders route=/orders}: app::orders: Order placed order_id=1042 tenant="acme"
@@ -222,12 +261,138 @@ The values belong to the request, and are gone when it ends; work in [`Applicati
 <a name="errors-and-panics"></a>
 ## Errors and Panics
 
-Failures your handlers return are logged by the [error handler](errors.md), with their type, where they were made and the errors that caused them, and with the request's context like every other message. A handler that panics is logged with the file and line it panicked at:
+Failures your handlers return are logged by the [error handler](errors.md), with their type, where they were made and the errors that caused them, and with the request's context like every other message. A handler that panics is logged with the file and line it panicked at. In the default `pretty` format, a failure looks like this:
+
+```text
+14:03:08 ERROR   error reported  [4bf92f35 GET /reports route=/reports]
+    std::io::error::Error: No such file or directory (os error 2)
+      at src/http/handlers/reports.rs:42:31
+    Caused by: the disk is full
+```
+
+And in the `text` format:
 
 ```text
 ERROR request{id=… method=GET path=/reports}: error reported error=No such file or directory (os error 2) type="std::io::error::Error" location=src/http/handlers/reports.rs:42:31 causes=[]
 ERROR request{id=… method=GET path=/reports}: error reported error=Panic at src/http/handlers/reports.rs:42:9: the disk is full type="laravel::error::Message" causes=[]
 ```
+
+<a name="laravel-cloud"></a>
+## Laravel Cloud
+
+[Laravel Cloud](https://cloud.laravel.com) shows an application's logs in its dashboard, and for lines in the Monolog JSON format PHP Laravel writes, it lists them as your application's own logs, with their level, context and exceptions. Laravel Omega writes that format when it runs on Cloud, with nothing for you to configure.
+
+Cloud sets `LARAVEL_CLOUD=1` in your environment. When it's `1`, the `cloud` channel and the `cloud` format are the defaults, unless `LOG_CHANNEL` or `LOG_FORMAT` says otherwise. Any other value, such as `true`, is not Laravel Cloud. To try the format on your own machine, set them yourself:
+
+```ini
+LOG_CHANNEL=stdout
+LOG_FORMAT=cloud
+```
+
+Cloud's proxy already logs every request, so there's no access log for you to add.
+
+<a name="the-log-socket"></a>
+### The Log Socket
+
+Every process in your container shares one standard output pipe, and when several write large lines at once, the lines can interleave and corrupt each other. So on Cloud, the `cloud` channel writes to a socket instead, where each line stays whole. It's `unix:///tmp/cloud-init.sock` unless `LARAVEL_CLOUD_LOG_SOCKET` says otherwise. It takes a `unix://` path, or a `tcp://host:port` or `host:port` address:
+
+```ini
+LARAVEL_CLOUD_LOG_SOCKET=tcp://127.0.0.1:9000
+```
+
+An address that isn't one writes to standard output. Logging never stops your application. If the socket can't be reached, or a write to it takes longer than two seconds, the line is written to standard output instead, and so is every line for the next five seconds, after which the socket is tried again.
+
+The socket is written where the event is logged, rather than on a background thread, so each line is written whole. The cost is that when the socket's proxy is slow to read, a request that logs can wait for it, for at most the two seconds, before it carries on.
+
+<a name="cloud-log-lines"></a>
+### Log Lines
+
+Each line is a JSON object with the seven keys of a Monolog record:
+
+```json
+{"message":"Order placed","context":{"id":"4bf92f3577b34da6a3ce929d0e0e4736","method":"POST","path":"/orders","cloud_request_id":"a3f1c2d4-5b6e-4f70-8a91-0b2c3d4e5f60","route":"/orders","tenant":"acme","order_id":1042},"level":200,"level_name":"INFO","channel":"production","datetime":"2026-10-07T14:03:07.123456+00:00","extra":{"logger":"app::orders"}}
+```
+
+| Key | Holds |
+| --- | --- |
+| `message` | The message. |
+| `context` | The message's fields, the fields of the spans it was written in, such as the request's ID, method, path and route, and the values added with [`context::add`](#adding-context). |
+| `level`, `level_name` | The [level](#cloud-levels). |
+| `channel` | `APP_ENV`, or else `LARAVEL_CLOUD_ENV_NAME`, or else `local`. |
+| `datetime` | When it was logged, in UTC. |
+| `extra.logger` | The module that logged it, such as `app::orders`. |
+
+When a name is in more than one place, a message's own fields win over the context's values, and those win over the spans'. A task you spawn from a handler keeps the context's values when you run it with `Context::scope`, but the request's own fields belong to its span, which a spawned task doesn't enter. Instrument the task with the request's span too, to keep them, and the Cloud request ID:
+
+```rust
+use laravel::context::Context;
+use tracing::Instrument;
+
+let context = Context::current().expect("handling a request");
+
+tokio::spawn(
+    context
+        .scope(async {
+            tracing::info!("Sending the receipt");
+        })
+        .instrument(tracing::Span::current()),
+);
+```
+
+<a name="cloud-request-ids"></a>
+### Request IDs
+
+Cloud gives every request an ID in its `Cloud-Request-ID` header, which the dashboard uses to gather a request's logs together. Laravel Omega puts it in `context.cloud_request_id` of every line written while handling the request, including those from your packages. It isn't a top-level key.
+
+The header is only trusted on Cloud, and only when it's 1 to 128 letters, digits, `.`, `_`, `:` or `-`. Anywhere else, or when it's anything else, it's ignored. The `X-Request-Id` header is never used for it; that's [your request's own ID](#request-ids). The ID is the platform's, so a field of yours named `cloud_request_id` can't replace it.
+
+<a name="cloud-exceptions"></a>
+### Exceptions
+
+The failures [the error handler](errors.md) logs, and the panics it catches, are one record each, with an `exception` in their context, as Laravel Cloud shows exceptions of a Laravel application:
+
+```json
+{"class":"std::io::error::Error","message":"No such file or directory (os error 2)","code":0,"file":"src/http/handlers/reports.rs:42:31","trace":[],"previous":{"class":"Error","message":"the disk is full","code":0,"file":"","trace":[]}}
+```
+
+The errors that caused the failure are its `previous` chain, nested to a depth of nine. The `trace` of a failure is empty; only a panic outside a request has frames, and only when `RUST_BACKTRACE` is set. An error you log yourself as a field of `&dyn std::error::Error` becomes an `exception` too, with the errors it was caused by:
+
+```rust
+tracing::error!(error = &error as &dyn std::error::Error, "The receipt wasn't sent");
+```
+
+A panic with no request or command to catch it, such as one in a task you spawned, is logged once, as an `Uncaught exception` at `CRITICAL`, with the name of the thread in its context. It replaces the lines Rust's own panic message prints to standard error, which would show up as an entry per line.
+
+<a name="cloud-levels"></a>
+### Levels
+
+`tracing` has fewer levels than Monolog, so they collapse:
+
+| `tracing` | `level` | `level_name` |
+| --- | --- | --- |
+| `TRACE`, `DEBUG` | `100` | `DEBUG` |
+| `INFO` | `200` | `INFO` |
+| `WARN` | `300` | `WARNING` |
+| `ERROR` | `400` | `ERROR` |
+| A panic outside a request | `500` | `CRITICAL` |
+
+There's no source for `NOTICE`, `ALERT` or `EMERGENCY`: `tracing` has no such levels, so the dashboard never shows them.
+
+<a name="cloud-large-records"></a>
+### Large Records
+
+Cloud takes a line of under 256 KiB, so a bigger record is cut down until it fits, rather than being lost. In order, until it fits:
+
+1. Strings in the message and context are cut to 16 KiB, ending in ` [truncated]`, and an exception keeps 20 trace frames and loses its `previous` chain.
+2. The context is replaced by the `exception` and `cloud_request_id`, and a `truncated` note: `context dropped: record exceeded 256 KiB`.
+3. The `truncated` note stands alone, with a shorter message.
+
+Before a line is built, values are also limited to 1,000 items per object or list, nine levels deep, and about a million characters in all. What's beyond is replaced by a note, such as `Over 1000 items (1500 total), aborting normalization`. A value that can't be formatted, or whose `Debug` panics, is written as `[unprintable type]`; it never stops the line from being written.
+
+<a name="output-outside-the-logger"></a>
+### Output Outside the Logger
+
+Only what's logged with `tracing` is written in this format. Anything your code or its dependencies print with `println!` or `eprintln!`, and anything written before the logger starts, stays plain text, and is listed as a plain-text entry in the dashboard, which isn't an application log. Use `tracing` to see it as one.
 
 <a name="sending-logs-elsewhere"></a>
 ## Sending Logs Elsewhere

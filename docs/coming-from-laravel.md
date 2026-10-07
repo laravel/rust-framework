@@ -368,7 +368,7 @@ Laravel Omega isn't a copy of PHP Laravel: it aims to feel like it, with the sam
 | PHP Laravel | Laravel Omega |
 | --- | --- |
 | The default session driver is `database` | `cookie`, since there's no database yet |
-| Logs go to `storage/logs/laravel.log` at `debug` | Logs go to standard error at `info`; `LOG_CHANNEL` lists channels, such as `daily,stderr`, rather than naming a `stack` |
+| Logs go to `storage/logs/laravel.log` at `debug` | Logs go to standard error at `info`, in the `pretty` format; `LOG_CHANNEL` lists channels, such as `daily,stderr`, rather than naming a `stack` |
 | Daily files are named `laravel-2026-10-05.log` | `laravel.2026-10-05.log` |
 | `yes`, `on`, `no` and `off` are just strings | They're booleans, as are `1` and `0` |
 | `APP_NAME=` is an empty string | An empty value is no value, so the default applies |
@@ -416,6 +416,9 @@ Laravel Omega isn't a copy of PHP Laravel: it aims to feel like it, with the sam
 | Time and body size are limited by `php.ini` | Every route has a 30 second timeout (`503`) and a 16 MB body limit (`413`), each configurable per route |
 | HTTP exceptions are never reported, even `abort(500)`; other exceptions always are | Server statuses are reported and client statuses aren't, whatever the error's type |
 | `Context` values are a log record's `extra` | They're a JSON line's `context`, and follow the message's fields in text |
+| Laravel Cloud's request ID is a top-level key of the log record | It's `context.cloud_request_id`, set from the `Cloud-Request-ID` header, and only on Cloud |
+| Monolog has eight levels, from `DEBUG` to `EMERGENCY` | `tracing` has five, so `TRACE` and `DEBUG` are `DEBUG`, and there's no `NOTICE`, `ALERT` or `EMERGENCY` in the [Cloud format](logging.md#cloud-levels) |
+| Each request has its own process, so a slow log socket delays only that request | Requests share a runtime, and the socket is written synchronously: a request that logs waits for a slow socket for up to two seconds, delaying whatever else its thread serves, before it [falls back to standard output](logging.md#the-log-socket) |
 | `Context` has stacks, counters, `remember` and `scope`, and travels with queued jobs | It has `add`, `get`, `has`, `forget`, `all` and hidden twins, for the request or scope; there are no queues yet |
 | An error page's message is the status's ("Not Found"), and `abort(404)` JSON has an empty message | A client error's message is shown on its page, and is "Not Found" in JSON; a server error's is hidden, in JSON too |
 | A `419` reads "Page Expired" | It reads "CSRF token mismatch." |
