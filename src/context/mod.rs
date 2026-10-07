@@ -98,6 +98,7 @@ pub(crate) struct Shared {
     pub(crate) views: Views,
     pub(crate) assets: Arc<crate::routing::assets::Assets>,
     pub(crate) exceptions: Arc<ExceptionHandler>,
+    pub(crate) schedule: crate::schedule::Schedule,
     pub(crate) shutdown: Shutdown,
     pub(crate) clock: Clock,
 }
@@ -370,6 +371,7 @@ impl Shared {
             views: crate::view::ViewConfig::new(&config).build(&config),
             assets: Arc::new(crate::routing::assets::Assets::new(Vec::new(), false)),
             exceptions: Arc::new(ExceptionHandler::new(crate::exceptions::Exceptions::default(), false)),
+            schedule: crate::schedule::Schedule::new(&config),
             shutdown: Shutdown::new(),
             clock: Clock::default(),
             config,

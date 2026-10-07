@@ -30,6 +30,7 @@ use crate::exceptions::{ExceptionHandler, Exceptions, ResponseBoundary};
 use crate::http::MiddlewareConfig;
 use crate::routing::assets::Assets;
 use crate::routing::{Group, RouteFiles, RouteTable, Router, join, table};
+use crate::schedule::Schedule;
 use crate::view::ViewConfig;
 
 /// A Laravel Omega application.
@@ -86,6 +87,7 @@ impl Application {
             routing: Vec::new(),
             exceptions: Vec::new(),
             commands: Vec::new(),
+            schedule: Vec::new(),
             events: Vec::new(),
         }
     }
@@ -183,6 +185,28 @@ impl Application {
         &self.shared.config
     }
 
+    /// The application's [scheduled tasks](crate::schedule), to inspect
+    /// them, as in tests:
+    ///
+    /// ```
+    /// # use laravel::Application;
+    /// let app = Application::configure()
+    ///     .with_env(laravel::config::Env::default())
+    ///     .with_schedule(|schedule, _| {
+    ///         schedule.command("list").hourly();
+    ///     })
+    ///     .create();
+    ///
+    /// assert_eq!(app.schedule().tasks()[0].get_expression(), "0 * * * *");
+    /// ```
+    pub fn schedule(&self) -> &Schedule {
+        &self.shared.schedule
+    }
+
+    pub(crate) fn shared(&self) -> &Arc<Shared> {
+        &self.shared
+    }
+
     /// The application's clock, which tests may stop.
     pub(crate) fn clock(&self) -> &Clock {
         &self.shared.clock
@@ -233,6 +257,7 @@ type ExceptionsFile = Box<dyn FnOnce(&mut Exceptions, &Config)>;
 type ViewsFile = Box<dyn FnOnce(&mut ViewConfig, &Config)>;
 type EventsFile = Box<dyn FnOnce(&mut Dispatcher, &Config)>;
 type CommandsFile = Box<dyn FnOnce(&mut Commands, &Config)>;
+type ScheduleFile = Box<dyn FnOnce(&mut Schedule, &Config)>;
 
 /// Configures an [`Application`].
 #[must_use = "an application builder does nothing until `.create()` is called"]
@@ -249,6 +274,7 @@ pub struct ApplicationBuilder {
     routing: Vec<RoutingFile>,
     exceptions: Vec<ExceptionsFile>,
     commands: Vec<CommandsFile>,
+    schedule: Vec<ScheduleFile>,
     events: Vec<EventsFile>,
 }
 
@@ -401,6 +427,27 @@ impl ApplicationBuilder {
         self
     }
 
+    /// Schedule tasks, like PHP Laravel's `withSchedule`. Runs after every
+    /// service provider's [`schedule`](ServiceProvider::schedule) hook, once
+    /// every command is registered, with the final config.
+    ///
+    /// ```
+    /// use laravel::Application;
+    ///
+    /// Application::configure()
+    ///     .with_schedule(|schedule, _config| {
+    ///         schedule.command("inspire").hourly();
+    ///         schedule.call(|| async { /* Prune. */ }).daily_at("2:00").name("prune");
+    ///     })
+    ///     # ;
+    /// ```
+    ///
+    /// See [`laravel::schedule`](crate::schedule).
+    pub fn with_schedule(mut self, configure: impl FnOnce(&mut Schedule, &Config) + 'static) -> Self {
+        self.schedule.push(Box::new(configure));
+        self
+    }
+
     /// Build the application, for tests and anywhere a startup failure
     /// may panic. A binary's `main` uses [`ApplicationBuilder::try_create`],
     /// to print the failure instead.
@@ -436,9 +483,10 @@ impl ApplicationBuilder {
     /// # Errors
     ///
     /// Fails when environment variables are invalid for their settings,
-    /// such as `APP_DEBUG=maybe`, when the encryption key is invalid, or
-    /// when routes are invalid, such as two routes for the same method and
-    /// URI. Each lists every problem of its kind.
+    /// such as `APP_DEBUG=maybe`, when the encryption key is invalid, when
+    /// routes are invalid, such as two routes for the same method and URI,
+    /// or when scheduled tasks are, such as one for an unknown command. Each
+    /// lists every problem of its kind.
     pub fn try_create(self) -> Result<Application, StartupError> {
         crate::exceptions::panic::capture_locations();
 
@@ -546,6 +594,15 @@ impl ApplicationBuilder {
         }
         commands.validate().map_err(StartupError::Commands)?;
 
+        let mut schedule = Schedule::new(&config);
+        for provider in providers.iter() {
+            provider.provider.schedule(&mut schedule, &config);
+        }
+        for configure in self.schedule {
+            configure(&mut schedule, &config);
+        }
+        schedule.finish(&commands).map_err(StartupError::Schedule)?;
+
         let handler = Arc::new(ExceptionHandler::new(exceptions, config.app.debug));
         let boundary = ResponseBoundary::new(Arc::clone(&handler));
 
@@ -570,6 +627,7 @@ impl ApplicationBuilder {
             views,
             assets,
             exceptions: handler,
+            schedule,
             shutdown: Shutdown::new(),
             clock: Clock::default(),
         });
@@ -607,6 +665,10 @@ pub enum StartupError {
     /// Routes are invalid, such as two for the same method and URI.
     #[error("The application's routes are invalid:\n  - {}", .0.join("\n  - "))]
     Routes(Vec<String>),
+    /// Scheduled tasks are invalid, such as an unknown command or a time
+    /// that isn't one.
+    #[error("The application's schedule is invalid:\n  - {}", .0.join("\n  - "))]
+    Schedule(Vec<String>),
     /// Two log channels write to the same destination, such as `stderr`.
     #[error("The `{0}` log channel is listed twice: each destination may have one channel")]
     DuplicateLogChannel(&'static str),

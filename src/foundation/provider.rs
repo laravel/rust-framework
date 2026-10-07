@@ -12,6 +12,7 @@ use crate::container::{Container, Registrar};
 use crate::error::Result;
 use crate::exceptions::Exceptions;
 use crate::http::MiddlewareConfig;
+use crate::schedule::Schedule;
 use crate::view::ViewConfig;
 
 /// Adds services, config, routes and middleware to an application: a
@@ -165,6 +166,27 @@ pub trait ServiceProvider: Send + Sync + 'static {
         let _ = (commands, config);
     }
 
+    /// Schedule the package's tasks, after every provider's commands and the
+    /// application's are registered, so scheduled commands can be checked.
+    /// The application's `with_schedule` callbacks run after every provider's.
+    ///
+    /// ```
+    /// use laravel::config::Config;
+    /// use laravel::foundation::ServiceProvider;
+    /// use laravel::schedule::Schedule;
+    ///
+    /// struct BackupServiceProvider;
+    ///
+    /// impl ServiceProvider for BackupServiceProvider {
+    ///     fn schedule(&self, schedule: &mut Schedule, _config: &Config) {
+    ///         schedule.call(|| async { /* Back up. */ }).daily_at("2:00").name("backup");
+    ///     }
+    /// }
+    /// ```
+    fn schedule(&self, schedule: &mut Schedule, config: &Config) {
+        let _ = (schedule, config);
+    }
+
     /// Send log events to more places, such as an error tracker's `tracing`
     /// layer, alongside the configured channels.
     fn logging(&self, logging: &mut LogLayers, config: &Config) {
@@ -215,6 +237,7 @@ pub struct Providers(Vec<Provider>);
 pub(super) fn framework() -> Providers {
     let mut providers = Providers::default();
     providers.add(super::commands::ConsoleServiceProvider);
+    providers.add(crate::schedule::ScheduleServiceProvider);
     providers
 }
 
@@ -320,6 +343,11 @@ mod tests {
             commands.add::<Inspect>();
         }
 
+        fn schedule(&self, schedule: &mut Schedule, config: &Config) {
+            self.configured("schedule", config);
+            schedule.command("inspect").daily();
+        }
+
         fn boot(&self, services: &mut Container) -> Result<()> {
             self.configured("boot", services.config());
             services.resolve_mut::<Origin>().0.push(self.name);
@@ -354,6 +382,7 @@ mod tests {
         let configuring = Arc::clone(&events);
         let registering_listeners = Arc::clone(&events);
         let registering = Arc::clone(&events);
+        let scheduling = Arc::clone(&events);
         let booting = Arc::clone(&events);
         let app = builder
             .with_providers(|providers| {
@@ -376,6 +405,11 @@ mod tests {
             .with_services(move |services| {
                 registering.lock().unwrap().push("application:register".to_owned());
                 services.instance(Origin(vec!["application"]));
+            })
+            .with_schedule(move |schedule, config| {
+                assert_eq!(config.app.name, "final");
+                assert_eq!(schedule.tasks().len(), 3);
+                scheduling.lock().unwrap().push("application:schedule".to_owned());
             })
             .booted(move |services| {
                 booting.lock().unwrap().push("application:boot".to_owned());
@@ -401,13 +435,14 @@ mod tests {
             "logging",
             "exceptions",
             "commands",
+            "schedule",
             "boot",
         ]
         .into_iter()
         .flat_map(|phase| {
             ["first", "second", "package"]
                 .into_iter()
-                .chain(matches!(phase, "config" | "events" | "register" | "boot").then_some("application"))
+                .chain(matches!(phase, "config" | "events" | "register" | "schedule" | "boot").then_some("application"))
                 .map(move |provider| format!("{provider}:{phase}"))
         })
         .collect::<Vec<_>>();
