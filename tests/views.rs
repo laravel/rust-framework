@@ -57,6 +57,23 @@ const INDEX: (&str, &str) = (
 
 const NAV: (&str, &str) = ("resources/views/users/nav.html", "<nav>Users</nav>");
 
+#[test]
+fn view_errors_accept_owned_and_borrowed_messages() {
+    let errors = laravel::validation::InvalidInput::new()
+        .with("email", "Already taken.")
+        .with("email", "Use another address.")
+        .with("name", "Required.");
+    let borrowed = view("form", ()).with_errors(&errors);
+    let owned = view("form", ()).with_errors(errors);
+    let expected = serde_json::json!({
+        "email": ["Already taken.", "Use another address."],
+        "name": ["Required."]
+    });
+
+    assert_eq!(borrowed.data().get("errors"), Some(&expected));
+    assert_eq!(owned.data().get("errors"), Some(&expected));
+}
+
 #[tokio::test]
 async fn views_render_their_data() {
     let root = root(

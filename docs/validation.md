@@ -91,7 +91,7 @@ let user = match request.validate::<NewUser>().await {
         return Ok(Response::new((
             StatusCode::UNPROCESSABLE_ENTITY,
             view("users.create", data! { name => request.string("name") })
-                .with_errors(&errors)
+                .with_errors(errors)
                 .fragment("form"),
         )));
     }

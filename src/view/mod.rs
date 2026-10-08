@@ -178,13 +178,13 @@ impl View {
     ///         Ok(()) => (StatusCode::OK, view("signup.done", ())),
     ///         Err(errors) => (
     ///             StatusCode::UNPROCESSABLE_ENTITY,
-    ///             view("signup.form", data! { email }).with_errors(&errors).fragment("form"),
+    ///             view("signup.form", data! { email }).with_errors(errors).fragment("form"),
     ///         ),
     ///     }
     /// }
     /// ```
-    pub fn with_errors(mut self, errors: &crate::validation::InvalidInput) -> Self {
-        self.data.insert("errors", errors.errors());
+    pub fn with_errors(mut self, errors: impl std::borrow::Borrow<crate::validation::InvalidInput>) -> Self {
+        self.data.insert("errors", errors.borrow().errors());
         self
     }
 
