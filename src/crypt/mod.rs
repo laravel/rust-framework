@@ -75,7 +75,7 @@ pub fn decrypt_string(payload: &str) -> crate::Result<String> {
 ///
 /// Panics outside of the application: see [`Context`](crate::context::Context).
 #[track_caller]
-pub fn encrypt<T: Serialize>(value: &T) -> crate::Result<String> {
+pub fn encrypt<T: Serialize>(value: T) -> crate::Result<String> {
     Ok(Context::expect("laravel::crypt::encrypt()")
         .encrypter()?
         .encrypt(value)?)
@@ -267,8 +267,8 @@ impl Encrypter {
     ///
     /// Fails when the value can't be serialized, or the operating system
     /// can't provide random bytes.
-    pub fn encrypt<T: Serialize>(&self, value: &T) -> Result<String, EncryptError> {
-        let json = serde_json::to_vec(value)?;
+    pub fn encrypt<T: Serialize>(&self, value: T) -> Result<String, EncryptError> {
+        let json = serde_json::to_vec(&value)?;
         self.encrypt_bytes(&json)
     }
 

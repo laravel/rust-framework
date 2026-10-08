@@ -401,18 +401,18 @@ async fn methods_and_limits_survive_domain_dispatch() {
         .assert_header("allow", "DELETE, GET, HEAD, POST");
     app.post("/users")
         .header("host", "admin.example.com")
-        .form(&json!({"_method": "DELETE"}))
+        .form(json!({"_method": "DELETE"}))
         .await
         .assert_ok()
         .assert_see("deleted");
     app.post("/tiny")
         .header("host", "admin.example.com")
-        .form(&json!({"long": "abcdefghijkl"}))
+        .form(json!({"long": "abcdefghijkl"}))
         .await
         .assert_status(413);
     app.post("/tiny/1")
         .header("host", "admin.example.com")
-        .form(&json!({"long": "abcdefghijkl"}))
+        .form(json!({"long": "abcdefghijkl"}))
         .await
         .assert_status(413);
 }
@@ -705,7 +705,7 @@ async fn request_route_helpers_keep_route_parameters_separate_from_input() {
     })
     .create();
     app.post("/users/42")
-        .json(&json!({"account": "submitted", "user": 99}))
+        .json(json!({"account": "submitted", "user": 99}))
         .header("host", "acme.example.com")
         .await
         .assert_ok()

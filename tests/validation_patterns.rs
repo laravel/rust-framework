@@ -138,7 +138,7 @@ async fn json_and_form_text_decode_into_identifier_and_ip_types() {
     let app = app();
     let response = app
         .post("/api/endpoints")
-        .json(&json!({"id": V7.to_uppercase(), "request_id": ULID.to_lowercase(),
+        .json(json!({"id": V7.to_uppercase(), "request_id": ULID.to_lowercase(),
             "address": "2001:0DB8:0000:0000:0000:0000:0000:0001", "ipv4": "192.0.2.1",
             "ipv6": "::FFFF:192.0.2.1", "ids": [V4.to_uppercase()]}))
         .await;
@@ -151,7 +151,7 @@ async fn json_and_form_text_decode_into_identifier_and_ip_types() {
 
     let response = app
         .post("/api/endpoints")
-        .form(&[
+        .form([
             ("account", V7),
             ("request_id", ULID),
             ("ip", " 127.0.0.1 "),
@@ -172,7 +172,7 @@ async fn typed_fields_keep_rule_errors_and_collect_failures_across_fields() {
     let app = app();
     let response = app
         .post("/api/endpoints")
-        .json(&json!({"account": V4,
+        .json(json!({"account": V4,
         "request_id": "8ZZZZZZZZZZZZZZZZZZZZZZZZZ", "ip": "192.168.01.1",
         "ipv4": "::1", "ipv6": "127.0.0.1", "ids": {"7": V7, "9": null}}))
         .await;
@@ -192,7 +192,7 @@ async fn typed_fields_keep_rule_errors_and_collect_failures_across_fields() {
 
     let response = app
         .post("/api/endpoints")
-        .json(&json!({"id": null,
+        .json(json!({"id": null,
         "request_id": null, "address": null}))
         .await;
     response.assert_status(422);
@@ -208,7 +208,7 @@ async fn patterns_validate_json_forms_aliases_nullable_fields_and_sparse_tags() 
     let app = app();
     let response = app
         .post("/api/patterns")
-        .json(&json!({"code": "ABC-1234",
+        .json(json!({"code": "ABC-1234",
         "username": null, "tags": ["é", "東京"]}))
         .await;
     response.assert_ok();
@@ -216,7 +216,7 @@ async fn patterns_validate_json_forms_aliases_nullable_fields_and_sparse_tags() 
 
     let response = app
         .post("/api/patterns")
-        .form(&[
+        .form([
             ("product_code", " ABC-1234 "),
             ("username", "taylor"),
             ("tags[7]", "rust"),
@@ -227,7 +227,7 @@ async fn patterns_validate_json_forms_aliases_nullable_fields_and_sparse_tags() 
 
     let response = app
         .post("/api/patterns")
-        .form(&[
+        .form([
             ("product_code", "ABC-12"),
             ("username", "SuperADMIN"),
             ("tags[7]", "12"),
@@ -250,7 +250,7 @@ async fn patterns_validate_json_forms_aliases_nullable_fields_and_sparse_tags() 
 async fn nested_errors_preserve_original_indices_and_independent_rules() {
     let response = app()
         .post("/api/batch")
-        .json(&json!({
+        .json(json!({
             "endpoints": {"7": {"id": V4, "request_id": ULID, "address": "::1"}},
             "products": {"3": {"product_code": "ABC-1234", "username": "root", "tags": {"9": "42"}},
                 "5": {"code": "broken", "username": "safe"}}
@@ -272,7 +272,7 @@ async fn nested_errors_preserve_original_indices_and_independent_rules() {
 async fn serde_errors_after_string_decoding_keep_aliases_and_list_paths_without_format_rules() {
     let response = app()
         .post("/api/decoded")
-        .json(&json!({"entries": {"7": {
+        .json(json!({"entries": {"7": {
             "code": "bad", "ids": {"9": "invalid", "11": ULID}
         }}}))
         .await;

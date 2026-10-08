@@ -99,7 +99,7 @@ fn app() -> Application {
 #[tokio::test]
 async fn list_rules_collect_custom_builtin_and_decoding_errors() {
     app().post("/api/orders")
-        .json(&json!({
+        .json(json!({
             "items": [{"name":"rust", "quantity":1}, {"name":"TOO-LONG", "quantity":"many"}, {}],
             "tags": ["rust", "UPPER", "", 42], "reference":"wrong"
         }))
@@ -122,12 +122,12 @@ async fn list_rules_collect_custom_builtin_and_decoding_errors() {
 async fn lists_accept_json_and_sparse_form_keys_with_aliases() {
     let app = app();
     app.post("/api/orders")
-        .json(&json!({"items":[{"name":"rust", "quantity":1}], "tags":["rust"], "reference":" order-one "}))
+        .json(json!({"items":[{"name":"rust", "quantity":1}], "tags":["rust"], "reference":" order-one "}))
         .await
         .assert_ok()
         .assert_json(json!({"reference":"order-one"}));
     app.post("/api/orders")
-        .form(&[
+        .form([
             ("products[7][title]", "UPPER"),
             ("products[7][quantity]", "1"),
             ("products[2][name]", "rust"),
@@ -140,7 +140,7 @@ async fn lists_accept_json_and_sparse_form_keys_with_aliases() {
         .assert_invalid(&["products.7.title", "tags.9"])
         .assert_valid(&["items.7.name", "products.2.name", "tags.0"]);
     app.post("/api/orders")
-        .form(&[
+        .form([
             ("items[7][name]", "rust"),
             ("items[7][quantity]", "1"),
             ("tags[9]", "rust"),
@@ -156,7 +156,7 @@ async fn list_and_custom_errors_redirect_with_original_old_input() {
     app()
         .post("/orders")
         .header("referer", "/form")
-        .form(&[
+        .form([
             ("items[7][name]", "UPPER"),
             ("items[7][quantity]", "1"),
             ("tags[9]", "rust"),
@@ -197,7 +197,7 @@ async fn nullable_lists_and_entries_preserve_required_semantics() {
         app.post("/api/optional").json(&body).await.assert_ok();
     }
     app.post("/api/optional")
-        .json(&json!({"required_tags":[null, "", "abc"], "tags":[null, "ABC"]}))
+        .json(json!({"required_tags":[null, "", "abc"], "tags":[null, "ABC"]}))
         .await
         .assert_invalid(&["required_tags.0", "required_tags.1", "required_tags.2", "tags.1"])
         .assert_valid(&["tags.0"])
@@ -237,12 +237,12 @@ async fn nested_recursive_lists_and_generic_item_types_are_supported() {
         })
         .create();
     app.post("/api/nodes")
-        .json(&json!({"entries":[{"name":"ok", "children":[{"name":"long"}, {}]}]}))
+        .json(json!({"entries":[{"name":"ok", "children":[{"name":"long"}, {}]}]}))
         .await
         .assert_invalid(&["entries.0.children.0.name", "entries.0.children.1.name"])
         .assert_valid(&["entries.0.name"]);
     app.post("/api/nodes")
-        .json(&json!({"entries":[{"name":"ok", "children":[{"name":"ok"}]}]}))
+        .json(json!({"entries":[{"name":"ok", "children":[{"name":"ok"}]}]}))
         .await
         .assert_ok();
 }
@@ -263,7 +263,7 @@ async fn malformed_lists_and_items_report_shapes_without_descendant_errors() {
         }}));
     }
     app.post("/api/nodes")
-        .json(&json!({"entries":[null, 42, [], {"name":"long"}]}))
+        .json(json!({"entries":[null, 42, [], {"name":"long"}]}))
         .await
         .assert_json(json!({"errors": {
             "entries.0": ["The entries.0 field is required."],

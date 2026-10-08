@@ -247,7 +247,7 @@ mod bodies {
             "application/vnd.api+json",
         ] {
             app.post("/api/signup")
-                .json(&serde_json::json!({ "name": "Taylor", "age": 30 }))
+                .json(serde_json::json!({ "name": "Taylor", "age": 30 }))
                 .header("content-type", content_type)
                 .await
                 .assert_ok()
@@ -278,18 +278,18 @@ mod bodies {
         let app = app();
 
         app.post("/api/import")
-            .json(&serde_json::json!([{ "sku": "A" }, { "sku": "B" }]))
+            .json(serde_json::json!([{ "sku": "A" }, { "sku": "B" }]))
             .await
             .assert_ok()
             .assert_see("A,B");
-        app.post("/api/count").json(&serde_json::json!(3)).await.assert_see("3");
+        app.post("/api/count").json(serde_json::json!(3)).await.assert_see("3");
     }
 
     #[tokio::test]
     async fn json_that_doesnt_fit_is_unprocessable_and_other_bodies_are_bad_requests() {
         app()
             .post("/api/import")
-            .json(&serde_json::json!([{ "sku": "A" }, { "name": "B" }]))
+            .json(serde_json::json!([{ "sku": "A" }, { "name": "B" }]))
             .await
             .assert_status(422)
             .assert_json(serde_json::json!({
@@ -305,7 +305,7 @@ mod bodies {
     async fn forms_are_read_into_types() {
         app()
             .post("/api/signup")
-            .form(&[("name", "Taylor"), ("age", "40"), ("subscribe", "on")])
+            .form([("name", "Taylor"), ("age", "40"), ("subscribe", "on")])
             .await
             .assert_ok()
             .assert_see("Taylor:40:true");
@@ -315,7 +315,7 @@ mod bodies {
     async fn every_field_of_a_form_that_doesnt_fit_is_reported() {
         app()
             .post("/api/signup")
-            .form(&[("age", "forty"), ("subscribe", "maybe")])
+            .form([("age", "forty"), ("subscribe", "maybe")])
             .await
             .assert_status(422)
             .assert_json(serde_json::json!({

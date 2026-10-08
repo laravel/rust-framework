@@ -63,7 +63,7 @@ fn app() -> Application {
 async fn typed_input_normalizes_and_accepts_unicode_and_nullable_fields() {
     app()
         .post("/api/users")
-        .json(&json!({ "name": " ééééé ", "email": " hi ", "nickname": " " }))
+        .json(json!({ "name": " ééééé ", "email": " hi ", "nickname": " " }))
         .await
         .assert_ok()
         .assert_valid(&[])
@@ -78,7 +78,7 @@ async fn query_and_form_input_use_the_same_typed_rules() {
         .assert_ok()
         .assert_json(json!({ "name": "Alice", "email": "alice", "nickname": null }));
     app.post("/api/users")
-        .form(&[("name", "Alice"), ("email", "alice")])
+        .form([("name", "Alice"), ("email", "alice")])
         .await
         .assert_ok()
         .assert_valid(&[]);
@@ -112,7 +112,7 @@ async fn required_overrides_inferred_nullable_input() {
 async fn rules_and_decoding_errors_are_reported_together() {
     app()
         .post("/api/users")
-        .json(&json!({ "name": "longer", "email": 123, "nickname": [] }))
+        .json(json!({ "name": "longer", "email": 123, "nickname": [] }))
         .await
         .assert_status(422)
         .assert_invalid(&["name", "email", "nickname"])
@@ -131,7 +131,7 @@ async fn rules_and_decoding_errors_are_reported_together() {
 async fn required_errors_do_not_cascade_and_api_forms_receive_json() {
     app()
         .post("/api/users")
-        .form(&[("name", "  ")])
+        .form([("name", "  ")])
         .await
         .assert_status(422)
         .assert_json(json!({ "errors": {
@@ -145,7 +145,7 @@ async fn browser_forms_redirect_with_errors_and_old_input_for_one_request() {
     let response = app
         .post("/manual")
         .header("referer", "/form")
-        .form(&[
+        .form([
             ("name", "longer"),
             ("email", ""),
             ("password", "secret"),
@@ -176,7 +176,7 @@ async fn unrelated_headers_do_not_bypass_the_validation_redirect() {
         .post("/manual")
         .header("referer", "/form")
         .header("hx-request", "true")
-        .form(&[("name", "longer"), ("email", "")])
+        .form([("name", "longer"), ("email", "")])
         .await
         .assert_redirect_to("/form")
         .assert_session_has_errors(&["name", "email"])
@@ -187,7 +187,7 @@ async fn unrelated_headers_do_not_bypass_the_validation_redirect() {
 async fn extractor_forms_and_manual_errors_use_the_same_session_contract() {
     app()
         .post("/users")
-        .form(&[("name", "longer")])
+        .form([("name", "longer")])
         .await
         .assert_redirect()
         .assert_session_has_errors(&["name", "email"]);
@@ -368,7 +368,7 @@ async fn dotted_rule_and_decoding_paths_share_one_report() {
         })
         .create();
     app.post("/api/items")
-        .json(&json!({"items":[{"name":"long"},{}]}))
+        .json(json!({"items":[{"name":"long"},{}]}))
         .await
         .assert_invalid(&["items.0.name", "items.1.name"])
         .assert_json(json!({"errors": {
@@ -415,12 +415,12 @@ async fn pages_and_fragments_can_render_the_same_field_errors() {
         })
         .create();
     app.get("/form").await.assert_see("Guest");
-    let invalid = app.post("/form").form(&[("name", "longer")]).await;
+    let invalid = app.post("/form").form([("name", "longer")]).await;
     let page = app.get("/form").with_cookies_from(&invalid).await;
     page.assert_see("longer")
         .assert_see("The name field must not be greater than 5 characters.");
     app.post("/fragment")
-        .form(&[("name", "")])
+        .form([("name", "")])
         .await
         .assert_status(422)
         .assert_fragment_is("form")
@@ -464,7 +464,7 @@ async fn inertia_redirects_and_version_reload_preserve_errors() {
             .request(method, "/form")
             .header("x-inertia", "true")
             .header("referer", "/form")
-            .form(&[("name", "longer")])
+            .form([("name", "longer")])
             .await;
         invalid
             .assert_status(303)

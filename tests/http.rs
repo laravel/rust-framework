@@ -385,7 +385,7 @@ async fn requests_expose_json_input_and_the_route() {
     let app = app(false, &Trace::default());
 
     app.post("/echo?admin=1")
-        .json(&json!({ "name": "Taylor", "tags": ["a", "b"] }))
+        .json(json!({ "name": "Taylor", "tags": ["a", "b"] }))
         .await
         .assert_ok()
         .assert_json(
@@ -398,7 +398,7 @@ async fn requests_expose_form_input() {
     let app = app(false, &Trace::default());
 
     app.post("/echo")
-        .form(&[("name", "Jess"), ("tags[]", "x"), ("tags[]", "y")])
+        .form([("name", "Jess"), ("tags[]", "x"), ("tags[]", "y")])
         .await
         .assert_json(json!({ "name": "Jess", "tags": ["x", "y"], "admin": false }));
 }
@@ -409,7 +409,7 @@ async fn middleware_transform_input_whenever_its_read() {
 
     // Trimmed by the global `TrimStrings`, then lowercased by the route's.
     app.post("/echo/lowercase")
-        .json(&json!({ "name": "  TAYLOR  " }))
+        .json(json!({ "name": "  TAYLOR  " }))
         .await
         .assert_json(json!({ "name": "taylor" }));
 }
@@ -419,7 +419,7 @@ async fn middleware_change_input_for_the_handler() {
     let app = app(false, &Trace::default());
 
     app.post("/echo/imported")
-        .form(&[("name", "Jess"), ("tags[]", "x")])
+        .form([("name", "Jess"), ("tags[]", "x")])
         .await
         .assert_json(json!({ "name": "Jess", "tags": ["imported"] }));
 }

@@ -109,7 +109,7 @@ async fn json_strings_and_forms_preserve_decimal_prices_and_nullable_entries() {
     let app = app();
     let response = app
         .post("/api/products")
-        .json(&json!({"price": "12.00", "quantity": 24,
+        .json(json!({"price": "12.00", "quantity": 24,
         "measurement": "1.2340", "amount": "12.5", "prices": [null, "12.50", "0.00"],
         "increments": [null, 0.75, 0.9]}))
         .await;
@@ -120,7 +120,7 @@ async fn json_strings_and_forms_preserve_decimal_prices_and_nullable_entries() {
 
     let response = app
         .post("/api/products")
-        .form(&[
+        .form([
             ("cost", " 12.50 "),
             ("quantity", "12"),
             ("measurement", ""),
@@ -143,10 +143,10 @@ async fn json_strings_and_forms_preserve_decimal_prices_and_nullable_entries() {
 #[tokio::test]
 async fn rules_inspect_submitted_places_before_float_decoding_and_json_number_normalization() {
     let app = app();
-    let response = app.post("/api/float-price").form(&[("price", "12.00")]).await;
+    let response = app.post("/api/float-price").form([("price", "12.00")]).await;
     response.assert_ok();
     assert_eq!(response.json()["price"], 12.0);
-    let response = app.post("/api/float-price").json(&json!({"price": "12.00"})).await;
+    let response = app.post("/api/float-price").json(json!({"price": "12.00"})).await;
     response.assert_ok();
     for input in [json!({"price": 12}), json!({"price": 12.0}), json!({"price": "12.0"})] {
         let response = app.post("/api/float-price").json(&input).await;
@@ -158,7 +158,7 @@ async fn rules_inspect_submitted_places_before_float_decoding_and_json_number_no
     }
     let response = app
         .post("/api/products")
-        .json(&json!({"price": 12.25, "quantity": 12}))
+        .json(json!({"price": 12.25, "quantity": 12}))
         .await;
     response.assert_status(422);
     assert_eq!(
@@ -181,7 +181,7 @@ async fn rules_inspect_submitted_places_before_float_decoding_and_json_number_no
 async fn messages_keep_aliases_sparse_nested_keys_and_independent_decimal_and_multiple_failures() {
     let response = app()
         .post("/api/catalog")
-        .form(&[
+        .form([
             ("products[7][cost]", "12.5"),
             ("products[7][quantity]", "13"),
             ("products[7][measurement]", "1.2"),
@@ -205,7 +205,7 @@ async fn messages_keep_aliases_sparse_nested_keys_and_independent_decimal_and_mu
     );
     let response = app()
         .post("/api/products")
-        .json(&json!({"price": null, "quantity": null}))
+        .json(json!({"price": null, "quantity": null}))
         .await;
     response.assert_status(422);
     assert_eq!(

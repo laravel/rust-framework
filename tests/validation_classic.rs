@@ -77,7 +77,7 @@ async fn nested_rules_match_classic_error_maps_through_an_application() {
 async fn literal_dotted_keys_cannot_supply_nested_fields_or_confirmation() {
     let response = app()
         .post("/api/members")
-        .json(&json!({
+        .json(json!({
             "members.0.name":"ok",
             "members.0.code":"present",
             "members.0.password_confirmation":"secret",
@@ -117,7 +117,7 @@ async fn typed_lists_reject_asterisk_dot_slash_and_empty_keys_at_the_parent() {
 async fn validated_structs_keep_declared_fields_and_omit_other_submitted_keys() {
     let response = app()
         .post("/api/members")
-        .json(&json!({
+        .json(json!({
             "admin":true,
             "members":[{"name":"ok", "admin":true, "password":"secret", "password_confirmation":"secret"}]
         }))
@@ -136,12 +136,12 @@ async fn validated_structs_keep_declared_fields_and_omit_other_submitted_keys() 
 async fn distinct_in_typed_list_items_stays_within_each_items_collection() {
     let app = app();
     app.post("/api/collections")
-        .json(&json!({"groups":[{"values":["a","b"]}, {"values":["a","b"]}]}))
+        .json(json!({"groups":[{"values":["a","b"]}, {"values":["a","b"]}]}))
         .await
         .assert_ok();
     let response = app
         .post("/api/collections")
-        .json(&json!({"groups":[{"values":["a","a"]}, {"values":["a","b"]}]}))
+        .json(json!({"groups":[{"values":["a","a"]}, {"values":["a","b"]}]}))
         .await;
     response.assert_status(422);
     assert_eq!(

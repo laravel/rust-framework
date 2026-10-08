@@ -138,7 +138,7 @@ async fn json_and_form_dates_decode_to_jiff_and_serialize_as_calendar_strings() 
     let app = app();
     let response = app
         .post("/api/bookings")
-        .json(&json!({"starts_on": "2024-02-29", "ends_on": "2024-02-29",
+        .json(json!({"starts_on": "2024-02-29", "ends_on": "2024-02-29",
             "earlier": "2024-02-28", "later": "2024-03-01", "cutoff": "2024-02-29",
             "visits": [null, "2024-02-29", "2024-03-01"]}))
         .await;
@@ -152,7 +152,7 @@ async fn json_and_form_dates_decode_to_jiff_and_serialize_as_calendar_strings() 
 
     let response = app
         .post("/api/bookings")
-        .form(&[
+        .form([
             ("arrival", " 0001-01-01 "),
             ("ends_on", "9999-12-31"),
             ("earlier", ""),
@@ -188,7 +188,7 @@ async fn malformed_dates_use_date_messages_and_preserve_nullable_and_required_ch
     ] {
         let response = app
             .post("/api/bookings")
-            .json(&json!({"starts_on": "2024-02-29", "ends_on": value}))
+            .json(json!({"starts_on": "2024-02-29", "ends_on": value}))
             .await;
         response.assert_status(422);
         response.assert_nothing_reported();
@@ -205,7 +205,7 @@ async fn malformed_dates_use_date_messages_and_preserve_nullable_and_required_ch
     }
     let response = app
         .post("/api/bookings")
-        .json(&json!({"starts_on": null, "ends_on": null}))
+        .json(json!({"starts_on": null, "ends_on": null}))
         .await;
     response.assert_status(422);
     assert_eq!(
@@ -217,7 +217,7 @@ async fn malformed_dates_use_date_messages_and_preserve_nullable_and_required_ch
     let response = app
         .post("/api/bookings")
         .json(
-            &json!({"starts_on": "2024-02-29", "ends_on": "2024-02-29", "earlier": null,
+            json!({"starts_on": "2024-02-29", "ends_on": "2024-02-29", "earlier": null,
             "later": null, "cutoff": null, "visits": [null]}),
         )
         .await;
@@ -228,7 +228,7 @@ async fn malformed_dates_use_date_messages_and_preserve_nullable_and_required_ch
 async fn comparisons_use_classic_wording_and_custom_messages_at_original_sparse_keys() {
     let response = app()
         .post("/api/bookings")
-        .form(&[
+        .form([
             ("arrival", "2024-02-29"),
             ("ends_on", "2024-02-28"),
             ("earlier", "2024-02-29"),
@@ -257,14 +257,14 @@ async fn nested_bookings_and_sparse_entries_use_their_own_date_references() {
     let app = app();
     let response = app
         .post("/api/itineraries")
-        .json(&json!({"starts_on": "9999-12-31",
+        .json(json!({"starts_on": "9999-12-31",
         "primary": {"starts_on": "2024-02-28", "ends_on": "2024-02-29"},
         "bookings": [{"starts_on": "2000-02-29", "ends_on": "2000-03-01"}]}))
         .await;
     response.assert_ok();
     let response = app
         .post("/api/itineraries")
-        .form(&[
+        .form([
             ("starts_on", "9999-12-31"),
             ("primary[arrival]", "2024-02-28"),
             ("primary[ends_on]", "2024-02-29"),
@@ -289,7 +289,7 @@ async fn nested_bookings_and_sparse_entries_use_their_own_date_references() {
 async fn dotted_references_resolve_parent_aliases_and_labels_and_primary_names_win() {
     let response = app()
         .post("/api/offers")
-        .form(&[("policy[deadline]", "2024-02-29"), ("ends_on", "2024-03-01")])
+        .form([("policy[deadline]", "2024-02-29"), ("ends_on", "2024-03-01")])
         .await;
     response.assert_status(422);
     assert_eq!(
@@ -343,7 +343,7 @@ async fn references_are_required_calendar_values_never_defaults_or_literal_dates
 
     let response = app()
         .post("/api/defaults")
-        .json(&json!({"ends_on": "2024-02-29"}))
+        .json(json!({"ends_on": "2024-02-29"}))
         .await;
     response.assert_status(422);
     assert_eq!(

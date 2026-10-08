@@ -66,14 +66,14 @@ fn appointment() -> Value {
 #[tokio::test]
 async fn json_and_forms_validate_before_typed_decoding() {
     let app = app();
-    let response = app.post("/api/appointments").json(&appointment()).await;
+    let response = app.post("/api/appointments").json(appointment()).await;
     response.assert_ok();
     assert_eq!(response.json()["birthday"], "29/02/2024");
     assert_eq!(response.json()["starts_at"], response.json()["confirmed_at"]);
 
     let response = app
         .post("/api/appointments")
-        .form(&[
+        .form([
             ("timezone", "UTC"),
             ("start", "2024-02-29T00:00:00Z"),
             ("confirmed_at", "2024-02-29T01:00:00+01:00"),
@@ -106,7 +106,7 @@ async fn nested_references_and_each_rules_keep_their_scopes() {
     second["start"] = json!("2025-03-01T00:00:00Z");
     let response = app()
         .post("/api/schedules")
-        .json(&json!({
+        .json(json!({
             "appointments": [appointment(), second], "zones": ["UTC", "Mars/Olympus"],
             "dates": ["2024-02-29", "2023-02-29"]
         }))

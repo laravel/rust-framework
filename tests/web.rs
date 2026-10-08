@@ -138,7 +138,7 @@ fn app(driver: Driver) -> Application {
 
 /// Store a name and flash a status, as the first request of a session.
 async fn remember_taylor(app: &Application) -> TestResponse {
-    app.post("/remember").json(&json!({ "name": "Taylor" })).await
+    app.post("/remember").json(json!({ "name": "Taylor" })).await
 }
 
 #[rstest]
@@ -180,7 +180,7 @@ async fn sessions_expire_after_their_lifetime(#[case] driver: Driver) {
 #[tokio::test]
 async fn sessions_keep_values_with_semicolons_and_non_ascii_text(#[case] driver: Driver) {
     let app = app(driver);
-    let first = app.post("/remember").json(&json!({ "name": "Café; ¿qué?" })).await;
+    let first = app.post("/remember").json(json!({ "name": "Café; ¿qué?" })).await;
 
     app.get("/show")
         .with_cookies_from(&first)
@@ -599,14 +599,14 @@ async fn the_token_field_comes_before_the_headers() {
     cross_site(&app)
         .with_cookies_from(&page)
         .header("x-csrf-token", "stale")
-        .form(&[("_token", token.as_str())])
+        .form([("_token", token.as_str())])
         .await
         .assert_ok();
 
     cross_site(&app)
         .with_cookies_from(&page)
         .header("x-csrf-token", &token)
-        .form(&[("_token", "")])
+        .form([("_token", "")])
         .await
         .assert_ok();
 }
@@ -726,7 +726,7 @@ async fn origin_only_protection_sets_no_token_cookie() {
 async fn input_is_trimmed_and_empty_strings_become_null() {
     app(Driver::Array)
         .post("/echo")
-        .json(&json!({ "name": "  Taylor ", "bio": "", "password": " secret " }))
+        .json(json!({ "name": "  Taylor ", "bio": "", "password": " secret " }))
         .await
         .assert_json(json!({ "name": "Taylor", "bio": null, "password": " secret " }));
 }
@@ -746,7 +746,7 @@ async fn removed_middleware_doesnt_run() {
 
     untrimmed
         .post("/echo")
-        .json(&json!({ "name": " Taylor " }))
+        .json(json!({ "name": " Taylor " }))
         .await
         .assert_json(json!({ "name": " Taylor " }));
 }

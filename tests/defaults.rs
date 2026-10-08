@@ -189,7 +189,7 @@ async fn forms_spoof_their_method() {
     ] {
         app(&[])
             .post("/posts/1")
-            .form(&[("_method", "DELETE")])
+            .form([("_method", "DELETE")])
             .header("content-type", content_type)
             .await
             .assert_ok()
@@ -210,7 +210,7 @@ async fn javascript_spoofs_with_a_header() {
 async fn only_state_changing_methods_can_be_spoofed() {
     app(&[])
         .post("/posts/1")
-        .form(&[("_method", "GET")])
+        .form([("_method", "GET")])
         .await
         .assert_see("posted");
 }
@@ -220,11 +220,11 @@ async fn bodies_over_the_routes_limit_are_too_large() {
     let app = app(&[]);
 
     app.post("/tiny")
-        .json(&json!({ "name": "Taylor Otwell" }))
+        .json(json!({ "name": "Taylor Otwell" }))
         .await
         .assert_status(413);
     app.post("/tiny-json")
-        .json(&json!({ "name": "Taylor Otwell" }))
+        .json(json!({ "name": "Taylor Otwell" }))
         .await
         .assert_status(413);
 }
@@ -276,8 +276,8 @@ async fn a_routes_limit_applies_when_middleware_read_the_body_first() {
         });
     });
 
-    app.post("/tiny").form(&form_of(100)).await.assert_status(413);
-    app.post("/grouped/tiny").form(&form_of(100)).await.assert_status(413);
+    app.post("/tiny").form(form_of(100)).await.assert_status(413);
+    app.post("/grouped/tiny").form(form_of(100)).await.assert_status(413);
 }
 
 #[tokio::test]
@@ -291,7 +291,7 @@ async fn a_route_may_allow_more_than_the_global_limit() {
     });
 
     app.post("/large")
-        .form(&form_of(1_000))
+        .form(form_of(1_000))
         .await
         .assert_ok()
         .assert_see("1");
@@ -306,8 +306,8 @@ async fn a_routes_limit_wins_over_its_groups_when_the_group_reads_the_body() {
         });
     });
 
-    app.post("/large").form(&form_of(100)).await.assert_ok().assert_see("1");
-    app.post("/large").form(&form_of(20_000)).await.assert_status(413);
+    app.post("/large").form(form_of(100)).await.assert_ok().assert_see("1");
+    app.post("/large").form(form_of(20_000)).await.assert_status(413);
 }
 
 #[tokio::test]

@@ -486,7 +486,7 @@ pub fn vite_react_refresh() -> Html {
 /// `x-data`. In templates, it's the `js` filter.
 ///
 /// ```
-/// let data = laravel::view::js(&["Taylor", "<b>"]).unwrap();
+/// let data = laravel::view::js(["Taylor", "<b>"]).unwrap();
 ///
 /// assert_eq!(data.as_str(), r#"JSON.parse(`[\u0022Taylor\u0022,\u0022\u003Cb\u003E\u0022]`)"#);
 /// ```
@@ -494,8 +494,8 @@ pub fn vite_react_refresh() -> Html {
 /// # Errors
 ///
 /// Fails with a server error when the value can't be serialized.
-pub fn js(value: &impl Serialize) -> Result<Html> {
-    let json = serde_json::to_string(value)?;
+pub fn js(value: impl Serialize) -> Result<Html> {
+    let json = serde_json::to_string(&value)?;
 
     // A template literal works in both quoted attributes and scripts, where
     // entities aren't decoded. Escape characters that could end either.

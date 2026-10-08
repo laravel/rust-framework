@@ -134,12 +134,12 @@ Send a JSON body with `json`, which also asks for a JSON response, or a form bod
 
 ```rust
 app.post("/users")
-    .json(&json!({ "name": "Taylor" }))
+    .json(json!({ "name": "Taylor" }))
     .await
     .assert_redirect_to_route(users::show, 1);
 
 app.post("/login")
-    .form(&[("email", "taylor@laravel.com"), ("password", "secret")])
+    .form([("email", "taylor@laravel.com"), ("password", "secret")])
     .await
     .assert_redirect_to("/dashboard");
 ```
@@ -149,7 +149,7 @@ To upload a file, as a form with a file input does, `attach` it: the request bec
 ```rust
 app.post("/avatar")
     .attach("avatar", "taylor.png", std::fs::read("tests/fixtures/taylor.png")?)
-    .form(&[("name", "Taylor")])
+    .form([("name", "Taylor")])
     .await
     .assert_ok();
 ```
@@ -160,7 +160,7 @@ app.post("/avatar")
 A real browser sends back the cookies a response set, and with them, the user's session. Your tests can do the same with `with_cookies_from`:
 
 ```rust
-let first = app.post("/cart").json(&json!({ "item": 1 })).await;
+let first = app.post("/cart").json(json!({ "item": 1 })).await;
 
 app.get("/cart")
     .with_cookies_from(&first)

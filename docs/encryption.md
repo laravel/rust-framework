@@ -78,6 +78,8 @@ let payload = laravel::crypt::encrypt(&settings)?;
 let settings: Settings = laravel::crypt::decrypt(&payload)?;
 ```
 
+Pass a reference to keep using the original value, or pass the value directly when you no longer need it: `laravel::crypt::encrypt(settings)?`.
+
 <a name="an-encrypter-of-your-own"></a>
 ### An Encrypter of Your Own
 

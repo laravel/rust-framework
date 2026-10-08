@@ -102,7 +102,7 @@ async fn bounds_accept_inclusive_json_and_form_values_without_losing_large_integ
 
     let response = app
         .post("/api/orders")
-        .form(&[
+        .form([
             ("quantity", "100"),
             ("rating", "0"),
             ("adjustment", "5"),
@@ -116,7 +116,7 @@ async fn bounds_accept_inclusive_json_and_form_values_without_losing_large_integ
 
     let response = app
         .post("/api/extremes")
-        .form(&[
+        .form([
             ("signed", "-170141183460469231731687303715884105728"),
             ("unsigned", "340282366920938463463374607431768211455"),
         ])
@@ -132,7 +132,7 @@ async fn bounds_fail_with_default_messages_and_custom_sparse_entry_messages() {
     let response = app
         .post("/api/orders")
         .json(
-            &json!({"quantity": 0, "rating": 5.1, "adjustment": -6, "serial": 9007199254740992_u64,
+            json!({"quantity": 0, "rating": 5.1, "adjustment": -6, "serial": 9007199254740992_u64,
             "measurements": [null, "NaN", 2.0]}),
         )
         .await;
@@ -152,7 +152,7 @@ async fn bounds_fail_with_default_messages_and_custom_sparse_entry_messages() {
 
     let response = app
         .post("/api/orders")
-        .form(&[
+        .form([
             ("quantity", "101"),
             ("serial", "9007199254740993"),
             ("measurements[7]", "2"),
@@ -173,7 +173,7 @@ async fn bounds_do_not_replace_integer_type_checks_and_required_nullability() {
     let app = app();
     let response = app
         .post("/api/orders")
-        .json(&json!({"quantity": 1.5, "serial": 9007199254740993_u64}))
+        .json(json!({"quantity": 1.5, "serial": 9007199254740993_u64}))
         .await;
     response.assert_status(422);
     assert_eq!(
@@ -182,7 +182,7 @@ async fn bounds_do_not_replace_integer_type_checks_and_required_nullability() {
     );
     let response = app
         .post("/api/orders")
-        .json(&json!({"quantity": null, "rating": null, "serial": 9007199254740993_u64}))
+        .json(json!({"quantity": null, "rating": null, "serial": 9007199254740993_u64}))
         .await;
     response.assert_status(422);
     assert_eq!(

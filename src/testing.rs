@@ -13,7 +13,7 @@
 //! app.get("/").await.assert_ok().assert_see("Welcome");
 //!
 //! app.post("/users")
-//!     .json(&serde_json::json!({ "name": "Taylor" }))
+//!     .json(serde_json::json!({ "name": "Taylor" }))
 //!     .await
 //!     .assert_redirect_to_route(users::show, 1);
 //! # }
@@ -269,8 +269,10 @@ impl TestRequest {
     ///
     /// Panics when the body can't be serialized as JSON.
     #[track_caller]
-    pub fn json(mut self, body: &impl Serialize) -> Self {
-        self.body = serde_json::to_vec(body).expect("the JSON body should serialize").into();
+    pub fn json(mut self, body: impl Serialize) -> Self {
+        self.body = serde_json::to_vec(&body)
+            .expect("the JSON body should serialize")
+            .into();
         self.headers
             .insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
         self.headers
@@ -284,7 +286,7 @@ impl TestRequest {
     ///
     /// Panics when the body can't be serialized as a form.
     #[track_caller]
-    pub fn form(mut self, body: &impl Serialize) -> Self {
+    pub fn form(mut self, body: impl Serialize) -> Self {
         self.body = serde_urlencoded::to_string(body)
             .expect("the form body should serialize")
             .into();
@@ -1207,6 +1209,33 @@ fn pretty(value: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn request_bodies_accept_owned_and_borrowed_values() {
+        let app = Application::configure()
+            .with_env(crate::config::Env::default())
+            .create();
+        let json = serde_json::json!({"name": "Taylor & Abigail", "count": 2});
+        let borrowed = app.post("/").json(&json);
+        let owned = app.post("/").json(json);
+        for request in [borrowed, owned] {
+            let body: Value = serde_json::from_slice(&request.body).unwrap();
+            assert_eq!(body, serde_json::json!({"name": "Taylor & Abigail", "count": 2}));
+            assert_eq!(request.headers[header::CONTENT_TYPE], "application/json");
+            assert_eq!(request.headers[header::ACCEPT], "application/json");
+        }
+
+        let form = vec![("name".to_owned(), "Taylor & Abigail".to_owned())];
+        let borrowed = app.post("/").form(&form);
+        let owned = app.post("/").form(form);
+        for request in [borrowed, owned] {
+            assert_eq!(request.body.as_ref(), b"name=Taylor+%26+Abigail");
+            assert_eq!(
+                request.headers[header::CONTENT_TYPE],
+                "application/x-www-form-urlencoded"
+            );
+        }
+    }
 
     fn response(body: String) -> TestResponse {
         TestResponse {

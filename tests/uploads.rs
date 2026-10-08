@@ -130,7 +130,7 @@ async fn files_are_uploaded_with_the_forms_fields() {
     let response = app()
         .post("/avatar")
         .attach("avatar", "Taylor's photo.PNG", PNG)
-        .form(&[("name", "  Taylor  ")])
+        .form([("name", "  Taylor  ")])
         .await;
 
     response.assert_ok().assert_json(json!({
@@ -167,7 +167,7 @@ async fn lists_and_nested_names_are_dot_paths() {
         .attach("photos[]", "one.png", PNG)
         .attach("photos[]", "two.png", PNG)
         .attach("user[avatar]", "me.png", PNG)
-        .form(&[("captions[]", "First"), ("captions[]", "Second")])
+        .form([("captions[]", "First"), ("captions[]", "Second")])
         .await;
 
     response.assert_ok().assert_json(json!({
@@ -231,7 +231,7 @@ async fn forms_with_files_spoof_their_method() {
     let response = app()
         .post("/avatar")
         .attach("avatar", "photo.png", PNG)
-        .form(&[("_method", "PUT")])
+        .form([("_method", "PUT")])
         .await;
 
     response.assert_ok();
@@ -243,7 +243,7 @@ async fn forms_with_files_spoof_their_method() {
 async fn the_query_string_may_spoof_the_method() {
     app()
         .post("/api/posts/1?_method=DELETE")
-        .json(&json!({}))
+        .json(json!({}))
         .await
         .assert_ok()
         .assert_see("deleted");
@@ -254,7 +254,7 @@ async fn malformed_multipart_bodies_are_bad_requests() {
     // A form's body, said to be multipart.
     app()
         .post("/avatar")
-        .form(&[("not", "multipart")])
+        .form([("not", "multipart")])
         .header("content-type", "multipart/form-data; boundary=nope")
         .await
         .assert_status(400);
@@ -265,7 +265,7 @@ async fn method_spoofing_leaves_the_upload_for_the_route() {
     // Axum's own `Multipart` streams the whole body, `_method` and all.
     app()
         .post("/api/stream")
-        .form(&[("_method", "PUT")])
+        .form([("_method", "PUT")])
         .attach("avatar", "photo.png", vec![1; 1_500])
         .await
         .assert_ok()
@@ -276,7 +276,7 @@ async fn method_spoofing_leaves_the_upload_for_the_route() {
 async fn uploads_over_the_global_limit_are_spoofed_under_the_routes() {
     app()
         .post("/large")
-        .form(&[("_method", "PUT")])
+        .form([("_method", "PUT")])
         .attach("video", "clip.mp4", vec![0; 5_000])
         .await
         .assert_ok()
@@ -324,7 +324,7 @@ async fn forms_may_upload_only_so_many_files_and_fields() {
         .assert_status(413)
         .assert_see("more than 2 files");
     app.post("/gallery")
-        .form(&[("a", "1"), ("b", "2"), ("c", "3")])
+        .form([("a", "1"), ("b", "2"), ("c", "3")])
         .attach("photos[]", "1.png", PNG)
         .await
         .assert_status(413)

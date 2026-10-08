@@ -295,7 +295,7 @@ async fn errors_are_rendered_with_what_route_middleware_added_to_the_request() {
 async fn invalid_input_names_the_field_in_laravels_shape() {
     quiet_app()
         .post("/users")
-        .json(&json!({ "name": "Taylor" }))
+        .json(json!({ "name": "Taylor" }))
         .await
         .assert_unprocessable()
         .assert_json(json!({
@@ -308,7 +308,7 @@ async fn invalid_input_names_the_field_in_laravels_shape() {
 async fn invalid_input_of_your_own_is_unprocessable_too() {
     quiet_app()
         .post("/invite")
-        .json(&json!({}))
+        .json(json!({}))
         .await
         .assert_unprocessable()
         .assert_json_path("errors.email.0", "That email is already invited.");
@@ -389,7 +389,7 @@ async fn only_failures_get_the_debug_page() {
         .assert_server_error()
         .assert_see(type_name::<std::io::Error>());
     app.post("/users")
-        .form(&[("name", "Taylor")])
+        .form([("name", "Taylor")])
         .await
         .assert_unprocessable()
         .assert_see("The email field is required.")

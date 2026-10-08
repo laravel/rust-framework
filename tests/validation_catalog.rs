@@ -193,11 +193,11 @@ fn app() -> Application {
 async fn signup_rules_validate_json_and_form_input() {
     let app = app();
     app.post("/api/signup")
-        .json(&json!({"username":"taylor", "terms":true, "marketing":false, "delivery":"ship", "address":"Street 1", "tags":["rust"]}))
+        .json(json!({"username":"taylor", "terms":true, "marketing":false, "delivery":"ship", "address":"Street 1", "tags":["rust"]}))
         .await.assert_ok();
     let response = app
         .post("/api/signup")
-        .form(&[
+        .form([
             ("username", "taylor"),
             ("terms", "on"),
             ("marketing", "off"),
@@ -211,7 +211,7 @@ async fn signup_rules_validate_json_and_form_input() {
     assert_eq!(response.json()["tags"], json!(["rust"]));
 
     let response = app.post("/api/signup")
-        .json(&json!({"username":"ab", "terms":false, "marketing":true, "delivery":"ship", "tags":{"7":"é", "2":"a"}, "admin":null}))
+        .json(json!({"username":"ab", "terms":false, "marketing":true, "delivery":"ship", "tags":{"7":"é", "2":"a"}, "admin":null}))
         .await;
     response.assert_status(422);
     response.assert_nothing_reported();
@@ -257,7 +257,7 @@ struct Shipments {
 async fn references_resolve_aliases_in_each_sparse_entry_and_use_labels() {
     let response = app()
         .post("/api/shipments")
-        .json(&json!({"shipments":{
+        .json(json!({"shipments":{
             "7":{"method":"ship", "insured":true, "instructions":null, "internal_note":null},
             "2":{"delivery":"pickup", "instructions":null},
             "9":{"delivery":"ship", "address":"here", "instructions":"call", "repeated_address":"elsewhere"}

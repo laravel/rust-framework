@@ -122,7 +122,7 @@ async fn async_rules_resolve_services_in_extractors_and_manual_validation() {
     let (app, calls) = app(false);
     for path in ["/api/users", "/api/manual"] {
         app.post(path)
-            .json(&json!({"tenant":"omega", "name":"rust", "age":42}))
+            .json(json!({"tenant":"omega", "name":"rust", "age":42}))
             .await
             .assert_ok()
             .assert_nothing_reported()
@@ -136,13 +136,13 @@ async fn handlers_can_match_field_errors_and_catch_operational_failures() {
     let (available, _) = app(false);
     available
         .post("/api/caught")
-        .json(&json!({"tenant":"omega", "name":"rust", "age":42}))
+        .json(json!({"tenant":"omega", "name":"rust", "age":42}))
         .await
         .assert_ok()
         .assert_json(json!({"name":"rust", "age":42}));
     available
         .post("/api/caught")
-        .json(&json!({"tenant":"omega", "name":"taken", "age":42}))
+        .json(json!({"tenant":"omega", "name":"taken", "age":42}))
         .await
         .assert_status(422)
         .assert_json(json!({"name":["The user name is unavailable."]}))
@@ -150,7 +150,7 @@ async fn handlers_can_match_field_errors_and_catch_operational_failures() {
     let (unavailable, _) = app(true);
     unavailable
         .post("/api/caught")
-        .json(&json!({"tenant":"omega", "name":"too-long", "age":42}))
+        .json(json!({"tenant":"omega", "name":"too-long", "age":42}))
         .await
         .assert_status(503)
         .assert_see("Try again later.")
@@ -161,7 +161,7 @@ async fn handlers_can_match_field_errors_and_catch_operational_failures() {
 async fn async_messages_merge_with_decode_errors_and_keep_sparse_alias_paths() {
     let (app, calls) = app(false);
     app.post("/api/batch")
-        .form(&[
+        .form([
             ("owner[tenant]", "omega"),
             ("owner[handle]", "rust"),
             ("owner[age]", "42"),
@@ -195,7 +195,7 @@ async fn async_field_errors_redirect_and_flash_original_input() {
     let (app, _) = app(false);
     app.post("/users")
         .header("referer", "/form")
-        .form(&[
+        .form([
             ("tenant", "omega"),
             ("handle", "taken"),
             ("age", "42"),
@@ -216,7 +216,7 @@ async fn operational_failure_aborts_validation_and_is_reported_as_server_error()
         // The earlier max-length failure must not hide the later service failure.
         let response = app
             .post(path)
-            .json(&json!({"tenant":"omega", "name":"too-long", "age":42}))
+            .json(json!({"tenant":"omega", "name":"too-long", "age":42}))
             .await;
         response
             .assert_status(500)
@@ -247,7 +247,7 @@ async fn bail_applies_before_its_position_and_only_stops_its_own_field() {
     let (app, calls) = app(false);
     app.post("/api/bail")
         .header("accept", "application/json")
-        .json(&json!({"tenant":"omega", "name":"too-long", "optional":null, "other":"taken"}))
+        .json(json!({"tenant":"omega", "name":"too-long", "optional":null, "other":"taken"}))
         .await
         .assert_status(422)
         .assert_nothing_reported()
@@ -258,7 +258,7 @@ async fn bail_applies_before_its_position_and_only_stops_its_own_field() {
     calls.lock().unwrap().clear();
     app.post("/api/bail")
         .header("accept", "application/json")
-        .json(&json!({"tenant":"omega", "other":"rust"}))
+        .json(json!({"tenant":"omega", "other":"rust"}))
         .await
         .assert_status(422)
         .assert_invalid(&["name"]);
@@ -281,7 +281,7 @@ async fn collection_bail_suppresses_children_while_entry_bail_keeps_other_entrie
     let (app, calls) = app(false);
     app.post("/api/lists")
         .header("accept", "application/json")
-        .json(&json!({
+        .json(json!({
             "tenant":"omega", "users":[{}, {}], "names":["too-long", "taken", "rust", 42]
         }))
         .await

@@ -121,17 +121,17 @@ fn app() -> Application {
 async fn membership_composes_with_counts_distinct_and_entry_rules_in_json_and_sparse_forms() {
     let app = app();
     app.post("/api/roles")
-        .json(&json!({"permissions": ["editor", "reviewer"]}))
+        .json(json!({"permissions": ["editor", "reviewer"]}))
         .await
         .assert_ok()
         .assert_json(json!({"roles": ["editor", "reviewer"]}));
     app.post("/api/roles")
-        .form(&[("permissions[7]", " editor "), ("permissions[42]", "reviewer")])
+        .form([("permissions[7]", " editor "), ("permissions[42]", "reviewer")])
         .await
         .assert_ok()
         .assert_json(json!({"roles": ["editor", "reviewer"]}));
     app.post("/api/roles")
-        .json(&json!({"permissions": ["admin", "root", "root", "verylongrole"]}))
+        .json(json!({"permissions": ["admin", "root", "root", "verylongrole"]}))
         .await
         .assert_status(422)
         .assert_json(json!({"errors": {
@@ -144,14 +144,14 @@ async fn membership_composes_with_counts_distinct_and_entry_rules_in_json_and_sp
             "permissions.3": ["The role field must not be greater than 10 characters."]
         }}));
     app.post("/api/roles")
-        .json(&json!({"roles": ["editor"]}))
+        .json(json!({"roles": ["editor"]}))
         .await
         .assert_status(422)
         .assert_json(json!({"errors": {"roles": [
             "The roles field must have at least 2 items.", "The roles field is missing a required value."
         ]}}));
     app.post("/api/roles")
-        .json(&json!({"roles": []}))
+        .json(json!({"roles": []}))
         .await
         .assert_status(422)
         .assert_json(json!({"errors": {"roles": ["The roles field is required."]}}));
@@ -161,21 +161,21 @@ async fn membership_composes_with_counts_distinct_and_entry_rules_in_json_and_sp
 async fn rules_compare_submitted_values_before_numeric_decoding_or_recovery() {
     let app = app();
     app.post("/api/codes")
-        .json(&json!({"codes": [1], "options": {"selected": 1}}))
+        .json(json!({"codes": [1], "options": {"selected": 1}}))
         .await
         .assert_ok();
     app.post("/api/codes")
-        .json(&json!({"codes": [1, "2"], "options": null}))
+        .json(json!({"codes": [1, "2"], "options": null}))
         .await
         .assert_ok()
         .assert_json(json!({"codes": [1, 2], "options": null}));
     app.post("/api/codes")
-        .form(&[("codes[7]", "1"), ("codes[42]", "2")])
+        .form([("codes[7]", "1"), ("codes[42]", "2")])
         .await
         .assert_status(422)
         .assert_json(json!({"errors": {"codes": ["The codes field is missing a required value."]}}));
     app.post("/api/codes")
-        .json(&json!({"codes": ["invalid", 2], "options": {"one": "1", "two": 2}}))
+        .json(json!({"codes": ["invalid", 2], "options": {"one": "1", "two": 2}}))
         .await
         .assert_status(422)
         .assert_json(json!({"errors": {
@@ -184,11 +184,11 @@ async fn rules_compare_submitted_values_before_numeric_decoding_or_recovery() {
             "options": ["The options field is missing a required value.", "The options field must not contain any of the following: 2."]
         }}));
     app.post("/api/mixed")
-        .json(&json!({"values": ["editor", 1, -2, true, null, {"id": 7}]}))
+        .json(json!({"values": ["editor", 1, -2, true, null, {"id": 7}]}))
         .await
         .assert_ok();
     app.post("/api/mixed")
-        .json(&json!({"values": ["editor", 1, -2, true, null, {"id": 7}, 1.0]}))
+        .json(json!({"values": ["editor", 1, -2, true, null, {"id": 7}, 1.0]}))
         .await
         .assert_status(422)
         .assert_json(json!({"errors": {"values": ["The values field must not contain any of the following: 1.0."]}}));
@@ -198,7 +198,7 @@ async fn rules_compare_submitted_values_before_numeric_decoding_or_recovery() {
 async fn nested_lists_keep_aliases_indices_labels_and_membership_messages_scoped() {
     let app = app();
     app.post("/api/groups")
-        .json(&json!({"groups": {
+        .json(json!({"groups": {
             "7": {"permissions": ["admin", null]},
             "42": {"roles": ["editor", null]}
         }}))
@@ -210,7 +210,7 @@ async fn nested_lists_keep_aliases_indices_labels_and_membership_messages_scoped
             "groups.42.roles.1": ["The role field is required."]
         }}));
     app.post("/api/groups")
-        .form(&[
+        .form([
             ("groups[7][permissions][42]", "admin"),
             ("groups[9][roles][3]", "editor"),
         ])
@@ -225,11 +225,11 @@ async fn nested_lists_keep_aliases_indices_labels_and_membership_messages_scoped
 async fn membership_and_counts_can_apply_to_collections_inside_each() {
     let app = app();
     app.post("/api/buckets")
-        .json(&json!({"buckets": [["editor"], ["editor", "reviewer"]]}))
+        .json(json!({"buckets": [["editor"], ["editor", "reviewer"]]}))
         .await
         .assert_ok();
     app.post("/api/buckets")
-        .json(&json!({"buckets": [[], ["editor", "reviewer", "admin"]]}))
+        .json(json!({"buckets": [[], ["editor", "reviewer", "admin"]]}))
         .await
         .assert_status(422)
         .assert_json(json!({"errors": {
@@ -237,7 +237,7 @@ async fn membership_and_counts_can_apply_to_collections_inside_each() {
             "buckets.1": ["The bucket field must not have more than 2 items.", "The bucket field must not contain any of the following: admin."]
         }}));
     app.post("/api/buckets")
-        .form(&[("buckets[7][42]", "admin"), ("buckets[9][3]", "editor")])
+        .form([("buckets[7][42]", "admin"), ("buckets[9][3]", "editor")])
         .await
         .assert_status(422)
         .assert_json(json!({"errors": {

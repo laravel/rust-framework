@@ -121,7 +121,7 @@ async fn comparisons_accept_json_and_forms_and_keep_nullable_entries() {
     let response = app
         .post("/api/ranges")
         .json(
-            &json!({"minimum": 5, "maximum": 5, "discount": 5, "above": 6, "below": 4,
+            json!({"minimum": 5, "maximum": 5, "discount": 5, "above": 6, "below": 4,
             "samples": [null, 6]}),
         )
         .await;
@@ -130,7 +130,7 @@ async fn comparisons_accept_json_and_forms_and_keep_nullable_entries() {
 
     let response = app
         .post("/api/ranges")
-        .form(&[
+        .form([
             ("low", "9007199254740992"),
             ("maximum", "9007199254740993"),
             ("above", "9007199254740992.000000000000000001"),
@@ -147,7 +147,7 @@ async fn comparisons_accept_json_and_forms_and_keep_nullable_entries() {
 async fn comparisons_report_defaults_custom_entry_messages_and_original_sparse_keys() {
     let response = app()
         .post("/api/ranges")
-        .form(&[
+        .form([
             ("minimum", "10"),
             ("maximum", "5"),
             ("discount", "6"),
@@ -175,7 +175,7 @@ async fn comparisons_use_submitted_references_and_keep_required_and_integer_deco
     let app = app();
     let response = app
         .post("/api/ranges")
-        .json(&json!({"minimum": false, "maximum": 1}))
+        .json(json!({"minimum": false, "maximum": 1}))
         .await;
     response.assert_status(422);
     assert_eq!(
@@ -188,7 +188,7 @@ async fn comparisons_use_submitted_references_and_keep_required_and_integer_deco
 
     let response = app
         .post("/api/ranges")
-        .json(&json!({"minimum": 1, "maximum": 1.5}))
+        .json(json!({"minimum": 1, "maximum": 1.5}))
         .await;
     response.assert_status(422);
     assert_eq!(
@@ -200,7 +200,7 @@ async fn comparisons_use_submitted_references_and_keep_required_and_integer_deco
 
     let response = app
         .post("/api/ranges")
-        .json(&json!({"minimum": 1, "maximum": null}))
+        .json(json!({"minimum": 1, "maximum": null}))
         .await;
     response.assert_status(422);
     assert_eq!(
@@ -210,7 +210,7 @@ async fn comparisons_use_submitted_references_and_keep_required_and_integer_deco
         })
     );
 
-    let response = app.post("/api/defaults").json(&json!({"maximum": 1})).await;
+    let response = app.post("/api/defaults").json(json!({"maximum": 1})).await;
     response.assert_status(422);
     assert_eq!(
         response.json()["errors"],
@@ -225,7 +225,7 @@ async fn nested_objects_and_sparse_lists_compare_only_their_own_siblings() {
     let app = app();
     let response = app
         .post("/api/catalogs")
-        .json(&json!({"minimum": 100,
+        .json(json!({"minimum": 100,
             "price": {"minimum": 1, "maximum": 2, "above": 2},
             "ranges": [{"minimum": 5, "maximum": 5}, {"minimum": 10, "maximum": 11}]}))
         .await;
@@ -233,7 +233,7 @@ async fn nested_objects_and_sparse_lists_compare_only_their_own_siblings() {
 
     let response = app
         .post("/api/catalogs")
-        .form(&[
+        .form([
             ("minimum", "100"),
             ("price[minimum]", "1"),
             ("price[maximum]", "2"),
@@ -259,7 +259,7 @@ async fn dotted_references_resolve_parent_aliases_labels_and_primary_name_preced
     let app = app();
     let response = app
         .post("/api/offers")
-        .form(&[("prices[floor]", "10"), ("amount", "9")])
+        .form([("prices[floor]", "10"), ("amount", "9")])
         .await;
     response.assert_status(422);
     assert_eq!(

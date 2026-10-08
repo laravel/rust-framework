@@ -93,7 +93,7 @@ async fn valid_json_and_form_addresses_preserve_the_submitted_strings() {
 
     let response = app
         .post("/api/contacts")
-        .form(&[
+        .form([
             ("email", "Taylor+News@Example.COM"),
             ("callback", "https://example.com/webhook"),
             ("contacts[7]", "用户@例子.广告"),
@@ -110,7 +110,7 @@ async fn address_errors_use_classic_wording_labels_and_each_message_keys() {
     let app = app();
     let response = app
         .post("/api/contacts")
-        .json(&json!({
+        .json(json!({
             "email": "Taylor <taylor@example.com>",
             "website": "https:example.com",
             "callback": "http://example.com",
@@ -133,7 +133,7 @@ async fn address_errors_use_classic_wording_labels_and_each_message_keys() {
 
     let response = app
         .post("/api/contacts")
-        .form(&[
+        .form([
             ("email", "valid@example.com"),
             ("callback", "https://example.com"),
             ("contacts[7]", "not-email"),
@@ -155,7 +155,7 @@ async fn required_nullable_and_bail_keep_their_existing_behavior() {
     let app = app();
     let response = app
         .post("/api/contacts")
-        .json(&json!({"email": "", "website": null, "callback": "", "contacts": [""]}))
+        .json(json!({"email": "", "website": null, "callback": "", "contacts": [""]}))
         .await;
     response.assert_status(422);
     assert_eq!(

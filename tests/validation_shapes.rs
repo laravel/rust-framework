@@ -140,23 +140,23 @@ async fn maps_accept_allowed_subsets_require_keys_and_preserve_aliases_in_errors
     let app = app();
     for preferences in [json!({"theme": "dark"}), json!({"theme": null})] {
         app.post("/api/preferences")
-            .json(&json!({"settings": preferences}))
+            .json(json!({"settings": preferences}))
             .await
             .assert_ok()
             .assert_json(json!({"preferences": preferences}));
     }
     app.post("/api/preferences")
-        .json(&json!({"settings": {"theme": "", "locale": []}}))
+        .json(json!({"settings": {"theme": "", "locale": []}}))
         .await
         .assert_ok()
         .assert_json(json!({"preferences": {"theme": null, "locale": []}}));
     app.post("/api/preferences")
-        .form(&[("settings[theme]", " dark "), ("settings[locale]", "en")])
+        .form([("settings[theme]", " dark "), ("settings[locale]", "en")])
         .await
         .assert_ok()
         .assert_json(json!({"preferences": {"theme": "dark", "locale": "en"}}));
     app.post("/api/preferences")
-        .json(&json!({"settings": {"locale": "en", "admin": true}}))
+        .json(json!({"settings": {"locale": "en", "admin": true}}))
         .await
         .assert_status(422)
         .assert_json(json!({"errors": {"settings": [
@@ -164,12 +164,12 @@ async fn maps_accept_allowed_subsets_require_keys_and_preserve_aliases_in_errors
             "The preferences field must contain entries for: theme."
         ]}}));
     app.post("/api/preferences")
-        .json(&json!({}))
+        .json(json!({}))
         .await
         .assert_status(422)
         .assert_json(json!({"errors": {"preferences": ["The preferences field is required."]}}));
     app.post("/api/preferences")
-        .json(&json!({"settings": {}}))
+        .json(json!({"settings": {}}))
         .await
         .assert_status(422)
         .assert_json(json!({"errors": {"settings": ["The preferences field is required."]}}));
@@ -180,7 +180,7 @@ async fn list_checks_original_keys_and_order_while_sparse_lists_remain_supported
     let app = app();
     for tags in [json!(["a", "b"]), json!({"0": "a", "1": "b"})] {
         app.post("/api/tags")
-            .json(&json!({"labels": tags, "sparse": {"7": "first", "42": "second"}}))
+            .json(json!({"labels": tags, "sparse": {"7": "first", "42": "second"}}))
             .await
             .assert_ok()
             .assert_json(json!({"tags": ["a", "b"], "sparse": ["first", "second"]}));
@@ -201,23 +201,23 @@ async fn list_checks_original_keys_and_order_while_sparse_lists_remain_supported
         json!("wrong shape"),
     ] {
         app.post("/api/tags")
-            .json(&json!({"labels": tags}))
+            .json(json!({"labels": tags}))
             .await
             .assert_status(422)
             .assert_json(json!({"errors": {"labels": ["The tags field must be a list."]}}));
     }
     app.post("/api/tags")
-        .form(&[("labels[7]", "a"), ("labels[42]", "")])
+        .form([("labels[7]", "a"), ("labels[42]", "")])
         .await
         .assert_status(422)
         .assert_json(json!({"errors": {"labels": ["The tags field must be a list."]}}));
     app.post("/api/tags")
-        .json(&json!({"tags": []}))
+        .json(json!({"tags": []}))
         .await
         .assert_status(422)
         .assert_json(json!({"errors": {"tags": ["The tags field must have at least 1 items."]}}));
     app.post("/api/tags")
-        .json(&json!({"tags": ["a", ""]}))
+        .json(json!({"tags": ["a", ""]}))
         .await
         .assert_status(422)
         .assert_json(json!({"errors": {"tags.1": ["The tag field is required."]}}));
@@ -228,17 +228,17 @@ async fn key_parameters_are_literal_names_even_for_dots_asterisks_and_empty_keys
     let app = app();
     let values = json!({"a.b": "literal", "*": "literal", "": null});
     app.post("/api/literal")
-        .json(&json!({"values": values}))
+        .json(json!({"values": values}))
         .await
         .assert_ok()
         .assert_json(json!({"values": values}));
     app.post("/api/literal")
-        .form(&[("values[a.b]", "literal"), ("values[*]", "literal")])
+        .form([("values[a.b]", "literal"), ("values[*]", "literal")])
         .await
         .assert_ok()
         .assert_json(json!({"values": {"a.b": "literal", "*": "literal"}}));
     app.post("/api/literal")
-        .json(&json!({"values": {"a": {"b": "nested"}, "anything": "wildcard attempt"}}))
+        .json(json!({"values": {"a": {"b": "nested"}, "anything": "wildcard attempt"}}))
         .await
         .assert_status(422)
         .assert_json(json!({"errors": {"values": [
@@ -251,7 +251,7 @@ async fn key_parameters_are_literal_names_even_for_dots_asterisks_and_empty_keys
 async fn nested_maps_and_each_lists_keep_messages_and_nullable_behavior_scoped() {
     let app = app();
     app.post("/api/groups")
-        .json(&json!({"groups": {
+        .json(json!({"groups": {
             "7": {"settings": {"locale": "en", ":attribute": 1, ":values": 2}},
             "9": {"preferences": null}, "42": {"preferences": {"theme": null}}
         }}))
@@ -261,7 +261,7 @@ async fn nested_maps_and_each_lists_keep_messages_and_nullable_behavior_scoped()
             "Group 8 rejects :attribute, :values. Allowed: theme, locale.", "Group 8 needs theme."
         ]}}));
     app.post("/api/groups")
-        .form(&[
+        .form([
             ("groups[7][settings][admin]", "yes"),
             ("groups[42][preferences][theme]", "dark"),
         ])
@@ -271,12 +271,12 @@ async fn nested_maps_and_each_lists_keep_messages_and_nullable_behavior_scoped()
             "Group 8 rejects admin. Allowed: theme, locale.", "Group 8 needs theme."
         ]}}));
     app.post("/api/buckets")
-        .json(&json!({"buckets": {"7": {"42": "sparse"}, "9": [null], "42": {}}}))
+        .json(json!({"buckets": {"7": {"42": "sparse"}, "9": [null], "42": {}}}))
         .await
         .assert_status(422)
         .assert_json(json!({"errors": {"buckets.7": ["Bucket 8 must be a list."]}}));
     app.post("/api/buckets")
-        .form(&[("buckets[7][42]", "sparse"), ("buckets[9][0]", "valid")])
+        .form([("buckets[7][42]", "sparse"), ("buckets[9][0]", "valid")])
         .await
         .assert_status(422)
         .assert_json(json!({"errors": {"buckets.7": ["Bucket 8 must be a list."]}}));
@@ -286,16 +286,16 @@ async fn nested_maps_and_each_lists_keep_messages_and_nullable_behavior_scoped()
 async fn key_rules_check_submitted_objects_before_serde_discards_unknown_fields_or_recovers_missing_values() {
     let app = app();
     app.post("/api/users")
-        .json(&json!({"user": {"name": "Taylor"}}))
+        .json(json!({"user": {"name": "Taylor"}}))
         .await
         .assert_ok();
     app.post("/api/users")
-        .json(&json!({"user": {"name": "Taylor", "admin": true}}))
+        .json(json!({"user": {"name": "Taylor", "admin": true}}))
         .await
         .assert_status(422)
         .assert_json(json!({"errors": {"user": ["The user field must only contain the following keys: name."]}}));
     app.post("/api/users")
-        .json(&json!({"user": {}}))
+        .json(json!({"user": {}}))
         .await
         .assert_status(422)
         .assert_json(json!({"errors": {
@@ -303,7 +303,7 @@ async fn key_rules_check_submitted_objects_before_serde_discards_unknown_fields_
             "user.name": ["The user.name field is required."]
         }}));
     app.post("/api/users")
-        .json(&json!({"user": {"name": null}}))
+        .json(json!({"user": {"name": null}}))
         .await
         .assert_status(422)
         .assert_json(json!({"errors": {"user.name": ["The user.name field is required."]}}));

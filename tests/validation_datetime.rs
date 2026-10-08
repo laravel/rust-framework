@@ -127,7 +127,7 @@ async fn json_and_forms_decode_offsets_to_timestamps_and_serialize_in_utc() {
     let app = app();
     let response = app
         .post("/api/appointments")
-        .json(&json!({"starts_at": "2024-02-29T05:30:00.123456789+05:30",
+        .json(json!({"starts_at": "2024-02-29T05:30:00.123456789+05:30",
             "ends_at": "2024-02-28T19:00:00.123456789-05:00",
             "reminder_at": "2024-02-29T00:00:00.123456788Z",
             "slots": [null, "2024-02-29T00:00:00.123456789Z"]}))
@@ -143,7 +143,7 @@ async fn json_and_forms_decode_offsets_to_timestamps_and_serialize_in_utc() {
 
     let response = app
         .post("/api/appointments")
-        .form(&[
+        .form([
             ("start", " 2024-02-29t00:00:00z "),
             ("ends_at", "2024-02-29T00:00:00-00:00"),
             ("reminder_at", " "),
@@ -162,7 +162,7 @@ async fn json_and_forms_decode_offsets_to_timestamps_and_serialize_in_utc() {
 
     let response = app
         .post("/api/raw")
-        .json(&json!({"at": "2024-02-29t05:30:00.100+05:30"}))
+        .json(json!({"at": "2024-02-29t05:30:00.100+05:30"}))
         .await;
     response.assert_ok();
     assert_eq!(response.json()["at"], "2024-02-29t05:30:00.100+05:30");
@@ -184,7 +184,7 @@ async fn malformed_input_uses_rule_messages_before_decoding_and_required_still_a
     ] {
         let response = app
             .post("/api/appointments")
-            .json(&json!({"starts_at": "2024-02-29T00:00:00Z", "ends_at": value}))
+            .json(json!({"starts_at": "2024-02-29T00:00:00Z", "ends_at": value}))
             .await;
         response.assert_status(422);
         response.assert_nothing_reported();
@@ -257,14 +257,14 @@ async fn nested_and_sparse_entries_compare_local_instants_with_aliases_and_label
     let app = app();
     let response = app
         .post("/api/schedules")
-        .json(&json!({"starts_at": "2025-01-01T00:00:00Z",
+        .json(json!({"starts_at": "2025-01-01T00:00:00Z",
         "primary": {"starts_at": "2024-02-29T00:00:00Z", "ends_at": "2024-02-29T01:00:00+01:00"},
         "appointments": [{"start": "2024-02-29T00:00:00Z", "ends_at": "2024-02-29T00:00:01Z"}]}))
         .await;
     response.assert_ok();
     let response = app
         .post("/api/schedules")
-        .form(&[
+        .form([
             ("starts_at", "2025-01-01T00:00:00Z"),
             ("primary[start]", "2024-02-29T00:00:00Z"),
             ("primary[ends_at]", "2024-02-29T00:00:00Z"),
@@ -286,7 +286,7 @@ async fn nested_and_sparse_entries_compare_local_instants_with_aliases_and_label
 
     let response = app
         .post("/api/offers")
-        .form(&[
+        .form([
             ("policy[at]", "2024-02-29T00:00:00.000000001Z"),
             ("ends_at", "2024-02-29T01:00:00.000000002+01:00"),
         ])

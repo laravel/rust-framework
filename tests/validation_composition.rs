@@ -67,7 +67,7 @@ fn app() -> Application {
 
 #[tokio::test]
 async fn nested_and_list_rules_collect_errors_with_scoped_conditions() {
-    app().post("/api/checkout").json(&json!({
+    app().post("/api/checkout").json(json!({
         "shipments":[
             {"delivery":"ship", "destination":{"city":"longer", "nation":"US"}},
             {"delivery":"pickup", "instructions":"do this"}
@@ -88,7 +88,7 @@ async fn nested_and_list_rules_collect_errors_with_scoped_conditions() {
 async fn sparse_forms_validate_each_objects_conditions_without_leaking_between_entries() {
     let app = app();
     app.post("/api/checkout")
-        .form(&[
+        .form([
             ("shipments[7][delivery]", "ship"),
             ("shipments[7][destination][city]", "Paris"),
             ("shipments[7][destination][country]", "FR"),
@@ -104,7 +104,7 @@ async fn sparse_forms_validate_each_objects_conditions_without_leaking_between_e
             {"delivery":"pickup", "address":null}
         ]}));
     app.post("/api/checkout")
-        .form(&[
+        .form([
             ("shipments[7][delivery]", "ship"),
             ("shipments[2][delivery]", "pickup"),
             ("tags[4]", "rust"),
@@ -120,7 +120,7 @@ async fn nested_object_errors_reach_redirects_and_old_input() {
     app()
         .post("/checkout")
         .header("referer", "/form")
-        .form(&[
+        .form([
             ("shipments[7][delivery]", "ship"),
             ("shipments[7][address][city]", "longer"),
             ("tags[4]", "rust"),
@@ -135,11 +135,11 @@ async fn nested_object_errors_reach_redirects_and_old_input() {
 async fn collection_boundaries_and_empty_lists_are_checked_without_required() {
     let app = app();
     app.post("/api/checkout")
-        .json(&json!({"shipments":[], "tags":[]}))
+        .json(json!({"shipments":[], "tags":[]}))
         .await
         .assert_json(json!({"errors":{"shipments":["The shipments field must have at least 1 items."]}}));
     app.post("/api/checkout")
-        .json(&json!({
+        .json(json!({
             "shipments":[{"delivery":"pickup"},{"delivery":"pickup"},{"delivery":"pickup", "quantity":"many"}],
             "tags":["a","b","c","d"]
         }))
@@ -150,7 +150,7 @@ async fn collection_boundaries_and_empty_lists_are_checked_without_required() {
             "shipments.2.quantity":["The shipments.2.quantity field must be an integer."]
         }}));
     app.post("/api/checkout")
-        .json(&json!({"shipments":[{"delivery":"pickup"}], "tags":[]}))
+        .json(json!({"shipments":[{"delivery":"pickup"}], "tags":[]}))
         .await
         .assert_ok();
 }
@@ -186,20 +186,20 @@ async fn nested_generic_and_recursive_types_validate_only_submitted_objects() {
         json!({"name":"root", "child":null}),
         json!({"name":"root", "child":{"name":"leaf"}}),
     ] {
-        app.post("/api/nested").json(&json!({"value":value})).await.assert_ok();
+        app.post("/api/nested").json(json!({"value":value})).await.assert_ok();
     }
     app.post("/api/nested")
-        .json(&json!({"value":{"name":"root", "child":{}}}))
+        .json(json!({"value":{"name":"root", "child":{}}}))
         .await
         .assert_json(json!({"errors":{"value.child.name":["The value.child.name field is required."]}}));
     for value in [json!(42), json!([]), json!("bad")] {
         app.post("/api/nested")
-            .json(&json!({"value":value}))
+            .json(json!({"value":value}))
             .await
             .assert_json(json!({"errors":{"value":["The value field must be an array."]}}));
     }
     app.post("/api/nested")
-        .json(&json!({}))
+        .json(json!({}))
         .await
         .assert_json(json!({"errors":{"value":["The value field is required."]}}));
 }
@@ -236,7 +236,7 @@ async fn bare_validation_combines_child_rules_with_parent_rules_aliases_and_null
     }
     let response = app
         .post("/api/profile")
-        .json(&json!({
+        .json(json!({
             "delivery":"ship", "location":{},
             "places":{"7":{"city":"longer", "nation":"US"}, "2":null}
         }))
@@ -252,7 +252,7 @@ async fn bare_validation_combines_child_rules_with_parent_rules_aliases_and_null
     );
     let response = app
         .post("/api/profile")
-        .json(&json!({
+        .json(json!({
             "delivery":"pickup", "places":[{"city":"Paris"}, {"city":"Paris"}, {"city":"Paris"}]
         }))
         .await;
@@ -318,19 +318,19 @@ async fn conditional_scalar_values_use_request_form_conversions_without_recovery
         })
         .create();
     app.post("/api/scalars")
-        .form(&[("enabled", "on"), ("count", "02")])
+        .form([("enabled", "on"), ("count", "02")])
         .await
         .assert_invalid(&["label", "explanation"]);
     app.post("/api/scalars")
-        .form(&[("enabled", "off"), ("count", "1"), ("fallback", "because")])
+        .form([("enabled", "off"), ("count", "1"), ("fallback", "because")])
         .await
         .assert_ok();
     app.post("/api/scalars")
-        .json(&json!({"enabled":true,"count":2,"label":"x","explanation":"x"}))
+        .json(json!({"enabled":true,"count":2,"label":"x","explanation":"x"}))
         .await
         .assert_ok();
     app.post("/api/scalars")
-        .form(&[("enabled", "broken"), ("count", "broken")])
+        .form([("enabled", "broken"), ("count", "broken")])
         .await
         .assert_invalid(&["enabled", "count"])
         .assert_valid(&["label", "explanation", "fallback"]);
@@ -375,7 +375,7 @@ async fn custom_rule_sibling_access_uses_the_current_object_scope() {
         })
         .create();
     app.post("/api/scoped")
-        .json(&json!({"expected":"root", "object":{"expected":"one", "actual":"one"},
+        .json(json!({"expected":"root", "object":{"expected":"one", "actual":"one"},
         "items":[{"expected":"two", "actual":"two"},{"expected":"three", "actual":"wrong"}]}))
         .await
         .assert_json(json!({"errors":{"items.1.actual":["The items.1.actual field must match its sibling."]}}));

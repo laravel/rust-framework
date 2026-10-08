@@ -99,9 +99,30 @@ fn rejects_payloads_encrypted_with_another_key() {
 #[test]
 fn round_trips_serializable_values() {
     let encrypter = encrypter(Cipher::Aes256Cbc);
-    let payload = encrypter.encrypt(&vec![1, 2, 3]).unwrap();
+    let values = vec![1, 2, 3];
+    let borrowed = encrypter.encrypt(&values).unwrap();
+    let payload = encrypter.encrypt(values).unwrap();
 
+    assert_eq!(encrypter.decrypt::<Vec<u8>>(&borrowed), Ok(vec![1, 2, 3]));
     assert_eq!(encrypter.decrypt::<Vec<u8>>(&payload), Ok(vec![1, 2, 3]));
+}
+
+#[tokio::test]
+async fn application_encryption_accepts_owned_and_borrowed_values() {
+    let app = crate::Application::configure()
+        .with_env(crate::config::Env::default())
+        .with_config(|config, _| config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc)))
+        .create();
+
+    app.scope(async {
+        let values = vec!["Taylor".to_owned(), "Abigail".to_owned()];
+        let borrowed = encrypt(&values).unwrap();
+        let owned = encrypt(values).unwrap();
+        let expected = vec!["Taylor".to_owned(), "Abigail".to_owned()];
+        assert_eq!(decrypt::<Vec<String>>(&borrowed).unwrap(), expected);
+        assert_eq!(decrypt::<Vec<String>>(&owned).unwrap(), expected);
+    })
+    .await;
 }
 
 #[test]
