@@ -341,10 +341,7 @@ async fn references_are_required_calendar_values_never_defaults_or_literal_dates
         json!({})
     );
 
-    let response = app()
-        .post("/api/defaults")
-        .json(json!({"ends_on": "2024-02-29"}))
-        .await;
+    let response = app().post("/api/defaults").json(json!({"ends_on": "2024-02-29"})).await;
     response.assert_status(422);
     assert_eq!(
         response.json()["errors"],

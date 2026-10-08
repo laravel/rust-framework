@@ -11,6 +11,19 @@ use serde_json::{Map, Value};
 use super::{Engine, ViewFinder, ViewSource};
 use crate::config::Config;
 
+/// Framework view defaults, installed before package and application hooks.
+pub(crate) struct ViewServiceProvider;
+
+impl crate::foundation::ServiceProvider for ViewServiceProvider {
+    fn views(&self, views: &mut ViewConfig, _: &Config) {
+        #[cfg(feature = "minijinja")]
+        views.engine("html", super::MiniJinja::new());
+
+        // Templates can check individual errors without testing for the map.
+        views.share("errors", Map::<String, Value>::new());
+    }
+}
+
 /// Configures views, in a service provider's `views` hook or with
 /// [`with_views`](crate::foundation::ApplicationBuilder::with_views).
 ///
@@ -35,24 +48,14 @@ pub struct ViewConfig {
 
 impl ViewConfig {
     pub(crate) fn new(config: &Config) -> Self {
-        let mut views = Self {
+        Self {
             engines: Vec::new(),
             namespaces: BTreeMap::new(),
             shared: Map::new(),
             base_path: config.app.base_path.clone(),
             #[cfg(feature = "minijinja")]
             minijinja: Vec::new(),
-        };
-
-        #[cfg(feature = "minijinja")]
-        views.engine("html", super::MiniJinja::new());
-
-        // Templates can check individual errors without testing for the map.
-        views
-            .shared
-            .insert("errors".to_owned(), serde_json::Value::Object(Map::new()));
-
-        views
+        }
     }
 
     /// Render views with this extension, such as `"twig"`, through an

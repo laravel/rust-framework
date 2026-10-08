@@ -269,7 +269,10 @@ impl Destination {
     /// and PHP Laravel's `route()` give it: `http://localhost`, or
     /// `http://localhost?page=2`.
     pub(crate) fn url(self) -> String {
-        let path = self.path.strip_prefix('/').filter(|rest| rest.is_empty() || rest.starts_with('?'));
+        let path = self
+            .path
+            .strip_prefix('/')
+            .filter(|rest| rest.is_empty() || rest.starts_with('?'));
         format!("{}{}", self.root, path.unwrap_or(&self.path))
     }
 }

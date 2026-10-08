@@ -215,6 +215,7 @@ pub struct Providers(Vec<Provider>);
 pub(super) fn framework() -> Providers {
     let mut providers = Providers::default();
     providers.add(super::commands::ConsoleServiceProvider);
+    providers.add(crate::view::ViewServiceProvider);
     providers
 }
 

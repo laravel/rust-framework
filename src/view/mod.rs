@@ -51,7 +51,7 @@ use serde_json::{Map, Value};
 
 pub use self::attributes::{AttributeValue, Attributes};
 pub use self::config::ViewConfig;
-pub(crate) use self::config::Views;
+pub(crate) use self::config::{ViewServiceProvider, Views};
 pub use self::engine::{DataLayers, Engine, Template, TemplateError};
 pub use self::finder::{ViewError, ViewFile, ViewFinder, ViewSource};
 #[cfg(feature = "minijinja")]
