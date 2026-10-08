@@ -36,6 +36,9 @@ use crate::http::Request;
 mod invalid_input;
 pub use invalid_input::InvalidInput;
 
+mod validation_error;
+pub use validation_error::ValidationError;
+
 mod addresses;
 mod dates;
 pub(crate) mod messages;

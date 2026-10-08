@@ -5,7 +5,9 @@ use laravel::crypt::{Cipher, Encrypter};
 use laravel::http::Json;
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
-use laravel::validation::{Field, InvalidInput, Rule, RuleError, Rules, Valid, Validate, ValidationRule};
+use laravel::validation::{
+    Field, InvalidInput, Rule, RuleError, Rules, Valid, Validate, ValidationError, ValidationRule,
+};
 use laravel::{Application, Request};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -84,6 +86,25 @@ fn app(unavailable: bool) -> (Application, Calls) {
                     let user: User = request.validate().await?;
                     laravel::Result::<Json<User>>::Ok(Json(user))
                 });
+                route.post("/caught", |request: Request| async move {
+                    let user = match request.validate::<User>().await {
+                        Ok(user) => user,
+                        Err(ValidationError::Invalid(errors)) => {
+                            return Ok(laravel::Response::new((
+                                laravel::http::StatusCode::UNPROCESSABLE_ENTITY,
+                                Json(errors),
+                            )));
+                        }
+                        Err(ValidationError::Failed(error)) if error.is::<std::io::Error>() => {
+                            return Ok(laravel::Response::new((
+                                laravel::http::StatusCode::SERVICE_UNAVAILABLE,
+                                "Try again later.",
+                            )));
+                        }
+                        Err(ValidationError::Failed(error)) => return Err(error),
+                    };
+                    Ok(laravel::Response::new(Json(user)))
+                });
                 route.post("/batch", |Valid(batch): Valid<Batch>| async move { Json(batch) });
                 route.post("/bail", |Valid(user): Valid<BailUser>| async move { Json(user) });
                 route.post("/lists", |Valid(_): Valid<BailLists>| async { "saved" });
@@ -108,6 +129,32 @@ async fn async_rules_resolve_services_in_extractors_and_manual_validation() {
             .assert_json(json!({"name":"rust", "age":42}));
     }
     assert_eq!(calls.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn handlers_can_match_field_errors_and_catch_operational_failures() {
+    let (available, _) = app(false);
+    available
+        .post("/api/caught")
+        .json(&json!({"tenant":"omega", "name":"rust", "age":42}))
+        .await
+        .assert_ok()
+        .assert_json(json!({"name":"rust", "age":42}));
+    available
+        .post("/api/caught")
+        .json(&json!({"tenant":"omega", "name":"taken", "age":42}))
+        .await
+        .assert_status(422)
+        .assert_json(json!({"name":["The user name is unavailable."]}))
+        .assert_nothing_reported();
+    let (unavailable, _) = app(true);
+    unavailable
+        .post("/api/caught")
+        .json(&json!({"tenant":"omega", "name":"too-long", "age":42}))
+        .await
+        .assert_status(503)
+        .assert_see("Try again later.")
+        .assert_nothing_reported();
 }
 
 #[tokio::test]

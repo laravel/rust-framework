@@ -7,7 +7,7 @@ use laravel::crypt::{Cipher, Encrypter};
 use laravel::http::{Json, Request};
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
-use laravel::validation::{Field, Rule, RuleError, Rules, Valid, Validate, ValidationRule};
+use laravel::validation::{Field, Rule, RuleError, Rules, Valid, Validate, ValidationError, ValidationRule};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -210,17 +210,11 @@ async fn decoding_messages_use_metadata_but_parse_keeps_its_defaults() {
             .unwrap(),
     );
     request.load_input().await.unwrap();
+    let ValidationError::Invalid(errors) = request.validate::<Decode>().await.unwrap_err() else {
+        panic!("expected field errors");
+    };
     assert_eq!(
-        serde_json::to_value(
-            request
-                .validate::<Decode>()
-                .await
-                .unwrap_err()
-                .downcast_ref::<laravel::validation::InvalidInput>()
-                .unwrap()
-                .clone()
-        )
-        .unwrap(),
+        serde_json::to_value(errors).unwrap(),
         json!({
             "number": ["Supply your account number."], "enabled": ["Pick yes or no."],
             "text": ["Send text."], "scores.0": ["Score #1 must be whole."]
@@ -428,17 +422,11 @@ async fn inferred_decoder_failures_keep_their_message_identities_on_replay() {
             .unwrap(),
     );
     request.load_input().await.unwrap();
+    let ValidationError::Invalid(errors) = request.validate::<Decode>().await.unwrap_err() else {
+        panic!("expected field errors");
+    };
     assert_eq!(
-        serde_json::to_value(
-            request
-                .validate::<Decode>()
-                .await
-                .unwrap_err()
-                .downcast_ref::<laravel::validation::InvalidInput>()
-                .unwrap()
-                .clone()
-        )
-        .unwrap(),
+        serde_json::to_value(errors).unwrap(),
         json!({
             "letter": ["One character, please."], "amount": ["Send a number."], "small": ["Number is too large."],
             "choice": ["Choose yes."], "nonzero": ["Choose a nonzero value."], "enabled": ["Pick something."]
@@ -541,16 +529,12 @@ async fn customized_messages_render_in_form_fragments() {
                 route.post("/form", |request: Request| async move {
                     match request.validate::<Input>().await {
                         Ok(_) => Ok("saved".into_response()),
-                        Err(error) => {
-                            let Some(errors) = error.downcast_ref::<laravel::validation::InvalidInput>() else {
-                                return Err(error);
-                            };
-                            Ok((
-                                StatusCode::UNPROCESSABLE_ENTITY,
-                                laravel::view("form", ()).with_errors(errors).fragment("form"),
-                            )
-                                .into_response())
-                        }
+                        Err(ValidationError::Invalid(errors)) => Ok((
+                            StatusCode::UNPROCESSABLE_ENTITY,
+                            laravel::view("form", ()).with_errors(&errors).fragment("form"),
+                        )
+                            .into_response()),
+                        Err(ValidationError::Failed(error)) => Err(error),
                     }
                 });
             });

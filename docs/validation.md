@@ -83,27 +83,29 @@ let user: NewUser = request.validate().await?;
 To return a custom form response, catch the errors and return the form's view or fragment with `422`:
 
 ```rust
-use laravel::validation::InvalidInput;
+use laravel::validation::ValidationError;
 
-match request.validate::<NewUser>().await {
-    Ok(user) => {
-        // Store the user...
-    }
-    Err(error) => {
-        let Some(errors) = error.downcast_ref::<InvalidInput>() else {
-            return Err(error);
-        };
+let user = match request.validate::<NewUser>().await {
+    Ok(user) => user,
+    Err(ValidationError::Invalid(errors)) => {
         return Ok(Response::new((
             StatusCode::UNPROCESSABLE_ENTITY,
             view("users.create", data! { name => request.string("name") })
-                .with_errors(errors)
+                .with_errors(&errors)
                 .fragment("form"),
         )));
     }
-}
+    Err(ValidationError::Failed(error)) => return Err(error),
+};
+
+// Store the user...
 ```
 
 The form's template can use the submitted `name` and `errors.name[0]`. The framework cannot choose the application's form view or the data it needs, so rendering stays in the handler.
+
+`Request::validate` returns `Result<T, ValidationError>`. `Invalid` contains field errors; `Failed` contains an operational error, such as a database outage during an async rule. Returning either error with `?` converts it into the underlying framework error: field errors keep the normal JSON or redirect response, and operational errors reach the exception handler unchanged.
+
+To handle a particular operational failure yourself, match `ValidationError::Failed(error)` with an `error.is::<YourError>()` guard. Other failures can still be returned. Failure arms that return exit the handler; the success value remains available below the match.
 
 For dynamic rules or explicit nested paths, implement the same trait the derive implements:
 
@@ -708,7 +710,7 @@ struct NewUser {
 
 Register the service through your application's providers or `with_services`. This example is an application rule; built-in `unique` and `exists` rules are not available yet.
 
-Use `RuleError::invalid` only when the input fails the rule. `?` converts service and I/O errors into `RuleError::Failed`; these abort validation immediately and reach the normal exception handler, even if earlier fields already failed validation. A database outage therefore becomes a reported server error rather than an “email taken” message. `request.validate::<T>().await` returns `laravel::Result<T>`; catch its `InvalidInput` with `downcast_ref`, and propagate other errors as shown in [Validating in a Handler](#validating-in-a-handler).
+Use `RuleError::invalid` only when the input fails the rule. `?` converts service and I/O errors into `RuleError::Failed`; these abort validation immediately, even if earlier fields already failed validation. A database outage therefore becomes an operational failure rather than an “email taken” message. `request.validate::<T>().await` returns it as `ValidationError::Failed`; use `?` for the normal exception response, or handle it explicitly as described in [Validating in a Handler](#validating-in-a-handler).
 
 <a name="bail"></a>
 ## Stopping on a Field's First Failure

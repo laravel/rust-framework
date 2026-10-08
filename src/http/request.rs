@@ -896,8 +896,8 @@ impl Request {
     /// JSON/API requests receive `422`. Browser requests with a session
     /// redirect back with errors and old input; passwords are not flashed.
     /// Operational failures in async rules abort validation and reach the normal
-    /// exception handler. Use `error.downcast_ref::<InvalidInput>()` to catch
-    /// field failures while propagating other errors.
+    /// exception handler. Match [`ValidationError::Invalid`](crate::validation::ValidationError::Invalid)
+    /// to handle field errors, or use `?` to propagate either kind of failure.
     ///
     /// ```no_run
     /// # async fn store(request: laravel::Request) -> laravel::Result<()> {
@@ -909,12 +909,17 @@ impl Request {
     /// ```
     pub fn validate<T: DeserializeOwned + crate::validation::Validate>(
         &self,
-    ) -> impl std::future::Future<Output = Result<T>> + Send + '_ {
+    ) -> impl std::future::Future<Output = Result<T, crate::validation::ValidationError>> + Send + '_ {
+        use crate::validation::ValidationError;
+
         // Borrow only normalized input: the request body itself is not Sync.
         let input = &self.input;
         async move {
             let rules = T::rules();
-            let mut validation = rules.validate_input(input).await?;
+            let mut validation = rules
+                .validate_input(input)
+                .await
+                .map_err(|error| ValidationError::Failed(error.into()))?;
             let decoded = super::typed::deserialize_input_with::<T>(input, &|path, message| {
                 validation.decoding_message(path, message)
             });
@@ -938,10 +943,10 @@ impl Request {
             }
             if errors.is_empty() {
                 // An unsuccessful decode always contributes at least one error.
-                decoded.map_err(Into::into)
+                decoded.map_err(ValidationError::Invalid)
             } else {
                 errors.input = Some(Box::new(crate::validation::old_input(input)));
-                Err(errors.into())
+                Err(ValidationError::Invalid(errors))
             }
         }
     }

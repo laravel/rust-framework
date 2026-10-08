@@ -6,7 +6,7 @@ use laravel::http::Json;
 use laravel::http::StatusCode;
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
-use laravel::validation::{InvalidInput, Rule, Rules, Valid, Validate};
+use laravel::validation::{InvalidInput, Rule, Rules, Valid, Validate, ValidationError};
 use laravel::{Application, Redirect, Request};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -101,17 +101,10 @@ async fn required_overrides_inferred_nullable_input() {
                 .unwrap(),
         );
         request.load_input().await.unwrap();
-        assert_eq!(
-            request
-                .validate::<RequiredOption>()
-                .await
-                .unwrap_err()
-                .downcast_ref::<laravel::validation::InvalidInput>()
-                .unwrap()
-                .clone()
-                .errors()["value"],
-            ["The value field is required."]
-        );
+        let ValidationError::Invalid(errors) = request.validate::<RequiredOption>().await.unwrap_err() else {
+            panic!("expected field errors");
+        };
+        assert_eq!(errors.errors()["value"], ["The value field is required."]);
     }
 }
 
@@ -332,13 +325,9 @@ async fn rules_use_serde_names_aliases_and_submitted_values_before_defaults() {
             .body(laravel::axum::body::Body::empty())
             .unwrap(),
     );
-    let errors = request
-        .validate::<Renamed>()
-        .await
-        .unwrap_err()
-        .downcast_ref::<laravel::validation::InvalidInput>()
-        .unwrap()
-        .clone();
+    let ValidationError::Invalid(errors) = request.validate::<Renamed>().await.unwrap_err() else {
+        panic!("expected field errors");
+    };
     assert!(errors.errors().contains_key("firstName"));
     assert_eq!(errors.errors()["label"], ["The label field is required."]);
     let request = Request::from_http(
@@ -346,17 +335,10 @@ async fn rules_use_serde_names_aliases_and_submitted_values_before_defaults() {
             .body(laravel::axum::body::Body::empty())
             .unwrap(),
     );
-    assert_eq!(
-        request
-            .validate::<Renamed>()
-            .await
-            .unwrap_err()
-            .downcast_ref::<laravel::validation::InvalidInput>()
-            .unwrap()
-            .clone()
-            .errors()["defaulted"],
-        ["The defaulted field is required."]
-    );
+    let ValidationError::Invalid(errors) = request.validate::<Renamed>().await.unwrap_err() else {
+        panic!("expected field errors");
+    };
+    assert_eq!(errors.errors()["defaulted"], ["The defaulted field is required."]);
 }
 
 #[derive(Debug, Deserialize)]
@@ -421,16 +403,12 @@ async fn pages_and_fragments_can_render_the_same_field_errors() {
                 route.post("/fragment", |request: Request| async move {
                     match request.validate::<NewUser>().await {
                         Ok(_) => Ok("saved".into_response()),
-                        Err(error) => {
-                            let Some(errors) = error.downcast_ref::<laravel::validation::InvalidInput>() else {
-                                return Err(error);
-                            };
-                            Ok((
-                                StatusCode::UNPROCESSABLE_ENTITY,
-                                laravel::view("form", ()).with_errors(errors).fragment("form"),
-                            )
-                                .into_response())
-                        }
+                        Err(ValidationError::Invalid(errors)) => Ok((
+                            StatusCode::UNPROCESSABLE_ENTITY,
+                            laravel::view("form", ()).with_errors(&errors).fragment("form"),
+                        )
+                            .into_response()),
+                        Err(ValidationError::Failed(error)) => Err(error),
                     }
                 });
             });

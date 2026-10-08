@@ -5,7 +5,7 @@ use laravel::crypt::{Cipher, Encrypter};
 use laravel::http::Json;
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
-use laravel::validation::{Field, Rule, RuleError, Rules, Valid, Validate, ValidationRule};
+use laravel::validation::{Field, Rule, RuleError, Rules, Valid, Validate, ValidationError, ValidationRule};
 use laravel::{Application, Request};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -395,17 +395,11 @@ async fn nested_custom_rules_receive_original_paths_and_complete_input() {
             .unwrap(),
     );
     request.load_input().await.unwrap();
+    let ValidationError::Invalid(errors) = request.validate::<MatchingBatch>().await.unwrap_err() else {
+        panic!("expected field errors");
+    };
     assert_eq!(
-        serde_json::to_value(
-            request
-                .validate::<MatchingBatch>()
-                .await
-                .unwrap_err()
-                .downcast_ref::<laravel::validation::InvalidInput>()
-                .unwrap()
-                .clone()
-        )
-        .unwrap(),
+        serde_json::to_value(errors).unwrap(),
         json!({"items.0.label":["The items.0.label field must match expected."]})
     );
 }
