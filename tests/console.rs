@@ -418,17 +418,22 @@ async fn routes_are_listed_and_filtered_through_the_command_client() {
 #[tokio::test]
 async fn keys_can_be_generated_with_captured_output() {
     use laravel::crypt::{Cipher, Encrypter};
-    let app = configure()
-        .with_config(|config, _| {
-            config.app.cipher = Cipher::Aes128Cbc;
-        })
-        .create();
-    let result = app.command("key:generate --show").await;
-    result.assert_successful();
-    assert!(result.error_output().is_empty());
-    let mut config = app.config().app.clone();
-    config.key = Some(result.output().trim().to_owned());
-    Encrypter::from_config(&config).unwrap();
+    for key in [None, Some(""), Some("short"), Some("base64:%%%")] {
+        let app = configure()
+            .with_config(move |config, _| {
+                config.app.cipher = Cipher::Aes128Cbc;
+                config.app.key = key.map(str::to_owned);
+            })
+            .create();
+        // Invalid keys remain errors for encryption, not for unrelated commands.
+        assert!(app.encrypter().is_err());
+        let result = app.command("key:generate --show").await;
+        result.assert_successful();
+        assert!(result.error_output().is_empty());
+        let mut config = app.config().app.clone();
+        config.key = Some(result.output().trim().to_owned());
+        Encrypter::from_config(&config).unwrap();
+    }
 }
 
 #[derive(clap::Parser)]

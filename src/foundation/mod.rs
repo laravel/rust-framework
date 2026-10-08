@@ -438,9 +438,8 @@ impl ApplicationBuilder {
     /// # Errors
     ///
     /// Fails when environment variables are invalid for their settings,
-    /// such as `APP_DEBUG=maybe`, when the encryption key is invalid, or
-    /// when routes are invalid, such as two routes for the same method and
-    /// URI. Each lists every problem of its kind.
+    /// such as `APP_DEBUG=maybe`, or when routes are invalid, such as two
+    /// routes for the same method and URI. Each lists every problem of its kind.
     pub fn try_create(self) -> Result<Application, StartupError> {
         crate::exceptions::panic::capture_locations();
 
@@ -522,14 +521,9 @@ impl ApplicationBuilder {
             configure(&mut log_layers, &config);
         }
 
-        // A missing key only fails where encryption is used, with instructions
-        // to generate one; an invalid key is a configuration error.
+        // Key errors fail where encryption is used, so key:generate can
+        // repair an invalid key as well as create a missing one.
         let encrypter = Encrypter::from_config(&config.app);
-        if let Err(error) = &encrypter
-            && *error != KeyError::Missing
-        {
-            return Err(StartupError::Key(error.clone()));
-        }
 
         let mut exceptions = Exceptions::default();
         for provider in providers.iter() {
@@ -602,10 +596,6 @@ pub enum StartupError {
     /// Environment variables are set to values that are invalid for their settings.
     #[error(transparent)]
     Env(#[from] InvalidEnv),
-    /// The encryption key is invalid. A missing key isn't a startup error:
-    /// it fails where encryption is used.
-    #[error(transparent)]
-    Key(KeyError),
     /// Routes are invalid, such as two for the same method and URI.
     #[error("The application's routes are invalid:\n  - {}", .0.join("\n  - "))]
     Routes(Vec<String>),

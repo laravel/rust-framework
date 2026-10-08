@@ -28,7 +28,7 @@ cargo run -- key:generate
 
 The cipher is chosen with `APP_CIPHER`. The default, `AES-256-CBC`, is a fine choice; `AES-128-CBC`, `AES-128-GCM` and `AES-256-GCM` are available too.
 
-An application without a key still starts, so you can run commands like `key:generate`, but anything that needs encryption fails with instructions to generate one. A key that's set but invalid, such as one of the wrong length for the cipher, stops the application at startup.
+An application with a missing or invalid key still starts, so you can run `key:generate` to create or repair it. Anything that needs encryption fails until a valid key is configured. To replace an existing non-empty key, including an invalid one, run `cargo run -- key:generate --force`. Replacing a key makes data encrypted with the old key unreadable unless you retain it as a previous key.
 
 <a name="gracefully-rotating-encryption-keys"></a>
 ### Gracefully Rotating Encryption Keys
