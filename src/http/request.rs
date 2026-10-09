@@ -79,14 +79,10 @@ struct LoadedInput {
 impl Request {
     /// Wrap an HTTP request.
     pub fn from_http(request: http::Request<Body>) -> Self {
-        let (parts, body) = request.into_parts();
+        let (mut parts, body) = request.into_parts();
 
-        let (input, loaded, files) = match parts.extensions.get::<LoadedInput>() {
-            Some(loaded) => (
-                loaded.input.clone(),
-                Some((loaded.bytes.clone(), loaded.length)),
-                loaded.files.clone(),
-            ),
+        let (input, loaded, files) = match parts.extensions.remove::<LoadedInput>() {
+            Some(loaded) => (loaded.input, Some((loaded.bytes, loaded.length)), loaded.files),
             None => {
                 let mut input = parts.uri.query().map(input::parse_form).unwrap_or_default();
                 if let Some(transforms) = Transforms::of(&parts.extensions) {
