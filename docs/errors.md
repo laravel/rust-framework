@@ -226,6 +226,10 @@ As in PHP Laravel, an error is rendered where it happens: an error returned by a
 
 With `APP_DEBUG=true`, failures render a detailed page instead: the error, its type and where it was made, the errors that caused it, the route and the request. JSON responses gain the error's type, `file` and `line`, as in PHP Laravel, and its causes. Expected outcomes, such as a `404`, render normally even in debug mode, since there's nothing to debug.
 
+The built-in debug page ports Laravel Classic's exception-page layout, adapting to narrow screens and the system's light or dark appearance. Its compiled styles and Rust syntax-highlighting script are bundled in the framework and inlined in the response, so it needs neither your application's asset build nor external requests. Highlighting uses Shiki with light and dark themes; if scripts are blocked, the numbered source and failing-line highlight remain readable without syntax coloring.
+
+The **Caller location** inspector shows the recorded file and line, with the failing line highlighted in a source excerpt when the file is available. Relative caller paths resolve against `config.app.base_path`. Template failures also show the template's source. These are source locations, not a reconstructed stack trace; compiled deployments without source files still show the location with a “Source unavailable” message. Full stack-frame and database-query inspectors are not included yet.
+
 > [!WARNING]
 > Never enable debug mode in production. The details it shows are for you, not your users.
 

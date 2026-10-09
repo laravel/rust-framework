@@ -1,6 +1,7 @@
-//! HTML error pages.
+//! HTML error pages. The debug layout is ported from Laravel Classic's renderer.
 
 use std::fmt::Write;
+use std::path::Path;
 
 use http::StatusCode;
 
@@ -8,97 +9,56 @@ use crate::error::Error;
 use crate::html::escape;
 use crate::http::Request;
 
-/// Every rule is scoped to the page's wrapper, which covers the viewport.
-const STYLE: &str = r#"
-.laravel-error,.laravel-error *{box-sizing:border-box}
-.laravel-error{position:fixed;inset:0;overflow:auto;z-index:2147483647;font:15px/1.6 ui-sans-serif,system-ui,-apple-system,sans-serif;background:#fafaf9;color:#1c1917;text-align:left}
-.laravel-error main{max-width:56rem;margin:0 auto;padding:3rem 1.5rem}
-.laravel-error .center{min-height:100%;display:flex;align-items:center;justify-content:center;gap:1rem;color:#78716c;font-size:1.1rem}
-.laravel-error .center strong{color:#1c1917;padding-right:1rem;border-right:1px solid #d6d3d1}
-.laravel-error .status{display:inline-block;padding:.15rem .6rem;border-radius:999px;background:#fee2e2;color:#b91c1c;font-weight:600;font-size:.8rem}
-.laravel-error h1{font-size:1.6rem;line-height:1.3;margin:.75rem 0 .25rem;word-break:break-word}
-.laravel-error .type{font-family:ui-monospace,monospace;color:#78716c;font-size:.85rem}
-.laravel-error section{margin-top:2rem;background:#fff;border:1px solid #e7e5e4;border-radius:.75rem;overflow:hidden}
-.laravel-error section h2{margin:0;padding:.6rem 1rem;font-size:.75rem;letter-spacing:.05em;text-transform:uppercase;color:#78716c;background:#f5f5f4;border-bottom:1px solid #e7e5e4}
-.laravel-error table{width:100%;border-collapse:collapse;font-size:.85rem}
-.laravel-error td{padding:.45rem 1rem;border-top:1px solid #f5f5f4;vertical-align:top;word-break:break-all}
-.laravel-error td:first-child{width:12rem;color:#78716c;font-family:ui-monospace,monospace}
-.laravel-error ol{margin:0;padding:.75rem 1rem .75rem 2.25rem}
-.laravel-error li{padding:.15rem 0}
-.laravel-error pre{margin:0;padding:.75rem 1rem;overflow-x:auto;font-size:.75rem;line-height:1.5}
-@media (prefers-color-scheme:dark){
-.laravel-error{background:#0c0a09;color:#e7e5e4}
-.laravel-error .center strong,.laravel-error h1{color:#fafaf9}
-.laravel-error section{background:#1c1917;border-color:#292524}
-.laravel-error section h2{background:#292524;border-color:#292524}
-.laravel-error td{border-color:#292524}
-.laravel-error .status{background:#450a0a;color:#fca5a5}
-}
-"#;
+const STYLE: &str = include_str!("page.css");
 
 /// The page shown in production: just the status.
 pub(super) fn simple(status: StatusCode, message: &str) -> String {
-    document(
-        &format!("{} {}", status.as_u16(), escape(message)),
-        &format!(
-            r#"<div class="center"><strong>{}</strong><span>{}</span></div>"#,
-            status.as_u16(),
-            escape(message)
-        ),
+    format!(
+        r#"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{code} {message}</title><style>body{{margin:0}}{STYLE}</style></head><body><div class="laravel-error"><div class="center"><strong>{code}</strong><span>{message}</span></div></div></body></html>"#,
+        code = status.as_u16(),
+        message = escape(message),
     )
 }
 
 /// The page shown with `APP_DEBUG` on: the error, its causes and the request.
 pub(super) fn debug(error: &Error, status: StatusCode, request: &Request) -> String {
-    let mut body = String::from("<main>");
+    let config = crate::config();
+    let location = error
+        .location()
+        .map(|location| location.to_string())
+        .unwrap_or_default();
+    let mut diagnostics = String::new();
 
-    let _ = write!(
-        body,
-        r#"<span class="status">{} {}</span><h1>{}</h1><div class="type">{}{}</div>"#,
-        status.as_u16(),
-        status.canonical_reason().unwrap_or_default(),
-        escape(&error.to_string()),
-        escape(error.type_name()),
-        error
-            .location()
-            .map(|location| format!(" at {}", escape(&location.to_string())))
-            .unwrap_or_default(),
-    );
-
-    let mut causes = error.chain().skip(1).peekable();
-    if causes.peek().is_some() {
-        body.push_str("<section><h2>Caused by</h2><ol>");
-        for cause in causes {
-            let _ = write!(body, "<li>{}</li>", escape(&cause.to_string()));
-        }
-        body.push_str("</ol></section>");
+    if let Some(location) = error.location() {
+        // Rust's tracked caller may be relative to the crate. App sources resolve
+        // against the configured base path, never the server's working directory.
+        diagnostics.push_str(&source_panel(
+            "Caller location",
+            &config.app.base_path.join(location.file()),
+            location.file(),
+            Some(location.line() as usize),
+            "rust",
+        ));
     }
 
     if let Some(template) = error.downcast_ref::<crate::view::TemplateError>() {
-        let _ = write!(
-            body,
-            "<section><h2>Template</h2><pre>{}</pre></section>",
-            template_excerpt(template)
-        );
+        diagnostics.push_str(&source_panel(
+            "Template",
+            template.path(),
+            &template.path().display().to_string(),
+            template.line_number(),
+            "text",
+        ));
     }
 
-    if let Some(backtrace) = error.backtrace() {
-        let _ = write!(
-            body,
-            "<section><h2>Backtrace</h2><pre>{}</pre></section>",
-            escape(&backtrace.to_string())
-        );
-    }
-
-    let mut rows = vec![("Method", request.method().to_string()), ("URL", request.full_url())];
-    if let Some(route) = request.current_route() {
-        rows.push(("Handler", route.handler().to_owned()));
-        rows.push(("URI", route.uri().to_owned()));
-        for (key, value) in route.params() {
-            rows.push(("Parameter", format!("{key} = {value}")));
+    let mut causes = error.chain().skip(1).peekable();
+    if causes.peek().is_some() {
+        diagnostics.push_str(r#"<div class="flex flex-col gap-3"><h2 class="text-lg font-semibold">Caused by</h2><ol class="causes font-mono text-sm">"#);
+        for cause in causes {
+            let _ = write!(diagnostics, "<li>{}</li>", escape(&cause.to_string()));
         }
+        diagnostics.push_str("</ol></div>");
     }
-    let _ = write!(body, "<section><h2>Request</h2>{}</section>", table(&rows));
 
     let headers: Vec<(&str, String)> = request
         .headers()
@@ -106,46 +66,94 @@ pub(super) fn debug(error: &Error, status: StatusCode, request: &Request) -> Str
         .filter(|(name, _)| !matches!(name.as_str(), "cookie" | "authorization"))
         .map(|(name, value)| (name.as_str(), String::from_utf8_lossy(value.as_bytes()).into_owned()))
         .collect();
-    let _ = write!(body, "<section><h2>Headers</h2>{}</section>", table(&headers));
+    let mut context = rows("Headers", &headers);
 
-    body.push_str("</main>");
-
-    document(&escape(&error.to_string()), &body)
-}
-
-/// The template's file and line, with the lines around it, escaped.
-fn template_excerpt(template: &crate::view::TemplateError) -> String {
-    let mut excerpt = escape(&template.path().display().to_string());
-    let Some(line) = template.line_number() else {
-        return excerpt;
-    };
-    let _ = write!(excerpt, ":{line}\n\n");
-
-    let Ok(source) = std::fs::read_to_string(template.path()) else {
-        return excerpt;
-    };
-    let first = line.saturating_sub(3).max(1);
-    for (number, text) in source.lines().enumerate().map(|(index, text)| (index + 1, text)) {
-        if number < first || number > line + 2 {
-            continue;
+    if let Some(route) = request.current_route() {
+        context.push_str(&rows(
+            "Routing",
+            &[("Handler", route.handler().to_owned()), ("URI", route.uri().to_owned())],
+        ));
+        if !route.params().is_empty() {
+            let params: Vec<_> = route
+                .params()
+                .iter()
+                .map(|(key, value)| (key.as_str(), value.clone()))
+                .collect();
+            context.push_str(&rows("Routing parameters", &params));
         }
-        let marker = if number == line { "&gt;" } else { " " };
-        let _ = writeln!(excerpt, "{marker} {number:>4} | {}", escape(text));
     }
-    excerpt
-}
 
-fn table(rows: &[(&str, String)]) -> String {
-    let mut table = String::from("<table>");
-    for (key, value) in rows {
-        let _ = write!(table, "<tr><td>{}</td><td>{}</td></tr>", escape(key), escape(value));
-    }
-    table.push_str("</table>");
-    table
-}
-
-fn document(title: &str, body: &str) -> String {
     format!(
-        "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{title}</title><style>body{{margin:0}}</style></head><body><div class=\"laravel-error\"><style>{STYLE}</style>{body}</div></body></html>"
+        include_str!("renderer/page.html"),
+        title = escape(&error.to_string()),
+        upstream_style = include_str!("renderer/dist/styles.css"),
+        style = STYLE,
+        script = include_str!("renderer/dist/scripts.js"),
+        status_title = status.canonical_reason().unwrap_or("Error"),
+        error_type = escape(error.type_name()),
+        location = escape(&location),
+        message = escape(&error.to_string()),
+        version = env!("CARGO_PKG_VERSION"),
+        status = status.as_u16(),
+        method = escape(request.method().as_str()),
+        url = escape(&request.full_url()),
+        diagnostics = diagnostics,
+        context = context,
     )
+}
+
+fn source_panel(title: &str, path: &Path, display_path: &str, line: Option<usize>, language: &str) -> String {
+    let location = match line {
+        Some(line) => format!("{display_path}:{line}"),
+        None => display_path.to_owned(),
+    };
+    let mut panel = format!(
+        r#"<div class="flex flex-col gap-3"><h2 class="text-lg font-semibold">{}</h2><details open class="source-panel rounded-lg border border-neutral-200 dark:border-white/10 overflow-hidden shadow-xs"><summary class="flex items-center gap-3 bg-white dark:bg-white/3 font-mono text-xs"><span class="source-dot bg-rose-500" aria-hidden="true"></span><span>{}</span></summary>"#,
+        escape(title),
+        escape(&location),
+    );
+    let source = line.and_then(|line| std::fs::read_to_string(path).ok().map(|source| (line, source)));
+    if let Some((line, source)) = source.filter(|(line, source)| *line > 0 && *line <= source.lines().count()) {
+        let first = line.saturating_sub(5).max(1);
+        let _ = write!(
+            panel,
+            r#"<div data-language="{}" class="source-code text-sm bg-neutral-50 border-t border-neutral-100 dark:bg-neutral-900 dark:border-white/10"><pre><code>"#,
+            escape(language)
+        );
+        for (number, text) in source.lines().enumerate().map(|(index, text)| (index + 1, text)) {
+            if number < first || number > first + 16 {
+                continue;
+            }
+            let current = if number == line { r#" aria-current="true""# } else { "" };
+            let _ = write!(
+                panel,
+                "<span class=\"source-line\"{current}><span class=\"line-number\">{number}</span>{}</span>",
+                escape(text),
+            );
+        }
+        panel.push_str("</code></pre></div>");
+    } else {
+        panel.push_str(
+            r#"<p class="source-unavailable text-sm text-neutral-500 dark:text-neutral-400">Source unavailable.</p>"#,
+        );
+    }
+    panel.push_str("</details></div>");
+    panel
+}
+
+fn rows(title: &str, rows: &[(&str, String)]) -> String {
+    let mut section = format!(
+        r#"<div class="flex flex-col gap-3"><h2 class="text-lg font-semibold text-neutral-900 dark:text-white">{}</h2><dl>"#,
+        escape(title),
+    );
+    for (key, value) in rows {
+        let _ = write!(
+            section,
+            r#"<div class="context-row flex items-baseline gap-2 text-sm font-mono"><dt class="uppercase text-neutral-500 dark:text-neutral-400">{}</dt><div class="context-rule grow border-b-2 border-dotted border-neutral-300 dark:border-white/20" aria-hidden="true"></div><dd class="text-neutral-900 dark:text-white">{}</dd></div>"#,
+            escape(key),
+            escape(value),
+        );
+    }
+    section.push_str("</dl></div>");
+    section
 }

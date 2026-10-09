@@ -124,8 +124,8 @@ async fn a_root_view_that_fails_is_an_error_like_any_view() {
 
     response
         .assert_server_error()
-        .assert_see("<h2>Template</h2>")
-        .assert_see("&gt;    2 | {{ missing.title }}");
+        .assert_see("Template</h2>")
+        .assert_see(r#"aria-current="true"><span class="line-number">2</span>{{ missing.title }}"#);
     assert!(
         response
             .error()

@@ -741,8 +741,8 @@ async fn the_debug_page_shows_the_templates_source() {
     app.get("/")
         .await
         .assert_server_error()
-        .assert_see("<h2>Template</h2>")
-        .assert_see("&gt;    2 | {{ nmae }}");
+        .assert_see("Template</h2>")
+        .assert_see(r#"aria-current="true"><span class="line-number">2</span>{{ nmae }}"#);
 }
 
 #[tokio::test]

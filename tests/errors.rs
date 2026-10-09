@@ -407,7 +407,61 @@ async fn failures_say_where_they_happened_in_debug_mode() {
 
     app.get("/disk")
         .await
-        .assert_see(&format!("{} at tests/errors.rs:", type_name::<std::io::Error>()));
+        .assert_see(type_name::<std::io::Error>())
+        .assert_see("tests/errors.rs:");
+}
+
+#[tokio::test]
+async fn debug_pages_highlight_the_callers_source_from_the_app_base_path() {
+    let line = line!() + 1;
+    let error = laravel::Error::msg(500, "Cannot render <script> markup");
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join(file!());
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let mut source = vec!["// outside the excerpt"; line as usize + 20];
+    source[line as usize - 2] = "// before the failure";
+    source[line as usize - 1] = "return Err(\"<script>alert('source')</script>\");";
+    source[line as usize] = "// after the failure";
+    std::fs::write(&file, source.join("\n")).unwrap();
+
+    let app = Application::configure()
+        .with_env(Env::from_iter([
+            ("APP_BASE_PATH", root.path().to_str().unwrap()),
+            ("APP_DEBUG", "true"),
+        ]))
+        .with_routing(move |routing, _| {
+            routing.routes(move |route: &mut Router| {
+                route.get("/broken", move || {
+                    let error = error.clone();
+                    async move { Err::<(), _>(error) }
+                });
+            });
+        })
+        .create();
+
+    app.get("/broken")
+        .header("authorization", "Bearer hidden-token")
+        .header("cookie", "secret=hidden-cookie")
+        .await
+        .assert_server_error()
+        .assert_see("Caller location</h2>")
+        .assert_see(&format!("{}:{line}", file!()))
+        .assert_see(&format!(
+            r#"aria-current="true"><span class="line-number">{line}</span>return Err(&quot;&lt;script&gt;alert(&#039;source&#039;)&lt;/script&gt;&quot;);"#,
+        ))
+        .assert_see("// before the failure")
+        .assert_see("// after the failure")
+        .assert_see("Cannot render &lt;script&gt; markup")
+        .assert_dont_see("<script>alert('source')</script>")
+        .assert_dont_see("hidden-token")
+        .assert_dont_see("hidden-cookie");
+
+    std::fs::remove_file(file).unwrap();
+    app.get("/broken")
+        .await
+        .assert_server_error()
+        .assert_see(&format!("{}:{line}", file!()))
+        .assert_see("Source unavailable.");
 }
 
 #[tokio::test]
