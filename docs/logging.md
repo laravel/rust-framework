@@ -79,6 +79,8 @@ LOG_CHANNEL=stderr,daily
 
 Output is written on a background thread; formatting and queueing still happen where the event is logged.
 
+Text logs on `stdout` and `stderr` use colors when the stream is a terminal. Set `FORCE_COLOR=1` to retain colors when output is piped, such as through `concurrently` (values `2`, `3`, or an empty value also enable colors). `FORCE_COLOR=0` disables colors. A nonempty `NO_COLOR` disables colors even when `FORCE_COLOR` is set; an empty `NO_COLOR` has no effect. Daily files and JSON logs never use colors.
+
 <a name="channel-levels-and-formats"></a>
 ### Channel Levels and Formats
 

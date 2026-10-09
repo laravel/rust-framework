@@ -280,6 +280,85 @@ async fn health_checks_are_logged_quietly() {
 }
 
 #[test]
+fn piped_logs_respect_color_overrides() {
+    use laravel::config::logging::LogFormat;
+    use std::process::Command;
+
+    // Separate processes isolate both the global logger and environment overrides.
+    if let Some(root) = std::env::var_os("OMEGA_TEST_LOG_COLORS") {
+        let app = Application::configure()
+            .with_env(Env::default())
+            .with_config(|config, _| {
+                config.app.base_path = root.into();
+                config.logging.channels = vec![LogChannel::stderr(), LogChannel::stdout(), LogChannel::daily()];
+                if std::env::var_os("OMEGA_TEST_JSON_LOGS").is_some() {
+                    config.logging.format = LogFormat::Json;
+                }
+            })
+            .create();
+        let guard = app.init_logging().unwrap();
+        tracing::info!("color probe");
+        drop(guard);
+        return;
+    }
+
+    for (force, no_color, json, colored) in [
+        (None, None, false, false),
+        (Some("1"), None, false, true),
+        (Some("2"), None, false, true),
+        (Some("3"), None, false, true),
+        (Some(""), None, false, true),
+        (Some("0"), None, false, false),
+        (Some("1"), Some("1"), false, false),
+        (Some("1"), Some(""), false, true),
+        (Some("1"), None, true, false),
+    ] {
+        let root = TempDir::new("log-colors");
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", "logging::piped_logs_respect_color_overrides", "--nocapture"])
+            .env("OMEGA_TEST_LOG_COLORS", root.as_os_str())
+            .env_remove("FORCE_COLOR")
+            .env_remove("NO_COLOR")
+            .env_remove("OMEGA_TEST_JSON_LOGS");
+        if let Some(value) = force {
+            command.env("FORCE_COLOR", value);
+        }
+        if let Some(value) = no_color {
+            command.env("NO_COLOR", value);
+        }
+        if json {
+            command.env("OMEGA_TEST_JSON_LOGS", "1");
+        }
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        for bytes in [&output.stdout, &output.stderr] {
+            let output = String::from_utf8_lossy(bytes);
+            let line = output.lines().find(|line| line.contains("color probe")).unwrap();
+            assert_eq!(
+                line.contains('\x1b'),
+                colored,
+                "FORCE_COLOR={force:?}, NO_COLOR={no_color:?}, json={json}: {line:?}"
+            );
+            if json {
+                assert_eq!(
+                    serde_json::from_str::<Value>(line).unwrap()["fields"]["message"],
+                    "color probe"
+                );
+            }
+        }
+        let file = std::fs::read_dir(root.join("storage/logs"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.extension().is_some_and(|extension| extension == "log"))
+            .unwrap();
+        let file = std::fs::read_to_string(file).unwrap();
+        assert!(file.contains("color probe"));
+        assert!(!file.contains('\x1b'), "file logs must never contain ANSI colors");
+    }
+}
+
+#[test]
 fn a_destination_listed_twice_stops_the_application() {
     let error = Application::configure()
         .with_env(Env::from_iter([("LOG_CHANNEL", "stderr,daily,stderr")]))

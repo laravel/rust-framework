@@ -132,16 +132,16 @@ impl Application {
     }
 
     /// The channel's writer, on a background thread so logging never slows
-    /// a request, and whether it's a terminal that shows colors.
+    /// a request, and whether its output should show colors.
     fn writer(&self, channel: &LogChannel, config: &Logging) -> Result<(NonBlocking, WorkerGuard, bool), LoggingError> {
         Ok(match channel.destination {
             Destination::Stderr => {
                 let (writer, guard) = tracing_appender::non_blocking(std::io::stderr());
-                (writer, guard, std::io::stderr().is_terminal())
+                (writer, guard, use_ansi(std::io::stderr().is_terminal()))
             }
             Destination::Stdout => {
                 let (writer, guard) = tracing_appender::non_blocking(std::io::stdout());
-                (writer, guard, std::io::stdout().is_terminal())
+                (writer, guard, use_ansi(std::io::stdout().is_terminal()))
             }
             Destination::Daily => {
                 let path = self.config().app.base_path.join(&config.path);
@@ -161,6 +161,13 @@ impl Application {
             }
         })
     }
+}
+
+fn use_ansi(is_terminal: bool) -> bool {
+    if std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty()) {
+        return false;
+    }
+    std::env::var_os("FORCE_COLOR").map_or(is_terminal, |value| value != "0")
 }
 
 /// A channel's layer: its format, writing to its writer, filtered to its level.
