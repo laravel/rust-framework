@@ -249,8 +249,8 @@ mod tests {
     use tokio::sync::Notify;
 
     #[tokio::test]
-    async fn an_idle_server_waits_for_background_events_then_enforces_its_deadline() {
-        for complete in [true, false] {
+    async fn an_idle_server_waits_for_background_work_then_enforces_its_deadline() {
+        for (complete, event) in [(true, true), (false, true), (true, false), (false, false)] {
             struct Payload(Arc<AtomicUsize>);
             impl Drop for Payload {
                 fn drop(&mut self) {
@@ -282,7 +282,20 @@ mod tests {
                 })
                 .create();
             app.scope(async {
-                event::dispatch_background(Payload(Arc::clone(&dropped))).unwrap();
+                let payload = Payload(Arc::clone(&dropped));
+                if event {
+                    event::dispatch_background(payload).unwrap();
+                } else {
+                    let entered = Arc::clone(&entered);
+                    let release = Arc::clone(&release);
+                    crate::task::background(async move {
+                        entered.notify_one();
+                        release.notified().await;
+                        drop(payload);
+                        Ok(())
+                    })
+                    .unwrap();
+                }
             })
             .await;
             tokio::time::timeout(Duration::from_secs(5), entered.notified())
@@ -301,6 +314,11 @@ mod tests {
             tokio::time::timeout(Duration::from_secs(5), observer.shared.shutdown.begun())
                 .await
                 .unwrap();
+            let error = observer
+                .scope(async { crate::task::background(async { Ok(()) }) })
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("shutting down"));
             assert!(!server.is_finished(), "background work holds the idle server open");
             if complete {
                 release.notify_one();

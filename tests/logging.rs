@@ -193,6 +193,34 @@ async fn the_logger_writes_to_every_channel_and_layer() {
     let guard = app.init_logging().expect("the logger should install");
     tracing::info!("an info line");
     tracing::warn!("a warning");
+    {
+        use tracing::Instrument;
+
+        app.scope(
+            async {
+                laravel::context::add("task_tenant", "acme");
+                laravel::task::spawn(async { tracing::warn!("async task log") })
+                    .await
+                    .unwrap();
+                laravel::task::spawn_blocking(|| tracing::warn!("blocking task log"))
+                    .await
+                    .unwrap();
+                let (send, receive) = tokio::sync::oneshot::channel();
+                laravel::task::background(async move {
+                    tracing::warn!("background task log");
+                    send.send(()).unwrap();
+                    Ok(())
+                })
+                .unwrap();
+                tokio::time::timeout(std::time::Duration::from_secs(5), receive)
+                    .await
+                    .unwrap()
+                    .unwrap();
+            }
+            .instrument(tracing::info_span!("task_parent")),
+        )
+        .await;
+    }
     drop(guard);
 
     let file = std::fs::read_dir(root.join("storage/logs"))
@@ -207,6 +235,12 @@ async fn the_logger_writes_to_every_channel_and_layer() {
     // The extra layer has no filter of its own, so it gets both.
     layer.find("an info line");
     layer.find("a warning");
+    for message in ["async task log", "blocking task log", "background task log"] {
+        assert_eq!(layer.find(message)["span"]["name"], "task_parent");
+        let line = file.lines().find(|line| line.contains(message)).unwrap();
+        assert!(line.contains("task_tenant"));
+        assert!(line.contains("acme"));
+    }
 }
 
 #[tokio::test]

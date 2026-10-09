@@ -1,0 +1,143 @@
+//! Concurrent operations and tasks that keep the application's context and tracing span.
+//!
+//! Use [`join!`] or [`try_join!`] for concurrent work within the calling task,
+//! [`spawn`] for an independently scheduled task, and [`background`] for
+//! best-effort work managed by the server's shutdown lifecycle.
+
+use std::panic::AssertUnwindSafe;
+
+use futures_util::FutureExt;
+use tokio::runtime::Handle;
+use tokio::task::JoinHandle;
+use tracing::Instrument;
+
+use crate::Result;
+use crate::context::Context;
+use crate::foundation::Background;
+
+pub use tokio::{join, try_join};
+
+/// Spawn an async task with the caller's context and tracing span.
+///
+/// The context is shared, including values and `once` memos, not copied.
+/// Errors and unwind panics are returned through Tokio's handle, not automatically
+/// reported. Dropping the handle detaches the task; it does not cancel it. This
+/// work is not tracked by the server's graceful shutdown: use [`background`]
+/// for managed fire-and-forget work.
+///
+/// # Panics
+///
+/// Panics outside the application or without a Tokio runtime.
+///
+/// ```no_run
+/// async fn example() -> laravel::Result<String> {
+///     let handle = laravel::task::spawn(async { laravel::url::to("/users") });
+///     Ok(handle.await?)
+/// }
+/// ```
+#[track_caller]
+pub fn spawn<F>(future: F) -> JoinHandle<F::Output>
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    let context = Context::expect("laravel::task::spawn()");
+    tokio::spawn(context.scope(future).instrument(tracing::Span::current()))
+}
+
+/// Run a synchronous closure on Tokio's blocking pool, keeping context and tracing.
+///
+/// Shares the caller's context. Errors and unwind panics arrive through the
+/// handle. Started blocking work cannot be aborted, even if the caller times
+/// out or drops its handle. Limit concurrency for CPU-heavy workloads; use an
+/// async task for ordinary async I/O. This work is not tracked by server shutdown.
+///
+/// # Panics
+///
+/// Panics outside the application or without a Tokio runtime.
+///
+/// ```no_run
+/// async fn example() -> laravel::Result<String> {
+///     let name = laravel::task::spawn_blocking(|| laravel::config().app.name.clone()).await?;
+///     Ok(name)
+/// }
+/// ```
+#[track_caller]
+pub fn spawn_blocking<F, T>(function: F) -> JoinHandle<T>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    let context = Context::expect("laravel::task::spawn_blocking()");
+    let span = tracing::Span::current();
+    tokio::task::spawn_blocking(move || span.in_scope(|| context.sync_scope(function)))
+}
+
+/// Schedule best-effort async work, reporting errors and unwind panics.
+///
+/// Starts immediately with the caller's shared context and tracing span. A
+/// successful return means admission, not completion. The server waits for
+/// admitted work during graceful shutdown and cancels it at the deadline.
+/// This is not after-response deferral or a durable queue: there are no retries
+/// or guarantees after process exit. Console commands and custom runtimes do
+/// not wait for background work before exiting.
+///
+/// # Errors
+///
+/// Fails without a Tokio runtime or when server shutdown has begun.
+///
+/// # Panics
+///
+/// Panics outside the application.
+///
+/// ```no_run
+/// async fn example() -> laravel::Result<()> {
+///     laravel::task::background(async {
+///         let url = laravel::url::to("/users");
+///         tracing::info!(%url, "background work");
+///         Ok(())
+///     })?;
+///     Ok(())
+/// }
+/// ```
+#[track_caller]
+pub fn background(future: impl Future<Output = Result<()>> + Send + 'static) -> Result<()> {
+    let context = Context::expect("laravel::task::background()");
+    let runtime = Handle::try_current()
+        .map_err(|error| crate::Error::msg(500, format!("Background tasks require a Tokio runtime: {error}")))?;
+    let work = context.background().ok_or_else(|| {
+        crate::Error::msg(
+            503,
+            "Background tasks cannot start while the application is shutting down",
+        )
+    })?;
+    run_background(context, &runtime, work, future);
+    Ok(())
+}
+
+/// Run already-admitted work; events retain their own admission and fake checks.
+pub(crate) fn run_background(
+    context: Context,
+    runtime: &Handle,
+    work: Background,
+    future: impl Future<Output = Result<()>> + Send + 'static,
+) {
+    let cut_off = context.cutting_off();
+    runtime.spawn(
+        context
+            .clone()
+            .scope(async move {
+                let _work = work;
+                let result = tokio::select! {
+                    biased;
+                    () = cut_off => return,
+                    result = AssertUnwindSafe(future).catch_unwind() => result,
+                };
+                let result = result.unwrap_or_else(|panic| Err(crate::exceptions::panic::into_error(&*panic)));
+                if let Err(error) = result {
+                    context.report(error);
+                }
+            })
+            .instrument(tracing::Span::current()),
+    );
+}

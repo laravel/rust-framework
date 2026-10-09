@@ -61,6 +61,7 @@ pub mod prelude;
 pub mod routing;
 pub mod session;
 pub mod stream;
+pub mod task;
 pub mod testing;
 mod type_map;
 pub mod url;

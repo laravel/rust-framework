@@ -518,6 +518,7 @@ Laravel Omega isn't a copy of PHP Laravel: it aims to feel like it, with the sam
 
 | PHP Laravel | Laravel Omega |
 | --- | --- |
+| `Concurrency::run` runs serialized closures in child processes; `defer` starts after the response | [`task::join!` and `try_join!`](tasks.md) poll futures in the calling task; `spawn` schedules independently and `background` starts immediately in-process, with server shutdown tracking |
 | Events can use string names, wildcards and propagation controls | [Events](events.md) are typed structs with async listeners; tagged listeners in `app` are discovered automatically, other crates opt in, and errors stop dispatch |
 | Event facade fakes remain active until replaced or a scoped callback ends | [Event fakes](events.md#testing-events) belong to an application and remain active while their handle is alive; assertions inspect typed payloads |
 | The container autowires classes, resolves interfaces, and has `bind`, `scoped`, `extend` and tags | Services are registered instances and singletons, found by type and built at boot |

@@ -1,0 +1,218 @@
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use laravel::Application;
+use laravel::config::Env;
+use laravel::context::{self, Context};
+use laravel::http::Json;
+use laravel::task;
+use laravel::testing::MakesHttpRequests;
+use serde_json::json;
+use tokio::sync::{Notify, oneshot};
+
+fn app() -> laravel::foundation::ApplicationBuilder {
+    Application::configure().with_env(Env::default())
+}
+
+async fn memo() -> Arc<u64> {
+    laravel::once(|| async { Arc::new(19u64) }).await
+}
+
+#[tokio::test]
+async fn spawned_work_shares_request_context_services_and_memos() {
+    let app = app()
+        .with_services(|services| {
+            services.instance(37u64);
+        })
+        .with_routing(|routing, _| {
+            routing.routes(|routes| {
+                routes.get("/tasks", || async {
+                    context::add("tenant", "acme");
+                    let original = memo().await;
+                    let handle = task::spawn(async move {
+                        assert!(Context::current().unwrap().is_request());
+                        assert_eq!(context::get::<String>("tenant").as_deref(), Some("acme"));
+                        assert_eq!(*laravel::resolve::<u64>(), 37);
+                        context::add("child", 23u64);
+                        memo().await
+                    });
+                    let memo = handle.await.unwrap();
+                    assert!(Arc::ptr_eq(&memo, &original));
+                    let blocking = task::spawn_blocking(|| {
+                        assert!(Context::current().unwrap().is_request());
+                        assert_eq!(context::get::<u64>("child"), Some(23));
+                        context::add("blocking", 29u64);
+                        *laravel::resolve::<u64>()
+                    })
+                    .await
+                    .unwrap();
+                    Json(json!({"blocking": blocking, "value": context::get::<u64>("blocking")}))
+                });
+            });
+        })
+        .create();
+    app.get("/tasks")
+        .await
+        .assert_json(json!({"blocking": 37, "value": 29}));
+}
+
+#[tokio::test]
+async fn join_macros_borrow_locals_and_keep_order_while_try_join_returns_errors() {
+    let app = app().create();
+    app.scope(async {
+        context::add("value", 41u64);
+        let text = String::from("borrowed");
+        let (send, receive) = oneshot::channel();
+        let result = tokio::time::timeout(Duration::from_secs(5), async {
+            task::join!(
+                async { receive.await.unwrap() + context::get::<u64>("value").unwrap() },
+                async {
+                    send.send(7u64).unwrap();
+                    text.as_str()
+                },
+            )
+        })
+        .await
+        .unwrap();
+        assert_eq!(result, (48, "borrowed"));
+        let result = task::try_join!(std::future::pending::<Result<u64, &str>>(), async {
+            Err::<String, _>("failed")
+        },);
+        assert_eq!(result, Err("failed"));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn handles_return_operation_errors_and_panics_without_automatic_reporting() {
+    let reports = Arc::new(Mutex::new(Vec::new()));
+    let app = app()
+        .with_exceptions({
+            let reports = Arc::clone(&reports);
+            move |exceptions, _| {
+                exceptions.report_all(move |error| reports.lock().unwrap().push(error.to_string()));
+            }
+        })
+        .create();
+    app.scope(async {
+        let result = task::spawn(async { Err::<(), _>("operation failed") }).await.unwrap();
+        assert_eq!(result, Err("operation failed"));
+        assert!(
+            task::spawn(async { panic!("async panic") })
+                .await
+                .unwrap_err()
+                .is_panic()
+        );
+        assert!(
+            task::spawn_blocking(|| panic!("blocking panic"))
+                .await
+                .unwrap_err()
+                .is_panic()
+        );
+    })
+    .await;
+    assert!(reports.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn background_outlives_the_handler_and_reports_failures_with_context() {
+    for panic in [false, true] {
+        let release = Arc::new(Notify::new());
+        let reported = Arc::new(Notify::new());
+        let reports = Arc::new(Mutex::new(Vec::new()));
+        let app = app()
+            .with_exceptions({
+                let reported = Arc::clone(&reported);
+                let reports = Arc::clone(&reports);
+                move |exceptions, _| {
+                    exceptions.report_all(move |error| {
+                        assert_eq!(context::get::<u64>("order"), Some(43));
+                        reports.lock().unwrap().push(error.to_string());
+                        reported.notify_one();
+                    });
+                }
+            })
+            .with_routing({
+                let release = Arc::clone(&release);
+                move |routing, _| {
+                    routing.routes(move |routes| {
+                        routes.get("/background", move || {
+                            let release = Arc::clone(&release);
+                            async move {
+                                context::add("order", 43u64);
+                                task::background(async move {
+                                    release.notified().await;
+                                    assert!(Context::current().unwrap().is_request());
+                                    assert!(!panic, "background panic");
+                                    Err(laravel::Error::msg(500, "background error"))
+                                })?;
+                                Ok::<_, laravel::Error>("scheduled")
+                            }
+                        });
+                    });
+                }
+            })
+            .create();
+        tokio::time::timeout(Duration::from_secs(5), app.get("/background").send())
+            .await
+            .unwrap()
+            .assert_see("scheduled");
+        assert!(reports.lock().unwrap().is_empty());
+        release.notify_one();
+        tokio::time::timeout(Duration::from_secs(5), reported.notified())
+            .await
+            .unwrap();
+        let reports = reports.lock().unwrap();
+        assert_eq!(reports.len(), 1);
+        assert!(reports[0].contains(if panic { "background panic" } else { "background error" }));
+    }
+}
+
+#[tokio::test]
+async fn background_without_a_runtime_returns_an_error() {
+    use futures_util::FutureExt;
+
+    let app = app().create();
+    app.scope(async {
+        let context = Context::current().unwrap();
+        std::thread::spawn(move || {
+            let error = context
+                .scope(async { task::background(async { Ok(()) }) })
+                .now_or_never()
+                .unwrap()
+                .unwrap_err();
+            assert!(error.to_string().contains("Tokio runtime"));
+        })
+        .join()
+        .unwrap();
+    })
+    .await;
+}
+
+#[test]
+fn task_helpers_name_missing_context() {
+    for (helper, call) in [
+        (
+            "laravel::task::spawn()",
+            (|| {
+                drop(task::spawn(async {}));
+            }) as fn(),
+        ),
+        (
+            "laravel::task::spawn_blocking()",
+            (|| {
+                drop(task::spawn_blocking(|| ()));
+            }) as fn(),
+        ),
+        (
+            "laravel::task::background()",
+            (|| {
+                task::background(async { Ok(()) }).unwrap();
+            }) as fn(),
+        ),
+    ] {
+        let panic = std::panic::catch_unwind(call).unwrap_err();
+        let message = panic.downcast_ref::<String>().unwrap();
+        assert!(message.contains(helper));
+    }
+}

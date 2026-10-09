@@ -100,7 +100,16 @@ Inside a scope, `resolve`, the `url` helpers, the `crypt` helpers and `once` all
 <a name="spawned-tasks"></a>
 ## Spawned Tasks
 
-The context belongs to the task doing the work, so a task you spawn with `tokio::spawn` doesn't have one. To take the context along, run the task's future in it with `Context::scope`:
+Use [`laravel::task::spawn`](tasks.md#spawned-tasks) to take the current context and tracing span into a new task automatically:
+
+```rust
+let handle = laravel::task::spawn(async {
+    laravel::url::route(home, ())
+});
+let url = handle.await??;
+```
+
+The context belongs to the task doing the work, so a task you spawn with raw `tokio::spawn` doesn't have one. For explicit propagation, run the task's future in it with `Context::scope` (and instrument its tracing span separately):
 
 ```rust
 use laravel::context::Context;
@@ -114,6 +123,8 @@ tokio::spawn(context.scope(async {
 ```
 
 The spawned task shares the context, including its memoized values, so `once` still computes each value just once, and the values you've [added](#adding-values), so its log messages carry them too.
+
+See [Concurrency and Tasks](tasks.md) for concurrent operations, blocking work and managed background tasks.
 
 <a name="outside-the-application"></a>
 ## Outside the Application

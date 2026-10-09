@@ -37,6 +37,7 @@ mod signed;
 mod sse;
 mod streamed;
 mod streaming;
+mod tasks;
 mod time;
 mod uploads;
 mod validation;

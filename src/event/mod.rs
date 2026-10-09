@@ -28,12 +28,11 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::future::Future;
 use std::ops::Deref;
-use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
+#[cfg(test)]
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
-use tracing::Instrument;
 
 use crate::Result;
 use crate::container::{self, Inject};
@@ -285,23 +284,11 @@ pub fn dispatch_background<E: Send + Sync + 'static>(event: E) -> Result<()> {
         Ok(()) => return Ok(()),
         Err(event) => event,
     };
-    let cut_off = context.cutting_off();
-    runtime.spawn(
-        context
-            .clone()
-            .scope(async move {
-                let _work = work;
-                let result = tokio::select! {
-                    biased;
-                    () = cut_off => return,
-                    result = AssertUnwindSafe(dispatcher.run_listeners(event)).catch_unwind() => result,
-                };
-                let result = result.unwrap_or_else(|panic| Err(crate::exceptions::panic::into_error(&*panic)));
-                if let Err(error) = result {
-                    context.report(error);
-                }
-            })
-            .instrument(tracing::Span::current()),
+    crate::task::run_background(
+        context,
+        &runtime,
+        work,
+        async move { dispatcher.run_listeners(event).await },
     );
     Ok(())
 }

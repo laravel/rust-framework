@@ -54,6 +54,7 @@ The prelude brings in `Application`, `Request`, `Redirect`, `Router`, `Json`, `S
 
 ## Digging Deeper
 
+- [Concurrency and Tasks](tasks.md)
 - [Events](events.md)
 - [Console](console.md)
 - [Dates and Time](time.md)
