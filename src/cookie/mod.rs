@@ -69,13 +69,7 @@ impl EncryptCookies {
         let cookies: Vec<(String, String)> = parse(request.headers())
             .filter_map(|cookie| {
                 let (name, value) = cookie.name_value();
-
-                let value = if self.is_excepted(name) {
-                    value.to_owned()
-                } else {
-                    let decrypted = encrypter.decrypt_string(value).ok()?;
-                    validate_prefix(name, &decrypted, encrypter)?.to_owned()
-                };
+                let value = self.decrypt_value(name, value, encrypter)?;
 
                 Some((name.to_owned(), value))
             })
@@ -102,10 +96,21 @@ impl EncryptCookies {
         }
     }
 
+    fn decrypt_value(&self, name: &str, value: &str, encrypter: &Encrypter) -> Option<String> {
+        if self.is_excepted(name) {
+            return Some(value.to_owned());
+        }
+
+        let decrypted = encrypter.decrypt_string(value).ok()?;
+
+        validate_prefix(name, &decrypted, encrypter).map(str::to_owned)
+    }
+
     fn encrypt(&self, headers: &mut HeaderMap, encrypter: &Encrypter) -> Result<()> {
         let header::Entry::Occupied(entry) = headers.entry(header::SET_COOKIE) else {
             return Ok(());
         };
+
         let (_, cookies) = entry.remove_entry_mult();
         let cookies: Vec<HeaderValue> = cookies.collect();
 
@@ -120,6 +125,7 @@ impl EncryptCookies {
 
             if self.is_excepted(cookie.name()) {
                 headers.append(header::SET_COOKIE, value);
+
                 continue;
             }
 
@@ -132,6 +138,7 @@ impl EncryptCookies {
                     format!("The encrypted `{}` cookie isn't a valid header", cookie.name()),
                 )
             })?;
+
             headers.append(header::SET_COOKIE, encrypted);
         }
 
@@ -148,6 +155,7 @@ impl Middleware for EncryptCookies {
 
         let mut response = next.run(request).await;
         self.encrypt(response.headers_mut(), &encrypter)?;
+
         // Middleware outside this layer can still attach cookies to this
         // response. Keep its policy so those cookies are encrypted once.
         response.extensions_mut().insert(CookieEncryption {
@@ -185,39 +193,27 @@ pub(crate) fn attach(target: &mut impl crate::http::response_headers::HeaderTarg
             &defaults
         }
     };
-    let session = &config.session;
 
-    if cookie.path().is_none() {
-        cookie.set_path(session.path.clone());
-    }
-    if cookie.domain().is_none()
-        && let Some(domain) = &session.domain
-    {
-        cookie.set_domain(domain.clone());
-    }
-    if cookie.secure().is_none() {
-        cookie.set_secure(session.secure.unwrap_or_else(|| config.app.url.starts_with("https://")));
-    }
-    if cookie.http_only().is_none() {
-        cookie.set_http_only(true);
-    }
-    if cookie.same_site().is_none() {
-        cookie.set_same_site(::cookie::SameSite::from(session.same_site));
-    }
+    apply_defaults(&mut cookie, config);
+
     if removal {
         cookie.make_removal();
     }
 
     let Some(value) = to_header(&cookie) else {
         target.fail(format!("The `{}` cookie isn't a valid header", cookie.name()));
+
         return;
     };
+
     let mut headers = HeaderMap::new();
     headers.append(header::SET_COOKIE, value);
+
     if let Some(encryption) = target.cookie_encryption()
         && let Err(error) = encryption.encrypt(&mut headers)
     {
         target.fail(error.to_string());
+
         return;
     }
 
@@ -234,12 +230,41 @@ pub(crate) fn attach(target: &mut impl crate::http::response_headers::HeaderTarg
         })
         .cloned()
         .collect();
+
     target_headers.remove(header::SET_COOKIE);
+
     for value in retained {
         target_headers.append(header::SET_COOKIE, value);
     }
+
     for value in headers.get_all(header::SET_COOKIE) {
         target_headers.append(header::SET_COOKIE, value.clone());
+    }
+}
+
+fn apply_defaults(cookie: &mut ::cookie::Cookie<'_>, config: &crate::config::Config) {
+    let session = &config.session;
+
+    if cookie.path().is_none() {
+        cookie.set_path(session.path.clone());
+    }
+
+    if cookie.domain().is_none()
+        && let Some(domain) = &session.domain
+    {
+        cookie.set_domain(domain.clone());
+    }
+
+    if cookie.secure().is_none() {
+        cookie.set_secure(session.secure.unwrap_or_else(|| config.app.url.starts_with("https://")));
+    }
+
+    if cookie.http_only().is_none() {
+        cookie.set_http_only(true);
+    }
+
+    if cookie.same_site().is_none() {
+        cookie.set_same_site(::cookie::SameSite::from(session.same_site));
     }
 }
 

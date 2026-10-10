@@ -126,6 +126,7 @@ impl RequestState {
     /// Keep the errors the request reports, for a test's assertions.
     pub(crate) fn recording_reports(mut self, reports: Option<RecordReports>) -> Self {
         self.reports = reports;
+
         self
     }
 }
@@ -165,6 +166,7 @@ impl Context {
                  or in `Application::scope`"
             )
         };
+
         context
     }
 
@@ -229,14 +231,6 @@ impl Context {
         let _ = self.0.console_definition.set(definition);
     }
 
-    pub(crate) fn set_command_signals(&self, callbacks: crate::console::signals::Callbacks) {
-        let _ = self.0.command_signals.set(callbacks);
-    }
-
-    pub(crate) fn command_signals(&self) -> Option<&crate::console::signals::Callbacks> {
-        self.0.command_signals.get()
-    }
-
     pub(crate) fn console_definition(&self) -> clap::Command {
         let mut definition = self
             .0
@@ -245,11 +239,18 @@ impl Context {
             .cloned()
             .unwrap_or_else(|| self.0.app.commands.definition());
         definition.build();
+
         definition
     }
 
-    /// The scheme and host URLs start with: the request's, or else the
-    /// application's URL, from `APP_URL`.
+    pub(crate) fn set_command_signals(&self, callbacks: crate::console::signals::Callbacks) {
+        let _ = self.0.command_signals.set(callbacks);
+    }
+
+    pub(crate) fn command_signals(&self) -> Option<&crate::console::signals::Callbacks> {
+        self.0.command_signals.get()
+    }
+
     pub(crate) fn clock(&self) -> &Clock {
         &self.0.app.clock
     }
@@ -301,6 +302,8 @@ impl Context {
         }
     }
 
+    /// The scheme and host URLs start with: the request's, or else the
+    /// application's URL, from `APP_URL`.
     pub(crate) fn root(&self) -> &str {
         self.0
             .request

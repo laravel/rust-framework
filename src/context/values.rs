@@ -140,6 +140,7 @@ impl Context {
 
         self.change_values(|values| {
             let values = if hidden { &mut values.hidden } else { &mut values.logged };
+
             values.insert(key.to_owned(), value);
         });
     }
@@ -147,8 +148,8 @@ impl Context {
     fn value<T: DeserializeOwned>(&self, key: &str, hidden: bool) -> Option<T> {
         // Deserialized from a snapshot, outside the lock, as `add_value`
         // serializes.
-        let values = self.values();
-        let values = if hidden { &values.hidden } else { &values.logged };
+        let snapshot = self.values();
+        let values = if hidden { &snapshot.hidden } else { &snapshot.logged };
 
         T::deserialize(values.get(key)?).ok()
     }
@@ -157,6 +158,7 @@ impl Context {
     /// the last version.
     fn change_values<R>(&self, change: impl FnOnce(&mut Values) -> R) -> R {
         let mut values = self.0.values.lock().unwrap_or_else(PoisonError::into_inner);
+
         change(Arc::make_mut(&mut values))
     }
 }

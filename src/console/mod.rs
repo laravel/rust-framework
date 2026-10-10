@@ -144,9 +144,11 @@ pub trait Command: clap::Parser + Send + 'static {
     #[track_caller]
     fn trap(&self, signals: impl Into<Signals>, callback: impl FnMut(Signal) + Send + 'static) -> std::io::Result<()> {
         let context = Context::expect("Command::trap()");
+
         let Some(callbacks) = context.command_signals() else {
             panic!("`Command::trap()` can only be used inside a command invocation");
         };
+
         callbacks.register(signals.into(), callback)
     }
 
@@ -224,6 +226,7 @@ pub trait __Dependency: sealed::Dependency + Sized {
 impl<T: Send + Sync + 'static> __Dependency for Inject<T> {
     fn resolve() -> Result<Self> {
         let context = Context::expect("console command injection");
+
         context
             .services()
             .and_then(container::inject)
@@ -283,6 +286,7 @@ impl Commands {
                 },
             },
         );
+
         self
     }
 
@@ -316,15 +320,18 @@ impl Commands {
 
     pub(crate) fn validate(&self) -> Result<(), String> {
         let mut names = HashMap::new();
+
         for command in self.0.values() {
             validate_global_options(&command.definition)?;
             let owner = command.definition.get_name();
+
             for name in std::iter::once(owner).chain(command.definition.get_all_aliases()) {
                 if let Some(previous) = names.insert(name, owner) {
                     return Err(format!("`{name}` is registered by both `{previous}` and `{owner}`"));
                 }
             }
         }
+
         std::panic::catch_unwind(AssertUnwindSafe(|| self.definition().debug_assert()))
             .map_err(|panic| crate::exceptions::panic::into_error(&*panic).to_string())
     }
@@ -342,66 +349,74 @@ impl Commands {
         {
             Ok(matches) => matches,
             Err(error) => {
-                let code = u8::try_from(error.exit_code()).unwrap_or(2);
-                if error.use_stderr() {
-                    console.error(error.to_string().trim_end())?;
-                } else {
-                    // Help exits parsing before matches are returned. Reparse
-                    // without display actions to honor output flags as well.
-                    if let Ok(matches) = without_display_actions(with_local_verbosity(definition.clone()))
-                        .ignore_errors(true)
-                        .try_get_matches_from(std::iter::once(program).chain(arguments))
-                    {
-                        console.set_verbosity(Verbosity::from_matches(&matches));
-                    }
-                    console.line(error.to_string().trim_end())?;
-                }
-                return Ok(code);
+                return render_parse_error(&error, &definition, std::iter::once(program).chain(arguments), console);
             }
         };
+
         if matches.get_flag("quiet") && verbosity::verbose_count(&matches) > 0 {
             let error = clap::Error::raw(
                 clap::error::ErrorKind::ArgumentConflict,
                 "the argument '--quiet' cannot be used with '--verbose'",
             )
             .format(&mut root);
+
             console.error(error.to_string().trim_end())?;
+
             return Ok(2);
         }
+
         console.set_verbosity(Verbosity::from_matches(&matches));
+
         if matches.get_flag("no-interaction") {
             console.disable_interaction();
         }
+
         let (name, matches) = matches.remove_subcommand().expect("a subcommand is required");
         let registered = &self.0[&name];
         let mut definition = definition.bin_name(root.get_bin_name().unwrap_or("app"));
         definition.build();
+
         let context = Context::expect("console command execution");
         context.set_console_definition(definition);
+
         let (callbacks, signals) = signals::SignalScope::new(console.is_captured(), console.signals.clone());
         context.set_command_signals(callbacks);
+
         signals.run((registered.run)(matches, app, console)).await?
     }
 }
 
+fn render_parse_error(
+    error: &clap::Error,
+    definition: &clap::Command,
+    arguments: impl IntoIterator<Item = OsString>,
+    console: &mut Console,
+) -> Result<u8> {
+    let code = u8::try_from(error.exit_code()).unwrap_or(2);
+
+    if error.use_stderr() {
+        console.error(error.to_string().trim_end())?;
+
+        return Ok(code);
+    }
+
+    // Help exits parsing before matches are returned. Reparse without display
+    // actions to honor output flags as well.
+    if let Ok(matches) = without_display_actions(with_local_verbosity(definition.clone()))
+        .ignore_errors(true)
+        .try_get_matches_from(arguments)
+    {
+        console.set_verbosity(Verbosity::from_matches(&matches));
+    }
+
+    console.line(error.to_string().trim_end())?;
+
+    Ok(code)
+}
+
 fn validate_global_options(command: &clap::Command) -> Result<(), String> {
     for argument in command.get_arguments() {
-        let reserved = matches!(argument.get_id().as_str(), "quiet" | "verbose")
-            || argument.get_short().is_some_and(|short| matches!(short, 'q' | 'v'))
-            || argument
-                .get_long()
-                .is_some_and(|long| matches!(long, "quiet" | "verbose"))
-            || argument
-                .get_all_short_aliases()
-                .into_iter()
-                .flatten()
-                .any(|short| matches!(short, 'q' | 'v'))
-            || argument
-                .get_all_aliases()
-                .into_iter()
-                .flatten()
-                .any(|long| matches!(long, "quiet" | "verbose"));
-        if reserved {
+        if is_reserved_verbosity_option(argument) {
             return Err(format!(
                 "Command `{}` defines argument `{}`, which conflicts with the console's reserved quiet or verbose options. Remove it and use `Console::verbosity()` instead.",
                 command.get_name(),
@@ -409,10 +424,30 @@ fn validate_global_options(command: &clap::Command) -> Result<(), String> {
             ));
         }
     }
+
     for child in command.get_subcommands() {
         validate_global_options(child)?;
     }
+
     Ok(())
+}
+
+fn is_reserved_verbosity_option(argument: &clap::Arg) -> bool {
+    matches!(argument.get_id().as_str(), "quiet" | "verbose")
+        || argument.get_short().is_some_and(|short| matches!(short, 'q' | 'v'))
+        || argument
+            .get_long()
+            .is_some_and(|long| matches!(long, "quiet" | "verbose"))
+        || argument
+            .get_all_short_aliases()
+            .into_iter()
+            .flatten()
+            .any(|short| matches!(short, 'q' | 'v'))
+        || argument
+            .get_all_aliases()
+            .into_iter()
+            .flatten()
+            .any(|long| matches!(long, "quiet" | "verbose"))
 }
 
 fn with_local_verbosity(mut command: clap::Command) -> clap::Command {
@@ -423,6 +458,7 @@ fn with_local_verbosity(mut command: clap::Command) -> clap::Command {
     } else {
         command.arg(verbose_option().global(false))
     };
+
     let children: Vec<_> = command
         .get_subcommands()
         .map(|child| child.get_name().to_owned())
@@ -430,6 +466,7 @@ fn with_local_verbosity(mut command: clap::Command) -> clap::Command {
     for name in children {
         command = command.mut_subcommand(name, with_local_verbosity);
     }
+
     command
 }
 
@@ -442,6 +479,7 @@ fn without_display_actions(mut command: clap::Command) -> clap::Command {
                 .action(clap::ArgAction::SetTrue),
         );
     }
+
     if !command.is_disable_version_flag_set()
         && (command.get_version().is_some() || command.get_long_version().is_some())
         && !command.get_arguments().any(|arg| arg.get_id() == "version")
@@ -453,7 +491,9 @@ fn without_display_actions(mut command: clap::Command) -> clap::Command {
                 .action(clap::ArgAction::SetTrue),
         );
     }
+
     command = command.disable_help_flag(true).disable_version_flag(true);
+
     let display: Vec<_> = command
         .get_arguments()
         .filter(|arg| {
@@ -470,6 +510,7 @@ fn without_display_actions(mut command: clap::Command) -> clap::Command {
     for id in display {
         command = command.mut_arg(id, |arg| arg.action(clap::ArgAction::SetTrue));
     }
+
     let children: Vec<_> = command
         .get_subcommands()
         .map(|child| child.get_name().to_owned())
@@ -477,6 +518,7 @@ fn without_display_actions(mut command: clap::Command) -> clap::Command {
     for name in children {
         command = command.mut_subcommand(name, without_display_actions);
     }
+
     command
 }
 
@@ -494,6 +536,7 @@ pub(crate) fn is_global_option(argument: &std::ffi::OsStr) -> bool {
     let Some(argument) = argument.to_str() else {
         return false;
     };
+
     matches!(argument, "--no-interaction" | "--quiet" | "--verbose")
         || argument
             .strip_prefix('-')

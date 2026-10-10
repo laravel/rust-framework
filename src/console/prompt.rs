@@ -50,6 +50,7 @@ pub trait Suggest: Send + Sync + 'static {
 impl<S: AsRef<str> + Send + Sync + 'static> Suggest for Vec<S> {
     fn suggest(&self, input: &str) -> Vec<String> {
         let values: Vec<String> = self.iter().map(|value| value.as_ref().to_owned()).collect();
+
         cliclack::Suggest::suggest(&values, input)
     }
 }
@@ -57,6 +58,7 @@ impl<S: AsRef<str> + Send + Sync + 'static> Suggest for Vec<S> {
 impl<S: AsRef<str> + Send + Sync + 'static, const N: usize> Suggest for [S; N] {
     fn suggest(&self, input: &str) -> Vec<String> {
         let values: Vec<String> = self.iter().map(|value| value.as_ref().to_owned()).collect();
+
         cliclack::Suggest::suggest(&values, input)
     }
 }
@@ -280,12 +282,15 @@ trait Input<T>: Send {
     fn kind(&self) -> ExpectedKind;
     fn decode(&self, question: &str, answer: Answer) -> Result<T, PromptError>;
     fn interact(&self, question: &str, default: Option<&T>, options: &Options<T>) -> io::Result<T>;
+
     fn validate(&self, _question: &str, _value: Option<&T>) -> Result<(), PromptError> {
         Ok(())
     }
+
     fn normalize(&self, value: T) -> T {
         value
     }
+
     fn is_empty(&self, _value: &T) -> bool {
         false
     }
@@ -317,6 +322,7 @@ impl<T> Options<T> {
         } else {
             None
         };
+
         match error {
             Some(message) => Err(PromptError::InvalidConfiguration(
                 question.to_owned(),
@@ -333,9 +339,11 @@ impl<T> Options<T> {
                 "Input required".to_owned(),
             ));
         }
+
         if let Some(validator) = &self.validator {
             validator(value).map_err(|error| PromptError::InvalidAnswer(question.to_owned(), error))?;
         }
+
         Ok(())
     }
 }
@@ -350,6 +358,7 @@ impl<'a, T: Send + 'static> IntoFuture for Prompt<'a, T> {
             let kind = self.input.kind();
             self.options.configuration(&self.question, kind)?;
             self.input.validate(&self.question, self.default.as_ref())?;
+
             let scripted =
                 !self.console.no_interaction && matches!(self.console.interaction, Interaction::Scripted { .. });
             let answer = if self.console.no_interaction {
@@ -368,8 +377,10 @@ impl<'a, T: Send + 'static> IntoFuture for Prompt<'a, T> {
                                 expected.front()
                             );
                             failures.push(message.clone());
+
                             return Err(PromptError::Io(io::Error::other(message)));
                         }
+
                         self.input.decode(
                             &self.question,
                             expected.pop_front().expect("the expectation was checked").answer,
@@ -393,18 +404,22 @@ impl<'a, T: Send + 'static> IntoFuture for Prompt<'a, T> {
                         .ok_or_else(|| PromptError::NonInteractive(self.question.clone())),
                 }
             };
+
             let validated = answer.and_then(|answer| {
                 self.input.validate(&self.question, Some(&answer))?;
                 let answer = self.input.normalize(answer);
                 self.options.validate(&self.question, &*self.input, &answer)?;
+
                 Ok(answer)
             });
+
             if let Err(error) = &validated
                 && scripted
                 && let Interaction::Scripted { failures, .. } = &mut self.console.interaction
             {
                 failures.push(error.to_string());
             }
+
             validated
         })
     }
@@ -444,11 +459,14 @@ impl Input<String> for Text {
             } else {
                 value
             };
+
             if required && value.trim().is_empty() {
                 return Err("Input required".to_owned());
             }
+
             validator.as_ref().map_or(Ok(()), |validator| validator(value))
         };
+
         if self.password {
             cliclack::password(question)
                 .mask('▪')
@@ -464,19 +482,24 @@ impl Input<String> for Text {
                 })
         } else {
             let mut prompt = cliclack::input(question).required(false).validate(validate);
+
             if options.multiline {
                 prompt = prompt.multiline();
             }
+
             if let Some(default) = default {
                 prompt = prompt.default_input(default);
             }
+
             if let Some(placeholder) = &options.placeholder {
                 prompt = prompt.placeholder(placeholder);
             }
+
             if let Some(suggestions) = &options.suggestions {
                 let suggestions = Arc::clone(suggestions);
                 prompt = prompt.autocomplete(move |input: &str| suggestions.suggest(input));
             }
+
             prompt.interact::<String>()
         }
     }
@@ -488,17 +511,21 @@ impl Input<bool> for Confirmation {
     fn kind(&self) -> ExpectedKind {
         ExpectedKind::Confirmation
     }
+
     fn decode(&self, _question: &str, answer: Answer) -> Result<bool, PromptError> {
         match answer {
             Answer::Confirmation(value) => Ok(value),
             _ => unreachable!("the prompt checks answer types"),
         }
     }
+
     fn interact(&self, question: &str, default: Option<&bool>, _options: &Options<bool>) -> io::Result<bool> {
         let mut prompt = cliclack::confirm(question);
+
         if let Some(default) = default {
             prompt = prompt.initial_value(*default);
         }
+
         prompt.interact()
     }
 }
@@ -511,6 +538,7 @@ fn interact<T>(
 ) -> Result<T, PromptError> {
     // Cliclack restores the cursor on normal returns; callbacks can also unwind.
     let _cursor = PromptCursor(console::Term::stderr());
+
     loop {
         let answer = input.interact(question, default.as_ref(), options).map_err(|error| {
             if error.kind() == io::ErrorKind::Interrupted {
@@ -520,10 +548,12 @@ fn interact<T>(
             }
         })?;
         let answer = input.normalize(answer);
+
         // Text and password validation runs before Cliclack accepts the submission.
         if matches!(input.kind(), ExpectedKind::Text | ExpectedKind::Password) {
             return Ok(answer);
         }
+
         match input
             .validate(question, Some(&answer))
             .and_then(|()| options.validate(question, input, &answer))
@@ -538,6 +568,7 @@ fn interact<T>(
 }
 
 struct PromptCursor(console::Term);
+
 impl Drop for PromptCursor {
     fn drop(&mut self) {
         let _ = self.0.show_cursor();

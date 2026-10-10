@@ -116,20 +116,16 @@ impl Console {
     {
         let message = message.into();
         let spinner = self.spinner(message.clone())?;
+
         match work().await {
             Ok(value) => {
                 spinner.finish(message)?;
+
                 Ok(value)
             }
             Err(error) => {
-                if matches!(
-                    error.downcast_ref::<super::PromptError>(),
-                    Some(super::PromptError::Cancelled)
-                ) {
-                    let _ = spinner.cancel(format!("Cancelled: {message}"));
-                } else {
-                    let _ = spinner.fail(format!("Failed: {message}"));
-                }
+                spinner.finish_with_error(&message, &error);
+
                 Err(error)
             }
         }
@@ -174,6 +170,7 @@ impl Console {
         let items = items.into_iter();
         let mut progress = self.progress(items.len() as u64, message.clone())?;
         let mut results = Vec::new();
+
         for item in items {
             match work(item, progress.updates.copy()).await {
                 Ok(result) => {
@@ -182,19 +179,15 @@ impl Console {
                 }
                 Err(error) => {
                     let message = progress.updates.message();
-                    if matches!(
-                        error.downcast_ref::<super::PromptError>(),
-                        Some(super::PromptError::Cancelled)
-                    ) {
-                        let _ = progress.cancel(format!("Cancelled: {message}"));
-                    } else {
-                        let _ = progress.fail(format!("Failed: {message}"));
-                    }
+                    progress.finish_with_error(&message, &error);
+
                     return Err(error);
                 }
             }
         }
+
         progress.finish(message)?;
+
         Ok(results)
     }
 
@@ -229,6 +222,7 @@ impl<'a> Progress<'a> {
             console.write(&message, true)?;
             None
         };
+
         Ok(Self {
             output: ProgressOutput::Console(console),
             updates: ProgressUpdate::new(display.clone(), length, message),
@@ -254,6 +248,7 @@ impl<'a> Progress<'a> {
     /// ```
     pub fn with_message(&mut self, message: impl Into<String>) -> &mut Self {
         self.updates.with_message(message);
+
         self
     }
 
@@ -261,6 +256,7 @@ impl<'a> Progress<'a> {
     /// See [`Progress::with_message`] for a chaining example.
     pub fn with_hint(&mut self, hint: impl Into<String>) -> &mut Self {
         self.updates.with_hint(hint);
+
         self
     }
 
@@ -298,12 +294,24 @@ impl<'a> Progress<'a> {
         self.end(message.as_ref(), End::Failed)
     }
 
+    fn finish_with_error(mut self, message: &str, error: &crate::Error) {
+        let (label, end) = match error.downcast_ref::<super::PromptError>() {
+            Some(super::PromptError::Cancelled) => ("Cancelled", End::Cancelled),
+            _ => ("Failed", End::Failed),
+        };
+
+        // Keep the operation's original error even if its final message cannot be written.
+        let _ = self.end(&format!("{label}: {message}"), end);
+    }
+
     fn end(&mut self, message: &str, end: End) -> io::Result<()> {
         self.finished = true;
         self.updates.close();
+
         if let ProgressOutput::Group(group) = &self.output {
             group.record(end);
         }
+
         if let Some(display) = &self.display {
             match end {
                 End::Success => display.stop(message),

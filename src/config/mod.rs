@@ -129,6 +129,7 @@ impl Config {
     /// ```
     pub fn set<T: Send + Sync + 'static>(&mut self, section: T) -> &mut Self {
         self.sections.insert(section);
+
         self
     }
 
@@ -155,6 +156,7 @@ impl Config {
         let Some(section) = self.get() else {
             panic!("{}", section::missing::<T>())
         };
+
         section
     }
 
@@ -192,6 +194,7 @@ impl Config {
         let Some(section) = self.get_mut() else {
             panic!("{}", section::missing::<T>())
         };
+
         section
     }
 }

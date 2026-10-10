@@ -33,6 +33,7 @@ use crate::config::Config;
 use crate::context::Context;
 use crate::error::{Error, Result};
 use crate::type_map::{Shared, TypeMap};
+
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 type Factory = Box<dyn FnOnce(Resolver) -> BoxFuture<'static, Result<Shared>> + Send>;
 
@@ -244,7 +245,7 @@ impl Resolver {
     /// fails, or when it depends on itself.
     pub async fn resolve<T: Send + Sync + 'static>(&self) -> Result<Arc<T>> {
         let Some(&index) = self.building.index.get(&TypeId::of::<T>()) else {
-            return Err(self.missing(type_name::<T>()));
+            return Err(self.missing_service(type_name::<T>()));
         };
 
         self.build(index).await?;
@@ -253,7 +254,7 @@ impl Resolver {
             .value
             .get()
             .and_then(|value| Arc::clone(value).downcast().ok())
-            .ok_or_else(|| self.missing(type_name::<T>()))
+            .ok_or_else(|| self.missing_service(type_name::<T>()))
     }
 
     /// Build every service, then hand them over for booting.
@@ -283,6 +284,7 @@ impl Resolver {
 
     async fn build(&self, index: usize) -> Result<()> {
         let slot = &self.building.slots[index];
+
         if slot.value.initialized() {
             return Ok(());
         }
@@ -293,6 +295,7 @@ impl Resolver {
         };
 
         slot.value.get_or_try_init(|| self.construct(index)).await?;
+
         Ok(())
     }
 
@@ -301,7 +304,7 @@ impl Resolver {
     fn wait_for(&self, dependent: usize, dependency: usize) -> Result<Waiting<'_>> {
         let mut waiting = self.building.waiting.lock().unwrap_or_else(PoisonError::into_inner);
 
-        if let Some(chain) = chain(&waiting, dependency, dependent) {
+        if let Some(chain) = dependency_chain(&waiting, dependency, dependent) {
             let names: Vec<&str> = chain
                 .iter()
                 .chain([&dependency])
@@ -316,6 +319,7 @@ impl Resolver {
         }
 
         waiting.push((dependent, dependency));
+
         Ok(Waiting {
             building: &self.building,
             edge: (dependent, dependency),
@@ -359,7 +363,7 @@ impl Resolver {
         })
     }
 
-    fn missing(&self, name: &str) -> Error {
+    fn missing_service(&self, name: &str) -> Error {
         let needed_by = match self.dependent {
             Some(dependent) => format!(", which `{}` needs", self.building.slots[dependent].name),
             None => String::new(),
@@ -381,6 +385,7 @@ struct Waiting<'a> {
 impl Drop for Waiting<'_> {
     fn drop(&mut self) {
         let mut waiting = self.building.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+
         if let Some(position) = waiting.iter().position(|edge| *edge == self.edge) {
             waiting.swap_remove(position);
         }
@@ -389,7 +394,7 @@ impl Drop for Waiting<'_> {
 
 /// The services from one to another through what each is waiting for,
 /// both included, if there's such a chain.
-fn chain(waiting: &[(usize, usize)], from: usize, to: usize) -> Option<Vec<usize>> {
+fn dependency_chain(waiting: &[(usize, usize)], from: usize, to: usize) -> Option<Vec<usize>> {
     if from == to {
         return Some(vec![from]);
     }
@@ -398,8 +403,9 @@ fn chain(waiting: &[(usize, usize)], from: usize, to: usize) -> Option<Vec<usize
         .iter()
         .filter(|(dependent, _)| *dependent == from)
         .find_map(|&(_, dependency)| {
-            let mut rest = chain(waiting, dependency, to)?;
+            let mut rest = dependency_chain(waiting, dependency, to)?;
             rest.insert(0, from);
+
             Some(rest)
         })
 }
@@ -464,6 +470,7 @@ impl Container {
         let Some(service) = self.try_resolve() else {
             panic!("{}", missing::<T>())
         };
+
         service
     }
 }
@@ -505,6 +512,7 @@ pub fn resolve<T: Send + Sync + 'static>() -> Inject<T> {
     let Some(service) = context.services().and_then(Services::shared) else {
         panic!("{}", missing::<T>())
     };
+
     Inject(service)
 }
 
