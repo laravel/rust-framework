@@ -47,6 +47,8 @@ pub mod container;
 pub mod context;
 pub mod cookie;
 pub mod crypt;
+#[cfg(feature = "database")]
+pub mod db;
 pub mod embed;
 mod error;
 pub mod event;

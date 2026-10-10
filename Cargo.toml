@@ -2,7 +2,7 @@
 name = "laravel-omega"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.91"
+rust-version = "1.94"
 description = "Laravel Omega: a full-stack Rust web framework, inspired by PHP Laravel"
 license = "MIT"
 repository = "https://github.com/laravel/omega-framework"
@@ -29,11 +29,19 @@ name = "testing_attribute"
 path = "tests/testing_attribute.rs"
 
 [features]
-default = ["inertia", "minijinja"]
+default = ["inertia", "minijinja", "database-sqlite"]
 ## First-party Inertia support: `laravel::inertia`.
 inertia = ["dep:inertia-omega"]
 ## The built-in view engine: MiniJinja, for `.html` views in Jinja's syntax.
 minijinja = ["dep:minijinja"]
+## Named, lazy database connections: `laravel::db`.
+database = ["dep:sqlx"]
+## SQLite database connections.
+database-sqlite = ["database", "sqlx/sqlite"]
+## PostgreSQL database connections.
+database-postgres = ["database", "sqlx/postgres"]
+## MySQL and MariaDB database connections.
+database-mysql = ["database", "sqlx/mysql"]
 
 [dependencies]
 aes = "0.9"
@@ -80,6 +88,7 @@ serde_urlencoded = "0.7"
 sha1 = "0.11"
 sha2 = "0.11"
 shlex = "2"
+sqlx = { version = "0.9", optional = true, default-features = false, features = ["runtime-tokio", "tls-rustls-ring"] }
 subtle = "2"
 tempfile = "3"
 thiserror = "2"

@@ -20,6 +20,8 @@ mod container;
 mod context;
 mod context_values;
 mod cookies;
+#[cfg(feature = "database-sqlite")]
+mod database;
 mod defaults;
 mod errors;
 mod event_fakes;

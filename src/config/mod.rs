@@ -26,6 +26,8 @@
 
 pub mod app;
 pub mod cors;
+#[cfg(feature = "database")]
+pub mod database;
 pub(crate) mod dotenv;
 mod env;
 #[cfg(feature = "inertia")]
@@ -76,6 +78,9 @@ pub struct Config {
     pub app: App,
     /// Sessions.
     pub session: Session,
+    /// Named database connections.
+    #[cfg(feature = "database")]
+    pub database: database::Database,
     /// Cross-origin resource sharing, for the paths that allow it.
     pub cors: Cors,
     /// Inertia.
@@ -98,6 +103,8 @@ impl Config {
         Self {
             app: App::from_env(env),
             session: Session::from_env(env),
+            #[cfg(feature = "database")]
+            database: database::Database::from_env(env),
             cors: Cors::default(),
             #[cfg(feature = "inertia")]
             inertia: Inertia::from_env(env),

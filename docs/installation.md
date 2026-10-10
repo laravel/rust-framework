@@ -29,7 +29,7 @@ If you love PHP Laravel, you'll feel at home: service providers, a service conta
 
 New applications start from the `laravel-omega-skeleton` application skeleton. It pairs the framework with [Inertia](inertia.md), React, TypeScript, Tailwind and [Vite Plus](https://viteplus.dev/).
 
-You'll need Rust 1.91 or later and Node.js 22.18+ on the 22.x line, 24.11+ on the 24.x line, or 26+. For now, the projects use sibling path dependencies: follow the [workspace setup](https://github.com/laravel/omega-workspace#setup), then work in `laravel-omega-skeleton`. A standalone copy won't build without adjusting those dependencies.
+You'll need Rust 1.94 or later and Node.js 22.18+ on the 22.x line, 24.11+ on the 24.x line, or 26+. For now, the projects use sibling path dependencies: follow the [workspace setup](https://github.com/laravel/omega-workspace#setup), then work in `laravel-omega-skeleton`. A standalone copy won't build without adjusting those dependencies.
 
 From the skeleton's directory, create your `.env` file and generate an encryption key:
 
