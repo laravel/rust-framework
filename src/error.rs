@@ -1,4 +1,4 @@
-//! Errors, and PHP Laravel's `abort` helpers.
+//! Errors and helpers for returning HTTP failures.
 
 use std::any::type_name;
 use std::backtrace::{Backtrace, BacktraceStatus};
@@ -37,7 +37,7 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 /// are reported and rendered by the application's
 /// [exception handler](crate::exceptions::Exceptions).
 ///
-/// An error does nothing until it's returned. Unlike PHP Laravel's `abort()`,
+/// An error does nothing until it's returned.
 /// `laravel::abort(403);` on its own doesn't stop the handler, so it's a
 /// warning. The [`abort!`](crate::abort!) macro returns it for you:
 ///
@@ -46,7 +46,7 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 ///
 /// fn update(authorized: bool) -> laravel::Result<()> {
 ///     if !authorized {
-///         laravel::abort(403); // should be `laravel::abort!(403);`
+///         laravel::abort(403); // Use `laravel::abort!(403);` to return the error...
 ///     }
 ///     Ok(())
 /// }
@@ -137,6 +137,7 @@ impl Error {
         let value = value.try_into().expect("a valid header value");
 
         self.headers.get_or_insert_default().append(name, value);
+
         self
     }
 
@@ -201,6 +202,7 @@ impl Error {
         self.boot_context.push(Message(context));
         self.status = Some(StatusCode::INTERNAL_SERVER_ERROR);
         self.headers = None;
+
         self
     }
 
@@ -215,6 +217,7 @@ impl Error {
     /// An error with no location of its own.
     pub(crate) fn without_location(mut self) -> Self {
         self.location = None;
+
         self
     }
 
@@ -222,6 +225,7 @@ impl Error {
     /// `RUST_BACKTRACE` or `RUST_LIB_BACKTRACE` environment variables.
     pub fn backtrace(&self) -> Option<&Backtrace> {
         let backtrace = self.inner.backtrace();
+
         (backtrace.status() == BacktraceStatus::Captured).then_some(backtrace)
     }
 }
@@ -232,7 +236,7 @@ impl<E> From<E> for Error
 where
     E: Into<anyhow::Error>,
 {
-    // `?` passes its own location on to `from`, so this is the `?`'s.
+    // `?` passes its own location to `from`, so the error points to the conversion site...
     #[track_caller]
     fn from(error: E) -> Self {
         Self::from_error(error)
@@ -254,7 +258,7 @@ impl Error {
     pub(crate) fn from_boxed(error: Box<dyn StdError + Send + Sync>) -> Self {
         match error.downcast::<Boxed>() {
             Ok(boxed) => boxed.0,
-            // Where a library made the error says nothing about the app.
+            // A library's error location says nothing about the application...
             Err(error) => Self::from_error(anyhow::Error::from_boxed(error)).without_location(),
         }
     }
@@ -298,7 +302,7 @@ impl fmt::Debug for Error {
 }
 
 /// The cause inside an [`Error`] created by an abort helper: an HTTP status
-/// and optional message, equivalent to Laravel Classic's `HttpException`.
+/// and optional message.
 #[derive(Debug)]
 pub struct HttpError {
     status: StatusCode,
@@ -333,8 +337,8 @@ impl StdError for HttpError {}
 #[error("{0}")]
 struct Message(String);
 
-/// Return an HTTP error from the current function, like PHP Laravel's
-/// `abort(403)`. The status is a number or a [`StatusCode`], and a message
+/// Return an HTTP error from the current function.
+/// The status is a number or a [`StatusCode`], and a message
 /// takes `format!` arguments:
 ///
 /// ```
@@ -384,8 +388,7 @@ macro_rules! abort {
     };
 }
 
-/// An HTTP error with the given status, like PHP Laravel's `abort(404)`. The
-/// status is a number or a [`StatusCode`]. To return it right away, use
+/// An HTTP error with the given status, as a number or a [`StatusCode`]. To return it right away, use
 /// the [`abort!`](crate::abort!) macro.
 ///
 /// ```
@@ -462,7 +465,7 @@ fn http_error(status: StatusCode, message: Option<String>) -> Error {
     Error::new(status, HttpError { status, message })
 }
 
-/// Turn a missing value into an HTTP error, like PHP Laravel's `firstOrFail`.
+/// Turn a missing value into an HTTP error.
 ///
 /// ```
 /// use laravel::OrAbort;
@@ -491,7 +494,7 @@ impl<T> OrAbort<T> for Option<T> {
     fn or_abort(self, status: impl IntoStatusCode) -> Result<T> {
         let status = status.into_status_code();
 
-        // Not `ok_or_else`: the error's location would be the closure's.
+        // Avoid `ok_or_else` so the error points to the caller rather than a closure...
         match self {
             Some(value) => Ok(value),
             None => Err(http_error(status, None)),

@@ -35,8 +35,6 @@ use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use http_body_util::BodyExt;
 use serde::Serialize;
 use serde_json::{Map, Value};
-
-use crate::session::{RecordSession, SavedSession, SessionSeed};
 use tower::ServiceExt;
 
 use crate::error::Error;
@@ -44,6 +42,7 @@ use crate::exceptions::{Handled, RecordReports};
 use crate::foundation::Application;
 use crate::http::IntoStatusCode;
 use crate::routing::{HandlerId, RouteHandler, RouteTable};
+use crate::session::{RecordSession, SavedSession, SessionSeed};
 use crate::url::RouteParams;
 use crate::view::RenderedView;
 
@@ -60,8 +59,8 @@ pub fn __run<F: Future>(future: F) -> F::Output {
         .block_on(future)
 }
 
-/// Sending requests to an application in tests: PHP Laravel's
-/// `MakesHttpRequests`. It's a trait, so the test client isn't part of
+/// Sending requests to an application in tests.
+/// It's a trait, so the test client isn't part of
 /// [`Application`]'s own API: tests import it.
 pub trait MakesHttpRequests {
     /// Send a request with any method to the application.
@@ -94,7 +93,7 @@ pub trait MakesHttpRequests {
 }
 
 /// Time travel, for testing what happens later, such as a signed URL or a
-/// session expiring, without waiting: PHP Laravel's `travel` helpers.
+/// session expiring, without waiting.
 ///
 /// ```no_run
 /// use std::time::Duration;
@@ -107,13 +106,12 @@ pub trait MakesHttpRequests {
 /// # }
 /// ```
 ///
-/// As in PHP Laravel, the application's time ([`laravel::now`](crate::now))
+/// The application's time ([`laravel::now`](crate::now))
 /// then stays where it traveled to, until [`travel_back`](Application::travel_back).
 /// Each application has its own, so tests running at the same time don't
 /// move each other's.
 impl Application {
-    /// Move the application's time forward, and stop it there:
-    /// `app.travel(5.minutes())` is PHP Laravel's `$this->travel(5)->minutes()`.
+    /// Move the application's time forward, and stop it there: `app.travel(5.minutes())`.
     /// It takes a [`Span`](crate::time::Span), with
     /// [`ToSpan`](crate::time::ToSpan) in scope, in calendar units such as
     /// `1.month()` too, counted in the application's timezone, or a
@@ -127,6 +125,7 @@ impl Application {
         let Ok(time) = self.scope_now().checked_add(amount) else {
             panic!("tests can only travel to times between 1970 and 2554");
         };
+
         self.travel_to(time)
     }
 
@@ -140,6 +139,7 @@ impl Application {
     #[track_caller]
     pub fn travel_to(&self, time: impl Into<jiff::Timestamp>) -> &Self {
         self.clock().stop_at(Some(std::time::SystemTime::from(time.into())));
+
         self
     }
 
@@ -157,13 +157,14 @@ impl Application {
     /// Return to the present: the application's time is the system's again.
     pub fn travel_back(&self) -> &Self {
         self.clock().stop_at(None);
+
         self
     }
 }
 
 impl MakesHttpRequests for Application {
     fn request(&self, method: Method, uri: &str) -> TestRequest {
-        // The host the application is served at, as a browser would send it.
+        // Use the application's host as a browser would send it...
         let url = &self.config().app.url;
         let host = url.split_once("://").map_or(url.as_str(), |(_, rest)| rest);
         let host = host
@@ -177,7 +178,7 @@ impl MakesHttpRequests for Application {
             header::HOST,
             HeaderValue::try_from(host).unwrap_or_else(|_| HeaderValue::from_static("localhost")),
         );
-        // Like a browser on the app's own pages, which forgery protection allows.
+        // Simulate a browser on the application's own pages for forgery protection...
         headers.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
 
         TestRequest {
@@ -190,7 +191,7 @@ impl MakesHttpRequests for Application {
             body: Bytes::new(),
             attachments: Vec::new(),
             session: None,
-            // As in PHP Laravel's tests, the client is the machine itself.
+            // Test requests originate from the local machine unless explicitly overridden...
             ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
         }
     }
@@ -297,9 +298,8 @@ impl TestRequest {
         self
     }
 
-    /// Start the request's session with these values, PHP Laravel's
-    /// `withSession`, such as to send a request as a user who's added to
-    /// their cart. Keys may use dot notation. The route must start a
+    /// Start the request's session with these values, such as a user's cart.
+    /// Keys may use dot notation. The route must start a
     /// session, as the `web` group does.
     ///
     /// ```no_run
@@ -420,8 +420,9 @@ impl TestRequest {
         if !self.attachments.is_empty() {
             self.multipart();
         }
+
         let mut headers = self.headers;
-        // As an HTTP client sends it.
+        // Send the body length as an HTTP client would...
         if !self.body.is_empty() && !headers.contains_key(header::CONTENT_LENGTH) {
             headers.insert(header::CONTENT_LENGTH, HeaderValue::from(self.body.len()));
         }
@@ -432,17 +433,18 @@ impl TestRequest {
             .body(Body::from(self.body))
             .expect("a valid request URI");
         *request.headers_mut() = headers;
-        // Where a server puts the peer's address. The port is the
-        // client's own, which nothing reads.
+        // Supply the peer address in the server's extension; the unused client port is zero...
         request
             .extensions_mut()
             .insert(axum::extract::ConnectInfo(SocketAddr::new(self.ip, 0)));
         request.extensions_mut().insert(RecordSession);
         let reports = RecordReports::default();
         request.extensions_mut().insert(reports.clone());
+
         if let Some(values) = self.session {
             request.extensions_mut().insert(SessionSeed(values));
         }
+
         let root = crate::http::request::root(request.headers(), request.uri());
 
         let response = self
@@ -459,7 +461,7 @@ impl TestRequest {
         TestResponse {
             root,
             handled: parts.extensions.get::<Handled>().cloned(),
-            // Read once the body is, since a stream may report as it's sent.
+            // Read reports after collecting the body because streaming may report errors...
             reports: std::mem::take(&mut *reports.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)),
             view: parts.extensions.get::<RenderedView>().cloned(),
             session: parts.extensions.get::<SavedSession>().map(|saved| saved.0.clone()),
@@ -854,8 +856,7 @@ impl TestResponse {
         crate::inertia::AssertablePage::from_body(&self.text())
     }
 
-    /// Assert that the response is the view with this name, like
-    /// PHP Laravel's `assertViewIs`.
+    /// Assert that the response is the view with this name.
     ///
     /// # Panics
     ///
@@ -875,8 +876,7 @@ impl TestResponse {
         self
     }
 
-    /// Assert that the view was given a value, like PHP Laravel's
-    /// `assertViewHas`. It checks the view's own data, not what's shared
+    /// Assert that the view was given a value. It checks the view's own data, not what's shared
     /// with every view.
     ///
     /// # Panics
@@ -895,8 +895,7 @@ impl TestResponse {
         self
     }
 
-    /// Assert that the view wasn't given a value, like PHP Laravel's
-    /// `assertViewMissing`.
+    /// Assert that the view wasn't given a value.
     ///
     /// # Panics
     ///
@@ -1030,7 +1029,7 @@ impl TestResponse {
     }
 
     /// Assert a session value, by dot-notation key, as the request left the
-    /// session: PHP Laravel's `assertSessionHas`. Values flashed for the
+    /// session. Values flashed for the
     /// next request, such as a redirect's status message, count.
     ///
     /// # Panics
@@ -1050,8 +1049,7 @@ impl TestResponse {
         self
     }
 
-    /// Assert that the session has no value for a key, or a null one:
-    /// PHP Laravel's `assertSessionMissing`.
+    /// Assert that the session has no value for a key, or a null one.
     ///
     /// # Panics
     ///
@@ -1097,8 +1095,7 @@ impl TestResponse {
         let mut body = self.text();
 
         if body.len() > SUMMARY_LENGTH {
-            // Cut at a character boundary: slicing inside one would panic,
-            // hiding the failure being reported.
+            // Truncate at a character boundary so a slicing panic doesn't hide the assertion failure...
             let end = (0..=SUMMARY_LENGTH)
                 .rev()
                 .find(|&index| body.is_char_boundary(index))
@@ -1109,13 +1106,14 @@ impl TestResponse {
 
         let mut summary = format!("{}\n{body}", self.status);
 
-        // The error explains a failure better than the page rendered for it.
+        // The error explains a failure better than the page rendered for it...
         if let Some(Handled { error, .. }) = &self.handled {
             let _ = write!(summary, "\n\nThe error: {error} ({})", error.type_name());
             for cause in error.chain().skip(1) {
                 let _ = write!(summary, "\n  caused by: {cause}");
             }
         }
+
         for error in &self.reports {
             let _ = write!(summary, "\n\nReported: {error} ({})", error.type_name());
         }
@@ -1253,7 +1251,7 @@ mod tests {
 
     #[test]
     fn summaries_cut_long_bodies_at_a_character_boundary() {
-        // `é` is two bytes, so after the `a` the limit falls inside one.
+        // `é` is two bytes, so after the `a` the limit falls inside one...
         let summary = response(format!("a{}", "é".repeat(SUMMARY_LENGTH))).summary();
 
         assert!(summary.ends_with("é…"));

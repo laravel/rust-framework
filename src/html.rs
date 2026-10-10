@@ -1,15 +1,16 @@
 //! Escaping text for HTML.
 
-/// Escape text for HTML content and quoted attributes, like PHP Laravel's `e()`.
+/// Escape text for HTML content and quoted attributes.
 pub(crate) fn escape(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
     escape_into(text, &mut escaped);
+
     escaped
 }
 
 /// Escape text onto the end of some markup.
 pub(crate) fn escape_into(text: &str, markup: &mut String) {
-    // Runs of characters that need no escaping are copied at once.
+    // Copy runs of characters that need no escaping at once...
     let mut start = 0;
     for (index, byte) in text.bytes().enumerate() {
         let entity = match byte {
@@ -20,10 +21,12 @@ pub(crate) fn escape_into(text: &str, markup: &mut String) {
             b'\'' => "&#039;",
             _ => continue,
         };
+
         markup.push_str(&text[start..index]);
         markup.push_str(entity);
         start = index + 1;
     }
+
     markup.push_str(&text[start..]);
 }
 

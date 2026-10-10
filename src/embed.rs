@@ -1,8 +1,7 @@
 //! Files compiled into the binary, so a deployed application has them:
 //! packages' views and assets, made with [`embed!`](crate::embed!).
 //!
-//! In PHP Laravel, a package's files are deployed with the application, in
-//! `vendor/`. A Rust binary is deployed without its dependencies' sources,
+//! A Rust binary is deployed without its dependencies' sources,
 //! so packages embed their files instead.
 
 use std::borrow::Cow;
@@ -66,6 +65,7 @@ impl Embedded {
         if self.on_disk(debug) {
             return std::fs::read(self.path(path)).ok().map(Cow::Owned);
         }
+
         self.get(path).map(Cow::Borrowed)
     }
 
@@ -127,7 +127,7 @@ mod tests {
         assert_eq!(files.read("css/app.css", true).as_deref(), Some(&b"edited"[..]));
         assert_eq!(files.read("css/app.css", false).as_deref(), Some(&b"embedded"[..]));
 
-        // Gone, as on a server the binary was copied to.
+        // The source directory is absent on a server that only receives the binary...
         std::fs::remove_dir_all(&directory).unwrap();
         assert_eq!(files.read("css/app.css", true).as_deref(), Some(&b"embedded"[..]));
     }

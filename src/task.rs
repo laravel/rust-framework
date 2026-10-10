@@ -42,6 +42,7 @@ where
     F::Output: Send + 'static,
 {
     let context = Context::expect("laravel::task::spawn()");
+
     tokio::spawn(context.scope(future).instrument(tracing::Span::current()))
 }
 
@@ -70,6 +71,7 @@ where
 {
     let context = Context::expect("laravel::task::spawn_blocking()");
     let span = tracing::Span::current();
+
     tokio::task::spawn_blocking(move || span.in_scope(|| context.sync_scope(function)))
 }
 
@@ -111,7 +113,9 @@ pub fn background(future: impl Future<Output = Result<()>> + Send + 'static) -> 
             "Background tasks cannot start while the application is shutting down",
         )
     })?;
+
     run_background(context, &runtime, work, future);
+
     Ok(())
 }
 
@@ -134,6 +138,7 @@ pub(crate) fn run_background(
                     result = AssertUnwindSafe(future).catch_unwind() => result,
                 };
                 let result = result.unwrap_or_else(|panic| Err(crate::exceptions::panic::into_error(&*panic)));
+
                 if let Err(error) = result {
                     context.report(error);
                 }

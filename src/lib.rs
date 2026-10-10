@@ -1,6 +1,6 @@
 //! # Laravel Omega
 //!
-//! A full-stack Rust web framework, inspired by PHP Laravel.
+//! A full-stack Rust web framework.
 //!
 //! ```no_run
 //! use std::process::ExitCode;
@@ -32,8 +32,7 @@
 //! }
 //! ```
 //!
-//! Laravel Omega is built on [Axum](https://docs.rs/axum), the way PHP Laravel is built
-//! on Symfony's HTTP components: handlers are Axum handlers, any Axum
+//! Laravel Omega is built on [Axum](https://docs.rs/axum): handlers are Axum handlers, any Axum
 //! extractor or tower layer works, and [`axum`] is re-exported for when an
 //! application needs to reach underneath.
 

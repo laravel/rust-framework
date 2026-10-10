@@ -23,6 +23,7 @@ impl TypeMap {
     pub(crate) fn names(&self) -> Vec<&'static str> {
         let mut names: Vec<_> = self.0.values().map(|(name, _)| *name).collect();
         names.sort_unstable();
+
         names
     }
 
@@ -41,10 +42,12 @@ impl TypeMap {
     /// doesn't see it change.
     pub(crate) fn make_mut<T: Clone + Send + Sync + 'static>(&mut self) -> Option<&mut T> {
         let (_, value) = self.0.get_mut(&TypeId::of::<T>())?;
+
         if Arc::get_mut(value).is_none() {
             let copy = value.downcast_ref::<T>()?.clone();
             *value = Arc::new(copy);
         }
+
         Arc::get_mut(value)?.downcast_mut()
     }
 }

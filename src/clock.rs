@@ -1,5 +1,4 @@
-//! The current time, which tests can move: PHP Laravel's `now()` and its
-//! `travel` helpers.
+//! The current time, which tests can move with the application's travel helpers.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -9,8 +8,8 @@ use jiff::{Timestamp, Zoned};
 
 use crate::context::Context;
 
-/// The current time, in the application's timezone (`APP_TIMEZONE`), like
-/// PHP Laravel's `now()`: the system's time, unless a test has
+/// The current time, in the application's timezone (`APP_TIMEZONE`):
+/// the system's time, unless a test has
 /// [traveled](crate::Application::travel) to another. Laravel Omega reads the
 /// time through it, for signed URLs and sessions, and your code should too,
 /// so tests can move it rather than wait.
@@ -67,8 +66,7 @@ impl Clock {
     /// Panics for a time before 1970, or after 2554.
     #[track_caller]
     pub(crate) fn stop_at(&self, time: Option<SystemTime>) {
-        // A `match`, not `map_or`: a panic in a closure reports the
-        // closure's location, not the caller's.
+        // Match outside the closure so panics report the caller's location...
         let since_epoch = time.map(|time| {
             time.duration_since(UNIX_EPOCH)
                 .map(|since| u64::try_from(since.as_nanos()))
