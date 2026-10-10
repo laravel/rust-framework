@@ -30,8 +30,7 @@ where
     )
 }
 
-/// Send `headers` in `target`, replacing any of the same names it has, as
-/// PHP Laravel's `header` does.
+/// Send `headers` in `target`, replacing any of the same names it has.
 pub(crate) fn apply(target: &mut HeaderMap, headers: &HeaderMap) {
     for name in headers.keys() {
         target.remove(name);
@@ -151,8 +150,8 @@ macro_rules! header_methods {
             self
         }
 
-        /// Send a header with the response, like PHP Laravel's `header`. It
-        /// replaces any of the same name, including one the response would
+        /// Send a header with the response, replacing any of the same name,
+        /// including one the response would
         /// otherwise have:
         ///
         /// ```
@@ -179,8 +178,8 @@ macro_rules! header_methods {
             self
         }
 
-        /// Send several headers with the response, like PHP Laravel's
-        /// `withHeaders`: `.with_headers([("x-one", "1"), ("x-two", "2")])`.
+        /// Send several headers with the response:
+        /// `.with_headers([("x-one", "1"), ("x-two", "2")])`.
         ///
         /// # Panics
         ///

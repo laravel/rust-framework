@@ -220,8 +220,7 @@ fn append(name: &str, default: &AttributeValue, given: &AttributeValue) -> Attri
     };
 
     match (default, given) {
-        // A flag given takes the default's place, unless it leaves the
-        // attribute out, which keeps the default, as PHP Laravel does.
+        // An omitted class or style keeps its default; other flags replace it...
         (_, Flag(false)) => default.clone(),
         (Flag(_), _) | (_, Flag(_)) => given.clone(),
         (Text(default), Text(given)) => Text(join(name, default, given)),
@@ -232,8 +231,7 @@ fn append(name: &str, default: &AttributeValue, given: &AttributeValue) -> Attri
 /// Two classes or styles, the default's first.
 fn join(name: &str, default: &str, given: &str) -> String {
     if name == "class" {
-        // PHP Laravel leaves out a given class string only when it's the same
-        // as the default; leaving out each repeated class is what's meant.
+        // Deduplicate individual classes while preserving their first occurrence...
         let mut classes: Vec<&str> = Vec::new();
         for class in default.split_whitespace().chain(given.split_whitespace()) {
             if !classes.contains(&class) {

@@ -50,8 +50,7 @@ impl fmt::Display for ValidationError {
     }
 }
 
-// Convert the contents rather than wrap this enum as a standard error: the
-// exception handler needs InvalidInput's type and the original error metadata.
+// Convert contents directly so the exception handler retains InvalidInput's type and original error metadata...
 impl From<ValidationError> for crate::Error {
     #[track_caller]
     fn from(error: ValidationError) -> Self {

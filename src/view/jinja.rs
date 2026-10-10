@@ -51,7 +51,7 @@ impl fmt::Debug for Configures {
 /// `{% extends "layouts.app" %}`, and have Laravel Omega's helpers: the functions
 /// `vite(..)`, `vite_react_refresh()`, `url(..)`, `route(..)`, `vendor_asset(..)`, `csrf_token()`,
 /// `csrf_field()`, `session(name)`, `old(name)` and `attributes(..)`, and the filter `js`.
-/// Strings are escaped as PHP Laravel's `e()` escapes them, `None` prints
+/// Strings escape HTML special characters without escaping slashes, `None` prints
 /// nothing, and printing or looping over data a view wasn't given is an
 /// error.
 ///
@@ -107,8 +107,7 @@ impl MiniJinja {
             })
         };
 
-        // A fresh environment reads templates again, so edits show up
-        // without a restart.
+        // Fresh environments pick up template edits without a restart...
         if template.debug() {
             return prepare();
         }
@@ -126,10 +125,8 @@ impl MiniJinja {
             return prepared;
         }
 
-        // The first render: build it outside the lock, since `configure`
-        // callbacks and shared data run the application's code, which may
-        // render views too. Concurrent first renders may each build one;
-        // the first to finish is kept.
+        // Build outside the lock because configuration callbacks may render views again...
+        // Concurrent first renders may each build an environment; the first published one is kept...
         let prepared = prepare();
 
         let mut environments = self.environments.write().unwrap_or_else(PoisonError::into_inner);
@@ -145,24 +142,20 @@ impl MiniJinja {
         let mut environment = Environment::new();
         environment.set_debug(template.debug());
 
-        // Weak, so the cached environment doesn't keep its application's
-        // finder alive.
+        // A weak reference prevents the cached environment from keeping its application's finder alive...
         let finder = Arc::downgrade(template.finder());
         let extension = template.extension().to_owned();
         environment.set_loader(move |name| load(&finder, &extension, name));
 
-        // Every template is HTML, whatever its name says, and strings are
-        // escaped as PHP Laravel's `e()` does: MiniJinja's own escaping also
-        // turns every `/` into `&#x2f;`, which is valid but mangles each URL
-        // in the page's source.
+        // Treat every template as HTML and preserve slashes so URLs remain readable in the page source...
         environment.set_auto_escape_callback(|_| AutoEscape::Html);
         environment.set_formatter(|output, state, value| {
             if value.is_none() {
-                // As Blade prints `null`: nothing, rather than "None".
+                // Null renders as empty output rather than "None"...
                 return Ok(());
             }
             if let Some(attributes) = value.downcast_object_ref::<attributes::TemplateAttributes>() {
-                // Its values are escaped already, each as it should be.
+                // Attribute values already carry their individual escaping policies...
                 return Ok(output.write_str(&attributes.markup())?);
             }
             if value.kind() == ValueKind::Bool {
@@ -181,8 +174,7 @@ impl MiniJinja {
             }
         });
 
-        // Printing or looping over a misspelled variable is an error, rather
-        // than nothing; checking one with `if` is still fine.
+        // Undefined variables fail when printed or iterated, but remain usable in conditions...
         environment.set_undefined_behavior(UndefinedBehavior::SemiStrict);
 
         environment.add_filter("date", dates::date);
@@ -248,8 +240,7 @@ impl MiniJinja {
                 .unwrap_or_else(|| default.unwrap_or_else(|| Value::from(())))
         });
 
-        // The engine's own, then the application's and its packages', from
-        // `ViewConfig::minijinja`, which have the last word.
+        // ViewConfig callbacks run after the engine's callbacks and have the last word...
         for configure in self.configure.iter().chain(template.minijinja.0.iter()) {
             configure(&mut environment);
         }
@@ -279,8 +270,7 @@ impl Engine for MiniJinja {
             .collect();
 
         let prepared = self.prepared(template);
-        // Later maps take the place of earlier ones with the same names:
-        // the application's data, the request's, the view's, its markup.
+        // Precedence is shared data, request data, view data, then trusted markup...
         let markup: std::collections::BTreeMap<&str, Value> = layers
             .markup
             .iter()
@@ -296,9 +286,8 @@ impl Engine for MiniJinja {
         let failed = |error: minijinja::Error| template_error(&error, template, &hidden);
         let compiled = prepared.environment.get_template(template.name()).map_err(failed)?;
         let markup = match template.block() {
-            // Evaluating the template, with its output discarded, runs its
-            // `extends` and top-level `set`s without rendering its blocks:
-            // the deprecated `eval_to_state` is the only way left to do it.
+            // eval_to_state runs extends and top-level assignments without rendering blocks...
+            // This deprecated API remains necessary to render a fragment with the initialized template state...
             #[allow(deprecated)]
             Some(block) => compiled
                 .eval_to_state(&context)
@@ -382,7 +371,7 @@ fn template_error(error: &minijinja::Error, template: &Template<'_>, hidden: &[&
         (None, _) => error.kind().to_string(),
     };
 
-    // The error may be in another template, such as the layout.
+    // The error may belong to another template, such as the layout...
     let path = error
         .name()
         .filter(|name| *name != template.name())

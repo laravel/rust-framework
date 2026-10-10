@@ -24,7 +24,7 @@ use super::request::config_of;
 /// use laravel::http::File;
 ///
 /// async fn invoice() -> File {
-///     File::new("storage/invoices/1234.pdf")             // shown in the browser
+///     File::new("storage/invoices/1234.pdf") // Shown in the browser...
 /// }
 ///
 /// async fn report() -> File {
@@ -98,10 +98,7 @@ impl File {
     /// Serve the file in response to a request.
     pub(crate) async fn serve(&self, mut request: http::Request<Body>) -> Option<Response> {
         let is_head = request.method() == Method::HEAD;
-        // The route accepted the request's method already, and a file is its
-        // response, as for a `POST` that exports one. Conditional and range
-        // requests only mean something for `GET`, so the others get the
-        // whole file.
+        // The route already accepted the method; non-GET/HEAD requests receive the whole file...
         if request.method() != Method::GET && request.method() != Method::HEAD {
             *request.method_mut() = Method::GET;
             for name in [
@@ -116,7 +113,7 @@ impl File {
             }
         }
 
-        // Relative paths are in the application's base path; absolute ones replace it.
+        // Relative paths are in the application's base path; absolute ones replace it...
         let path = config_of(request.extensions()).app.base_path.join(&self.path);
 
         let is_file = tokio::fs::metadata(&path)
@@ -217,9 +214,8 @@ impl IntoResponse for File {
 /// A `Content-Disposition` value, with an ASCII `filename` for every
 /// browser and, for other names, an exact `filename*` (RFC 6266).
 ///
-/// The ASCII name is PHP Laravel's: the name transliterated, as `Str::ascii`
-/// does it ("Résumé" is "Resume"), without `%`, which some browsers decode.
-/// Characters Symfony refuses in it, such as `/`, are `_`.
+/// The ASCII name is transliterated ("Résumé" is "Resume"), without `%`,
+/// which some browsers decode. Control characters, quotes and path separators become `_`.
 pub(crate) fn content_disposition(kind: &str, name: &str) -> String {
     let fallback: String = deunicode::deunicode(name)
         .chars()

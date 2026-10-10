@@ -179,7 +179,7 @@ pub trait ServiceProvider: Send + Sync + 'static {
     /// views with [`embed!`](crate::embed!):
     ///
     /// ```
-    /// # // The directory must exist when the example is compiled.
+    /// # // The directory must exist when the example is compiled...
     /// # mod laravel { pub use ::laravel::*; macro_rules! embed { ($path:literal) => { ::laravel::embed!("tests/fixtures/package/views") } } pub(crate) use embed; }
     /// use laravel::config::Config;
     /// use laravel::foundation::ServiceProvider;
@@ -189,7 +189,7 @@ pub trait ServiceProvider: Send + Sync + 'static {
     ///
     /// impl ServiceProvider for BillingServiceProvider {
     ///     fn views(&self, views: &mut ViewConfig, config: &Config) {
-    ///         // `billing::invoice` is this package's `resources/views/invoice.html`.
+    ///         // Resolve `billing::invoice` to this package's `resources/views/invoice.html`...
     ///         views.namespace("billing", laravel::embed!("resources/views"));
     ///     }
     /// }

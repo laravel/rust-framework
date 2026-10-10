@@ -13,8 +13,8 @@ use super::status::IntoStatusCode;
 use crate::error::Error;
 use crate::session::Flash;
 
-/// An HTTP response, like PHP Laravel's `Response`: anything a handler
-/// returns becomes one, and middleware get one from `next.run(request)`.
+/// An HTTP response: anything a handler returns becomes one, and middleware
+/// get one from `next.run(request)`.
 ///
 /// ```
 /// use laravel::Response;
@@ -90,8 +90,7 @@ impl HeaderTarget for Response {
         self.0.extensions().get()
     }
 
-    // A response is built as it goes, so a header that can't be sent makes
-    // it the error at once.
+    // A response is built as it goes, so an invalid header replaces it with an error immediately...
     fn fail(&mut self, failure: String) {
         self.0 = Error::msg(500, failure).into_response();
     }

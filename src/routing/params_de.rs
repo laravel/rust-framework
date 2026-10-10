@@ -221,7 +221,7 @@ impl<'de> de::Deserializer<'de> for Value<'de> {
     }
 
     fn deserialize_tuple<V: Visitor<'de>>(self, length: usize, visitor: V) -> Result<V::Value, Failure> {
-        // A sequence can collect the named parameters as (name, value) pairs.
+        // A sequence can collect the named parameters as (name, value) pairs...
         match (length, self.1) {
             (2, Some(name)) => visitor.visit_seq(SeqDeserializer::new(
                 [Value(name, None), Value(self.0, None)].into_iter(),

@@ -145,8 +145,7 @@ impl Request {
         let limit = BodyLimit::of(&self.parts.extensions).max().unwrap_or(usize::MAX);
 
         if let Some((_, length)) = &self.loaded {
-            // Global middleware may have read the body under a larger limit
-            // than the route's.
+            // Global middleware may have read the body under a larger limit than the route's...
             if *length > limit {
                 return Err(Error::msg(StatusCode::PAYLOAD_TOO_LARGE, "length limit exceeded"));
             }
@@ -156,16 +155,12 @@ impl Request {
         let body = std::mem::take(&mut self.body);
         let media_type = self.media_type().to_ascii_lowercase();
 
-        // Files go to disk as they arrive, rather than into memory, so a
-        // multipart body isn't kept: later readers get its input and files.
+        // Multipart files go to disk; later readers reuse the parsed input and files instead of the body...
         if media_type == "multipart/form-data" {
             let content_type = self.header(header::CONTENT_TYPE).unwrap_or_default().to_owned();
             let server = &config_of(&self.parts.extensions).server;
-            let (mut body, files, length) = upload::read(body, &content_type, limit, server).await?;
-            if let Some(transforms) = Transforms::of(&self.parts.extensions) {
-                transforms.apply(&mut body);
-            }
-            self.input.extend(body);
+            let (body, files, length) = upload::read(body, &content_type, limit, server).await?;
+            self.merge_body_input(body);
             self.files = files;
             self.loaded = Some((Bytes::new(), length));
             return Ok(());
@@ -199,13 +194,18 @@ impl Request {
             body = input::parse_form(&String::from_utf8_lossy(&bytes));
         }
 
-        if let Some(transforms) = Transforms::of(&self.parts.extensions) {
-            transforms.apply(&mut body);
-        }
-        self.input.extend(body);
+        self.merge_body_input(body);
 
         self.loaded = Some((bytes.clone(), bytes.len()));
         Ok(())
+    }
+
+    fn merge_body_input(&mut self, mut body: Map<String, Value>) {
+        if let Some(transforms) = Transforms::of(&self.parts.extensions) {
+            transforms.apply(&mut body);
+        }
+
+        self.input.extend(body);
     }
 
     /// Transform existing input and any body input read later, without
@@ -487,7 +487,7 @@ impl Request {
             })
             .collect();
 
-        // A stable sort keeps the header's order among equal qualities.
+        // A stable sort keeps the header's order among equal qualities...
         types.sort_by(|a, b| b.1.total_cmp(&a.1));
         types.into_iter().map(|(kind, _)| kind).collect()
     }
@@ -539,7 +539,7 @@ impl Request {
     /// the `api` group, the client asked for JSON, or it made an
     /// XMLHttpRequest without preferring HTML.
     pub fn expects_json(&self) -> bool {
-        // API routes return JSON errors even without an Accept header.
+        // API routes return JSON errors even without an Accept header...
         if self
             .current_route()
             .is_some_and(|route| route.group() == Some(Group::Api))
@@ -700,8 +700,7 @@ impl Request {
             });
         };
 
-        // Whether it's JSON at all is the client's mistake in sending it;
-        // whether it fits the type is the input's, as with `parse`.
+        // Malformed JSON is a bad request; a valid value that doesn't fit the type is a validation error...
         let value: Value = serde_json::from_slice(bytes)
             .map_err(|error| Error::msg(StatusCode::BAD_REQUEST, format!("Invalid JSON body: {error}")))?;
 
@@ -710,7 +709,7 @@ impl Request {
 
     /// A file uploaded with a `multipart/form-data` form, by its input
     /// name, in dot notation: `avatar`, `user.avatar` for `user[avatar]`, or
-    /// `photos.0` for the first of `photos[]`. PHP Laravel's `file()`.
+    /// `photos.0` for the first of `photos[]`.
     ///
     /// Like input, files are read with the body: right away in a handler,
     /// and in a middleware once it calls [`Request::load_input`].
@@ -724,14 +723,13 @@ impl Request {
         self.files.list(name)
     }
 
-    /// Whether a file was uploaded under a name, or a list of them: PHP
-    /// Laravel's `hasFile()`. A file input left empty uploads nothing.
+    /// Whether a file was uploaded under a name, or a list of them.
+    /// A file input left empty uploads nothing.
     pub fn has_file(&self, name: &str) -> bool {
         !self.files.list(name).is_empty()
     }
 
-    /// Every uploaded file, with its input name in dot notation: PHP
-    /// Laravel's `allFiles()`.
+    /// Every uploaded file, with its input name in dot notation.
     pub fn all_files(&self) -> impl Iterator<Item = (&str, &UploadedFile)> {
         self.files.iter()
     }
@@ -908,7 +906,7 @@ impl Request {
     ) -> impl std::future::Future<Output = Result<T, crate::validation::ValidationError>> + Send + '_ {
         use crate::validation::ValidationError;
 
-        // Borrow only normalized input: the request body itself is not Sync.
+        // Borrow only normalized input: the request body itself is not Sync...
         let input = &self.input;
         async move {
             let rules = T::rules();
@@ -923,8 +921,7 @@ impl Request {
             if let Err(invalid) = &decoded {
                 for (field, messages) in invalid.errors() {
                     let field = validation.submitted_path(field);
-                    // Failed requirements and bail also stop child decoding messages. Other
-                    // rules, such as collection limits, still collect child errors.
+                    // Failed requirements and bail suppress child decoding errors; other rules still collect them...
                     if !errors.errors().contains_key(&field)
                         && !validation
                             .stopped
@@ -938,7 +935,7 @@ impl Request {
                 }
             }
             if errors.is_empty() {
-                // An unsuccessful decode always contributes at least one error.
+                // An unsuccessful decode always contributes at least one error...
                 decoded.map_err(ValidationError::Invalid)
             } else {
                 errors.input = Some(Box::new(crate::validation::old_input(input)));
@@ -1018,8 +1015,7 @@ fn object(value: impl Serialize) -> Result<Map<String, Value>> {
 /// the first is the one the client used. Untrusted proxies' headers were
 /// already removed by [`TrustProxies`](crate::http::middleware::TrustProxies).
 ///
-/// Malformed hosts are skipped (Symfony's `getHost()` rejects them with a
-/// `400`; skipping falls back to the next header, or the app's host). A host
+/// Malformed hosts are skipped, falling back to the next header or URI authority. A host
 /// such as `example.com:@evil.com` would otherwise pass for `example.com` in
 /// [`TrustHosts`](crate::http::middleware::TrustHosts) while every URL built
 /// from it pointed at `evil.com`.
@@ -1113,7 +1109,7 @@ fn wildcard_match(pattern: &str, value: &str) -> bool {
     rest.ends_with(last)
 }
 
-// Shared with the template helper, which reaches the session through context.
+// Shared with the template helper, which reaches the session through context...
 pub(crate) fn old(session: &Session, path: &str) -> Option<Value> {
     let input = session.get::<Map<String, Value>>("_old_input")?;
     input::get(&input, path).cloned()
@@ -1305,7 +1301,7 @@ mod tests {
         let mut request = request_with_body();
         request.transform_input(exclaim);
 
-        // The next middleware, then the handler, wrap the request again.
+        // The next middleware, then the handler, wrap the request again...
         let mut request = Request::from_http(Request::from_http(request.into_http()).into_http());
         request.load_input().await.unwrap();
 

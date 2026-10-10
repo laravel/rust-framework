@@ -246,8 +246,7 @@ struct Definition {
 #[derive(Debug, Default)]
 pub struct Rules(IndexMap<String, Definition>);
 
-// Retain the presentation selected during validation for the decoder's failures.
-// Decoding replays reuse it without rebuilding child rules.
+// Retain selected presentations so decoding failures and replays do not rebuild child rules...
 #[derive(Default)]
 pub(crate) struct Validation {
     pub errors: InvalidInput,
@@ -257,6 +256,12 @@ pub(crate) struct Validation {
 }
 
 impl Validation {
+    fn remember_presentation(&mut self, path: &str, presentation: &Presentation) {
+        if presentation.label.is_some() || !presentation.messages.is_empty() {
+            self.presentations.insert(path.to_owned(), presentation.clone());
+        }
+    }
+
     pub(crate) fn decoding_message(&self, path: &[String], message: &Message) -> String {
         let path = if path.is_empty() {
             "input".to_owned()
@@ -266,7 +271,7 @@ impl Validation {
         message.render(&path, self.presentations.get(&path).unwrap_or(&Presentation::default()))
     }
 
-    // Serde can name the declared field when rejecting a recovery placeholder for an alias.
+    // Serde can name the declared field when rejecting a recovery placeholder for an alias...
     pub(crate) fn submitted_path(&self, path: &str) -> String {
         let mut submitted = String::new();
         for segment in path.split('.') {
@@ -366,7 +371,7 @@ impl Rules {
         self
     }
 
-    // Resolve presentation lazily, including submitted aliases and sparse list keys.
+    // Resolve presentation lazily, including submitted aliases and sparse list keys...
     fn label_for(&self, path: &str) -> Option<String> {
         for (name, definition) in &self.0 {
             for name in std::iter::once(name).chain(definition.aliases.iter()) {
@@ -489,8 +494,8 @@ impl Rules {
 
     /// Validate normalized input, collecting errors across fields and entries.
     ///
-    /// Missing fields and blank strings skip non-implicit rules, as in
-    /// Laravel Classic. Present null values require `nullable` to skip them.
+    /// Missing fields and blank strings skip non-implicit rules.
+    /// Present null values require `nullable` to skip them.
     /// A failing built-in required rule stops the remaining validation of that field.
     /// [`Rule::Bail`] stops on any rule failure for that field, including children.
     ///
@@ -503,7 +508,7 @@ impl Rules {
         if errors.is_empty() { Ok(()) } else { Err(errors.into()) }
     }
 
-    // Failed requirements and bail tell the decoder merge which child errors to suppress.
+    // Failed requirements and bail tell the decoder merge which child errors to suppress...
     pub(crate) async fn validate_input(&self, input: &Map<String, Value>) -> anyhow::Result<Validation> {
         let mut validation = Validation::default();
         self.validate_object(input, "", input, &mut validation).await?;
@@ -535,11 +540,8 @@ impl Rules {
                 };
                 validation.submitted_paths.insert(declared_path, path.clone());
             }
-            if definition.presentation.label.is_some() || !definition.presentation.messages.is_empty() {
-                validation
-                    .presentations
-                    .insert(path.clone(), definition.presentation.clone());
-            }
+            validation.remember_presentation(&path, &definition.presentation);
+
             let field = Field {
                 name: &path,
                 value,
@@ -555,6 +557,7 @@ impl Rules {
             if value.is_null() && definition.nullable {
                 continue;
             }
+
             if let Some(rules) = definition.nested {
                 match value {
                     Value::Object(object) => {
@@ -563,6 +566,7 @@ impl Rules {
                     _ => add_error(&mut validation.errors, &path, field.message(&shape_message(value))),
                 }
             }
+
             let Some(each) = &definition.each else { continue };
             let entries: Vec<(String, &Value)> = match value {
                 Value::Array(items) => items
@@ -578,18 +582,15 @@ impl Rules {
                     continue;
                 }
             };
-            // Build once per submitted list, not while declaring a recursive schema.
+            // Build once per submitted list, not while declaring a recursive schema...
             let rules = match each {
                 Each::Typed(rules) if !entries.is_empty() => Some(rules()),
                 _ => None,
             };
             for (key, value) in entries {
                 let path = format!("{path}.{key}");
-                if definition.item_presentation.label.is_some() || !definition.item_presentation.messages.is_empty() {
-                    validation
-                        .presentations
-                        .insert(path.clone(), definition.item_presentation.clone());
-                }
+                validation.remember_presentation(&path, &definition.item_presentation);
+
                 if matches!(each, Each::Typed(_)) && value.is_null() && definition.nullable_items {
                     continue;
                 }
@@ -637,7 +638,7 @@ fn shape_message(value: &Value) -> Message {
     Message::new(if value.is_null() { "required" } else { "array" })
 }
 
-// Failed requirements and bail stop this field and its children.
+// Failed requirements and bail stop this field and its children...
 async fn validate_rules(
     rules: &[Rule],
     nullable: bool,
@@ -680,7 +681,7 @@ fn add_error(errors: &mut InvalidInput, path: &str, message: String) {
     }
 }
 
-// PHP's trim uses this ASCII set, rather than Rust's broader Unicode whitespace.
+// Blank input uses this ASCII set rather than broader Unicode whitespace...
 fn blank(value: &str) -> bool {
     value.trim_matches([' ', '\t', '\n', '\r', '\0', '\u{b}']).is_empty()
 }

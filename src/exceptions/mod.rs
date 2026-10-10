@@ -174,8 +174,7 @@ impl Exceptions {
         self
     }
 
-    /// Report every failure with the given function, whatever its type,
-    /// like PHP Laravel's `report(function (Throwable $e) { .. })`.
+    /// Report every failure with the given function, whatever its type.
     ///
     /// Failures are logged at the `error` level too, with the request's
     /// context, so a `tracing` layer added with
@@ -284,9 +283,7 @@ impl ExceptionHandler {
 
     /// Report a failure: log it, and pass it to the reporters. Errors with
     /// a client status, like a `404` or invalid input, are expected
-    /// outcomes rather than failures, so they aren't reported. PHP Laravel
-    /// decides by type instead: it never reports its HTTP exceptions, even
-    /// `abort(500)`, and reports other exceptions whatever their status.
+    /// outcomes rather than failures, so they aren't reported.
     fn report_with(&self, error: &Error, status: StatusCode) -> bool {
         if status.is_client_error() || self.exceptions.ignored.iter().any(|ignored| ignored(error)) {
             return false;
@@ -307,8 +304,7 @@ impl ExceptionHandler {
     }
 
     fn render(&self, error: &Error, status: StatusCode, request: &Request) -> Response {
-        // Failures are for the logs; expected outcomes, such as a `404` or
-        // invalid input, are for the user.
+        // Hide server failure details outside debug mode; client errors remain visible...
         let is_failure = status.is_server_error();
         let message = if is_failure && !self.debug {
             "Server Error".to_owned()
@@ -366,8 +362,8 @@ impl ExceptionHandler {
     }
 }
 
-/// Report a failure and carry on, like PHP Laravel's `report($e)`: for an
-/// error the application can recover from, but someone should know about.
+/// Report a failure and carry on: for an error the application can recover
+/// from, but someone should know about.
 ///
 /// ```no_run
 /// # struct Product;
@@ -393,8 +389,7 @@ pub fn report(error: impl Into<Error>) {
 
     match crate::context::Context::current() {
         Some(context) => context.report(error),
-        // There are no reporters to pass it to, but the error still
-        // shouldn't be lost, or become a panic on its way to the logs.
+        // Without application reporters, log the error rather than losing it or panicking...
         None => log(&error),
     }
 }
@@ -411,7 +406,7 @@ fn log(error: &Error) {
     );
 }
 
-/// The application's own page for an error, as in PHP Laravel: the view
+/// The application's own page for an error: the view
 /// `errors.{status}`, such as `resources/views/errors/404.html`, or else
 /// `errors.4xx` or `errors.5xx`, given `status` and `message`. A page that
 /// fails to render is logged, and the built-in page used instead, rather
@@ -480,7 +475,7 @@ impl IntoResponse for Error {
 /// Finishes the responses the service it wraps leaves for it: it renders
 /// errors, and serves files, which both need the request.
 ///
-/// As in PHP Laravel, errors are rendered where they happen, and every
+/// Errors are rendered where they happen, and every
 /// middleware outside sees the finished response. A route with middleware
 /// of its own has one right around its handler, so the handler's errors and
 /// files are finished with the request as the handler got it. Every route
@@ -535,12 +530,11 @@ where
         let handler = Arc::clone(&self.handler);
 
         Box::pin(async move {
-            // The handler consumes the request; keep its head for error
-            // rendering and conditional file responses.
+            // Preserve the consumed request's head for error rendering and conditional file responses...
             let (parts, body) = request.into_parts();
             let snapshot = parts.clone();
 
-            // Render panics here so outer middleware see the finished response.
+            // Render panics here so outer middleware see the finished response...
             let request = axum::extract::Request::from_parts(parts, body);
             let handled = AssertUnwindSafe(async move { inner.call(request).await })
                 .catch_unwind()
@@ -556,7 +550,7 @@ where
                 match file.serve(request).await {
                     Some(mut served) => {
                         keep_headers(response.headers(), served.headers_mut());
-                        // Headers given the file itself replace the response's own.
+                        // Headers given the file itself replace the response's own...
                         crate::http::response_headers::apply(served.headers_mut(), file.headers());
                         return Ok(served);
                     }
@@ -567,9 +561,7 @@ where
             }
 
             let Some(PendingError(error)) = response.extensions_mut().remove::<PendingError>() else {
-                // An Inertia page's props resolve outside, where they may
-                // fail: that's the handler's failure, for Inertia's
-                // middleware to render with the request the handler got.
+                // Preserve the handler's request for prop failures rendered later by Inertia middleware...
                 #[cfg(feature = "inertia")]
                 if ::inertia::axum::is_render(&response) && response.extensions().get::<RenderRequest>().is_none() {
                     response.extensions_mut().insert(RenderRequest(Arc::new(snapshot)));

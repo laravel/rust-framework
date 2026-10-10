@@ -28,8 +28,7 @@ impl BootResult for () {
     }
 }
 
-// Only `laravel::Result`, not any error type: with a single `Result` to
-// choose from, `?` and `Ok(())` infer it, and a closure needs no annotations.
+// Support one Result type so closures using `?` and `Ok(())` need no type annotations...
 impl BootResult for Result<()> {
     fn into_result(self) -> Result<()> {
         self
@@ -75,8 +74,7 @@ impl Boot {
             booted,
         };
 
-        // A panic would make every later caller panic too, so it fails the
-        // boot instead.
+        // Convert boot panics to errors so later callers receive the same failure without panicking...
         let boot = AssertUnwindSafe(pending.boot())
             .catch_unwind()
             .map(|booted| match booted {

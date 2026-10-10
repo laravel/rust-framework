@@ -1,8 +1,7 @@
 //! First-party [Inertia](https://inertiajs.com) support: single-page apps
 //! with React, Vue or Svelte, routed and rendered by Laravel Omega.
 //!
-//! Add a `HandleInertiaRequests` middleware to the `web` group, like a
-//! PHP Laravel app:
+//! Add a `HandleInertiaRequests` middleware to the `web` group:
 //!
 //! ```
 //! use laravel::Request;
@@ -66,9 +65,8 @@ use crate::html::escape;
 use crate::http::{IntoMiddleware, MiddlewareGroup, Next, Request};
 use crate::view::{Html, View, ViewData};
 
-/// Handles Inertia requests: the equivalent of PHP Laravel's
-/// `HandleInertiaRequests` middleware, whose methods you override to share
-/// data with every page and customize how pages are rendered.
+/// Handles Inertia requests. Override its methods to share data with every
+/// page and customize how pages are rendered.
 ///
 /// Append it to the `web` group with [`middleware`]:
 /// `web.append(inertia::middleware(HandleInertiaRequests))`.
@@ -154,10 +152,7 @@ pub fn middleware<M: Middleware>(middleware: M) -> Adapter<M> {
 
 /// An Inertia [`Middleware`], adapted into middleware. Create one with
 /// [`middleware()`].
-//
-// A wrapper rather than a blanket `impl<T: Middleware> http::Middleware for T`,
-// which would be the only blanket impl `http::Middleware` could ever have:
-// none for closures, nor for another trait with the same idea.
+// A wrapper avoids a blanket implementation that would prevent adapting closures or other middleware traits...
 #[derive(Debug, Clone)]
 pub struct Adapter<M>(M);
 
@@ -189,7 +184,7 @@ impl<M: Middleware> crate::http::Middleware for Handle<M> {
         let shared = middleware.share(&request);
         let error_page = middleware.error_page().map(str::to_owned);
 
-        // The request the page's handler got, for rendering a prop's failure.
+        // Keep the handler's request so prop failures use the same error rendering context...
         let handled = OnceLock::new();
         let handled = &handled;
 
@@ -218,8 +213,7 @@ impl<M: Middleware> crate::http::Middleware for Handle<M> {
             )
             .await;
 
-        // The root view can't fail inside Inertia, so a failure waits here,
-        // to be rendered as Laravel Omega renders any error.
+        // Inertia's root view can't return an error; defer failures to the normal exception boundary...
         if let Some(error) = failure.lock().unwrap_or_else(PoisonError::into_inner).take() {
             return Err(error);
         }
@@ -241,7 +235,7 @@ fn prop_failed(error: Error, request: Option<&Arc<http::request::Parts>>) -> axu
             let request = Request::from_http(http::Request::from_parts(Parts::clone(parts), Body::empty()));
             context.exceptions().respond(Arc::new(error), &request)
         }
-        // Without them, the kernel's boundary renders it.
+        // Without request context, the kernel's boundary renders it...
         _ => error.into_response(),
     }
 }
@@ -270,9 +264,7 @@ impl<M: Middleware> ::inertia::RootView for AppRootView<M> {
     }
 }
 
-/// A first visit's page, for its root view to render: what PHP Laravel's
-/// `@inertia` and `@inertiaHead` directives display, and the data for the
-/// root view.
+/// A first visit's page: its body, head elements and data for the root view.
 pub struct RootPage<'a> {
     view: &'a ::inertia::View<'a>,
     title: &'a str,
@@ -314,8 +306,8 @@ impl RootPage<'_> {
     /// A view to render as the root view, with the page as data:
     ///
     /// - `page`: the page, as in `{{ page.component }}`.
-    /// - `inertia`: the page itself, PHP Laravel's `@inertia`, as markup.
-    /// - `inertia_head`: its head, PHP Laravel's `@inertiaHead`, as markup.
+    /// - `inertia`: the page itself, as markup.
+    /// - `inertia_head`: its head, as markup.
     /// - The response's [view data](Response::with_view_data).
     ///
     /// ```html
@@ -405,10 +397,12 @@ impl ::inertia::Session for crate::session::Session {
         if key != ::inertia::session::key::ERRORS {
             return stored;
         }
+
         let Some(errors) = crate::session::Session::pull::<serde_json::Map<String, serde_json::Value>>(self, "errors")
         else {
             return stored;
         };
+
         let mut bags = stored.and_then(|value| value.as_object().cloned()).unwrap_or_default();
         let default = bags.entry("default").or_insert_with(|| serde_json::json!({}));
         if let Some(default) = default.as_object_mut() {
@@ -419,6 +413,7 @@ impl ::inertia::Session for crate::session::Session {
                 }
             }
         }
+
         Some(serde_json::Value::Object(bags))
     }
 }

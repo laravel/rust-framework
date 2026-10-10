@@ -158,8 +158,7 @@ impl Help {
 }
 
 /// The `.env` file's contents, or the example file's when there's no `.env`
-/// yet: a fresh checkout starts from it, as a new PHP Laravel project's
-/// Composer scripts copy it.
+/// yet: a fresh checkout starts from the example's settings.
 ///
 /// Only missing files fall back. Other read failures must not discard the
 /// real file's secrets or the example's settings.
@@ -205,8 +204,7 @@ fn with_key(contents: &str, key: &str, force: bool) -> Result<String, String> {
         format!("{line}\n{contents}")
     };
 
-    // An assignment inside a multi-line value isn't a line of its own, so
-    // check that the key is the one the application will read.
+    // Reparse to ensure an assignment inside a multiline value did not hide the new key...
     match dotenv::parse(&contents) {
         Ok(vars) if dotenv::value(&vars, "APP_KEY") == Some(key) => Ok(contents),
         _ => Err("Failed to set the key: write `APP_KEY=` on a line of its own in .env, and try again.".to_owned()),

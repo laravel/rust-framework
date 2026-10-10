@@ -222,7 +222,7 @@ impl fmt::Debug for Dispatcher {
 /// ```
 #[track_caller]
 pub fn dispatch<E: Send + Sync + 'static>(event: E) -> impl Future<Output = Result<()>> + Send {
-    // Resolve on first poll so `app.scope(event::dispatch(...))` works.
+    // Resolve on first poll so `app.scope(event::dispatch(...))` works...
     let caller = std::panic::Location::caller();
     async move {
         let context = Context::current().unwrap_or_else(|| {

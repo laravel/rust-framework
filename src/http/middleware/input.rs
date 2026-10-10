@@ -19,13 +19,12 @@ pub struct TrimStrings {
     except: Arc<[String]>,
 }
 
-/// The fields never trimmed, as in PHP Laravel.
+/// The fields never trimmed.
 const PASSWORDS: [&str; 3] = ["current_password", "password", "password_confirmation"];
 
 impl TrimStrings {
     /// Trim every field except passwords and these, by dot-notation path.
-    /// As with PHP Laravel's `TrimStrings::except`, they're added to the
-    /// password fields, never trimmed either way.
+    /// These exceptions are added to the password fields, which are never trimmed.
     pub fn except<I, S>(fields: I) -> Self
     where
         I: IntoIterator<Item = S>,

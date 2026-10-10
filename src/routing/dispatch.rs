@@ -22,7 +22,7 @@ pub(super) struct HostRoutes {
 pub(super) struct DomainParams(pub(super) Vec<(String, String)>);
 
 pub(super) fn router(mut routes: Vec<HostRoutes>) -> axum::Router {
-    // Keep the ordinary path router when there are no domain routes.
+    // Keep the ordinary path router when there are no domain routes...
     if routes.len() == 1 && routes[0].domain.is_none() {
         return routes.pop().expect("one router").router;
     }
@@ -59,7 +59,7 @@ async fn dispatch(mut request: Request, routes: Arc<Vec<HostRoutes>>) -> Result<
                         .flatten()
                 });
             if let Some((_, order)) = matched_method {
-                // Axum selects the path within each host; registration order resolves overlaps between hosts.
+                // Axum selects the path within each host; registration order resolves overlaps between hosts...
                 let priority = (routes.domain.is_none(), *order);
                 if selected.as_ref().is_none_or(|(current, _, _)| priority < *current) {
                     selected = Some((priority, routes, params));

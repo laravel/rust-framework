@@ -137,9 +137,9 @@ impl Application {
         Context::new(Arc::clone(&self.shared), None).scope(future).await
     }
 
-    /// One of the application's services, like PHP Laravel's `app(Posts::class)`:
-    /// the same instance handlers get with [`Inject`], for code that holds the
-    /// application rather than handling a request, such as a test seeding data.
+    /// One of the application's services: the same instance handlers get
+    /// with [`Inject`], for code that holds the application rather than handling
+    /// a request, such as a test seeding data.
     ///
     /// ```no_run
     /// # pub struct Posts;
@@ -446,9 +446,7 @@ impl ApplicationBuilder {
         let mut providers = self.framework_providers;
         providers.extend(self.providers.clone());
 
-        // Providers set their config defaults first, so the application's
-        // config files have the last word on values. Then, with the config
-        // final, providers decide which services, routes and middleware to add.
+        // Apply provider defaults before application overrides; registration hooks receive the final config...
         let mut env = self.env.unwrap_or_else(Env::from_process);
         let mut config = Config::from_env(&env);
         for provider in providers.iter() {
@@ -458,8 +456,7 @@ impl ApplicationBuilder {
             configure(&mut config, &env);
         }
 
-        // Every variable has been read by now, by the framework, providers
-        // and config files alike.
+        // Validate after the framework, providers and config files have read their environment values...
         env.validate()?;
         let dotenv = env.take_dotenv().map(Arc::from);
         if let Some(destination) = config.logging.duplicate_destination() {
@@ -521,8 +518,7 @@ impl ApplicationBuilder {
             configure(&mut log_layers, &config);
         }
 
-        // Key errors fail where encryption is used, so key:generate can
-        // repair an invalid key as well as create a missing one.
+        // Defer key errors until encryption is used so key:generate can repair invalid or missing keys...
         let encrypter = Encrypter::from_config(&config.app);
 
         let mut exceptions = Exceptions::default();
@@ -644,8 +640,8 @@ impl Routing {
     }
 
     /// Serve a package's assets, embedded with [`embed!`](crate::embed!),
-    /// at `/vendor/<namespace>/<path>`: what PHP Laravel's packages publish to
-    /// `public/vendor`. Link to them with [`url::vendor_asset`](crate::url::vendor_asset).
+    /// at `/vendor/<namespace>/<path>`.
+    /// Link to them with [`url::vendor_asset`](crate::url::vendor_asset).
     ///
     /// A file in the application's `public/vendor/<namespace>` takes the
     /// place of the package's, and registering a namespace again replaces
@@ -666,7 +662,7 @@ impl Routing {
 
     /// Answer health checks, such as a load balancer's, at this path:
     /// `200 OK` once the application has booted, and `503 Service
-    /// Unavailable` if it can't. Like PHP Laravel's `health: '/up'`.
+    /// Unavailable` if it can't.
     ///
     /// It's answered before any middleware, since load balancers often
     /// probe by IP address, and logged at the `debug` level, so frequent

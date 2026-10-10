@@ -26,8 +26,7 @@ use crate::error::{Error, abort};
 /// ```
 ///
 /// A parameter that doesn't parse, such as `/users/taylor` for a `u64`, is a
-/// `404`, as when a route's constraint doesn't match in PHP Laravel: there's
-/// no such page. Domain parameters precede path parameters in tuples.
+/// `404`: there's no such page. Domain parameters precede path parameters in tuples.
 /// Parameters that don't fit the type at all, such as two for
 /// one, are a mistake in the route, so they're a `500`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]

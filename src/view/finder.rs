@@ -242,8 +242,7 @@ impl ViewFinder {
     fn search(&self, name: &str, extensions: &[&str]) -> Result<ViewFile, ViewError> {
         let invalid = || ViewError::InvalidName { name: name.to_owned() };
 
-        // A namespace's views may be overridden by the application's own,
-        // in `resources/views/vendor/<namespace>`, as in PHP Laravel.
+        // Application views in resources/views/vendor/<namespace> override the namespace's source...
         let (locations, view) = match name.split_once("::") {
             Some((namespace, view)) => match self.namespaces.get(namespace) {
                 Some(source) => (
@@ -266,7 +265,7 @@ impl ViewFinder {
             None => (vec![Location::Directory(Cow::Borrowed(&self.directory))], name),
         };
 
-        // A name with its extension is a path, such as `users/index.html`.
+        // Names with an explicit extension use path separators, such as users/index.html...
         let explicit = extensions.iter().find_map(|extension| {
             let stem = view.strip_suffix(extension)?.strip_suffix('.')?;
             Some((stem, *extension))

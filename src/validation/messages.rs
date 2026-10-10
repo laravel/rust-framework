@@ -52,8 +52,7 @@ impl Message {
             parameters.push(("index", index.to_string()));
             parameters.push(("position", (index as u128 + 1).to_string()));
         }
-        // Scan the template once. Labels and submitted values are literal text,
-        // even when they contain something that looks like another placeholder.
+        // Scan once so labels and submitted values remain literal, even when they resemble placeholders...
         let mut output = String::with_capacity(template.len());
         let mut rest = template;
         while let Some(start) = rest.find(':') {

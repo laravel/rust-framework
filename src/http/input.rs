@@ -86,14 +86,13 @@ pub(crate) fn parse_pairs(pairs: impl IntoIterator<Item = (String, String)>) -> 
     }
 }
 
-/// The deepest bracket nesting a key may have, PHP's default
-/// `max_input_nesting_level`. `insert` recurses once per level, so without
+/// The deepest bracket nesting a key may have. `insert` recurses once per level, so without
 /// a limit a long enough key would overflow the stack and abort the process.
 const MAX_NESTING: usize = 64;
 
 /// `user[address][city]` becomes `["user", "address", "city"]`, `tags[]`
 /// becomes `["tags", ""]`. Keys nested deeper than [`MAX_NESTING`] are
-/// `None`, and dropped, as PHP drops them.
+/// `None`, and dropped.
 pub(crate) fn key_segments(key: &str) -> Option<Vec<String>> {
     let Some(bracket) = key.find('[') else {
         return Some(vec![key.to_owned()]);
@@ -117,7 +116,7 @@ pub(crate) fn key_segments(key: &str) -> Option<Vec<String>> {
 fn insert(target: &mut Value, segment: String, mut rest: impl Iterator<Item = String>, value: String) {
     let next = rest.next();
 
-    // `[]` appends to an array.
+    // `[]` appends to an array...
     if segment.is_empty() {
         if !target.is_array() {
             *target = Value::Array(Vec::new());
@@ -201,8 +200,7 @@ mod tests {
 
     #[test]
     fn a_very_deep_key_does_not_overflow_the_stack() {
-        // Run on a small stack, so a regression fails here instead of only
-        // on a production worker thread.
+        // Use a small stack to catch an overflow here rather than only on a production worker...
         let query = format!("a{}=1", "[b]".repeat(20_000));
         let input = std::thread::Builder::new()
             .stack_size(256 * 1024)

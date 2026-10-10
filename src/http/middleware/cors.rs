@@ -37,7 +37,7 @@ impl Middleware for HandleCors {
             return Ok(next.run(request).await);
         }
 
-        // A preflight is answered without calling the application at all.
+        // A preflight is answered without calling the application at all...
         let mut next = Some(next);
         let application = tower::service_fn(move |request| {
             let next = next.take().expect("CORS calls the application at most once");
@@ -52,7 +52,7 @@ impl Middleware for HandleCors {
 
 /// The CORS layer for the configuration. Browsers refuse a wildcard origin
 /// alongside credentials, so "any" origin mirrors the request then. Any
-/// method or header always mirrors the request, as PHP Laravel's does: a
+/// method or header always mirrors the request: a
 /// wildcard never covers `Authorization`, so a request with a bearer token
 /// would fail its preflight.
 fn layer(config: &Cors) -> CorsLayer {

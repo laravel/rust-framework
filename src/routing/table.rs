@@ -265,8 +265,7 @@ pub(crate) struct Destination {
 }
 
 impl Destination {
-    /// The absolute URL, without the root path's slash, as `url::to("/")`
-    /// and PHP Laravel's `route()` give it: `http://localhost`, or
+    /// The absolute URL, without the root path's slash: `http://localhost`, or
     /// `http://localhost?page=2`.
     pub(crate) fn url(self) -> String {
         let path = self
@@ -306,7 +305,7 @@ pub(crate) fn fill(uri: &str, params: Params) -> std::result::Result<String, &st
             omitted.get_or_insert(name);
             continue;
         }
-        // An omitted segment cannot be skipped: `/a/{b?}/{c?}` cannot link to `c` alone.
+        // An omitted segment cannot be skipped: `/a/{b?}/{c?}` cannot link to `c` alone...
         if let Some(name) = omitted {
             return Err(name);
         }
@@ -333,7 +332,7 @@ pub(crate) fn fill(uri: &str, params: Params) -> std::result::Result<String, &st
 }
 
 /// A redirect route's destination, with the request's route parameters
-/// filled in where it names them, as PHP Laravel's `Route::redirect` does:
+/// filled in where it names them:
 /// `/old/{id}` to `/new/{id}`. Destinations with a scheme are left as they
 /// are.
 pub(crate) fn redirect_destination(destination: &str, params: &[(String, String)]) -> String {
@@ -379,7 +378,7 @@ impl<'a> Segment<'a> {
         while let Some((index, character)) = characters.next() {
             match character {
                 '{' | '}' if characters.next_if(|(_, next)| *next == character).is_some() => text.push(character),
-                // The router only accepts a parameter at the segment's end.
+                // The router only accepts a parameter at the segment's end...
                 '{' => {
                     let parameter = segment[index + 1..].strip_suffix('}');
                     return Self { text, parameter };
@@ -418,13 +417,8 @@ pub(crate) fn compile(
     let mut problems = Vec::new();
     let mut partitions: IndexMap<Option<String>, DomainRoutes> = IndexMap::new();
     let mut table = RouteTable::default();
-    let group_middleware = |group: Option<Group>| match group {
-        Some(Group::Web) => middleware.web.clone(),
-        Some(Group::Api) => middleware.api.clone(),
-        None => MiddlewareGroup::new(),
-    };
     let mut record = |group: Option<Group>, route: &Route| {
-        let group_middleware = group_middleware(group).without(&route.excluded);
+        let group_middleware = middleware_for_group(middleware, group).without(&route.excluded);
         let info = RouteInfo {
             methods: method_names(&route.methods),
             uri: route.uri.clone(),
@@ -525,7 +519,7 @@ pub(crate) fn compile(
     if !problems.is_empty() {
         return Err(problems);
     }
-    // The generic router also owns the final file/404 fallback when no domain applies.
+    // The generic router also owns the final file/404 fallback when no domain applies...
     if compiled.iter().all(|routes| routes.domain.is_some()) {
         let router = compile_paths(RouteFiles::default(), middleware, boundary, public_path, assets);
         compiled.push(super::dispatch::HostRoutes {
@@ -539,6 +533,14 @@ pub(crate) fn compile(
     Ok((super::dispatch::router(compiled), table))
 }
 
+fn middleware_for_group(middleware: &MiddlewareConfig, group: Option<Group>) -> MiddlewareGroup {
+    match group {
+        Some(Group::Web) => middleware.web.clone(),
+        Some(Group::Api) => middleware.api.clone(),
+        None => MiddlewareGroup::new(),
+    }
+}
+
 fn compile_paths(
     files: RouteFiles,
     middleware: &MiddlewareConfig,
@@ -546,20 +548,14 @@ fn compile_paths(
     public_path: &Path,
     assets: Arc<Assets>,
 ) -> axum::Router {
-    let group_middleware = |group: Option<Group>| match group {
-        Some(Group::Web) => middleware.web.clone(),
-        Some(Group::Api) => middleware.api.clone(),
-        None => MiddlewareGroup::new(),
-    };
-
     let mut by_uri: IndexMap<String, MethodRouter> = IndexMap::new();
 
     for (group, route) in files.routes {
-        let group_middleware = group_middleware(group).without(&route.excluded);
+        let group_middleware = middleware_for_group(middleware, group).without(&route.excluded);
         let uri = route.uri.clone();
         let compiled = compile_route(route, group, &group_middleware, boundary);
 
-        // Routes for other methods on the same URI share one method router.
+        // Routes for other methods on the same URI share one method router...
         for uri in super::pattern::paths(&uri).expect("validated route") {
             let method_router = by_uri.entry(uri).or_default();
             *method_router = std::mem::take(method_router).merge(compiled.clone());
@@ -571,11 +567,8 @@ fn compile_paths(
         router = router.route(&uri, method_router);
     }
 
-    // Unmatched requests are served from `public/`, then from packages'
-    // assets, so a file in `public/vendor` takes the place of a package's,
-    // then by the fallback route.
-    // Each fallback handles the URIs under its prefix; a later one with the
-    // same prefix, such as the application's after a package's, replaces it.
+    // Unmatched requests try public files, package assets, then scoped fallbacks; public/vendor overrides packages...
+    // Later fallbacks replace earlier ones with the same prefix...
     let mut fallbacks: IndexMap<String, (Option<Group>, Route)> = IndexMap::new();
     for (group, route) in files.fallbacks {
         let prefix = route
@@ -589,7 +582,7 @@ fn compile_paths(
     let mut fallback = axum::Router::new();
     let mut root_fallback = None;
     for (prefix, (group, route)) in fallbacks {
-        let group_middleware = group_middleware(group).without(&route.excluded);
+        let group_middleware = middleware_for_group(middleware, group).without(&route.excluded);
         let compiled = compile_route(route, group, &group_middleware, boundary);
         if prefix.is_empty() {
             root_fallback = Some(compiled);
@@ -608,8 +601,7 @@ fn compile_paths(
                 .call_fallback_on_method_not_allowed(true)
                 .fallback(ServeAssets { assets, fallback }),
         )
-        // Axum adds the `Allow` header listing the route's methods. As in PHP
-        // Laravel, an `OPTIONS` request is answered with it, rather than a 405.
+        // Axum adds Allow; OPTIONS returns it with a successful response instead of a 405...
         .method_not_allowed_fallback(|method: Method| async move {
             if method == Method::OPTIONS {
                 StatusCode::OK.into_response()
@@ -640,14 +632,11 @@ fn compile_route(
         group,
     });
 
-    // Applied before any of the route's middleware run, so those that read
-    // the body, such as `PreventRequestForgery`, read it under the route's
-    // limit, not the default.
+    // Publish the route's limit before middleware can read the body...
     let body_limit = route.middleware.body_limit().or_else(|| group_middleware.body_limit());
 
-    // Finish handler errors and files before route middleware inspect them.
-    // The outer boundary handles errors returned by that middleware; a route
-    // without its own middleware needs only the outer boundary.
+    // Finish handler errors and files before route middleware inspect them...
+    // The outer boundary handles middleware errors and suffices when there is no route middleware...
     let handler = route.handler.layer(axum::middleware::from_fn(limits::enforce));
     let handler = if route.middleware.is_empty() {
         handler

@@ -21,9 +21,7 @@ pub(super) fn valid_email(value: &str) -> bool {
         return false;
     }
 
-    // SMTPUTF8 extends both atom and quoted text with non-ASCII characters.
-    // Project those positions to ASCII for the parser's syntax checks; lengths
-    // above still count the original UTF-8 bytes, and input is never rewritten.
+    // Project SMTPUTF8 characters to ASCII for syntax checks; lengths above still count original UTF-8 bytes...
     let local: String = local.chars().map(|c| if c.is_ascii() { c } else { 'a' }).collect();
     EmailAddress::is_valid_local_part(&local)
 }
@@ -43,7 +41,7 @@ pub(super) fn valid_url(value: &str, schemes: &[impl AsRef<str>]) -> bool {
         return false;
     }
 
-    // Credentials are valid syntax; repairs and malformed percent escapes are not.
+    // Credentials are valid syntax; repairs and malformed percent escapes are not...
     let violation = Cell::new(false);
     let on_violation = |kind| {
         if kind != SyntaxViolation::EmbeddedCredentials {

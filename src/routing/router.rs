@@ -9,7 +9,7 @@ use http::{Method, StatusCode};
 use crate::http::middleware::{IntoMiddleware, MiddlewareGroup};
 use crate::http::redirect::Redirect;
 
-/// Registers routes, like PHP Laravel's `Route` facade.
+/// Registers routes.
 ///
 /// Route files are functions that receive one:
 ///
@@ -114,7 +114,7 @@ impl Router {
         self.on(ANY, uri, handler)
     }
 
-    /// Register a route for the given methods, like PHP Laravel's `Route::match`.
+    /// Register a route for the given methods.
     ///
     /// The methods must be ones the router supports: `GET`, `HEAD`, `POST`,
     /// `PUT`, `PATCH`, `DELETE`, `OPTIONS`, `TRACE` and `CONNECT`. Other
@@ -124,7 +124,7 @@ impl Router {
         H: Handler<T, ()>,
         T: 'static,
     {
-        // An unroutable method gets no handler; validation reports it.
+        // An unroutable method gets no handler; validation reports it...
         let handler = match method_filter(methods) {
             Some(filter) => axum::routing::on(filter, handler),
             None => MethodRouter::new(),
@@ -158,24 +158,22 @@ impl Router {
 
         let route = self.on(ANY, from, handler);
         route.handler_name = format!("redirect {status} → {to}");
-        // Every redirect shares the closure's type, and has no handler to link to.
+        // Every redirect shares the closure's type, and has no handler to link to...
         route.handler_type = None;
         route
     }
 
     /// Handle requests that match no route (and no file in `public/`),
     /// instead of responding with a `404`. In a group with a prefix, it
-    /// handles the URIs under it, as PHP Laravel's does: a fallback in the
-    /// API's routes handles `/api/..`, and the closest prefix wins.
+    /// handles the URIs under it: a fallback in the API's routes handles
+    /// `/api/..`, and the closest prefix wins. It accepts the same methods as [`any`](Self::any).
     pub fn fallback<H, T>(&mut self, handler: H)
     where
         H: Handler<T, ()>,
         T: 'static,
     {
-        // Every method Laravel Omega routes, as with `any`: Axum's own `any` would
-        // be a method fallback, which route layers can't wrap.
+        // Use explicit methods because route layers can't wrap Axum's method fallback...
         let handler = axum::routing::on(ANY_FILTER, handler);
-        // Unlike PHP Laravel's, which is `GET` only, it takes every method.
         let fallback = self.route(ANY, "{fallback}", handler, type_name::<H>());
         self.fallbacks.push(fallback);
     }

@@ -58,7 +58,7 @@ impl Rule {
             Self::HexColor => simple(
                 "hex_color",
                 string.is_some_and(|s| {
-                    // PCRE's $ permits a single final newline in Laravel Classic's color pattern.
+                    // Hex colors permit a single final newline...
                     let s = s.strip_suffix('\n').unwrap_or(s);
                     s.strip_prefix('#')
                         .is_some_and(|s| matches!(s.len(), 3 | 4 | 6 | 8) && s.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -87,7 +87,7 @@ impl Rule {
             Self::Ulid => simple(
                 "ulid",
                 string.is_some_and(|s| {
-                    // The parser truncates excess high bits; canonical ULIDs must fit 128 bits.
+                    // The parser truncates excess high bits; canonical ULIDs must fit 128 bits...
                     s.len() == 26 && matches!(s.as_bytes()[0], b'0'..=b'7') && ulid::Ulid::from_string(s).is_ok()
                 }),
             ),
@@ -170,8 +170,8 @@ fn scalar_text(value: &Value) -> Option<Cow<'_, str>> {
     }
 }
 
-// PHP's default scalar conversion uses fourteen significant digits. These
-// conversions affect choice, prefix, digit and JSON rules; equality stays strict.
+// Scalar conversion uses fourteen significant digits for choice, prefix, digit and JSON rules...
+// Equality remains strict and does not use this text representation...
 fn float_text(value: f64) -> String {
     let formatted = format!("{value:.13e}");
     let (mantissa, exponent) = formatted.split_once('e').expect("formatted float has an exponent");
@@ -198,8 +198,7 @@ fn valid_json(s: &str) -> bool {
     if serde::de::IgnoredAny::deserialize(&mut decoder).is_err() || decoder.end().is_err() {
         return false;
     }
-    // IgnoredAny checks syntax without converting numbers, so valid JSON may
-    // exceed f64's range. Check escaped strings and PHP's default depth too.
+    // Syntax-only decoding permits numbers beyond f64's range; also check escaped strings and depth below 512...
     let mut depth = 0_usize;
     let mut string_start = None;
     let mut escaped = false;

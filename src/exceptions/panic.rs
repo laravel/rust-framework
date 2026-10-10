@@ -50,9 +50,7 @@ pub(crate) fn into_error(panic: &(dyn Any + Send)) -> Error {
         .map(String::as_str)
         .or_else(|| panic.downcast_ref::<&str>().copied());
 
-    // The latest panic on this thread is this one, unless this one skipped
-    // the hook, as `resume_unwind` does, and an earlier one was caught where
-    // nothing took its location: then their messages differ.
+    // Match messages to avoid taking a stale location when resume_unwind bypasses the panic hook...
     let location = LATEST
         .with(|latest| latest.borrow_mut().take())
         .filter(|latest| latest.message.as_deref() == message)
@@ -77,8 +75,7 @@ mod tests {
     fn a_panic_that_skipped_the_hook_has_no_location() {
         capture_locations();
 
-        // Caught where nothing takes its location, as a spawned task's
-        // panic is by Tokio.
+        // Leave a stale location, as Tokio does when catching a spawned task's panic...
         let _ = panic::catch_unwind(|| panic!("the first"));
         let resumed =
             panic::catch_unwind(AssertUnwindSafe(|| panic::resume_unwind(Box::new("the second")))).unwrap_err();

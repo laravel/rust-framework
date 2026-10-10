@@ -111,8 +111,7 @@ impl Session {
 
     /// A value, by dot-notation key: `get::<String>("user.name")`.
     pub fn get<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
-        // Copied out of the lock, since a value's `Deserialize` may use the
-        // session itself, such as for the CSRF token.
+        // Clone the value and release the lock before Deserialize can reenter the session...
         let value = self.store().get(key)?.clone();
 
         T::deserialize(value).ok()
@@ -405,9 +404,8 @@ fn remove(attributes: &mut Map<String, Value>, key: &str) -> Option<Value> {
     map.remove(last)
 }
 
-/// The current session's CSRF token, like PHP Laravel's `csrf_token()`: for a
-/// form's `_token` field, or the `X-CSRF-TOKEN` header of JavaScript
-/// requests.
+/// The current session's CSRF token, for a form's `_token` field or the
+/// `X-CSRF-TOKEN` header of JavaScript requests.
 ///
 /// # Errors
 ///
@@ -428,7 +426,7 @@ pub fn csrf_token() -> Result<String> {
     })
 }
 
-/// A hidden form field with the session's CSRF token, like Blade's `@csrf`.
+/// A hidden form field with the session's CSRF token.
 ///
 /// # Errors
 ///
@@ -620,7 +618,7 @@ mod tests {
         let session = session();
         session.flash("status", "First");
         let next = next_request(&session);
-        // Flashed again while it's old: it's new again, so it lasts.
+        // Flashed again while it's old: it's new again, so it lasts...
         next.flash("status", "Second");
         let after = next_request(&next);
 
@@ -664,8 +662,7 @@ mod tests {
 
         assert_eq!(string.len(), 400);
         assert!(string.bytes().all(|byte| byte.is_ascii_alphanumeric()));
-        // Every one of the 62 characters is possible: a long string has
-        // both ends of the alphabet.
+        // A long string exercises digits and both letter cases in the 62-character alphabet...
         assert!(string.contains(|c: char| c.is_ascii_digit()));
         assert!(string.contains(|c: char| c.is_ascii_uppercase()));
         assert!(string.contains(|c: char| c.is_ascii_lowercase()));

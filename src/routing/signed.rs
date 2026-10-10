@@ -1,10 +1,8 @@
 //! Signed URLs: links that prove they were made by the application, such as
 //! an unsubscribe link in an email, which work without a session.
 //!
-//! Signatures are PHP Laravel's: an HMAC-SHA256 of the URL, keyed with the raw
-//! `APP_KEY`, so absolute links signed by a PHP Laravel application sharing
-//! the key validate here, and the other way around. PHP Laravel's relative
-//! signatures (`absolute: false`) aren't supported.
+//! Signatures are an HMAC-SHA256 of the absolute URL, keyed with the raw
+//! `APP_KEY` string. Relative signatures aren't supported.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -33,7 +31,8 @@ pub(crate) const EXPIRES: &str = "expires";
 /// ```no_run
 /// # mod newsletter { pub async fn unsubscribe() {} }
 /// # fn handler() -> laravel::Result<()> {
-/// let url = laravel::url::signed_route(newsletter::unsubscribe, 1)?;  // http://localhost/unsubscribe/1?signature=…
+/// // An absolute URL ending in /unsubscribe/1?signature=…...
+/// let url = laravel::url::signed_route(newsletter::unsubscribe, 1)?;
 /// # Ok(())
 /// # }
 /// ```
@@ -115,7 +114,7 @@ impl Expiration for SystemTime {
 /// application's timezone.
 impl Expiration for jiff::Span {
     fn expires_at(self) -> SystemTime {
-        // A span too long to add never expires, rather than already having.
+        // A span too long to add uses the maximum timestamp rather than an already-expired one...
         crate::now()
             .checked_add(self)
             .map_or(jiff::Timestamp::MAX, |expires| expires.timestamp())
@@ -195,7 +194,7 @@ where
 /// The query string is checked as it arrived, never re-encoded, so a URL
 /// signed elsewhere validates however it encoded its parameters. `ignore`
 /// names parameters that may be added or changed, such as `utm_source`,
-/// along with the application's `signed_url_ignore`. Unlike PHP Laravel's,
+/// along with the application's `signed_url_ignore`;
 /// that list applies to `has_valid_signature()` too, not only the middleware.
 pub(crate) fn verify(
     app: &App,
@@ -212,8 +211,7 @@ pub(crate) fn verify(
     for part in query.unwrap_or_default().split('&') {
         let (name, value) = decode(part);
 
-        // `expires` is always checked: ignoring it would let anyone extend a
-        // link, which PHP Laravel allows.
+        // Always sign expires so ignored parameters cannot extend a link's lifetime...
         match name.as_str() {
             SIGNATURE => signatures.push(value),
             EXPIRES => {
@@ -228,8 +226,7 @@ pub(crate) fn verify(
         }
     }
 
-    // One of each: a second `expires` would leave which one counts to the
-    // reader. PHP Laravel reads the last, from a different parse than it signs.
+    // Require one signature and at most one expiry to prevent ambiguous parameter interpretation...
     let ([signature], [] | [_]) = (signatures.as_slice(), expires.as_slice()) else {
         return Err(InvalidSignature::Incorrect);
     };
@@ -244,7 +241,7 @@ pub(crate) fn verify(
         return Err(InvalidSignature::Incorrect);
     }
 
-    // Only trusted now that the signature covers it.
+    // Only trust the expiry after verifying its signature...
     match expires.first().map(|expires| expires.parse::<u64>()) {
         None => Ok(()),
         Some(Ok(expires)) if unix_seconds(now) <= expires => Ok(()),
@@ -253,7 +250,7 @@ pub(crate) fn verify(
     }
 }
 
-/// What's signed: the URL without its signature, as PHP Laravel signs it. The
+/// What's signed: the URL without its signature. The
 /// root is normalized, since hosts aren't case-sensitive and default ports
 /// are often left out.
 fn payload(root: &str, path: &str, query: Option<&str>) -> String {
@@ -275,10 +272,9 @@ fn payload(root: &str, path: &str, query: Option<&str>) -> String {
     payload
 }
 
-/// The key URLs are signed with: the current one alone, as in PHP Laravel,
+/// The key URLs are signed with: the current one alone,
 /// since previous keys only check links signed before it was rotated. It's
-/// the raw string, `base64:` and all. A missing or empty key signs nothing,
-/// where PHP Laravel would sign with an empty key that anyone can reproduce.
+/// the raw string, `base64:` and all. A missing or empty key signs nothing.
 fn signing_key(app: &App) -> Option<&[u8]> {
     app.key.as_deref().map(str::as_bytes).filter(|key| !key.is_empty())
 }
@@ -338,8 +334,7 @@ mod tests {
         )
     }
 
-    /// Signed as PHP Laravel's `URL::temporarySignedRoute()` signs, with the
-    /// same key: `hash_hmac('sha256', $url, $key)`.
+    /// A URL signed with HMAC-SHA256 and the raw key string.
     const LARAVEL: &str = "http://localhost/invoices/1?expires=2000000000\
                            &signature=f3721b4dfac03380e99b29a5e9cf416e4d307bfcec9972cfbc5d55bb419cdb7f";
 

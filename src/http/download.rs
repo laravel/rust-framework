@@ -22,7 +22,7 @@ use super::file::content_disposition;
 /// }
 ///
 /// async fn export() -> Download {
-///     // Each row is sent as it's made, so the export needn't fit in memory.
+///     // Each row is sent as it's made, so the export needn't fit in memory...
 ///     let rows = stream::iter(["name,email\n", "Taylor,taylor@laravel.com\n"]);
 ///     Download::stream("users.csv", rows)
 /// }

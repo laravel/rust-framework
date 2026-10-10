@@ -105,7 +105,7 @@ impl Middleware for StartSession {
                 Session::start(id, attributes)?
             }
             None => {
-                // The cookie driver keeps the data in the cookie, so it must be encrypted.
+                // The cookie driver keeps the data in the cookie, so it must be encrypted...
                 if request.extension::<CookiesDecrypted>().is_none() {
                     crate::abort!(500, "The cookie session driver requires the EncryptCookies middleware");
                 }
@@ -130,7 +130,7 @@ impl Middleware for StartSession {
             context.set_session(session.clone());
         }
 
-        // Save the URL after handling, so redirects still see the previous page.
+        // Save the URL after handling, so redirects still see the previous page...
         let remember = *request.method() == Method::GET
             && request.current_route().is_some()
             && !request.ajax()
@@ -150,8 +150,7 @@ impl Middleware for StartSession {
             }
         }
 
-        // A version reload hasn't rendered a page yet; preserve validation
-        // data until the client's following full-page visit.
+        // Version reloads haven't rendered a page; preserve validation data until the following full-page visit...
         if response.status() == http::StatusCode::CONFLICT && response.headers().contains_key("x-inertia-location") {
             session.keep(&["errors", "_old_input"]);
         }
@@ -274,7 +273,7 @@ mod tests {
     fn only_ids_this_store_could_have_made_are_valid() {
         assert!(is_valid_id(&"aZ9".repeat(13).chars().chain(['x']).collect::<String>()));
 
-        // An ID names the session's file, so nothing else may reach the store.
+        // An ID names the session's file, so nothing else may reach the store...
         for id in [
             "../../../../../../../../../../../etc/passwd",
             &format!("{}/", "a".repeat(ID_LENGTH - 1)),

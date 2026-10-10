@@ -78,7 +78,7 @@ impl PreventRequestForgery {
 
     /// Whether the request carries the session's CSRF token: in its `_token`
     /// field, or else its `X-CSRF-TOKEN` header, or else its `X-XSRF-TOKEN`
-    /// header, in PHP Laravel's order.
+    /// header, in that order.
     async fn tokens_match(request: &mut Request, session: &Session) -> Result<bool> {
         request.load_input().await?;
 
@@ -86,9 +86,7 @@ impl PreventRequestForgery {
         let header = || request.header("x-csrf-token").filter(|token| !token.is_empty());
         let token = match field.or_else(header) {
             Some(token) => Some(token.to_owned()),
-            // The XSRF-TOKEN cookie is encrypted, with its name's prefix.
-            // PHP Laravel strips the prefix without checking it; checking it
-            // means only the XSRF-TOKEN cookie's own value is accepted.
+            // Validate the encrypted cookie's name prefix so only the XSRF-TOKEN cookie's value is accepted...
             None => match request.header("x-xsrf-token") {
                 Some(encrypted) => {
                     let encrypter = request.encrypter()?;
@@ -130,8 +128,7 @@ impl Middleware for PreventRequestForgery {
         let secure = config.app.url.starts_with("https://");
         let mut response = next.run(request).await;
 
-        // JavaScript clients read the token from this cookie, which isn't
-        // `HttpOnly`, and send it back in `X-XSRF-TOKEN`.
+        // JavaScript reads this non-HttpOnly cookie and sends its token back in X-XSRF-TOKEN...
         if !self.origin_only {
             let cookie = session_cookie(&config.session, secure, XSRF_COOKIE, session.token())
                 .http_only(false)

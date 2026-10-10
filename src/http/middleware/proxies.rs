@@ -17,7 +17,7 @@ use ipnet::IpNet;
 /// Configure it with [`MiddlewareConfig::trust_proxies`](super::MiddlewareConfig::trust_proxies).
 /// It runs first, before any other middleware.
 ///
-/// As in PHP Laravel, an application that doesn't say which proxies to
+/// An application that doesn't say which proxies to
 /// trust trusts every one on [Laravel Cloud](crate::config::App::laravel_cloud),
 /// whose load balancers' addresses it can't know.
 #[derive(Debug, Clone, Default)]
@@ -120,10 +120,7 @@ impl TrustProxies {
             .filter_map(forwarded_address)
             .collect();
 
-        // The client is the last address that isn't a trusted proxy, or,
-        // when every one is, the furthest, as Symfony finds it for PHP
-        // Laravel. With `*`, every one is, so a chain of proxies, such as a
-        // CDN in front of a load balancer, still reports the client.
+        // Use the last untrusted address, or the furthest when all are trusted, including with wildcard trust...
         let client = forwarded
             .iter()
             .rev()
@@ -138,12 +135,12 @@ impl TrustProxies {
 }
 
 /// An `X-Forwarded-For` entry's address. Proxies such as Azure's Application
-/// Gateway add the client's port, so it's removed, as Symfony removes it for
-/// PHP Laravel: `203.0.113.5:54321`, or `[2001:db8::1]:443`. An IPv4 address
+/// Gateway add the client's port, so it's removed:
+/// `203.0.113.5:54321`, or `[2001:db8::1]:443`. An IPv4 address
 /// written as IPv6 (`::ffff:203.0.113.5`) is read as IPv4, so it's in IPv4
 /// networks; a server listening on `::` sees IPv4 clients that way.
 ///
-/// Entries that aren't addresses are skipped, as Symfony skips them.
+/// Entries that aren't addresses are skipped.
 fn forwarded_address(entry: &str) -> Option<IpAddr> {
     let entry = entry.trim();
 
@@ -319,7 +316,7 @@ mod tests {
 
     #[test]
     fn ipv4_addresses_written_as_ipv6_are_ipv4() {
-        // A server listening on `::` sees an IPv4 proxy this way.
+        // A server listening on `::` sees an IPv4 proxy this way...
         assert_eq!(
             client(&["10.0.0.0/8"], "::ffff:10.0.0.1", "::ffff:203.0.113.7, 10.0.0.2").as_deref(),
             Some("203.0.113.7")

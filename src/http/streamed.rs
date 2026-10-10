@@ -67,7 +67,7 @@ impl Streamed {
         F: FnOnce(Sender) -> Fut,
         Fut: Future<Output = Result<()>> + Send + 'static,
     {
-        // A few chunks may wait for a slow client before the producer does.
+        // A few chunks may wait for a slow client before the producer does...
         let (sender, receiver) = mpsc::channel::<std::result::Result<Bytes, StreamFailed>>(16);
         let failures = sender.clone();
         let produced = produce(Sender(sender));
@@ -117,8 +117,7 @@ impl IntoResponse for Streamed {
         let mut response = Response::new(self.body);
         let headers = response.headers_mut();
         headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(self.content_type));
-        // Proxies such as nginx buffer responses by default, which would
-        // hold the chunks back.
+        // Disable proxy buffering so chunks reach the client as they are sent...
         headers.insert("x-accel-buffering", HeaderValue::from_static("no"));
         self.headers.finish(response)
     }
@@ -161,8 +160,7 @@ pub struct ClientGone;
 struct StreamFailed;
 
 /// A JSON array sent as its items are made, such as the rows of a large
-/// query, so they needn't all be in memory at once: PHP Laravel's
-/// `response()->streamJson()`.
+/// query, so they needn't all be in memory at once.
 ///
 /// ```no_run
 /// use laravel::http::JsonStream;
@@ -171,7 +169,7 @@ struct StreamFailed;
 /// # fn every_user() -> impl Stream<Item = User> + Send + 'static { stream::empty() }
 ///
 /// async fn users() -> JsonStream {
-///     JsonStream::new(every_user()).key("users")    // {"users":[{"name":"Taylor"},...]}
+///     JsonStream::new(every_user()).key("users")    // {"users":[{"name":"Taylor"},...]}...
 /// }
 /// ```
 ///

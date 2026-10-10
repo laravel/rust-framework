@@ -14,8 +14,7 @@ use crate::error::Error;
 use crate::view::{Html, View};
 use axum::response::{IntoResponse, Response};
 
-/// A stream of server-sent events, as a response: PHP Laravel's
-/// `response()->eventStream(..)`.
+/// A stream of server-sent events, as a response.
 ///
 /// ```no_run
 /// use laravel::http::sse::{Event, EventStream};
@@ -30,7 +29,7 @@ use axum::response::{IntoResponse, Response};
 /// }
 /// ```
 ///
-/// As in PHP Laravel, data sent without a name is an `update` event, and
+/// Data sent without a name is an `update` event, and
 /// the stream ends with an `update` event of `</stream>`, which the
 /// `@laravel/stream` hooks listen for:
 ///
@@ -40,14 +39,14 @@ use axum::response::{IntoResponse, Response};
 /// use laravel::stream::{self, StreamExt};
 ///
 /// async fn progress() -> EventStream {
-///     // `update` events of `{"done":1}`, `{"done":2}` and `{"done":3}`.
+///     // `update` events of `{"done":1}`, `{"done":2}` and `{"done":3}`...
 ///     EventStream::new(stream::iter(1..=3).map(|done| Json(serde_json::json!({ "done": done }))))
 /// }
 /// ```
 ///
 /// Views are rendered as their events are sent. One that fails to render is
 /// reported, like any failure, and skipped: by then the response has begun,
-/// so it can't become an error page. (PHP Laravel ends the stream instead.)
+/// so it can't become an error page.
 /// A comment is sent every 15 seconds on a quiet stream, so proxies don't
 /// close it, and the stream ends when the server begins to stop, so it
 /// doesn't hold up a deploy. It ends without its end event then, so browsers
@@ -121,8 +120,7 @@ impl IntoResponse for EventStream {
         let mut response = Sse::new(events)
             .keep_alive(KeepAlive::new().interval(self.keep_alive))
             .into_response();
-        // Proxies such as nginx buffer responses by default, which would hold
-        // events back.
+        // Disable proxy buffering so events reach the client as they are sent...
         response
             .headers_mut()
             .insert("x-accel-buffering", HeaderValue::from_static("no"));
@@ -150,8 +148,7 @@ impl Event {
     }
 
     /// An event without a name, which browsers call `message`. Data sent
-    /// as it is, rather than as an `Event`, is an `update` event instead,
-    /// as in PHP Laravel.
+    /// as it is, rather than as an `Event`, is an `update` event instead.
     pub fn message(data: impl Into<EventData>) -> Self {
         Self {
             name: None,
@@ -199,14 +196,11 @@ impl Event {
             Data::View(view) => view.render()?.into_string(),
             Data::Json(json) => json.map_err(|error| Error::msg(500, error))?,
         };
-        // Each line break starts a `data:` line, and Axum breaks lines at
-        // `\r` and at `\n`, so a `\r\n`, such as a template's written on
-        // Windows, would be two: the page would see a blank line between.
+        // Axum splits at both CR and LF; normalize CRLF to avoid adding blank data lines...
         if data.contains("\r\n") {
             data = data.replace("\r\n", "\n");
         }
-        // Browsers drop an event without data, so an empty one is sent as a
-        // single line break, which still triggers the page's listeners.
+        // Browsers drop events without data; a single line break still triggers their listeners...
         if data.is_empty() {
             data.push('\n');
         }
@@ -223,8 +217,7 @@ impl Event {
     }
 }
 
-/// Data on its own is an `update` event, PHP Laravel's name for events
-/// without one.
+/// Data on its own is an `update` event.
 impl<D: Into<EventData>> From<D> for Event {
     fn from(data: D) -> Self {
         Self::new("update", data)

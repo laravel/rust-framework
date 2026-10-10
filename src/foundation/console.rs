@@ -27,14 +27,12 @@ impl Application {
     /// that read it directly, so call it from `main` before starting threads
     /// of your own.
     pub fn run(self) -> ExitCode {
-        // As in PHP Laravel, `.env` is in the process's environment, for
-        // libraries that read it directly, such as AWS's. The runtime, and the
-        // logging thread, haven't started, so nothing reads it while it's set.
+        // Export `.env` for external libraries before the runtime and logging threads can read it...
         if let Some(contents) = &self.dotenv {
             dotenv::export(contents);
         }
 
-        // Held until the command ends, so buffered lines are written.
+        // Hold the logging guard until the command ends so buffered lines are written...
         let _logs = self.init_logging().inspect_err(|error| eprintln!("{error}")).ok();
 
         let mut arguments = std::env::args_os();
@@ -64,18 +62,7 @@ impl Application {
                     self.boot().await?;
                     match arguments {
                         Ok(mut arguments) => {
-                            let input = arguments
-                                .iter()
-                                .position(|argument| !crate::console::is_global_option(argument));
-                            if input.is_none()
-                                || input.is_some_and(|index| {
-                                    arguments[index].to_str().is_some_and(|argument| {
-                                        argument.starts_with('-') && !matches!(argument, "-h" | "--help")
-                                    })
-                                })
-                            {
-                                arguments.insert(input.unwrap_or(arguments.len()), OsString::from("serve"));
-                            }
+                            default_to_serve(&mut arguments);
                             self.shared.commands.run(self, program, arguments, console).await
                         }
                         Err(error) => {
@@ -164,8 +151,7 @@ impl Application {
             let _ = stopping.send(());
         });
 
-        // Requests still running once the grace period is over are cut off,
-        // rather than holding up the deploy.
+        // Cut off unfinished requests at the deadline rather than holding up deployment...
         let deadline = async move {
             if stopped.await.is_ok() {
                 tokio::time::sleep(grace).await;
@@ -188,9 +174,7 @@ impl Application {
             () = deadline => {
                 tracing::warn!(target: "laravel::server", "Stopped with work still in progress after {grace:?}");
 
-                // Dropping the server leaves connections running in tasks of
-                // their own, so the requests are cut off first, then given a
-                // moment to send that and close.
+                // Connections outlive the server future; cut off requests before allowing connections to close...
                 self.shared.shutdown.cut_off();
                 let _ = tokio::time::timeout(CLOSING, async {
                     let connections = async {
@@ -201,6 +185,21 @@ impl Application {
                 Ok(())
             }
         }
+    }
+}
+
+fn default_to_serve(arguments: &mut Vec<OsString>) {
+    let input = arguments
+        .iter()
+        .position(|argument| !crate::console::is_global_option(argument));
+    if input.is_none()
+        || input.is_some_and(|index| {
+            arguments[index]
+                .to_str()
+                .is_some_and(|argument| argument.starts_with('-') && !matches!(argument, "-h" | "--help"))
+        })
+    {
+        arguments.insert(input.unwrap_or(arguments.len()), OsString::from("serve"));
     }
 }
 

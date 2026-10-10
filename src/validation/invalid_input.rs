@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 
 /// Input validation failures, with messages by field, such as `user.email`.
 /// For HTTP requests, the JSON response has a `422 Unprocessable Content`
-/// status and Laravel Classic's shape:
+/// status and the following shape:
 ///
 /// ```json
 /// { "message": "The email field is required.", "errors": { "email": ["The email field is required."] } }
@@ -29,8 +29,7 @@ use serde_json::{Map, Value};
 #[serde(transparent)]
 pub struct InvalidInput {
     errors: IndexMap<String, Vec<String>>,
-    // Captured at validation because the exception boundary may hold only
-    // the request parts, without the body the extractor consumed.
+    // Capture input before the exception boundary loses access to the body consumed by the extractor...
     #[serde(skip)]
     pub(crate) input: Option<Box<Map<String, Value>>>,
 }
@@ -65,7 +64,7 @@ impl InvalidInput {
     }
 }
 
-/// The first message, and how many more there are, as PHP Laravel says it:
+/// The first message and the number of remaining messages:
 /// "The name field is required. (and 1 more error)".
 impl fmt::Display for InvalidInput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

@@ -68,8 +68,7 @@ impl Redirect {
     }
 
     /// Redirect back to the previous page: the request's `Referer`, or else
-    /// the last page the session saw, or else the home page, as PHP
-    /// Laravel's `back()` does.
+    /// the last page the session saw, or else the home page.
     ///
     /// # Panics
     ///
@@ -99,7 +98,7 @@ impl Redirect {
     }
 
     /// Flash data to the session along with the redirect, such as a status
-    /// message for the next page: PHP Laravel's `->with(..)`.
+    /// message for the next page.
     ///
     /// ```no_run
     /// use laravel::Redirect;

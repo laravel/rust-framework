@@ -1139,8 +1139,7 @@ pub(super) fn display_value(value: &Value) -> String {
     }
 }
 
-// Parse only the expected scalar type, using the request decoder's existing
-// form conversions. Failed decoding never contributes a recovery value.
+// Parse only the expected scalar type using form conversions; failed decoding never supplies a recovery value...
 pub(super) fn condition_matches(actual: &Value, expected: &Value) -> bool {
     match expected {
         Value::Bool(expected) => crate::http::typed::deserialize::<bool>(actual, &[]).ok() == Some(*expected),
@@ -1155,7 +1154,7 @@ pub(super) fn condition_matches(actual: &Value, expected: &Value) -> bool {
     }
 }
 
-// Hash JSON objects independent of their key order, as Value's equality does.
+// Hash JSON objects independent of their key order, as Value's equality does...
 struct JsonKey<'a>(&'a Value);
 
 impl PartialEq for JsonKey<'_> {

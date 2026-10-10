@@ -17,9 +17,9 @@ use crate::error::Result;
 /// # mod users { pub async fn index() {} pub async fn show() {} }
 /// # mod comments { pub async fn show() {} }
 /// # fn handler() -> laravel::Result<()> {
-/// let url = laravel::url::route(users::show, 1)?;                     // http://localhost/users/1
-/// let url = laravel::url::route(comments::show, (1, 2))?;             // http://localhost/posts/1/comments/2
-/// let url = laravel::url::route(users::index, [("page", 2)])?;        // http://localhost/users?page=2
+/// let url = laravel::url::route(users::show, 1)?; // http://localhost/users/1...
+/// let url = laravel::url::route(comments::show, (1, 2))?; // http://localhost/posts/1/comments/2...
+/// let url = laravel::url::route(users::index, [("page", 2)])?; // http://localhost/users?page=2...
 /// # Ok(())
 /// # }
 /// ```
@@ -63,7 +63,7 @@ pub(crate) fn route_named(name: &str, params: Params) -> Result<String> {
 /// The absolute URL of a path: `url("/about")` is `http://localhost/about`.
 /// Outside of a request, it starts with `APP_URL`.
 ///
-/// As with PHP Laravel's `url()`, a URL is returned as it is, such as
+/// A URL is returned as it is, such as
 /// `https://laravel.com` or `mailto:taylor@laravel.com`, and trailing
 /// slashes are trimmed: `url("/")` is `http://localhost`.
 ///
@@ -95,7 +95,7 @@ pub fn to(path: &str) -> String {
     url
 }
 
-/// Whether a path is a URL already, as PHP Laravel's `isValidUrl` decides.
+/// Whether a path is a URL already.
 fn is_url(path: &str) -> bool {
     ["#", "//", "http://", "https://", "mailto:", "tel:", "sms:"]
         .iter()

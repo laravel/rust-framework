@@ -51,7 +51,7 @@ fn datetime(value: Option<&Value>) -> Option<Timestamp> {
         while bytes.get(end).is_some_and(u8::is_ascii_digit) {
             end += 1;
         }
-        // Keep the submitted precision representable by Timestamp.
+        // Keep the submitted precision representable by Timestamp...
         if !(1..=9).contains(&(end - start)) {
             return None;
         }
@@ -88,7 +88,7 @@ pub(super) fn formatted(format: &str, text: &str) -> Result<(), jiff::Error> {
         )));
     }
     let time = parsed.to_time()?;
-    // Rebuild from real components so redundant directives cannot disagree.
+    // Rebuild from real components so redundant directives cannot disagree...
     let mut normalized = if has_date {
         BrokenDownTime::from(jiff::civil::DateTime::from_parts(parsed.to_date()?, time))
     } else {

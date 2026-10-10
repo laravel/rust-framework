@@ -19,7 +19,7 @@ impl crate::foundation::ServiceProvider for ViewServiceProvider {
         #[cfg(feature = "minijinja")]
         views.engine("html", super::MiniJinja::new());
 
-        // Templates can check individual errors without testing for the map.
+        // Templates can check individual errors without testing for the map...
         views.share("errors", Map::<String, Value>::new());
     }
 }
@@ -75,7 +75,7 @@ impl ViewConfig {
     /// ```
     /// # use laravel::view::ViewConfig;
     /// fn views(views: &mut ViewConfig) {
-    ///     // `mail::receipt` is `resources/mail/receipt.html`.
+    ///     // `mail::receipt` is `resources/mail/receipt.html`...
     ///     views.namespace("mail", "resources/mail");
     /// }
     /// ```

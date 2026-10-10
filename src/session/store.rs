@@ -25,17 +25,17 @@ use crate::error::Result;
 ///
 /// impl SessionStore for RedisStore {
 ///     async fn read(&self, id: &str, lifetime: Duration) -> laravel::Result<Option<String>> {
-///         // GET session:{id}
+///         // GET session:{id}...
 ///         # Ok(None)
 ///     }
 ///
 ///     async fn write(&self, id: &str, payload: String, lifetime: Duration) -> laravel::Result<()> {
-///         // SET session:{id} payload EX lifetime: Redis expires it, so there's no garbage to collect
+///         // SET session:{id} payload EX lifetime: Redis expires it, so there's no garbage to collect...
 ///         # Ok(())
 ///     }
 ///
 ///     async fn destroy(&self, id: &str) -> laravel::Result<()> {
-///         // DEL session:{id}
+///         // DEL session:{id}...
 ///         # Ok(())
 ///     }
 /// }
@@ -98,7 +98,7 @@ impl SessionStore for FileStore {
     async fn read(&self, id: &str, lifetime: Duration) -> Result<Option<String>> {
         let path = self.directory.join(id);
 
-        // A session that was never written, or can't be read, starts fresh.
+        // A session that was never written, or can't be read, starts fresh...
         let Ok(metadata) = tokio::fs::metadata(&path).await else {
             return Ok(None);
         };
@@ -115,10 +115,8 @@ impl SessionStore for FileStore {
     async fn write(&self, id: &str, payload: String, _lifetime: Duration) -> Result<()> {
         tokio::fs::create_dir_all(&self.directory).await?;
 
-        // Write to a temporary file and rename it, so a concurrent read
-        // never sees a half-written session. Each write has its own file:
-        // concurrent requests in one session would otherwise write to, and
-        // rename away, each other's.
+        // Rename a complete temporary file so concurrent readers never see a partial session...
+        // Each write needs its own file so concurrent requests don't overwrite or rename each other's...
         static WRITES: AtomicU64 = AtomicU64::new(0);
         let write = WRITES.fetch_add(1, Ordering::Relaxed);
         let temporary = self.directory.join(format!(".{id}.{}.{write}.tmp", std::process::id()));
@@ -147,7 +145,7 @@ impl SessionStore for FileStore {
         };
 
         while let Some(entry) = entries.next_entry().await? {
-            // Preserve dotfiles except this store's temporary session files.
+            // Preserve dotfiles except this store's temporary session files...
             let name = entry.file_name();
             let name = name.to_string_lossy();
             if name.starts_with('.') && !name.ends_with(".tmp") {

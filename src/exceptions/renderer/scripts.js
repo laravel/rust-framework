@@ -25,7 +25,7 @@ async function highlightSources() {
                 themes: { light: 'github-light', dark: 'github-dark' },
             });
 
-            // Build every line before publishing; an error leaves the fallback intact.
+            // Build every line before publishing; an error leaves the fallback intact...
             const fragments = tokens.map(tokens => {
                 const fragment = document.createDocumentFragment();
                 for (const token of tokens) {
@@ -46,6 +46,5 @@ async function highlightSources() {
     }
 }
 
-// Highlighting is optional. Blocked JavaScript or unsupported syntax must not
-// prevent reading the server-rendered source, its numbers, or its failing line.
+// Keep server-rendered source readable when optional highlighting fails or JavaScript is blocked...
 highlightSources().catch(() => {});

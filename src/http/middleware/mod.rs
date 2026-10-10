@@ -169,7 +169,7 @@ impl MiddlewareGroup {
         let is_replaced = |entry: &Entry| replacement.iter().any(|new| new.ids[0] == entry.ids[0]);
 
         if let Some(index) = self.entries.iter().position(is_replaced) {
-            // Nothing before `index` is replaced, so it's still in bounds after removing.
+            // Nothing before `index` is replaced, so it's still in bounds after removing...
             self.entries.retain(|entry| !is_replaced(entry));
             self.entries.splice(index..index, replacement);
         }
@@ -199,7 +199,7 @@ impl MiddlewareGroup {
 
     /// Wrap a route in the group's middleware.
     pub(crate) fn apply_to_route(&self, mut route: MethodRouter) -> MethodRouter {
-        // Layers wrap what came before, so the first middleware goes on last.
+        // Layers wrap what came before, so the first middleware goes on last...
         for entry in self.entries.iter().rev() {
             route = (entry.route)(route);
         }
@@ -336,8 +336,7 @@ tuple_middleware!(A, B, C, D, E, F);
 /// request, and the `web` and `api` groups, which run on the routes of the
 /// web and API route files.
 ///
-/// The defaults are like PHP Laravel's, except that [`TrustHosts`] is on,
-/// and method spoofing is middleware:
+/// The default middleware are:
 ///
 /// - global, in order: [`TrustHosts`], [`HandleCors`], [`SpoofMethods`],
 ///   [`TrimStrings`] and [`ConvertEmptyStringsToNull`], after
@@ -416,8 +415,7 @@ impl MiddlewareConfig {
     }
 
     /// Replace the default middleware of the same type, wherever it is: in
-    /// the global middleware and both groups, where PHP Laravel's
-    /// `$middleware->replace(..)` only replaces global middleware.
+    /// the global middleware and both groups.
     pub fn replace(&mut self, middleware: impl IntoMiddleware) -> &mut Self {
         let replacement = middleware.into_group();
 

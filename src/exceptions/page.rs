@@ -1,4 +1,4 @@
-//! HTML error pages. The debug layout is ported from Laravel Classic's renderer.
+//! HTML error pages with production and debug layouts.
 
 use std::fmt::Write;
 use std::path::Path;
@@ -30,8 +30,7 @@ pub(super) fn debug(error: &Error, status: StatusCode, request: &Request) -> Str
     let mut diagnostics = String::new();
 
     if let Some(location) = error.location() {
-        // Rust's tracked caller may be relative to the crate. App sources resolve
-        // against the configured base path, never the server's working directory.
+        // Resolve relative tracked-caller paths against the configured base path, not the working directory...
         diagnostics.push_str(&source_panel(
             "Caller location",
             &config.app.base_path.join(location.file()),

@@ -2,8 +2,8 @@
 //!
 //! Forms and query strings send every value as text, so text is read as the
 //! number or boolean a type asks for: `age=42` is a `u32`, and a checkbox's
-//! `on` is `true`. Every field that doesn't fit is reported at once, with PHP
-//! Laravel's validation messages, rather than only the first serde stops at.
+//! `on` is `true`. Every field that doesn't fit is reported at once with
+//! validation messages, rather than only the first serde stops at.
 //!
 //! serde stops at the first error a type's `Deserialize` returns, such as a
 //! missing field. So a field this deserializer can't carry on from is noted,
@@ -75,7 +75,7 @@ fn read<T: DeserializeOwned>(
             Err(failure) => failure,
         };
 
-        // What this reading found before it stopped.
+        // Retain errors collected before deserialization stopped...
         let mut errors = state.errors.into_inner();
         let (path, message) = failure.resolve();
         let under_skipped = failed
@@ -89,8 +89,7 @@ fn read<T: DeserializeOwned>(
             }
             Some(entry) if !entry.skip => entry.skip = true,
             entry => {
-                // Report what's known: what this reading found, which
-                // includes the fields that failed before.
+                // Report the current reading's errors, including fields that failed in earlier readings...
                 let message = entry.map_or(message, |entry| entry.message.clone());
                 let reported = (0..=path.len()).any(|len| errors.errors().contains_key(&key(&path[..len])));
                 if !reported {
@@ -290,7 +289,6 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
     }
 
     fn deserialize_bool<V: Visitor<'a>>(self, visitor: V) -> Result<V::Value, Failure> {
-        // PHP's `FILTER_VALIDATE_BOOLEAN`, as `$request->boolean()` reads it.
         let read = match self.slot {
             Slot::Placeholder => Some(false),
             Slot::Value(Value::Bool(value)) => Some(*value),
@@ -401,8 +399,7 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
                 let items = items.iter().enumerate().map(|(index, item)| (index.to_string(), item));
                 self.at(visitor.visit_seq(Items::new(&self, items)))
             }
-            // A form's `items[0]=a&items[1]=b` is an object, as in PHP,
-            // where lists are arrays too.
+            // Forms encode indexed lists as objects, such as items[0]=a&items[1]=b...
             Slot::Value(Value::Object(map)) | Slot::Object(map)
                 if map.keys().all(|key| key.parse::<usize>().is_ok()) =>
             {
@@ -456,8 +453,7 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
             Slot::Placeholder => self.at(visitor.visit_map(Fields::placeholder(&self, fields))),
             Slot::Value(_) => {
                 self.mismatch(Message::new("array"));
-                // Its fields are read from nothing, quietly: the field
-                // itself is what's wrong.
+                // Read placeholder fields quietly because only the enclosing value has the wrong shape...
                 let placeholder = self.placeholder();
                 placeholder.at(visitor.visit_map(Fields::placeholder(&placeholder, fields)))
             }
@@ -632,7 +628,7 @@ impl<'a> de::MapAccess<'a> for Fields<'_, 'a, '_> {
             match self.entries.next() {
                 None => return Ok(None),
                 Some((key, Some(slot))) => break (key, slot),
-                // Reported where it would have been read.
+                // Report skipped fields where they would have been read...
                 Some((key, None)) => {
                     let path = path_of(self.parent, key);
                     if let Some(failed) = self.parent.state.failed(&path)
@@ -645,7 +641,7 @@ impl<'a> de::MapAccess<'a> for Fields<'_, 'a, '_> {
         };
         self.value = Some((key, slot));
 
-        // An unknown field names itself; any other key's failure is its own.
+        // An unknown field names itself; any other key's failure is its own...
         seed.deserialize(Key(key))
             .map(Some)
             .map_err(|failure| match failure.kind {
@@ -658,13 +654,13 @@ impl<'a> de::MapAccess<'a> for Fields<'_, 'a, '_> {
         let (key, slot) = self.value.take().expect("a key before its value");
         let child = self.parent.child(key, slot);
 
-        // Inside a placeholder struct, only the struct is reported.
+        // Inside a placeholder struct, only the struct is reported...
         if let Some(failed) = self.parent.state.failed(&child.path)
             && !matches!(self.parent.slot, Slot::Placeholder)
         {
             self.parent.state.record(&child.path, &failed.message);
         }
-        // A type may reject its parsed value after returning from the deserializer.
+        // A type may reject its parsed value after returning from the deserializer...
         let path = child.path.clone();
         seed.deserialize(child).map_err(|failure| failure.at(&path))
     }
@@ -825,9 +821,7 @@ impl fmt::Display for Failure {
 impl std::error::Error for Failure {}
 
 impl de::Error for Failure {
-    // A type's own message may repeat the value back, or be meant for
-    // developers rather than the people filling in the form, so it's not
-    // shown, as with every built-in error below.
+    // Hide type-provided messages that may expose submitted values or developer-only details...
     fn custom<T: fmt::Display>(_message: T) -> Self {
         Self::new(Kind::Invalid)
     }
@@ -922,7 +916,7 @@ mod tests {
 
     #[test]
     fn null_is_missing() {
-        // As `ConvertEmptyStringsToNull` leaves an empty field.
+        // As `ConvertEmptyStringsToNull` leaves an empty field...
         let invalid = read::<NewUser>(&json!({ "name": null, "age": 40, "nickname": null })).unwrap_err();
 
         assert_eq!(errors(&invalid), [("name", "The name field is required.")]);
@@ -950,7 +944,7 @@ mod tests {
 
     #[test]
     fn nested_fields_are_named_by_their_path() {
-        // `items[0][sku]=A&items[1][quantity]=0`, as a form sends it.
+        // `items[0][sku]=A&items[1][quantity]=0`, as a form sends it...
         let invalid = read::<Order>(&json!({
             "customer": {},
             "items": { "0": { "sku": "A", "quantity": "2" }, "1": { "quantity": "0" } },

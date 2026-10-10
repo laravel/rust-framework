@@ -1,5 +1,5 @@
 //! Packages' assets, embedded in the binary and served at
-//! `/vendor/<namespace>/<path>`, where PHP Laravel's packages publish theirs.
+//! `/vendor/<namespace>/<path>`.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -70,7 +70,7 @@ impl Assets {
     }
 
     fn embedded_hashes(&self) -> &HashMap<String, String> {
-        // A later registration of a namespace replaces an earlier one's.
+        // A later registration of a namespace replaces an earlier one's...
         self.hashes.get_or_init(|| {
             self.namespaces
                 .iter()
@@ -95,8 +95,7 @@ impl Assets {
         let asset = self.find(namespace, &path)?;
 
         let etag = HeaderValue::from_str(&format!("\"{}\"", asset.hash)).expect("a hash is a valid header");
-        // A URL from `vendor_asset` has the hash in it, so it changes when the
-        // file does, and can be cached for good. Without it, revalidate.
+        // A matching content hash makes the URL immutable; otherwise clients must revalidate...
         let versioned = request
             .uri()
             .query()

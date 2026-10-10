@@ -35,8 +35,7 @@ impl RequestId {
     fn generate() -> Self {
         let mut bytes = [0_u8; 16];
 
-        // Random bytes are only unavailable if the operating system can't
-        // provide them; an ID from the clock is still a useful one.
+        // If the operating system can't provide random bytes, a clock-derived ID is still useful...
         if getrandom::fill(&mut bytes).is_err() {
             let nanos = SystemTime::now()
                 .duration_since(UNIX_EPOCH)

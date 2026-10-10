@@ -1,7 +1,7 @@
 //! Views: the HTML templates in `resources/views`.
 //!
 //! Render one with [`view`], by its name and the data it displays. Names
-//! use dots for directories, as in PHP Laravel: `users.index` is
+//! use dots for directories: `users.index` is
 //! `resources/views/users/index.html`.
 //!
 //! ```no_run
@@ -60,7 +60,7 @@ use crate::config::Config;
 use crate::context::Context;
 use crate::error::{Error, Result};
 
-/// A view to render with some data: PHP Laravel's `view(..)`.
+/// A view to render with some data.
 ///
 /// The data is anything `Serialize` that serializes to a map, such as a
 /// struct, or the data [`data!`] builds. Use `()` for none:
@@ -90,7 +90,7 @@ pub fn view(name: impl Into<String>, data: impl IntoViewData) -> View {
     }
 }
 
-/// Whether a view exists, like PHP Laravel's `View::exists`.
+/// Whether a view exists.
 ///
 /// # Panics
 ///
@@ -122,8 +122,7 @@ pub struct View {
 impl View {
     crate::http::response_headers::header_methods!();
 
-    /// Give the view markup to display as it is, without escaping, like a
-    /// PHP Laravel `HtmlString`: such as HTML rendered from Markdown you trust.
+    /// Give the view markup to display without escaping, such as HTML rendered from trusted Markdown.
     /// It takes the place of any data with the same name.
     ///
     /// ```no_run
@@ -164,9 +163,8 @@ impl View {
         if condition { self.fragment(block) } else { self }
     }
 
-    /// Give the view a form's errors, as `errors`: each field's messages,
-    /// as PHP Laravel shares them. Every view has an `errors`, empty unless it's
-    /// given one, so templates can always check a field's.
+    /// Give the view a form's field messages as `errors`. Every view has an
+    /// empty `errors` map unless supplied, so templates can always check a field's messages.
     ///
     /// ```no_run
     /// # use laravel::http::StatusCode;
@@ -230,7 +228,7 @@ impl View {
             .into());
         }
         let file = views.finder.find(&self.name)?;
-        // The finder only looks for the extensions engines registered.
+        // The finder only searches extensions with registered engines...
         let engine = views
             .engine(&file.extension)
             .expect("every extension the finder knows has an engine");
@@ -370,7 +368,7 @@ impl<T: Serialize> IntoViewData for T {
                 error: Some(format!("a view's data must be a struct or a map, not `{other}`").into()),
             },
             Err(error) => {
-                // The data `data!` builds already says which value failed.
+                // Data built by data! already identifies the value that failed serialization...
                 let error = error.to_string();
                 let error = if error.starts_with("the view data `") {
                     error
@@ -497,8 +495,8 @@ pub fn vite_react_refresh() -> Html {
 pub fn js(value: impl Serialize) -> Result<Html> {
     let json = serde_json::to_string(&value)?;
 
-    // A template literal works in both quoted attributes and scripts, where
-    // entities aren't decoded. Escape characters that could end either.
+    // Template literals work in quoted attributes and scripts, where HTML entities are not decoded...
+    // Escape characters that could terminate either context...
     let mut script = String::with_capacity(json.len() + 16);
     script.push_str("JSON.parse(`");
     for character in json.chars() {

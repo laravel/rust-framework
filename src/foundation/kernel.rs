@@ -41,8 +41,7 @@ pub(super) fn wrap(router: axum::Router, kernel: Kernel, boundary: ResponseBound
             move |request: axum::extract::Request, next: Next| with_services(request, next, Arc::clone(&app)),
         ))
         .layer(CatchPanicLayer::custom(panic_response))
-        // Laravel Omega enforces its own body limit, for its input and Axum's
-        // extractors alike: see `BodyLimit`.
+        // Enforce BodyLimit for both framework input and Axum extractors without Axum's default limit...
         .layer(DefaultBodyLimit::disable())
         .layer(boundary)
         .layer(axum::middleware::from_fn(
@@ -74,8 +73,7 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
     let id = RequestId::of(request.headers());
     request.extensions_mut().insert(id.clone());
 
-    // Every event while handling the request carries its ID, method and
-    // path, and its route once one matches.
+    // Attach request fields to every log event, including the route once routing records it...
     let span = tracing::info_span!(
         target: "laravel::request",
         "request",
@@ -100,17 +98,14 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
         ),
     );
 
-    // Health checks are answered here, before any middleware: a load
-    // balancer probes by IP address, which `TrustHosts` would turn away.
-    // `HEAD` too, as PHP Laravel's route answers it, since some probes use it.
+    // Answer GET and HEAD probes before middleware so TrustHosts cannot reject probes by IP address...
     let is_health_check =
         (method == Method::GET || method == Method::HEAD) && kernel.health.as_deref() == Some(path.as_str());
 
     let mut response = if is_health_check {
         health(&kernel.app).instrument(span.clone()).await
     } else {
-        // The server stops waiting for requests at the end of its grace
-        // period, but they'd run on in their connections' tasks.
+        // Cancel request work at the deadline even though connection tasks can outlive the server...
         let cut_off = context.cutting_off();
         let handled = context.clone().scope(next.run(request)).instrument(span.clone());
 
@@ -143,7 +138,7 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
     let elapsed = started.elapsed();
     let duration_ms = (elapsed.as_secs_f64() * 1_000_000.0).round() / 1000.0;
 
-    // A probe every few seconds would drown out everything else.
+    // Frequent health probes should not drown out other request logs...
     if is_health_check {
         tracing::debug!(target: "laravel::request", status, duration_ms, "{method} {path} {status} {elapsed:.1?}");
     } else {
@@ -153,7 +148,7 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
     response.map(|body| InContext::wrap(body, context, span.clone()))
 }
 
-/// Route `/users/` as `/users`, as PHP Laravel does, and everything after
+/// Route `/users/` as `/users`, and everything after
 /// routing sees the path without the slash. A directory in `public/` keeps
 /// its slash: the file server sends `/docs` to `/docs/`, to serve its
 /// `index.html`, so trimming it would go round in circles.
@@ -189,8 +184,7 @@ async fn trim_trailing_slashes(request: &mut axum::extract::Request, config: &cr
     }
 }
 
-/// A health check's answer: up once the application has booted, as
-/// PHP Laravel's `/up` is.
+/// A health check's answer: up once the application has booted.
 async fn health(app: &Shared) -> Response {
     match app.boot.services().await {
         Ok(_) => Html(HEALTHY).into_response(),

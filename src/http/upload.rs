@@ -18,8 +18,8 @@ use tokio::io::AsyncWriteExt;
 use super::input;
 use crate::error::{Error, Result};
 
-/// A file uploaded with a request, from a `multipart/form-data` form: PHP
-/// Laravel's `UploadedFile`. Get one with [`Request::file`](crate::Request::file).
+/// A file uploaded with a request, from a `multipart/form-data` form.
+/// Get one with [`Request::file`](crate::Request::file).
 ///
 /// ```no_run
 /// use laravel::Request;
@@ -47,7 +47,7 @@ pub struct UploadedFile {
 
 impl UploadedFile {
     /// The file's name on the user's computer: the part of what the browser
-    /// sent after its last `/` or `\`, as PHP Laravel keeps it, so it's
+    /// sent after its last `/` or `\`, so it's
     /// never a path to somewhere else. It's still the user's choice, such as
     /// `..`, so never use it as a file name as it is.
     pub fn client_name(&self) -> &str {
@@ -75,7 +75,7 @@ impl UploadedFile {
     }
 
     /// The extension for the file's content, as its bytes show it, such as
-    /// `png`, whatever the user named it: PHP Laravel's `extension()`.
+    /// `png`, whatever the user named it.
     pub fn extension(&self) -> Option<&str> {
         self.detected.map(|detected| detected.extension())
     }
@@ -111,7 +111,7 @@ impl fmt::Debug for UploadedFile {
 }
 
 /// A file name sent by a client, without the directories it may have sent
-/// with it, as Symfony keeps it: `C:\Users\taylor\photo.jpg` is
+/// with it: `C:\Users\taylor\photo.jpg` is
 /// `photo.jpg`, and `../../.env` is `.env`.
 fn base_name(name: &str) -> String {
     name.rsplit(['/', '\\']).next().unwrap_or_default().to_owned()
@@ -188,8 +188,7 @@ pub(crate) async fn read(
         };
         let client_content_type = field.content_type().map(ToString::to_string);
 
-        // Checked before the file is written, so a form of many tiny files
-        // can't fill the temporary directory with them first.
+        // Check the file count before writing so many tiny files can't fill the temporary directory first...
         if files.len() >= server.max_file_uploads {
             return Err(too_many(format!(
                 "The form uploads more than {} files (`SERVER_MAX_FILE_UPLOADS`)",
@@ -222,7 +221,7 @@ pub(crate) async fn read(
         file.flush().await?;
         read += size;
 
-        // A file input left empty still sends a part, without a name or content.
+        // A file input left empty still sends a part, without a name or content...
         if client_name.is_empty() && size == 0 {
             continue;
         }
@@ -276,7 +275,7 @@ fn too_many(message: String) -> Error {
 }
 
 fn multipart_error(error: &multer::Error) -> Error {
-    // The limit may be this read's, or the route's, around the body.
+    // The limit may be this read's, or the route's, around the body...
     let too_large = match error {
         multer::Error::StreamReadFailed(source) => {
             std::iter::successors(Some(&**source as &(dyn std::error::Error + 'static)), |&error| {
@@ -323,8 +322,7 @@ pub(crate) async fn peek_method(body: Body, content_type: &str) -> (Option<Strin
         });
         let mut multipart = multer::Multipart::new(stream, boundary);
 
-        // A file, the end of what's peeked at, or a body that isn't valid
-        // multipart all mean there's no `_method` to find.
+        // Stop at the first file, the peek limit or invalid multipart data without consuming the remaining body...
         loop {
             match multipart.next_field().await {
                 Ok(Some(field)) if field.file_name().is_none() => {
@@ -373,7 +371,7 @@ impl Peeking {
 
             match Pin::new(&mut self.body).poll_frame(cx) {
                 Poll::Ready(Some(Ok(frame))) => {
-                    // Trailers carry no form data.
+                    // Trailers carry no form data...
                     if let Ok(data) = frame.into_data() {
                         self.length += data.len();
                         self.read.push(data.clone());

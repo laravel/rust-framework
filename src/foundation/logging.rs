@@ -172,8 +172,7 @@ fn use_ansi(is_terminal: bool) -> bool {
 
 /// A channel's layer: its format, writing to its writer, filtered to its level.
 fn channel_layer(channel: &LogChannel, config: &Logging, writer: NonBlocking, ansi: bool) -> BoxedLayer {
-    // The request's span is kept whatever the channel's level, so a channel
-    // that only takes warnings still tags them with the request's fields.
+    // Retain the request span at every channel level so warning-only channels keep request fields...
     let filter = channel
         .level
         .as_ref()
@@ -187,23 +186,19 @@ fn channel_layer(channel: &LogChannel, config: &Logging, writer: NonBlocking, an
     match channel.format.unwrap_or(config.format) {
         LogFormat::Text => {
             let layer = layer.with_ansi(ansi).event_format(WithContext {
-                // Set on the format too, as `WithContext` may write it to
-                // a buffer, which knows nothing of the terminal.
+                // Set ANSI on the format too because WithContext may write through a non-terminal buffer...
                 format: tracing_subscriber::fmt::format().with_ansi(ansi),
                 json: false,
                 ansi,
             });
-            // A type for each destination, as each has at most one channel:
-            // see `ChannelFields`.
+            // Use a field-format type per destination to avoid sharing cached span fields between channels...
             match channel.destination {
                 Destination::Stderr => layer.fmt_fields(ChannelFields::<0>).with_filter(filter).boxed(),
                 Destination::Stdout => layer.fmt_fields(ChannelFields::<1>).with_filter(filter).boxed(),
                 Destination::Daily => layer.fmt_fields(ChannelFields::<2>).with_filter(filter).boxed(),
             }
         }
-        // Each line carries every span it's in, so an event in a span of
-        // the application's own still has the request's fields (its ID,
-        // method, path and route), in the first.
+        // Include all spans so events nested in application spans retain the outer request's fields...
         LogFormat::Json => layer
             .fmt_fields(JsonFields::new())
             .event_format(WithContext {
@@ -235,8 +230,7 @@ where
     F: FormatEvent<S, N>,
 {
     fn format_event(&self, ctx: &FmtContext<'_, S, N>, mut writer: Writer<'_>, event: &Event<'_>) -> fmt::Result {
-        // `tracing` formats an event on the thread that logs it, so this is
-        // the context of the code that logged it.
+        // Formatting runs on the logging caller's thread, where its application context is available...
         let values = Context::current().map(|context| context.values());
         let Some(values) = values.filter(|values| !values.logged.is_empty()) else {
             return self.format.format_event(ctx, writer, event);
@@ -254,8 +248,7 @@ where
 
         writer.write_str(line)?;
         for (key, value) in &values.logged {
-            // As `tracing` writes fields: the name in italics, `=` dimmed.
-            // Values are JSON, so a string's quoted, and can't break the line.
+            // JSON-quoted values cannot break the log line; style names and separators as tracing does...
             let key = if key.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.')) {
                 key.clone()
             } else {
