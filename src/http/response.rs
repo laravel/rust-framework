@@ -86,10 +86,6 @@ impl HeaderTarget for Response {
         self.0.headers_mut()
     }
 
-    fn cookie_encryption(&self) -> Option<&crate::cookie::CookieEncryption> {
-        self.0.extensions().get()
-    }
-
     // A response is built as it goes, so an invalid header replaces it with an error immediately...
     fn fail(&mut self, failure: String) {
         self.0 = Error::msg(500, failure).into_response();

@@ -86,11 +86,6 @@ pub(crate) trait HeaderTarget {
     /// The headers to send.
     fn header_map(&mut self) -> &mut HeaderMap;
 
-    /// The policy for cookies added after encryption middleware returned.
-    fn cookie_encryption(&self) -> Option<&crate::cookie::CookieEncryption> {
-        None
-    }
-
     /// Fail the response: a header's value couldn't be sent.
     fn fail(&mut self, failure: String);
 }

@@ -33,8 +33,9 @@ use crate::error::{Error, Result};
 use crate::http::middleware::{Middleware, Next};
 use crate::http::{Request, Response};
 
-/// Encrypts the cookies the application sets, and decrypts the ones the
-/// browser sends back, except the given cookies.
+/// Encrypts cookies present on the outgoing response, and decrypts the
+/// ones the browser sends back, except the given cookies. Cookies added
+/// after this middleware returns are not encrypted.
 ///
 /// Cookie values are bound to their name, so an encrypted value can't be
 /// moved to another cookie. Values that fail to decrypt are dropped, as if
@@ -154,26 +155,7 @@ impl Middleware for EncryptCookies {
         let mut response = next.run(request).await;
         self.encrypt(response.headers_mut(), &encrypter)?;
 
-        // Keep the policy so cookies attached by outer middleware are also encrypted once...
-        response.extensions_mut().insert(CookieEncryption {
-            middleware: self.clone(),
-            encrypter,
-        });
-
         Ok(response)
-    }
-}
-
-/// The encryption policy of a response that passed through `EncryptCookies`.
-#[derive(Debug, Clone)]
-pub(crate) struct CookieEncryption {
-    middleware: EncryptCookies,
-    encrypter: Encrypter,
-}
-
-impl CookieEncryption {
-    pub(crate) fn encrypt(&self, headers: &mut HeaderMap) -> Result<()> {
-        self.middleware.encrypt(headers, &self.encrypter)
     }
 }
 
@@ -203,17 +185,6 @@ pub(crate) fn attach(target: &mut impl crate::http::response_headers::HeaderTarg
         return;
     };
 
-    let mut headers = HeaderMap::new();
-    headers.append(header::SET_COOKIE, value);
-
-    if let Some(encryption) = target.cookie_encryption()
-        && let Err(error) = encryption.encrypt(&mut headers)
-    {
-        target.fail(error.to_string());
-
-        return;
-    }
-
     let target_headers = target.header_map();
     let retained: Vec<_> = target_headers
         .get_all(header::SET_COOKIE)
@@ -234,9 +205,7 @@ pub(crate) fn attach(target: &mut impl crate::http::response_headers::HeaderTarg
         target_headers.append(header::SET_COOKIE, value);
     }
 
-    for value in headers.get_all(header::SET_COOKIE) {
-        target_headers.append(header::SET_COOKIE, value.clone());
-    }
+    target_headers.append(header::SET_COOKIE, value);
 }
 
 fn apply_defaults(cookie: &mut ::cookie::Cookie<'_>, config: &crate::config::Config) {

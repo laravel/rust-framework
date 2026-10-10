@@ -447,7 +447,7 @@ async fn cookies_on_discarded_responses_arent_sent_after_a_panic() {
     assert!(response.cookie("theme").is_none());
 }
 
-/// Adds a cookie after the `web` group's middleware have returned.
+/// Adds cookies after the inner middleware have returned.
 struct CookieAfterResponse;
 
 impl Middleware for CookieAfterResponse {
@@ -458,7 +458,7 @@ impl Middleware for CookieAfterResponse {
 }
 
 #[tokio::test]
-async fn cookies_added_by_outer_middleware_are_sent_encrypted() {
+async fn cookies_added_by_outer_middleware_are_sent_unencrypted() {
     let app = Application::configure()
         .with_env(Env::default())
         .with_config(|config, _| configure(config, Driver::Array))
@@ -473,8 +473,8 @@ async fn cookies_added_by_outer_middleware_are_sent_encrypted() {
         .create();
 
     let theme = app.get("/response-cookie").await.cookie("theme").unwrap();
-    assert_ne!(theme, "light");
-    app.get("/theme").cookie("theme", &theme).await.assert_see("light");
+    assert_eq!(theme, "light");
+    app.get("/theme").cookie("theme", &theme).await.assert_see("none");
 
     let saved = remember_taylor(&app).await;
     app.get("/show")
@@ -488,30 +488,47 @@ async fn cookies_added_by_outer_middleware_are_sent_encrypted() {
         .filter_map(|value| value.to_str().ok())
         .find(|value| value.starts_with("tour="))
         .unwrap();
+    assert!(deleted.starts_with("tour=;"));
     assert!(deleted.contains("Max-Age=0"));
 
-    // Without the `web` group, cookies are sent as they are.
+    // Without the `web` group, cookies are sent as they are...
     assert_eq!(
         app.get("/api/response-cookie").await.cookie("theme").as_deref(),
         Some("light")
     );
 }
 
+#[rstest]
+#[case(false)]
+#[case(true)]
 #[tokio::test]
-async fn outer_middleware_respects_cookie_encryption_exceptions() {
+async fn inner_middleware_cookies_follow_encryption_policy(#[case] excepted: bool) {
     let app = Application::configure()
         .with_env(Env::default())
         .with_config(|config, _| configure(config, Driver::Array))
         .with_routing(|routing, _| {
             routing.web(routes);
         })
-        .with_middleware(|middleware, _| {
-            middleware.replace(laravel::cookie::EncryptCookies::except(["theme"]));
-            middleware.append(CookieAfterResponse);
+        .with_middleware(move |middleware, _| {
+            if excepted {
+                middleware.replace(laravel::cookie::EncryptCookies::except(["theme"]));
+            }
+
+            middleware.web(|web| {
+                web.append(CookieAfterResponse);
+            });
         })
         .create();
     let response = app.get("/response-cookie").await;
-    assert_eq!(response.cookie("theme").as_deref(), Some("light"));
+    let theme = response.cookie("theme").unwrap();
+
+    if excepted {
+        assert_eq!(theme, "light");
+    } else {
+        assert_ne!(theme, "light");
+        app.get("/theme").cookie("theme", &theme).await.assert_see("light");
+    }
+
     assert_eq!(
         response
             .headers()

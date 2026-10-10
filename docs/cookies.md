@@ -104,7 +104,9 @@ Deleting a cookie replaces any cookie already attached with the same name, path 
 <a name="cookies-and-encryption"></a>
 ## Cookies and Encryption
 
-The `EncryptCookies` middleware, in the `web` [middleware group](middleware.md#middleware-groups), encrypts every cookie your application sets, and decrypts each cookie the browser sends back, so your code only ever sees plain values.
+The `EncryptCookies` middleware, in the `web` [middleware group](middleware.md#middleware-groups), decrypts incoming cookies and encrypts cookies present on the response as it returns through the middleware, except excluded cookies.
+
+Cookies attached by outer middleware after `EncryptCookies` returns are sent unencrypted, whether attached with `with_cookie`, `without_cookie`, or a raw `Set-Cookie` header. Place middleware inside `EncryptCookies` if its outgoing cookies should be encrypted.
 
 Each value is bound to its cookie's name, so an encrypted value can't be moved to another cookie, and a value that doesn't decrypt is dropped, as if the browser hadn't sent it.
 
