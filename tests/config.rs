@@ -73,16 +73,19 @@ fn the_configuration_isnt_there_outside_the_application() {
 
 #[test]
 fn invalid_variables_stop_the_application_listing_every_one() {
-    let error = billing(Env::from_iter([("APP_DEBUG", "maybe"), ("SESSION_DRIVER", "reddis")]))
-        .try_create()
-        .expect_err("creating the application should fail");
+    let error = billing(Env::from_iter([
+        ("APP_DEBUG", "maybe"),
+        ("SESSION_LIFETIME", "forever"),
+    ]))
+    .try_create()
+    .expect_err("creating the application should fail");
 
     assert!(matches!(error, StartupError::Env(_)), "{error:?}");
 
     let message = error.to_string();
     assert!(message.starts_with("The environment is invalid:"), "{message}");
     assert!(message.contains("`APP_DEBUG` is set to `maybe`"), "{message}");
-    assert!(message.contains("`SESSION_DRIVER` is set to `reddis`"), "{message}");
+    assert!(message.contains("`SESSION_LIFETIME` is set to `forever`"), "{message}");
 }
 
 #[test]

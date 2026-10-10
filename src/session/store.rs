@@ -13,8 +13,9 @@ use crate::error::Result;
 /// Keeps session payloads by session ID.
 ///
 /// Laravel Omega has [`FileStore`] and [`ArrayStore`]. A package adds another,
-/// such as Redis, by implementing this trait, and an application uses it
-/// with [`StartSession::with_store`](super::StartSession::with_store):
+/// such as Redis, by implementing this trait and registering a named factory
+/// with [`Drivers::extend`](super::Drivers::extend). Applications can also
+/// use [`StartSession::with_store`](super::StartSession::with_store) directly:
 ///
 /// ```
 /// use std::time::Duration;

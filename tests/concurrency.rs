@@ -84,7 +84,7 @@ fn session_app(driver: Driver, sessions: &TempDir) -> Application {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn one_session_survives_many_requests_at_once(#[case] driver: Driver) {
     let sessions = TempDir::new("concurrent-sessions");
-    let app = session_app(driver, &sessions);
+    let app = session_app(driver.clone(), &sessions);
     let login = app.post("/login").await;
     login.assert_ok();
     let before = app.get("/whoami").with_cookies_from(&login).await;

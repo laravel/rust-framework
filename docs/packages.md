@@ -53,6 +53,7 @@ impl ServiceProvider for InspireServiceProvider {
     fn config(&self, config: &mut Config, env: &Env) { /* ... */ }
     fn register(&self, app: &mut Registrar) { /* ... */ }
     fn boot(&self, app: &Container) -> laravel::Result<()> { /* ... */ Ok(()) }
+    fn sessions(&self, sessions: &mut laravel::session::Drivers, config: &Config) { /* ... */ }
     fn routes(&self, routing: &mut Routing, config: &Config) { /* ... */ }
     fn middleware(&self, middleware: &mut MiddlewareConfig, config: &Config) { /* ... */ }
     fn views(&self, views: &mut ViewConfig, config: &Config) { /* ... */ }

@@ -116,6 +116,23 @@ pub trait ServiceProvider: Send + Sync + 'static {
         let _ = (events, config);
     }
 
+    /// Register named session stores with the final configuration.
+    /// The application's `with_sessions` hooks run after every provider's.
+    /// Only the selected factory runs, once during application creation.
+    ///
+    /// ```
+    /// use laravel::{config::Config, foundation::ServiceProvider, session::{Drivers, ArrayStore}};
+    /// struct SessionsProvider;
+    /// impl ServiceProvider for SessionsProvider {
+    ///     fn sessions(&self, sessions: &mut Drivers, _: &Config) {
+    ///         sessions.extend("memory", |_| Ok(ArrayStore::default()));
+    ///     }
+    /// }
+    /// ```
+    fn sessions(&self, sessions: &mut crate::session::Drivers, config: &Config) {
+        let _ = (sessions, config);
+    }
+
     /// Add routes, to the `web` or `api` group or neither, as the
     /// application's route files do. The config is final, so it can decide
     /// which routes to add.

@@ -30,6 +30,7 @@ use crate::exceptions::{ExceptionHandler, Exceptions, ResponseBoundary};
 use crate::http::MiddlewareConfig;
 use crate::routing::assets::Assets;
 use crate::routing::{Group, RouteFiles, RouteTable, Router, join, table};
+use crate::session::Drivers;
 use crate::view::ViewConfig;
 
 /// A Laravel Omega application.
@@ -87,6 +88,7 @@ impl Application {
             exceptions: Vec::new(),
             commands: Vec::new(),
             events: Vec::new(),
+            sessions: Vec::new(),
         }
     }
 
@@ -232,6 +234,7 @@ type ServicesFile = Box<dyn FnOnce(&mut Registrar)>;
 type ExceptionsFile = Box<dyn FnOnce(&mut Exceptions, &Config)>;
 type ViewsFile = Box<dyn FnOnce(&mut ViewConfig, &Config)>;
 type EventsFile = Box<dyn FnOnce(&mut Dispatcher, &Config)>;
+type SessionsFile = Box<dyn FnOnce(&mut Drivers, &Config)>;
 type CommandsFile = Box<dyn FnOnce(&mut Commands, &Config)>;
 
 /// Configures an [`Application`].
@@ -250,6 +253,7 @@ pub struct ApplicationBuilder {
     exceptions: Vec<ExceptionsFile>,
     commands: Vec<CommandsFile>,
     events: Vec<EventsFile>,
+    sessions: Vec<SessionsFile>,
 }
 
 impl ApplicationBuilder {
@@ -307,6 +311,20 @@ impl ApplicationBuilder {
     /// ```
     pub fn with_events(mut self, configure: impl FnOnce(&mut Dispatcher, &Config) + 'static) -> Self {
         self.events.push(Box::new(configure));
+        self
+    }
+
+    /// Register session drivers after every provider's `sessions` hook.
+    /// Application registrations replace package defaults of the same name.
+    ///
+    /// ```
+    /// use laravel::{Application, session::ArrayStore};
+    /// Application::configure().with_sessions(|sessions, _| {
+    ///     sessions.extend("memory", |_| Ok(ArrayStore::default()));
+    /// });
+    /// ```
+    pub fn with_sessions(mut self, configure: impl FnOnce(&mut Drivers, &Config) + 'static) -> Self {
+        self.sessions.push(Box::new(configure));
         self
     }
 
@@ -485,7 +503,19 @@ impl ApplicationBuilder {
         }
         let bindings = registrar.into_bindings();
 
+        let mut sessions = Drivers::default();
+        for provider in providers.iter() {
+            provider.provider.sessions(&mut sessions, &config);
+        }
+        for configure in self.sessions {
+            configure(&mut sessions, &config);
+        }
+        let start_session = sessions
+            .build(&config)
+            .map_err(|error| StartupError::Session(error.to_string()))?;
+
         let mut middleware = MiddlewareConfig::default();
+        middleware.replace(start_session);
         for provider in providers.iter() {
             provider.provider.middleware(&mut middleware, &config);
         }
@@ -589,6 +619,9 @@ pub enum StartupError {
     /// Console command definitions conflict or contain invalid argument declarations.
     #[error("The application's console commands are invalid: {0}")]
     Commands(String),
+    /// The selected session driver is unregistered or its factory failed.
+    #[error("The application's session driver could not be built: {0}")]
+    Session(String),
     /// Environment variables are set to values that are invalid for their settings.
     #[error(transparent)]
     Env(#[from] InvalidEnv),

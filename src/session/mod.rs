@@ -18,6 +18,7 @@
 //! Data is kept by the configured [driver](crate::config::session::Driver):
 //! in files, in the encrypted session cookie itself, or in memory.
 
+mod drivers;
 mod middleware;
 mod store;
 
@@ -29,6 +30,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+pub use self::drivers::Drivers;
 pub use self::middleware::StartSession;
 pub use self::store::{ArrayStore, FileStore, SessionStore};
 use crate::config::session::Session as SessionConfig;

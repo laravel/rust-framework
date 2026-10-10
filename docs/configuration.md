@@ -51,8 +51,10 @@ Reading an invalid value, such as `APP_DEBUG=maybe`, returns `None` and records 
 ```text
 The environment is invalid:
   - `APP_DEBUG` is set to `maybe`, which is invalid: provided string was not `true` or `false`
-  - `SESSION_DRIVER` is set to `reddis`, which is invalid: `reddis` isn't one of: file, cookie, array
+  - `SESSION_LIFETIME` is set to `forever`, which is invalid: invalid digit found in string
 ```
+
+Session driver names are validated after [driver registration](session.md#session-stores-of-your-own). An unregistered `SESSION_DRIVER=reddis` still stops startup, but packages can register additional names without changing the framework.
 
 <a name="determining-the-current-environment"></a>
 ### Determining the Current Environment

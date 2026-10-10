@@ -52,21 +52,37 @@ struct CookiePayload {
 impl StartSession {
     /// Keep sessions in this store, whatever the configured driver.
     pub fn with_store(store: impl SessionStore) -> Self {
+        Self::from_store(Some(Box::new(store)))
+    }
+
+    pub(super) fn from_store(store: Option<Box<dyn ErasedStore>>) -> Self {
         Self {
-            store: OnceLock::from(Some(Box::new(store) as Box<dyn ErasedStore>)),
+            store: OnceLock::from(store),
         }
     }
 
-    fn store(&self, config: &Config) -> Option<&dyn ErasedStore> {
-        self.store
-            .get_or_init(|| match config.session.driver {
-                Driver::File => Some(Box::new(FileStore::new(
-                    config.app.base_path.join(&config.session.files),
-                ))),
-                Driver::Array => Some(Box::new(ArrayStore::default())),
-                Driver::Cookie => None,
-            })
-            .as_deref()
+    pub(crate) fn from_config(config: &Config) -> Result<Self> {
+        let store: Option<Box<dyn ErasedStore>> = match &config.session.driver {
+            Driver::File => Some(Box::new(FileStore::new(
+                config.app.base_path.join(&config.session.files),
+            ))),
+            Driver::Array => Some(Box::new(ArrayStore::default())),
+            Driver::Cookie => None,
+            Driver::Custom(name) => {
+                return Err(anyhow::anyhow!("The session driver `{name}` is not registered").into());
+            }
+        };
+
+        Ok(Self::from_store(store))
+    }
+
+    fn store(&self, config: &Config) -> Result<Option<&dyn ErasedStore>> {
+        if self.store.get().is_none() {
+            let configured = Self::from_config(config)?;
+            let _ = self.store.set(configured.store.into_inner().unwrap());
+        }
+
+        Ok(self.store.get().unwrap().as_deref())
     }
 }
 
@@ -82,7 +98,7 @@ impl Middleware for StartSession {
         let config = &shared.session;
         let secure = shared.app.url.starts_with("https://");
         let lifetime = config.lifetime;
-        let store = self.store(&shared);
+        let store = self.store(&shared)?;
         let incoming = request.cookie(&config.cookie);
 
         let session = match store {

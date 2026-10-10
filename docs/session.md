@@ -175,7 +175,37 @@ impl SessionStore for RedisStore {
 
 Stores that expire data themselves, like Redis, don't need to clean up expired sessions. Stores that don't, like files, also implement `collect_garbage`, which Laravel Omega calls now and then, as the session's `lottery` setting decides.
 
-Then, tell `StartSession` to use your store:
+Register a named factory, then select it with `SESSION_DRIVER=redis`:
+
+```rust
+.with_sessions(|sessions, _| {
+    sessions.extend("redis", |config| {
+        RedisStore::from_config(config)
+    });
+})
+```
+
+The factory returns `laravel::Result<RedisStore>` and receives the final application configuration, including package config sections. Factories are synchronous: construct a store or lazy connection pool here, and perform asynchronous storage operations in `SessionStore`. Only the selected factory runs, once during application creation, and the resulting store is shared by requests. An unregistered driver or a factory error stops startup.
+
+Packages register drivers through their service provider's `sessions` hook:
+
+```rust
+use laravel::config::Config;
+use laravel::foundation::ServiceProvider;
+use laravel::session::Drivers;
+
+pub struct RedisSessionProvider;
+
+impl ServiceProvider for RedisSessionProvider {
+    fn sessions(&self, sessions: &mut Drivers, _: &Config) {
+        sessions.extend("redis", RedisStore::from_config);
+    }
+}
+```
+
+Names are case-insensitive. Later registrations replace earlier ones, including built-in drivers; the application's `with_sessions` callbacks run after every provider's `sessions` hook. To select a custom driver in Rust rather than the environment, use `Driver::Custom("redis".to_owned())` or `"redis".parse::<Driver>()?`. `Driver` is cloneable, but no longer `Copy` because it owns custom names.
+
+You can also tell `StartSession` to use a store directly, overriding the selected store:
 
 ```rust
 use laravel::session::StartSession;

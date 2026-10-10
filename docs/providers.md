@@ -10,6 +10,7 @@
     - [The Logging Method](#the-logging-method)
     - [The Exceptions Method](#the-exceptions-method)
     - [The Events Method](#the-events-method)
+    - [The Sessions Method](#the-sessions-method)
     - [The Commands Method](#the-commands-method)
 - [Registering Providers](#registering-providers)
 - [Your Application Doesn't Need One](#your-application-doesnt-need-one)
@@ -98,6 +99,11 @@ fn middleware(&self, middleware: &mut MiddlewareConfig, config: &Config) {
 ```
 
 Your application's own `with_middleware` runs after every provider's `middleware`, so it can remove anything a package added.
+
+<a name="the-sessions-method"></a>
+### The Sessions Method
+
+The `sessions` hook registers named [session driver factories](session.md#session-stores-of-your-own) with the final configuration. The application's `with_sessions` callbacks run after every provider, so they can replace package defaults. Only the selected factory runs, once during application creation, before middleware configuration; an unregistered driver or factory error stops startup.
 
 <a name="the-views-method"></a>
 ### The Views Method
@@ -202,6 +208,7 @@ PHP Laravel applications start with an `AppServiceProvider`. Laravel Omega appli
 | `exceptions` | `with_exceptions` |
 | `commands` | `with_commands` |
 | `events` | `with_events` |
+| `sessions` | `with_sessions` |
 
 ```rust
 Application::configure()
@@ -227,12 +234,13 @@ Providers run in the order they're added, one hook at a time:
 1. Every provider's `config` sets its defaults, then the application's `with_config` runs.
 2. Every provider's `events`, then automatic listener discovery in the `app` crate, then the application's `with_events`, with the final configuration.
 3. Every provider's `register`, then the application's `with_services`.
-4. Every provider's `middleware`, then the application's `with_middleware`.
-5. Every provider's `routes`, then the application's `with_routing`.
-6. Every provider's `views`, then the application's `with_views`.
-7. Every provider's `logging`, then the application's `with_logging`.
-8. Every provider's `exceptions`, then the application's `with_exceptions`.
-9. Every provider's `commands`, then the application's `with_commands`.
-10. When the application boots: every service is built, then every provider's `boot` runs, then the application's `booted` callbacks.
+4. Every provider's `sessions`, then the application's `with_sessions`, then the selected session factory builds its store.
+5. Every provider's `middleware`, then the application's `with_middleware`.
+6. Every provider's `routes`, then the application's `with_routing`.
+7. Every provider's `views`, then the application's `with_views`.
+8. Every provider's `logging`, then the application's `with_logging`.
+9. Every provider's `exceptions`, then the application's `with_exceptions`.
+10. Every provider's `commands`, then the application's `with_commands`.
+11. When the application boots: every service is built, then every provider's `boot` runs, then the application's `booted` callbacks.
 
 The [example package](../../omega-package/README.md) shows configuration, services, routes, middleware and embedded views in use, with tests from outside the framework. See [Package Development](packages.md) for the full set of hooks.

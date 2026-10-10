@@ -261,6 +261,120 @@ async fn sessions_can_be_kept_in_a_store_of_the_apps_own() {
     assert_eq!(store.writes.load(Ordering::SeqCst), 2);
 }
 
+struct SessionProvider(CountingStore);
+
+impl laravel::foundation::ServiceProvider for SessionProvider {
+    fn sessions(&self, sessions: &mut laravel::session::Drivers, _: &Config) {
+        let store = self.0.clone();
+        sessions.extend("Package", move |config| {
+            assert_eq!(config.session.lifetime, Duration::from_secs(90));
+            Ok(store)
+        });
+        sessions.extend("unused", |_| -> laravel::Result<ArrayStore> {
+            Err(anyhow::anyhow!("an unselected factory must not run").into())
+        });
+    }
+}
+
+#[rstest]
+#[case::package(false)]
+#[case::application_override(true)]
+#[tokio::test]
+async fn named_session_drivers_can_be_registered_by_packages(#[case] override_package: bool) {
+    let package = CountingStore::default();
+    let application = CountingStore::default();
+    let mut builder = Application::configure()
+        .with_env(Env::from_iter([("SESSION_DRIVER", "PACKAGE")]))
+        .with_config(|config, _| {
+            config.app.key = Some(key());
+            config.session.lifetime = Duration::from_secs(90);
+        })
+        .with_providers(|providers| {
+            providers.add(SessionProvider(package.clone()));
+        })
+        .with_routing(|routing, _| {
+            routing.web(routes);
+        });
+
+    if override_package {
+        let store = application.clone();
+        builder = builder.with_sessions(move |sessions, _| {
+            sessions.extend("package", move |config| {
+                assert_eq!(config.session.lifetime, Duration::from_secs(90));
+                Ok(store)
+            });
+        });
+    }
+
+    let app = builder.create();
+    let first = remember_taylor(&app).await;
+    app.get("/show")
+        .with_cookies_from(&first)
+        .await
+        .assert_json(json!({ "name": "Taylor", "status": "Saved!" }));
+    app.get("/show")
+        .with_cookies_from(&first)
+        .await
+        .assert_json(json!({ "name": "Taylor", "status": null }));
+
+    assert_eq!(
+        package.writes.load(Ordering::SeqCst),
+        if override_package { 0 } else { 3 }
+    );
+    assert_eq!(
+        application.writes.load(Ordering::SeqCst),
+        if override_package { 3 } else { 0 }
+    );
+}
+
+#[test]
+fn session_driver_errors_stop_startup() {
+    let error = Application::configure()
+        .with_env(Env::from_iter([("SESSION_DRIVER", "missing")]))
+        .try_create()
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("The session driver `missing` is not registered")
+    );
+
+    let error = Application::configure()
+        .with_env(Env::from_iter([("SESSION_DRIVER", "broken")]))
+        .with_sessions(|sessions, _| {
+            sessions.extend("broken", |_| -> laravel::Result<ArrayStore> {
+                Err(anyhow::anyhow!("session connection failed").into())
+            });
+        })
+        .try_create()
+        .unwrap_err();
+    assert!(error.to_string().contains("session connection failed"));
+}
+
+#[tokio::test]
+async fn named_factories_can_replace_builtin_session_drivers() {
+    let store = CountingStore::default();
+    let app = Application::configure()
+        .with_env(Env::from_iter([("SESSION_DRIVER", "array")]))
+        .with_config(|config, _| config.app.key = Some(key()))
+        .with_sessions({
+            let store = store.clone();
+            move |sessions, _| {
+                sessions.extend("ARRAY", |_| Ok(store));
+            }
+        })
+        .with_routing(|routing, _| {
+            routing.web(routes);
+        })
+        .create();
+    let first = remember_taylor(&app).await;
+    app.get("/show")
+        .with_cookies_from(&first)
+        .await
+        .assert_json(json!({ "name": "Taylor", "status": "Saved!" }));
+    assert_eq!(store.writes.load(Ordering::SeqCst), 2);
+}
+
 #[rstest]
 #[case::array(Driver::Array)]
 #[case::cookie(Driver::Cookie)]

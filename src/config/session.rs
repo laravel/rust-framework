@@ -139,8 +139,15 @@ impl Lottery {
 
 /// Where session data is kept.
 ///
-/// The default is the cookie, which needs no server-side storage.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// The default is the cookie, which needs no storage. Custom names select
+/// stores registered through [`Drivers`](crate::session::Drivers).
+///
+/// ```
+/// use laravel::config::session::Driver;
+/// assert_eq!("redis".parse::<Driver>()?, Driver::Custom("redis".to_owned()));
+/// # Ok::<(), laravel::config::UnknownValue>(())
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Driver {
     /// In files, under [`Session::files`].
     File,
@@ -149,6 +156,8 @@ pub enum Driver {
     Cookie,
     /// In memory, for tests: lost when the process exits.
     Array,
+    /// In a store registered by an application or package.
+    Custom(String),
 }
 
 impl FromStr for Driver {
@@ -159,7 +168,8 @@ impl FromStr for Driver {
             "file" => Ok(Self::File),
             "cookie" => Ok(Self::Cookie),
             "array" => Ok(Self::Array),
-            _ => Err(UnknownValue::new(value, "file, cookie, array")),
+            "" => Err(UnknownValue::new(value, "a session driver name")),
+            name => Ok(Self::Custom(name.to_owned())),
         }
     }
 }
@@ -225,11 +235,9 @@ mod tests {
     }
 
     #[test]
-    fn unknown_drivers_list_the_known_ones() {
-        assert_eq!(
-            "redis".parse::<Driver>().unwrap_err().to_string(),
-            "`redis` isn't one of: file, cookie, array"
-        );
+    fn custom_drivers_parse_case_insensitively() {
+        assert_eq!("Redis".parse::<Driver>(), Ok(Driver::Custom("redis".to_owned())));
+        assert!("".parse::<Driver>().is_err());
     }
 
     #[test]
