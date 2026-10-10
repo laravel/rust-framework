@@ -106,8 +106,7 @@ impl FromStr for Minutes {
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         let minutes: u64 = value.parse().map_err(|error: ParseIntError| error.to_string())?;
 
-        // Far more minutes than anyone means, and a `Duration` can't hold
-        // `u64::MAX` of them.
+        // Converting minutes to seconds can exceed the range of a `Duration`...
         u64::checked_mul(minutes, 60)
             .map(|seconds| Self(Duration::from_secs(seconds)))
             .ok_or_else(|| "it's too many minutes".to_owned())
@@ -140,8 +139,7 @@ impl Lottery {
 
 /// Where session data is kept.
 ///
-/// The default is the cookie, which needs no storage. PHP Laravel's is its
-/// database driver, which Laravel Omega doesn't have yet.
+/// The default is the cookie, which needs no server-side storage.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Driver {
     /// In files, under [`Session::files`].

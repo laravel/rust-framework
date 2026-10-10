@@ -119,7 +119,7 @@ pub trait Command: clap::Parser + Send + 'static {
     ///         let stop = Arc::clone(&stopping);
     ///         self.trap(Signal::Interrupt, move |_| stop.store(true, Ordering::Relaxed))?;
     ///         while !stopping.load(Ordering::Relaxed) {
-    ///             // Finish each item before checking whether to stop.
+    ///             // Finish each item before checking whether to stop...
     ///             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     ///         }
     ///         Ok(())
@@ -400,8 +400,7 @@ fn render_parse_error(
         return Ok(code);
     }
 
-    // Help exits parsing before matches are returned. Reparse without display
-    // actions to honor output flags as well.
+    // Reparse without display actions so help and version output honor verbosity flags...
     if let Ok(matches) = without_display_actions(with_local_verbosity(definition.clone()))
         .ignore_errors(true)
         .try_get_matches_from(arguments)
@@ -451,8 +450,7 @@ fn is_reserved_verbosity_option(argument: &clap::Arg) -> bool {
 }
 
 fn with_local_verbosity(mut command: clap::Command) -> clap::Command {
-    // Clap propagates a global counter's last value rather than adding counts
-    // across subcommands. Give each command a local copy for parsing instead.
+    // Local counters let us sum verbosity across subcommands instead of propagating only the last count...
     command = if command.get_arguments().any(|arg| arg.get_id() == "verbose") {
         command.mut_arg("verbose", |arg| arg.global(false))
     } else {

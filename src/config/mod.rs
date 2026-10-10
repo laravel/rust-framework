@@ -1,9 +1,7 @@
 //! Configuration: typed sections read from the environment.
 //!
-//! Each section's [`Default`] is close to PHP Laravel's defaults (the "Coming
-//! From PHP Laravel" guide lists where they differ), and its `from_env`
-//! reads its variables from an [`Env`] over them. Applications override
-//! what they need in their own config files, which are plain functions:
+//! Each section's `from_env` overlays variables from an [`Env`] on its [`Default`].
+//! Applications override what they need in their own config files, which are plain functions:
 //!
 //! ```
 //! use laravel::config::session::{Driver, Session};
@@ -50,8 +48,8 @@ pub use self::server::Server;
 pub use self::session::Session;
 pub use self::unknown_value::UnknownValue;
 
-/// The application's configuration, from anywhere in the application: PHP
-/// Laravel's `config()`, with fields for its keys, so a typo doesn't compile.
+/// The application's configuration, from anywhere in the application,
+/// with typed fields for its keys, so a typo doesn't compile.
 ///
 /// ```no_run
 /// let name = &laravel::config().app.name;

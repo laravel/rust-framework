@@ -7,7 +7,7 @@ use std::path::Path;
 /// The variables a `.env` file's contents set, in order, as dotenvy reads
 /// them: quotes, `export` prefixes and a leading byte order mark included.
 pub(crate) fn parse(contents: &str) -> Result<Vec<(String, String)>, dotenvy::Error> {
-    // dotenvy only skips the byte order mark when loading, not when iterating.
+    // dotenvy only skips the byte order mark when loading, not when iterating...
     let contents = contents.strip_prefix('\u{feff}').unwrap_or(contents);
 
     dotenvy::from_read_iter(contents.as_bytes()).collect()

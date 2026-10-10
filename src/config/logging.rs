@@ -19,7 +19,7 @@ use super::{Env, UnknownValue};
 /// | `path` | | `storage/logs` |
 /// | `days` | `LOG_DAILY_DAYS` | `14` |
 ///
-/// Lines are written to every channel, like PHP Laravel's `stack`. A channel
+/// Lines are written to every channel. A channel
 /// may have a level and format of its own:
 ///
 /// ```
@@ -128,8 +128,7 @@ impl FromStr for LogLevel {
     fn from_str(filter: &str) -> Result<Self, Self::Err> {
         const LEVELS: [&str; 6] = ["trace", "debug", "info", "warn", "error", "off"];
 
-        // PHP Laravel's levels are Monolog's, so a `.env` brought from PHP
-        // Laravel may name one `tracing` doesn't have.
+        // Map conventional severity names to the levels supported by `tracing`...
         let filter = match filter.to_ascii_lowercase().as_str() {
             "notice" => "info",
             "warning" => "warn",

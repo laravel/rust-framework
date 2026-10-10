@@ -14,7 +14,7 @@
 //!
 //! The application adds values of its own with [`add`], such as the user a
 //! request is for, and every log line written in the context carries
-//! them, as with PHP Laravel's `Context` facade.
+//! them.
 
 mod body;
 mod once;
@@ -158,8 +158,7 @@ impl Context {
     /// service that was never registered, it's a mistake in the code.
     #[track_caller]
     pub(crate) fn expect(helper: &str) -> Self {
-        // Not `unwrap_or_else`: a panic in a closure reports the closure's
-        // location, not the caller's.
+        // Avoid `unwrap_or_else` so panics report the caller's location...
         let Some(context) = Self::current() else {
             panic!(
                 "`{helper}` can only be used inside the application: while it handles a request, \
@@ -271,8 +270,7 @@ impl Context {
 
     /// Share data with every view rendered in this context.
     pub(crate) fn share_with_views(&self, name: &str, value: impl Serialize) {
-        // Serialized before locking, since a value's `Serialize` may share
-        // data itself.
+        // Serialize before locking because serialization may share data itself...
         let value = serde_json::to_value(value);
 
         let mut data = self.0.view_data.lock().unwrap_or_else(PoisonError::into_inner);

@@ -55,8 +55,7 @@ impl Cookie {
         self
     }
 
-    /// Keep the cookie for 400 days, as long as browsers allow, like PHP
-    /// Laravel's `Cookie::forever`.
+    /// Keep the cookie for 400 days, as long as browsers allow.
     pub fn forever(mut self) -> Self {
         self.0.set_max_age(Duration::days(400));
         self

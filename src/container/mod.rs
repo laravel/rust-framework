@@ -334,8 +334,7 @@ impl Resolver {
                 None => "the application".to_owned(),
             };
 
-            // Only one caller constructs a service at a time, so it's gone
-            // only when an earlier attempt failed or was cancelled.
+            // A missing source means an earlier construction attempt failed or was cancelled...
             let source = slot.source.lock().unwrap_or_else(PoisonError::into_inner).take();
             let Some(source) = source else {
                 return Err(boot_error(format!(
@@ -486,8 +485,8 @@ impl fmt::Debug for Container {
 /// The application's services, once booted, shared with every request.
 pub(crate) type Services = TypeMap;
 
-/// A service from the container, from anywhere a request is handled:
-/// PHP Laravel's `app()` helper. Handlers usually take an [`Inject`] argument
+/// A service from the container, from anywhere a request is handled.
+/// Handlers usually take an [`Inject`] argument
 /// instead, but helpers, such as the closures given to
 /// [`once`](crate::once), have none.
 ///

@@ -43,7 +43,7 @@ pub struct App {
     pub cipher: Cipher,
     /// Query parameters every [signed URL](crate::url::signed_route) may have
     /// added or changed, such as the `utm_source` an email service adds to
-    /// links. PHP Laravel's `ValidateSignature::except()`.
+    /// links.
     pub signed_url_ignore: Vec<String>,
     /// The application's root directory, which its `public`, `storage`
     /// and `resources` directories, and relative paths given to
@@ -51,7 +51,7 @@ pub struct App {
     /// isn't started from its root, such as by a process manager.
     pub base_path: PathBuf,
     /// Whether the application runs on [Laravel Cloud](https://cloud.laravel.com),
-    /// which sets `LARAVEL_CLOUD=1`: PHP Laravel's `laravel_cloud()`. Its
+    /// which sets `LARAVEL_CLOUD=1`. Its
     /// load balancers are trusted as proxies unless the application says
     /// which to trust.
     pub laravel_cloud: bool,
@@ -171,8 +171,7 @@ impl Environment {
     }
 }
 
-/// Any name is an environment: the known ones by name, as PHP Laravel compares
-/// them, and the rest as [`Environment::Other`].
+/// Parse known environment names, preserving other names as [`Environment::Other`].
 impl FromStr for Environment {
     type Err = Infallible;
 

@@ -536,7 +536,7 @@ fn interact<T>(
     mut default: Option<T>,
     options: &Options<T>,
 ) -> Result<T, PromptError> {
-    // Cliclack restores the cursor on normal returns; callbacks can also unwind.
+    // Cliclack restores the cursor on normal returns; callbacks can also unwind...
     let _cursor = PromptCursor(console::Term::stderr());
 
     loop {
@@ -549,7 +549,7 @@ fn interact<T>(
         })?;
         let answer = input.normalize(answer);
 
-        // Text and password validation runs before Cliclack accepts the submission.
+        // Text and password validation runs before Cliclack accepts the submission...
         if matches!(input.kind(), ExpectedKind::Text | ExpectedKind::Password) {
             return Ok(answer);
         }

@@ -103,7 +103,7 @@ impl ProgressUpdate {
             (presentation.message.clone(), presentation.hint.clone())
         };
         if let Some(display) = &self.state.display {
-            // Hints are literal template text; braces must not become indicatif fields.
+            // Hints are literal template text; braces must not become indicatif fields...
             let mut template = match self.state.length {
                 Some(_) => ProgressTheme.default_progress_template(),
                 None => ProgressTheme.default_spinner_template(),

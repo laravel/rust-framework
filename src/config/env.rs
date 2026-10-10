@@ -47,7 +47,7 @@ impl Env {
     /// reported by [`Env::validate`].
     ///
     /// [`Application::run`](crate::Application::run) loads `.env` into the
-    /// process's environment too, as PHP Laravel does, so libraries that
+    /// process's environment too, so libraries that
     /// read it directly see it. Reading it here doesn't, so applications
     /// created in tests leave the environment they share alone.
     pub fn from_process() -> Self {
@@ -59,7 +59,7 @@ impl Env {
             .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
             .collect();
 
-        // A missing `.env` is fine: the environment may be configured directly.
+        // A missing `.env` is fine: the environment may be configured directly...
         match super::dotenv::read(dotenv) {
             Ok(Some(dotenv)) => {
                 for (key, value) in dotenv.vars {
@@ -87,7 +87,7 @@ impl Env {
     /// let lifetime: u64 = env.get("SESSION_LIFETIME").unwrap_or(120);
     /// ```
     ///
-    /// As in PHP Laravel, `null` and `empty` (or `(null)` and `(empty)`)
+    /// `null` and `empty` (or `(null)` and `(empty)`)
     /// are as good as no value, so `SESSION_DOMAIN=null` is no domain.
     ///
     /// Booleans accept `true` and `false` in any case, `1`, `on` and `yes`,
@@ -130,7 +130,7 @@ impl Env {
     fn record(&self, key: &str, message: String) {
         let mut problems = self.problems.lock().unwrap_or_else(PoisonError::into_inner);
 
-        // Sections and config files often read the same variable.
+        // Sections and config files often read the same variable...
         if !problems.iter().any(|problem| problem.key == key) {
             problems.push(Problem {
                 key: key.to_owned(),
@@ -199,8 +199,7 @@ fn boolean(value: &str) -> Option<&'static str> {
     }
 }
 
-/// Whether a value is as good as none: empty, or one of the words PHP
-/// Laravel's `env()` reads as null or an empty string.
+/// Whether a value is blank: empty, `null`, `(null)`, `empty`, or `(empty)`, ignoring case.
 fn is_blank(value: &str) -> bool {
     value.is_empty()
         || ["null", "(null)", "empty", "(empty)"]

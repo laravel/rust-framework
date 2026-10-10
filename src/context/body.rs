@@ -54,8 +54,7 @@ impl HttpBody for InContext {
                 .sync_scope(|| Pin::new(&mut this.body).poll_frame(cx))
         };
 
-        // Only a body that's waiting is cut off: one that's ready, such as
-        // the response that says the request was cut off, is sent.
+        // Cut off only pending bodies so ready responses, including shutdown errors, can still be sent...
         if frame.is_pending() && this.cut_off.as_mut().poll(cx).is_ready() {
             return Poll::Ready(Some(Err(axum::Error::new(
                 "the server stopped before the response was sent",
@@ -190,7 +189,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
             app.cut_off_requests();
         };
-        // Straight to the router: the test client fails on a broken body.
+        // Straight to the router: the test client fails on a broken body...
         let request = http::Request::get("/api/slow-body")
             .header("host", "localhost")
             .body(Body::empty())

@@ -75,7 +75,7 @@ impl EncryptCookies {
             })
             .collect();
 
-        // Encoded again, so a decrypted `;` can't split a value in two.
+        // Encode again so a decrypted `;` can't split a value in two...
         let header = cookies
             .iter()
             .map(|(name, value)| {
@@ -115,9 +115,7 @@ impl EncryptCookies {
         let cookies: Vec<HeaderValue> = cookies.collect();
 
         for value in cookies {
-            // A cookie that can't be parsed can't be encrypted, and may not
-            // be one of the exceptions, so it's dropped: sending it as it is
-            // could leak a value meant to be encrypted.
+            // Drop unparseable cookies because sending them unchanged could leak a value requiring encryption...
             let Some(mut cookie) = parse_set_cookie(&value) else {
                 tracing::error!(header = ?value, "a cookie that can't be parsed wasn't sent");
                 continue;
@@ -156,8 +154,7 @@ impl Middleware for EncryptCookies {
         let mut response = next.run(request).await;
         self.encrypt(response.headers_mut(), &encrypter)?;
 
-        // Middleware outside this layer can still attach cookies to this
-        // response. Keep its policy so those cookies are encrypted once.
+        // Keep the policy so cookies attached by outer middleware are also encrypted once...
         response.extensions_mut().insert(CookieEncryption {
             middleware: self.clone(),
             encrypter,
@@ -294,7 +291,7 @@ pub(crate) fn parse(headers: &HeaderMap) -> impl Iterator<Item = ::cookie::Cooki
         .map(::cookie::Cookie::into_owned)
 }
 
-/// The prefix binding a cookie's value to its name: PHP Laravel's `CookieValuePrefix`.
+/// The prefix binding a cookie's value to its name.
 pub(crate) fn prefix(name: &str, key: &[u8]) -> String {
     let mut mac = <Hmac<Sha1> as KeyInit>::new_from_slice(key).expect("HMAC accepts keys of any size");
     mac.update(name.as_bytes());

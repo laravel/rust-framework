@@ -20,7 +20,7 @@ pub use update::ProgressUpdate;
 /// # async fn example(console: &mut laravel::console::Console) -> laravel::Result<()> {
 /// let mut progress = console.progress(3, "Importing records...")?;
 /// for _ in 0..3 {
-///     // Import a record here.
+///     // Import a record here...
 ///     progress.advance(1);
 /// }
 /// progress.finish("Imported three records.")?;
@@ -79,7 +79,7 @@ impl Console {
     /// ```no_run
     /// # async fn example(console: &mut laravel::console::Console) -> laravel::Result<()> {
     /// let spinner = console.spinner("Connecting...")?;
-    /// // Connect to the service here.
+    /// // Connect to the service here...
     /// spinner.finish("Connected.")?;
     /// # Ok(()) }
     /// ```
@@ -300,7 +300,7 @@ impl<'a> Progress<'a> {
             _ => ("Failed", End::Failed),
         };
 
-        // Keep the operation's original error even if its final message cannot be written.
+        // Keep the operation's original error even if its final message cannot be written...
         let _ = self.end(&format!("{label}: {message}"), end);
     }
 
@@ -493,8 +493,7 @@ impl<'a> ProgressGroup<'a> {
                 }
                 1 => {
                     display.cancel();
-                    // Cliclack's cancellation footer has fixed text; replace it
-                    // with the caller's message after the animation has stopped.
+                    // Replace Cliclack's fixed cancellation footer after stopping the animation...
                     if display.length() > 0 {
                         terminal.clear_last_lines(1)?;
                     }
@@ -502,7 +501,7 @@ impl<'a> ProgressGroup<'a> {
                 }
                 _ => {
                     display.error(message);
-                    // With no child bars, Cliclack doesn't render a footer.
+                    // With no child bars, Cliclack doesn't render a footer...
                     if display.length() == 0 {
                         cliclack::outro_cancel(message)?;
                     }

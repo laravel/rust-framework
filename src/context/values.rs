@@ -128,8 +128,7 @@ impl Context {
     }
 
     fn add_value(&self, key: &str, value: impl Serialize, hidden: bool) {
-        // Serialized before locking, since a value's `Serialize` may log,
-        // and logging reads the values.
+        // Serialize before locking because serialization may log and read these values...
         let value = match serde_json::to_value(value) {
             Ok(value) => value,
             Err(error) => {
@@ -146,8 +145,7 @@ impl Context {
     }
 
     fn value<T: DeserializeOwned>(&self, key: &str, hidden: bool) -> Option<T> {
-        // Deserialized from a snapshot, outside the lock, as `add_value`
-        // serializes.
+        // Deserialize from a snapshot outside the lock so deserialization can reenter...
         let snapshot = self.values();
         let values = if hidden { &snapshot.hidden } else { &snapshot.logged };
 

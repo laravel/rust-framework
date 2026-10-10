@@ -37,7 +37,7 @@ pub struct Cors {
     /// wildcard: `https://*.example.com`.
     pub origins: Allowed<HeaderValue>,
     /// Regular expressions for other origins allowed to call the
-    /// application, PHP Laravel's `allowed_origins_patterns`.
+    /// application.
     pub origin_patterns: Vec<OriginPattern>,
     /// The methods they may use.
     pub methods: Allowed<Method>,
@@ -92,8 +92,7 @@ impl<T> Allowed<T> {
         S: TryInto<T> + fmt::Debug + Clone,
         S::Error: fmt::Debug,
     {
-        // A loop, not `map`: a panic in a closure reports the closure's
-        // location, not the caller's.
+        // Avoid a closure so panics report the caller's location...
         let mut allowed = Vec::new();
         for value in values {
             match value.clone().try_into() {
@@ -109,8 +108,7 @@ impl<T> Allowed<T> {
 /// `OriginPattern::new(r"https://(.+\.)?example\.com")`.
 ///
 /// It matches the whole origin, as if it began with `^` and ended with `$`.
-/// PHP Laravel's patterns match anywhere unless they say otherwise, so one
-/// for `example\.com` also allows `https://example.com.attacker.dev`.
+/// A pattern for `https://example\.com` won't allow `https://example.com.attacker.dev`.
 #[derive(Clone)]
 pub struct OriginPattern {
     pattern: String,

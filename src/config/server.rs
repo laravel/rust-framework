@@ -24,12 +24,12 @@ pub struct Server {
     /// told to stop. Keep it under your platform's own limit, such as
     /// Kubernetes' 30 second grace period.
     pub shutdown_timeout: Duration,
-    /// How many files one request may upload: PHP's `max_file_uploads`.
+    /// How many files one request may upload.
     /// The body limit caps their size, but not how many there are, and each
     /// is a temporary file. A request with more is a `413`.
     pub max_file_uploads: usize,
-    /// How many fields, other than files, one multipart form may send:
-    /// PHP's `max_input_vars`. A request with more is a `413`.
+    /// How many fields, other than files, one multipart form may send.
+    /// A request with more is a `413`.
     pub max_input_vars: usize,
 }
 

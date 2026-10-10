@@ -273,7 +273,7 @@ impl SignalScope {
             {
                 self.scripted.pop();
                 self.call(signal);
-                // Give work a chance to observe each notification before delivering another.
+                // Give work a chance to observe each notification before delivering another...
                 tokio::task::yield_now().await;
                 continue;
             }
@@ -374,8 +374,7 @@ mod unix {
                 entry.default.store(false, Ordering::SeqCst);
             } else {
                 let default = Arc::new(AtomicBool::new(false));
-                // Tokio retains OS handlers after its last receiver is dropped. Keep
-                // untrapped signals effective even between commands or runtimes.
+                // Tokio retains OS handlers, so restore untrapped signals between commands and runtimes...
                 signal_hook::flag::register_conditional_default(number, Arc::clone(&default))?;
                 entries.insert(
                     number,
@@ -471,7 +470,7 @@ mod tests {
             .create()
     }
 
-    // Real signals are confined to child processes, never the test runner.
+    // Real signals are confined to child processes, never the test runner...
     #[test]
     fn os_signal_child() {
         let Ok(case) = std::env::var("OMEGA_SIGNAL_CHILD") else {

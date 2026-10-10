@@ -87,7 +87,7 @@ impl Console {
     /// # fn example(console: &laravel::console::Console) {
     /// use laravel::console::Verbosity;
     /// if console.verbosity() == Verbosity::VeryVerbose {
-    ///     // This branch runs at -vv, but not at -vvv.
+    ///     // This branch runs at -vv, but not at -vvv...
     /// }
     /// # }
     /// ```

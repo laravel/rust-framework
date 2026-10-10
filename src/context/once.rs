@@ -66,7 +66,7 @@ where
 /// # pub struct Users;
 /// # impl Users { async fn find(&self, id: u64) -> Option<User> { None } }
 /// pub async fn find_user(id: u64) -> Option<User> {
-///     // Doesn't build: every `id` would get the first one's user.
+///     // Doesn't build: every `id` would get the first one's user...
 ///     laravel::once(move || async move { laravel::resolve::<Users>().find(id).await }).await
 /// }
 /// # fn main() { let _ = find_user(1); }
