@@ -3,13 +3,14 @@
 
 use std::path::{Path, PathBuf};
 
-use laravel::config::{Config, Env};
+use laravel::config::Env;
+use laravel::container::Registrar;
 use laravel::crypt::{Cipher, Encrypter};
 use laravel::foundation::ServiceProvider;
 use laravel::http::{Middleware, Next};
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
-use laravel::view::{Engine, Html, Template, ViewConfig, data, view};
+use laravel::view::{Engine, Html, Template, data, view};
 use laravel::{Application, Request, Response};
 
 use crate::support;
@@ -40,8 +41,8 @@ struct BillingServiceProvider {
 }
 
 impl ServiceProvider for BillingServiceProvider {
-    fn views(&self, views: &mut ViewConfig, _config: &Config) {
-        views.namespace("billing", &self.views).share("currency", "USD");
+    fn register(&self, app: &mut Registrar) {
+        app.views().namespace("billing", &self.views).share("currency", "USD");
     }
 }
 

@@ -3,21 +3,22 @@
 use std::path::Path;
 
 use super::{Application, ServiceProvider};
-use crate::config::Config;
 use crate::config::dotenv;
-use crate::console::{Commands, Console, clap};
+use crate::console::{Console, clap};
+use crate::container::Registrar;
 use crate::crypt::Encrypter;
 use crate::routing::RouteInfo;
 
 pub(super) struct ConsoleServiceProvider;
 
 impl ServiceProvider for ConsoleServiceProvider {
-    fn commands(&self, commands: &mut Commands, _: &Config) {
+    fn register(&self, app: &mut Registrar) {
+        let commands = app.commands();
         commands.add::<Serve>();
-        commands.add::<RouteList>();
-        commands.add::<KeyGenerate>();
-        commands.add::<List>();
-        commands.add::<Help>();
+        commands.add_unbooted::<RouteList>();
+        commands.add_unbooted::<KeyGenerate>();
+        commands.add_unbooted::<List>();
+        commands.add_unbooted::<Help>();
     }
 }
 

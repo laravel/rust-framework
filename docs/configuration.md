@@ -131,7 +131,7 @@ let name = &laravel::config().app.name;
 let lifetime = laravel::config().session.lifetime;
 ```
 
-Service providers participate in application setup and boot, where an application context is not guaranteed. They access configuration explicitly: in `register` and `boot`, through `app.config()`, and as an argument to their `routes` and `middleware` methods. Handlers and middleware run inside an application context, so they use `laravel::config()`.
+Service providers participate in application setup and boot, where an application context is not guaranteed. Their `config` hook receives `&mut Config` and `&Env`; `register` and `boot` read final configuration through `app.config()`. Subsystems are configured through the registrar's mutable builders inside `register`. Handlers and middleware run inside an application context, so they use `laravel::config()`.
 
 <a name="your-own-config-sections"></a>
 ## Your Own Config Sections

@@ -3,9 +3,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use laravel::Application;
-use laravel::config::{Config, Env};
-use laravel::container::Inject;
-use laravel::event::{self, Dispatcher, Event, listener};
+use laravel::config::Env;
+use laravel::container::{Inject, Registrar};
+use laravel::event::{self, Event, listener};
 use laravel::foundation::ServiceProvider;
 use laravel::testing::MakesHttpRequests;
 use tokio::sync::{Barrier, Notify};
@@ -76,12 +76,13 @@ async fn handlers_dispatch_to_functions_with_injected_services() {
 async fn providers_and_builder_hooks_see_final_config_and_preserve_order() {
     struct OrdersProvider(&'static str);
     impl ServiceProvider for OrdersProvider {
-        fn events(&self, events: &mut Dispatcher, config: &Config) {
-            assert!(config.app.debug);
+        fn register(&self, app: &mut Registrar) {
+            assert!(app.config().app.debug);
             let name = self.0;
-            events.listen(move |_: Event<Empty>, records: Inject<Records>| async move {
-                records.push(name);
-            });
+            app.events()
+                .listen(move |_: Event<Empty>, records: Inject<Records>| async move {
+                    records.push(name);
+                });
         }
     }
     let app = configure()

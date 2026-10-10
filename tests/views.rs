@@ -793,8 +793,8 @@ async fn minijinja_takes_filters_of_your_own() {
 struct Shouting;
 
 impl laravel::foundation::ServiceProvider for Shouting {
-    fn views(&self, views: &mut laravel::view::ViewConfig, _: &laravel::Config) {
-        views.minijinja(|environment| {
+    fn register(&self, app: &mut laravel::container::Registrar) {
+        app.views().minijinja(|environment| {
             environment.add_filter("shout", |text: &str| format!("{}!", text.to_uppercase()));
             environment.add_filter("whisper", |text: &str| text.to_lowercase());
         });

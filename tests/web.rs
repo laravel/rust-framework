@@ -278,9 +278,8 @@ impl laravel::foundation::ServiceProvider for SessionProvider {
                 writes: store.writes,
             })
         });
-    }
 
-    fn sessions(&self, sessions: &mut laravel::session::Drivers, _: &Config) {
+        let sessions = services.sessions();
         sessions.extend("Package", |app| async move { app.resolve::<CountingStore>().await });
         sessions.extend("unused", |_| async {
             Err::<ArrayStore, _>(anyhow::anyhow!("an unselected factory must not run").into())

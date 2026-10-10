@@ -43,40 +43,37 @@ Cargo adds up every crate's features, so a package that depends on `laravel` wit
 A service provider is the connection point between your package and Laravel Omega. Everything a package adds to an application goes through it:
 
 ```rust
-use laravel::exceptions::Exceptions;
 use laravel::prelude::*;
-use laravel::view::ViewConfig;
 
 pub struct InspireServiceProvider;
 
 impl ServiceProvider for InspireServiceProvider {
     fn config(&self, config: &mut Config, env: &Env) { /* ... */ }
-    fn register(&self, app: &mut Registrar) { /* ... */ }
+    fn register(&self, app: &mut Registrar) {
+        app.commands().add::<Install>();
+        app.routing().web(|route| {
+            route.get("/inspire", inspire);
+        });
+        app.views().namespace("inspire", laravel::embed!("resources/views"));
+    }
     fn boot(&self, app: &Container) -> laravel::Result<()> { /* ... */ Ok(()) }
-    fn sessions(&self, sessions: &mut laravel::session::Drivers, config: &Config) { /* ... */ }
-    fn routes(&self, routing: &mut Routing, config: &Config) { /* ... */ }
-    fn middleware(&self, middleware: &mut MiddlewareConfig, config: &Config) { /* ... */ }
-    fn views(&self, views: &mut ViewConfig, config: &Config) { /* ... */ }
-    fn logging(&self, logging: &mut LogLayers, config: &Config) { /* ... */ }
-    fn exceptions(&self, exceptions: &mut Exceptions, config: &Config) { /* ... */ }
-    fn commands(&self, commands: &mut laravel::console::Commands, config: &Config) { /* ... */ }
 }
 ```
 
-Every method is optional, so implement only the ones your package needs. The [service provider documentation](providers.md) covers each of them, and the order they run in.
+These three methods are optional, so implement only the ones your package needs. Combine the registration contributions below in a single `register` method. The [service provider documentation](providers.md) covers the builders and lifecycle order.
 
 <a name="commands"></a>
 ## Commands
 
-Packages can add [typed console commands](console.md#writing-commands) through the provider's `commands` hook:
+Packages can add [typed console commands](console.md#writing-commands) through `app.commands()` in `register`:
 
 ```rust
-fn commands(&self, commands: &mut laravel::console::Commands, _config: &Config) {
-    commands.add::<Install>();
+fn register(&self, app: &mut Registrar) {
+    app.commands().add::<Install>();
 }
 ```
 
-The hook receives final configuration. The application boots before a command runs, and `handle` can take `Inject<T>` services just like HTTP handlers. Applications can replace a package command through `with_commands` by registering the same name. No additional framework feature or direct clap dependency is required.
+Registration sees final configuration. Package commands boot the application before their handlers run, and `handle` can take `Inject<T>` services just like HTTP handlers. Parsing help, version and input errors does not boot services. Applications can replace a package command through `with_commands` by registering the same name. No additional framework feature or direct clap dependency is required.
 
 <a name="configuration"></a>
 ## Configuration
@@ -146,11 +143,11 @@ Applications then take your service as an `Inject<Quotes>` argument, change it i
 <a name="routes"></a>
 ## Routes
 
-Add routes in `routes`, to the `web` or `api` group:
+Add routes through `app.routing()` in `register`, to the `web` or `api` group:
 
 ```rust
-fn routes(&self, routing: &mut Routing, _config: &Config) {
-    routing.web(|route| {
+fn register(&self, app: &mut Registrar) {
+    app.routing().web(|route| {
         route.get("/inspire", inspire);
     });
 }
@@ -166,12 +163,12 @@ Make your handlers public. Since [routes are identified by their handlers](routi
 <a name="middleware"></a>
 ## Middleware
 
-Add middleware in `middleware`. It receives the final configuration, so a package can add only what's enabled, rather than checking on every request:
+Add middleware through `app.middleware()` in `register`. Final configuration lets a package add only what's enabled, rather than checking on every request:
 
 ```rust
-fn middleware(&self, middleware: &mut MiddlewareConfig, config: &Config) {
-    if config.section::<InspireConfig>().header {
-        middleware.web(|web| {
+fn register(&self, app: &mut Registrar) {
+    if app.config().section::<InspireConfig>().header {
+        app.middleware().web(|web| {
             web.append(AddInspiration);
         });
     }
@@ -185,11 +182,11 @@ The application's own `with_middleware` runs afterwards, so it can remove your m
 
 A PHP Laravel package's files are deployed with the application, in `vendor/`. A Rust binary is deployed without its dependencies' sources, so a package embeds its files in the binary instead, with `laravel::embed!`. It takes a directory relative to your package's `Cargo.toml`, and leaves out files whose names start with a dot.
 
-A package ships views of its own by embedding them and registering them under a namespace in `views`, like PHP Laravel's `loadViewsFrom`:
+A package ships views of its own by embedding them and registering them through `app.views()` in `register`, like PHP Laravel's `loadViewsFrom`:
 
 ```rust
-fn views(&self, views: &mut ViewConfig, config: &Config) {
-    views.namespace("inspire", laravel::embed!("resources/views"));
+fn register(&self, app: &mut Registrar) {
+    app.views().namespace("inspire", laravel::embed!("resources/views"));
 }
 ```
 
@@ -207,11 +204,11 @@ While you work on your package, debug mode reads its views from your package's d
 <a name="assets"></a>
 ## Assets
 
-A package's stylesheets, scripts and images are embedded the same way, and served by Laravel Omega at `/vendor/<namespace>/<path>`, where a PHP Laravel package would publish them. Register them in `routes`:
+A package's stylesheets, scripts and images are embedded the same way, and served by Laravel Omega at `/vendor/<namespace>/<path>`, where a PHP Laravel package would publish them. Register them through `app.routing()`:
 
 ```rust
-fn routes(&self, routing: &mut Routing, config: &Config) {
-    routing.assets("inspire", laravel::embed!("public"));
+fn register(&self, app: &mut Registrar) {
+    app.routing().assets("inspire", laravel::embed!("public"));
 }
 ```
 
@@ -260,8 +257,8 @@ The `base` matches the URL prefix where the package serves its files, so generat
 Register the built directory in your provider:
 
 ```rust
-fn routes(&self, routing: &mut Routing, _config: &Config) {
-    routing.assets("dashboard", laravel::embed!("dist"));
+fn register(&self, app: &mut Registrar) {
+    app.routing().assets("dashboard", laravel::embed!("dist"));
 }
 ```
 
@@ -296,12 +293,12 @@ Check that the output lists `dist/app.js`, `dist/style.css` if present, and ever
 <a name="logging"></a>
 ## Logging
 
-A package can send the application's logs somewhere of its own, such as an error tracker, by adding a `tracing` layer in `logging`. It receives the final configuration, so it can add the layer only when it's enabled:
+A package can send the application's logs somewhere of its own, such as an error tracker, through `app.logging()` in `register`. Final configuration lets it add the layer only when it's enabled:
 
 ```rust
-fn logging(&self, logging: &mut LogLayers, config: &Config) {
-    if config.section::<TelemetryConfig>().enabled {
-        logging.layer(telemetry_layer());
+fn register(&self, app: &mut Registrar) {
+    if app.config().section::<TelemetryConfig>().enabled {
+        app.logging().layer(telemetry_layer());
     }
 }
 ```
@@ -311,11 +308,11 @@ The layer receives events alongside the application's log channels, and the appl
 <a name="errors"></a>
 ## Errors
 
-A package configures how its own errors are reported and rendered in `exceptions`, which receives the same `Exceptions` an application's `with_exceptions` does. Give an error that isn't a failure its status, so applications don't have to:
+A package configures how its own errors are reported and rendered through `app.exceptions()` in `register`, using the same `Exceptions` builder as an application's `with_exceptions`. Give an error that isn't a failure its status, so applications don't have to:
 
 ```rust
-fn exceptions(&self, exceptions: &mut Exceptions, _config: &Config) {
-    exceptions.status::<CardDeclined>(402);
+fn register(&self, app: &mut Registrar) {
+    app.exceptions().status::<CardDeclined>(402);
 }
 ```
 

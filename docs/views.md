@@ -107,7 +107,7 @@ The data must serialize to a map, as a struct or `data!` does, so each field bec
 <a name="sharing-data-with-all-views"></a>
 ### Sharing Data With All Views
 
-To share data with every view your application renders, like PHP Laravel's `View::share`, share it in `with_views`, in `src/app.rs`, or in a service provider's `views` hook:
+To share data with every view your application renders, like PHP Laravel's `View::share`, share it in `with_views`, in `src/app.rs`, or through `app.views()` in a service provider's `register`:
 
 ```rust
 Application::configure()
@@ -191,11 +191,11 @@ In [debug mode](configuration.md), views are read every time they render, so a c
 <a name="views-from-packages"></a>
 ## Views From Packages
 
-A package embeds its views in the binary with `laravel::embed!`, and registers them under a namespace in its service provider's `views` hook, like PHP Laravel's `loadViewsFrom`:
+A package embeds its views in the binary with `laravel::embed!`, and registers them under a namespace through `app.views()` in its service provider's `register`, like PHP Laravel's `loadViewsFrom`:
 
 ```rust
-fn views(&self, views: &mut ViewConfig, config: &Config) {
-    views.namespace("billing", laravel::embed!("resources/views"));
+fn register(&self, app: &mut Registrar) {
+    app.views().namespace("billing", laravel::embed!("resources/views"));
 }
 ```
 
@@ -239,8 +239,8 @@ impl Engine for Tera {
 ```
 
 ```rust
-fn views(&self, views: &mut ViewConfig, config: &Config) {
-    views.engine("tera", Tera::new());
+fn register(&self, app: &mut Registrar) {
+    app.views().engine("tera", Tera::new());
 }
 ```
 
@@ -268,7 +268,7 @@ To drop MiniJinja entirely, turn off Laravel Omega's default features and keep t
 | `new HtmlString($html)` | `with_html("name", Html::raw(html))` |
 | `View::share('key', $value)` | `views.share("key", value)`, or `laravel::view::share(..)` for one request |
 | `View::exists('users.index')` | `laravel::view::exists("users.index")` |
-| `$this->loadViewsFrom(...)` | `views.namespace("billing", laravel::embed!("resources/views"))`, in a provider's `views` hook |
+| `$this->loadViewsFrom(...)` | `app.views().namespace("billing", laravel::embed!("resources/views"))`, in a provider's `register` |
 | `View::addExtension(...)` | `views.engine("ext", engine)` |
 | `assertViewIs`, `assertViewHas`, `assertViewMissing` | `assert_view_is`, `assert_view_has`, `assert_view_missing` |
 

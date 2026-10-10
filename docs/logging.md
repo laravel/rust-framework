@@ -267,12 +267,14 @@ That's all it takes to send your application's failures to Sentry: the [error ha
 <a name="from-packages"></a>
 ### From Packages
 
-[Service providers](providers.md) may add layers too, from their `logging` method, so a package can bring its own integration. It receives your configuration, so the package can decide whether to add its layer at all:
+[Service providers](providers.md) may add layers through `app.logging()` in `register`, so a package can bring its own integration. `app.config()` contains final configuration, so the package can decide whether to add its layer at all:
 
 ```rust
 impl ServiceProvider for TelemetryServiceProvider {
-    fn logging(&self, logging: &mut LogLayers, config: &Config) {
-        logging.layer(telemetry_layer());
+    fn register(&self, app: &mut Registrar) {
+        if app.config().section::<TelemetryConfig>().enabled {
+            app.logging().layer(telemetry_layer());
+        }
     }
 }
 ```

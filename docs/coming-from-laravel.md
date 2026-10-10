@@ -93,9 +93,9 @@ Event listeners are discovered automatically when a compiled function in the `ap
 
 Laravel 11 moved most of an application's setup into `bootstrap/app.php`, but kept `AppServiceProvider` for services. Laravel Omega uses `src/app.rs` for its services too, so a new application needs no providers of its own.
 
-Every service provider hook has a twin on the application builder, taking the same arguments: `register` is `with_services`, `boot` is `booted`, `routes` is `with_routing`, and so on. Your application always runs after every package's provider, in every phase, so it has the last word. Its config replaces packages' defaults, its services replace theirs, and its `booted` callbacks run once every provider has booted, just like PHP Laravel's. See [Your Application's Services](#your-applications-services) for both side by side.
+Providers have three hooks: `config`, `register` and `boot`. In `register`, the registrar exposes services and mutable subsystem builders such as `app.routing()` and `app.views()`. Applications use `with_services`, `with_routing`, `with_views` and the other builder callbacks instead. Provider config defaults precede application config overrides; all provider registrations precede application registration callbacks. Application `booted` callbacks run once every provider has booted, just like PHP Laravel's. See [Your Application's Services](#your-applications-services) for both side by side.
 
-Service providers are still how packages plug in. When a part of your application grows large, you may give it a provider of its own, such as a `BillingServiceProvider`, by moving its closures into the matching hooks, unchanged. See [Service Providers](providers.md#your-application-doesnt-need-one).
+Service providers are still how packages plug in. When a part of your application grows large, you may give it a provider of its own, such as a `BillingServiceProvider`, by grouping its setup in `register` and using the registrar's builders. See [Service Providers](providers.md#your-application-doesnt-need-one).
 
 <a name="mistakes-stop-the-application-from-starting"></a>
 ### Mistakes Stop the Application From Starting
@@ -348,7 +348,7 @@ See [HTTP Tests](testing.md).
 | `@csrf`, `csrf_token()` | `{{ csrf_field() }}` and `{{ csrf_token() }}` in a view; `laravel::session::csrf_token()` in Rust |
 | `View::share(...)` | `views.share(..)` in `with_views`, or `laravel::view::share(..)` for one request |
 | `$this->mergeConfigFrom(...)` | A package's config section, with its defaults; apps change a setting with `config.section_mut::<T>()` |
-| `$this->loadViewsFrom(...)` | `views.namespace("courier", laravel::embed!("resources/views"))`, in a provider's `views` hook |
+| `$this->loadViewsFrom(...)` | `app.views().namespace("courier", laravel::embed!("resources/views"))`, in a provider's `register` |
 | `$this->publishes([... => public_path('vendor/courier')])` | `routing.assets("courier", laravel::embed!("public"))`: served from the binary, nothing to publish |
 | `$this->get('/')->assertOk()` | `app.get("/").await.assert_ok()` |
 | `$this->withServerVariables(['REMOTE_ADDR' => '10.0.0.1'])` | `.with_ip([10, 0, 0, 1])` |

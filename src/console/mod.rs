@@ -95,7 +95,9 @@ pub use laravel_omega_macros::command;
 /// A typed command. Usually implemented by [`macro@command`].
 ///
 /// Its clap definition supplies the name, description, arguments and options.
-/// Every invocation boots the application and receives a fresh application context.
+/// Execution boots the application and receives a fresh application context.
+/// Argument errors and help do not boot. Framework inspection and key-generation
+/// commands also run without booting services.
 pub trait Command: clap::Parser + Send + 'static {
     /// Register a synchronous callback for one or more signals during this invocation.
     ///
@@ -250,6 +252,7 @@ type Run = for<'a> fn(clap::ArgMatches, &'a Application, &'a mut Console) -> Box
 struct Registered {
     definition: clap::Command,
     run: Run,
+    boot: bool,
 }
 
 /// Commands registered by providers and the application.
@@ -273,11 +276,20 @@ impl Commands {
     /// commands.add::<Inspire>();
     /// ```
     pub fn add<C: Command>(&mut self) -> &mut Self {
+        self.register::<C>(true)
+    }
+
+    pub(crate) fn add_unbooted<C: Command>(&mut self) -> &mut Self {
+        self.register::<C>(false)
+    }
+
+    fn register<C: Command>(&mut self, boot: bool) -> &mut Self {
         let definition = C::command();
         self.0.insert(
             definition.get_name().to_owned(),
             Registered {
                 definition,
+                boot,
                 run: |matches, app, console| {
                     Box::pin(async move {
                         let command = C::from_arg_matches(&matches)?;
@@ -378,6 +390,10 @@ impl Commands {
 
         let context = Context::expect("console command execution");
         context.set_console_definition(definition);
+
+        if registered.boot {
+            app.boot().await?;
+        }
 
         let (callbacks, signals) = signals::SignalScope::new(console.is_captured(), console.signals.clone());
         context.set_command_signals(callbacks);

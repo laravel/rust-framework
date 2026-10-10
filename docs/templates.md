@@ -353,7 +353,7 @@ Both take a date as your data serializes it, whichever library made it: a timest
 <a name="custom-filters-and-functions"></a>
 ### Custom Filters and Functions
 
-To add filters and functions of your own, configure MiniJinja with `minijinja`, in `with_views` or a service provider's `views` hook. Each is a Rust function or closure, whose arguments are converted from the template's values:
+To add filters and functions of your own, configure MiniJinja with `minijinja`, in `with_views` or through `app.views().minijinja(...)` in a service provider's `register`. Each is a Rust function or closure, whose arguments are converted from the template's values:
 
 ```rust
 Application::configure()
@@ -369,7 +369,7 @@ Application::configure()
 {{ order.total|money }} &copy; {{ year() }}
 ```
 
-Each call adds to the engine, so packages and your application add filters without replacing each other's. Your application's `with_views` runs after every provider's `views` hook, so its filters win when names collide.
+Each call adds to the engine, so packages and your application add filters without replacing each other's. Your application's `with_views` runs after every provider's `register`, so its filters win when names collide.
 
 Laravel Omega re-exports MiniJinja as `laravel::view::minijinja`, for its types, such as `Value`. The [`minijinja-contrib`](https://docs.rs/minijinja-contrib) crate has many more filters ready to add, such as `truncate` and `wordcount`.
 

@@ -427,8 +427,8 @@ mod tests {
     async fn app_discovery_runs_between_providers_and_builder_hooks_once_per_application() {
         struct PackageProvider;
         impl crate::foundation::ServiceProvider for PackageProvider {
-            fn events(&self, events: &mut Dispatcher, _: &crate::config::Config) {
-                events.listen(
+            fn register(&self, app: &mut crate::container::Registrar) {
+                app.events().listen(
                     |_: Event<ApplicationEvent>, registrations: Inject<Registrations>| async move {
                         registrations.0.lock().unwrap().push("provider");
                     },
@@ -465,8 +465,8 @@ mod tests {
     async fn dependency_records_only_activate_when_their_provider_discovers_them() {
         struct PackageProvider;
         impl crate::foundation::ServiceProvider for PackageProvider {
-            fn events(&self, events: &mut Dispatcher, _: &crate::config::Config) {
-                events.discover("example_package");
+            fn register(&self, app: &mut crate::container::Registrar) {
+                app.events().discover("example_package");
             }
         }
         for enabled in [false, true] {

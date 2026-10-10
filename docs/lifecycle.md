@@ -26,19 +26,20 @@ Your application begins in `src/app.rs`, with `Application::configure()`. Like P
 When the application is created, by `try_create()` in your `main` function or `create()` in your tests, Laravel Omega puts it together, in this order:
 
 1. **Configuration.** The environment and the working directory's `.env` file are read into an `Env` value. Every service provider sets its config defaults, then your config files run, so your application has the last word. If any environment variable was invalid, the application stops here, listing them all.
-2. **Events.** Every provider's `events` hook runs, tagged listeners in the `app` crate are discovered automatically, then your `with_events` callbacks run, with the final configuration.
-3. **Services.** Every service provider declares its services, then your `with_services` callbacks run. Services are built later.
-4. **Middleware and routes.** Every provider adds its middleware, then your `with_middleware` runs. Every provider adds its routes, then your `with_routing` runs. Both receive the final configuration.
-5. **Views, logging and exceptions.** Providers configure these systems, with the application's builder callbacks running last in each phase. The encryption key is checked before exception handling is configured.
-6. **Console commands.** Framework commands register first, followed by provider commands, then your `with_commands` callbacks. Command definitions are validated; conflicting names or aliases stop startup.
-7. **Routes are checked.** Two routes for the same method and URI, or paths that conflict, stop the application with a list of every problem.
+2. **Providers register.** Each provider's `register` runs in provider order with final configuration. Its `Registrar` declares services and exposes mutable builders for events, sessions, routing, middleware, views, logging, exceptions and commands. Services are not built yet.
+3. **Application overrides.** All application registration callbacks run after all providers, wherever their `with_*` calls appear in the builder. Tagged listeners in the `app` crate are discovered before `with_events`. Configuration overrides belong to the earlier configuration phase.
+4. **Definitions freeze.** `try_create` validates and freezes the service and subsystem definitions. Invalid command definitions or conflicting aliases, an unknown session driver, and conflicting routes stop creation. Registering the same command name replaces its earlier definition rather than causing a conflict.
 
 Because all of this happens when the application is created, it happens in every test, too. A mistake in your routes fails your test suite right away, never in the middle of a request.
 
 <a name="booting"></a>
 ### Booting
 
-Your services are built when the application boots: before any console invocation (including serving, help and listings), or on the first request a test sends. Entering `Application::scope` or resolving a service through the application also boots it. Each service is built once, in the order its dependencies need, then every provider's `boot` method runs, followed by the application's `booted` callbacks.
+Asynchronous boot builds every registered singleton once, in dependency order, then runs every provider's `boot` method in provider order, followed by the application's `booted` callbacks. Serving and ordinary commands boot before execution; the first test request, `Application::scope` and application service resolution also trigger boot.
+
+Console arguments are parsed before service boot. Help, parse errors and version output, and the framework implementations of `list`, `help`, `route:list` and `key:generate`, run without building services or running boot hooks. A package or application replacement of one of those commands still boots normally. Creation and definition validation still happen for these invocations.
+
+The eager container is intentional: services are ready for synchronous access after boot, and factory failures fail startup rather than a later request. Services can defer opening connections internally when needed; every registered singleton is still constructed during boot.
 
 Services are shared from construction onward: factories and boot hooks receive `Arc<T>` handles, and requests and command invocations access the same instances through `Inject<T>`. Configure settings inside factories; boot hooks receive `&Container` for validation and integration initialization. Each request or command gets a fresh context, while the application boots only once. A service that needs mutable state uses its own synchronization.
 

@@ -15,7 +15,8 @@ use crate::config::Config;
 pub(crate) struct ViewServiceProvider;
 
 impl crate::foundation::ServiceProvider for ViewServiceProvider {
-    fn views(&self, views: &mut ViewConfig, _: &Config) {
+    fn register(&self, app: &mut crate::container::Registrar) {
+        let views = app.views();
         #[cfg(feature = "minijinja")]
         views.engine("html", super::MiniJinja::new());
 
@@ -24,7 +25,7 @@ impl crate::foundation::ServiceProvider for ViewServiceProvider {
     }
 }
 
-/// Configures views, in a service provider's `views` hook or with
+/// Configures views, through a service provider's registrar or with
 /// [`with_views`](crate::foundation::ApplicationBuilder::with_views).
 ///
 /// ```

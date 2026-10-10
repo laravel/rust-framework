@@ -41,11 +41,13 @@ Services are identified by their type, so there are no string keys to keep in sy
 
 PHP Laravel's container lets you resolve anything at any time. Laravel Omega's works in three phases instead, and each phase gives you a different type, so a step that's wrong for its phase simply doesn't compile:
 
-1. **Register.** Your application and its providers declare services on a `Registrar`. Nothing is built yet, so nothing can be used yet.
+1. **Register.** Providers declare services on a `Registrar` with final configuration, then the application's `with_services` callbacks run. `try_create` validates and freezes definitions. Nothing is built yet, so nothing can be used yet.
 2. **Build.** When the application boots, every service is built once, in the order their dependencies need. A service's factory resolves what it needs from its `Resolver`.
 3. **Boot.** Providers, then your application, receive a read-only `Container` of built services to validate them and initialize integrations.
 
 Services are shared from construction onward. Factories and boot hooks resolve `Arc<T>` handles to the same instances handlers receive through `Inject<T>`. Services that need mutable state manage their own synchronization.
+
+The eager container is intentional: every registered singleton builds during asynchronous boot, making synchronous service access ready and catching factory failures at startup. Services may defer opening connections internally, but their factories still run at boot. Console help, parse errors, version output and the framework's `list`, `help`, `route:list` and `key:generate` implementations skip service boot; ordinary and replacement commands do not.
 
 <a name="registering-services"></a>
 ## Registering Services

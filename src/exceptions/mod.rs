@@ -31,8 +31,7 @@ type Responder = Arc<dyn Fn(Response, &Error, &Request) -> Response + Send + Syn
 
 /// How the application reports and renders errors, configured with
 /// [`ApplicationBuilder::with_exceptions`](crate::foundation::ApplicationBuilder::with_exceptions)
-/// and service providers'
-/// [`exceptions`](crate::foundation::ServiceProvider::exceptions).
+/// and service providers' [`Registrar::exceptions`](crate::container::Registrar::exceptions).
 ///
 /// Later registrations take precedence: the application's, which run after
 /// every provider's, replace a package's status or renderer for a type.

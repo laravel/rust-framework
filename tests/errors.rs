@@ -538,8 +538,8 @@ async fn errors_on_api_routes_render_as_json_whatever_the_client_accepts() {
 struct BillingProvider;
 
 impl ServiceProvider for BillingProvider {
-    fn exceptions(&self, exceptions: &mut Exceptions, _: &Config) {
-        exceptions
+    fn register(&self, app: &mut laravel::container::Registrar) {
+        app.exceptions()
             .status::<PaymentFailed>(409)
             .render(|_: &PaymentFailed, _request, status| Some((status, "The package's page")));
     }

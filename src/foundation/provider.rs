@@ -5,18 +5,13 @@ use std::any::type_name;
 use std::fmt;
 use std::sync::Arc;
 
-use super::{LogLayers, Routing};
 use crate::config::{Config, Env};
-use crate::console::Commands;
 use crate::container::{Container, Registrar};
 use crate::error::Result;
-use crate::exceptions::Exceptions;
-use crate::http::MiddlewareConfig;
-use crate::view::ViewConfig;
 
 /// Adds services, config, routes and middleware to an application: a
 /// package's entry point. An application needs none of its own: its
-/// builder has a twin for every hook, such as
+/// builder has callbacks for the same registrations, such as
 /// [`with_services`](super::ApplicationBuilder::with_services) and
 /// [`booted`](super::ApplicationBuilder::booted), which run after every
 /// provider's.
@@ -27,15 +22,15 @@ use crate::view::ViewConfig;
 ///
 /// 1. `config` sets the provider's config defaults;
 /// 2. the application's config files replace what they need;
-/// 3. registration hooks, including `register`, `routes`, `middleware` and
-///    `commands`, run with the final config.
+/// 3. `register` declares services, routes, views and other definitions with
+///    the final config, before the application's registration callbacks.
 ///
 /// When the application boots, services are built, then `boot` runs.
 ///
 /// ```
 /// use laravel::config::{Config, Env};
 /// use laravel::container::{Container, Inject, Registrar};
-/// use laravel::foundation::{Routing, ServiceProvider};
+/// use laravel::foundation::ServiceProvider;
 ///
 /// pub struct StripeConfig { key: String, webhooks: bool }
 /// pub struct Stripe { key: String }
@@ -54,11 +49,9 @@ use crate::view::ViewConfig;
 ///         app.singleton(|app| async move {
 ///             Ok(Stripe { key: app.config().section::<StripeConfig>().key.clone() })
 ///         });
-///     }
 ///
-///     fn routes(&self, routing: &mut Routing, config: &Config) {
-///         if config.section::<StripeConfig>().webhooks {
-///             routing.web(|route| {
+///         if app.config().section::<StripeConfig>().webhooks {
+///             app.routing().web(|route| {
 ///                 route.post("/stripe/webhook", webhook);
 ///             });
 ///         }
@@ -77,11 +70,10 @@ pub trait ServiceProvider: Send + Sync + 'static {
         let _ = (config, env);
     }
 
-    /// Declare services. The config is final, so it can decide which
-    /// services to register. Nothing is built yet, so services can't be
-    /// used here: factories resolve what they depend on. The application's
-    /// own services are registered after every provider's, so it can
-    /// replace them.
+    /// Declare services and configure the application's subsystem builders
+    /// through [`Registrar`]. Configuration is final; services aren't built
+    /// yet, so factories resolve dependencies rather than this hook.
+    /// Application callbacks run after every provider and can override registrations.
     fn register(&self, app: &mut Registrar) {
         let _ = app;
     }
@@ -97,125 +89,6 @@ pub trait ServiceProvider: Send + Sync + 'static {
     fn boot(&self, app: &Container) -> Result<()> {
         let _ = app;
         Ok(())
-    }
-
-    /// Register event listeners with the final configuration, before services build.
-    /// Tagged listeners in `app` are discovered after every provider's hook,
-    /// followed by the application's `with_events` hooks.
-    ///
-    /// ```
-    /// use laravel::{prelude::*, event::{Dispatcher, Event}};
-    /// struct OrderPlaced;
-    /// async fn record(_: Event<OrderPlaced>) {}
-    /// struct OrdersProvider;
-    /// impl ServiceProvider for OrdersProvider {
-    ///     fn events(&self, events: &mut Dispatcher, _: &Config) { events.listen(record); }
-    /// }
-    /// ```
-    fn events(&self, events: &mut crate::event::Dispatcher, config: &Config) {
-        let _ = (events, config);
-    }
-
-    /// Register named session stores with the final configuration.
-    /// The application's `with_sessions` hooks run after every provider's.
-    /// Only the selected factory runs, once during asynchronous application boot.
-    ///
-    /// ```
-    /// use laravel::{config::Config, foundation::ServiceProvider, session::{Drivers, ArrayStore}};
-    /// struct SessionsProvider;
-    /// impl ServiceProvider for SessionsProvider {
-    ///     fn register(&self, app: &mut laravel::container::Registrar) {
-    ///         app.singleton(|_| async { Ok(ArrayStore::default()) });
-    ///     }
-    ///     fn sessions(&self, sessions: &mut Drivers, _: &Config) {
-    ///         sessions.extend("memory", |app| async move { app.resolve::<ArrayStore>().await });
-    ///     }
-    /// }
-    /// ```
-    fn sessions(&self, sessions: &mut crate::session::Drivers, config: &Config) {
-        let _ = (sessions, config);
-    }
-
-    /// Add routes, to the `web` or `api` group or neither, as the
-    /// application's route files do. The config is final, so it can decide
-    /// which routes to add.
-    fn routes(&self, routing: &mut Routing, config: &Config) {
-        let _ = (routing, config);
-    }
-
-    /// Add middleware: global, or to the `web` and `api` groups. The
-    /// application's own middleware configuration runs after every
-    /// provider's, so it can remove what a provider added. The config is
-    /// final, so it can decide which middleware to add.
-    fn middleware(&self, middleware: &mut MiddlewareConfig, config: &Config) {
-        let _ = (middleware, config);
-    }
-
-    /// Report and render the package's errors: give its error types a
-    /// status, render them, or report them somewhere. The application's own
-    /// `with_exceptions` runs after every provider's, so its statuses and
-    /// renderers replace the package's.
-    ///
-    /// ```
-    /// use laravel::config::Config;
-    /// use laravel::exceptions::Exceptions;
-    /// use laravel::foundation::ServiceProvider;
-    /// # #[derive(Debug)] pub struct CardDeclined;
-    /// # impl std::fmt::Display for CardDeclined {
-    /// #     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("Your card was declined") }
-    /// # }
-    /// # impl std::error::Error for CardDeclined {}
-    ///
-    /// struct BillingServiceProvider;
-    ///
-    /// impl ServiceProvider for BillingServiceProvider {
-    ///     fn exceptions(&self, exceptions: &mut Exceptions, config: &Config) {
-    ///         exceptions.status::<CardDeclined>(402);
-    ///     }
-    /// }
-    /// ```
-    fn exceptions(&self, exceptions: &mut Exceptions, config: &Config) {
-        let _ = (exceptions, config);
-    }
-
-    /// Register the package's console commands. Configuration is final, but
-    /// services have not booted. The application's `with_commands` callbacks
-    /// run after every provider's, so it can replace a package's command.
-    fn commands(&self, commands: &mut Commands, config: &Config) {
-        let _ = (commands, config);
-    }
-
-    /// Send log events to more places, such as an error tracker's `tracing`
-    /// layer, alongside the configured channels.
-    fn logging(&self, logging: &mut LogLayers, config: &Config) {
-        let _ = (logging, config);
-    }
-
-    /// Configure views: add template engines, the package's own views
-    /// under a namespace, and data shared with every view. Runs after the
-    /// config is final.
-    ///
-    /// A deployed binary has no package sources, so packages embed their
-    /// views with [`embed!`](crate::embed!):
-    ///
-    /// ```
-    /// # // The directory must exist when the example is compiled...
-    /// # mod laravel { pub use ::laravel::*; macro_rules! embed { ($path:literal) => { ::laravel::embed!("tests/fixtures/package/views") } } pub(crate) use embed; }
-    /// use laravel::config::Config;
-    /// use laravel::foundation::ServiceProvider;
-    /// use laravel::view::ViewConfig;
-    ///
-    /// struct BillingServiceProvider;
-    ///
-    /// impl ServiceProvider for BillingServiceProvider {
-    ///     fn views(&self, views: &mut ViewConfig, config: &Config) {
-    ///         // Resolve `billing::invoice` to this package's `resources/views/invoice.html`...
-    ///         views.namespace("billing", laravel::embed!("resources/views"));
-    ///     }
-    /// }
-    /// ```
-    fn views(&self, views: &mut ViewConfig, config: &Config) {
-        let _ = (views, config);
     }
 }
 
@@ -303,42 +176,14 @@ mod tests {
             config.app.name = self.name.to_owned();
         }
 
-        fn events(&self, _: &mut crate::event::Dispatcher, config: &Config) {
-            self.configured("events", config);
-        }
-
         fn register(&self, services: &mut Registrar) {
             self.configured("register", services.config());
             services.instance(Origin(Mutex::new(vec![self.name])));
-        }
-
-        fn middleware(&self, _: &mut MiddlewareConfig, config: &Config) {
-            self.configured("middleware", config);
-        }
-
-        fn routes(&self, routing: &mut Routing, config: &Config) {
-            self.configured("routes", config);
             let name = self.name;
-            routing.api(move |route| {
+            services.routing().api(move |route| {
                 route.get(&format!("/{name}"), || async { "hello" });
             });
-        }
-
-        fn views(&self, _: &mut ViewConfig, config: &Config) {
-            self.configured("views", config);
-        }
-
-        fn logging(&self, _: &mut LogLayers, config: &Config) {
-            self.configured("logging", config);
-        }
-
-        fn exceptions(&self, _: &mut Exceptions, config: &Config) {
-            self.configured("exceptions", config);
-        }
-
-        fn commands(&self, commands: &mut Commands, config: &Config) {
-            self.configured("commands", config);
-            commands.add::<Inspect>();
+            services.commands().add::<Inspect>();
         }
 
         fn boot(&self, services: &Container) -> Result<()> {
@@ -415,26 +260,16 @@ mod tests {
             .await
             .assert_successful()
             .assert_output_contains("route:list");
-        let expected = [
-            "config",
-            "events",
-            "register",
-            "middleware",
-            "routes",
-            "views",
-            "logging",
-            "exceptions",
-            "commands",
-            "boot",
-        ]
-        .into_iter()
-        .flat_map(|phase| {
-            ["first", "second", "package"]
-                .into_iter()
-                .chain(matches!(phase, "config" | "events" | "register" | "boot").then_some("application"))
-                .map(move |provider| format!("{provider}:{phase}"))
-        })
-        .collect::<Vec<_>>();
+        let expected = ["config", "register", "events", "boot"]
+            .into_iter()
+            .flat_map(|phase| {
+                ["first", "second", "package"]
+                    .into_iter()
+                    .filter(move |_| phase != "events")
+                    .chain(std::iter::once("application"))
+                    .map(move |provider| format!("{provider}:{phase}"))
+            })
+            .collect::<Vec<_>>();
         assert_eq!(*events.lock().unwrap(), expected);
     }
 
@@ -479,7 +314,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn framework_provider_boot_failures_prevent_command_execution_and_help() {
+    async fn framework_provider_boot_failures_prevent_execution_but_not_help() {
         struct FailingProvider;
 
         impl ServiceProvider for FailingProvider {
@@ -490,13 +325,21 @@ mod tests {
 
         let mut builder = Application::configure().with_env(Env::default());
         builder.framework_providers.add(FailingProvider);
-        let app = builder.create();
+        let app = builder
+            .with_commands(|commands, _| {
+                commands.add::<BinaryName>();
+            })
+            .create();
         for invocation in ["list", "serve --help"] {
-            app.command(invocation)
-                .await
-                .assert_exit_code(1)
-                .assert_error_output_contains("FailingProvider")
-                .assert_error_output_contains("internal boot failed");
+            app.command(invocation).await.assert_successful();
+        }
+        app.command("binary:name")
+            .await
+            .assert_exit_code(1)
+            .assert_error_output_contains("FailingProvider")
+            .assert_error_output_contains("internal boot failed");
+        for invocation in ["list", "serve --help"] {
+            app.command(invocation).await.assert_successful();
         }
     }
 }

@@ -14,7 +14,7 @@ use crate::error::Result;
 /// Renders the templates with one file extension, such as MiniJinja's
 /// `.html`.
 ///
-/// Register one for its extension, in a service provider's `views` hook
+/// Register one for its extension, through a service provider's registrar
 /// or with `with_views`, and views with that extension render through it:
 ///
 /// ```

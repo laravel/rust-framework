@@ -46,17 +46,15 @@ Application::configure()
 
 Functions and closures are supported. Closures may capture shared application state and must be `Send + Sync + 'static`.
 
-Packages register listeners through a provider's matching hook:
+Packages register listeners through `app.events()` in a provider's `register`:
 
 ```rust
-use laravel::event::Dispatcher;
-
-fn events(&self, events: &mut Dispatcher, config: &Config) {
-    events.listen(send_receipt);
+fn register(&self, app: &mut Registrar) {
+    app.events().listen(send_receipt);
 }
 ```
 
-Every provider's `events` hook runs in provider order, then tagged listeners in the `app` crate are discovered, then the application's `with_events` callbacks run in the order they were added. Configuration is final, but services have not been built. Listeners resolve their dependencies when they execute. The framework registers the configured dispatcher as a service before providers register services.
+Every provider's `register` runs in provider order, then tagged listeners in the `app` crate are discovered, then the application's `with_events` callbacks run in the order they were added. Configuration is final, but services have not been built. Listeners resolve their dependencies when they execute. Listener definitions freeze at `try_create`; the configured dispatcher is available as a service during boot.
 
 Registration happens during startup. Runtime dispatch reads the registry, so independent requests may dispatch concurrently. Registering the same listener twice runs it twice.
 
@@ -86,7 +84,7 @@ Application::configure()
     })
 ```
 
-Package discovery remains opt-in. A package may discover its own tagged functions by calling `discover(env!("CARGO_CRATE_NAME"))` from its provider's `events` hook. Tagged functions from other crate names aren't activated automatically.
+Package discovery remains opt-in. A package may discover its own tagged functions by calling `app.events().discover(env!("CARGO_CRATE_NAME"))` from its provider's `register`. Tagged functions from other crate names aren't activated automatically.
 
 Discovery appends listeners in fully qualified Rust-path order, once per crate per application. Calling `discover("app")` again in a builder callback doesn't register the automatic listeners twice. Explicit listeners retain their registration order. Avoid also passing a discovered tagged function to `listen`; doing so runs it twice.
 

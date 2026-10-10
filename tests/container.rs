@@ -5,8 +5,8 @@ use laravel::config::session::Driver;
 use laravel::config::{Config, Env};
 use laravel::container::{Container, Inject, Registrar};
 use laravel::crypt::{Cipher, Encrypter};
-use laravel::foundation::{Routing, ServiceProvider};
-use laravel::http::{HeaderValue, Middleware, MiddlewareConfig, Next, Response};
+use laravel::foundation::ServiceProvider;
+use laravel::http::{HeaderValue, Middleware, Next, Response};
 use laravel::testing::MakesHttpRequests;
 use laravel::{Application, Request};
 
@@ -63,10 +63,8 @@ impl ServiceProvider for DatabaseProvider {
                 url: app.config().section::<DatabaseConfig>().url.clone(),
             })
         });
-    }
 
-    fn routes(&self, routing: &mut Routing, _: &Config) {
-        routing.web(|route| {
+        app.routing().web(|route| {
             route.get("/mailer", mailer);
         });
     }
@@ -163,12 +161,7 @@ impl ServiceProvider for ReportsProvider {
     fn register(&self, app: &mut Registrar) {
         if app.config().section::<ReportsConfig>().enabled {
             app.instance(Reports);
-        }
-    }
-
-    fn routes(&self, routing: &mut Routing, config: &Config) {
-        if config.section::<ReportsConfig>().enabled {
-            routing.routes(|route| {
+            app.routing().routes(|route| {
                 route.get("/reports", |_: Inject<Reports>| async { "reports" });
             });
         }
@@ -217,10 +210,8 @@ impl ServiceProvider for Counted {
             builds.fetch_add(1, Ordering::SeqCst);
             Ok(Counter)
         });
-    }
 
-    fn routes(&self, routing: &mut Routing, _: &Config) {
-        routing.routes(|route| {
+        app.routing().routes(|route| {
             route.get("/counter", |_: Inject<Counter>| async { "counted" });
         });
     }
@@ -745,8 +736,20 @@ async fn failing_boots_fail_every_time() {
 
 #[tokio::test]
 async fn boot_failures_keep_their_causes_and_reach_typed_reporters() {
+    use laravel::console::clap;
     use laravel::testing::MakesConsoleRequests;
     use std::io;
+
+    #[derive(clap::Parser)]
+    #[command(name = "boot:probe")]
+    struct BootProbe;
+
+    #[laravel::console::command]
+    impl BootProbe {
+        async fn handle(self) {
+            panic!("A command must not execute after boot fails");
+        }
+    }
 
     struct FailingProvider;
     impl ServiceProvider for FailingProvider {
@@ -760,6 +763,9 @@ async fn boot_failures_keep_their_causes_and_reach_typed_reporters() {
         let reporter = Arc::clone(&reports);
         let mut builder = Application::configure()
             .with_env(Env::default())
+            .with_commands(|commands, _| {
+                commands.add::<BootProbe>();
+            })
             .with_exceptions(move |exceptions, _| {
                 exceptions.report::<io::Error>(move |_| {
                     reporter.fetch_add(1, Ordering::SeqCst);
@@ -806,7 +812,7 @@ async fn boot_failures_keep_their_causes_and_reach_typed_reporters() {
             assert_eq!(error.chain().last().unwrap().to_string(), message);
             assert_eq!(error.location().unwrap().file(), file!());
         }
-        app.command("list")
+        app.command("boot:probe")
             .await
             .assert_exit_code(1)
             .assert_error_output_contains(message);
@@ -911,8 +917,8 @@ impl Middleware for Signed {
 struct SignedProvider;
 
 impl ServiceProvider for SignedProvider {
-    fn middleware(&self, middleware: &mut MiddlewareConfig, _: &Config) {
-        middleware.web(|web| {
+    fn register(&self, app: &mut Registrar) {
+        app.middleware().web(|web| {
             web.append(Signed);
         });
     }
@@ -993,8 +999,8 @@ async fn the_application_adds_routes_and_middleware_from_the_final_config() {
 struct FallbackProvider;
 
 impl ServiceProvider for FallbackProvider {
-    fn routes(&self, routing: &mut Routing, _: &Config) {
-        routing.routes(|route| {
+    fn register(&self, app: &mut Registrar) {
+        app.routing().routes(|route| {
             route.fallback(|| async { "the package's fallback" });
         });
     }

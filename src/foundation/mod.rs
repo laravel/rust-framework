@@ -300,7 +300,7 @@ impl ApplicationBuilder {
     }
 
     /// Register event listeners with the final configuration, after every provider's
-    /// `events` hook and automatic discovery of tagged listeners in the `app` crate.
+    /// registrations and automatic discovery of tagged listeners in the `app` crate.
     /// Listeners run in the order they are registered.
     ///
     /// ```
@@ -314,7 +314,7 @@ impl ApplicationBuilder {
         self
     }
 
-    /// Register session drivers after every provider's `sessions` hook.
+    /// Register session drivers after every provider's registrations.
     /// Application registrations replace package defaults of the same name.
     ///
     /// ```
@@ -401,14 +401,14 @@ impl ApplicationBuilder {
     }
 
     /// Configure views: template engines, namespaces, and data shared with
-    /// every view. Runs after every service provider's `views` hook.
+    /// every view. Runs after every service provider's registrations.
     pub fn with_views(mut self, configure: impl FnOnce(&mut ViewConfig, &Config) + 'static) -> Self {
         self.views.push(Box::new(configure));
         self
     }
 
     /// Configure how errors are reported and rendered. Runs after every
-    /// service provider's `exceptions`, with the final config, so its
+    /// service provider's registrations, with the final config, so its
     /// statuses and renderers replace a package's.
     pub fn with_exceptions(mut self, configure: impl FnOnce(&mut Exceptions, &Config) + 'static) -> Self {
         self.exceptions.push(Box::new(configure));
@@ -416,7 +416,7 @@ impl ApplicationBuilder {
     }
 
     /// Register console commands with the final configuration. Runs after every
-    /// service provider's [`commands`](ServiceProvider::commands) hook, so the
+    /// service provider's [`register`](ServiceProvider::register) hook, so the
     /// application's commands replace package commands with the same name.
     pub fn with_commands(mut self, configure: impl FnOnce(&mut Commands, &Config) + 'static) -> Self {
         self.commands.push(Box::new(configure));
@@ -484,17 +484,7 @@ impl ApplicationBuilder {
         }
 
         let config = Arc::new(config);
-        let mut events = Dispatcher::default();
-        for provider in providers.iter() {
-            provider.provider.events(&mut events, &config);
-        }
-        events.discover("app");
-        for configure in self.events {
-            configure(&mut events, &config);
-        }
-
         let mut registrar = Registrar::new(Arc::clone(&config));
-        registrar.instance(events);
         for provider in providers.iter() {
             registrar.provider(Some(provider.name));
             provider.provider.register(&mut registrar);
@@ -503,71 +493,52 @@ impl ApplicationBuilder {
         for register in self.services {
             register(&mut registrar);
         }
-        let mut sessions = Drivers::default();
-        for provider in providers.iter() {
-            provider.provider.sessions(&mut sessions, &config);
+
+        registrar.events.discover("app");
+        for configure in self.events {
+            configure(&mut registrar.events, &config);
         }
         for configure in self.sessions {
-            configure(&mut sessions, &config);
+            configure(&mut registrar.sessions, &config);
         }
-        sessions
+        std::mem::take(&mut registrar.sessions)
             .register(&mut registrar)
             .map_err(|error| StartupError::Session(error.to_string()))?;
-        let bindings = registrar.into_bindings();
-
-        let mut middleware = MiddlewareConfig::default();
-        for provider in providers.iter() {
-            provider.provider.middleware(&mut middleware, &config);
-        }
         for configure in self.middleware {
-            configure(&mut middleware, &config);
-        }
-
-        let mut routing = Routing::default();
-        for provider in providers.iter() {
-            provider.provider.routes(&mut routing, &config);
+            configure(&mut registrar.middleware, &config);
         }
         for configure in self.routing {
-            configure(&mut routing, &config);
-        }
-
-        let mut views = ViewConfig::new(&config);
-        for provider in providers.iter() {
-            provider.provider.views(&mut views, &config);
+            configure(&mut registrar.routing, &config);
         }
         for configure in self.views {
-            configure(&mut views, &config);
-        }
-        let views = views.build(&config);
-
-        let mut log_layers = LogLayers::default();
-        for provider in providers.iter() {
-            provider.provider.logging(&mut log_layers, &config);
+            configure(&mut registrar.views, &config);
         }
         for configure in self.logging {
-            configure(&mut log_layers, &config);
+            configure(&mut registrar.logging, &config);
         }
+        for configure in self.exceptions {
+            configure(&mut registrar.exceptions, &config);
+        }
+        for configure in self.commands {
+            configure(&mut registrar.commands, &config);
+        }
+
+        registrar.register_events();
+        let Registrar {
+            bindings,
+            middleware,
+            mut routing,
+            views,
+            logging: log_layers,
+            exceptions,
+            commands,
+            ..
+        } = registrar;
+        let views = views.build(&config);
+        commands.validate().map_err(StartupError::Commands)?;
 
         // Defer key errors until encryption is used so key:generate can repair invalid or missing keys...
         let encrypter = Encrypter::from_config(&config.app);
-
-        let mut exceptions = Exceptions::default();
-        for provider in providers.iter() {
-            provider.provider.exceptions(&mut exceptions, &config);
-        }
-        for configure in self.exceptions {
-            configure(&mut exceptions, &config);
-        }
-
-        let mut commands = Commands::default();
-        for provider in providers.iter() {
-            provider.provider.commands(&mut commands, &config);
-        }
-        for configure in self.commands {
-            configure(&mut commands, &config);
-        }
-        commands.validate().map_err(StartupError::Commands)?;
-
         let handler = Arc::new(ExceptionHandler::new(exceptions, config.app.debug));
         let boundary = ResponseBoundary::new(Arc::clone(&handler));
 

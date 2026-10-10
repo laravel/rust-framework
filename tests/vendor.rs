@@ -4,11 +4,11 @@
 use std::path::Path;
 
 use laravel::Application;
-use laravel::config::{Config, Env};
-use laravel::foundation::{Routing, ServiceProvider};
+use laravel::config::Env;
+use laravel::container::Registrar;
+use laravel::foundation::ServiceProvider;
 use laravel::http::Method;
 use laravel::testing::MakesHttpRequests;
-use laravel::view::ViewConfig;
 
 use crate::support;
 
@@ -18,11 +18,11 @@ use support::TempDir;
 struct PackageProvider;
 
 impl ServiceProvider for PackageProvider {
-    fn views(&self, views: &mut ViewConfig, _: &Config) {
-        views.namespace("package", laravel::embed!("tests/fixtures/package/views"));
-    }
+    fn register(&self, app: &mut Registrar) {
+        app.views()
+            .namespace("package", laravel::embed!("tests/fixtures/package/views"));
 
-    fn routes(&self, routing: &mut Routing, _: &Config) {
+        let routing = app.routing();
         routing.assets("package", laravel::embed!("tests/fixtures/package/public"));
         routing.routes(|route| {
             route.get("/greeting", || async {

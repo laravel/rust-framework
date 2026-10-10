@@ -30,9 +30,16 @@ use http::request::Parts;
 use tokio::sync::OnceCell;
 
 use crate::config::Config;
+use crate::console::Commands;
 use crate::context::Context;
 use crate::error::{Error, Result};
+use crate::event::Dispatcher;
+use crate::exceptions::Exceptions;
+use crate::foundation::{LogLayers, Routing};
+use crate::http::MiddlewareConfig;
+use crate::session::Drivers;
 use crate::type_map::{Shared, TypeMap};
+use crate::view::ViewConfig;
 
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 type Factory = Box<dyn FnOnce(Resolver) -> BoxFuture<'static, Result<Shared>> + Send>;
@@ -52,7 +59,7 @@ pub(crate) struct Binding {
     source: Source,
 }
 
-/// Declares a provider's services, in
+/// Declares services and subsystem definitions, in
 /// [`ServiceProvider::register`](crate::foundation::ServiceProvider::register).
 ///
 /// The config is final by then, so it can decide which services to
@@ -86,16 +93,32 @@ pub(crate) struct Binding {
 /// ```
 pub struct Registrar {
     config: Arc<Config>,
-    bindings: Vec<Binding>,
+    pub(crate) bindings: Vec<Binding>,
     provider: Option<&'static str>,
+    pub(crate) events: Dispatcher,
+    pub(crate) sessions: Drivers,
+    pub(crate) routing: Routing,
+    pub(crate) middleware: MiddlewareConfig,
+    pub(crate) views: ViewConfig,
+    pub(crate) logging: LogLayers,
+    pub(crate) exceptions: Exceptions,
+    pub(crate) commands: Commands,
 }
 
 impl Registrar {
     pub(crate) fn new(config: Arc<Config>) -> Self {
         Self {
+            views: ViewConfig::new(&config),
             config,
             bindings: Vec::new(),
             provider: None,
+            events: Dispatcher::default(),
+            sessions: Drivers::default(),
+            routing: Routing::default(),
+            middleware: MiddlewareConfig::default(),
+            logging: LogLayers::default(),
+            exceptions: Exceptions::default(),
+            commands: Commands::default(),
         }
     }
 
@@ -105,13 +128,76 @@ impl Registrar {
         self.provider = provider;
     }
 
-    pub(crate) fn into_bindings(self) -> Vec<Binding> {
-        self.bindings
+    pub(crate) fn register_events(&mut self) {
+        let events = std::mem::take(&mut self.events);
+        if !self
+            .bindings
+            .iter()
+            .any(|binding| binding.type_id == TypeId::of::<Dispatcher>())
+        {
+            self.instance(events);
+        }
     }
 
     /// The application's configuration, after every config file has run.
     pub fn config(&self) -> &Config {
         &self.config
+    }
+
+    /// Register event listeners before automatic application discovery and application callbacks.
+    pub fn events(&mut self) -> &mut Dispatcher {
+        &mut self.events
+    }
+
+    /// Register named session factories; only the selected factory runs during boot.
+    pub fn sessions(&mut self) -> &mut Drivers {
+        &mut self.sessions
+    }
+
+    /// Register routes and package assets before application routing callbacks.
+    pub fn routing(&mut self) -> &mut Routing {
+        &mut self.routing
+    }
+
+    /// Configure middleware before application middleware callbacks.
+    pub fn middleware(&mut self) -> &mut MiddlewareConfig {
+        &mut self.middleware
+    }
+
+    /// Register view engines, namespaces and shared data before application view callbacks.
+    pub fn views(&mut self) -> &mut ViewConfig {
+        &mut self.views
+    }
+
+    /// Register tracing layers before application logging callbacks.
+    pub fn logging(&mut self) -> &mut LogLayers {
+        &mut self.logging
+    }
+
+    /// Register error reporting and rendering before application exception callbacks.
+    pub fn exceptions(&mut self) -> &mut Exceptions {
+        &mut self.exceptions
+    }
+
+    /// Register commands before application command callbacks.
+    ///
+    /// ```
+    /// use laravel::{container::Registrar, foundation::ServiceProvider, console::clap};
+    /// #[derive(clap::Parser)]
+    /// #[command(name = "package:run")]
+    /// struct Run;
+    /// #[laravel::console::command]
+    /// impl Run { async fn handle(self) {} }
+    /// struct Package;
+    /// impl ServiceProvider for Package {
+    ///     fn register(&self, app: &mut Registrar) {
+    ///         app.commands().add::<Run>();
+    ///         app.routing().web(|route| { route.get("/package", || async { "hello" }); });
+    ///     }
+    /// }
+    /// ```
+    pub fn commands(&mut self) -> &mut Commands {
+        &mut self.commands
     }
 
     /// Register a service that's already built.

@@ -350,7 +350,7 @@ exceptions.respond(|response, error, request| {
 <a name="errors-from-packages"></a>
 ### Errors From Packages
 
-Packages configure their own errors in their service provider's `exceptions` method, which receives the same `Exceptions` as `with_exceptions`. Your application's `with_exceptions` runs after every provider's, so your status mappings and renderers take precedence for the same error type. A renderer returning `None` falls through to earlier renderers. See [Package Development](packages.md#errors).
+Packages configure their own errors through `app.exceptions()` in their service provider's `register`, using the same `Exceptions` builder as `with_exceptions`. Your application's `with_exceptions` runs after every provider's `register`, so your status mappings and renderers take precedence for the same error type. A renderer returning `None` falls through to earlier renderers. See [Package Development](packages.md#errors).
 
 <a name="inspecting-errors"></a>
 ## Inspecting Errors
