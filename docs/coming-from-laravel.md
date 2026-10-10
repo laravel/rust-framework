@@ -513,6 +513,20 @@ Laravel Omega isn't a copy of PHP Laravel: it aims to feel like it, with the sam
 | A `trap` callback can change fields on the command directly | `self.trap(signals, callback)?` uses an owned synchronous callback; share a service or stop flag with the handler, and await cleanup there |
 | `untrap` restores previous signal handlers | Traps end with the invocation; Omega retains its OS hooks and applies the default signal action when no Omega listener remains |
 
+### Task Scheduling
+
+The [scheduler](scheduling.md) retains the one-minute `schedule:run` cron entry, ordered tasks, familiar frequency helpers and runtime constraints. Configure it with `with_schedule` or `Registrar::schedule()`.
+
+| PHP Laravel | Laravel Omega |
+| --- | --- |
+| Scheduled closures are synchronous; command strings can include arguments | Callbacks are async with `Inject<T>` services; command names and exact process arguments are separate |
+| `runInBackground` starts commands independently | No task-background API; dispatch durable jobs from callbacks once queues are available |
+| `thenPing`, ping hooks and `emailOutputTo` integrate external notifications | No ping or email-output API; use typed hooks and application services |
+| Cache-backed `withoutOverlapping`, `onOneServer` and shared scheduler controls | Deferred until the cache/lock subsystem exists |
+| Sub-minute tasks and maintenance-mode controls | Not part of the initial minute-based scheduler |
+| Callback failures may stop the rest of `schedule:run`; command failures do not determine its exit status | Task, filter, hook and event failures are reported; later tasks still run, and the invocation exits with status `1` |
+| Command completion hooks receive captured output | Hooks receive `Event<TaskResult>` with status, duration and an optional output-file path; output is not loaded into memory |
+
 <a name="differs-services"></a>
 ### Services, `once` and Testing
 
@@ -529,4 +543,4 @@ Laravel Omega isn't a copy of PHP Laravel: it aims to feel like it, with the sam
 <a name="what-isnt-here-yet"></a>
 ## What Isn't Here Yet
 
-Laravel Omega is young, and a few things you'll reach for aren't here yet: Eloquent and the database, the rest of the validation rule catalog, queues, the scheduler, authentication and more. The [documentation index](README.md#whats-next) keeps the list. You can use Rust crates for these areas in the meantime, integrating them through services and middleware.
+Laravel Omega is young, and a few things you'll reach for aren't here yet: Eloquent and the database, the rest of the validation rule catalog, queues, cache-backed scheduler locks, authentication and more. The [documentation index](README.md#whats-next) keeps the list. You can use Rust crates for these areas in the meantime, integrating them through services and middleware.

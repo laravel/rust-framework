@@ -57,6 +57,7 @@ The prelude brings in `Application`, `Request`, `Redirect`, `Router`, `Json`, `S
 - [Concurrency and Tasks](tasks.md)
 - [Events](events.md)
 - [Console](console.md)
+- [Task Scheduling](scheduling.md)
 - [Dates and Time](time.md)
 - [Package Development](packages.md)
 
@@ -71,6 +72,6 @@ The prelude brings in `Application`, `Request`, `Redirect`, `Router`, `Json`, `S
 <a name="whats-next"></a>
 ## What's Next
 
-Laravel Omega is young, and some of what you'd expect from PHP Laravel isn't here yet: resource routes, route model binding, route parameter constraints, rate limiting, the database (and with it a database session driver), queues, the scheduler and maintenance mode.
+Laravel Omega is young, and some of what you'd expect from PHP Laravel isn't here yet: resource routes, route model binding, route parameter constraints, rate limiting, the database (and with it a database session driver), queues, cache-backed scheduler locks and maintenance mode.
 
 Typed [validation](validation.md) supports nested objects, lists, collection constraints, conditional rules, custom rules, custom messages and friendly field labels. The larger rule catalog, database rules and translations are still to come.

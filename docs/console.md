@@ -541,6 +541,8 @@ Configuration is final during registration, but services have not booted yet. Fr
 
 `cargo run -- list` includes registered commands and their descriptions. `cargo run -- help mail:send` displays a registered command's help.
 
+To run commands on a recurring schedule, register them with `with_schedule` or `Registrar::schedule()`. The built-in `schedule:run`, `schedule:list` and `schedule:work` commands are described in [Task Scheduling](scheduling.md).
+
 <a name="inspecting-registered-commands"></a>
 ## Inspecting Registered Commands
 

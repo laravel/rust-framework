@@ -58,6 +58,7 @@ pub mod http;
 pub mod inertia;
 pub mod prelude;
 pub mod routing;
+pub mod schedule;
 pub mod session;
 pub mod stream;
 pub mod task;

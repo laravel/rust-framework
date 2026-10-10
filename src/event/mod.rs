@@ -76,7 +76,7 @@ pub use laravel_omega_macros::listener;
 /// struct OrderPlaced { id: u64 }
 /// async fn record(event: Event<OrderPlaced>) { let _id = event.id; }
 /// ```
-pub struct Event<T>(Arc<T>);
+pub struct Event<T>(pub(crate) Arc<T>);
 
 impl<T> Deref for Event<T> {
     type Target = T;

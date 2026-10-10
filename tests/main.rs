@@ -32,6 +32,7 @@ mod logging;
 mod requests;
 mod root_views;
 mod routing;
+mod schedule;
 mod server;
 mod signed;
 mod sse;

@@ -48,6 +48,7 @@ clap = { version = "4.5", features = ["derive"] }
 cliclack = "0.5"
 comfy-table = { version = "7.2", default-features = false }
 console = "0.16"
+cronexpr = "1.7"
 deunicode = "1"
 dotenvy = "0.15"
 email_address = { version = "0.2.9", default-features = false }
@@ -83,7 +84,7 @@ shlex = "2"
 subtle = "2"
 tempfile = "3"
 thiserror = "2"
-tokio = { version = "1", features = ["fs", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.7", features = ["catch-panic", "cors", "fs"] }
 tracing = "0.1"
