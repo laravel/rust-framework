@@ -496,7 +496,6 @@ pub fn js(value: impl Serialize) -> Result<Html> {
     let json = serde_json::to_string(&value)?;
 
     // Template literals work in quoted attributes and scripts, where HTML entities are not decoded...
-    // Escape characters that could terminate either context...
     let mut script = String::with_capacity(json.len() + 16);
     script.push_str("JSON.parse(`");
     for character in json.chars() {

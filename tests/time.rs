@@ -32,8 +32,6 @@ async fn time_travels_by_calendar_units_in_the_applications_timezone() {
     app.travel_to(&end_of_january);
     assert_eq!(now(&app).await, end_of_january);
 
-    // A month after January 31 is the end of February, in Chicago, where
-    // it's still the 28th, though it's March 1 in UTC.
     app.travel(1.month());
     assert_eq!(now(&app).await.date(), civil::date(2026, 2, 28));
 

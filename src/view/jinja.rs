@@ -126,7 +126,6 @@ impl MiniJinja {
         }
 
         // Build outside the lock because configuration callbacks may render views again...
-        // Concurrent first renders may each build an environment; the first published one is kept...
         let prepared = prepare();
 
         let mut environments = self.environments.write().unwrap_or_else(PoisonError::into_inner);

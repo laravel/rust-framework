@@ -567,8 +567,6 @@ fn compile_paths(
         router = router.route(&uri, method_router);
     }
 
-    // Unmatched requests try public files, package assets, then scoped fallbacks; public/vendor overrides packages...
-    // Later fallbacks replace earlier ones with the same prefix...
     let mut fallbacks: IndexMap<String, (Option<Group>, Route)> = IndexMap::new();
     for (group, route) in files.fallbacks {
         let prefix = route
@@ -636,7 +634,6 @@ fn compile_route(
     let body_limit = route.middleware.body_limit().or_else(|| group_middleware.body_limit());
 
     // Finish handler errors and files before route middleware inspect them...
-    // The outer boundary handles middleware errors and suffices when there is no route middleware...
     let handler = route.handler.layer(axum::middleware::from_fn(limits::enforce));
     let handler = if route.middleware.is_empty() {
         handler

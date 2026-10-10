@@ -599,8 +599,6 @@ async fn the_js_filter_is_safe_in_any_attribute_and_script() {
         assert!(!expression.contains(character), "{expression}");
     }
 
-    // The template literal holds nothing it would interpret, other than
-    // escapes, so undoing those gives back the JSON.
     let literal = expression
         .strip_prefix("JSON.parse(`")
         .unwrap()

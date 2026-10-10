@@ -171,7 +171,6 @@ fn scalar_text(value: &Value) -> Option<Cow<'_, str>> {
 }
 
 // Scalar conversion uses fourteen significant digits for choice, prefix, digit and JSON rules...
-// Equality remains strict and does not use this text representation...
 fn float_text(value: f64) -> String {
     let formatted = format!("{value:.13e}");
     let (mantissa, exponent) = formatted.split_once('e').expect("formatted float has an exponent");

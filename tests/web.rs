@@ -606,9 +606,6 @@ async fn cross_site_writes_with_a_forged_xsrf_token_are_rejected() {
 
 #[tokio::test]
 async fn the_token_field_comes_before_the_headers() {
-    // Like PHP Laravel, so a form's fresh `_token` wins over a header pinned
-    // when the page loaded, after a login
-    // regenerates the token.
     let app = app(Driver::Array);
     let page = app.get("/token").await;
     let token = page.text();
