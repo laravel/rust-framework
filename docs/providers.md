@@ -68,9 +68,9 @@ The `register` method declares [services](container.md) and configures the packa
 
 Alongside `config()`, `instance` and `singleton`, `Registrar` exposes mutable builders through `events()`, `sessions()`, `routing()`, `middleware()`, `views()`, `logging()`, `exceptions()` and `commands()`. Use these inside one `register` implementation; the examples below show separate contributions to that method, not additional trait hooks.
 
-Nothing is built yet during `register`, so services can't be used here. A service's factory resolves what it depends on when it's built. Using a service too early isn't something you need to remember to avoid: the `Registrar` simply has no way to do it.
+Singleton factories haven't run during `register`, and the `Registrar` has no container resolution API. A service's factory resolves its dependencies when it runs during construction; handlers and listeners receive their injected services when they execute. You may construct a value directly and register it with `instance`, but registration cannot resolve other container services to construct it.
 
-Routes, views and the other definitions belong here rather than in `boot`: they must be available for synchronous application validation, logging setup and console inspection before services are built. Putting them in `boot` would make even route listing depend on asynchronous service construction, or require mutable runtime registries. Registration keeps those definitions fixed while requests are running.
+Routes, views and the other definitions belong here rather than in `boot`: they must be available for synchronous application validation and logging setup before services are built. Registration keeps those definitions fixed while requests are running. `boot` validates and initializes services rather than changing application definitions.
 
 The separate `config` hook lets every package establish defaults before application overrides, so every `register` sees the same final configuration. It is the one setup phase that cannot be folded into registration without losing that guarantee.
 
@@ -235,6 +235,6 @@ Creation and asynchronous boot are separate:
 4. `try_create` validates and freezes definitions, including routes, commands and the selected session driver. No singleton factories or boot hooks run yet.
 5. Asynchronous boot builds every registered singleton in dependency order, including the selected session store, then runs every provider's `boot` in provider order, then application `booted` callbacks.
 
-The eager container is intentional: after boot, synchronous service access is ready, and factory failures stop startup instead of appearing on an arbitrary request. A service may defer opening its connections until first use without deferring its own construction. Console parsing and the framework's metadata and key commands can run without service boot; see [Console](console.md).
+The eager container is intentional: after boot, synchronous service access is ready, and factory failures stop startup instead of appearing on an arbitrary request. A service may defer opening its connections until first use without deferring its own construction. Every console invocation boots the application; see [Console](console.md).
 
 The [example package](../../omega-package/README.md) shows configuration, services, routes, middleware and embedded views in use, with tests from outside the framework. See [Package Development](packages.md) for the complete registration API.

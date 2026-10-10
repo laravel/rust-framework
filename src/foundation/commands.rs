@@ -15,10 +15,10 @@ impl ServiceProvider for ConsoleServiceProvider {
     fn register(&self, app: &mut Registrar) {
         let commands = app.commands();
         commands.add::<Serve>();
-        commands.add_unbooted::<RouteList>();
-        commands.add_unbooted::<KeyGenerate>();
-        commands.add_unbooted::<List>();
-        commands.add_unbooted::<Help>();
+        commands.add::<RouteList>();
+        commands.add::<KeyGenerate>();
+        commands.add::<List>();
+        commands.add::<Help>();
     }
 }
 

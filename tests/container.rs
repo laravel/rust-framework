@@ -736,20 +736,8 @@ async fn failing_boots_fail_every_time() {
 
 #[tokio::test]
 async fn boot_failures_keep_their_causes_and_reach_typed_reporters() {
-    use laravel::console::clap;
     use laravel::testing::MakesConsoleRequests;
     use std::io;
-
-    #[derive(clap::Parser)]
-    #[command(name = "boot:probe")]
-    struct BootProbe;
-
-    #[laravel::console::command]
-    impl BootProbe {
-        async fn handle(self) {
-            panic!("A command must not execute after boot fails");
-        }
-    }
 
     struct FailingProvider;
     impl ServiceProvider for FailingProvider {
@@ -763,9 +751,6 @@ async fn boot_failures_keep_their_causes_and_reach_typed_reporters() {
         let reporter = Arc::clone(&reports);
         let mut builder = Application::configure()
             .with_env(Env::default())
-            .with_commands(|commands, _| {
-                commands.add::<BootProbe>();
-            })
             .with_exceptions(move |exceptions, _| {
                 exceptions.report::<io::Error>(move |_| {
                     reporter.fetch_add(1, Ordering::SeqCst);
@@ -812,7 +797,7 @@ async fn boot_failures_keep_their_causes_and_reach_typed_reporters() {
             assert_eq!(error.chain().last().unwrap().to_string(), message);
             assert_eq!(error.location().unwrap().file(), file!());
         }
-        app.command("boot:probe")
+        app.command("list")
             .await
             .assert_exit_code(1)
             .assert_error_output_contains(message);

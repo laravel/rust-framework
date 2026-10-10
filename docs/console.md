@@ -31,9 +31,7 @@ cargo run -- --help                 # show console help
 
 Because commands run inside your application's binary, they see exactly what your application sees: its routes, its configuration and its providers. The `--` tells Cargo that what follows is for your application rather than for Cargo itself.
 
-Console arguments are parsed before service boot. Help, parse errors and version output do not build services or run boot hooks. The framework implementations of `list`, `help`, `route:list` and `key:generate` also run without service boot, using the definitions frozen at `try_create`. Application creation and definition validation still happen.
-
-Ordinary commands, including `serve`, and package or application replacements of those built-ins boot normally before their handlers run. Commands receive a fresh [application context](context.md), so configuration, URLs and `once` work as they do in application scopes; service access requires boot. There is no HTTP request: request-only helpers are unavailable. A boot failure stops a command requiring boot with exit status `1`.
+Every console invocation boots the application before it runs, including help and command listings. Commands receive a fresh [application context](context.md), so `config`, `resolve`, URLs and `once` work as they do in application scopes. There is no HTTP request: request-only helpers are unavailable. A boot failure stops the invocation with exit status `1`.
 
 <a name="writing-commands"></a>
 ## Writing Commands
@@ -107,7 +105,7 @@ console.line(format!("Status: {}", console::style("ready").green()))?;
 
 The `console` crate detects stdout color support. Styling you supply is controlled by that crate rather than Omega's message formatting; literal ANSI sequences are also preserved in captured tests.
 
-A handler returning `()` or `Ok(())` succeeds with status `0`. Return `u8` or `laravel::Result<u8>` to choose another status. Returned errors and caught panics produce status `1`, print their message to stderr, and follow the application's [exception reporting](errors.md#reporting-errors) policy. Invalid input to a registered command produces status `2`. Help produces status `0` without invoking `handle` or booting services.
+A handler returning `()` or `Ok(())` succeeds with status `0`. Return `u8` or `laravel::Result<u8>` to choose another status. Returned errors and caught panics produce status `1`, print their message to stderr, and follow the application's [exception reporting](errors.md#reporting-errors) policy. Invalid input to a registered command produces status `2`. Help produces status `0` without invoking `handle`, but still boots the application.
 
 Use `console.table` to format headers and rows, including Unicode and multiline cells. Each row must have as many cells as the header. Tables wrap to terminal width; redirected and captured output uses the full content width:
 
@@ -539,7 +537,7 @@ fn register(&self, app: &mut Registrar) {
 }
 ```
 
-Configuration is final during registration, but services have not booted yet. Framework commands register first, then every provider's `register` runs before the application's `with_commands` callbacks, wherever those callbacks appear in the builder. Registering a command name again replaces its definition, handler and aliases, including its entry in listings and help. Replacements boot normally even when the original framework command could run without boot.
+Configuration is final during registration, but services have not booted yet. Framework commands register first, then every provider's `register` runs before the application's `with_commands` callbacks, wherever those callbacks appear in the builder. Registering a command name again replaces its definition, handler and aliases, including its entry in listings and help.
 
 `cargo run -- list` includes registered commands and their descriptions. `cargo run -- help mail:send` displays a registered command's help.
 
@@ -576,7 +574,7 @@ app.command("mail:send 42 --queue=high")
     .assert_error_output_contains("Sent.");
 ```
 
-Each invocation follows the same parse-before-boot rules as the CLI, uses a fresh context for command execution, and captures stdout and stderr independently. Ordinary and replacement commands boot; help, parse errors, version output and the four framework built-ins listed above do not. It does not install logging, handle process signals, export `.env` into the process environment or start a subprocess.
+Each invocation boots normally, uses a fresh context, and captures stdout and stderr independently. It does not install logging, handle process signals, export `.env` into the process environment or start a subprocess.
 
 The string form supports quoting and escapes without executing a shell or expanding variables. Use `command_args(["mail:send", "42", "--queue=high"])` for exact arguments, including OS strings for non-UTF-8 paths. The result provides `output`, `error_output`, `exit_code`, `assert_exit_code`, `assert_failed` and `assert_error_output_contains`. Use `output` and `assert_output_contains` for `line` and tables; use `error_output` and `assert_error_output_contains` for `info`, `warn`, `error`, `step` and `success` messages.
 

@@ -59,6 +59,7 @@ impl Application {
         Context::new(Arc::clone(&self.shared), None)
             .scope(async {
                 let result = AssertUnwindSafe(async {
+                    self.boot().await?;
                     match arguments {
                         Ok(mut arguments) => {
                             default_to_serve(&mut arguments);

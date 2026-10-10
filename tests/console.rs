@@ -227,7 +227,7 @@ async fn defaults_aliases_and_fresh_contexts_share_the_booted_application() {
 }
 
 #[tokio::test]
-async fn help_uses_descriptions_and_argument_docs_without_booting() {
+async fn help_uses_descriptions_and_argument_docs_and_boots_without_resolving_handler_dependencies() {
     let boots = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&boots);
     let app = Application::configure()
@@ -244,7 +244,7 @@ async fn help_uses_descriptions_and_argument_docs_without_booting() {
         .assert_successful()
         .assert_output_contains("Send marketing emails to a user")
         .assert_output_contains("The user to send to");
-    assert_eq!(boots.load(Ordering::SeqCst), 0);
+    assert_eq!(boots.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
@@ -272,7 +272,7 @@ async fn missing_services_are_errors_and_are_reported() {
 }
 
 #[tokio::test]
-async fn boot_failures_prevent_execution_but_not_inspection_or_argument_errors() {
+async fn boot_failures_prevent_execution_and_help() {
     let builds = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&builds);
     let app = Application::configure()
@@ -288,6 +288,7 @@ async fn boot_failures_prevent_execution_but_not_inspection_or_argument_errors()
         })
         .create();
     for command in [
+        "mail:send 42",
         "mail:send --help",
         "list",
         "help mail:send",
@@ -295,13 +296,6 @@ async fn boot_failures_prevent_execution_but_not_inspection_or_argument_errors()
         "key:generate --show",
         "serve --help",
         "--help",
-    ] {
-        let result = app.command(command).await;
-        result.assert_successful();
-        assert!(!result.output().is_empty());
-        assert!(result.error_output().is_empty());
-    }
-    for command in [
         "mail:send not-a-number",
         "mail:send",
         "mail:send 42 --unknown",
@@ -309,18 +303,11 @@ async fn boot_failures_prevent_execution_but_not_inspection_or_argument_errors()
         "mail:send '",
     ] {
         let result = app.command(command).await;
-        result.assert_exit_code(2);
-        assert!(!result.error_output().is_empty());
-        assert!(!result.error_output().contains("database unavailable"));
+        result
+            .assert_exit_code(1)
+            .assert_error_output_contains("database unavailable");
         assert!(result.output().is_empty());
     }
-    assert_eq!(builds.load(Ordering::SeqCst), 0);
-
-    let result = app.command("mail:send 42").await;
-    result
-        .assert_exit_code(1)
-        .assert_error_output_contains("database unavailable");
-    assert!(result.output().is_empty());
     assert_eq!(builds.load(Ordering::SeqCst), 1);
 }
 
@@ -586,56 +573,6 @@ async fn provider_commands_see_final_config_and_application_registration_runs_la
         .assert_successful()
         .assert_output_contains("Application replacement");
     app.command("email:send 1").await.assert_exit_code(2);
-}
-
-#[tokio::test]
-async fn application_replacements_of_boot_free_builtins_still_boot() {
-    #[derive(clap::Parser)]
-    #[command(name = "list")]
-    struct ReplacementList;
-
-    #[laravel::console::command]
-    impl ReplacementList {
-        async fn handle(self, console: &mut Console) -> laravel::Result<()> {
-            console.line("Application list replacement")?;
-            Ok(())
-        }
-    }
-
-    let boots = Arc::new(AtomicUsize::new(0));
-    let counter = Arc::clone(&boots);
-    let app = Application::configure()
-        .with_env(Env::default())
-        .with_commands(|commands, _| {
-            commands.add::<ReplacementList>();
-        })
-        .booted(move |_| {
-            counter.fetch_add(1, Ordering::SeqCst);
-        })
-        .create();
-
-    app.command("list --help").await.assert_successful();
-    assert_eq!(boots.load(Ordering::SeqCst), 0);
-    app.command("list")
-        .await
-        .assert_successful()
-        .assert_output_contains("Application list replacement");
-    assert_eq!(boots.load(Ordering::SeqCst), 1);
-
-    let app = Application::configure()
-        .with_env(Env::default())
-        .with_commands(|commands, _| {
-            commands.add::<ReplacementList>();
-        })
-        .with_services(|services| {
-            services.singleton(|_| async { Err::<Mailer, _>(std::io::Error::other("database unavailable").into()) });
-        })
-        .create();
-    let result = app.command("list").await;
-    result
-        .assert_exit_code(1)
-        .assert_error_output_contains("database unavailable");
-    assert!(result.output().is_empty());
 }
 
 #[tokio::test]

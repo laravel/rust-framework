@@ -47,7 +47,7 @@ PHP Laravel's container lets you resolve anything at any time. Laravel Omega's w
 
 Services are shared from construction onward. Factories and boot hooks resolve `Arc<T>` handles to the same instances handlers receive through `Inject<T>`. Services that need mutable state manage their own synchronization.
 
-The eager container is intentional: every registered singleton builds during asynchronous boot, making synchronous service access ready and catching factory failures at startup. Services may defer opening connections internally, but their factories still run at boot. Console help, parse errors, version output and the framework's `list`, `help`, `route:list` and `key:generate` implementations skip service boot; ordinary and replacement commands do not.
+The eager container is intentional: every registered singleton builds during asynchronous boot, making synchronous service access ready and catching factory failures at startup. Services may defer opening connections internally, but their factories still run at boot. Every console invocation boots the application, including help, route listing and key generation.
 
 <a name="registering-services"></a>
 ## Registering Services

@@ -314,7 +314,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn framework_provider_boot_failures_prevent_execution_but_not_help() {
+    async fn framework_provider_boot_failures_prevent_command_execution_and_help() {
         struct FailingProvider;
 
         impl ServiceProvider for FailingProvider {
@@ -325,21 +325,13 @@ mod tests {
 
         let mut builder = Application::configure().with_env(Env::default());
         builder.framework_providers.add(FailingProvider);
-        let app = builder
-            .with_commands(|commands, _| {
-                commands.add::<BinaryName>();
-            })
-            .create();
+        let app = builder.create();
         for invocation in ["list", "serve --help"] {
-            app.command(invocation).await.assert_successful();
-        }
-        app.command("binary:name")
-            .await
-            .assert_exit_code(1)
-            .assert_error_output_contains("FailingProvider")
-            .assert_error_output_contains("internal boot failed");
-        for invocation in ["list", "serve --help"] {
-            app.command(invocation).await.assert_successful();
+            app.command(invocation)
+                .await
+                .assert_exit_code(1)
+                .assert_error_output_contains("FailingProvider")
+                .assert_error_output_contains("internal boot failed");
         }
     }
 }

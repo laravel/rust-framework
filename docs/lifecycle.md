@@ -37,7 +37,7 @@ Because all of this happens when the application is created, it happens in every
 
 Asynchronous boot builds every registered singleton once, in dependency order, then runs every provider's `boot` method in provider order, followed by the application's `booted` callbacks. Serving and ordinary commands boot before execution; the first test request, `Application::scope` and application service resolution also trigger boot.
 
-Console arguments are parsed before service boot. Help, parse errors and version output, and the framework implementations of `list`, `help`, `route:list` and `key:generate`, run without building services or running boot hooks. A package or application replacement of one of those commands still boots normally. Creation and definition validation still happen for these invocations.
+Every console invocation boots before argument parsing, including help, route listing and key generation. A service construction or boot-hook failure stops the invocation before it can run.
 
 The eager container is intentional: services are ready for synchronous access after boot, and factory failures fail startup rather than a later request. Services can defer opening connections internally when needed; every registered singleton is still constructed during boot.
 

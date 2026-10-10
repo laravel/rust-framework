@@ -73,7 +73,7 @@ fn register(&self, app: &mut Registrar) {
 }
 ```
 
-Registration sees final configuration. Package commands boot the application before their handlers run, and `handle` can take `Inject<T>` services just like HTTP handlers. Parsing help, version and input errors does not boot services. Applications can replace a package command through `with_commands` by registering the same name. No additional framework feature or direct clap dependency is required.
+Registration sees final configuration. Every console invocation boots the application, including help and listings, and `handle` can take `Inject<T>` services just like HTTP handlers. Applications can replace a package command through `with_commands` by registering the same name. No additional framework feature or direct clap dependency is required.
 
 <a name="configuration"></a>
 ## Configuration
