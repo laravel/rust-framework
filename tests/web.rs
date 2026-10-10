@@ -264,14 +264,26 @@ async fn sessions_can_be_kept_in_a_store_of_the_apps_own() {
 struct SessionProvider(CountingStore);
 
 impl laravel::foundation::ServiceProvider for SessionProvider {
-    fn sessions(&self, sessions: &mut laravel::session::Drivers, _: &Config) {
+    fn register(&self, services: &mut laravel::container::Registrar) {
         let store = self.0.clone();
-        sessions.extend("Package", move |config| {
-            assert_eq!(config.session.lifetime, Duration::from_secs(90));
-            Ok(store)
+        let sessions = store.sessions.clone();
+        services.singleton(move |_| async move {
+            tokio::task::yield_now().await;
+            Ok(sessions)
         });
-        sessions.extend("unused", |_| -> laravel::Result<ArrayStore> {
-            Err(anyhow::anyhow!("an unselected factory must not run").into())
+        services.singleton(move |app| async move {
+            assert_eq!(app.config().session.lifetime, Duration::from_secs(90));
+            Ok(CountingStore {
+                sessions: app.resolve::<ArrayStore>().await?.as_ref().clone(),
+                writes: store.writes,
+            })
+        });
+    }
+
+    fn sessions(&self, sessions: &mut laravel::session::Drivers, _: &Config) {
+        sessions.extend("Package", |app| async move { app.resolve::<CountingStore>().await });
+        sessions.extend("unused", |_| async {
+            Err::<ArrayStore, _>(anyhow::anyhow!("an unselected factory must not run").into())
         });
     }
 }
@@ -298,15 +310,23 @@ async fn named_session_drivers_can_be_registered_by_packages(#[case] override_pa
 
     if override_package {
         let store = application.clone();
-        builder = builder.with_sessions(move |sessions, _| {
-            sessions.extend("package", move |config| {
-                assert_eq!(config.session.lifetime, Duration::from_secs(90));
-                Ok(store)
+        builder = builder
+            .with_services(move |services| {
+                services.singleton(move |_| async move { Ok(store) });
+            })
+            .with_sessions(|sessions, _| {
+                sessions.extend("package", |app| async move {
+                    assert_eq!(app.config().session.lifetime, Duration::from_secs(90));
+                    let store = app.resolve::<CountingStore>().await?;
+                    Ok(store)
+                });
             });
-        });
     }
 
     let app = builder.create();
+    let (first_boot, second_boot) = tokio::join!(app.boot(), app.boot());
+    first_boot.unwrap();
+    second_boot.unwrap();
     let first = remember_taylor(&app).await;
     app.get("/show")
         .with_cookies_from(&first)
@@ -325,10 +345,16 @@ async fn named_session_drivers_can_be_registered_by_packages(#[case] override_pa
         application.writes.load(Ordering::SeqCst),
         if override_package { 3 } else { 0 }
     );
+
+    app.post("/logout-twice").with_cookies_from(&first).await.assert_ok();
+    app.get("/show")
+        .with_cookies_from(&first)
+        .await
+        .assert_json_path("name", serde_json::Value::Null);
 }
 
-#[test]
-fn session_driver_errors_stop_startup() {
+#[tokio::test]
+async fn session_driver_errors_stop_startup() {
     let error = Application::configure()
         .with_env(Env::from_iter([("SESSION_DRIVER", "missing")]))
         .try_create()
@@ -339,16 +365,25 @@ fn session_driver_errors_stop_startup() {
             .contains("The session driver `missing` is not registered")
     );
 
-    let error = Application::configure()
+    let app = Application::configure()
         .with_env(Env::from_iter([("SESSION_DRIVER", "broken")]))
         .with_sessions(|sessions, _| {
-            sessions.extend("broken", |_| -> laravel::Result<ArrayStore> {
-                Err(anyhow::anyhow!("session connection failed").into())
+            sessions.extend("broken", |_| async {
+                Err::<ArrayStore, _>(anyhow::anyhow!("session connection failed").into())
             });
         })
-        .try_create()
-        .unwrap_err();
+        .create();
+    let error = app.boot().await.unwrap_err();
     assert!(error.to_string().contains("session connection failed"));
+    assert_eq!(app.boot().await.unwrap_err().to_string(), error.to_string());
+
+    let app = Application::configure()
+        .with_env(Env::from_iter([("SESSION_DRIVER", "unbound")]))
+        .with_sessions(|sessions, _| {
+            sessions.extend("unbound", |app| async move { app.resolve::<CountingStore>().await });
+        })
+        .create();
+    assert!(app.boot().await.unwrap_err().to_string().contains("CountingStore"));
 }
 
 #[tokio::test]
@@ -360,7 +395,7 @@ async fn named_factories_can_replace_builtin_session_drivers() {
         .with_sessions({
             let store = store.clone();
             move |sessions, _| {
-                sessions.extend("ARRAY", |_| Ok(store));
+                sessions.extend("ARRAY", |_| async move { Ok(store) });
             }
         })
         .with_routing(|routing, _| {

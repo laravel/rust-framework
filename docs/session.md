@@ -147,7 +147,18 @@ The session also holds the user's [CSRF token](csrf.md), available as `session.t
 <a name="session-stores-of-your-own"></a>
 ## Session Stores of Your Own
 
-If none of the built-in drivers fit your needs, such as when you'd like to keep sessions in Redis, implement the `SessionStore` trait:
+If none of the built-in drivers fit your needs, such as when you'd like to keep sessions in Redis, implement the `laravel::session::SessionStore` trait. It is the storage contract, analogous to Laravel Classic's `SessionHandlerInterface`:
+
+| Method | Contract |
+| --- | --- |
+| `read(id, lifetime)` | Return the opaque stored payload as `Some(String)`, or `None` for a missing or expired session. Storage failures return an error. |
+| `write(id, payload, lifetime)` | Persist the payload and refresh its lifetime. Storage failures return an error. |
+| `destroy(id)` | Remove the session. An already-missing session succeeds. |
+| `collect_garbage(lifetime)` | Optionally remove expired sessions. The default does nothing; failures are logged without failing the request. |
+
+The first three methods are required. All methods are asynchronous. Stores must be `Send + Sync + 'static` because they are shared across concurrent requests. Omega handles serialization, optional encryption, cookies, IDs and flash data; return payloads unchanged. There are no `open` or `close` methods: construction belongs to the container and cleanup follows Rust ownership.
+
+A Redis implementation would have this shape (the Redis operations below are a sketch, not a supplied driver):
 
 ```rust
 use std::time::Duration;
@@ -175,32 +186,69 @@ impl SessionStore for RedisStore {
 
 Stores that expire data themselves, like Redis, don't need to clean up expired sessions. Stores that don't, like files, also implement `collect_garbage`, which Laravel Omega calls now and then, as the session's `lottery` setting decides.
 
-Register a named factory, then select it with `SESSION_DRIVER=redis`:
+Register your `RedisStore` as a normal singleton using `with_services` or a provider's `register` hook. It can resolve the application's Redis client or pool just like any other service. Then register a named factory that resolves the store, and select it with `SESSION_DRIVER=redis`:
 
 ```rust
 .with_sessions(|sessions, _| {
-    sessions.extend("redis", |config| {
-        RedisStore::from_config(config)
+    sessions.extend("redis", |app| async move {
+        app.resolve::<RedisStore>().await
     });
 })
 ```
 
-The factory returns `laravel::Result<RedisStore>` and receives the final application configuration, including package config sections. Factories are synchronous: construct a store or lazy connection pool here, and perform asynchronous storage operations in `SessionStore`. Only the selected factory runs, once during application creation, and the resulting store is shared by requests. An unregistered driver or a factory error stops startup.
+The factory receives `laravel::container::Resolver`, the same resolver used by singleton factories. It can access final configuration through `app.config()` and resolve services asynchronously. `Arc<S>` implements `SessionStore` whenever `S` does, so the factory can return the existing singleton without copying or rebuilding it. Only the selected named factory runs, once during application boot, before provider `boot` hooks. An unregistered name fails `.try_create()`; a factory error or missing service fails `.boot()`. Serving and test requests boot automatically. All registered singletons still build during boot, as usual; register services conditionally if an unused driver's dependencies should not be built.
 
-Packages register drivers through their service provider's `sessions` hook:
+Here is a complete package registration example using Omega's `FileStore`, so no Redis library or undefined constructor is needed. A Redis package follows the same pattern with its own config and `SessionStore` implementation:
 
 ```rust
-use laravel::config::Config;
+use std::path::PathBuf;
+
+use laravel::config::{Config, Env};
+use laravel::container::Registrar;
 use laravel::foundation::ServiceProvider;
-use laravel::session::Drivers;
+use laravel::session::{Drivers, FileStore};
 
-pub struct RedisSessionProvider;
+#[derive(Clone)]
+pub struct PackageSessionConfig {
+    pub directory: PathBuf,
+}
 
-impl ServiceProvider for RedisSessionProvider {
+pub struct PackageSessionProvider;
+
+impl ServiceProvider for PackageSessionProvider {
+    fn config(&self, config: &mut Config, env: &Env) {
+        config.set(PackageSessionConfig {
+            directory: env.get::<String>("PACKAGE_SESSION_PATH")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("storage/framework/package-sessions")),
+        });
+    }
+
+    fn register(&self, app: &mut Registrar) {
+        app.singleton(|app| async move {
+            let config = app.config();
+            let directory = &config.section::<PackageSessionConfig>().directory;
+
+            Ok(FileStore::new(config.app.base_path.join(directory)))
+        });
+    }
+
     fn sessions(&self, sessions: &mut Drivers, _: &Config) {
-        sessions.extend("redis", RedisStore::from_config);
+        sessions.extend("package-files", |app| async move {
+            app.resolve::<FileStore>().await
+        });
     }
 }
+
+let app = laravel::Application::configure()
+    .with_providers(|providers| {
+        providers.add(PackageSessionProvider);
+    })
+    .with_config(|config, _| {
+        config.session.driver = "package-files".parse().unwrap();
+        config.section_mut::<PackageSessionConfig>().directory = "storage/custom-sessions".into();
+    })
+    .create();
 ```
 
 Names are case-insensitive. Later registrations replace earlier ones, including built-in drivers; the application's `with_sessions` callbacks run after every provider's `sessions` hook. To select a custom driver in Rust rather than the environment, use `Driver::Custom("redis".to_owned())` or `"redis".parse::<Driver>()?`. `Driver` is cloneable, but no longer `Copy` because it owns custom names.
@@ -211,8 +259,8 @@ You can also tell `StartSession` to use a store directly, overriding the selecte
 use laravel::session::StartSession;
 
 .with_middleware(|middleware, _| {
-    middleware.replace(StartSession::with_store(RedisStore::new()));
+    middleware.replace(StartSession::with_store(laravel::session::ArrayStore::default()));
 })
 ```
 
-Laravel Omega's own stores, `FileStore` and `ArrayStore`, are built on the same trait.
+This overrides request storage, but does not remove the selected backend's container binding or skip its boot-time construction. Laravel Omega's own stores, `FileStore` and `ArrayStore`, are built on the same trait.

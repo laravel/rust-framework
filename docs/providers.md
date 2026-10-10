@@ -103,7 +103,7 @@ Your application's own `with_middleware` runs after every provider's `middleware
 <a name="the-sessions-method"></a>
 ### The Sessions Method
 
-The `sessions` hook registers named [session driver factories](session.md#session-stores-of-your-own) with the final configuration. The application's `with_sessions` callbacks run after every provider, so they can replace package defaults. Only the selected factory runs, once during application creation, before middleware configuration; an unregistered driver or factory error stops startup.
+The `sessions` hook registers named [session driver factories](session.md#session-stores-of-your-own) with the final configuration. The application's `with_sessions` callbacks run after every provider, so they can replace package defaults. The selected name is checked during application creation; its async factory runs once during application boot using the container resolver, before provider `boot` hooks. Register stores as ordinary singletons in `register`, then resolve them in the named factory. An unregistered name stops application creation; factory failures stop boot.
 
 <a name="the-views-method"></a>
 ### The Views Method
@@ -234,7 +234,7 @@ Providers run in the order they're added, one hook at a time:
 1. Every provider's `config` sets its defaults, then the application's `with_config` runs.
 2. Every provider's `events`, then automatic listener discovery in the `app` crate, then the application's `with_events`, with the final configuration.
 3. Every provider's `register`, then the application's `with_services`.
-4. Every provider's `sessions`, then the application's `with_sessions`, then the selected session factory builds its store.
+4. Every provider's `sessions`, then the application's `with_sessions`, then the selected session factory is registered with the container.
 5. Every provider's `middleware`, then the application's `with_middleware`.
 6. Every provider's `routes`, then the application's `with_routing`.
 7. Every provider's `views`, then the application's `with_views`.

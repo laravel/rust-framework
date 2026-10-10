@@ -319,8 +319,10 @@ impl ApplicationBuilder {
     ///
     /// ```
     /// use laravel::{Application, session::ArrayStore};
-    /// Application::configure().with_sessions(|sessions, _| {
-    ///     sessions.extend("memory", |_| Ok(ArrayStore::default()));
+    /// Application::configure().with_services(|app| {
+    ///     app.singleton(|_| async { Ok(ArrayStore::default()) });
+    /// }).with_sessions(|sessions, _| {
+    ///     sessions.extend("memory", |app| async move { app.resolve::<ArrayStore>().await });
     /// });
     /// ```
     pub fn with_sessions(mut self, configure: impl FnOnce(&mut Drivers, &Config) + 'static) -> Self {
@@ -501,8 +503,6 @@ impl ApplicationBuilder {
         for register in self.services {
             register(&mut registrar);
         }
-        let bindings = registrar.into_bindings();
-
         let mut sessions = Drivers::default();
         for provider in providers.iter() {
             provider.provider.sessions(&mut sessions, &config);
@@ -510,12 +510,12 @@ impl ApplicationBuilder {
         for configure in self.sessions {
             configure(&mut sessions, &config);
         }
-        let start_session = sessions
-            .build(&config)
+        sessions
+            .register(&mut registrar)
             .map_err(|error| StartupError::Session(error.to_string()))?;
+        let bindings = registrar.into_bindings();
 
         let mut middleware = MiddlewareConfig::default();
-        middleware.replace(start_session);
         for provider in providers.iter() {
             provider.provider.middleware(&mut middleware, &config);
         }
@@ -619,8 +619,8 @@ pub enum StartupError {
     /// Console command definitions conflict or contain invalid argument declarations.
     #[error("The application's console commands are invalid: {0}")]
     Commands(String),
-    /// The selected session driver is unregistered or its factory failed.
-    #[error("The application's session driver could not be built: {0}")]
+    /// The selected session driver is not registered.
+    #[error("The application's session driver is invalid: {0}")]
     Session(String),
     /// Environment variables are set to values that are invalid for their settings.
     #[error(transparent)]

@@ -118,14 +118,17 @@ pub trait ServiceProvider: Send + Sync + 'static {
 
     /// Register named session stores with the final configuration.
     /// The application's `with_sessions` hooks run after every provider's.
-    /// Only the selected factory runs, once during application creation.
+    /// Only the selected factory runs, once during asynchronous application boot.
     ///
     /// ```
     /// use laravel::{config::Config, foundation::ServiceProvider, session::{Drivers, ArrayStore}};
     /// struct SessionsProvider;
     /// impl ServiceProvider for SessionsProvider {
+    ///     fn register(&self, app: &mut laravel::container::Registrar) {
+    ///         app.singleton(|_| async { Ok(ArrayStore::default()) });
+    ///     }
     ///     fn sessions(&self, sessions: &mut Drivers, _: &Config) {
-    ///         sessions.extend("memory", |_| Ok(ArrayStore::default()));
+    ///         sessions.extend("memory", |app| async move { app.resolve::<ArrayStore>().await });
     ///     }
     /// }
     /// ```

@@ -80,6 +80,24 @@ pub trait SessionStore: Send + Sync + 'static {
     }
 }
 
+impl<S: SessionStore> SessionStore for Arc<S> {
+    async fn read(&self, id: &str, lifetime: Duration) -> Result<Option<String>> {
+        self.as_ref().read(id, lifetime).await
+    }
+
+    async fn write(&self, id: &str, payload: String, lifetime: Duration) -> Result<()> {
+        self.as_ref().write(id, payload, lifetime).await
+    }
+
+    async fn destroy(&self, id: &str) -> Result<()> {
+        self.as_ref().destroy(id).await
+    }
+
+    async fn collect_garbage(&self, lifetime: Duration) -> Result<()> {
+        self.as_ref().collect_garbage(lifetime).await
+    }
+}
+
 /// Keeps each session in a file, named by its ID: the `file` driver.
 #[derive(Debug, Clone)]
 pub struct FileStore {

@@ -30,6 +30,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+pub(crate) use self::drivers::Backend;
 pub use self::drivers::Drivers;
 pub use self::middleware::StartSession;
 pub use self::store::{ArrayStore, FileStore, SessionStore};

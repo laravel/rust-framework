@@ -1,16 +1,14 @@
 //! Starting and saving request sessions.
 
-use std::sync::OnceLock;
 use std::time::UNIX_EPOCH;
 
 use http::{Method, header};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::store::{ArrayStore, ErasedStore, FileStore, SessionStore};
+use super::Backend;
+use super::store::SessionStore;
 use super::{Flash, ID_LENGTH, RecordSession, SavedSession, Session, SessionSeed, random_string, session_cookie};
-use crate::config::Config;
-use crate::config::session::Driver;
 use crate::context::Context;
 use crate::cookie::CookiesDecrypted;
 use crate::crypt::Encrypter;
@@ -37,9 +35,8 @@ const COOKIE_SIZE_WARNING: usize = 3500;
 /// ```
 #[derive(Default)]
 pub struct StartSession {
-    /// Where sessions are kept, or `None` for the cookie driver: chosen
-    /// from the configuration on the first request, unless given.
-    store: OnceLock<Option<Box<dyn ErasedStore>>>,
+    /// A directly supplied store, overriding the container's selected backend.
+    store: Option<Backend>,
 }
 
 /// The cookie driver's cookie: the session data and when it expires.
@@ -52,37 +49,11 @@ struct CookiePayload {
 impl StartSession {
     /// Keep sessions in this store, whatever the configured driver.
     pub fn with_store(store: impl SessionStore) -> Self {
-        Self::from_store(Some(Box::new(store)))
-    }
-
-    pub(super) fn from_store(store: Option<Box<dyn ErasedStore>>) -> Self {
         Self {
-            store: OnceLock::from(store),
+            store: Some(Backend {
+                store: Some(Box::new(store)),
+            }),
         }
-    }
-
-    pub(crate) fn from_config(config: &Config) -> Result<Self> {
-        let store: Option<Box<dyn ErasedStore>> = match &config.session.driver {
-            Driver::File => Some(Box::new(FileStore::new(
-                config.app.base_path.join(&config.session.files),
-            ))),
-            Driver::Array => Some(Box::new(ArrayStore::default())),
-            Driver::Cookie => None,
-            Driver::Custom(name) => {
-                return Err(anyhow::anyhow!("The session driver `{name}` is not registered").into());
-            }
-        };
-
-        Ok(Self::from_store(store))
-    }
-
-    fn store(&self, config: &Config) -> Result<Option<&dyn ErasedStore>> {
-        if self.store.get().is_none() {
-            let configured = Self::from_config(config)?;
-            let _ = self.store.set(configured.store.into_inner().unwrap());
-        }
-
-        Ok(self.store.get().unwrap().as_deref())
     }
 }
 
@@ -98,7 +69,15 @@ impl Middleware for StartSession {
         let config = &shared.session;
         let secure = shared.app.url.starts_with("https://");
         let lifetime = config.lifetime;
-        let store = self.store(&shared)?;
+        let resolved;
+        let backend = match &self.store {
+            Some(backend) => backend,
+            None => {
+                resolved = crate::resolve::<Backend>();
+                &resolved
+            }
+        };
+        let store = backend.store.as_deref();
         let incoming = request.cookie(&config.cookie);
 
         let session = match store {
