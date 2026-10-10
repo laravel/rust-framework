@@ -124,14 +124,6 @@ impl Cipher {
         }
     }
 
-    fn iv_size(self) -> usize {
-        if self.is_aead() { 12 } else { 16 }
-    }
-
-    fn is_aead(self) -> bool {
-        matches!(self, Self::Aes128Gcm | Self::Aes256Gcm)
-    }
-
     /// The cipher's name, such as `aes-256-cbc`.
     pub fn name(self) -> &'static str {
         match self {
@@ -140,6 +132,25 @@ impl Cipher {
             Self::Aes128Gcm => "aes-128-gcm",
             Self::Aes256Gcm => "aes-256-gcm",
         }
+    }
+
+    fn validate_key(self, key: &[u8]) -> Result<(), KeyError> {
+        if key.len() != self.key_size() {
+            return Err(KeyError::InvalidLength {
+                cipher: self,
+                length: key.len(),
+            });
+        }
+
+        Ok(())
+    }
+
+    fn iv_size(self) -> usize {
+        if self.is_aead() { 12 } else { 16 }
+    }
+
+    fn is_aead(self) -> bool {
+        matches!(self, Self::Aes128Gcm | Self::Aes256Gcm)
     }
 }
 
@@ -175,12 +186,7 @@ impl Encrypter {
     ///
     /// Fails when the key isn't the cipher's key size.
     pub fn new(key: &[u8], cipher: Cipher) -> Result<Self, KeyError> {
-        if key.len() != cipher.key_size() {
-            return Err(KeyError::InvalidLength {
-                cipher,
-                length: key.len(),
-            });
-        }
+        cipher.validate_key(key)?;
 
         Ok(Self {
             key: key.to_vec(),
@@ -200,13 +206,8 @@ impl Encrypter {
 
         for previous in &app.previous_keys {
             let previous = parse_key(previous)?;
+            app.cipher.validate_key(&previous)?;
 
-            if previous.len() != app.cipher.key_size() {
-                return Err(KeyError::InvalidLength {
-                    cipher: app.cipher,
-                    length: previous.len(),
-                });
-            }
             encrypter.previous_keys.push(previous);
         }
 
@@ -269,6 +270,7 @@ impl Encrypter {
     /// can't provide random bytes.
     pub fn encrypt<T: Serialize>(&self, value: T) -> Result<String, EncryptError> {
         let json = serde_json::to_vec(&value)?;
+
         self.encrypt_bytes(&json)
     }
 
@@ -294,27 +296,24 @@ impl Encrypter {
         let iv = BASE64.encode(iv);
         let value = BASE64.encode(ciphertext);
 
-        let payload = Payload {
-            // AEAD ciphers authenticate with their tag instead of a MAC.
-            mac: if self.cipher.is_aead() {
-                String::new()
-            } else {
-                mac(&self.key, &iv, &value)?
-            },
-            iv,
-            value,
-            tag: BASE64.encode(tag),
+        // AEAD ciphers authenticate with their tag instead of a MAC.
+        let mac = if self.cipher.is_aead() {
+            String::new()
+        } else {
+            mac(&self.key, &iv, &value)?
         };
 
-        let json = serde_json::to_vec(&payload)?;
-        Ok(BASE64.encode(json))
+        Payload {
+            iv,
+            value,
+            mac,
+            tag: BASE64.encode(tag),
+        }
+        .encode()
     }
 
     fn decrypt_bytes(&self, payload: &str) -> Result<Vec<u8>, DecryptError> {
-        let json = BASE64
-            .decode(payload.trim())
-            .map_err(|_| DecryptError::InvalidPayload)?;
-        let payload: Payload = serde_json::from_slice(&json).map_err(|_| DecryptError::InvalidPayload)?;
+        let payload = Payload::decode(payload)?;
 
         let iv = BASE64.decode(&payload.iv).map_err(|_| DecryptError::InvalidPayload)?;
         let ciphertext = BASE64
@@ -414,6 +413,22 @@ struct Payload {
     tag: String,
 }
 
+impl Payload {
+    fn encode(&self) -> Result<String, EncryptError> {
+        let json = serde_json::to_vec(self)?;
+
+        Ok(BASE64.encode(json))
+    }
+
+    fn decode(payload: &str) -> Result<Self, DecryptError> {
+        let json = BASE64
+            .decode(payload.trim())
+            .map_err(|_| DecryptError::InvalidPayload)?;
+
+        serde_json::from_slice(&json).map_err(|_| DecryptError::InvalidPayload)
+    }
+}
+
 /// Decode an `APP_KEY`: `base64:...`, or the raw key.
 fn parse_key(key: &str) -> Result<Vec<u8>, KeyError> {
     match key.strip_prefix("base64:") {
@@ -425,6 +440,7 @@ fn parse_key(key: &str) -> Result<Vec<u8>, KeyError> {
 fn random_bytes(length: usize) -> Result<Vec<u8>, EncryptError> {
     let mut bytes = vec![0; length];
     getrandom::fill(&mut bytes).map_err(EncryptError::Random)?;
+
     Ok(bytes)
 }
 
@@ -435,6 +451,7 @@ fn mac(key: &[u8], iv: &str, value: &str) -> Result<String, EncryptError> {
     let mut mac = <HmacSha256 as hmac::KeyInit>::new_from_slice(key).map_err(|_| EncryptError::Failed)?;
     mac.update(iv.as_bytes());
     mac.update(value.as_bytes());
+
     Ok(hex::encode(mac.finalize().into_bytes()))
 }
 
@@ -443,8 +460,10 @@ fn verify_mac(key: &[u8], iv: &str, value: &str, expected: &[u8]) -> bool {
     let Ok(mut mac) = <HmacSha256 as hmac::KeyInit>::new_from_slice(key) else {
         return false;
     };
+
     mac.update(iv.as_bytes());
     mac.update(value.as_bytes());
+
     mac.verify_slice(expected).is_ok()
 }
 
@@ -454,6 +473,7 @@ where
     cbc::Encryptor<C>: KeyIvInit + BlockModeEncrypt,
 {
     let encryptor = cbc::Encryptor::<C>::new_from_slices(key, iv).map_err(|_| EncryptError::Failed)?;
+
     Ok(encryptor.encrypt_padded_vec::<Pkcs7>(plaintext))
 }
 
@@ -493,6 +513,7 @@ fn gcm_decrypt<C: KeyInit + AeadInOut>(key: &[u8], iv: &[u8], ciphertext: &[u8],
     cipher
         .decrypt_inout_detached(&nonce, b"", buffer.as_mut_slice().into(), &tag)
         .ok()?;
+
     Some(buffer)
 }
 
