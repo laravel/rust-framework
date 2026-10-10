@@ -89,19 +89,8 @@ fn invalid_variables_stop_the_application_listing_every_one() {
 }
 
 #[test]
-fn timezones_are_checked_when_the_application_starts() {
-    let config = |timezone: &str| Config::from_env(&Env::from_iter([("APP_TIMEZONE", timezone)]));
-
-    assert_eq!(Config::default().app.timezone.name(), "UTC");
-    assert_eq!(config("America/Chicago").app.timezone.name(), "America/Chicago");
-
-    let error = billing(Env::from_iter([("APP_TIMEZONE", "Mars/Olympus_Mons")]))
+fn obsolete_timezone_settings_do_not_affect_startup() {
+    billing(Env::from_iter([("APP_TIMEZONE", "Mars/Olympus_Mons")]))
         .try_create()
-        .expect_err("an unknown timezone should stop the application");
-    assert!(
-        error
-            .to_string()
-            .contains("`APP_TIMEZONE` is set to `Mars/Olympus_Mons`"),
-        "{error}"
-    );
+        .expect("APP_TIMEZONE is no longer a configuration option");
 }

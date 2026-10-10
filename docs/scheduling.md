@@ -61,7 +61,7 @@ Provider tasks register first, followed by application registrations and `with_s
 
 ## Frequencies and Constraints
 
-Every task defaults to every minute in `config.app.timezone` (`APP_TIMEZONE`, UTC by default).
+Every task defaults to every minute. All cron expressions, frequency helpers, time windows and next-run dates use UTC. There is no application or per-task timezone option.
 
 | Methods | Schedule |
 | --- | --- |
@@ -89,7 +89,7 @@ schedule.command("reports:generate").weekly().mondays().at("13:00");
 
 Cron supports lists, ranges, steps, named months/weekdays and `L`, `W`, and `#` calendar expressions. It accepts exactly five fields, not seconds, years, aliases or a timezone appended to the expression. When both day-of-month and day-of-week are restricted, either may match: `0 0 1 * MON` runs on the first of the month **or** Mondays. That also applies to wildcard steps such as `*/2` in the day-of-month field.
 
-Use `timezone("America/Chicago")` to override the application timezone. Times use local calendar fields, not elapsed durations. A missing DST wall time is skipped; a repeated wall time may run twice. Prefer UTC when that ambiguity is undesirable.
+UTC schedules have no daylight saving gaps or repeated hours. A local business time such as midnight Chicago is not one fixed UTC hour year-round. If needed, register the possible UTC execution times and use a callback or predicate with explicit local-time conversion to choose the correct occurrence. The listing keeps the original UTC expression; there is no display-timezone override or expression conversion.
 
 Additional restrictions:
 
@@ -97,16 +97,15 @@ Additional restrictions:
 schedule.command("reports:generate")
     .hourly()
     .weekdays()
-    .timezone("America/Chicago")
     .between("08:00", "17:00")
     .environments(["staging", "production"])
     .when(|| async { true })
     .skip(|| async { false });
 ```
 
-`between` and `unless_between` use inclusive boundaries in the task timezone and support overnight windows such as `23:00` to `04:00`. Boundaries are exact times: `04:00:00` is included, `04:00:01` is outside. These windows are checked at execution time. `when` and `skip` are async predicates returning `bool` or `laravel::Result<bool>`, with optional injected services. All `when` predicates must pass, then all `skip` predicates must be false; evaluation short-circuits.
+`between` and `unless_between` use inclusive UTC boundaries and support overnight windows such as `23:00` to `04:00`. Boundaries are exact times: `04:00:00` is included, `04:00:01` is outside. These windows are checked at execution time. `when` and `skip` are async predicates returning `bool` or `laravel::Result<bool>`, with optional injected services. All `when` predicates must pass, then all `skip` predicates must be false; evaluation short-circuits.
 
-Malformed expressions, times, timezones and unsupported option combinations fail application creation with a task-specific error.
+Malformed expressions, times and unsupported option combinations fail application creation with a task-specific error.
 
 ## Running the Scheduler
 
@@ -117,7 +116,7 @@ cargo run -- schedule:run
 cargo run -- schedule:work
 ```
 
-`schedule:list` includes all definitions and the next calendar occurrence, regardless of runtime predicates or environment restrictions. Listing never evaluates callbacks or filters. JSON includes `name`, `command`, `arguments`, `expression`, `timezone` and `next_run`. A definition with no occurrence within the next four years has `next_run: null`.
+`schedule:list` includes all definitions and the next calendar occurrence, regardless of runtime predicates or environment restrictions. Listing never evaluates callbacks or filters. JSON includes `name`, `command`, `arguments`, `expression`, `timezone` (always `UTC`) and `next_run`. A definition with no occurrence within the next four years has `next_run: null`.
 
 In production, invoke the deployed application's binary every minute:
 

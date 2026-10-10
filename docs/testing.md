@@ -331,7 +331,7 @@ async fn invitations_expire_after_a_day(app: laravel::Application) {
 }
 ```
 
-`travel` takes a span in any unit, including calendar units such as `1.month()`, counted in your application's timezone, or a `std::time::Duration`. As in PHP Laravel, time then stays where it traveled to: `travel_to(time)` travels to a date, such as a `Zoned` from `laravel::now()` or a `Timestamp`, `freeze_time()` stops time where it is, and `travel_back()` returns to the present. Each application has its own time, so tests running at the same time don't move each other's.
+`travel` takes a span in any unit, including calendar units such as `1.month()`, counted in UTC, or a `std::time::Duration`. As in PHP Laravel, time then stays where it traveled to: `travel_to(time)` travels to an instant, such as a `Zoned` or `Timestamp`, `freeze_time()` stops time where it is, and `travel_back()` returns to the present. Passing a zoned date preserves its instant, not its timezone; `laravel::now()` remains UTC. Each application has its own time, so tests running at the same time don't move each other's.
 
 Laravel Omega reads the time this way for signed URLs and sessions. Read it in your own code with [`laravel::now()`](time.md#the-current-time), rather than Jiff's `Zoned::now()` or `SystemTime::now()`, so your tests can move it too.
 

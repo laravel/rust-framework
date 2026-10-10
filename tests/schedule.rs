@@ -193,7 +193,7 @@ async fn due_selection_is_frozen_even_if_a_task_crosses_the_minute_boundary() {
 }
 
 #[tokio::test]
-async fn filters_use_task_timezone_inclusive_overnight_windows_and_injected_services() {
+async fn filters_use_utc_inclusive_overnight_windows_and_injected_services() {
     let app = configure()
         .with_schedule(|schedule, _| {
             schedule
@@ -201,7 +201,6 @@ async fn filters_use_task_timezone_inclusive_overnight_windows_and_injected_serv
                     records.add("night");
                 })
                 .name("night")
-                .timezone("America/Chicago")
                 .between("23:00", "04:00")
                 .when(|_: Inject<Records>| async { true })
                 .skip(|| async { false });
@@ -210,8 +209,7 @@ async fn filters_use_task_timezone_inclusive_overnight_windows_and_injected_serv
                     records.add("day");
                 })
                 .name("day")
-                .unless_between("23:00", "04:00")
-                .timezone("America/Chicago");
+                .unless_between("23:00", "04:00");
             schedule
                 .call(|records: Inject<Records>| async move {
                     records.add("excluded");
@@ -230,10 +228,10 @@ async fn filters_use_task_timezone_inclusive_overnight_windows_and_injected_serv
         })
         .create();
     for (time, expected) in [
-        ("2026-10-06T03:59:59Z", "day"),
+        ("2026-10-05T22:59:59Z", "day"),
+        ("2026-10-05T23:00:00Z", "night"),
         ("2026-10-06T04:00:00Z", "night"),
-        ("2026-10-06T09:00:00Z", "night"),
-        ("2026-10-06T09:00:01Z", "day"),
+        ("2026-10-06T04:00:01Z", "day"),
     ] {
         at(&app, time);
         app.command("schedule:run").await.assert_successful();
@@ -452,43 +450,46 @@ async fn external_processes_use_base_path_merge_output_and_report_nonzero_exit_c
 }
 
 #[tokio::test]
-async fn dst_repeated_times_run_twice_and_missing_times_are_not_compensated() {
+async fn definitions_and_listings_stay_in_utc_across_local_dst_transitions() {
     let app = configure()
+        .with_env(Env::from_iter([("APP_TIMEZONE", "America/New_York")]))
         .with_schedule(|schedule, _| {
             schedule
                 .call(|records: Inject<Records>| async move {
                     records.add("fall");
                 })
                 .name("fall")
-                .daily_at("01:30")
-                .timezone("America/New_York");
+                .daily_at("01:30");
             schedule
                 .call(|records: Inject<Records>| async move {
                     records.add("spring");
                 })
                 .name("spring")
-                .daily_at("02:30")
-                .timezone("America/New_York");
+                .daily_at("02:30");
         })
         .create();
     for time in [
+        "2026-11-01T01:30:00Z",
         "2026-11-01T05:30:00Z",
         "2026-11-01T06:30:00Z",
+        "2026-03-08T02:30:00Z",
         "2026-03-08T07:00:00Z",
         "2026-03-08T07:30:00Z",
     ] {
         at(&app, time);
         app.command("schedule:run").await.assert_successful();
     }
-    assert_eq!(records(&app).await, ["fall", "fall"]);
+    assert_eq!(records(&app).await, ["fall", "spring"]);
     at(&app, "2026-11-01T05:31:00Z");
     let list = app.command("schedule:list --json").await;
     let list: serde_json::Value = serde_json::from_str(list.output()).unwrap();
-    assert_eq!(list[0]["next_run"], "2026-11-01T01:30:00-05:00[America/New_York]");
+    assert_eq!(list[0]["timezone"], "UTC");
+    assert_eq!(list[0]["expression"], "30 1 * * *");
+    assert_eq!(list[0]["next_run"], "2026-11-02T01:30:00+00:00[UTC]");
     at(&app, "2026-03-08T06:59:00Z");
     let list = app.command("schedule:list --json").await;
     let list: serde_json::Value = serde_json::from_str(list.output()).unwrap();
-    assert_eq!(list[1]["next_run"], "2026-03-09T02:30:00-04:00[America/New_York]");
+    assert_eq!(list[1]["next_run"], "2026-03-09T02:30:00+00:00[UTC]");
 }
 
 #[tokio::test]
@@ -526,6 +527,7 @@ async fn listing_respects_composed_frequencies_leap_days_and_empty_schedules() {
 #[case::bad_minute("60 * * * *")]
 #[case::bad_day("0 0 * * 8")]
 #[case::zero_step("*/0 * * * *")]
+#[case::timezone("0 0 * * * America/Chicago")]
 fn invalid_cron_definitions_fail_startup_with_the_task_name(#[case] expression: &'static str) {
     let error = configure()
         .with_schedule(move |schedule, _| {
@@ -538,13 +540,10 @@ fn invalid_cron_definitions_fail_startup_with_the_task_name(#[case] expression: 
 }
 
 #[test]
-fn invalid_times_timezones_and_process_options_fail_at_startup() {
-    let schedules: [fn(&mut laravel::schedule::Schedule); 6] = [
+fn invalid_times_and_process_options_fail_at_startup() {
+    let schedules: [fn(&mut laravel::schedule::Schedule); 5] = [
         |schedule| {
             schedule.call(|| async {}).daily_at("25:00");
-        },
-        |schedule| {
-            schedule.call(|| async {}).timezone("Missing/Timezone");
         },
         |schedule| {
             schedule.call(|| async {}).between("00:00", "12:60");

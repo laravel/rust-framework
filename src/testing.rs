@@ -114,7 +114,7 @@ impl Application {
     /// Move the application's time forward, and stop it there: `app.travel(5.minutes())`.
     /// It takes a [`Span`](crate::time::Span), with
     /// [`ToSpan`](crate::time::ToSpan) in scope, in calendar units such as
-    /// `1.month()` too, counted in the application's timezone, or a
+    /// `1.month()` too, counted in UTC, or a
     /// `std::time::Duration`.
     ///
     /// # Panics
@@ -143,10 +143,10 @@ impl Application {
         self
     }
 
-    /// The application's time, in its timezone.
+    /// The application's time in UTC.
     fn scope_now(&self) -> jiff::Zoned {
         let now = jiff::Timestamp::try_from(self.clock().now()).unwrap_or(jiff::Timestamp::UNIX_EPOCH);
-        now.to_zoned(self.config().app.timezone.zone().clone())
+        now.to_zoned(jiff::tz::TimeZone::UTC)
     }
 
     /// Stop the application's time where it is.

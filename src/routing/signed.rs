@@ -110,8 +110,8 @@ impl Expiration for SystemTime {
 }
 
 /// That long from now, such as `30.minutes()` or `1.day()`, with
-/// [`ToSpan`](crate::time::ToSpan) in scope: calendar units count in the
-/// application's timezone.
+/// [`ToSpan`](crate::time::ToSpan) in scope: calendar units count in
+/// UTC.
 impl Expiration for jiff::Span {
     fn expires_at(self) -> SystemTime {
         // A span too long to add uses the maximum timestamp rather than an already-expired one...

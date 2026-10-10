@@ -545,7 +545,7 @@ impl ApplicationBuilder {
         registrar.commands.validate().map_err(StartupError::Commands)?;
         registrar
             .schedule
-            .validate(&config, &registrar.commands)
+            .validate(&registrar.commands)
             .map_err(StartupError::Schedule)?;
         let schedule = std::mem::take(&mut registrar.schedule);
         registrar.instance(schedule);

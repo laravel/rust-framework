@@ -5,7 +5,6 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use jiff::civil::Time;
-use jiff::tz::TimeZone;
 use jiff::{Timestamp, Zoned};
 use tokio::process::Command;
 
@@ -27,7 +26,6 @@ pub struct Task {
     pub(super) invalid: Option<String>,
     action: Action,
     arguments: Vec<OsString>,
-    timezone: Option<String>,
     expression: Option<Expression>,
     environments: Vec<String>,
     windows: Vec<(String, String, bool)>,
@@ -46,7 +44,6 @@ impl Task {
             fields: std::array::from_fn(|_| "*".to_owned()),
             invalid: None,
             arguments: Vec::new(),
-            timezone: None,
             expression: None,
             environments: Vec::new(),
             windows: Vec::new(),
@@ -75,12 +72,6 @@ impl Task {
         self
     }
 
-    /// Interpret calendar frequencies in this IANA timezone instead of the application's.
-    pub fn timezone(&mut self, timezone: impl Into<String>) -> &mut Self {
-        self.timezone = Some(timezone.into());
-        self
-    }
-
     /// Run only in the named application environments. An empty list allows all environments.
     pub fn environments<I, S>(&mut self, environments: I) -> &mut Self
     where
@@ -91,14 +82,14 @@ impl Task {
         self
     }
 
-    /// Run only within an inclusive local time window, including overnight windows.
-    /// Times use `HH:MM`, in the task's timezone.
+    /// Run only within an inclusive UTC time window, including overnight windows.
+    /// Times use `HH:MM` in UTC.
     pub fn between(&mut self, start: impl Into<String>, end: impl Into<String>) -> &mut Self {
         self.windows.push((start.into(), end.into(), true));
         self
     }
 
-    /// Skip an inclusive local time window, including overnight windows.
+    /// Skip an inclusive UTC time window, including overnight windows.
     pub fn unless_between(&mut self, start: impl Into<String>, end: impl Into<String>) -> &mut Self {
         self.windows.push((start.into(), end.into(), false));
         self
@@ -215,7 +206,7 @@ impl Task {
         self
     }
 
-    pub(super) fn validate(&mut self, config: &Config, commands: &Commands) -> Result<(), String> {
+    pub(super) fn validate(&mut self, commands: &Commands) -> Result<(), String> {
         if let Some(error) = &self.invalid {
             return Err(error.clone());
         }
@@ -234,15 +225,11 @@ impl Task {
                 return Err("scheduler commands cannot schedule themselves".to_owned());
             }
         }
-        let timezone = self
-            .timezone
-            .get_or_insert_with(|| config.app.timezone.name().to_owned());
-        TimeZone::get(timezone).map_err(|error| error.to_string())?;
         for (start, end, _) in &self.windows {
             parse_time(start)?;
             parse_time(end)?;
         }
-        self.expression = Some(Expression::parse(&self.fields, timezone)?);
+        self.expression = Some(Expression::parse(&self.fields)?);
         Ok(())
     }
 
@@ -260,7 +247,7 @@ impl Task {
                 .map(|argument| argument.to_string_lossy().into_owned())
                 .collect(),
             expression: self.fields.join(" "),
-            timezone: self.timezone.clone().expect("task timezone was validated"),
+            timezone: "UTC".to_owned(),
         }
     }
 
@@ -281,8 +268,7 @@ impl Task {
     }
 
     pub(super) async fn filters_pass(&self) -> Result<bool> {
-        let now = crate::now().with_time_zone(TimeZone::get(self.timezone.as_ref().expect("validated timezone"))?);
-        let time = now.time();
+        let time = crate::now().time();
         for (start, end, include) in &self.windows {
             let start = parse_time(start).expect("validated start time");
             let end = parse_time(end).expect("validated end time");

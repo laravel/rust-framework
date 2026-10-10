@@ -520,6 +520,7 @@ The [scheduler](scheduling.md) retains the one-minute `schedule:run` cron entry,
 | PHP Laravel | Laravel Omega |
 | --- | --- |
 | Scheduled closures are synchronous; command strings can include arguments | Callbacks are async with `Inject<T>` services; command names and exact process arguments are separate |
+| Schedules use the app timezone with per-task overrides; listings can convert expressions into a display timezone | Schedules and listings always use UTC, with no timezone override or expression conversion |
 | `runInBackground` starts commands independently | No task-background API; dispatch durable jobs from callbacks once queues are available |
 | `thenPing`, ping hooks and `emailOutputTo` integrate external notifications | No ping or email-output API; use typed hooks and application services |
 | Cache-backed `withoutOverlapping`, `onOneServer` and shared scheduler controls | Deferred until the cache/lock subsystem exists |
@@ -532,6 +533,7 @@ The [scheduler](scheduling.md) retains the one-minute `schedule:run` cron entry,
 
 | PHP Laravel | Laravel Omega |
 | --- | --- |
+| `now()` and date defaults use `config('app.timezone')` | Framework time, calendar time travel and default view date formatting use UTC; no app timezone setting. Convert explicitly for local display or calendar input |
 | `Concurrency::run` runs serialized closures in child processes; `defer` starts after the response | [`task::join!` and `try_join!`](tasks.md) poll futures in the calling task; `spawn` schedules independently and `background` starts immediately in-process, with server shutdown tracking |
 | Events can use string names, wildcards and propagation controls | [Events](events.md) are typed structs with async listeners; tagged listeners in `app` are discovered automatically, other crates opt in, and errors stop dispatch |
 | Event facade fakes remain active until replaced or a scoped callback ends | [Event fakes](events.md#testing-events) belong to an application and remain active while their handle is alive; assertions inspect typed payloads |

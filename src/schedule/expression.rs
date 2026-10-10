@@ -4,9 +4,9 @@ use jiff::{Timestamp, Zoned};
 pub(super) struct Expression(Vec<Crontab>);
 
 impl Expression {
-    pub(super) fn parse(fields: &[String; 5], timezone: &str) -> Result<Self, String> {
+    pub(super) fn parse(fields: &[String; 5]) -> Result<Self, String> {
         let parse = |fields: &[String; 5]| {
-            cronexpr::parse_crontab(&format!("{} {timezone}", fields.join(" "))).map_err(|error| error.to_string())
+            cronexpr::parse_crontab(&format!("{} UTC", fields.join(" "))).map_err(|error| error.to_string())
         };
 
         // Separate restricted day fields so wildcard steps retain union semantics...

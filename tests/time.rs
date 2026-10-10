@@ -4,9 +4,9 @@ use laravel::Application;
 use laravel::config::Env;
 use laravel::time::{ToSpan, Zoned, civil};
 
-fn app(timezone: &str) -> Application {
+fn app() -> Application {
     Application::configure()
-        .with_env(Env::from_iter([("APP_TIMEZONE", timezone)]))
+        .with_env(Env::from_iter([("APP_TIMEZONE", "America/Chicago")]))
         .create()
 }
 
@@ -15,19 +15,23 @@ async fn now(app: &Application) -> Zoned {
 }
 
 #[tokio::test]
-async fn now_is_in_the_applications_timezone() {
-    let app = app("America/Chicago");
-
-    assert_eq!(now(&app).await.time_zone().iana_name(), Some("America/Chicago"));
+async fn now_is_utc_even_with_a_legacy_timezone_setting_and_zoned_time_travel() {
+    let app = app();
+    let midnight = civil::date(2026, 10, 5)
+        .at(0, 0, 0, 0)
+        .in_tz("America/Chicago")
+        .unwrap();
+    app.travel_to(&midnight);
+    let current = now(&app).await;
+    assert_eq!(current.time_zone(), &laravel::time::tz::TimeZone::UTC);
+    assert_eq!(current.hour(), 5);
+    assert_eq!(current.timestamp(), midnight.timestamp());
 }
 
 #[tokio::test]
-async fn time_travels_by_calendar_units_in_the_applications_timezone() {
-    let app = app("America/Chicago");
-    let end_of_january = civil::date(2026, 1, 31)
-        .at(23, 0, 0, 0)
-        .in_tz("America/Chicago")
-        .unwrap();
+async fn time_travels_by_calendar_units_in_utc() {
+    let app = app();
+    let end_of_january = civil::date(2026, 1, 31).at(23, 0, 0, 0).in_tz("UTC").unwrap();
 
     app.travel_to(&end_of_january);
     assert_eq!(now(&app).await, end_of_january);
@@ -41,7 +45,7 @@ async fn time_travels_by_calendar_units_in_the_applications_timezone() {
 
 #[tokio::test]
 async fn frozen_time_stands_still_until_it_travels_back() {
-    let app = app("UTC");
+    let app = app();
 
     app.freeze_time();
     let frozen = now(&app).await;

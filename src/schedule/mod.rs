@@ -33,7 +33,6 @@ use futures_util::future::BoxFuture;
 use serde::Serialize;
 
 use crate::Result;
-use crate::config::Config;
 use crate::console::Commands;
 use crate::event::Event;
 
@@ -51,7 +50,7 @@ enum Action {
 /// Tasks registered by providers and the application, in execution order.
 ///
 /// Registration appends tasks, including repeated commands with different options.
-/// Each task defaults to every minute in the application's timezone.
+/// Each task defaults to every minute. All schedules use UTC.
 #[derive(Default)]
 pub struct Schedule {
     pub(super) tasks: Vec<Task>,
@@ -124,9 +123,9 @@ impl Schedule {
         self.tasks.last_mut().expect("the task was just registered")
     }
 
-    pub(crate) fn validate(&mut self, config: &Config, commands: &Commands) -> Result<(), String> {
+    pub(crate) fn validate(&mut self, commands: &Commands) -> Result<(), String> {
         for task in &mut self.tasks {
-            task.validate(config, commands)
+            task.validate(commands)
                 .map_err(|error| format!("Scheduled task `{}`: {error}", task.description))?;
         }
         Ok(())
@@ -152,7 +151,7 @@ pub struct TaskInfo {
     pub arguments: Vec<String>,
     /// The five-field cron expression.
     pub expression: String,
-    /// The IANA timezone used for calendar matching.
+    /// The timezone used for calendar matching, always `UTC`.
     pub timezone: String,
 }
 
