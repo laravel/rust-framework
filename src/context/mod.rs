@@ -76,6 +76,8 @@ struct State {
     console_definition: OnceLock<clap::Command>,
     command_signals: OnceLock<crate::console::signals::Callbacks>,
     memos: Memos,
+    #[cfg(feature = "database")]
+    database_routing: crate::db::routing::States,
     /// Data shared with every view rendered in this context.
     /// Shared, so reading it for a render is free; `share` copies it only
     /// while a render still holds the last version.
@@ -139,6 +141,8 @@ impl Context {
             console_definition: OnceLock::new(),
             command_signals: OnceLock::new(),
             memos: Memos::default(),
+            #[cfg(feature = "database")]
+            database_routing: crate::db::routing::States::default(),
             view_data: Mutex::default(),
             values: Mutex::default(),
             request,
@@ -330,6 +334,11 @@ impl Context {
 
     pub(crate) fn memos(&self) -> &Memos {
         &self.0.memos
+    }
+
+    #[cfg(feature = "database")]
+    pub(crate) fn database_routing(&self, id: u64) -> Arc<crate::db::routing::RoutingState> {
+        self.0.database_routing.get(id)
     }
 }
 

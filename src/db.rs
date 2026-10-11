@@ -1,4 +1,4 @@
-//! Named, lazy SQLx connections for raw SQL.
+//! Named, lazy SQLx connections with scoped read/write routing.
 //!
 //! ```no_run
 //! # #[cfg(feature = "database-sqlite")]
@@ -13,95 +13,70 @@
 //! # Ok(()) }
 //! ```
 
-use std::any::Any;
+mod backend;
+mod connection;
+mod pools;
+mod query;
+pub(crate) mod routing;
+mod transaction;
+
 use std::collections::BTreeMap;
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-
-use sqlx::pool::{PoolConnection, PoolOptions};
-use sqlx::{Database, Encode, Executor, Pool, Transaction, Type};
-use tokio::sync::OnceCell;
 
 use crate::config::database::{ConnectionConfig, Database as DatabaseConfig};
 use crate::container::{Inject, Registrar};
 use crate::foundation::ServiceProvider;
 use crate::{Error, Result};
 
+use self::pools::Pools;
+use self::routing::RoutingState;
+
+pub use self::backend::Backend;
+pub use self::connection::Connection;
+pub use self::query::Query;
+pub use self::transaction::Transaction;
 /// SQLx, re-exported so applications use the framework's driver and value types.
 pub use sqlx;
 
-/// The supported SQLx backends. Driver implementations are enabled by database features.
-pub trait Backend: Database + private::Sealed {
-    #[doc(hidden)]
-    fn accepts(url: &str) -> bool;
-    #[doc(hidden)]
-    fn options(config: &ConnectionConfig, base_path: &Path) -> Result<<Self::Connection as sqlx::Connection>::Options>;
-    #[doc(hidden)]
-    fn rows_affected(result: &Self::QueryResult) -> u64;
-}
-
-mod private {
-    pub trait Sealed {}
-}
-
-#[cfg(feature = "database-postgres")]
-impl private::Sealed for sqlx::Postgres {}
-#[cfg(feature = "database-postgres")]
-impl Backend for sqlx::Postgres {
-    fn accepts(url: &str) -> bool {
-        url.starts_with("postgres://") || url.starts_with("postgresql://")
-    }
-    fn options(config: &ConnectionConfig, _: &Path) -> Result<sqlx::postgres::PgConnectOptions> {
-        Ok(config.url.parse()?)
-    }
-    fn rows_affected(result: &Self::QueryResult) -> u64 {
-        result.rows_affected()
-    }
-}
-
-#[cfg(feature = "database-mysql")]
-impl private::Sealed for sqlx::MySql {}
-#[cfg(feature = "database-mysql")]
-impl Backend for sqlx::MySql {
-    fn accepts(url: &str) -> bool {
-        url.starts_with("mysql://")
-    }
-    fn options(config: &ConnectionConfig, _: &Path) -> Result<sqlx::mysql::MySqlConnectOptions> {
-        Ok(config.url.parse()?)
-    }
-    fn rows_affected(result: &Self::QueryResult) -> u64 {
-        result.rows_affected()
-    }
-}
-
-#[cfg(feature = "database-sqlite")]
-impl private::Sealed for sqlx::Sqlite {}
-#[cfg(feature = "database-sqlite")]
-impl Backend for sqlx::Sqlite {
-    fn accepts(url: &str) -> bool {
-        url.starts_with("sqlite:")
-    }
-    fn options(config: &ConnectionConfig, base_path: &Path) -> Result<sqlx::sqlite::SqliteConnectOptions> {
-        let options: sqlx::sqlite::SqliteConnectOptions = config.url.parse()?;
-        let path = options.get_filename();
-        if path == Path::new(":memory:") || path.is_absolute() {
-            return Ok(options);
-        }
-
-        let path = base_path.join(path);
-        Ok(options.filename(path))
-    }
-    fn rows_affected(result: &Self::QueryResult) -> u64 {
-        result.rows_affected()
-    }
-}
-
 struct Entry {
+    id: u64,
     name: String,
     config: ConnectionConfig,
     base_path: PathBuf,
-    pool: OnceCell<Arc<dyn Any + Send + Sync>>,
+    pools: Mutex<Arc<Pools>>,
+}
+
+impl Entry {
+    fn new(name: String, config: ConnectionConfig, base_path: PathBuf) -> Arc<Self> {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+        Arc::new(Self {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            name,
+            config,
+            base_path,
+            pools: Mutex::new(Arc::new(Pools::default())),
+        })
+    }
+
+    fn pools(&self) -> Arc<Pools> {
+        Arc::clone(&self.pools.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn disconnect(&self) {
+        let old = {
+            let mut pools = self.pools.lock().unwrap_or_else(PoisonError::into_inner);
+            std::mem::replace(&mut *pools, Arc::new(Pools::default()))
+        };
+        old.retire();
+    }
+
+    fn routing(&self) -> Option<Arc<RoutingState>> {
+        crate::context::Context::current().map(|context| context.database_routing(self.id))
+    }
 }
 
 struct Registry {
@@ -132,16 +107,11 @@ impl DatabaseManager {
         manager
     }
 
-    /// Add or replace a definition. Existing handles retain their original pool and configuration.
+    /// Add or replace a definition. Existing handles retain their original identity and configuration.
     /// This is safe in provider boot hooks, `booted` callbacks, and during requests.
     pub fn add_connection(&self, name: impl Into<String>, config: ConnectionConfig) {
         let name = name.into();
-        let entry = Arc::new(Entry {
-            name: name.clone(),
-            config,
-            base_path: self.base_path.clone(),
-            pool: OnceCell::new(),
-        });
+        let entry = Entry::new(name.clone(), config, self.base_path.clone());
         let old = self
             .registry
             .lock()
@@ -171,11 +141,15 @@ impl DatabaseManager {
         self.named(&name)
     }
 
-    /// Get a named connection without opening it. Clones share one lazily initialized pool.
+    /// Get a named logical connection without opening it. Clones share lazy reader and writer pools.
     ///
     /// # Errors
     /// Fails when the name is undefined or its URL uses another backend.
     pub fn named<DB: Backend>(&self, name: &str) -> Result<Connection<DB>> {
+        Connection::new(self.entry(name)?)
+    }
+
+    fn entry(&self, name: &str) -> Result<Arc<Entry>> {
         let entry = self
             .registry
             .lock()
@@ -183,35 +157,56 @@ impl DatabaseManager {
             .connections
             .get(name)
             .cloned();
-        let entry = entry.ok_or_else(|| Error::msg(500, format!("Database connection `{name}` is not defined")))?;
-        if !DB::accepts(&entry.config.url) {
-            return Err(Error::msg(
-                500,
-                format!("Database connection `{name}` does not use {}", DB::NAME),
-            ));
-        }
 
-        Ok(Connection {
-            entry,
-            backend: std::marker::PhantomData,
-        })
+        entry.ok_or_else(|| Error::msg(500, format!("Database connection `{name}` is not defined")))
     }
 
-    /// Forget a cached pool, retaining its definition for a fresh lazy pool on the next lookup.
+    /// Create an unregistered connection. Keep the handle to reuse its pools; lookup and creation do no I/O.
+    ///
+    /// # Errors
+    /// Fails when the URL uses another backend.
+    pub fn connect<DB: Backend>(&self, config: ConnectionConfig) -> Result<Connection<DB>> {
+        Connection::new(Entry::new("on-demand".into(), config, self.base_path.clone()))
+    }
+
+    /// Retire both pools. Existing logical handles reconnect lazily; checked-out transactions may finish.
+    /// Unknown names are ignored. Sticky and forced-reader routing state is retained.
+    pub fn disconnect(&self, name: &str) {
+        if let Ok(entry) = self.entry(name) {
+            entry.disconnect();
+        }
+    }
+
+    /// Refresh both pools without connecting eagerly. Existing logical handles use the fresh pools.
+    ///
+    /// # Errors
+    /// Fails when the name is undefined.
+    pub fn reconnect(&self, name: &str) -> Result<()> {
+        self.entry(name)?.disconnect();
+        Ok(())
+    }
+
+    /// Forget the logical identity, retaining its definition for future lookups.
     /// Existing handles and transactions remain valid; unknown names are ignored.
     pub fn purge(&self, name: &str) {
         let old = {
             let mut registry = self.registry.lock().unwrap_or_else(PoisonError::into_inner);
             registry.connections.get_mut(name).map(|entry| {
-                let fresh = Arc::new(Entry {
-                    name: entry.name.clone(),
-                    config: entry.config.clone(),
-                    base_path: entry.base_path.clone(),
-                    pool: OnceCell::new(),
-                });
+                let fresh = Entry::new(entry.name.clone(), entry.config.clone(), entry.base_path.clone());
                 std::mem::replace(entry, fresh)
             })
         };
+        drop(old);
+    }
+
+    /// Remove a definition from future lookups. Existing handles and transactions remain valid.
+    pub fn remove_connection(&self, name: &str) {
+        let old = self
+            .registry
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .connections
+            .remove(name);
         drop(old);
     }
 }
@@ -229,167 +224,6 @@ impl fmt::Debug for DatabaseManager {
             .field("default", &default)
             .field("connections", &names)
             .finish()
-    }
-}
-
-/// A cheap, cloneable handle to one named, backend-specific connection pool.
-pub struct Connection<DB: Backend> {
-    entry: Arc<Entry>,
-    backend: std::marker::PhantomData<DB>,
-}
-
-impl<DB: Backend> Clone for Connection<DB> {
-    fn clone(&self) -> Self {
-        Self {
-            entry: Arc::clone(&self.entry),
-            backend: std::marker::PhantomData,
-        }
-    }
-}
-
-impl<DB: Backend> fmt::Debug for Connection<DB> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Connection")
-            .field("name", &self.entry.name)
-            .field("backend", &DB::NAME)
-            .finish()
-    }
-}
-
-impl<DB: Backend> Connection<DB> {
-    /// The name this handle was registered under.
-    pub fn name(&self) -> &str {
-        &self.entry.name
-    }
-
-    /// Get the native SQLx pool, constructing it lazily. No physical connection is opened until acquired.
-    ///
-    /// # Errors
-    /// Fails when the URL or pool settings are invalid.
-    pub async fn pool(&self) -> Result<&Pool<DB>> {
-        let pool = self
-            .entry
-            .pool
-            .get_or_try_init(|| async {
-                if self.entry.config.max_connections == 0 {
-                    return Err(Error::msg(500, "Database max_connections must be greater than zero"));
-                }
-                let options = DB::options(&self.entry.config, &self.entry.base_path)?;
-                let pool = PoolOptions::<DB>::new()
-                    .max_connections(self.entry.config.max_connections)
-                    .min_connections(0)
-                    .acquire_timeout(self.entry.config.acquire_timeout)
-                    .idle_timeout(self.entry.config.idle_timeout)
-                    .max_lifetime(self.entry.config.max_lifetime)
-                    .connect_lazy_with(options);
-                Ok::<_, Error>(Arc::new(pool) as Arc<dyn Any + Send + Sync>)
-            })
-            .await?;
-
-        pool.downcast_ref::<Pool<DB>>()
-            .ok_or_else(|| Error::msg(500, "Database pool backend mismatch"))
-    }
-
-    /// Acquire one physical connection, opening it on first use.
-    ///
-    /// # Errors
-    /// Fails on invalid configuration, connection failure, timeout, or a closed pool.
-    pub async fn acquire(&self) -> Result<PoolConnection<DB>> {
-        Ok(self.pool().await?.acquire().await?)
-    }
-
-    /// Begin a transaction. Execute its queries against `&mut *transaction`, not the pool.
-    ///
-    /// # Errors
-    /// Fails when acquiring a connection or starting the transaction fails.
-    pub async fn begin(&self) -> Result<Transaction<'static, DB>> {
-        Ok(self.pool().await?.begin().await?)
-    }
-
-    /// Close an initialized pool, waiting for checked-out connections. Does not initialize unused pools.
-    /// The pool remains closed for every clone of this handle; register a new definition to reconnect.
-    pub async fn close(&self) {
-        if let Some(pool) = self.entry.pool.get().and_then(|pool| pool.downcast_ref::<Pool<DB>>()) {
-            pool.close().await;
-        }
-    }
-
-    /// Prepare raw SQL with positional bindings. Nothing executes until a terminal method is awaited.
-    /// Dynamic SQL requires SQLx's `AssertSqlSafe` after auditing it for injection vulnerabilities.
-    pub fn query(&self, sql: impl sqlx::SqlSafeStr) -> Query<DB> {
-        Query {
-            connection: self.clone(),
-            query: sqlx::query(sql),
-        }
-    }
-}
-
-/// A raw SQL query bound to a connection. Values use SQLx's native encoders.
-#[must_use = "a query does nothing until it is executed"]
-pub struct Query<DB: Backend> {
-    connection: Connection<DB>,
-    query: sqlx::query::Query<'static, DB, DB::Arguments>,
-}
-
-impl<DB: Backend> Query<DB> {
-    /// Bind a value. Use bindings for user input, never string interpolation.
-    pub fn bind<'t, T: Encode<'t, DB> + Type<DB>>(mut self, value: T) -> Self {
-        self.query = self.query.bind(value);
-        self
-    }
-}
-
-impl<DB: Backend> Query<DB>
-where
-    for<'c> &'c Pool<DB>: Executor<'c, Database = DB>,
-    DB::Arguments: sqlx::IntoArguments<DB>,
-{
-    /// Fetch all rows of a select query.
-    ///
-    /// # Errors
-    /// Fails on connection, binding, or SQL execution errors.
-    pub async fn select(self) -> Result<Vec<DB::Row>> {
-        Ok(self.query.fetch_all(self.connection.pool().await?).await?)
-    }
-
-    /// Fetch an optional single row.
-    ///
-    /// # Errors
-    /// Fails on connection, binding, or SQL execution errors.
-    pub async fn select_one(self) -> Result<Option<DB::Row>> {
-        Ok(self.query.fetch_optional(self.connection.pool().await?).await?)
-    }
-
-    /// Execute a statement and return the native result, including affected rows and driver-specific metadata.
-    ///
-    /// # Errors
-    /// Fails on connection, binding, or SQL execution errors.
-    pub async fn statement(self) -> Result<DB::QueryResult> {
-        Ok(self.query.execute(self.connection.pool().await?).await?)
-    }
-
-    /// Execute an insert, returning the native result (including last insert ID where supported).
-    ///
-    /// # Errors
-    /// Fails on connection, binding, or SQL execution errors.
-    pub async fn insert(self) -> Result<DB::QueryResult> {
-        self.statement().await
-    }
-
-    /// Execute an update and return the affected row count.
-    ///
-    /// # Errors
-    /// Fails on connection, binding, or SQL execution errors.
-    pub async fn update(self) -> Result<u64> {
-        Ok(DB::rows_affected(&self.statement().await?))
-    }
-
-    /// Execute a delete and return the affected row count.
-    ///
-    /// # Errors
-    /// Fails on connection, binding, or SQL execution errors.
-    pub async fn delete(self) -> Result<u64> {
-        self.update().await
     }
 }
 

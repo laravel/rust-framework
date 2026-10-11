@@ -58,6 +58,12 @@ pub struct ConnectionConfig {
     pub idle_timeout: Option<Duration>,
     /// Maximum lifetime of a physical connection.
     pub max_lifetime: Option<Duration>,
+    /// Writer overrides. Unspecified values inherit the main connection URL and pool settings.
+    pub write: Option<Endpoint>,
+    /// Reader overrides. Without a reader, all operations use the writer.
+    pub read: Option<Endpoint>,
+    /// Route subsequent reads to the writer after this scope has modified records.
+    pub sticky: bool,
 }
 
 impl ConnectionConfig {
@@ -69,6 +75,9 @@ impl ConnectionConfig {
             acquire_timeout: Duration::from_secs(30),
             idle_timeout: Some(Duration::from_secs(600)),
             max_lifetime: Some(Duration::from_secs(1800)),
+            write: None,
+            read: None,
+            sticky: false,
         }
     }
 }
@@ -81,6 +90,53 @@ impl fmt::Debug for ConnectionConfig {
             .field("acquire_timeout", &self.acquire_timeout)
             .field("idle_timeout", &self.idle_timeout)
             .field("max_lifetime", &self.max_lifetime)
+            .field("write", &self.write)
+            .field("read", &self.read)
+            .field("sticky", &self.sticky)
+            .finish()
+    }
+}
+
+/// Overrides for one side of a logical connection. Pool settings are shared by both sides.
+///
+/// ```
+/// use laravel::config::database::{ConnectionConfig, Endpoint};
+/// let mut connection = ConnectionConfig::new("postgres://user:password@primary/app");
+/// connection.read = Some(Endpoint::hosts(["replica-1", "replica-2"]));
+/// connection.sticky = true;
+/// ```
+#[derive(Clone, Default)]
+pub struct Endpoint {
+    /// A complete replacement URL. `None` inherits the main URL, including its credentials and options.
+    pub url: Option<String>,
+    /// PostgreSQL/MySQL host overrides, attempted in randomized order during acquisition.
+    /// An empty list uses the URL's host. Ports, credentials, database and options are inherited.
+    pub hosts: Vec<String>,
+}
+
+impl Endpoint {
+    /// Override the complete URL, keeping the logical connection's pool settings.
+    pub fn new(url: impl Into<String>) -> Self {
+        Self {
+            url: Some(url.into()),
+            hosts: Vec::new(),
+        }
+    }
+
+    /// Use multiple candidate hosts with the inherited URL's credentials and options.
+    pub fn hosts(hosts: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self {
+            url: None,
+            hosts: hosts.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl fmt::Debug for Endpoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Endpoint")
+            .field("url", &self.url.as_ref().map(|_| "[redacted]"))
+            .field("hosts", &self.hosts)
             .finish()
     }
 }

@@ -382,6 +382,23 @@ Laravel Omega isn't a copy of PHP Laravel: it aims to feel like it, with the sam
 | CORS origin patterns match anywhere in the origin, unless they say otherwise | They match the whole origin |
 | Inertia's SSR is on by default, with `INERTIA_SSR_ENABLED` | Off by default, with `INERTIA_SSR` |
 
+<a name="differs-database"></a>
+### Database Connections
+
+Read/write operation routing, sticky reads, zero-row update behavior and sticky state after rollback follow Laravel Classic. The [database guide](database.md) explains the API. These differences adapt connection ownership to an async, pooled server:
+
+| PHP Laravel | Laravel Omega |
+| --- | --- |
+| Sticky and forced-write flags live on a mutable connection object | Flags are scoped to one request, command or application scope, keyed by logical connection identity; shared pools never leak them between requests |
+| Queries through a connection automatically join its active transaction | Participating queries explicitly borrow `Transaction`; independent pool queries never join it, though reads route to the writer while a transaction is active in their scope |
+| `statement` marks modified after PDO preparation/binding, before execution | SQLx combines server preparation and execution; Omega marks after acquisition/value encoding, before that combined operation, so a server preparation failure can conservatively enable sticky reads too |
+| Lost-connection handling may replay a query, including a write | Failover occurs only during acquisition; SQL is never replayed automatically after execution starts, avoiding duplicate ambiguous writes |
+| `purge` disconnects the cached connection object | Purge gives future lookups a new identity; already held handles and transactions stay usable. Disconnect/reconnect retire pools on the existing identity without canceling checked-out transactions |
+| A cached PDO holds one successful read/write host | A writer pool group caches its working host; reader host selection is cached per scope. Capacity and acquisition timeout apply per host pool |
+| `name::read` aliases can also send writes and transactions to a replica | Names are literal; use explicit query writer overrides or native pool access. Omega's normal writes and transactions always use the writer |
+| Inner commit only decrements logical transaction depth | Inner commit releases the SQLx savepoint; only outer commit makes data durable |
+| The transaction helper accepts an ordinary synchronous callback | The async callback returns `Box::pin(async move { ... })`, borrowing the pinned transaction across awaits |
+
 <a name="differs-routing"></a>
 ### Routing and URLs
 
