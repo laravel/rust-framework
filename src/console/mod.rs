@@ -223,7 +223,7 @@ pub trait __Dependency: sealed::Dependency + Sized {
     fn resolve() -> Result<Self>;
 }
 
-impl<T: Send + Sync + 'static> __Dependency for Inject<T> {
+impl<T: ?Sized + Send + Sync + 'static> __Dependency for Inject<T> {
     fn resolve() -> Result<Self> {
         let context = Context::expect("console command injection");
 
@@ -242,7 +242,7 @@ mod sealed {
     impl Result for crate::Result<u8> {}
 
     pub trait Dependency {}
-    impl<T: Send + Sync + 'static> Dependency for crate::container::Inject<T> {}
+    impl<T: ?Sized + Send + Sync + 'static> Dependency for crate::container::Inject<T> {}
 }
 
 type Run = for<'a> fn(clap::ArgMatches, &'a Application, &'a mut Console) -> BoxFuture<'a, Result<u8>>;

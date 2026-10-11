@@ -37,6 +37,11 @@ impl TypeMap {
         Arc::clone(&self.0.get(&TypeId::of::<T>())?.1).downcast().ok()
     }
 
+    /// The service handle keyed by `T`, including an unsized trait object.
+    pub(crate) fn service<T: ?Sized + Send + Sync + 'static>(&self) -> Option<Arc<T>> {
+        self.0.get(&TypeId::of::<T>())?.1.downcast_ref::<Arc<T>>().cloned()
+    }
+
     /// The value of type `T`, to change, as `Arc::make_mut` gives it: in
     /// place when nothing else shares it, or else a copy, so what shares it
     /// doesn't see it change.

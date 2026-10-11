@@ -414,6 +414,199 @@ async fn the_applications_services_replace_every_providers() {
         .assert_see("via sqlite://inline.sqlite");
 }
 
+trait SequenceStore: Send + Sync {
+    fn next(&self) -> usize;
+}
+
+#[derive(Default)]
+struct AtomicSequence(AtomicUsize);
+
+impl SequenceStore for AtomicSequence {
+    fn next(&self) -> usize {
+        self.0.fetch_add(1, Ordering::SeqCst)
+    }
+}
+
+struct SequenceReader(Arc<dyn SequenceStore>);
+
+#[tokio::test]
+async fn trait_bindings_use_application_overrides_and_share_the_concrete_singleton() {
+    struct SequenceProvider;
+    impl ServiceProvider for SequenceProvider {
+        fn register(&self, app: &mut Registrar) {
+            app.singleton(|app| async move { Ok(SequenceReader(app.resolve::<dyn SequenceStore>().await?)) });
+            app.singleton_as(|_| async {
+                Err::<Arc<dyn SequenceStore>, _>(anyhow::anyhow!("the replaced factory must not run").into())
+            });
+        }
+    }
+
+    let builds = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&builds);
+    let app = Application::configure()
+        .with_env(Env::default())
+        .with_config(testing)
+        .with_services(move |app| {
+            app.singleton_as(|app| async move { Ok(app.resolve::<AtomicSequence>().await? as Arc<dyn SequenceStore>) });
+            app.singleton(move |_| async move {
+                counter.fetch_add(1, Ordering::SeqCst);
+                Ok(AtomicSequence::default())
+            });
+        })
+        .with_providers(|providers| {
+            providers.add(SequenceProvider);
+        })
+        .booted(|app| {
+            let store = app.resolve::<dyn SequenceStore>();
+            let concrete = app.resolve::<AtomicSequence>() as Arc<dyn SequenceStore>;
+            assert!(Arc::ptr_eq(&store, &concrete));
+            assert!(app.try_resolve::<Arc<dyn SequenceStore>>().is_none());
+            assert!(app.try_resolve::<Box<dyn SequenceStore>>().is_none());
+        })
+        .with_routing(|routing, _| {
+            routing.routes(|route| {
+                route.get(
+                    "/sequence",
+                    |store: Inject<dyn SequenceStore>, reader: Inject<SequenceReader>| async move {
+                        let copy = store.clone();
+                        assert!(std::ptr::addr_eq(&*store, &*copy));
+                        assert!(std::ptr::addr_eq(&*store, &*reader.0));
+                        format!(
+                            "{}/{}/{}",
+                            store.next(),
+                            reader.0.next(),
+                            laravel::resolve::<dyn SequenceStore>().next()
+                        )
+                    },
+                );
+            });
+        })
+        .create();
+
+    app.get("/sequence").await.assert_ok().assert_see("0/1/2");
+    app.get("/sequence").await.assert_ok().assert_see("3/4/5");
+    assert_eq!(app.resolve::<dyn SequenceStore>().await.next(), 6);
+    assert_eq!(builds.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn shared_trait_instances_are_injected_into_commands_and_tagged_listeners() {
+    use laravel::console::{Console, clap};
+    use laravel::event::{self, Event};
+    use laravel::testing::MakesConsoleRequests;
+
+    #[derive(clap::Parser)]
+    #[command(name = "sequence:next")]
+    struct NextSequence;
+
+    #[laravel::console::command]
+    impl NextSequence {
+        async fn handle(self, store: Inject<dyn SequenceStore>, console: &mut Console) -> laravel::Result<()> {
+            console.line(store.next().to_string())?;
+            Ok(())
+        }
+    }
+
+    struct Advanced;
+    #[laravel::event::listener]
+    async fn advance(_: Event<Advanced>, store: Inject<dyn SequenceStore>) {
+        store.next();
+    }
+
+    let store = Arc::new(AtomicSequence::default());
+    let registered = Arc::clone(&store);
+    let app = Application::configure()
+        .with_env(Env::default())
+        .with_services(move |app| {
+            app.instance(Arc::clone(&registered));
+            app.instance_as(registered as Arc<dyn SequenceStore>);
+            app.instance(Box::new(AtomicSequence(AtomicUsize::new(100))) as Box<dyn SequenceStore>);
+        })
+        .with_commands(|commands, _| {
+            commands.add::<NextSequence>();
+        })
+        .with_events(|events, _| {
+            events.listen(advance);
+        })
+        .create();
+
+    app.command("sequence:next")
+        .await
+        .assert_successful()
+        .assert_output_contains("0");
+    app.scope(event::dispatch(Advanced)).await.unwrap();
+    app.command("sequence:next")
+        .await
+        .assert_successful()
+        .assert_output_contains("2");
+    assert_eq!(store.next(), 3);
+    let resolved = app.resolve::<Arc<AtomicSequence>>().await;
+    assert!(Arc::ptr_eq(&store, &resolved));
+    assert_eq!(app.resolve::<Box<dyn SequenceStore>>().await.next(), 100);
+}
+
+#[tokio::test]
+async fn trait_factory_failures_preserve_their_error_type_and_contract_name() {
+    let app = Application::configure()
+        .with_env(Env::default())
+        .with_services(|app| {
+            app.singleton_as(|_| async {
+                Err::<Arc<dyn SequenceStore>, _>(std::io::Error::other("store unavailable").into())
+            });
+        })
+        .create();
+
+    for _ in 0..2 {
+        let error = app.boot().await.unwrap_err();
+        assert!(error.is::<std::io::Error>());
+        assert!(error.to_string().contains(std::any::type_name::<dyn SequenceStore>()));
+        assert!(error.to_string().contains("store unavailable"));
+    }
+}
+
+#[tokio::test]
+async fn async_trait_contracts_are_injected_into_http_handlers() {
+    #[async_trait::async_trait]
+    trait CacheStore: Send + Sync {
+        async fn get(&self, key: &str) -> Option<String>;
+    }
+
+    struct MemoryCache;
+
+    #[async_trait::async_trait]
+    impl CacheStore for MemoryCache {
+        async fn get(&self, key: &str) -> Option<String> {
+            tokio::task::yield_now().await;
+            (key == "greeting").then(|| "Hello from the cache".to_owned())
+        }
+    }
+
+    let app = Application::configure()
+        .with_env(Env::default())
+        .with_config(testing)
+        .with_services(|app| {
+            app.singleton_as(|_| async { Ok(Arc::new(MemoryCache) as Arc<dyn CacheStore>) });
+        })
+        .with_routing(|routing, _| {
+            routing.routes(|route| {
+                route.get(
+                    "/cache/{key}",
+                    |cache: Inject<dyn CacheStore>, request: Request| async move {
+                        let key = request.route("key").unwrap().to_owned();
+                        cache.get(&key).await.unwrap_or_else(|| "Missing".to_owned())
+                    },
+                );
+            });
+        })
+        .create();
+
+    app.get("/cache/greeting")
+        .await
+        .assert_ok()
+        .assert_see("Hello from the cache");
+    app.get("/cache/unknown").await.assert_ok().assert_see("Missing");
+}
+
 #[tokio::test]
 async fn the_application_boots_after_every_provider_in_order() {
     let app = Application::configure()

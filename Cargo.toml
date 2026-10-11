@@ -99,6 +99,7 @@ laravel-omega-vite = { path = "../omega-vite" }
 signal-hook = { version = "0.3.18", default-features = false }
 
 [dev-dependencies]
+async-trait = "0.1"
 # Axum's own `Multipart`, to prove method spoofing leaves upload bodies for it.
 axum = { version = "0.8", features = ["multipart"] }
 rstest = { version = "0.26", default-features = false }

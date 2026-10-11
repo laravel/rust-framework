@@ -323,7 +323,7 @@ impl ListenerResult for Result<()> {
 pub trait __Dependency: sealed::Dependency + Sized + Send + 'static {
     fn resolve(listener: &str) -> Result<Self>;
 }
-impl<T: Send + Sync + 'static> __Dependency for Inject<T> {
+impl<T: ?Sized + Send + Sync + 'static> __Dependency for Inject<T> {
     fn resolve(listener: &str) -> Result<Self> {
         Context::expect("event listener injection")
             .services()
@@ -341,7 +341,7 @@ mod sealed {
     impl Result for () {}
     impl Result for crate::Result<()> {}
     pub trait Dependency {}
-    impl<T: Send + Sync + 'static> Dependency for crate::container::Inject<T> {}
+    impl<T: ?Sized + Send + Sync + 'static> Dependency for crate::container::Inject<T> {}
 }
 macro_rules! listener {
     ($($arg:ident),*) => {

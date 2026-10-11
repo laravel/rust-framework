@@ -163,7 +163,7 @@ impl Application {
     ///
     /// Panics when the application fails to boot, or when no service provider
     /// registered the service.
-    pub async fn resolve<T: Send + Sync + 'static>(&self) -> Inject<T> {
+    pub async fn resolve<T: ?Sized + Send + Sync + 'static>(&self) -> Inject<T> {
         let services = match self.shared.boot.services().await {
             Ok(services) => services,
             Err(error) => panic!("The application failed to boot: {error}"),
