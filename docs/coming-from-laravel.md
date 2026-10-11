@@ -515,17 +515,19 @@ Laravel Omega isn't a copy of PHP Laravel: it aims to feel like it, with the sam
 
 ### Task Scheduling
 
-The [scheduler](scheduling.md) retains the one-minute `schedule:run` cron entry, ordered tasks, familiar frequency helpers and runtime constraints. Configure it with `with_schedule` or `Registrar::schedule()`.
+The [scheduler](scheduling.md) retains the one-minute `schedule:run` cron entry, definition-order admission, familiar frequency helpers and runtime constraints. Configure it with `with_schedule` or `Registrar::schedule()`.
 
 | PHP Laravel | Laravel Omega |
 | --- | --- |
 | Scheduled closures are synchronous; command strings can include arguments | Callbacks are async with `Inject<T>` services; command names and exact process arguments are separate |
+| Tasks block subsequent tasks by default | Tasks run concurrently by default, owned and awaited by the invocation. `sequential()` waits through completion hooks before admitting later tasks, without waiting for earlier concurrent tasks |
 | Schedules use the app timezone with per-task overrides; listings can convert expressions into a display timezone | Schedules and listings always use UTC, with no timezone override or expression conversion |
 | `schedule:list --json` describes PHP commands and callback locations | Same 13.x JSON fields and UTC date formatting; commands use an `app` prefix and callbacks use Rust names. Human next-due labels are English |
 | `runInBackground` starts commands independently | No task-background API; dispatch durable jobs from callbacks once queues are available |
 | `thenPing`, ping hooks and `emailOutputTo` integrate external notifications | No ping or email-output API; use typed hooks and application services |
 | Cache-backed `withoutOverlapping`, `onOneServer` and shared scheduler controls | Deferred until the cache/lock subsystem exists |
-| Sub-minute tasks and maintenance-mode controls | Not part of the initial minute-based scheduler |
+| Sub-minute tasks repeat within the invocation minute | Familiar second-frequency helpers with monotonic deadlines; active executions skip their own ticks through completion hooks, without catch-up bursts |
+| Maintenance-mode controls | Deferred |
 | Callback failures may stop the rest of `schedule:run`; command failures do not determine its exit status | Task, filter, hook and event failures are reported; later tasks still run, and the invocation exits with status `1` |
 | Command completion hooks receive captured output | Hooks receive `Event<TaskResult>` with status, duration and an optional output-file path; output is not loaded into memory |
 

@@ -9,7 +9,7 @@ use futures_util::stream::{FuturesUnordered, StreamExt};
 use jiff::{Timestamp, Unit};
 use serde::Serialize;
 use tokio::process::Command as Process;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, mpsc};
 use tokio::time::Instant;
 
 use super::{
@@ -47,53 +47,132 @@ impl Run {
         let due: Vec<_> = schedule
             .tasks
             .iter()
-            .filter(|task| task.is_due(now, app.config()))
+            .enumerate()
+            .filter_map(|(index, task)| task.is_due(now, app.config()).then_some(index))
             .collect();
         let mut failed = false;
         if due.is_empty() {
             console.info("No scheduled tasks are ready to run.")?;
         }
-        let mut repeats = Vec::new();
-        for task in due {
-            if stopping.load(Ordering::SeqCst) {
+        let captured = console.is_captured();
+        let (output, mut messages) = mpsc::channel(32);
+        let mut running = FuturesUnordered::new();
+        let mut active = vec![false; schedule.tasks.len()];
+        let mut repeats = vec![None; schedule.tasks.len()];
+        let has_repeats = due.iter().any(|index| schedule.tasks[*index].repeat_seconds.is_some());
+        let mut initial = 0;
+        let mut repeat_cursor = 0;
+        let mut blocking = None;
+        let mut output_error = None;
+
+        loop {
+            let now = Instant::now();
+            let finished = stopping.load(Ordering::SeqCst)
+                || output_error.is_some()
+                || (initial == due.len() && (!has_repeats || now >= deadline));
+            if finished && running.is_empty() {
+                while let Ok(message) = messages.try_recv() {
+                    if let Err(error) = write_progress(message, console) {
+                        output_error.get_or_insert(error);
+                    }
+                }
                 break;
             }
-            if let Some(seconds) = task.repeat_seconds {
-                let interval = Duration::from_secs(u64::from(seconds));
-                repeats.push((task, interval, Instant::now() + interval));
-            }
-            failed |= run_task(task, app, console).await?;
-        }
-
-        while !repeats.is_empty() && !stopping.load(Ordering::SeqCst) && Instant::now() < deadline {
+            let candidate = if finished || blocking.is_some() {
+                None
+            } else if initial < due.len() {
+                Some((initial, due[initial]))
+            } else {
+                // Resume after the last definition so slow sequential repeats cannot starve later tasks...
+                let ready = (0..due.len())
+                    .map(|offset| (repeat_cursor + offset) % due.len())
+                    .map(|position| (position, due[position]))
+                    .find(|(_, index)| repeats[*index].is_some_and(|next| next <= now));
+                if ready.is_none() {
+                    repeat_cursor = 0;
+                }
+                ready
+            };
             let next = repeats
                 .iter()
-                .map(|(_, _, next)| *next)
+                .flatten()
+                .copied()
                 .min()
-                .expect("repeatable tasks");
+                .unwrap_or(deadline)
+                .min(deadline);
             tokio::select! {
                 biased;
-                () = stopped.notified() => break,
-                () = tokio::time::sleep_until(next.min(deadline)) => {}
-            }
-            for (task, interval, next) in &mut repeats {
-                let checked = Instant::now();
-                if stopping.load(Ordering::SeqCst) || checked >= deadline {
-                    break;
+                () = stopped.notified() => {}
+                Some(message) = messages.recv() => {
+                    if let Err(error) = write_progress(message, console) {
+                        output_error.get_or_insert(error);
+                    }
                 }
-                if checked < *next {
-                    continue;
+                Some(completion) = running.next(), if !running.is_empty() => {
+                    let (index, result): (usize, Result<bool>) = completion;
+                    active[index] = false;
+                    if blocking == Some(index) { blocking = None; }
+                    match result {
+                        Ok(task_failed) => failed |= task_failed,
+                        Err(error) => {
+                            failed = true;
+                            let message = Progress::Error(format!("{}: {error}", schedule.tasks[index].description));
+                            Context::expect("scheduled execution failure").report(error);
+                            if let Err(error) = write_progress(message, console) {
+                                output_error.get_or_insert(error);
+                            }
+                        }
+                    }
                 }
-                // Advance from this check, not the old deadline, so missed ticks never burst...
-                *next = checked + *interval;
-                failed |= run_task(task, app, console).await?;
+                () = std::future::ready(()), if candidate.is_some() => {
+                    let (position, index) = candidate.expect("eligible task");
+                    let task = &schedule.tasks[index];
+                    let checked = Instant::now();
+                    if stopping.load(Ordering::SeqCst) { continue; }
+                    if initial < due.len() {
+                        initial += 1;
+                    } else if checked >= deadline {
+                        continue;
+                    } else {
+                        repeat_cursor = (position + 1) % due.len();
+                    }
+                    // Advance even occupied ticks, without queuing work behind an active execution...
+                    repeats[index] = task.repeat_seconds.map(|seconds| checked + Duration::from_secs(u64::from(seconds)));
+                    if active[index] { continue; }
+                    active[index] = true;
+                    if task.sequential { blocking = Some(index); }
+                    let app = app.clone();
+                    let schedule = schedule.clone();
+                    let output = output.clone();
+                    let handle = crate::task::spawn(async move {
+                        catch(run_task(&schedule.tasks[index], &app, captured, &output)).await
+                    });
+                    running.push(async move { (index, handle.await.map_err(crate::Error::from).and_then(|result| result)) });
+                }
+                () = tokio::time::sleep_until(next), if !finished && blocking.is_none() && initial == due.len() => {}
             }
+        }
+        if let Some(error) = output_error {
+            return Err(error);
         }
         Ok(u8::from(failed))
     }
 }
 
-async fn run_task(task: &Task, app: &Application, console: &mut Console) -> Result<bool> {
+enum Progress {
+    Info(String),
+    Error(String),
+}
+
+fn write_progress(message: Progress, console: &mut Console) -> Result<()> {
+    match message {
+        Progress::Info(message) => console.info(message)?,
+        Progress::Error(message) => console.error(message)?,
+    }
+    Ok(())
+}
+
+async fn run_task(task: &Task, app: &Application, captured: bool, output: &mpsc::Sender<Progress>) -> Result<bool> {
     app.scope(async {
         crate::context::add("scheduled_task", &task.description);
         match catch(task.filters_pass()).await {
@@ -107,27 +186,33 @@ async fn run_task(task: &Task, app: &Application, console: &mut Console) -> Resu
                     output: None,
                 };
                 Context::expect("scheduled filter failure").report(error);
-                console.error(format!(
-                    "{}: {}",
-                    task.description,
-                    result.error.as_deref().unwrap_or_default()
-                ))?;
+                output
+                    .send(Progress::Error(format!(
+                        "{}: {}",
+                        task.description,
+                        result.error.as_deref().unwrap_or_default()
+                    )))
+                    .await?;
                 emit(ScheduledTaskFailed { result }).await?;
                 return Ok(true);
             }
             Ok(true) => {}
         }
-        console.info(format!("Running [{}]", task.description))?;
+        output
+            .send(Progress::Info(format!("Running [{}]", task.description)))
+            .await?;
         let mut failed = emit(ScheduledTaskStarting { task: task.info() }).await?;
-        let result = task.execute(app, console.is_captured()).await;
+        let result = task.execute(app, captured).await;
         failed |= emit(ScheduledTaskFinished { result: result.clone() }).await?;
         if !result.succeeded() {
             failed = true;
-            console.error(format!(
-                "{}: {}",
-                task.description,
-                result.error.as_deref().unwrap_or("task failed")
-            ))?;
+            output
+                .send(Progress::Error(format!(
+                    "{}: {}",
+                    task.description,
+                    result.error.as_deref().unwrap_or("task failed")
+                )))
+                .await?;
             emit(ScheduledTaskFailed { result }).await?;
         }
         Ok(failed)

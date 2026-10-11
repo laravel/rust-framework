@@ -3,6 +3,7 @@
 - [Defining Schedules](#defining-schedules)
 - [Frequencies and Constraints](#frequencies-and-constraints)
 - [Running the Scheduler](#running-the-scheduler)
+- [Concurrent Tasks](#concurrent-tasks)
 - [Sub-Minute Tasks](#sub-minute-tasks)
 - [Output and Hooks](#output-and-hooks)
 - [Lifecycle Events](#lifecycle-events)
@@ -127,7 +128,7 @@ cargo run -- schedule:work
 
 `description` is the explicit `name(...)`, or `null` for unnamed tasks. Application commands use a portable `app` prefix, such as `app emails:send 'Taylor' '--force'`; arguments are quoted for display only. External programs and shell scripts retain their command text. Callbacks use their explicit name, or the Rust callback type/function name, rather than PHP closure locations.
 
-`next_due_date` uses `YYYY-MM-DD HH:MM:SS +00:00`, and `next_due_date_human` uses English calendar-relative text like Classic's default Carbon output. The next occurrence is strictly after the current minute, including when invoked exactly on a due minute. Every row uses the original UTC expression, without timezone conversion or splitting. Deferred features have truthful values: `has_mutex: false`, `repeat_seconds: null`, and `on_one_server: false`. `environments` contains the configured environment names, with an empty array meaning unrestricted.
+`next_due_date` uses `YYYY-MM-DD HH:MM:SS +00:00`, and `next_due_date_human` uses English calendar-relative text like Classic's default Carbon output. For minute-only definitions, the next occurrence is strictly after the current minute, including when invoked exactly on a due minute; [sub-minute definitions](#sub-minute-tasks) also predict repeat boundaries. Every row uses the original UTC expression, without timezone conversion or splitting. Deferred features have truthful values: `has_mutex: false` and `on_one_server: false`. `repeat_seconds` is an integer for repeating definitions, otherwise `null`. `environments` contains the configured environment names, with an empty array meaning unrestricted. Execution concurrency does not add fields to the compatible JSON format.
 
 An empty schedule emits `[]`. If any definition has no occurrence within the next four years, JSON listing fails with a nonzero exit code instead of emitting a nullable next-due date. The human-readable table still describes that definition as having no occurrence.
 
@@ -137,11 +138,29 @@ In production, invoke the deployed application's binary every minute:
 * * * * * cd /path/to/app && ./app schedule:run >> /dev/null 2>&1
 ```
 
-`schedule:run` captures one current timestamp, selects tasks due in that minute, and executes them sequentially in definition order. Seconds do not affect cron matching: invoking at `12:00:47` still runs a task due at `12:00`. Slow tasks delay later tasks. Missed minutes are not replayed, and repeated invocations in the same minute are not deduplicated.
+`schedule:run` captures one current timestamp, selects tasks due in that minute, and admits them in definition order. Tasks run concurrently by default. Seconds do not affect cron matching: invoking at `12:00:47` still runs a task due at `12:00`. Missed minutes are not replayed, and repeated invocations in the same minute are not deduplicated.
 
-An error, nonzero process exit, or unwind panic is reported without preventing later tasks from running. Task, filter, hook or lifecycle-listener failures produce scheduler exit status `1`; otherwise it returns `0`. `--quiet` suppresses ordinary progress, not errors. SIGINT/SIGTERM stop admitting new tasks after the current task and its hooks finish; they do not impose an execution timeout.
+An error, nonzero process exit, or unwind panic is reported without preventing later tasks from running. Task, filter, hook or lifecycle-listener failures produce scheduler exit status `1`; otherwise it returns `0`. `--quiet` suppresses ordinary progress, not errors. SIGINT/SIGTERM stop admitting new tasks and drain every active attempt and its hooks; they do not impose an execution timeout.
 
 `schedule:work` waits for the next minute boundary, launches a fresh `schedule:run` process each minute and forwards its output. It does not wait for one invocation before starting the next. On SIGINT/SIGTERM it stops launching and waits for existing runs. Use it locally instead of configuring cron. It requires the application's binary and cannot run through the in-process console test client.
+
+## Concurrent Tasks
+
+Callbacks, application commands and external processes run concurrently by default. The scheduler owns each execution and waits for its filters, action, lifecycle listeners and completion hooks before exiting. Concurrency does not detach work or require a `schedule:finish` command. Admission follows definition order; actual execution, console messages and completion order can differ.
+
+To make subsequent definitions wait, mark a task `sequential`:
+
+```rust
+schedule.command("reports:generate").hourly();
+schedule.command("accounts:reconcile").hourly().sequential();
+schedule.call(check_status).hourly();
+```
+
+Here, `check_status` waits for reconciliation and its hooks, but reconciliation does not wait for the earlier report. `sequential` is not a barrier for previous concurrent tasks. Put dependent operations together in one callback or command if they must execute as a unit.
+
+Each definition has at most one active execution per scheduler invocation, including its filters and hooks. Sub-minute ticks occurring while it is active are skipped, not queued; other definitions continue normally. This does not prevent overlap with another invocation or server. Separate definitions of the same callback or command remain independent.
+
+Tasks spawn through `laravel::task::spawn`, inside fresh application scopes. Application singleton services remain shared. There is no global concurrency limit: Tokio handles async waiting efficiently, but does not manage database capacity, command-process memory or external rate limits. Move blocking or CPU-heavy callback work off the async runtime using the task APIs, and dispatch durable queued jobs for substantial work when queues are available.
 
 ## Sub-Minute Tasks
 
@@ -151,11 +170,11 @@ schedule.call(check_status).name("check-status").every_ten_seconds().weekdays();
 
 Sub-minute methods set the cron minute field to `*`, preserving other fields. Cron still has five fields: it chooses eligible minutes, while the repeat interval controls attempts within them. Later calendar methods can further restrict those minutes, such as `every_ten_seconds().hourly()` to repeat during minute zero of each hour. Calendar methods do not clear the repeat interval.
 
-`schedule:run` first attempts all due tasks in definition order, including sub-minute tasks. If any due task repeats, the invocation then stays alive until the next minute boundary. Starting at `12:00:23` attempts an `every_ten_seconds` task immediately, then roughly at `:33`, `:43` and `:53`; it does not align execution to `:30` or replay earlier ticks.
+`schedule:run` first admits all due tasks in definition order, including sub-minute tasks. If any due task repeats, the invocation then stays alive until the next minute boundary. Starting at `12:00:23` admits an `every_ten_seconds` task immediately, then roughly at `:33`, `:43` and `:53` if it has finished; it does not align execution to `:30` or replay earlier ticks.
 
-Intervals are measured from the start of each eligibility check, not task completion. Every repeat rechecks time windows, `when` and `skip` with injected services and a fresh application context. Skipped and failed checks advance the interval too. Failures remain reported and contribute to exit status `1`, but later attempts continue.
+Intervals are measured from admission of each eligibility check, not task completion. Every admitted repeat rechecks time windows, `when` and `skip` with injected services and a fresh application context. Skipped and failed checks advance the interval too, as do ticks skipped because the definition is active. Failures remain reported and contribute to exit status `1`, but later attempts continue.
 
-Execution is sequential and best-effort. Slow filters, callbacks, processes and hooks delay later tasks. Missed ticks are skipped, never replayed in a catch-up burst. No new repeat is admitted at or after the minute cutoff; an admitted attempt and its hooks finish normally, even beyond the cutoff. The initial pass still attempts every due task unless shutdown is requested.
+Execution is best-effort. A slow concurrent attempt skips its own occupied ticks without delaying other definitions. A `sequential` attempt delays later admissions until its hooks finish. Missed ticks are skipped, never replayed in a catch-up burst. No new repeat is admitted at or after the minute cutoff; all admitted attempts and their hooks finish normally, even beyond the cutoff. The initial pass still admits every due task unless shutdown is requested.
 
 UTC selects the minute; monotonic timers measure intervals and the captured remaining duration of that minute. Changing the system clock during an invocation does not change its repeat cadence or extend its lifetime. SIGINT/SIGTERM wake an idle runner immediately and stop admitting work; an active attempt drains normally.
 
@@ -168,6 +187,8 @@ There is no shared `schedule:interrupt` command yet. During deployment, signal o
 ## Output and Hooks
 
 Process stdout and stderr are discarded by default. Save them with `send_output_to("storage/logs/reports.log")` or append with `append_output_to(...)`. Both streams use the same file. Create parent directories first. Callback output is not captured; use application logging.
+
+The scheduler writes progress and failure messages through one console owner, receiving bounded notifications from concurrent executions. Command output still writes directly to its configured file, not through that channel. Concurrent definitions writing the same file can interleave or truncate one another's output; use separate files or explicitly sequence dependent writes.
 
 ```rust
 use laravel::{event::Event, schedule::TaskResult};

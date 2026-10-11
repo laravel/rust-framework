@@ -19,13 +19,15 @@ use crate::{Application, Result};
 /// One scheduled callback, application command, or external process.
 ///
 /// Configure through [`Schedule`](super::Schedule). Invalid definitions fail
-/// application creation. All tasks execute in the foreground, in registration order.
+/// application creation. Tasks run concurrently unless marked [`sequential`](Self::sequential).
+/// The scheduler waits for all admitted tasks and their hooks before exiting.
 pub struct Task {
     pub(super) description: String,
     pub(super) name: Option<String>,
     pub(super) fields: [String; 5],
     pub(super) invalid: Option<String>,
     pub(super) repeat_seconds: Option<u8>,
+    pub(super) sequential: bool,
     action: Action,
     arguments: Vec<OsString>,
     expression: Option<Expression>,
@@ -47,6 +49,7 @@ impl Task {
             fields: std::array::from_fn(|_| "*".to_owned()),
             invalid: None,
             repeat_seconds: None,
+            sequential: false,
             arguments: Vec::new(),
             expression: None,
             environments: Vec::new(),
@@ -64,6 +67,19 @@ impl Task {
         let name = name.into();
         self.description = name.clone();
         self.name = Some(name);
+        self
+    }
+
+    /// Wait for this task and its hooks before admitting subsequent tasks.
+    /// Does not wait for previously admitted concurrent tasks.
+    ///
+    /// ```
+    /// laravel::Application::configure().with_schedule(|schedule, _| {
+    ///     schedule.call(|| async {}).hourly().sequential();
+    /// });
+    /// ```
+    pub fn sequential(&mut self) -> &mut Self {
+        self.sequential = true;
         self
     }
 

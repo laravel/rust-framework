@@ -1,9 +1,10 @@
-//! Ordered task scheduling, with calendar frequencies and sub-minute repeats.
+//! Concurrent task scheduling, with calendar frequencies and sub-minute repeats.
 //!
 //! Define tasks with [`ApplicationBuilder::with_schedule`](crate::foundation::ApplicationBuilder::with_schedule)
 //! or [`Registrar::schedule`](crate::container::Registrar::schedule). Run the
 //! application's `schedule:run` command every minute in production, or use
-//! `schedule:work` locally. Tasks execute sequentially; missed minutes are not replayed.
+//! `schedule:work` locally. Tasks run concurrently unless marked [`Task::sequential`].
+//! Every admitted task is awaited; missed minutes are not replayed.
 //! Due sub-minute tasks keep the runner alive for the remainder of that minute.
 //!
 //! ```
@@ -48,10 +49,10 @@ enum Action {
     Shell(String),
 }
 
-/// Tasks registered by providers and the application, in execution order.
+/// Tasks registered by providers and the application, in admission order.
 ///
 /// Registration appends tasks, including repeated commands with different options.
-/// Each task defaults to every minute. All schedules use UTC.
+/// Each task defaults to every minute and concurrent execution. All schedules use UTC.
 #[derive(Default)]
 pub struct Schedule {
     pub(super) tasks: Vec<Task>,
