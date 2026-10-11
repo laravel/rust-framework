@@ -40,6 +40,8 @@ SQLite paths are resolved against `config.app.base_path`, not the current workin
 
 Pool settings include `max_connections`, `acquire_timeout`, `idle_timeout` and `max_lifetime`. Debug output redacts connection URLs.
 
+Driver and session settings currently use SQLx's defaults and URL-supported options. Omega does not yet expose native connect-option builders or a per-physical-connection initialization hook; do not assume Laravel Classic's connector session defaults are applied.
+
 ## Read and write connections
 
 One connection name can have a writer and one or more reader hosts:
@@ -213,6 +215,8 @@ transaction.commit().await?;
 
 Explicit `rollback().await` awaits rollback; dropping an unfinished transaction or canceling a closure queues rollback through SQLx. Inner commit releases a savepoint; only outer commit makes data durable. Rolling back a transaction or savepoint does not clear the scope's sticky modification state.
 
+If `BEGIN` or savepoint creation is interrupted, the server may have accepted it before the driver recorded its depth. Omega discards a canceled root begin's physical connection. A canceled or failed savepoint begin invalidates the whole parent transaction: further managed queries, savepoints and commit fail, callbacks are discarded, and the root lease is closed rather than reused. Discard that transaction and start a new operation instead of continuing after a timeout.
+
 **Participating queries must use `transaction.query(...)`.** Queries through `connection.query(...)` run on a separate pooled connection, not the active transaction; reads still route to the writer while a transaction is active in their scope. With a pool limit of one, those separate queries wait for the transaction's lease and can time out. There are no ambient or cross-connection transactions, and unrelated concurrent tasks cannot accidentally join a transaction.
 
 ### Retrying concurrency failures
@@ -277,13 +281,13 @@ After-commit callbacks are in-memory coordination, not durable delivery. Use a f
 
 ### Live-driver regression tests
 
-Three opt-in tests exercise a PostgreSQL commit-time serialization failure, caught PostgreSQL statement errors with savepoint recovery, and a real InnoDB deadlock inside a savepoint. Set `OMEGA_TEST_POSTGRES_URL` and `OMEGA_TEST_MYSQL_URL` to **dedicated disposable databases**, then run:
+Four opt-in tests exercise a PostgreSQL commit-time serialization failure, caught PostgreSQL statement errors with savepoint recovery, canceled begin/savepoint acknowledgment, and a real InnoDB deadlock inside a savepoint. Set `OMEGA_TEST_POSTGRES_URL` and `OMEGA_TEST_MYSQL_URL` to **dedicated disposable databases**, then run:
 
 ```sh
 cargo test --all-features --test integration database:: -- --include-ignored
 ```
 
-These tests create and replace `omega_retry_*` and `omega_aborted_records` fixtures. Never point them at application or production databases. Ordinary database tests require no external server.
+These tests create and replace `omega_retry_*`, `omega_aborted_records` and `omega_canceled_records` fixtures. The cancellation test uses a local protocol proxy and requires a PostgreSQL endpoint accepting non-TLS TCP connections. Never point these tests at application or production databases. Ordinary database tests require no external server.
 
 ## Native SQLx access
 
@@ -291,6 +295,6 @@ These tests create and replace `omega_retry_*` and `omega_aborted_records` fixtu
 
 Native access supports SQLx's `query_as`, streaming, `raw_sql` and backend-specific operations, but bypasses Omega's modification tracking and acquisition failover. Call `set_record_modification_state(true)` after a native write when sticky routing is needed.
 
-Native queries also bypass transaction failure tracking. Propagate their errors out of the transaction helper; do not swallow native database errors and continue. Native SQL transaction-control statements or `Connection::begin` on `&mut *tx` bypass Omega's callback ownership: use Omega transactions/savepoints whenever after-commit behavior is required.
+Native queries also bypass transaction failure tracking. Propagate their errors out of the transaction helper; do not swallow native database errors and continue. SQL transaction-control statements, including through `query`, and native `Connection::begin` on `&mut *tx` bypass Omega's callback ownership: use Omega transactions/savepoints whenever after-commit behavior is required.
 
 Compile-time query macros are not required; applications choosing them must enable SQLx's macros feature and manage their schema/offline metadata themselves. Migration execution and coordinated framework shutdown of pools are not yet integrated; SQLx owns pool cleanup, and explicit `close` is available.

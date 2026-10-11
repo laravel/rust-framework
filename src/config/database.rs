@@ -50,9 +50,9 @@ impl Database {
 pub struct ConnectionConfig {
     /// Driver URL, including credentials when needed. SQLite paths are relative to the app base path.
     pub url: String,
-    /// Maximum simultaneous connections. Defaults to five; use one for in-memory SQLite.
+    /// Maximum simultaneous connections per host pool. Defaults to five; use one for in-memory SQLite.
     pub max_connections: u32,
-    /// Maximum time spent waiting for a connection, including opening it.
+    /// Maximum time spent acquiring from each host pool, including opening a connection.
     pub acquire_timeout: Duration,
     /// How long an unused physical connection may remain in the pool.
     pub idle_timeout: Option<Duration>,

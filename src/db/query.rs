@@ -83,7 +83,7 @@ impl<'c, DB: Backend> Source<'c, DB> {
                 if invalidated.load(Ordering::Acquire) {
                     return Err(crate::Error::msg(
                         500,
-                        "The database rolled back this transaction after a deadlock",
+                        "This physical transaction is no longer usable; discard it before continuing",
                     ));
                 }
                 if failed.load(Ordering::Acquire) {

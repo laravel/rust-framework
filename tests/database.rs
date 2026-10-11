@@ -12,6 +12,10 @@ use laravel::db::{
 };
 use laravel::testing::{MakesConsoleRequests, MakesHttpRequests};
 
+#[cfg(feature = "database-postgres")]
+#[path = "fixtures/postgres_proxy.rs"]
+mod postgres_proxy;
+
 fn memory() -> ConnectionConfig {
     let mut config = ConnectionConfig::new("sqlite::memory:");
     config.max_connections = 1;
@@ -804,7 +808,9 @@ async fn ambient_callbacks_are_isolated_between_joined_transactions_and_inherite
                 let records = Arc::clone(&records);
                 let barrier = Arc::clone(&barrier);
                 move |_| {
+                    let inherited = laravel::task::spawn(record_after_commit(Arc::clone(&records), 0));
                     Box::pin(async move {
+                        inherited.await??;
                         record_after_commit(Arc::clone(&records), 1).await?;
                         barrier.wait().await;
                         laravel::task::spawn(record_after_commit(Arc::clone(&records), 2)).await??;
@@ -831,7 +837,7 @@ async fn ambient_callbacks_are_isolated_between_joined_transactions_and_inherite
         second.rollback().await?;
         assert!(records.lock().unwrap().is_empty());
         first.commit().await?;
-        assert_eq!(*records.lock().unwrap(), [1, 2, 3]);
+        assert_eq!(*records.lock().unwrap(), [0, 1, 2, 3]);
         assert!(
             aborted_context
                 .scope(record_after_commit(Arc::clone(&records), 5))
@@ -841,10 +847,96 @@ async fn ambient_callbacks_are_isolated_between_joined_transactions_and_inherite
         committed_context
             .scope(record_after_commit(Arc::clone(&records), 6))
             .await?;
-        assert_eq!(*records.lock().unwrap(), [1, 2, 3, 6]);
+        assert_eq!(*records.lock().unwrap(), [0, 1, 2, 3, 6]);
         Ok::<_, laravel::Error>(())
     })
     .await
+}
+
+#[cfg(feature = "database-postgres")]
+#[tokio::test]
+#[ignore = "requires OMEGA_TEST_POSTGRES_URL pointing to a disposable database"]
+async fn postgres_canceled_begin_discards_the_lease_and_canceled_savepoint_invalidates_its_parent()
+-> laravel::Result<()> {
+    use laravel::db::sqlx::Postgres;
+    let url = std::env::var("OMEGA_TEST_POSTGRES_URL")?;
+    let proxy = postgres_proxy::PostgresProxy::new(&url).await?;
+    let manager = application().resolve::<DatabaseManager>().await;
+    let observer = manager.connect::<Postgres>(ConnectionConfig::new(url))?;
+    observer
+        .query("CREATE TABLE omega_canceled_records (value INTEGER)")
+        .statement()
+        .await?;
+    let mut config = ConnectionConfig::new(&proxy.url);
+    config.max_connections = 1;
+    let connection = manager.connect::<Postgres>(config)?;
+    connection.query("SELECT 1").select().await?;
+    proxy.pause_next.store(true, Ordering::Release);
+    let mut begin = Box::pin(connection.begin());
+    tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::select! {
+            _ = proxy.started.notified() => {},
+            _ = &mut begin => panic!("Begin completed before cancellation"),
+        }
+    })
+    .await?;
+    drop(begin);
+    proxy.release.notify_one();
+    connection
+        .query("INSERT INTO omega_canceled_records VALUES (1)")
+        .insert()
+        .await?;
+    let persisted = observer
+        .query("SELECT * FROM omega_canceled_records WHERE value = 1")
+        .select()
+        .await?
+        .len();
+    connection.disconnect();
+
+    let records = Arc::new(Mutex::new(Vec::new()));
+    let mut tx = connection.begin().await?;
+    tx.query("INSERT INTO omega_canceled_records VALUES (2)")
+        .insert()
+        .await?;
+    let callbacks = Arc::clone(&records);
+    tx.after_commit(move || async move {
+        callbacks.lock().unwrap().push(2);
+        Ok(())
+    })
+    .await?;
+    proxy.pause_next.store(true, Ordering::Release);
+    let mut begin = Box::pin(tx.begin());
+    tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::select! {
+            _ = proxy.started.notified() => {},
+            _ = &mut begin => panic!("Savepoint completed before cancellation"),
+        }
+    })
+    .await?;
+    drop(begin);
+    proxy.release.notify_one();
+    assert!(tx.query("SELECT 1").select().await.is_err());
+    assert!(tx.begin().await.is_err());
+    let committed = tx.commit().await.is_ok();
+    let rolled_back = observer
+        .query("SELECT * FROM omega_canceled_records WHERE value = 2")
+        .select()
+        .await?
+        .is_empty();
+    assert_eq!(
+        persisted, 1,
+        "The next borrow must not inherit an abandoned transaction"
+    );
+    assert!(
+        !committed,
+        "A canceled savepoint cannot leave its parent eligible to commit"
+    );
+    assert!(records.lock().unwrap().is_empty());
+    assert!(rolled_back);
+    connection.close().await;
+    observer.query("DROP TABLE omega_canceled_records").statement().await?;
+    observer.close().await;
+    Ok(())
 }
 
 #[cfg(feature = "database-postgres")]

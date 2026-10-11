@@ -397,7 +397,7 @@ Read/write operation routing, sticky reads, zero-row update behavior and sticky 
 | A cached PDO holds one successful read/write host | A writer pool group caches its working host; reader host selection is cached per scope. Capacity and acquisition timeout apply per host pool |
 | `name::read` aliases can also send writes and transactions to a replica | Names are literal; use explicit query writer overrides or native pool access. Omega's normal writes and transactions always use the writer |
 | Inner commit only decrements logical transaction depth | Inner commit releases the SQLx savepoint; only outer commit makes data durable |
-| The transaction helper accepts an ordinary synchronous callback | The async callback returns `Box::pin(async move { ... })`, borrowing the pinned transaction across awaits |
+| The transaction helper accepts an ordinary synchronous callback | The async callback returns `Box::pin(async move { ... })`, pinning its future while borrowing the transaction across awaits |
 | `DB::transaction($callback, attempts: 3)` retries the synchronous callback | `transaction_with_attempts(3, callback)` creates a new async future per attempt; concurrency errors use driver codes rather than message matching, with retries only at the outermost callback scope |
 | After-commit registration targets the manager's last pending transaction | `db::after_commit` targets a task-local, transaction-owned callback frame; concurrent branches never borrow another branch's ownership. Manual transactions use `tx.scope` or direct `tx.after_commit` registration |
 | Callback exceptions propagate after commit | Deferred failures return a distinct `AfterCommitError`; data is already committed and the database transaction is never retried |

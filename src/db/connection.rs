@@ -101,6 +101,7 @@ impl<DB: Backend> Connection<DB> {
     }
 
     /// Begin a transaction pinned to one writer connection. Use `transaction.query` for participating queries.
+    /// Canceling its creation discards the physical connection instead of returning uncertain state to the pool.
     ///
     /// # Errors
     /// Fails when acquiring the writer or starting the transaction fails.

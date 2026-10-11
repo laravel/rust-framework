@@ -15,6 +15,7 @@ use super::{Backend, Connection, Query};
 
 /// An owned writer transaction, or a borrowed savepoint. Unfinished transactions roll back on drop.
 /// Use `query` for routing bookkeeping; native access through `&mut *transaction` bypasses it.
+/// Use transaction/savepoint methods for lifecycle control, not raw SQL transaction-control statements.
 ///
 /// ```no_run
 /// # #[cfg(feature = "database-sqlite")]
@@ -51,8 +52,11 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
             failed: Arc::new(AtomicBool::new(false)),
         };
         inner.ensure_valid()?;
+        // An interrupted begin leaves server state uncertain, including the parent of a savepoint...
+        inner.invalidated.store(true, Ordering::Release);
         DB::TransactionManager::begin(&mut inner, None).await?;
         inner.open = true;
+        inner.invalidated.store(false, Ordering::Release);
         let active = ActiveTransaction::new(connection.entry.routing());
         Ok(Self {
             connection,
@@ -78,6 +82,7 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
     }
 
     /// Create a nested savepoint on this writer. Its commit releases the savepoint, not the outer transaction.
+    /// Canceling its creation invalidates the parent transaction; discard it instead of continuing.
     ///
     /// # Errors
     /// Fails when the database cannot establish the savepoint.
@@ -115,7 +120,11 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
     where
         F: for<'tx> FnOnce(&'tx mut Self) -> BoxFuture<'tx, Result<T>>,
     {
-        callbacks::scope(Some(Arc::clone(&self.callbacks.frame)), callback(self)).await
+        callbacks::scope(
+            Some(Arc::clone(&self.callbacks.frame)),
+            async move { callback(self).await },
+        )
+        .await
     }
 
     /// Register an owned async callback directly on this transaction, including outside its scope.
@@ -193,7 +202,7 @@ impl<DB: Backend> Physical<'_, DB> {
         if self.invalidated.load(Ordering::Acquire) {
             return Err(Error::msg(
                 500,
-                "The database rolled back this transaction after a deadlock",
+                "This physical transaction is no longer usable; discard it before continuing",
             ));
         }
         if self.failed.load(Ordering::Acquire) {
@@ -229,7 +238,7 @@ impl<DB: Backend> DerefMut for Physical<'_, DB> {
 impl<DB: Backend> Drop for Physical<'_, DB> {
     fn drop(&mut self) {
         if self.invalidated.load(Ordering::Acquire) {
-            // The server removed every savepoint; discard the lease without sending stale rollback SQL...
+            // Uncertain server state cannot be repaired with the driver's current transaction depth...
             if let Lease::Owned(connection) = &mut self.lease {
                 connection.close_on_drop();
             }

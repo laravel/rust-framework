@@ -172,7 +172,7 @@ impl DatabaseManager {
     }
 
     /// Retire both pools. Existing logical handles reconnect lazily; checked-out transactions may finish.
-    /// Unknown names are ignored. Sticky and forced-reader routing state is retained.
+    /// Unknown names are ignored. Sticky and forced-writer routing state is retained.
     pub fn disconnect(&self, name: &str) {
         if let Ok(entry) = self.entry(name) {
             entry.disconnect();
