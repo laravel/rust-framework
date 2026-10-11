@@ -233,7 +233,7 @@ Each failed attempt rolls back or discards an invalidated lease, discards its ca
 
 PostgreSQL statement errors abort the current transaction scope. Even if application code catches the error, Omega rejects further queries, savepoints and commit instead of treating PostgreSQL's implicit rollback at `COMMIT` as success. Roll back the failed scope; rolling back a failed savepoint leaves the outer transaction usable.
 
-Keep non-database side effects out of a retryable body, or make them idempotent. Register events and other follow-up work with `after_commit`. Do not catch a database deadlock and continue the body. Database-managed implicit commits, such as MySQL DDL, break transaction guarantees; run schema changes outside these transactions.
+Keep non-database side effects out of a retryable body, or make them idempotent. Register follow-up work with `after_commit`. Do not catch a database deadlock and continue the body. Database-managed implicit commits, such as MySQL DDL, break transaction guarantees; run schema changes outside these transactions.
 
 ### After-commit work from business logic
 
@@ -274,18 +274,6 @@ Callbacks run after confirmed SQL commit and after releasing the writer lease an
 `task::spawn`, `task::spawn_blocking` and explicitly captured `Context` scopes inherit the callback frame. Raw `tokio::spawn` does not. **Await transaction-dependent spawned work before returning from the transaction.** A released inherited frame forwards new registrations to its pending parent. After final commit, registrations run immediately; an aborted frame rejects them. A child transaction still pending when its parent finishes loses its callbacks; committing that child later reports `AfterCommitError` after its own SQL commit. An independent connection inside a callback scope is not a distributed transaction: its data may commit before the parent and cannot be undone by the parent's rollback.
 
 After-commit callbacks are in-memory coordination, not durable delivery. Use a future transactional outbox/queue for reliable delivery across process failure. Asynchronous after-rollback callbacks are not implemented; an async closure cannot be reliably awaited during drop/cancellation.
-
-### Events after commit
-
-Mark an event type in application configuration or provider registration:
-
-```rust
-Application::configure().with_events(|events, _| {
-    events.after_commit::<OrderPlaced>();
-});
-```
-
-Normal `event::dispatch(OrderPlaced { ... }).await?` then defers the **whole dispatch**, including listeners and fake recording, to the active transaction's commit. Outside a callback scope it runs normally. `dispatch_background` defers scheduling until commit; shutdown admission is checked again then. Listener failures from awaited deferred dispatch become `AfterCommitError`; background listener failures are still reported asynchronously. See [Events](events.md#events-after-commit).
 
 ### Live-driver regression tests
 

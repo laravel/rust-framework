@@ -400,7 +400,6 @@ Read/write operation routing, sticky reads, zero-row update behavior and sticky 
 | The transaction helper accepts an ordinary synchronous callback | The async callback returns `Box::pin(async move { ... })`, borrowing the pinned transaction across awaits |
 | `DB::transaction($callback, attempts: 3)` retries the synchronous callback | `transaction_with_attempts(3, callback)` creates a new async future per attempt; concurrency errors use driver codes rather than message matching, with retries only at the outermost callback scope |
 | After-commit registration targets the manager's last pending transaction | `db::after_commit` targets a task-local, transaction-owned callback frame; concurrent branches never borrow another branch's ownership. Manual transactions use `tx.scope` or direct `tx.after_commit` registration |
-| `ShouldDispatchAfterCommit` marks an event class | `events.after_commit::<OrderPlaced>()` marks a Rust event type during setup, without requiring all events to implement a framework trait |
 | Callback exceptions propagate after commit | Deferred failures return a distinct `AfterCommitError`; data is already committed and the database transaction is never retried |
 | PDO connection state follows transaction depth | Omega retains the physical pool lease and uses SQLx's transaction manager; an InnoDB deadlock invalidates all savepoints and discards that lease instead of masking the deadlock with stale savepoint cleanup errors |
 

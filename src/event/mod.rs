@@ -110,26 +110,9 @@ pub struct Dispatcher {
     listeners: HashMap<TypeId, Vec<Call>>,
     discovered: HashSet<String>,
     fakes: Arc<fake::Fakes>,
-    #[cfg(feature = "database")]
-    after_commit: HashSet<TypeId>,
 }
 
 impl Dispatcher {
-    /// Defer dispatch of this event type until the active transaction's outermost commit.
-    /// Without a transaction, dispatch behaves normally. Rollback discards the event.
-    ///
-    /// ```
-    /// struct OrderPlaced;
-    /// laravel::Application::configure().with_events(|events, _| {
-    ///     events.after_commit::<OrderPlaced>();
-    /// });
-    /// ```
-    #[cfg(feature = "database")]
-    pub fn after_commit<E: Send + Sync + 'static>(&mut self) -> &mut Self {
-        self.after_commit.insert(TypeId::of::<E>());
-        self
-    }
-
     /// Append a function or closure, inferring its event and injected service types.
     ///
     /// The event is the first argument. Other arguments must be `Inject<T>`.
@@ -252,10 +235,6 @@ pub fn dispatch<E: Send + Sync + 'static>(event: E) -> impl Future<Output = Resu
             .services()
             .and_then(container::inject::<Dispatcher>)
             .unwrap_or_else(|| panic!("{} (called at {caller})", container::missing::<Dispatcher>()));
-        #[cfg(feature = "database")]
-        if dispatcher.after_commit.contains(&TypeId::of::<E>()) {
-            return crate::db::after_commit(move || async move { dispatcher.run(event).await }).await;
-        }
         dispatcher.run(event).await
     }
 }
@@ -301,16 +280,6 @@ pub fn dispatch_background<E: Send + Sync + 'static>(event: E) -> Result<()> {
         .services()
         .and_then(container::inject::<Dispatcher>)
         .unwrap_or_else(|| panic!("{}", container::missing::<Dispatcher>()));
-    #[cfg(feature = "database")]
-    if dispatcher.after_commit.contains(&TypeId::of::<E>()) && crate::db::callbacks::current().is_some() {
-        let callback = crate::db::callbacks::defer(crate::db::callbacks::current(), move || async move {
-            dispatch_background(event)
-        })?;
-        if let Some(callback) = callback {
-            crate::task::run_background(context, &runtime, work, callback());
-        }
-        return Ok(());
-    }
     let event = match dispatcher.fakes.intercept(event) {
         Ok(()) => return Ok(()),
         Err(event) => event,

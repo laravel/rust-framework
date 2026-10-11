@@ -117,22 +117,6 @@ Outside a request or command, run dispatch inside an application scope:
 app.scope(event::dispatch(order_placed)).await?;
 ```
 
-## Events After Commit
-
-With the database feature, mark an event type during application setup:
-
-```rust
-Application::configure().with_events(|events, _| {
-    events.after_commit::<OrderPlaced>();
-});
-```
-
-Calls to `event::dispatch` from any depth of business logic then register the entire dispatch with the current transaction callback scope. Listeners and event fakes observe the event only after the outermost commit. Failed attempts and rolled-back branches discard it. Without an active callback scope, dispatch runs normally. Event structs still need no marker trait or derive.
-
-Transaction helpers install the scope automatically. For manual transactions/savepoints, use `tx.scope` around business logic or `tx.after_commit` directly. The scope determines callback ownership, not SQL routing: participating queries still explicitly borrow `tx`. See [Database after-commit work](database.md#after-commit-work-from-business-logic).
-
-Marked background events defer **scheduling** until commit, with shutdown admission checked again then. Once scheduled, listener errors and panics are reported as usual. Marked awaited events run their listeners during the commit callback drain; a listener failure becomes `db::AfterCommitError`, after data has committed. These callbacks and background tasks are in-process work, not durable queue delivery.
-
 ## Failures and Cancellation
 
 The first listener error stops dispatch and returns unchanged to the caller. Later listeners do not run, and earlier side effects are not undone. Returning the error from an HTTP handler uses the normal exception reporting and rendering behavior.
@@ -214,6 +198,6 @@ Each fake starts with an empty recording. Nested fakes have separate recordings:
 
 Fake state belongs to the application and covers its HTTP requests, commands and application scopes. Separate application tests never share it. Concurrent work using the same application shares its active fake. `#[laravel::test]` supplies application context automatically; with a manually created application, install and use the fake inside `app.scope(async { ... })`.
 
-Awaited dispatch records when its future executes; creating an unpolled future records nothing. Faked background dispatch records synchronously before `dispatch_background` returns success and doesn't spawn listeners, except marked after-commit events inside a transaction scope: those are recorded at commit. Keep the fake alive until commit completes. Runtime and shutdown admission checks still apply, and a rejected dispatch isn't recorded. An event already admitted for real background execution continues with real listeners even if a fake is installed afterward.
+Awaited dispatch records when its future executes; creating an unpolled future records nothing. Faked background dispatch records synchronously before `dispatch_background` returns success and doesn't spawn listeners. Runtime and shutdown admission checks still apply, and a rejected dispatch isn't recorded. An event already admitted for real background execution continues with real listeners even if a fake is installed afterward.
 
 Fakes test that an operation emits an event. Test listener behavior separately with normal dispatch and test implementations of its injected services.

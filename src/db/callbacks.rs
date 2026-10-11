@@ -5,7 +5,7 @@ use futures_util::future::BoxFuture;
 use crate::context::Context;
 use crate::{Error, Result};
 
-pub(crate) type Callback = Box<dyn FnOnce() -> BoxFuture<'static, Result<()>> + Send>;
+type Callback = Box<dyn FnOnce() -> BoxFuture<'static, Result<()>> + Send>;
 
 tokio::task_local! {
     static CURRENT: Option<Arc<Frame>>;
@@ -209,7 +209,7 @@ where
     Ok(())
 }
 
-pub(crate) fn defer<F, Fut>(frame: Option<Arc<Frame>>, callback: F) -> Result<Option<Callback>>
+fn defer<F, Fut>(frame: Option<Arc<Frame>>, callback: F) -> Result<Option<Callback>>
 where
     F: FnOnce() -> Fut + Send + 'static,
     Fut: Future<Output = Result<()>> + Send + 'static,
