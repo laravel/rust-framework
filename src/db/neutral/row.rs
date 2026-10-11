@@ -1,10 +1,16 @@
 use std::borrow::Cow;
 
+use jiff::Timestamp;
+use jiff::civil::{Date, DateTime, Time};
 #[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
 use sqlx::TypeInfo as _;
+use sqlx::types::chrono;
 use sqlx::{Column as _, Row as _, ValueRef as _};
 
 use crate::{Error, Result};
+
+use super::super::Decimal;
+use super::temporal;
 
 /// A native row decoded only when a column is requested.
 /// Unsupported native columns remain accessible by matching the driver's variant.
@@ -55,7 +61,7 @@ impl From<String> for ColumnIndex<'_> {
 }
 
 impl AnyRow {
-    /// Decode a primitive column by name or zero-based position, using checked integer conversions.
+    /// Decode a supported column by name or zero-based position, using checked integer conversions.
     ///
     /// # Errors
     /// Fails for missing columns, SQL NULL without `Option`, incompatible types or integer overflow.
@@ -87,8 +93,8 @@ impl AnyRow {
     }
 }
 
-/// A primitive supported by the driver-neutral row interface.
-/// Implemented for booleans, signed integers, floats, owned text/bytes and their nullable forms.
+/// A value supported by the driver-neutral row interface.
+/// Implemented for primitives, Jiff temporal types, decimals and their nullable forms.
 pub trait Decode: private::Sealed + Sized {
     #[doc(hidden)]
     const NULLABLE: bool = false;
@@ -100,7 +106,7 @@ mod private {
     pub trait Sealed {}
 }
 
-fn conversion_error(index: usize, error: impl Into<sqlx::error::BoxDynError>) -> Error {
+pub(super) fn conversion_error(index: usize, error: impl Into<sqlx::error::BoxDynError>) -> Error {
     sqlx::Error::ColumnDecode {
         index: index.to_string(),
         source: error.into(),
@@ -170,6 +176,50 @@ macro_rules! native {
 }
 
 native!(bool, f32, String, Vec<u8>);
+
+macro_rules! temporal {
+    ($type:ty, $native:ty, $convert:ident) => {
+        impl private::Sealed for $type {}
+        impl Decode for $type {
+            fn decode(row: &AnyRow, index: usize) -> Result<Self> {
+                let value = match row {
+                    #[cfg(feature = "database-postgres")]
+                    AnyRow::Postgres(row) => {
+                        temporal::guard_postgres(row, index)?;
+                        row.try_get::<$native, _>(index)
+                    }
+                    #[cfg(feature = "database-mysql")]
+                    AnyRow::MySql(row) => row.try_get::<$native, _>(index),
+                    #[cfg(feature = "database-sqlite")]
+                    AnyRow::Sqlite(row) => row.try_get::<$native, _>(index),
+                }?;
+                temporal::$convert(value).map_err(|error| conversion_error(index, error))
+            }
+        }
+    };
+}
+
+temporal!(Date, chrono::NaiveDate, from_date);
+temporal!(Time, chrono::NaiveTime, from_time);
+temporal!(DateTime, chrono::NaiveDateTime, from_datetime);
+temporal!(Timestamp, chrono::DateTime<chrono::Utc>, from_timestamp);
+
+impl private::Sealed for Decimal {}
+impl Decode for Decimal {
+    fn decode(row: &AnyRow, index: usize) -> Result<Self> {
+        match row {
+            #[cfg(feature = "database-postgres")]
+            AnyRow::Postgres(row) => row.try_get(index).map_err(Into::into),
+            #[cfg(feature = "database-mysql")]
+            AnyRow::MySql(row) => row.try_get(index).map_err(Into::into),
+            #[cfg(feature = "database-sqlite")]
+            AnyRow::Sqlite(row) => row
+                .try_get::<String, _>(index)?
+                .parse()
+                .map_err(|error| conversion_error(index, error)),
+        }
+    }
+}
 
 impl<T: Decode> private::Sealed for Option<T> {}
 impl<T: Decode> Decode for Option<T> {

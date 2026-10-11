@@ -1,13 +1,29 @@
 use std::borrow::Cow;
 
-/// A primitive parameter, retaining its encoding type even when it is SQL NULL.
-/// References and optional primitives convert automatically; collections other than bytes,
-/// dates and custom codecs remain available through typed connections.
+use jiff::Timestamp;
+use jiff::civil::{Date, DateTime, Time};
+
+use super::super::Decimal;
+
+/// A parameter retaining its encoding type even when it is SQL NULL.
+/// References and optional values convert automatically; collections other than bytes
+/// and custom codecs remain available through typed connections.
 ///
 /// ```
 /// use laravel::db::Value;
 /// let text: Value = "hello".into();
 /// let null: Value = None::<i64>.into();
+/// ```
+///
+/// ```no_run
+/// # async fn example() -> laravel::Result<()> {
+/// use laravel::{db, time::{Timestamp, civil::Date}};
+/// let day: Date = "2024-02-29".parse()?;
+/// let created_at: Timestamp = "2024-02-29T15:30:00Z".parse()?;
+/// let amount: db::Decimal = "19.99".parse()?;
+/// db::query!("INSERT INTO orders (day, created_at, amount) VALUES ({day}, {created_at}, {amount})")
+///     .insert().await?;
+/// # Ok(()) }
 /// ```
 #[derive(Clone, Debug)]
 pub enum Value<'a> {
@@ -27,6 +43,16 @@ pub enum Value<'a> {
     Text(Option<Cow<'a, str>>),
     /// Binary bytes or SQL NULL.
     Binary(Option<Cow<'a, [u8]>>),
+    /// A calendar date, without a time or timezone.
+    Date(Option<Date>),
+    /// A time of day, not an elapsed duration.
+    Time(Option<Time>),
+    /// A local date-time without a timezone.
+    DateTime(Option<DateTime>),
+    /// An instant on the UTC timeline.
+    Timestamp(Option<Timestamp>),
+    /// An exact decimal. SQLite encodes this as text and requires TEXT-affinity storage.
+    Decimal(Option<Cow<'a, Decimal>>),
 }
 
 macro_rules! primitive {
@@ -46,6 +72,11 @@ macro_rules! primitive {
                 Self::$variant(Some(*value))
             }
         }
+        impl From<&&$type> for Value<'_> {
+            fn from(value: &&$type) -> Self {
+                Self::$variant(Some(**value))
+            }
+        }
     };
 }
 
@@ -55,6 +86,34 @@ primitive!(i32, Integer);
 primitive!(i64, BigInteger);
 primitive!(f32, Real);
 primitive!(f64, Double);
+primitive!(Date, Date);
+primitive!(Time, Time);
+primitive!(DateTime, DateTime);
+primitive!(Timestamp, Timestamp);
+
+impl Nullable for Decimal {
+    fn null() -> Value<'static> {
+        Value::Decimal(None)
+    }
+}
+
+impl From<Decimal> for Value<'_> {
+    fn from(value: Decimal) -> Self {
+        Self::Decimal(Some(Cow::Owned(value)))
+    }
+}
+
+impl<'a> From<&'a Decimal> for Value<'a> {
+    fn from(value: &'a Decimal) -> Self {
+        Self::Decimal(Some(Cow::Borrowed(value)))
+    }
+}
+
+impl<'a> From<&&'a Decimal> for Value<'a> {
+    fn from(value: &&'a Decimal) -> Self {
+        Self::Decimal(Some(Cow::Borrowed(*value)))
+    }
+}
 
 impl From<i8> for Value<'_> {
     fn from(value: i8) -> Self {

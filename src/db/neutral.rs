@@ -32,6 +32,7 @@ macro_rules! native_from {
 
 mod query;
 mod row;
+mod temporal;
 mod transaction;
 mod value;
 

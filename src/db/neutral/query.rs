@@ -4,10 +4,19 @@ use futures_util::{StreamExt, TryStreamExt};
 use crate::{Error, Result};
 
 use super::super::{Query, sqlx};
-use super::{AnyRow, Decode, Value};
+use super::{AnyRow, Decode, Value, temporal};
+
+macro_rules! bind_decimal {
+    ($query:expr, $method:ident, $value:expr, Sqlite $(, $sql:expr)?) => {
+        $query.$method($($sql,)? $value.map(|value| value.to_string()))
+    };
+    ($query:expr, $method:ident, $value:expr, $driver:ident $(, $sql:expr)?) => {
+        $query.$method($($sql,)? $value.as_deref())
+    };
+}
 
 macro_rules! bind_value {
-    ($query:expr, $method:ident, $value:expr $(, $sql:expr)?) => {
+    ($query:expr, $method:ident, $value:expr, $driver:ident $(, $sql:expr)?) => {
         match $value {
             Value::Boolean(value) => $query.$method($($sql,)? value),
             Value::SmallInteger(value) => $query.$method($($sql,)? value),
@@ -17,6 +26,24 @@ macro_rules! bind_value {
             Value::Double(value) => $query.$method($($sql,)? value),
             Value::Text(value) => $query.$method($($sql,)? value.as_deref()),
             Value::Binary(value) => $query.$method($($sql,)? value.as_deref()),
+            Value::Date(value) => $query.$method($($sql,)? value.map(temporal::date)),
+            Value::Time(value) => $query.$method($($sql,)? value.map(temporal::time)),
+            Value::DateTime(value) => $query.$method($($sql,)? value.map(temporal::datetime)),
+            Value::Timestamp(value) => $query.$method($($sql,)? value.map(temporal::timestamp)),
+            Value::Decimal(value) => bind_decimal!($query, $method, value, $driver $(, $sql)?),
+        }
+    };
+}
+
+macro_rules! bind_query {
+    ($query:expr, $method:ident, $value:expr $(, $sql:expr)?) => {
+        match $query {
+            #[cfg(feature = "database-postgres")]
+            AnyQuery::Postgres(query) => bind_value!(query, $method, $value, Postgres $(, $sql)?).into(),
+            #[cfg(feature = "database-mysql")]
+            AnyQuery::MySql(query) => bind_value!(query, $method, $value, MySql $(, $sql)?).into(),
+            #[cfg(feature = "database-sqlite")]
+            AnyQuery::Sqlite(query) => bind_value!(query, $method, $value, Sqlite $(, $sql)?).into(),
         }
     };
 }
@@ -43,23 +70,23 @@ native_from!(
 );
 
 impl<'c> AnyQuery<'c> {
-    /// Encode a primitive or nullable parameter immediately. Borrowed values remain usable.
+    /// Encode a supported or nullable parameter immediately. Borrowed values remain usable.
     pub fn bind<'a>(self, value: impl Into<Value<'a>>) -> Self {
         let value = value.into();
-        dispatch!(self, AnyQuery, query => bind_value!(query, bind, value).into())
+        bind_query!(self, bind, value)
     }
 
     /// Bind a parameter while explicitly disclosing its debug value in diagnostics.
     /// Never use this for credentials or other secrets.
     pub fn bind_visible<'a>(self, value: impl Into<Value<'a>>) -> Self {
         let value = value.into();
-        dispatch!(self, AnyQuery, query => bind_value!(query, bind_visible, value).into())
+        bind_query!(self, bind_visible, value)
     }
 
     #[doc(hidden)]
     pub fn __bind_template<'a>(self, sql: &mut String, value: impl Into<Value<'a>>) -> Self {
         let value = value.into();
-        dispatch!(self, AnyQuery, query => bind_value!(query, __bind_template, value, sql).into())
+        bind_query!(self, __bind_template, value, sql)
     }
 
     #[doc(hidden)]

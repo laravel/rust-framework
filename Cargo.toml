@@ -35,7 +35,7 @@ inertia = ["dep:inertia-omega"]
 ## The built-in view engine: MiniJinja, for `.html` views in Jinja's syntax.
 minijinja = ["dep:minijinja"]
 ## Named, lazy database connections: `laravel::db`.
-database = ["dep:sqlx", "dep:sqlx-core", "dep:async-stream"]
+database = ["dep:sqlx", "dep:sqlx-core", "dep:async-stream", "dep:chrono"]
 ## SQLite database connections.
 database-sqlite = ["database", "sqlx/sqlite"]
 ## PostgreSQL database connections.
@@ -52,6 +52,7 @@ axum = { version = "0.8", features = ["original-uri", "matched-path"] }
 base64 = "0.23"
 bytes = "1"
 cbc = { version = "0.2", features = ["alloc"] }
+chrono = { version = "0.4", optional = true, default-features = false, features = ["std"] }
 cookie = { version = "0.18", features = ["percent-encode"] }
 clap = { version = "4.5", features = ["derive"] }
 cliclack = "0.5"
@@ -90,7 +91,7 @@ serde_urlencoded = "0.7"
 sha1 = "0.11"
 sha2 = "0.11"
 shlex = "2"
-sqlx = { version = "0.9", optional = true, default-features = false, features = ["runtime-tokio", "tls-rustls-ring"] }
+sqlx = { version = "0.9", optional = true, default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "chrono", "bigdecimal"] }
 sqlx-core = { version = "0.9", optional = true, default-features = false }
 subtle = "2"
 tempfile = "3"

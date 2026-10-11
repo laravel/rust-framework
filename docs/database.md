@@ -175,8 +175,8 @@ may be borrowed while binding; the native encoder owns the resulting query argum
 so callers may reuse, mutate or drop their originals before execution. SQL NULL retains
 its parameter type. Row decoding uses owned strings/bytes and checked integer conversions,
 not stringification or truncation. SQL NULL requires `Option<T>` on every driver.
-Booleans and floats retain native decoding rules. Arrays/JSON, UUIDs/ULIDs, dates,
-timestamps, decimals and custom codecs are deferred to a follow-up; use typed access meanwhile.
+Booleans and floats retain native decoding rules. Jiff dates/times and exact decimals
+are supported as described below. Arrays/JSON, UUIDs/ULIDs and custom codecs remain deferred.
 `{values*}` still expands collections into individual primitive parameters for `IN` clauses.
 
 Rows retain the native row and decode only the requested column, so an unsupported sibling
@@ -195,6 +195,65 @@ result sets, `cursor` and sequential `each`. Neutral transactions support `begin
 savepoints, `scope`, commit/rollback callbacks and the existing transaction helpers/retries.
 Pass the transaction explicitly to the macro: **a connection-free query never implicitly
 joins an active transaction**, and may wait for a pool lease if the transaction holds the only one.
+
+### Dates, timestamps and decimals
+
+Use the framework's existing `laravel::time` (Jiff) types and `db::Decimal`:
+
+```rust
+use laravel::{db, time::{Timestamp, civil::Date}};
+
+let birthday: Date = "1990-04-17".parse()?;
+let created_at: Timestamp = "2026-10-11T15:30:00Z".parse()?;
+let balance: db::Decimal = "12345678901234567890.123456789".parse()?;
+
+db::query!("INSERT INTO users (birthday, created_at, balance) VALUES ({birthday}, {created_at}, {balance})")
+    .insert().await?;
+
+let user = db::query!("SELECT birthday, created_at, balance FROM users LIMIT 1")
+    .select_one().await?.unwrap();
+let birthday: Option<Date> = user.try_get("birthday")?;
+let created_at: Timestamp = user.try_get("created_at")?;
+let balance: db::Decimal = user.try_get("balance")?;
+```
+
+Binding encodes Rust values into database parameters; **row decoding** does the reverse:
+`try_get::<Date>("birthday")` converts that returned column to a Rust date. Incompatible,
+invalid or out-of-range values return errors; SQL NULL requires `Option<T>`.
+Owned, borrowed and optional values work with ordinary bindings and captured macros,
+including transaction queries and list expansion.
+
+| Rust value | Meaning | PostgreSQL | MySQL | SQLite |
+| --- | --- | --- | --- | --- |
+| `time::civil::Date` | Calendar date | `DATE` | `DATE` | Date text |
+| `time::civil::Time` | Time of day, not a duration | `TIME` | `TIME` (time-of-day subset) | Time text |
+| `time::civil::DateTime` | Local date-time, no timezone | `TIMESTAMP` | `DATETIME` | Date-time text |
+| `time::Timestamp` | An instant, normalized to UTC | `TIMESTAMPTZ` | `TIMESTAMP`, or UTC-valued `DATETIME` | RFC 3339 text |
+| `db::Decimal` | Arbitrary-precision decimal (`BigDecimal`) | `NUMERIC` / `DECIMAL` | `DECIMAL` | **TEXT-affinity column** |
+
+Jiff remains the public temporal interface; SQLx's chrono codecs are an internal bridge.
+Timestamps preserve the instant, not its original display timezone. MySQL instant encoding
+and decoding require a UTC session: SQLx sets `time_zone = '+00:00'` by default. Do not
+override that with native options or session SQL when using `Timestamp`; interpreting a
+`DATETIME` as a timestamp explicitly assumes its fields are UTC. Native server ranges
+still apply, including MySQL's restricted TIMESTAMP range and pre-epoch parameter rejection.
+
+PostgreSQL and MySQL codecs truncate sub-microsecond precision; choose fractional column
+precision explicitly (for example, `DATETIME(6)`). PostgreSQL truncates signed durations
+relative to its 2000 epoch, including before that epoch. SQLite's text codec preserves
+nanoseconds; its native decoder also accepts integer Unix seconds and real Julian days,
+though REAL representations are approximate. Unsupported infinity, out-of-range dates,
+leap-second times and PostgreSQL `24:00:00` return decoding errors rather than wrapping.
+
+Decimals never pass through a float. Parse them from text rather than constructing them
+from approximate floating-point values. Database precision/scale limits still apply and
+the server can round to a column's declared scale. Decimal numeric value is preserved
+within those limits; PostgreSQL may normalize display scale/trailing zeroes.
+SQLite has no native exact decimal arithmetic: **do not use NUMERIC/DECIMAL affinity**
+for this storage, since SQLite can convert bound text into a lossy REAL. Neutral decimal
+decoding requires TEXT and rejects REAL/INTEGER instead of pretending their precision
+can be recovered. TEXT ordering is lexical, not numeric; do arithmetic in Rust or use a
+database with native decimals. Native SQLx SQLite access uses `sqlx::types::Text<Decimal>`.
 
 ### Typed access
 

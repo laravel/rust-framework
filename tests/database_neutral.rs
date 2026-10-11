@@ -7,6 +7,8 @@ use laravel::Application;
 use laravel::config::Env;
 use laravel::config::database::{ConnectionConfig, Database};
 use laravel::db::{self, AnyConnection, DatabaseManager, Driver, sqlx::Sqlite};
+use laravel::time::Timestamp;
+use laravel::time::civil::{Date, DateTime, Time};
 
 fn definition(url: impl Into<String>) -> ConnectionConfig {
     let mut config = ConnectionConfig::new(url);
@@ -15,6 +17,7 @@ fn definition(url: impl Into<String>) -> ConnectionConfig {
 }
 
 async fn primitive_and_transaction_contract(connection: AnyConnection) -> laravel::Result<()> {
+    temporal_and_decimal_contract(&connection).await?;
     let binary_type = match connection.driver() {
         Driver::Postgres => "BYTEA",
         _ => "BLOB",
@@ -263,6 +266,130 @@ async fn primitive_and_transaction_contract(connection: AnyConnection) -> larave
     Ok(())
 }
 
+async fn temporal_and_decimal_contract(connection: &AnyConnection) -> laravel::Result<()> {
+    let (time_type, datetime_type, timestamp_type, decimal_type) = match connection.driver() {
+        Driver::Postgres => ("TIME(6)", "TIMESTAMP(6)", "TIMESTAMPTZ(6)", "NUMERIC(60,30)"),
+        Driver::MySql => ("TIME(6)", "DATETIME(6)", "TIMESTAMP(6)", "DECIMAL(60,30)"),
+        Driver::Sqlite => ("TEXT", "TEXT", "TEXT", "TEXT"),
+    };
+    connection.query(db::sqlx::AssertSqlSafe(format!(
+        "CREATE TEMPORARY TABLE neutral_temporal (id INTEGER PRIMARY KEY, day DATE, clock {time_type}, local {datetime_type}, instant {timestamp_type}, amount {decimal_type})"
+    ))).statement().await?;
+    let day: Date = "2024-02-29".parse()?;
+    let clock: Time = "23:17:41.123456".parse()?;
+    let local: DateTime = "1999-12-31T23:17:41.123456".parse()?;
+    let instant: Timestamp = "2024-02-29T23:17:41.654321+05:30".parse()?;
+    let amount: db::Decimal = "-123456789012345678901234567890.123456789012345678901234567890".parse()?;
+    let borrowed_day = Some(&day);
+    let query = db::query!(
+        connection,
+        "INSERT INTO neutral_temporal VALUES (1, {borrowed_day}, {clock}, {local}, {instant}, {amount})"
+    );
+    assert_eq!(
+        amount.to_string(),
+        "-123456789012345678901234567890.123456789012345678901234567890"
+    );
+    query.insert().await?;
+    let row = connection
+        .query("SELECT * FROM neutral_temporal WHERE id = 1")
+        .select_one()
+        .await?
+        .unwrap();
+    assert_eq!(row.try_get::<Date>("day")?, day);
+    assert_eq!(row.try_get::<Time>("clock")?, clock);
+    assert_eq!(row.try_get::<DateTime>("local")?, local);
+    assert_eq!(
+        row.try_get::<Timestamp>("instant")?,
+        "2024-02-29T17:47:41.654321Z".parse::<Timestamp>()?
+    );
+    assert_eq!(row.try_get::<db::Decimal>("amount")?, amount);
+    assert_eq!(row.try_get::<Option<db::Decimal>>("amount")?, Some(amount.clone()));
+    assert!(row.try_get::<f64>("amount").is_err());
+    assert!(row.try_get::<Date>("amount").is_err());
+    let borrowed = Some(&amount);
+    db::query!(
+        connection,
+        "UPDATE neutral_temporal SET amount = {borrowed} WHERE id = 1"
+    )
+    .update()
+    .await?;
+    assert_eq!(
+        connection
+            .query("SELECT amount FROM neutral_temporal WHERE id = 1")
+            .scalar::<db::Decimal>()
+            .await?,
+        Some(amount)
+    );
+
+    let day = None::<Date>;
+    let clock = None::<Time>;
+    let local = None::<DateTime>;
+    let instant = None::<Timestamp>;
+    let amount = None::<db::Decimal>;
+    let mut tx = connection.begin().await?;
+    db::query!(
+        tx,
+        "INSERT INTO neutral_temporal VALUES (2, {day}, {clock}, {local}, {instant}, {amount})"
+    )
+    .insert()
+    .await?;
+    tx.commit().await?;
+    let row = connection
+        .query("SELECT * FROM neutral_temporal WHERE id = 2")
+        .select_one()
+        .await?
+        .unwrap();
+    assert_eq!(row.try_get::<Option<Date>>("day")?, None);
+    assert_eq!(row.try_get::<Option<Time>>("clock")?, None);
+    assert_eq!(row.try_get::<Option<DateTime>>("local")?, None);
+    assert_eq!(row.try_get::<Option<Timestamp>>("instant")?, None);
+    assert_eq!(row.try_get::<Option<db::Decimal>>("amount")?, None);
+    assert!(row.try_get::<Timestamp>("instant").is_err());
+    assert!(row.try_get::<db::Decimal>("amount").is_err());
+
+    let past: Timestamp = "1969-12-31T23:59:59.123456Z".parse()?;
+    let result = db::query!(connection, "SELECT {past} AS before_epoch")
+        .scalar::<Timestamp>()
+        .await;
+    if connection.driver() == Driver::MySql {
+        assert!(result.is_err());
+    } else {
+        assert_eq!(result?, Some(past));
+    }
+    let precise: DateTime = "1999-12-31T23:59:59.123456789".parse()?;
+    let expected: DateTime = match connection.driver() {
+        Driver::Postgres => "1999-12-31T23:59:59.123457".parse()?,
+        Driver::MySql => "1999-12-31T23:59:59.123456".parse()?,
+        Driver::Sqlite => precise,
+    };
+    assert_eq!(
+        db::query!(connection, "SELECT {precise} AS fractional_datetime")
+            .scalar::<DateTime>()
+            .await?,
+        Some(expected)
+    );
+    if connection.driver() == Driver::Sqlite {
+        assert!(
+            connection
+                .query("SELECT '2016-12-31T23:59:60Z'")
+                .scalar::<Timestamp>()
+                .await
+                .is_err()
+        );
+        assert!(connection.query("SELECT 0.1").scalar::<db::Decimal>().await.is_err());
+        assert!(
+            connection
+                .query("SELECT 'not a decimal'")
+                .scalar::<db::Decimal>()
+                .await
+                .is_err()
+        );
+        assert!(connection.query("SELECT '2024-02-30'").scalar::<Date>().await.is_err());
+    }
+
+    Ok(())
+}
+
 #[tokio::test]
 async fn neutral_sqlite_queries_and_transactions() -> laravel::Result<()> {
     primitive_and_transaction_contract(
@@ -286,6 +413,53 @@ async fn neutral_postgres_queries_and_transactions() -> laravel::Result<()> {
         .unwrap();
     assert_eq!(row.try_get::<i64>("id")?, 17);
     assert!(row.try_get::<String>("unsupported").is_err());
+    for sql in [
+        "SELECT 'infinity'::date",
+        "SELECT '-infinity'::date",
+        "SELECT '50000-01-01'::date",
+    ] {
+        assert!(
+            connection
+                .query(db::sqlx::AssertSqlSafe(sql))
+                .scalar::<Date>()
+                .await
+                .is_err()
+        );
+    }
+    for sql in [
+        "SELECT 'infinity'::timestamp",
+        "SELECT '-infinity'::timestamp",
+        "SELECT '294000-01-01'::timestamp",
+    ] {
+        assert!(
+            connection
+                .query(db::sqlx::AssertSqlSafe(sql))
+                .scalar::<DateTime>()
+                .await
+                .is_err()
+        );
+    }
+    assert!(
+        connection
+            .query("SELECT 'infinity'::timestamptz")
+            .scalar::<Timestamp>()
+            .await
+            .is_err()
+    );
+    assert!(
+        connection
+            .query("SELECT '24:00:00'::time")
+            .scalar::<Time>()
+            .await
+            .is_err()
+    );
+    assert!(
+        connection
+            .query("SELECT 'NaN'::numeric")
+            .scalar::<db::Decimal>()
+            .await
+            .is_err()
+    );
     connection.close().await;
     primitive_and_transaction_contract(manager.connect(config)?).await
 }

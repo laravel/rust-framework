@@ -113,6 +113,9 @@ pub use self::transaction::Transaction;
 pub use laravel_omega_macros::query;
 /// SQLx, re-exported so applications use the framework's driver and value types.
 pub use sqlx;
+/// An arbitrary-precision decimal backed by SQLx's native BigDecimal integration.
+/// SQLite stores exact decimals as TEXT rather than approximate numeric values.
+pub use sqlx::types::BigDecimal as Decimal;
 
 struct Entry {
     id: u64,
