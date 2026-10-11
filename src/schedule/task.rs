@@ -25,6 +25,7 @@ pub struct Task {
     pub(super) name: Option<String>,
     pub(super) fields: [String; 5],
     pub(super) invalid: Option<String>,
+    pub(super) repeat_seconds: Option<u8>,
     action: Action,
     arguments: Vec<OsString>,
     expression: Option<Expression>,
@@ -45,6 +46,7 @@ impl Task {
             action,
             fields: std::array::from_fn(|_| "*".to_owned()),
             invalid: None,
+            repeat_seconds: None,
             arguments: Vec::new(),
             expression: None,
             environments: Vec::new(),
@@ -280,6 +282,20 @@ impl Task {
     }
 
     pub(super) fn next_run(&self, timestamp: Timestamp) -> Option<Zoned> {
+        if let Some(seconds) = self.repeat_seconds
+            && self
+                .expression
+                .as_ref()
+                .expect("task expression was validated")
+                .matches(timestamp)
+        {
+            // Listings predict the next whole interval boundary, independently of execution history...
+            let seconds = i64::from(seconds);
+            let next = (timestamp.as_second().div_euclid(seconds) + 1) * seconds;
+            return Timestamp::from_second(next)
+                .ok()
+                .map(|time| time.to_zoned(jiff::tz::TimeZone::UTC));
+        }
         self.expression
             .as_ref()
             .expect("task expression was validated")

@@ -1,9 +1,10 @@
-//! Ordered, minute-based task scheduling.
+//! Ordered task scheduling, with calendar frequencies and sub-minute repeats.
 //!
 //! Define tasks with [`ApplicationBuilder::with_schedule`](crate::foundation::ApplicationBuilder::with_schedule)
 //! or [`Registrar::schedule`](crate::container::Registrar::schedule). Run the
 //! application's `schedule:run` command every minute in production, or use
 //! `schedule:work` locally. Tasks execute sequentially; missed minutes are not replayed.
+//! Due sub-minute tasks keep the runner alive for the remainder of that minute.
 //!
 //! ```
 //! use laravel::Application;

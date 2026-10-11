@@ -34,6 +34,52 @@ impl Task {
     }
 
     frequency!(every_minute, "Run every minute.", 0, "*");
+    /// Repeat every second within each eligible minute.
+    ///
+    /// ```
+    /// laravel::Application::configure().with_schedule(|schedule, _| {
+    ///     schedule.call(|| async {}).every_second().weekdays();
+    /// });
+    /// ```
+    pub fn every_second(&mut self) -> &mut Self {
+        self.repeat_every(1)
+    }
+
+    /// Repeat every two seconds within each eligible minute.
+    pub fn every_two_seconds(&mut self) -> &mut Self {
+        self.repeat_every(2)
+    }
+
+    /// Repeat every five seconds within each eligible minute.
+    pub fn every_five_seconds(&mut self) -> &mut Self {
+        self.repeat_every(5)
+    }
+
+    /// Repeat every ten seconds within each eligible minute.
+    pub fn every_ten_seconds(&mut self) -> &mut Self {
+        self.repeat_every(10)
+    }
+
+    /// Repeat every fifteen seconds within each eligible minute.
+    pub fn every_fifteen_seconds(&mut self) -> &mut Self {
+        self.repeat_every(15)
+    }
+
+    /// Repeat every twenty seconds within each eligible minute.
+    pub fn every_twenty_seconds(&mut self) -> &mut Self {
+        self.repeat_every(20)
+    }
+
+    /// Repeat every thirty seconds within each eligible minute.
+    pub fn every_thirty_seconds(&mut self) -> &mut Self {
+        self.repeat_every(30)
+    }
+
+    fn repeat_every(&mut self, seconds: u8) -> &mut Self {
+        self.repeat_seconds = Some(seconds);
+        self.every_minute()
+    }
+
     frequency!(
         every_two_minutes,
         "Run every two minutes, starting at minute zero.",

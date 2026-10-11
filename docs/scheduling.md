@@ -3,6 +3,7 @@
 - [Defining Schedules](#defining-schedules)
 - [Frequencies and Constraints](#frequencies-and-constraints)
 - [Running the Scheduler](#running-the-scheduler)
+- [Sub-Minute Tasks](#sub-minute-tasks)
 - [Output and Hooks](#output-and-hooks)
 - [Lifecycle Events](#lifecycle-events)
 - [Testing](#testing)
@@ -66,6 +67,8 @@ Every task defaults to every minute. All cron expressions, frequency helpers, ti
 | Methods | Schedule |
 | --- | --- |
 | `cron("*/5 8-17 * * MON-FRI")` | Custom five-field minute cron |
+| `every_second()`, `every_two_seconds()`, `every_five_seconds()` | Repeat within each eligible minute |
+| `every_ten_seconds()`, `every_fifteen_seconds()`, `every_twenty_seconds()`, `every_thirty_seconds()` | Repeat within each eligible minute |
 | `every_minute()` | Every minute |
 | `every_two_minutes()`, `every_three_minutes()`, `every_four_minutes()` | Minute steps from zero |
 | `every_five_minutes()`, `every_ten_minutes()`, `every_fifteen_minutes()`, `every_thirty_minutes()` | Minute steps from zero |
@@ -140,6 +143,28 @@ An error, nonzero process exit, or unwind panic is reported without preventing l
 
 `schedule:work` waits for the next minute boundary, launches a fresh `schedule:run` process each minute and forwards its output. It does not wait for one invocation before starting the next. On SIGINT/SIGTERM it stops launching and waits for existing runs. Use it locally instead of configuring cron. It requires the application's binary and cannot run through the in-process console test client.
 
+## Sub-Minute Tasks
+
+```rust
+schedule.call(check_status).name("check-status").every_ten_seconds().weekdays();
+```
+
+Sub-minute methods set the cron minute field to `*`, preserving other fields. Cron still has five fields: it chooses eligible minutes, while the repeat interval controls attempts within them. Later calendar methods can further restrict those minutes, such as `every_ten_seconds().hourly()` to repeat during minute zero of each hour. Calendar methods do not clear the repeat interval.
+
+`schedule:run` first attempts all due tasks in definition order, including sub-minute tasks. If any due task repeats, the invocation then stays alive until the next minute boundary. Starting at `12:00:23` attempts an `every_ten_seconds` task immediately, then roughly at `:33`, `:43` and `:53`; it does not align execution to `:30` or replay earlier ticks.
+
+Intervals are measured from the start of each eligibility check, not task completion. Every repeat rechecks time windows, `when` and `skip` with injected services and a fresh application context. Skipped and failed checks advance the interval too. Failures remain reported and contribute to exit status `1`, but later attempts continue.
+
+Execution is sequential and best-effort. Slow filters, callbacks, processes and hooks delay later tasks. Missed ticks are skipped, never replayed in a catch-up burst. No new repeat is admitted at or after the minute cutoff; an admitted attempt and its hooks finish normally, even beyond the cutoff. The initial pass still attempts every due task unless shutdown is requested.
+
+UTC selects the minute; monotonic timers measure intervals and the captured remaining duration of that minute. Changing the system clock during an invocation does not change its repeat cadence or extend its lifetime. SIGINT/SIGTERM wake an idle runner immediately and stop admitting work; an active attempt drains normally.
+
+Keep sub-minute work short. Dispatch durable queued jobs for substantial work once a queue integration is available; there is no background-execution option. Separate minute invocations can still overlap. Run the scheduler on one host until cache-backed protections are available.
+
+`schedule:list --json` retains Laravel Classic's format and reports `repeat_seconds` as an integer. Within an eligible minute, `next_due_date` predicts the next whole repeat boundary, including rollover into the next minute; outside it, the next cron occurrence is reported. This prediction matches Classic's discovery output, not the invocation's elapsed-time execution history. The human table also shows each repeat interval.
+
+There is no shared `schedule:interrupt` command yet. During deployment, signal old scheduler processes directly or allow their remaining minute to expire. `schedule:work` stops launching on shutdown and waits for its existing children to finish.
+
 ## Output and Hooks
 
 Process stdout and stderr are discarded by default. Save them with `send_output_to("storage/logs/reports.log")` or append with `append_output_to(...)`. Both streams use the same file. Create parent directories first. Callback output is not captured; use application logging.
@@ -186,10 +211,12 @@ app.command("schedule:run").await.assert_successful();
 app.command("schedule:list --json").await.assert_successful();
 ```
 
+Time travel selects the starting calendar minute; it does not advance monotonic repeat timers. To test a repeating schedule without waiting in real time, enable Tokio's `test-util` dev feature and use `#[tokio::test(start_paused = true)]`. Tokio advances idle timers automatically. Travel the application's clock explicitly when testing predicates that depend on changing calendar time.
+
 Callbacks and external programs execute normally. In captured console tests, scheduled application commands dispatch in-process through the same command registry, with fresh context and noninteractive input, rather than launching the test executable. Their output is captured for file writing; stdout precedes stderr in this test-only mode. Test production process isolation and worker behavior against the actual binary.
 
 ## Current Scope
 
-The initial scheduler does not provide overlap locks, single-server election, shared pause/interrupt controls, sub-minute frequencies, maintenance integration or a queue API. Run cron on one host and account for overlapping minute invocations yourself until cache-backed protections are available.
+The scheduler does not provide overlap locks, single-server election, shared pause/interrupt controls, maintenance integration or a queue API. Run cron on one host and account for overlapping minute invocations yourself until cache-backed protections are available.
 
 There is deliberately no `run_in_background`, URL-ping or email-output API. For long-running work, dispatch a durable queued job from a scheduled callback once a queue integration is available. `task::background` and `event::dispatch_background` are best-effort in-process work, not durable queues; console runtimes exit without waiting for them.

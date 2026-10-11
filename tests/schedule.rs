@@ -527,14 +527,25 @@ async fn json_listing_matches_classic_fixtures_without_evaluating_tasks_or_filte
     let fixtures: Vec<serde_json::Value> = serde_json::from_str(include_str!("fixtures/schedule-list.json")).unwrap();
     for fixture in fixtures {
         let expression = fixture["expression"].as_str().unwrap().to_owned();
+        let seconds = fixture["repeat_seconds"].as_u64();
         let app = configure()
             .with_schedule(move |schedule, _| {
-                schedule
-                    .call(|| async { Err(laravel::Error::msg(500, "must not execute")) })
-                    .name("probe")
-                    .cron(expression)
-                    .environments(["production", "staging"])
-                    .when(|| async { Err(laravel::Error::msg(500, "must not evaluate")) });
+                let task = schedule.call(|| async { Err(laravel::Error::msg(500, "must not execute")) });
+                match seconds {
+                    Some(1) => task.every_second(),
+                    Some(2) => task.every_two_seconds(),
+                    Some(5) => task.every_five_seconds(),
+                    Some(10) => task.every_ten_seconds(),
+                    Some(15) => task.every_fifteen_seconds(),
+                    Some(20) => task.every_twenty_seconds(),
+                    Some(30) => task.every_thirty_seconds(),
+                    None => task,
+                    _ => panic!("unsupported fixture interval"),
+                }
+                .name("probe")
+                .cron(expression)
+                .environments(["production", "staging"])
+                .when(|| async { Err(laravel::Error::msg(500, "must not evaluate")) });
             })
             .create();
         at(&app, fixture["now"].as_str().unwrap());
@@ -580,6 +591,164 @@ async fn json_listing_preserves_command_arguments_and_nullable_descriptions() {
         })
         .create();
     impossible.command("schedule:list --json").await.assert_exit_code(1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn sub_minute_tasks_start_immediately_repeat_in_order_and_reset_each_invocation() {
+    let started = tokio::time::Instant::now();
+    let app = configure()
+        .with_schedule(move |schedule, _| {
+            for (name, seconds) in [("five", 5), ("ten", 10)] {
+                let task = schedule.call(move |records: Inject<Records>| async move {
+                    records.add(format!("{name}:{}", started.elapsed().as_secs()));
+                });
+                if seconds == 5 {
+                    task.every_five_seconds();
+                } else {
+                    task.every_ten_seconds();
+                }
+                task.mondays();
+            }
+            schedule.call(|records: Inject<Records>| async move {
+                records.add("minute");
+            });
+        })
+        .create();
+    at(&app, "2026-10-05T12:00:43.250Z");
+    app.command("schedule:run").await.assert_successful();
+    assert_eq!(
+        records(&app).await,
+        ["five:0", "ten:0", "minute", "five:5", "five:10", "ten:10", "five:15"]
+    );
+    assert_eq!(started.elapsed().as_secs(), 16);
+
+    app.resolve::<Records>().await.0.lock().unwrap().clear();
+    at(&app, "2026-10-05T12:00:59.900Z");
+    app.command("schedule:run").await.assert_successful();
+    assert_eq!(records(&app).await, ["five:16", "ten:16", "minute"]);
+
+    app.resolve::<Records>().await.0.lock().unwrap().clear();
+    at(&app, "2026-10-06T12:00:00Z");
+    let before = tokio::time::Instant::now();
+    app.command("schedule:run").await.assert_successful();
+    assert_eq!(records(&app).await, ["minute"]);
+    assert_eq!(before.elapsed(), std::time::Duration::ZERO);
+}
+
+#[tokio::test(start_paused = true)]
+async fn slow_repeats_skip_missed_ticks_and_drain_hooks_without_admitting_after_the_deadline() {
+    let started = tokio::time::Instant::now();
+    let first = Arc::new(AtomicUsize::new(0));
+    let app = configure()
+        .with_schedule(move |schedule, _| {
+            schedule
+                .call(move |records: Inject<Records>| {
+                    let first = Arc::clone(&first);
+                    async move {
+                        let elapsed = started.elapsed().as_secs();
+                        records.add(format!("slow:{elapsed}"));
+                        let seconds = if first.fetch_add(1, Ordering::SeqCst) == 0 {
+                            5
+                        } else if elapsed == 9 {
+                            3
+                        } else {
+                            0
+                        };
+                        tokio::time::sleep(std::time::Duration::from_secs(seconds)).await;
+                    }
+                })
+                .every_two_seconds()
+                .after(move |_: Event<TaskResult>, records: Inject<Records>| async move {
+                    records.add(format!("after:{}", started.elapsed().as_secs()));
+                });
+            schedule
+                .call(move |records: Inject<Records>| async move {
+                    records.add(format!("fast:{}", started.elapsed().as_secs()));
+                })
+                .every_second();
+        })
+        .create();
+    at(&app, "2026-10-05T12:00:50Z");
+    app.command("schedule:run").await.assert_successful();
+    assert_eq!(
+        records(&app).await,
+        [
+            "slow:0", "after:5", "fast:5", "slow:5", "after:5", "fast:6", "slow:7", "after:7", "fast:7", "fast:8",
+            "slow:9", "after:12",
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn repeat_filters_recheck_injected_services_and_continue_after_skips_and_errors() {
+    let checks = Arc::new(AtomicUsize::new(0));
+    let reject = Arc::clone(&checks);
+    let app = configure()
+        .with_config(|config, _| config.app.name = "Scheduler".to_owned())
+        .with_schedule(move |schedule, _| {
+            schedule
+                .call(|records: Inject<Records>| async move {
+                    records.add("ran");
+                })
+                .every_two_seconds()
+                .when(move |records: Inject<Records>| {
+                    let attempt = checks.fetch_add(1, Ordering::SeqCst);
+                    async move {
+                        assert_eq!(laravel::config().app.name, "Scheduler");
+                        records.add(format!("check:{attempt}"));
+                        match attempt {
+                            0 => Ok(false),
+                            1 => Err(laravel::Error::msg(500, "filter failed")),
+                            _ => Ok(true),
+                        }
+                    }
+                })
+                .skip(move |_: Inject<Records>| {
+                    let attempt = reject.load(Ordering::SeqCst);
+                    async move { attempt == 3 }
+                })
+                .on_success(|_: Event<TaskResult>, records: Inject<Records>| async move {
+                    records.add("success");
+                });
+        })
+        .create();
+    at(&app, "2026-10-05T12:00:53Z");
+    app.command("schedule:run").await.assert_exit_code(1);
+    assert_eq!(
+        records(&app).await,
+        ["check:0", "check:1", "check:2", "check:3", "ran", "success"]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn task_failures_allow_later_repeats_but_no_attempt_starts_at_the_minute_boundary() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let app = configure()
+        .with_schedule(move |schedule, _| {
+            schedule
+                .call(move |records: Inject<Records>| {
+                    let attempt = calls.fetch_add(1, Ordering::SeqCst);
+                    async move {
+                        records.add(format!("attempt:{attempt}"));
+                        if attempt == 0 {
+                            Err(laravel::Error::msg(500, "first attempt failed"))
+                        } else {
+                            Ok(())
+                        }
+                    }
+                })
+                .every_two_seconds()
+                .on_failure(|_: Event<TaskResult>, records: Inject<Records>| async move {
+                    records.add("failure");
+                })
+                .on_success(|_: Event<TaskResult>, records: Inject<Records>| async move {
+                    records.add("success");
+                });
+        })
+        .create();
+    at(&app, "2026-10-05T12:00:56Z");
+    app.command("schedule:run").await.assert_exit_code(1);
+    assert_eq!(records(&app).await, ["attempt:0", "failure", "attempt:1", "success"]);
 }
 
 #[rstest::rstest]

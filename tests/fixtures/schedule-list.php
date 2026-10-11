@@ -44,12 +44,34 @@ $cases = [
     ['2026-01-31T00:00:00Z', '0 0 L * *'],
     ['2026-01-31T00:00:00Z', '0 0 1 3 *'],
     ['2024-02-29T00:00:00Z', '0 0 28 2 *'],
+    ['2026-10-05T08:00:00Z', '* * * * *', 1],
+    ['2026-10-05T08:00:17Z', '* * * * *', 2],
+    ['2026-10-05T08:00:15Z', '* * * * *', 5],
+    ['2026-10-05T08:00:15.900000Z', '* * * * *', 5],
+    ['2026-10-05T08:00:47Z', '* * * * *', 10],
+    ['2026-10-05T08:00:47Z', '* * * * *', 15],
+    ['2026-10-05T08:00:47Z', '* * * * *', 20],
+    ['2026-10-05T08:00:47Z', '* * * * *', 30],
+    ['2026-10-05T08:00:59.900000Z', '* * * * *', 1],
+    ['2026-10-05T08:00:59Z', '0 8 * * MON', 10],
+    ['2026-10-05T08:01:01Z', '0 8 * * MON', 10],
+    ['2026-10-04T08:00:17Z', '* * * * MON', 5],
 ];
 $fixtures = [];
-foreach ($cases as [$now, $expression]) {
+foreach ($cases as $case) {
+    [$now, $expression] = $case;
+    $seconds = $case[2] ?? null;
     Carbon::setTestNow(Carbon::parse($now));
     $event = new CallbackEvent($mutex, fn () => null, [], 'UTC');
+    if ($seconds !== null) {
+        $method = match ($seconds) {
+            1 => 'everySecond', 2 => 'everyTwoSeconds', 5 => 'everyFiveSeconds',
+            10 => 'everyTenSeconds', 15 => 'everyFifteenSeconds',
+            20 => 'everyTwentySeconds', 30 => 'everyThirtySeconds',
+        };
+        $event->$method();
+    }
     $event->name('probe')->cron($expression)->environments(['production', 'staging']);
-    $fixtures[] = ['now' => $now, 'expression' => $expression, 'rows' => $command->json([$event])];
+    $fixtures[] = ['now' => $now, 'expression' => $expression, 'repeat_seconds' => $seconds, 'rows' => $command->json([$event])];
 }
 echo json_encode($fixtures, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)."\n";

@@ -10,9 +10,10 @@ use jiff::{Timestamp, Unit};
 use serde::Serialize;
 use tokio::process::Command as Process;
 use tokio::sync::Notify;
+use tokio::time::Instant;
 
 use super::{
-    Schedule, ScheduledTaskFailed, ScheduledTaskFinished, ScheduledTaskSkipped, ScheduledTaskStarting, TaskInfo,
+    Schedule, ScheduledTaskFailed, ScheduledTaskFinished, ScheduledTaskSkipped, ScheduledTaskStarting, Task, TaskInfo,
     TaskResult,
 };
 use crate::console::{Command, Commands, Console, Signal, clap};
@@ -34,11 +35,15 @@ struct Run;
 impl Run {
     async fn handle(self, app: &Application, schedule: Inject<Schedule>, console: &mut Console) -> Result<u8> {
         let stopping = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::new(Notify::new());
         let stop = Arc::clone(&stopping);
+        let notify = Arc::clone(&stopped);
         self.trap(stop_signals(), move |_| {
             stop.store(true, Ordering::SeqCst);
+            notify.notify_one();
         })?;
         let now = crate::now().timestamp();
+        let deadline = Instant::now() + remaining_minute(now);
         let due: Vec<_> = schedule
             .tasks
             .iter()
@@ -48,53 +53,86 @@ impl Run {
         if due.is_empty() {
             console.info("No scheduled tasks are ready to run.")?;
         }
+        let mut repeats = Vec::new();
         for task in due {
             if stopping.load(Ordering::SeqCst) {
                 break;
             }
-            failed |= app
-                .scope(async {
-                    crate::context::add("scheduled_task", &task.description);
-                    match catch(task.filters_pass()).await {
-                        Ok(false) => return emit(ScheduledTaskSkipped { task: task.info() }).await,
-                        Err(error) => {
-                            let result = TaskResult {
-                                task: task.info(),
-                                exit_code: None,
-                                error: Some(error.to_string()),
-                                duration: Duration::ZERO,
-                                output: None,
-                            };
-                            Context::expect("scheduled filter failure").report(error);
-                            console.error(format!(
-                                "{}: {}",
-                                task.description,
-                                result.error.as_deref().unwrap_or_default()
-                            ))?;
-                            emit(ScheduledTaskFailed { result }).await?;
-                            return Ok(true);
-                        }
-                        Ok(true) => {}
-                    }
-                    console.info(format!("Running [{}]", task.description))?;
-                    let mut failed = emit(ScheduledTaskStarting { task: task.info() }).await?;
-                    let result = task.execute(app, console.is_captured()).await;
-                    failed |= emit(ScheduledTaskFinished { result: result.clone() }).await?;
-                    if !result.succeeded() {
-                        failed = true;
-                        console.error(format!(
-                            "{}: {}",
-                            task.description,
-                            result.error.as_deref().unwrap_or("task failed")
-                        ))?;
-                        emit(ScheduledTaskFailed { result }).await?;
-                    }
-                    Ok::<_, crate::Error>(failed)
-                })
-                .await?;
+            if let Some(seconds) = task.repeat_seconds {
+                let interval = Duration::from_secs(u64::from(seconds));
+                repeats.push((task, interval, Instant::now() + interval));
+            }
+            failed |= run_task(task, app, console).await?;
+        }
+
+        while !repeats.is_empty() && !stopping.load(Ordering::SeqCst) && Instant::now() < deadline {
+            let next = repeats
+                .iter()
+                .map(|(_, _, next)| *next)
+                .min()
+                .expect("repeatable tasks");
+            tokio::select! {
+                biased;
+                () = stopped.notified() => break,
+                () = tokio::time::sleep_until(next.min(deadline)) => {}
+            }
+            for (task, interval, next) in &mut repeats {
+                let checked = Instant::now();
+                if stopping.load(Ordering::SeqCst) || checked >= deadline {
+                    break;
+                }
+                if checked < *next {
+                    continue;
+                }
+                // Advance from this check, not the old deadline, so missed ticks never burst...
+                *next = checked + *interval;
+                failed |= run_task(task, app, console).await?;
+            }
         }
         Ok(u8::from(failed))
     }
+}
+
+async fn run_task(task: &Task, app: &Application, console: &mut Console) -> Result<bool> {
+    app.scope(async {
+        crate::context::add("scheduled_task", &task.description);
+        match catch(task.filters_pass()).await {
+            Ok(false) => return emit(ScheduledTaskSkipped { task: task.info() }).await,
+            Err(error) => {
+                let result = TaskResult {
+                    task: task.info(),
+                    exit_code: None,
+                    error: Some(error.to_string()),
+                    duration: Duration::ZERO,
+                    output: None,
+                };
+                Context::expect("scheduled filter failure").report(error);
+                console.error(format!(
+                    "{}: {}",
+                    task.description,
+                    result.error.as_deref().unwrap_or_default()
+                ))?;
+                emit(ScheduledTaskFailed { result }).await?;
+                return Ok(true);
+            }
+            Ok(true) => {}
+        }
+        console.info(format!("Running [{}]", task.description))?;
+        let mut failed = emit(ScheduledTaskStarting { task: task.info() }).await?;
+        let result = task.execute(app, console.is_captured()).await;
+        failed |= emit(ScheduledTaskFinished { result: result.clone() }).await?;
+        if !result.succeeded() {
+            failed = true;
+            console.error(format!(
+                "{}: {}",
+                task.description,
+                result.error.as_deref().unwrap_or("task failed")
+            ))?;
+            emit(ScheduledTaskFailed { result }).await?;
+        }
+        Ok(failed)
+    })
+    .await
 }
 
 /// List scheduled tasks and their next calendar occurrence.
@@ -109,6 +147,7 @@ struct List {
 struct Listing {
     task: TaskInfo,
     next_run: Option<String>,
+    repeat_seconds: Option<u8>,
 }
 
 #[derive(Serialize)]
@@ -163,7 +202,7 @@ impl<'a> JsonListing<'a> {
             next_due_date_human: format!("{count} {unit}{plural} from now"),
             timezone: "UTC",
             has_mutex: false,
-            repeat_seconds: None,
+            repeat_seconds: task.repeat_seconds,
             environments: &task.environments,
             on_one_server: false,
         })
@@ -189,13 +228,14 @@ impl List {
             .map(|task| Listing {
                 task: task.info(),
                 next_run: task.next_run(now).map(|time| time.to_string()),
+                repeat_seconds: task.repeat_seconds,
             })
             .collect();
         if tasks.is_empty() {
             console.info("Your application has no scheduled tasks.")?;
         } else {
             console.table(
-                ["Task", "Command", "Expression", "Timezone", "Next Run"],
+                ["Task", "Command", "Expression", "Repeat", "Timezone", "Next Run"],
                 tasks.iter().map(|task| {
                     [
                         task.task.name.clone(),
@@ -206,6 +246,8 @@ impl List {
                                 .join(" ")
                         }),
                         task.task.expression.clone(),
+                        task.repeat_seconds
+                            .map_or(String::new(), |seconds| format!("{seconds}s")),
                         task.task.timezone.clone(),
                         task.next_run
                             .clone()
@@ -278,7 +320,11 @@ impl Work {
 }
 
 fn until_next_minute() -> Duration {
-    let nanos = crate::now().timestamp().as_nanosecond().rem_euclid(60_000_000_000);
+    remaining_minute(crate::now().timestamp())
+}
+
+fn remaining_minute(now: Timestamp) -> Duration {
+    let nanos = now.as_nanosecond().rem_euclid(60_000_000_000);
     Duration::from_nanos((60_000_000_000 - nanos) as u64)
 }
 
