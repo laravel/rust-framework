@@ -329,10 +329,10 @@ A `filter` block applies a filter to a whole block of markup:
 
 | Dates | |
 | --- | --- |
-| `date(format)` | A date in [strftime's format](https://docs.rs/jiff/latest/jiff/fmt/strtime/), in your application's timezone, `APP_TIMEZONE`: `created_at\|date` is `October 5, 2026`, and `created_at\|date("%b %-d, %H:%M")` is `Oct 5, 14:30`. `tz="America/Chicago"` shows it in another. Laravel Omega's own. |
+| `date(format)` | A date in [strftime's format](https://docs.rs/jiff/latest/jiff/fmt/strtime/), in UTC: `created_at\|date` is `October 5, 2026`, and `created_at\|date("%b %-d, %H:%M")` is `Oct 5, 14:30`. `tz="America/Chicago"` explicitly converts it for local display. Laravel Omega's own. |
 | `ago` | How long ago, or until: `created_at\|ago` is `3 minutes ago`, or `in 2 hours`, from [`laravel::now()`](time.md#the-current-time), so tests can move it. Laravel Omega's own. |
 
-Both take a date as your data serializes it, whichever library made it: a timestamp such as `2026-10-05T14:30:00Z`, a date and time without a zone, which is in your application's timezone, a date such as `2026-10-05`, or a Unix timestamp. A missing date displays nothing.
+Both take a date as your data serializes it, whichever library made it: a timestamp such as `2026-10-05T14:30:00Z`, a date and time without a zone, a date such as `2026-10-05`, or a Unix timestamp. Values without an offset are interpreted in UTC, or the explicit `date(tz=...)` timezone. A missing date displays nothing.
 
 | Maps | |
 | --- | --- |

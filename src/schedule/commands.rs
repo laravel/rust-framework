@@ -1,0 +1,310 @@
+use std::panic::AssertUnwindSafe;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use futures_util::FutureExt;
+use futures_util::stream::{FuturesUnordered, StreamExt};
+use jiff::{Timestamp, Unit};
+use serde::Serialize;
+use tokio::process::Command as Process;
+use tokio::sync::Notify;
+
+use super::{
+    Schedule, ScheduledTaskFailed, ScheduledTaskFinished, ScheduledTaskSkipped, ScheduledTaskStarting, TaskInfo,
+    TaskResult,
+};
+use crate::console::{Command, Commands, Console, Signal, clap};
+use crate::container::Inject;
+use crate::context::Context;
+use crate::event;
+use crate::{Application, Result};
+
+pub(crate) fn register(commands: &mut Commands) {
+    commands.add::<Run>().add::<List>().add::<Work>();
+}
+
+/// Execute tasks due in the current minute.
+#[derive(clap::Parser)]
+#[command(name = "schedule:run")]
+struct Run;
+
+#[crate::console::command]
+impl Run {
+    async fn handle(self, app: &Application, schedule: Inject<Schedule>, console: &mut Console) -> Result<u8> {
+        let stopping = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&stopping);
+        self.trap(stop_signals(), move |_| {
+            stop.store(true, Ordering::SeqCst);
+        })?;
+        let now = crate::now().timestamp();
+        let due: Vec<_> = schedule
+            .tasks
+            .iter()
+            .filter(|task| task.is_due(now, app.config()))
+            .collect();
+        let mut failed = false;
+        if due.is_empty() {
+            console.info("No scheduled tasks are ready to run.")?;
+        }
+        for task in due {
+            if stopping.load(Ordering::SeqCst) {
+                break;
+            }
+            failed |= app
+                .scope(async {
+                    crate::context::add("scheduled_task", &task.description);
+                    match catch(task.filters_pass()).await {
+                        Ok(false) => return emit(ScheduledTaskSkipped { task: task.info() }).await,
+                        Err(error) => {
+                            let result = TaskResult {
+                                task: task.info(),
+                                exit_code: None,
+                                error: Some(error.to_string()),
+                                duration: Duration::ZERO,
+                                output: None,
+                            };
+                            Context::expect("scheduled filter failure").report(error);
+                            console.error(format!(
+                                "{}: {}",
+                                task.description,
+                                result.error.as_deref().unwrap_or_default()
+                            ))?;
+                            emit(ScheduledTaskFailed { result }).await?;
+                            return Ok(true);
+                        }
+                        Ok(true) => {}
+                    }
+                    console.info(format!("Running [{}]", task.description))?;
+                    let mut failed = emit(ScheduledTaskStarting { task: task.info() }).await?;
+                    let result = task.execute(app, console.is_captured()).await;
+                    failed |= emit(ScheduledTaskFinished { result: result.clone() }).await?;
+                    if !result.succeeded() {
+                        failed = true;
+                        console.error(format!(
+                            "{}: {}",
+                            task.description,
+                            result.error.as_deref().unwrap_or("task failed")
+                        ))?;
+                        emit(ScheduledTaskFailed { result }).await?;
+                    }
+                    Ok::<_, crate::Error>(failed)
+                })
+                .await?;
+        }
+        Ok(u8::from(failed))
+    }
+}
+
+/// List scheduled tasks and their next calendar occurrence.
+#[derive(clap::Parser)]
+#[command(name = "schedule:list")]
+struct List {
+    /// Print definitions as JSON.
+    #[arg(long)]
+    json: bool,
+}
+
+struct Listing {
+    task: TaskInfo,
+    next_run: Option<String>,
+}
+
+#[derive(Serialize)]
+struct JsonListing<'a> {
+    expression: String,
+    command: String,
+    description: Option<&'a str>,
+    next_due_date: String,
+    next_due_date_human: String,
+    timezone: &'static str,
+    has_mutex: bool,
+    repeat_seconds: Option<u8>,
+    environments: &'a [String],
+    on_one_server: bool,
+}
+
+impl<'a> JsonListing<'a> {
+    fn new(task: &'a super::Task, now: Timestamp) -> Result<Self> {
+        let next = task.next_run(now).ok_or_else(|| {
+            crate::Error::msg(
+                500,
+                format!(
+                    "Scheduled task `{}` has no occurrence within four years",
+                    task.description
+                ),
+            )
+        })?;
+        let current = now.to_zoned(jiff::tz::TimeZone::UTC);
+        // Whole months require reaching the same day and time, without month-end clamping...
+        let months = (i64::from(next.year()) - i64::from(current.year())) * 12 + i64::from(next.month())
+            - i64::from(current.month())
+            - i64::from((next.day(), next.time()) < (current.day(), current.time()));
+        let seconds = now.until((Unit::Second, next.timestamp()))?.get_seconds();
+        let (count, unit) = [
+            (months / 12, "year"),
+            (months, "month"),
+            (seconds / (7 * 86_400), "week"),
+            (seconds / 86_400, "day"),
+            (seconds / 3_600, "hour"),
+            (seconds / 60, "minute"),
+            (seconds, "second"),
+        ]
+        .into_iter()
+        .find(|(count, _)| *count > 0)
+        .unwrap_or((0, "second"));
+        let plural = if count == 1 { "" } else { "s" };
+        Ok(Self {
+            expression: task.fields.join(" "),
+            command: task.command_for_display(),
+            description: task.name.as_deref(),
+            next_due_date: next.strftime("%Y-%m-%d %H:%M:%S %:z").to_string(),
+            next_due_date_human: format!("{count} {unit}{plural} from now"),
+            timezone: "UTC",
+            has_mutex: false,
+            repeat_seconds: None,
+            environments: &task.environments,
+            on_one_server: false,
+        })
+    }
+}
+
+#[crate::console::command]
+impl List {
+    async fn handle(self, schedule: Inject<Schedule>, console: &mut Console) -> Result<()> {
+        let now = crate::now().timestamp();
+        if self.json {
+            let tasks = schedule
+                .tasks
+                .iter()
+                .map(|task| JsonListing::new(task, now))
+                .collect::<Result<Vec<_>>>()?;
+            console.line(serde_json::to_string(&tasks)?)?;
+            return Ok(());
+        }
+        let tasks: Vec<_> = schedule
+            .tasks
+            .iter()
+            .map(|task| Listing {
+                task: task.info(),
+                next_run: task.next_run(now).map(|time| time.to_string()),
+            })
+            .collect();
+        if tasks.is_empty() {
+            console.info("Your application has no scheduled tasks.")?;
+        } else {
+            console.table(
+                ["Task", "Command", "Expression", "Timezone", "Next Run"],
+                tasks.iter().map(|task| {
+                    [
+                        task.task.name.clone(),
+                        task.task.command.as_ref().map_or(String::new(), |command| {
+                            std::iter::once(command.clone())
+                                .chain(task.task.arguments.iter().map(|argument| format!("{argument:?}")))
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        }),
+                        task.task.expression.clone(),
+                        task.task.timezone.clone(),
+                        task.next_run
+                            .clone()
+                            .unwrap_or_else(|| "No occurrence within four years".to_owned()),
+                    ]
+                }),
+            )?;
+        }
+        Ok(())
+    }
+}
+
+/// Run the scheduler every minute until interrupted.
+#[derive(clap::Parser)]
+#[command(name = "schedule:work")]
+struct Work;
+
+#[crate::console::command]
+impl Work {
+    async fn handle(self, app: &Application, console: &mut Console) -> Result<u8> {
+        if console.is_captured() {
+            console.error("The schedule:work command requires the application's binary. Use schedule:run to test scheduled tasks in-process.")?;
+            return Ok(1);
+        }
+        let stopping = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::new(Notify::new());
+        let stop = Arc::clone(&stopping);
+        let notify = Arc::clone(&stopped);
+        self.trap(stop_signals(), move |_| {
+            stop.store(true, Ordering::SeqCst);
+            notify.notify_one();
+        })?;
+        console.info("Running the scheduler every minute. Press Ctrl+C to stop.")?;
+        let mut runs = FuturesUnordered::new();
+        let timer = tokio::time::sleep(until_next_minute());
+        tokio::pin!(timer);
+        let mut last_minute = None;
+        loop {
+            if stopping.load(Ordering::SeqCst) {
+                break;
+            }
+            tokio::select! {
+                biased;
+                () = stopped.notified() => break,
+                result = runs.next(), if !runs.is_empty() => {
+                    if let Some(Err(error)) = result {
+                        console.error(format!("Failed to wait for scheduler process: {error}"))?;
+                    }
+                }
+                () = &mut timer => {
+                    let minute = crate::now().timestamp().as_second().div_euclid(60);
+                    if last_minute != Some(minute) {
+                        let mut command = Process::new(std::env::current_exe()?);
+                        command.arg("schedule:run").arg("--no-interaction")
+                            .current_dir(&app.config().app.base_path).stdin(Stdio::null()).kill_on_drop(true);
+                        if console.is_quiet() { command.arg("--quiet"); }
+                        let mut child = command.spawn()?;
+                        runs.push(async move { child.wait().await });
+                        last_minute = Some(minute);
+                    }
+                    timer.as_mut().reset(tokio::time::Instant::now() + until_next_minute());
+                }
+            }
+        }
+        while let Some(result) = runs.next().await {
+            result?;
+        }
+        Ok(0)
+    }
+}
+
+fn until_next_minute() -> Duration {
+    let nanos = crate::now().timestamp().as_nanosecond().rem_euclid(60_000_000_000);
+    Duration::from_nanos((60_000_000_000 - nanos) as u64)
+}
+
+fn stop_signals() -> Vec<Signal> {
+    let mut signals = vec![Signal::Interrupt];
+    #[cfg(unix)]
+    signals.push(Signal::Terminate);
+    signals
+}
+
+pub(super) async fn catch<F, T>(future: F) -> Result<T>
+where
+    F: Future<Output = Result<T>>,
+{
+    AssertUnwindSafe(future)
+        .catch_unwind()
+        .await
+        .unwrap_or_else(|panic| Err(crate::exceptions::panic::into_error(&*panic)))
+}
+
+async fn emit<E: Send + Sync + 'static>(event: E) -> Result<bool> {
+    match catch(event::dispatch(event)).await {
+        Ok(()) => Ok(false),
+        Err(error) => {
+            Context::expect("scheduler event failure").report(error);
+            Ok(true)
+        }
+    }
+}

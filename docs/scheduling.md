@@ -1,0 +1,195 @@
+# Task Scheduling
+
+- [Defining Schedules](#defining-schedules)
+- [Frequencies and Constraints](#frequencies-and-constraints)
+- [Running the Scheduler](#running-the-scheduler)
+- [Output and Hooks](#output-and-hooks)
+- [Lifecycle Events](#lifecycle-events)
+- [Testing](#testing)
+- [Current Scope](#current-scope)
+
+Laravel Omega keeps your schedule in application code. One cron entry invokes the application's `schedule:run` command every minute, which executes the tasks due in that minute.
+
+## Defining Schedules
+
+The skeleton connects `src/console/mod.rs` to `src/app.rs` with:
+
+```rust
+Application::configure()
+    .with_commands(console::commands)
+    .with_schedule(console::schedule)
+```
+
+Define tasks in the `schedule` function:
+
+```rust
+use laravel::{config::Config, schedule::Schedule};
+
+pub(crate) fn schedule(schedule: &mut Schedule, _: &Config) {
+    schedule.command("emails:send").args(["Taylor", "--force"]).daily_at("08:00");
+    schedule.call(prune_recent_users).name("prune-recent-users").daily();
+    schedule.exec("node").args(["scripts/report.js"]).hourly();
+}
+```
+
+Callbacks are reusable async functions or closures returning `()` or `laravel::Result<()>`. They can receive `Inject<T>` services, resolved when the callback executes:
+
+```rust
+async fn prune_recent_users(users: Inject<UserRepository>) -> laravel::Result<()> {
+    users.prune_recent().await
+}
+```
+
+Each task receives a fresh application context, with fresh `once` memos and context values. Configuration, services, URLs and reporting work normally. There is no HTTP request or session. The application boots before any task runs.
+
+`command("name")` launches the current application executable in a fresh process, with noninteractive input. Register the command normally; unknown command names fail application creation. Arguments are exact OS strings, separate from the name: spaces, quotes and `$` are not interpreted. `exec("program")` likewise invokes a program directly, without a shell. For trusted shell scripts, use `shell("node scripts/report.js | gzip > storage/report.gz")`; shell commands do not accept `args`.
+
+Processes run in `config.app.base_path`. Relative program and output paths use that base path. Do not rely on the scheduler process's working directory in callbacks; resolve application paths through configuration.
+
+Packages define tasks through the existing registration lifecycle:
+
+```rust
+impl ServiceProvider for ReportsProvider {
+    fn register(&self, app: &mut Registrar) {
+        app.commands().add::<GenerateReport>();
+        app.schedule().command("reports:generate").daily_at("06:00");
+    }
+}
+```
+
+Provider tasks register first, followed by application registrations and `with_schedule` callbacks. Every callback receives final configuration. Tasks append in registration order; scheduling the same command more than once does not replace an earlier task. Definition hooks register work; they must not perform the work themselves.
+
+## Frequencies and Constraints
+
+Every task defaults to every minute. All cron expressions, frequency helpers, time windows and next-run dates use UTC. There is no application or per-task timezone option.
+
+| Methods | Schedule |
+| --- | --- |
+| `cron("*/5 8-17 * * MON-FRI")` | Custom five-field minute cron |
+| `every_minute()` | Every minute |
+| `every_two_minutes()`, `every_three_minutes()`, `every_four_minutes()` | Minute steps from zero |
+| `every_five_minutes()`, `every_ten_minutes()`, `every_fifteen_minutes()`, `every_thirty_minutes()` | Minute steps from zero |
+| `hourly()`, `hourly_at(17)` | Every hour, at minute zero or the given minute |
+| `every_two_hours()`, `every_three_hours()`, `every_four_hours()`, `every_six_hours()` | Hour steps from midnight, at minute zero |
+| `daily()`, `daily_at("13:00")` | Every day, at midnight or the given time |
+| `twice_daily(1, 13)`, `twice_daily_at(1, 13, 15)` | Two hours, at minute zero or the given minute |
+| `weekly()`, `weekly_on(1, "08:00")` | Sunday midnight, or the given weekday and time |
+| `monthly()`, `monthly_on(4, "15:00")` | First day at midnight, or the given day and time |
+| `days_of_month([1, 10, 20])` | Given month days, retaining current time fields |
+| `twice_monthly(1, 16, "13:00")` | Two month days at the given time |
+| `last_day_of_month("15:00")` | Calendar month's final day, including leap years |
+| `quarterly()`, `quarterly_on(4, "14:00")` | January, April, July and October |
+| `yearly()`, `yearly_on(6, 1, "17:00")` | January 1st midnight, or given month, day and time |
+
+`at("13:00")` replaces the hour and minute without changing the day or month fields. `days([0, 3])` replaces the day-of-week field; Sunday is 0 (or 7). `weekdays`, `weekends`, and `sundays` through `saturdays` are shortcuts. Frequencies modify cron fields, so later methods replacing the same field win:
+
+```rust
+schedule.command("reports:generate").weekly().mondays().at("13:00");
+```
+
+Cron supports lists, ranges, steps, named months/weekdays and `L`, `W`, and `#` calendar expressions. It accepts exactly five fields, not seconds, years, aliases or a timezone appended to the expression. When both day-of-month and day-of-week are restricted, either may match: `0 0 1 * MON` runs on the first of the month **or** Mondays. That also applies to wildcard steps such as `*/2` in the day-of-month field.
+
+UTC schedules have no daylight saving gaps or repeated hours. A local business time such as midnight Chicago is not one fixed UTC hour year-round. If needed, register the possible UTC execution times and use a callback or predicate with explicit local-time conversion to choose the correct occurrence. The listing keeps the original UTC expression; there is no display-timezone override or expression conversion.
+
+Additional restrictions:
+
+```rust
+schedule.command("reports:generate")
+    .hourly()
+    .weekdays()
+    .between("08:00", "17:00")
+    .environments(["staging", "production"])
+    .when(|| async { true })
+    .skip(|| async { false });
+```
+
+`between` and `unless_between` use inclusive UTC boundaries and support overnight windows such as `23:00` to `04:00`. Boundaries are exact times: `04:00:00` is included, `04:00:01` is outside. These windows are checked at execution time. `when` and `skip` are async predicates returning `bool` or `laravel::Result<bool>`, with optional injected services. All `when` predicates must pass, then all `skip` predicates must be false; evaluation short-circuits.
+
+Malformed expressions, times and unsupported option combinations fail application creation with a task-specific error.
+
+## Running the Scheduler
+
+```shell
+cargo run -- schedule:list
+cargo run -- schedule:list --json
+cargo run -- schedule:run
+cargo run -- schedule:work
+```
+
+`schedule:list` includes all definitions and the next calendar occurrence, regardless of runtime predicates or environment restrictions. Listing never evaluates callbacks or filters. `--json` emits a compact array using Laravel Classic 13.x's field names and types:
+
+```json
+[{"expression":"* * * * *","command":"probe","description":"probe","next_due_date":"2026-10-05 08:01:00 +00:00","next_due_date_human":"1 minute from now","timezone":"UTC","has_mutex":false,"repeat_seconds":null,"environments":[],"on_one_server":false}]
+```
+
+`description` is the explicit `name(...)`, or `null` for unnamed tasks. Application commands use a portable `app` prefix, such as `app emails:send 'Taylor' '--force'`; arguments are quoted for display only. External programs and shell scripts retain their command text. Callbacks use their explicit name, or the Rust callback type/function name, rather than PHP closure locations.
+
+`next_due_date` uses `YYYY-MM-DD HH:MM:SS +00:00`, and `next_due_date_human` uses English calendar-relative text like Classic's default Carbon output. The next occurrence is strictly after the current minute, including when invoked exactly on a due minute. Every row uses the original UTC expression, without timezone conversion or splitting. Deferred features have truthful values: `has_mutex: false`, `repeat_seconds: null`, and `on_one_server: false`. `environments` contains the configured environment names, with an empty array meaning unrestricted.
+
+An empty schedule emits `[]`. If any definition has no occurrence within the next four years, JSON listing fails with a nonzero exit code instead of emitting a nullable next-due date. The human-readable table still describes that definition as having no occurrence.
+
+In production, invoke the deployed application's binary every minute:
+
+```cron
+* * * * * cd /path/to/app && ./app schedule:run >> /dev/null 2>&1
+```
+
+`schedule:run` captures one current timestamp, selects tasks due in that minute, and executes them sequentially in definition order. Seconds do not affect cron matching: invoking at `12:00:47` still runs a task due at `12:00`. Slow tasks delay later tasks. Missed minutes are not replayed, and repeated invocations in the same minute are not deduplicated.
+
+An error, nonzero process exit, or unwind panic is reported without preventing later tasks from running. Task, filter, hook or lifecycle-listener failures produce scheduler exit status `1`; otherwise it returns `0`. `--quiet` suppresses ordinary progress, not errors. SIGINT/SIGTERM stop admitting new tasks after the current task and its hooks finish; they do not impose an execution timeout.
+
+`schedule:work` waits for the next minute boundary, launches a fresh `schedule:run` process each minute and forwards its output. It does not wait for one invocation before starting the next. On SIGINT/SIGTERM it stops launching and waits for existing runs. Use it locally instead of configuring cron. It requires the application's binary and cannot run through the in-process console test client.
+
+## Output and Hooks
+
+Process stdout and stderr are discarded by default. Save them with `send_output_to("storage/logs/reports.log")` or append with `append_output_to(...)`. Both streams use the same file. Create parent directories first. Callback output is not captured; use application logging.
+
+```rust
+use laravel::{event::Event, schedule::TaskResult};
+
+schedule.command("reports:generate")
+    .daily()
+    .send_output_to("storage/logs/reports.log")
+    .before(|| async { tracing::info!("generating report"); })
+    .after(|result: Event<TaskResult>| async move {
+        tracing::info!(duration = ?result.duration, "report execution complete");
+    })
+    .on_failure(|result: Event<TaskResult>| async move {
+        tracing::error!(error = ?result.error, output = ?result.output, "report failed");
+    });
+```
+
+Before hooks use the callback signature. Completion hooks take `Event<TaskResult>` and may inject services. They receive the task definition, numeric exit code (absent for errors/signals), execution error, duration and resolved output path. Read output asynchronously from that path if needed; output is not accumulated in memory.
+
+A before-hook failure prevents execution. Completion hooks still run after that failed attempt, as they do after task errors or panics. `on_success` and `on_failure` select according to execution, including before hooks, not according to earlier completion-hook failures. Completion hooks run in their registration order; an error or panic is reported and later hooks still run. Their inputs are an immutable execution result. Finished/failed events additionally reflect completion-hook failures. Skipped tasks and failed eligibility checks do not run execution hooks.
+
+## Lifecycle Events
+
+Listen with the existing event APIs to types in `laravel::schedule`:
+
+- `ScheduledTaskStarting`, with `task: TaskInfo`.
+- `ScheduledTaskFinished`, with `result: TaskResult`, after completion hooks.
+- `ScheduledTaskSkipped`, for due tasks excluded by runtime filters.
+- `ScheduledTaskFailed`, for execution, filter or hook failures.
+
+Execution failures emit finished and then failed; filter failures emit failed without starting or finished. Environment or calendar exclusions are not selected and emit no events. Listener errors are reported, make the invocation unsuccessful and do not prevent task execution or later tasks. Scheduled scopes include a `scheduled_task` logging context value.
+
+## Testing
+
+Use the application's existing time travel and console client:
+
+```rust
+use laravel::{testing::MakesConsoleRequests, time::Timestamp};
+
+app.travel_to("2026-10-05T08:00:47Z".parse::<Timestamp>().unwrap());
+app.command("schedule:run").await.assert_successful();
+app.command("schedule:list --json").await.assert_successful();
+```
+
+Callbacks and external programs execute normally. In captured console tests, scheduled application commands dispatch in-process through the same command registry, with fresh context and noninteractive input, rather than launching the test executable. Their output is captured for file writing; stdout precedes stderr in this test-only mode. Test production process isolation and worker behavior against the actual binary.
+
+## Current Scope
+
+The initial scheduler does not provide overlap locks, single-server election, shared pause/interrupt controls, sub-minute frequencies, maintenance integration or a queue API. Run cron on one host and account for overlapping minute invocations yourself until cache-backed protections are available.
+
+There is deliberately no `run_in_background`, URL-ping or email-output API. For long-running work, dispatch a durable queued job from a scheduled callback once a queue integration is available. `task::background` and `event::dispatch_background` are best-effort in-process work, not durable queues; console runtimes exit without waiting for them.

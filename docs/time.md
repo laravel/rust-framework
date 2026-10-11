@@ -29,7 +29,7 @@ You'll mostly use three of its types:
 <a name="the-current-time"></a>
 ## The Current Time
 
-`laravel::now()` returns the current time as a `Zoned`, in your application's [timezone](#timezones), like PHP Laravel's `now()`:
+`laravel::now()` returns the current time as a `Zoned` in UTC. Framework clocks, calendar time travel and scheduled tasks always use UTC; there is no application timezone setting:
 
 ```rust
 let now = laravel::now();
@@ -112,13 +112,7 @@ In a view, the [`ago` filter](#dates-in-views) puts it in words, like Carbon's `
 <a name="timezones"></a>
 ## Timezones
 
-Your application's timezone is `APP_TIMEZONE`, a name from the IANA database such as `America/Chicago`, and `UTC` by default, as in PHP Laravel. An unknown name stops your application from starting. The database is part of Laravel Omega, so every name works wherever your application runs, even in a container without one.
-
-```ini
-APP_TIMEZONE=America/Chicago
-```
-
-`laravel::now()` and the views' [date filters](#dates-in-views) use it. To show a date somewhere else, convert it:
+Laravel Omega uses UTC, not an application-wide timezone. `APP_TIMEZONE` is not read. Convert dates explicitly when displaying local times or interpreting a user's calendar input. Jiff's bundled IANA database supports names such as `America/Chicago`, including daylight saving rules, even without a system timezone database:
 
 ```rust
 let tokyo = laravel::now().in_tz("Asia/Tokyo")?;
@@ -165,7 +159,7 @@ If your application or a library you use has dates from `chrono` or `time`, they
 <a name="dates-in-views"></a>
 ## Dates in Views
 
-Templates format dates with the `date` filter, in strftime's format, and say how long ago one was with `ago`, both in your application's timezone:
+Templates format dates with the `date` filter, in strftime's format, and say how long ago one was with `ago`, both in UTC by default. Use `date(tz="America/Chicago")` for explicit local display:
 
 ```html
 <time datetime="{{ post.created_at }}">{{ post.created_at|date }}</time>   {# October 5, 2026 #}
@@ -208,7 +202,7 @@ See [Time Travel](testing.md#time-travel).
 | `->setTimezone('Asia/Tokyo')` | `.in_tz("Asia/Tokyo")?` |
 | `Carbon::parse('2026-10-05')` | `"2026-10-05".parse::<civil::Date>()?` |
 | `->timestamp` | `.timestamp().as_second()` |
-| `config('app.timezone')` | `config.app.timezone`, `APP_TIMEZONE` |
+| `config('app.timezone')` | No equivalent: framework time is UTC; convert explicitly with `.in_tz(...)` |
 | `$this->travel(5)->minutes()` | `app.travel(5.minutes())` |
 
 Carbon's dates are mutable unless you use `CarbonImmutable`. Jiff's are always immutable: each method returns a new date.

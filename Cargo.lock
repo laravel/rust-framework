@@ -562,6 +562,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "217698eaf96b4a3f0bc4f3662aaa55bdf913cd54d7204591faa790070c6d0853"
 
 [[package]]
+name = "cronexpr"
+version = "1.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8d3e7b64b1638ac6014adf454b9eb374ec80803512ba2aaafd77dedfc4554485"
+dependencies = [
+ "jiff",
+]
+
+[[package]]
 name = "crossbeam-channel"
 version = "0.5.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1524,6 +1533,7 @@ dependencies = [
  "comfy-table",
  "console",
  "cookie",
+ "cronexpr",
  "deunicode",
  "dotenvy",
  "email_address",

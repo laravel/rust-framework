@@ -1,5 +1,5 @@
-//! The `date` and `ago` filters: dates as people read them, in the
-//! application's timezone.
+//! The `date` and `ago` filters: dates as people read them, in
+//! UTC unless explicitly converted for display.
 
 use jiff::civil::{Date, DateTime};
 use jiff::tz::TimeZone;
@@ -7,14 +7,12 @@ use jiff::{Timestamp, Unit, Zoned};
 use minijinja::value::{Kwargs, Value, ValueKind};
 use minijinja::{Error, ErrorKind};
 
-use crate::context::Context;
-
 /// The format `date` uses when it's given none: `October 5, 2026`.
 const DEFAULT_FORMAT: &str = "%B %-d, %Y";
 
 /// `{{ post.created_at|date }}`, `{{ post.created_at|date("%b %-d, %H:%M") }}`,
 /// `{{ post.created_at|date(tz="America/Chicago") }}`: the date in strftime's
-/// format, in the application's timezone unless given another.
+/// format, in UTC unless given another timezone.
 #[expect(
     clippy::needless_pass_by_value,
     reason = "MiniJinja passes keyword arguments by value"
@@ -40,7 +38,7 @@ pub(super) fn date(value: &Value, format: Option<&str>, kwargs: Kwargs) -> Resul
 /// `diffForHumans` puts it, such as "3 minutes ago" or "in 2 hours", from
 /// `laravel::now()`, which tests may move.
 pub(super) fn ago(value: &Value) -> Result<Value, Error> {
-    let zone = configured_zone();
+    let zone = TimeZone::UTC;
     let Some(then) = read(value, "ago", &zone)? else {
         return Ok(Value::from(()));
     };
@@ -136,7 +134,7 @@ fn unreadable(filter: &str, value: &str) -> Error {
     )
 }
 
-/// The timezone a filter was given with `tz=`, or the application's.
+/// The timezone a filter was given with `tz=`, or UTC.
 fn zone(kwargs: &Kwargs) -> Result<TimeZone, Error> {
     match kwargs.get::<Option<&str>>("tz")? {
         Some(name) => TimeZone::get(name).map_err(|_| {
@@ -145,13 +143,8 @@ fn zone(kwargs: &Kwargs) -> Result<TimeZone, Error> {
                 format!("`{name}` isn't a timezone, such as `UTC` or `America/Chicago`"),
             )
         }),
-        None => Ok(configured_zone()),
+        None => Ok(TimeZone::UTC),
     }
-}
-
-/// The application's timezone, `APP_TIMEZONE`.
-fn configured_zone() -> TimeZone {
-    Context::current().map_or(TimeZone::UTC, |context| context.config().app.timezone.zone().clone())
 }
 
 #[cfg(test)]

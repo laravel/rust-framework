@@ -37,6 +37,7 @@ use crate::event::Dispatcher;
 use crate::exceptions::Exceptions;
 use crate::foundation::{LogLayers, Routing};
 use crate::http::MiddlewareConfig;
+use crate::schedule::Schedule;
 use crate::session::Drivers;
 use crate::type_map::{Shared, TypeMap};
 use crate::view::ViewConfig;
@@ -103,6 +104,7 @@ pub struct Registrar {
     pub(crate) logging: LogLayers,
     pub(crate) exceptions: Exceptions,
     pub(crate) commands: Commands,
+    pub(crate) schedule: Schedule,
 }
 
 impl Registrar {
@@ -119,6 +121,7 @@ impl Registrar {
             logging: LogLayers::default(),
             exceptions: Exceptions::default(),
             commands: Commands::default(),
+            schedule: Schedule::default(),
         }
     }
 
@@ -198,6 +201,21 @@ impl Registrar {
     /// ```
     pub fn commands(&mut self) -> &mut Commands {
         &mut self.commands
+    }
+
+    /// Append scheduled tasks before application schedule callbacks.
+    ///
+    /// ```
+    /// use laravel::{container::Registrar, foundation::ServiceProvider};
+    /// struct Package;
+    /// impl ServiceProvider for Package {
+    ///     fn register(&self, app: &mut Registrar) {
+    ///         app.schedule().call(|| async {}).name("package:prune").daily();
+    ///     }
+    /// }
+    /// ```
+    pub fn schedule(&mut self) -> &mut Schedule {
+        &mut self.schedule
     }
 
     /// Register a service that's already built.

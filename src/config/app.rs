@@ -16,7 +16,6 @@ use crate::crypt::Cipher;
 /// | `env` | `APP_ENV` | `production` |
 /// | `debug` | `APP_DEBUG` | `false` |
 /// | `url` | `APP_URL` | `http://localhost` |
-/// | `timezone` | `APP_TIMEZONE` | `UTC` |
 /// | `key` | `APP_KEY` | none: run `key:generate` |
 /// | `previous_keys` | `APP_PREVIOUS_KEYS` (comma-separated) | none |
 /// | `cipher` | `APP_CIPHER` | `AES-256-CBC` |
@@ -33,8 +32,6 @@ pub struct App {
     pub debug: bool,
     /// The URL the application is served at, for URLs built outside of a request.
     pub url: String,
-    /// The timezone dates are shown in, such as by views' `date` filter.
-    pub timezone: Timezone,
     /// The encryption key, such as `base64:...`.
     pub key: Option<String>,
     /// Keys that encrypted values may still be decrypted with, after rotating `key`.
@@ -64,7 +61,6 @@ impl Default for App {
             env: Environment::Production,
             debug: false,
             url: "http://localhost".to_owned(),
-            timezone: Timezone::utc(),
             key: None,
             previous_keys: Vec::new(),
             cipher: Cipher::default(),
@@ -87,7 +83,6 @@ impl App {
             url: env
                 .get::<String>("APP_URL")
                 .map_or(default.url, |url| url.trim_end_matches('/').to_owned()),
-            timezone: env.get("APP_TIMEZONE").unwrap_or(default.timezone),
             key: env.get("APP_KEY").or(default.key),
             previous_keys: env
                 .get::<String>("APP_PREVIOUS_KEYS")
@@ -192,68 +187,6 @@ impl fmt::Display for Environment {
     }
 }
 
-/// A timezone, by its name in the IANA database, such as `UTC` or
-/// `America/Chicago`. The database is part of Laravel Omega, so every name
-/// works wherever the application runs, even without the system's.
-#[derive(Clone)]
-pub struct Timezone {
-    name: String,
-    zone: jiff::tz::TimeZone,
-}
-
-impl Timezone {
-    /// Coordinated Universal Time, the default.
-    pub fn utc() -> Self {
-        Self {
-            name: "UTC".to_owned(),
-            zone: jiff::tz::TimeZone::UTC,
-        }
-    }
-
-    /// Its name, such as `America/Chicago`.
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    pub(crate) fn zone(&self) -> &jiff::tz::TimeZone {
-        &self.zone
-    }
-}
-
-impl FromStr for Timezone {
-    type Err = String;
-
-    fn from_str(name: &str) -> Result<Self, Self::Err> {
-        let zone = jiff::tz::TimeZone::get(name)
-            .map_err(|_| "it isn't a timezone, such as `UTC` or `America/Chicago`".to_owned())?;
-
-        Ok(Self {
-            name: name.to_owned(),
-            zone,
-        })
-    }
-}
-
-impl PartialEq for Timezone {
-    fn eq(&self, other: &Self) -> bool {
-        self.name == other.name
-    }
-}
-
-impl Eq for Timezone {}
-
-impl fmt::Debug for Timezone {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.name)
-    }
-}
-
-impl fmt::Display for Timezone {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.name)
-    }
-}
-
 /// A comma-separated list: `a, b,c` is `["a", "b", "c"]`.
 fn comma_separated(value: &str) -> Vec<String> {
     value
@@ -271,7 +204,6 @@ impl fmt::Debug for App {
             .field("env", &self.env)
             .field("debug", &self.debug)
             .field("url", &self.url)
-            .field("timezone", &self.timezone)
             .field("key", &self.key.as_ref().map(|_| "[redacted]"))
             .field("previous_keys", &format!("[{} redacted]", self.previous_keys.len()))
             .field("cipher", &self.cipher)

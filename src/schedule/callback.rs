@@ -1,0 +1,122 @@
+use std::any::type_name;
+
+use crate::Result;
+use crate::container::{self, Inject};
+use crate::context::Context;
+
+/// An async scheduled callback or predicate with optional injected services.
+///
+/// Implemented for functions and reusable closures taking up to sixteen
+/// `Inject<T>` arguments. Use with [`Schedule::call`](super::Schedule::call),
+/// [`Task::when`](super::Task::when), and task hooks.
+pub trait Callback<Args>: Send + Sync + 'static {
+    /// The callback's return value.
+    type Output;
+
+    /// Resolve services and invoke the callback in the current application context.
+    fn call(&self) -> impl Future<Output = Result<Self::Output>> + Send;
+}
+
+/// Return values accepted by scheduled tasks and before hooks.
+pub trait CallbackResult: sealed::Result {
+    /// Normalize a callback's result.
+    #[doc(hidden)]
+    fn into_result(self) -> Result<()>;
+}
+
+impl CallbackResult for () {
+    fn into_result(self) -> Result<()> {
+        Ok(())
+    }
+}
+
+impl CallbackResult for Result<()> {
+    fn into_result(self) -> Result<()> {
+        self
+    }
+}
+
+/// Return values accepted by scheduled task predicates.
+pub trait FilterResult: sealed::Filter {
+    /// Normalize a predicate's result.
+    #[doc(hidden)]
+    fn into_result(self) -> Result<bool>;
+}
+
+impl FilterResult for bool {
+    fn into_result(self) -> Result<bool> {
+        Ok(self)
+    }
+}
+
+impl FilterResult for Result<bool> {
+    fn into_result(self) -> Result<bool> {
+        self
+    }
+}
+
+#[doc(hidden)]
+pub trait Dependency: sealed::Dependency + Sized + Send + 'static {
+    fn resolve(callback: &str) -> Result<Self>;
+}
+
+impl<T: Send + Sync + 'static> Dependency for Inject<T> {
+    fn resolve(callback: &str) -> Result<Self> {
+        Context::expect("scheduled callback injection")
+            .services()
+            .and_then(container::inject)
+            .ok_or_else(|| {
+                container::boot_error(format!(
+                    "Injecting scheduled callback `{callback}` failed: {}",
+                    container::missing::<T>()
+                ))
+            })
+    }
+}
+
+mod sealed {
+    pub trait Result {}
+    impl Result for () {}
+    impl Result for crate::Result<()> {}
+    pub trait Filter {}
+    impl Filter for bool {}
+    impl Filter for crate::Result<bool> {}
+    pub trait Dependency {}
+    impl<T: Send + Sync + 'static> Dependency for crate::container::Inject<T> {}
+}
+
+macro_rules! callback {
+    ($($arg:ident),*) => {
+        impl<H, F, R, $($arg,)*> Callback<($($arg,)*)> for H
+        where
+            H: Fn($($arg),*) -> F + Send + Sync + 'static,
+            F: Future<Output = R> + Send,
+            R: Send,
+            $($arg: Dependency,)*
+        {
+            type Output = R;
+
+            async fn call(&self) -> Result<R> {
+                Ok(self($($arg::resolve(type_name::<H>())?),*).await)
+            }
+        }
+    };
+}
+
+callback!();
+callback!(A1);
+callback!(A1, A2);
+callback!(A1, A2, A3);
+callback!(A1, A2, A3, A4);
+callback!(A1, A2, A3, A4, A5);
+callback!(A1, A2, A3, A4, A5, A6);
+callback!(A1, A2, A3, A4, A5, A6, A7);
+callback!(A1, A2, A3, A4, A5, A6, A7, A8);
+callback!(A1, A2, A3, A4, A5, A6, A7, A8, A9);
+callback!(A1, A2, A3, A4, A5, A6, A7, A8, A9, A10);
+callback!(A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11);
+callback!(A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12);
+callback!(A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13);
+callback!(A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14);
+callback!(A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15);
+callback!(A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15, A16);

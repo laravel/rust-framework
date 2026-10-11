@@ -36,7 +36,7 @@ impl Cookie {
     /// Keep the cookie for this long, such as `30.days()` with
     /// [`ToSpan`](crate::time::ToSpan) in scope, or a `std::time::Duration`:
     /// its `Max-Age`. Calendar units count from [`laravel::now()`](crate::now),
-    /// in the application's timezone.
+    /// in UTC.
     pub fn max_age(mut self, lifetime: impl Into<ZonedArithmetic>) -> Self {
         let now = crate::now();
         let seconds = now.checked_add(lifetime).map_or(i64::MAX, |later| {

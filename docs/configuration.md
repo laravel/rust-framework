@@ -190,7 +190,6 @@ Here are the variables Laravel Omega's own sections read, and their defaults.
 | `env` | `APP_ENV` | `production` |
 | `debug` | `APP_DEBUG` | `false` |
 | `url` | `APP_URL` | `http://localhost` |
-| `timezone` | `APP_TIMEZONE` | `UTC`: the timezone of [`laravel::now()`](time.md) and the dates views show, such as `America/Chicago` |
 | `key` | `APP_KEY` | none: run `cargo run -- key:generate` |
 | `previous_keys` | `APP_PREVIOUS_KEYS`, comma-separated | none |
 | `cipher` | `APP_CIPHER` | `AES-256-CBC` |

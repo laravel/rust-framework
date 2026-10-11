@@ -8,7 +8,7 @@ use jiff::{Timestamp, Zoned};
 
 use crate::context::Context;
 
-/// The current time, in the application's timezone (`APP_TIMEZONE`):
+/// The current time in UTC:
 /// the system's time, unless a test has
 /// [traveled](crate::Application::travel) to another. Laravel Omega reads the
 /// time through it, for signed URLs and sessions, and your code should too,
@@ -30,11 +30,9 @@ use crate::context::Context;
 /// Outside the application, such as in a task spawned without its
 /// [`Context`], it's the system's time, in UTC.
 pub fn now() -> Zoned {
-    let zone = Context::current().map_or(TimeZone::UTC, |context| context.config().app.timezone.zone().clone());
-
     Timestamp::try_from(system_now())
         .unwrap_or(Timestamp::UNIX_EPOCH)
-        .to_zoned(zone)
+        .to_zoned(TimeZone::UTC)
 }
 
 /// The application's time as an instant, for the framework's own expiry

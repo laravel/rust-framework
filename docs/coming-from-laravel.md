@@ -539,11 +539,28 @@ Read/write operation routing, sticky reads, zero-row update behavior and sticky 
 | A `trap` callback can change fields on the command directly | `self.trap(signals, callback)?` uses an owned synchronous callback; share a service or stop flag with the handler, and await cleanup there |
 | `untrap` restores previous signal handlers | Traps end with the invocation; Omega retains its OS hooks and applies the default signal action when no Omega listener remains |
 
+### Task Scheduling
+
+The [scheduler](scheduling.md) retains the one-minute `schedule:run` cron entry, ordered tasks, familiar frequency helpers and runtime constraints. Configure it with `with_schedule` or `Registrar::schedule()`.
+
+| PHP Laravel | Laravel Omega |
+| --- | --- |
+| Scheduled closures are synchronous; command strings can include arguments | Callbacks are async with `Inject<T>` services; command names and exact process arguments are separate |
+| Schedules use the app timezone with per-task overrides; listings can convert expressions into a display timezone | Schedules and listings always use UTC, with no timezone override or expression conversion |
+| `schedule:list --json` describes PHP commands and callback locations | Same 13.x JSON fields and UTC date formatting; commands use an `app` prefix and callbacks use Rust names. Human next-due labels are English |
+| `runInBackground` starts commands independently | No task-background API; dispatch durable jobs from callbacks once queues are available |
+| `thenPing`, ping hooks and `emailOutputTo` integrate external notifications | No ping or email-output API; use typed hooks and application services |
+| Cache-backed `withoutOverlapping`, `onOneServer` and shared scheduler controls | Deferred until the cache/lock subsystem exists |
+| Sub-minute tasks and maintenance-mode controls | Not part of the initial minute-based scheduler |
+| Callback failures may stop the rest of `schedule:run`; command failures do not determine its exit status | Task, filter, hook and event failures are reported; later tasks still run, and the invocation exits with status `1` |
+| Command completion hooks receive captured output | Hooks receive `Event<TaskResult>` with status, duration and an optional output-file path; output is not loaded into memory |
+
 <a name="differs-services"></a>
 ### Services, `once` and Testing
 
 | PHP Laravel | Laravel Omega |
 | --- | --- |
+| `now()` and date defaults use `config('app.timezone')` | Framework time, calendar time travel and default view date formatting use UTC; no app timezone setting. Convert explicitly for local display or calendar input |
 | `Concurrency::run` runs serialized closures in child processes; `defer` starts after the response | [`task::join!` and `try_join!`](tasks.md) poll futures in the calling task; `spawn` schedules independently and `background` starts immediately in-process, with server shutdown tracking |
 | Events can use string names, wildcards and propagation controls | [Events](events.md) are typed structs with async listeners; tagged listeners in `app` are discovered automatically, other crates opt in, and errors stop dispatch |
 | Event facade fakes remain active until replaced or a scoped callback ends | [Event fakes](events.md#testing-events) belong to an application and remain active while their handle is alive; assertions inspect typed payloads |
@@ -555,4 +572,4 @@ Read/write operation routing, sticky reads, zero-row update behavior and sticky 
 <a name="what-isnt-here-yet"></a>
 ## What Isn't Here Yet
 
-Laravel Omega is young, and a few things you'll reach for aren't here yet: Eloquent and a database query builder, the rest of the validation rule catalog, queues, the scheduler, authentication and more. [Database support](database.md) provides named, lazy SQLx connections for raw SQL. The [documentation index](README.md#whats-next) keeps the list. You can use Rust crates for the remaining areas in the meantime, integrating them through services and middleware.
+Laravel Omega is young, and a few things you'll reach for aren't here yet: Eloquent and a database query builder, the rest of the validation rule catalog, queues, cache-backed scheduler locks, authentication and more. [Database support](database.md) provides named, lazy SQLx connections for raw SQL. The [documentation index](README.md#whats-next) keeps the list. You can use Rust crates for the remaining areas in the meantime, integrating them through services and middleware.

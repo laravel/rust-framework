@@ -30,6 +30,7 @@ use crate::exceptions::{ExceptionHandler, Exceptions, ResponseBoundary};
 use crate::http::MiddlewareConfig;
 use crate::routing::assets::Assets;
 use crate::routing::{Group, RouteFiles, RouteTable, Router, join, table};
+use crate::schedule::Schedule;
 use crate::session::Drivers;
 use crate::view::ViewConfig;
 
@@ -89,6 +90,7 @@ impl Application {
             commands: Vec::new(),
             events: Vec::new(),
             sessions: Vec::new(),
+            schedule: Vec::new(),
         }
     }
 
@@ -236,6 +238,7 @@ type ViewsFile = Box<dyn FnOnce(&mut ViewConfig, &Config)>;
 type EventsFile = Box<dyn FnOnce(&mut Dispatcher, &Config)>;
 type SessionsFile = Box<dyn FnOnce(&mut Drivers, &Config)>;
 type CommandsFile = Box<dyn FnOnce(&mut Commands, &Config)>;
+type ScheduleFile = Box<dyn FnOnce(&mut Schedule, &Config)>;
 
 /// Configures an [`Application`].
 #[must_use = "an application builder does nothing until `.create()` is called"]
@@ -254,6 +257,7 @@ pub struct ApplicationBuilder {
     commands: Vec<CommandsFile>,
     events: Vec<EventsFile>,
     sessions: Vec<SessionsFile>,
+    schedule: Vec<ScheduleFile>,
 }
 
 impl ApplicationBuilder {
@@ -423,6 +427,19 @@ impl ApplicationBuilder {
         self
     }
 
+    /// Append scheduled tasks after every provider's registrations, with final configuration.
+    /// Tasks execute sequentially in the application's `schedule:run` command.
+    ///
+    /// ```
+    /// laravel::Application::configure().with_schedule(|schedule, _| {
+    ///     schedule.call(|| async {}).name("prune").daily();
+    /// });
+    /// ```
+    pub fn with_schedule(mut self, configure: impl FnOnce(&mut Schedule, &Config) + 'static) -> Self {
+        self.schedule.push(Box::new(configure));
+        self
+    }
+
     /// Build the application, for tests and anywhere a startup failure
     /// may panic. A binary's `main` uses [`ApplicationBuilder::try_create`],
     /// to print the failure instead.
@@ -522,6 +539,16 @@ impl ApplicationBuilder {
         for configure in self.commands {
             configure(&mut registrar.commands, &config);
         }
+        for configure in self.schedule {
+            configure(&mut registrar.schedule, &config);
+        }
+        registrar.commands.validate().map_err(StartupError::Commands)?;
+        registrar
+            .schedule
+            .validate(&registrar.commands)
+            .map_err(StartupError::Schedule)?;
+        let schedule = std::mem::take(&mut registrar.schedule);
+        registrar.instance(schedule);
 
         registrar.register_events();
         let Registrar {
@@ -535,7 +562,6 @@ impl ApplicationBuilder {
             ..
         } = registrar;
         let views = views.build(&config);
-        commands.validate().map_err(StartupError::Commands)?;
 
         // Defer key errors until encryption is used so key:generate can repair invalid or missing keys...
         let encrypter = Encrypter::from_config(&config.app);
@@ -590,6 +616,9 @@ pub enum StartupError {
     /// Console command definitions conflict or contain invalid argument declarations.
     #[error("The application's console commands are invalid: {0}")]
     Commands(String),
+    /// A scheduled task contains invalid frequencies, options or an unknown command.
+    #[error("The application's schedule is invalid: {0}")]
+    Schedule(String),
     /// The selected session driver is not registered.
     #[error("The application's session driver is invalid: {0}")]
     Session(String),

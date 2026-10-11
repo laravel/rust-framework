@@ -1523,7 +1523,7 @@ async fn render_date(app: &Application, name: &str, when: serde_json::Value) -> 
 }
 
 #[tokio::test]
-async fn dates_are_formatted_in_the_applications_timezone() {
+async fn dates_default_to_utc_and_allow_explicit_display_conversion() {
     let (utc, _root) = dated("UTC");
     let (chicago, _other) = dated("America/Chicago");
     let late = serde_json::json!("2026-10-06T02:30:00Z");
@@ -1534,11 +1534,11 @@ async fn dates_are_formatted_in_the_applications_timezone() {
     );
     assert_eq!(
         render_date(&chicago, "date", late.clone()).await.unwrap(),
-        "October 5, 2026"
+        "October 6, 2026"
     );
     assert_eq!(
         render_date(&chicago, "formatted", late.clone()).await.unwrap(),
-        "Oct 5, 2026 21:30"
+        "Oct 6, 2026 02:30"
     );
     assert_eq!(render_date(&chicago, "elsewhere", late).await.unwrap(), "11:30 JST");
 }
