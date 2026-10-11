@@ -72,6 +72,7 @@ tokio::task_local! {
 pub struct Context(
     Arc<State>,
     #[cfg(feature = "database")] Option<Arc<crate::db::callbacks::Frame>>,
+    #[cfg(feature = "database")] crate::db::defaults::Defaults,
 );
 
 struct State {
@@ -153,6 +154,8 @@ impl Context {
             }),
             #[cfg(feature = "database")]
             None,
+            #[cfg(feature = "database")]
+            crate::db::defaults::Defaults::default(),
         )
     }
 
@@ -162,6 +165,7 @@ impl Context {
         #[cfg(feature = "database")]
         let context = context.map(|mut context| {
             context.1 = crate::db::callbacks::current();
+            context.2 = crate::db::defaults::current();
             context
         });
         context
@@ -189,7 +193,11 @@ impl Context {
     /// Run a future in this context, so helpers work inside it.
     pub async fn scope<F: Future>(self, future: F) -> F::Output {
         #[cfg(feature = "database")]
-        return crate::db::callbacks::scope(self.1.clone(), CURRENT.scope(self, future)).await;
+        return crate::db::defaults::scope(
+            self.2.clone(),
+            crate::db::callbacks::scope(self.1.clone(), CURRENT.scope(self, future)),
+        )
+        .await;
         #[cfg(not(feature = "database"))]
         CURRENT.scope(self, future).await
     }
@@ -198,7 +206,9 @@ impl Context {
     /// response's body, outside the future the context was scoped to.
     pub(crate) fn sync_scope<R>(self, function: impl FnOnce() -> R) -> R {
         #[cfg(feature = "database")]
-        return crate::db::callbacks::sync_scope(self.1.clone(), || CURRENT.sync_scope(self, function));
+        return crate::db::defaults::sync_scope(self.2.clone(), || {
+            crate::db::callbacks::sync_scope(self.1.clone(), || CURRENT.sync_scope(self, function))
+        });
         #[cfg(not(feature = "database"))]
         CURRENT.sync_scope(self, function)
     }

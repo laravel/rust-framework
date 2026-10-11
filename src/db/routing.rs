@@ -23,6 +23,7 @@ pub(crate) struct RoutingState {
     pub(super) force_write: AtomicBool,
     pub(super) transactions: AtomicUsize,
     pub(super) reader: Mutex<Option<(u64, usize)>>,
+    pub(super) observation: Arc<super::diagnostics::Observation>,
 }
 
 impl RoutingState {

@@ -37,6 +37,17 @@ impl<DB: Backend> Connection<DB> {
         &self.entry.name
     }
 
+    /// The native driver's name, without opening a physical connection.
+    pub fn driver_name(&self) -> &'static str {
+        DB::NAME
+    }
+
+    /// This handle's immutable definition, including any runtime registration overrides.
+    /// The URL/native options may contain credentials; do not serialize or log their contents.
+    pub fn configuration(&self) -> &crate::config::database::ConnectionConfig {
+        &self.entry.config
+    }
+
     /// Get a cheap clone of the native writer pool. No physical connection opens until acquired.
     /// Native queries bypass modification bookkeeping and host failover.
     ///
@@ -106,13 +117,24 @@ impl<DB: Backend> Connection<DB> {
     /// # Errors
     /// Fails when acquiring the writer or starting the transaction fails.
     pub async fn begin(&self) -> Result<Transaction<'static, DB>> {
-        Transaction::new(
-            self.clone(),
-            super::transaction::Lease::Owned(self.acquire().await?),
-            super::callbacks::current(),
-            Arc::new(AtomicBool::new(false)),
-        )
-        .await
+        if super::pretend::active(self.entry.id) {
+            return Err(Error::msg(500, "Database transactions cannot begin inside pretend"));
+        }
+        self.entry.before_transaction(0)?;
+        for attempt in 0..2 {
+            let result = Transaction::new(
+                self.clone(),
+                super::transaction::Lease::Owned(self.acquire().await?),
+                super::callbacks::current(),
+                Arc::new(AtomicBool::new(false)),
+            )
+            .await;
+            match result {
+                Err(error) if attempt == 0 && super::is_lost_connection(&error) => self.disconnect(),
+                result => return result,
+            }
+        }
+        unreachable!("the second begin attempt always returns")
     }
 
     /// Run an async closure on one writer transaction. Success commits; errors roll back. No automatic retries.
@@ -241,6 +263,28 @@ impl<DB: Backend> Connection<DB> {
     /// Dynamic SQL requires SQLx's `AssertSqlSafe` after auditing it for injection vulnerabilities.
     pub fn query(&self, sql: impl sqlx::SqlSafeStr) -> Query<'static, DB> {
         Query::new(Source::Connection(self.clone()), sql)
+    }
+
+    /// Return the writer server's version string. This performs a managed query on first use.
+    ///
+    /// # Errors
+    /// Fails on acquisition, execution or version decoding errors.
+    pub async fn server_version(&self) -> Result<String>
+    where
+        for<'s> &'s mut DB::Connection: sqlx::Executor<'s, Database = DB>,
+        DB::Arguments: sqlx::IntoArguments<DB>,
+        String: for<'r> sqlx::Decode<'r, DB> + sqlx::Type<DB>,
+        usize: sqlx::ColumnIndex<DB::Row>,
+    {
+        let sql = match DB::NAME {
+            "SQLite" => "SELECT sqlite_version()",
+            _ => "SELECT version()",
+        };
+        self.query(sql)
+            .use_write_connection()
+            .scalar()
+            .await?
+            .ok_or_else(|| Error::msg(500, "Database server returned no version"))
     }
 }
 

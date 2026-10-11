@@ -38,9 +38,35 @@ This can live in the application's `src/config/database.rs`; declare it in `src/
 
 SQLite paths are resolved against `config.app.base_path`, not the current working directory. `mode=rwc` creates a missing file on first use; its parent directory must already exist. For an isolated in-memory database, use `sqlite::memory:` and set `max_connections = 1`. In-memory data lasts only while its physical connection exists; consider setting `idle_timeout` and `max_lifetime` to `None` for long-lived tests.
 
-Pool settings include `max_connections`, `acquire_timeout`, `idle_timeout` and `max_lifetime`. Debug output redacts connection URLs.
+Pool settings include `max_connections`, `acquire_timeout`, `idle_timeout` and `max_lifetime`. Debug output redacts connection URLs, native options and initialization SQL.
 
-Driver and session settings currently use SQLx's defaults and URL-supported options. Omega does not yet expose native connect-option builders or a per-physical-connection initialization hook; do not assume Laravel Classic's connector session defaults are applied.
+### Native options and session policy
+
+Use SQLx's typed builders instead of a URL when defining credentials, TLS, sockets, timeouts or driver-specific settings:
+
+```rust
+use laravel::config::database::ConnectionConfig;
+use laravel::db::sqlx::{postgres::PgConnectOptions, mysql::MySqlConnectOptions};
+
+let postgres = ConnectionConfig::postgres(
+    PgConnectOptions::new().host("primary").username("app").database("app")
+).initialize("SET TIME ZONE 'UTC'")
+ .initialize("SET search_path TO public");
+
+let mysql = ConnectionConfig::mysql(
+    MySqlConnectOptions::new().host("primary").username("app").database("app")
+        .charset("utf8mb4")
+).initialize("SET time_zone = '+00:00'");
+
+let sqlite = ConnectionConfig::new("sqlite://storage/app/database.sqlite?mode=rwc")
+    .initialize("PRAGMA foreign_keys = ON");
+```
+
+`ConnectionConfig::sqlite(SqliteConnectOptions)` also exposes journal mode, busy timeout and other SQLite settings. Native options replace the main URL, rather than merging with it. An endpoint replacement URL replaces both; endpoint host overrides retain native options and change only the host. SQLite native filenames still resolve against the application base path.
+
+`initialize` executes trusted SQL in order on **every newly opened physical connection**, including replacements after reconnect. It does not run on ordinary checkout or reset application-made session changes. Initialization failure prevents that connection from being leased; SQLx retries opening within the acquisition timeout. Use bound queries for application data; dynamic trusted initialization SQL requires `AssertSqlSafe` just like dynamic queries.
+
+Omega retains SQLx's defaults rather than silently imposing Laravel Classic's SQL modes, isolation, timezone or SQLite pragma policy. Configure those explicitly through native options and initialization SQL. These are built-in driver options, not custom connector/pool registration.
 
 ## Read and write connections
 
@@ -62,7 +88,7 @@ Routing follows the **operation**, never SQL parsing:
 
 | Operation | Destination | Modification state |
 | --- | --- | --- |
-| `select`, `select_one` | Reader, subject to overrides below | Unchanged |
+| `select`, `select_one`, `scalar`, `cursor`, result-set reads | Reader, subject to overrides below | Unchanged |
 | `statement`, `insert` | Writer | Marked before execution, even for zero rows or execution failure |
 | `update`, `delete` | Writer | Marked after success only if rows affected > 0; zero rows never clear an existing mark |
 | `unprepared` | Writer | Marked after success, including zero rows; no bindings accepted |
@@ -95,7 +121,7 @@ connection.use_write_connection_when_reading(false);
 
 Passing `false` removes only the explicit override, not sticky state or an active transaction. `has_modified_records()` inspects the current state; `set_record_modification_state(false)` explicitly clears it. Setters require application context.
 
-Multiple hosts are randomized lazily. The writer remembers its working host until reconnect; the reader remembers its host per scope. Acquisition can try another host on failure, but SQL is **never replayed** after execution begins. A configured but unavailable reader returns an error; it does not silently fall back to the writer. Getting a native pool does no physical acquisition and therefore performs no host failover.
+Multiple hosts are randomized lazily. The writer remembers its working host until reconnect; the reader remembers its host per scope. Acquisition can try another host on failure. SQL is not replayed after execution begins unless a non-streaming, non-transaction query explicitly opts into [lost-connection retry](#lost-connection-recovery). A configured but unavailable reader returns an error; it does not silently fall back to the writer. Getting a native pool does no physical acquisition and therefore performs no host failover.
 
 `max_connections` is per host pool, per application process; capacity can reach that limit on each configured host. `acquire_timeout` bounds each host acquisition, not query execution or the complete failover loop. Concurrent `join!` reads can run on separate pooled connections. A read concurrent with a write has no read-after-write guarantee: await the write first for sticky routing.
 
@@ -145,7 +171,84 @@ connection.query("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)")
 
 `select` returns native rows; `select_one` returns an optional row. `update` and `delete` return affected row counts. `insert`, `statement` and `unprepared` return the native SQLx query result. For PostgreSQL generated IDs, use `INSERT ... RETURNING id` with `use_write_connection().select_one()`.
 
-SQLx errors pass through the framework's normal error conversion and remain matchable with `error.is::<sqlx::Error>()`.
+### Scalars, streaming and multiple results
+
+```rust
+let count = connection.query("SELECT COUNT(*) FROM users").scalar::<i64>().await?;
+let nullable = connection.query("SELECT NULL").scalar::<Option<String>>().await?;
+
+use futures_util::TryStreamExt;
+let mut cursor = connection.query("SELECT * FROM users ORDER BY id").cursor();
+while let Some(row) = cursor.try_next().await? {
+    // Process a native row without collecting the complete result.
+}
+drop(cursor);
+
+let results = connection.query("CALL reporting_summary(?)")
+    .bind(2026_i32).select_result_sets().await?;
+for result in results {
+    let rows = result.rows;
+    let native_completion = result.result;
+}
+```
+
+`scalar` reads the first row and requires exactly one column. No row returns `None`; SQL NULL requires an optional decoding type and returns `Some(None)`. A cursor begins on first poll, pins its lease until completion/drop, and restores its creating application context and tracing span while polled. Transaction cursors borrow their transaction. Cursors never replay after a lost connection, including before the first row.
+
+Result sets retain every native completion group, including empty sets, affected-only groups and MySQL procedure trailing OK metadata. Use `unprepared_result_sets` for unbound batches where the driver supports them. Both are **read** operations: force the writer and explicitly mark modification state for side-effecting calls. SQLx and each server determine which statements permit multiple result sets.
+
+### Metadata, errors and escaping
+
+`connection.driver_name()` and `configuration()` inspect the handle without connecting; `server_version().await` acquires the writer. Errors carry `QueryInfo` context with connection, SQL template and binding metadata while remaining matchable with `error.is::<sqlx::Error>()`. `db::is_unique_violation(&error)` and `db::is_lost_connection(&error)` inspect native codes, not message substrings.
+
+Prefer bindings. When SQL cannot accept a parameter, `connection.escape(value)` returns a driver-specific `SqlStr` without acquisition. It supports null, booleans, numbers, Unicode text and binary bytes; rejects text NUL and nonfinite floats; and escapes values, **not identifiers**. MySQL text uses a UTF-8 hex expression independent of SQL modes; PostgreSQL explicitly escapes backslashes independent of `standard_conforming_strings`.
+
+## Query diagnostics and pretend mode
+
+```rust
+use std::time::Duration;
+
+manager.listen(|query| {
+    tracing::debug!(connection = %query.connection, sql = %query.sql, elapsed = ?query.elapsed);
+});
+manager.before_executing(|query| {
+    // Return an error to prevent acquisition and execution.
+    Ok(())
+});
+manager.when_querying_for_longer_than(Duration::from_millis(500), |query| {
+    tracing::warn!(connection = %query.connection, "Cumulative database time exceeded budget");
+});
+
+connection.enable_query_log(true);
+connection.query("SELECT ?").bind(42_i64).select().await?;
+let log = connection.query_log();
+let elapsed = connection.total_query_duration();
+connection.flush_query_log();
+connection.reset_query_duration();
+connection.rearm_query_duration_handlers();
+```
+
+Hooks can be installed on the manager or a logical connection. They are synchronous, execute outside framework locks, and can reenter framework APIs. Listeners/logs observe successful managed queries; cumulative duration excludes acquisition, and cursor timing ends at its first row or empty completion. Thresholds fire once per logical connection/scope until explicitly rearmed. Resetting duration and rearming handlers are independent, matching Laravel Classic. Log state and duration are scoped to requests/commands/application scopes; outside context they belong to the connection entry. Logging is disabled by default; enabled in-memory logs grow until flushed or their scope ends.
+
+Bindings disclose their Rust type but redact values by default. `.bind_visible(value)` explicitly opts into a Debug representation. There is no automatically interpolated SQL log. Literal SQL and backend error messages can independently contain secrets; account for this in application logging/reporting.
+
+```rust
+let log = connection.pretend(async {
+    connection.query("DELETE FROM users WHERE id = ?").bind(42_i64).delete().await?;
+    Ok(())
+}).await?;
+assert!(log[0].pretending);
+```
+
+Pretend scopes collect queries without acquisition, execution or sticky modification. Reads return empty results; writes return zero/default native results. Encoding and before-execution guards still run. `connection.without_pretending(future)` temporarily executes real queries while retaining their log entries. Scopes nest and restore on failure/cancellation, apply only to this task/logical connection, and do not cover spawned tasks or native SQLx calls. Transaction lifecycle operations are not simulated: beginning a transaction inside pretend returns an error.
+
+## Lost-connection recovery
+
+```rust
+let count = connection.query("SELECT COUNT(*) FROM users")
+    .retry_on_lost_connection().scalar::<i64>().await?;
+```
+
+The opt-in replays a complete query **once** after a classified connection loss, retiring its logical connection's pools and reacquiring lazily. Only use this for idempotent operations: even a SELECT can invoke side-effecting functions. Arguments are cloned only when requested. Transactions and cursors never replay queries; ambiguous commit outcomes are never retried. Root `BEGIN` may reconnect and retry once before the body executes. This deliberately differs from Laravel Classic's unrestricted lost-connection query replay, which can duplicate writes whose result was lost.
 
 ## Laziness and dynamic connections
 
@@ -180,7 +283,17 @@ For an ad-hoc definition without registering a name, use `manager.connect::<Sqli
 
 Disconnect/reconnect preserve scope-local modification and forced-read state; replacement/purge start a new identity with fresh state. These lifecycle methods affect shared application pools, so do not use them as per-request cleanup. Do not await `close` while holding a transaction or lease from the same connection: it waits for you to release it.
 
-`manager.set_default_connection(name)` changes the application-wide default. For request-specific tenancy, select an explicit name instead; do not change the global default per request. There is no automatic tenant-pool eviction in this first pass.
+`manager.set_default_connection(name)` changes the application-wide default. For request-specific tenancy, select an explicit name or use a scoped override instead; do not change the global default per request:
+
+```rust
+db::using_connection("tenant_42", async {
+    let tenant = db::connection::<Sqlite>()?;
+    tenant.query("SELECT 1").select().await?;
+    Ok::<_, laravel::Error>(())
+}).await?;
+```
+
+`manager.using_connection(name, future)` works without global application context too. Nested, canceled, panicked and concurrently joined overrides restore/isolate automatically. Captured contexts and framework-spawned tasks inherit; raw Tokio tasks do not. `default_connection`, sorted `connection_names`, `configuration(name)`, `supported_drivers` and `available_drivers` provide management/introspection without acquisition. Supported drivers are the framework's built-ins; available drivers reflect Cargo features. There is no automatic tenant-pool eviction in this pass.
 
 ## Transactions
 
@@ -215,7 +328,9 @@ transaction.commit().await?;
 
 Explicit `rollback().await` awaits rollback; dropping an unfinished transaction or canceling a closure queues rollback through SQLx. Inner commit releases a savepoint; only outer commit makes data durable. Rolling back a transaction or savepoint does not clear the scope's sticky modification state.
 
-If `BEGIN` or savepoint creation is interrupted, the server may have accepted it before the driver recorded its depth. Omega discards a canceled root begin's physical connection. A canceled or failed savepoint begin invalidates the whole parent transaction: further managed queries, savepoints and commit fail, callbacks are discarded, and the root lease is closed rather than reused. Discard that transaction and start a new operation instead of continuing after a timeout.
+`transaction.level()` returns its physical nesting level. `manager.before_starting_transaction` and the connection equivalent install synchronous guards receiving the connection name and current level before each begin/savepoint.
+
+If `BEGIN`, savepoint creation, commit or rollback is interrupted, the server may have accepted it before the driver recorded its depth. Omega discards a canceled root lifecycle command's physical connection. A canceled or failed savepoint lifecycle command invalidates the whole parent transaction: further managed queries, savepoints and commit fail, callbacks are discarded, and the root lease is closed rather than reused. Discard that transaction and start a new operation instead of continuing after a timeout.
 
 **Participating queries must use `transaction.query(...)`.** Queries through `connection.query(...)` run on a separate pooled connection, not the active transaction; reads still route to the writer while a transaction is active in their scope. With a pool limit of one, those separate queries wait for the transaction's lease and can time out. There are no ambient or cross-connection transactions, and unrelated concurrent tasks cannot accidentally join a transaction.
 
@@ -231,7 +346,7 @@ connection.transaction_with_attempts(3, |tx| Box::pin(async move {
 
 The number counts **total attempts**, including the first, and must be positive. The closure is `FnMut`: each attempt produces a new future. Owned captured values used by every attempt must be cloned inside that factory, before `Box::pin`. Only the outermost callback context may opt into more than one attempt; retry the whole operation rather than an inner savepoint. Independent concurrent root transactions may each retry.
 
-Retries cover PostgreSQL serialization failures/deadlocks (`40001`, `40P01`), MySQL/MariaDB deadlocks and lock wait timeouts (`1213`, `1205`), and SQLite's `BUSY` family, including extended busy codes. SQLite `LOCKED`, constraint failures, ordinary application errors and lost connections are not retried. Begin failures return directly. There is no retry backoff.
+Retries cover PostgreSQL serialization failures/deadlocks (`40001`, `40P01`), MySQL/MariaDB deadlocks and lock wait timeouts (`1213`, `1205`), and SQLite's `BUSY` and `LOCKED` families, including extended codes surfaced by the driver. SQLx can wait internally on SQLite unlock-notify instead of surfacing a lock error. Constraint failures, ordinary application errors and lost connections are not concurrency retries. Root begin may reconnect once on connection loss; other begin failures return directly. There is no retry backoff.
 
 Each failed attempt rolls back or discards an invalidated lease, discards its callbacks, and begins a new transaction. Commit-time concurrency failures may also retry the closure; a confirmed commit with a callback failure never does. InnoDB deadlocks invalidate the entire physical transaction, including its savepoints: Omega preserves the original deadlock, skips stale savepoint rollback commands and discards that lease. Further Omega queries and commit reject an invalidated transaction, even if application code caught the original query error.
 
@@ -277,23 +392,40 @@ Callbacks run after confirmed SQL commit and after releasing the writer lease an
 
 `task::spawn`, `task::spawn_blocking` and explicitly captured `Context` scopes inherit the callback frame. Raw `tokio::spawn` does not. **Await transaction-dependent spawned work before returning from the transaction.** A released inherited frame forwards new registrations to its pending parent. After final commit, registrations run immediately; an aborted frame rejects them. A child transaction still pending when its parent finishes loses its callbacks; committing that child later reports `AfterCommitError` after its own SQL commit. An independent connection inside a callback scope is not a distributed transaction: its data may commit before the parent and cannot be undone by the parent's rollback.
 
-After-commit callbacks are in-memory coordination, not durable delivery. Use a future transactional outbox/queue for reliable delivery across process failure. Asynchronous after-rollback callbacks are not implemented; an async closure cannot be reliably awaited during drop/cancellation.
+After-commit callbacks are in-memory coordination, not durable delivery. Use a future transactional outbox/queue for reliable delivery across process failure.
+
+### After-rollback work
+
+```rust
+connection.transaction(|tx| Box::pin(async move {
+    db::after_rollback(|| async {
+        tracing::info!("Transaction rolled back");
+        Ok(())
+    }).await?;
+    tx.query("INSERT INTO orders (id) VALUES (?)").bind(42_i64).insert().await?;
+    Ok(())
+})).await?;
+```
+
+Global registration uses the same owned callback context as `after_commit`, and is a no-op without an active transaction. Direct `tx.after_rollback(callback)?` registration is synchronous. Awaited rollback drains deepest children first and FIFO within each frame. Savepoint release retains rollback callbacks until the callback ancestor finishes; partial rollback runs only that branch. Successful root commit discards them. Failed retry attempts await rollback callbacks; failed-attempt commit callbacks are discarded.
+
+Known commit SQL failures roll back and drain rollback work before returning the error. Attempting to commit a known-aborted PostgreSQL scope also awaits rollback and its callbacks. A deferred rollback failure returns `AfterRollbackError`, distinct from the original SQL failure and never a reason to retry database work. Lost/unknown commit outcomes, dropped transactions and cancellation discard callbacks: async work cannot safely be awaited from Rust Drop. After-rollback is not a durable compensation mechanism or proof that a separately committed connection was undone.
 
 ### Live-driver regression tests
 
-Four opt-in tests exercise a PostgreSQL commit-time serialization failure, caught PostgreSQL statement errors with savepoint recovery, canceled begin/savepoint acknowledgment, and a real InnoDB deadlock inside a savepoint. Set `OMEGA_TEST_POSTGRES_URL` and `OMEGA_TEST_MYSQL_URL` to **dedicated disposable databases**, then run:
+Opt-in tests exercise PostgreSQL commit failures, savepoint recovery and interrupted lifecycle acknowledgment, lost-connection policies, driver/session/literal behavior, MariaDB stored-procedure result groups and a real InnoDB deadlock. Set `OMEGA_TEST_POSTGRES_URL` and `OMEGA_TEST_MYSQL_URL` to **dedicated disposable databases**, then run:
 
 ```sh
-cargo test --all-features --test integration database:: -- --include-ignored
+cargo test --all-features --test integration database -- --include-ignored
 ```
 
-These tests create and replace `omega_retry_*`, `omega_aborted_records` and `omega_canceled_records` fixtures. The cancellation test uses a local protocol proxy and requires a PostgreSQL endpoint accepting non-TLS TCP connections. Never point these tests at application or production databases. Ordinary database tests require no external server.
+These tests create and replace `omega_*` tables, functions and procedures. Cancellation tests use a local protocol proxy and require a PostgreSQL endpoint accepting non-TLS TCP connections. Never point these tests at application or production databases. Ordinary database tests require no external server.
 
 ## Native SQLx access
 
 `connection.pool().await?` returns a cheap clone of the writer `Pool<DB>`; `read_pool().await?` returns the pool selected by the current scope's read policy. Both remain physically lazy. Native queries use `&pool`, and `connection.acquire().await?` checks out a writer connection. Transactions expose their native physical connection through `&mut *transaction`.
 
-Native access supports SQLx's `query_as`, streaming, `raw_sql` and backend-specific operations, but bypasses Omega's modification tracking and acquisition failover. Call `set_record_modification_state(true)` after a native write when sticky routing is needed.
+Native access supports SQLx's `query_as`, streaming, `raw_sql` and backend-specific operations, but bypasses Omega's modification tracking, diagnostics, pretend, replay policy and acquisition failover. Call `set_record_modification_state(true)` after a native write when sticky routing is needed.
 
 Native queries also bypass transaction failure tracking. Propagate their errors out of the transaction helper; do not swallow native database errors and continue. SQL transaction-control statements, including through `query`, and native `Connection::begin` on `&mut *tx` bypass Omega's callback ownership: use Omega transactions/savepoints whenever after-commit behavior is required.
 

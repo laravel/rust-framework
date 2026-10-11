@@ -54,7 +54,7 @@ impl PostgresProxy {
                                             let mut body = vec![0; length as usize - 4];
                                             server_read.read_exact(&mut body).await?;
                                             if header[0] == b'C'
-                                                && matches!(body.as_slice(), b"BEGIN\0" | b"SAVEPOINT\0")
+                                                && matches!(body.as_slice(), b"BEGIN\0" | b"SAVEPOINT\0" | b"COMMIT\0" | b"RELEASE\0" | b"ROLLBACK\0")
                                                 && pause_next.swap(false, Ordering::AcqRel)
                                             {
                                                 // The server accepted the command; hold its acknowledgment until cancellation...

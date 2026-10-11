@@ -392,7 +392,7 @@ Read/write operation routing, sticky reads, zero-row update behavior and sticky 
 | Sticky and forced-write flags live on a mutable connection object | Flags are scoped to one request, command or application scope, keyed by logical connection identity; shared pools never leak them between requests |
 | Queries through a connection automatically join its active transaction | Participating queries explicitly borrow `Transaction`; independent pool queries never join it, though reads route to the writer while a transaction is active in their scope |
 | `statement` marks modified after PDO preparation/binding, before execution | SQLx combines server preparation and execution; Omega marks after acquisition/value encoding, before that combined operation, so a server preparation failure can conservatively enable sticky reads too |
-| Lost-connection handling may replay a query, including a write | Failover occurs only during acquisition; SQL is never replayed automatically after execution starts, avoiding duplicate ambiguous writes |
+| Lost-connection handling may replay a query, including a write | Acquisition can fail over; `.retry_on_lost_connection()` explicitly permits one replay of an idempotent non-streaming query outside transactions. Root begin can reconnect once; ambiguous commits never replay |
 | `purge` disconnects the cached connection object | Purge gives future lookups a new identity; already held handles and transactions stay usable. Disconnect/reconnect retire pools on the existing identity without canceling checked-out transactions |
 | A cached PDO holds one successful read/write host | A writer pool group caches its working host; reader host selection is cached per scope. Capacity and acquisition timeout apply per host pool |
 | `name::read` aliases can also send writes and transactions to a replica | Names are literal; use explicit query writer overrides or native pool access. Omega's normal writes and transactions always use the writer |
@@ -402,6 +402,10 @@ Read/write operation routing, sticky reads, zero-row update behavior and sticky 
 | After-commit registration targets the manager's last pending transaction | `db::after_commit` targets a task-local, transaction-owned callback frame; concurrent branches never borrow another branch's ownership. Manual transactions use `tx.scope` or direct `tx.after_commit` registration |
 | Callback exceptions propagate after commit | Deferred failures return a distinct `AfterCommitError`; data is already committed and the database transaction is never retried |
 | PDO connection state follows transaction depth | Omega retains the physical pool lease and uses SQLx's transaction manager; an InnoDB deadlock invalidates all savepoints and discards that lease instead of masking the deadlock with stale savepoint cleanup errors |
+| Connector policy applies Laravel session defaults | Native SQLx builders and ordered `initialize` SQL expose session policy on every new physical connection; SQLx defaults remain unless explicitly configured |
+| Query logs include values and can interpolate raw SQL | Values are redacted unless explicitly bound with `bind_visible`; logs retain SQL templates, not interpolated SQL. State is scope-local and timing excludes pool acquisition |
+| Pretend mode skips queries and transaction commands | Task-local pretend skips managed queries, but rejects transaction begin rather than simulating transaction depth; native calls and spawned tasks are outside pretend |
+| Rollback callbacks run synchronously during rollback | Async `after_rollback` callbacks run on awaited rollback, including failed retry attempts; drop/cancellation/unknown commit outcomes discard them. Callback failures return `AfterRollbackError` |
 
 <a name="differs-routing"></a>
 ### Routing and URLs

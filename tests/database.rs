@@ -13,8 +13,7 @@ use laravel::db::{
 use laravel::testing::{MakesConsoleRequests, MakesHttpRequests};
 
 #[cfg(feature = "database-postgres")]
-#[path = "fixtures/postgres_proxy.rs"]
-mod postgres_proxy;
+use super::postgres_proxy;
 
 fn memory() -> ConnectionConfig {
     let mut config = ConnectionConfig::new("sqlite::memory:");
@@ -943,6 +942,8 @@ async fn postgres_canceled_begin_discards_the_lease_and_canceled_savepoint_inval
 #[tokio::test]
 #[ignore = "requires OMEGA_TEST_POSTGRES_URL pointing to a disposable database"]
 async fn postgres_caught_statement_error_cannot_commit_or_dispatch_callbacks() -> laravel::Result<()> {
+    use std::sync::atomic::AtomicBool;
+
     use laravel::db::sqlx::Postgres;
     let manager = application().resolve::<DatabaseManager>().await;
     let connection = manager.connect::<Postgres>(ConnectionConfig::new(std::env::var("OMEGA_TEST_POSTGRES_URL")?))?;
@@ -961,6 +962,14 @@ async fn postgres_caught_statement_error_cannot_commit_or_dispatch_callbacks() -
         Ok(())
     })
     .await?;
+    let rolled_back = Arc::new(AtomicBool::new(false));
+    tx.after_rollback({
+        let rolled_back = Arc::clone(&rolled_back);
+        move || async move {
+            rolled_back.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+    })?;
     assert!(
         tx.query("INSERT INTO omega_aborted_records VALUES (1)")
             .insert()
@@ -968,6 +977,7 @@ async fn postgres_caught_statement_error_cannot_commit_or_dispatch_callbacks() -
             .is_err()
     );
     assert!(tx.commit().await.is_err());
+    assert!(rolled_back.load(Ordering::SeqCst));
     assert!(records.lock().unwrap().is_empty());
     assert!(
         connection

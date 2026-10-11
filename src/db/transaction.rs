@@ -81,6 +81,11 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
         )
     }
 
+    /// Current physical nesting level: one for a root, two or more for savepoints.
+    pub fn level(&self) -> usize {
+        DB::TransactionManager::get_transaction_depth(&self.inner)
+    }
+
     /// Create a nested savepoint on this writer. Its commit releases the savepoint, not the outer transaction.
     /// Canceling its creation invalidates the parent transaction; discard it instead of continuing.
     ///
@@ -88,6 +93,7 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
     /// Fails when the database cannot establish the savepoint.
     pub async fn begin(&mut self) -> Result<Transaction<'_, DB>> {
         self.inner.ensure_valid()?;
+        self.connection.entry.before_transaction(self.level())?;
         let invalidated = Arc::clone(&self.inner.invalidated);
         Transaction::new(
             self.connection.clone(),
@@ -149,14 +155,46 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
         callbacks::register(Some(Arc::clone(&self.callbacks.frame)), callback).await
     }
 
+    /// Register async work for awaited rollback, including rollback of an ancestor after savepoint release.
+    /// Successful root commit and drop/cancellation discard the callback.
+    ///
+    /// # Errors
+    /// Rejects registration through an aborted transaction context.
+    pub fn after_rollback<F, Fut>(&self, callback: F) -> Result<()>
+    where
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: Future<Output = Result<()>> + Send + 'static,
+    {
+        callbacks::register_rollback(Some(Arc::clone(&self.callbacks.frame)), callback)
+    }
+
     /// Commit the transaction or release a savepoint. Modification state remains set after completion.
     ///
     /// # Errors
     /// Fails when the database cannot commit or release the savepoint. An `AfterCommitError`
     /// means the commit succeeded but deferred work failed; do not retry the transaction.
     pub async fn commit(mut self) -> Result<()> {
-        self.inner.ensure_valid()?;
-        DB::TransactionManager::commit(&mut self.inner).await?;
+        if let Err(error) = self.inner.ensure_valid() {
+            if !self.inner.invalidated.load(Ordering::Acquire) {
+                self.rollback().await?;
+            }
+            return Err(error);
+        }
+        // Interrupted lifecycle commands leave the entire physical transaction's state uncertain...
+        self.inner.invalidated.store(true, Ordering::Release);
+        if let Err(error) = DB::TransactionManager::commit(&mut self.inner).await {
+            let error = Error::from(error);
+            if !super::is_lost_connection(&error)
+                && error
+                    .downcast_ref::<sqlx::Error>()
+                    .is_some_and(|error| error.as_database_error().is_some())
+            {
+                self.inner.invalidated.store(false, Ordering::Release);
+                self.rollback_after_error(&error).await?;
+            }
+            return Err(error);
+        }
+        self.inner.invalidated.store(false, Ordering::Release);
         self.inner.open = false;
         drop(self.inner);
         drop(self.active);
@@ -169,16 +207,18 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
     /// Fails when the database cannot roll back.
     pub async fn rollback(mut self) -> Result<()> {
         if !self.inner.invalidated.load(Ordering::Acquire) {
+            self.inner.invalidated.store(true, Ordering::Release);
             DB::TransactionManager::rollback(&mut self.inner).await?;
+            self.inner.invalidated.store(false, Ordering::Release);
         }
         self.inner.open = false;
         drop(self.inner);
         drop(self.active);
-        Ok(())
+        self.callbacks.rollback().await
     }
 
     pub(super) async fn rollback_after_error(self, error: &Error) -> Result<()> {
-        if DB::invalidates_transaction(error) {
+        if DB::invalidates_transaction(error) || super::is_lost_connection(error) {
             self.inner.invalidated.store(true, Ordering::Release);
         }
         self.rollback().await

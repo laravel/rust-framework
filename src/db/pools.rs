@@ -85,6 +85,7 @@ impl Group {
                 let mut config = entry.config.clone();
                 if let Some(url) = endpoint.and_then(|endpoint| endpoint.url.as_ref()) {
                     config.url = url.clone();
+                    config.native_options = None;
                 }
                 if !DB::accepts(&config.url) {
                     return Err(Error::msg(
@@ -107,12 +108,17 @@ impl Group {
                     .into_iter()
                     .map(|host| {
                         let options = DB::options(&config, &entry.base_path, host)?;
+                        let statements = Arc::new(config.init_sql.clone());
                         Ok(PoolOptions::<DB>::new()
                             .max_connections(config.max_connections)
                             .min_connections(0)
                             .acquire_timeout(config.acquire_timeout)
                             .idle_timeout(config.idle_timeout)
                             .max_lifetime(config.max_lifetime)
+                            .after_connect(move |connection, _| {
+                                let statements = statements.clone();
+                                Box::pin(async move { DB::initialize(connection, &statements).await })
+                            })
                             .connect_lazy_with(options))
                     })
                     .collect::<Result<Vec<_>>>()?;

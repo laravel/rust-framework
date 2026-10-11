@@ -16,7 +16,11 @@
 mod backend;
 pub(crate) mod callbacks;
 mod connection;
+pub(crate) mod defaults;
+mod diagnostics;
+mod literal;
 mod pools;
+mod pretend;
 mod query;
 pub(crate) mod routing;
 mod transaction;
@@ -32,13 +36,16 @@ use crate::container::{Inject, Registrar};
 use crate::foundation::ServiceProvider;
 use crate::{Error, Result};
 
+use self::diagnostics::{Diagnostics, Observation};
 use self::pools::Pools;
 use self::routing::RoutingState;
 
 pub use self::backend::Backend;
-pub use self::callbacks::{AfterCommitError, after_commit};
+pub use self::callbacks::{AfterCommitError, AfterRollbackError, after_commit, after_rollback};
 pub use self::connection::Connection;
-pub use self::query::Query;
+pub use self::diagnostics::{Binding, QueryInfo, is_lost_connection, is_unique_violation};
+pub use self::literal::Literal;
+pub use self::query::{Query, ResultSet};
 pub use self::transaction::Transaction;
 /// SQLx, re-exported so applications use the framework's driver and value types.
 pub use sqlx;
@@ -49,10 +56,18 @@ struct Entry {
     config: ConnectionConfig,
     base_path: PathBuf,
     pools: Mutex<Arc<Pools>>,
+    diagnostics: Arc<Diagnostics>,
+    global_diagnostics: Arc<Diagnostics>,
+    fallback_observation: Arc<Observation>,
 }
 
 impl Entry {
-    fn new(name: String, config: ConnectionConfig, base_path: PathBuf) -> Arc<Self> {
+    fn new(
+        name: String,
+        config: ConnectionConfig,
+        base_path: PathBuf,
+        global_diagnostics: Arc<Diagnostics>,
+    ) -> Arc<Self> {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
         Arc::new(Self {
@@ -61,6 +76,9 @@ impl Entry {
             config,
             base_path,
             pools: Mutex::new(Arc::new(Pools::default())),
+            diagnostics: Arc::default(),
+            global_diagnostics,
+            fallback_observation: Arc::default(),
         })
     }
 
@@ -90,6 +108,7 @@ struct Registry {
 pub struct DatabaseManager {
     base_path: PathBuf,
     registry: Mutex<Registry>,
+    diagnostics: Arc<Diagnostics>,
 }
 
 impl DatabaseManager {
@@ -97,6 +116,7 @@ impl DatabaseManager {
     pub fn new(config: &DatabaseConfig, base_path: impl Into<PathBuf>) -> Self {
         let manager = Self {
             base_path: base_path.into(),
+            diagnostics: Arc::default(),
             registry: Mutex::new(Registry {
                 default: config.default.clone(),
                 connections: BTreeMap::new(),
@@ -113,7 +133,12 @@ impl DatabaseManager {
     /// This is safe in provider boot hooks, `booted` callbacks, and during requests.
     pub fn add_connection(&self, name: impl Into<String>, config: ConnectionConfig) {
         let name = name.into();
-        let entry = Entry::new(name.clone(), config, self.base_path.clone());
+        let entry = Entry::new(
+            name.clone(),
+            config,
+            self.base_path.clone(),
+            Arc::clone(&self.diagnostics),
+        );
         let old = self
             .registry
             .lock()
@@ -129,17 +154,107 @@ impl DatabaseManager {
         self.registry.lock().unwrap_or_else(PoisonError::into_inner).default = name;
     }
 
+    /// Return the effective default name, including this task's scoped override.
+    ///
+    /// ```no_run
+    /// # async fn example() {
+    /// let name = laravel::db::manager().default_connection();
+    /// # }
+    /// ```
+    pub fn default_connection(&self) -> String {
+        defaults::name(&self.diagnostics).unwrap_or_else(|| {
+            self.registry
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .default
+                .clone()
+        })
+    }
+
+    /// Return registered names in sorted order, including definitions never opened.
+    ///
+    /// ```no_run
+    /// # async fn example() {
+    /// let names = laravel::db::manager().connection_names();
+    /// # }
+    /// ```
+    pub fn connection_names(&self) -> Vec<String> {
+        self.registry
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .connections
+            .keys()
+            .cloned()
+            .collect()
+    }
+
+    /// Return a copy of a named definition without parsing URLs or opening pools.
+    /// Mutating the copy does not change the registered definition.
+    ///
+    /// # Errors
+    /// Fails when the name is undefined.
+    ///
+    /// ```no_run
+    /// # async fn example() -> laravel::Result<()> {
+    /// let config = laravel::db::manager().configuration("reporting")?;
+    /// # Ok(()) }
+    /// ```
+    pub fn configuration(&self, name: &str) -> Result<ConnectionConfig> {
+        Ok(self.entry(name)?.config.clone())
+    }
+
+    /// Return the drivers supported by the framework, independently of Cargo features.
+    ///
+    /// ```no_run
+    /// # async fn example() {
+    /// assert_eq!(laravel::db::manager().supported_drivers(), ["sqlite", "mysql", "postgres"]);
+    /// # }
+    /// ```
+    pub fn supported_drivers(&self) -> Vec<&'static str> {
+        vec!["sqlite", "mysql", "postgres"]
+    }
+
+    /// Return supported drivers enabled by this build's Cargo features.
+    ///
+    /// ```no_run
+    /// # async fn example() {
+    /// let drivers = laravel::db::manager().available_drivers();
+    /// # }
+    /// ```
+    pub fn available_drivers(&self) -> Vec<&'static str> {
+        vec![
+            #[cfg(feature = "database-sqlite")]
+            "sqlite",
+            #[cfg(feature = "database-mysql")]
+            "mysql",
+            #[cfg(feature = "database-postgres")]
+            "postgres",
+        ]
+    }
+
+    /// Run a future with a task-local default for this manager, without changing its shared default.
+    /// Nested scopes restore the previous name even on panic or cancellation. Concurrent futures
+    /// are isolated. Captured contexts and framework-spawned tasks inherit the override; raw Tokio
+    /// tasks and fresh application scopes do not. Names are resolved lazily by connection lookup.
+    ///
+    /// ```no_run
+    /// # async fn example() -> laravel::Result<()> {
+    /// let manager = laravel::db::manager();
+    /// manager.using_connection("reporting", async {
+    ///     assert_eq!(laravel::db::manager().default_connection(), "reporting");
+    /// }).await;
+    /// # Ok(()) }
+    /// ```
+    pub async fn using_connection<F: Future>(&self, name: impl Into<String>, future: F) -> F::Output {
+        defaults::using(Arc::clone(&self.diagnostics), name.into(), future).await
+    }
+
     /// Get the default connection without opening it.
     ///
     /// # Errors
     /// Fails when the default name is undefined or its URL uses another backend.
     pub fn connection<DB: Backend>(&self) -> Result<Connection<DB>> {
-        let name = self
-            .registry
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .default
-            .clone();
+        let name = self.default_connection();
         self.named(&name)
     }
 
@@ -168,7 +283,12 @@ impl DatabaseManager {
     /// # Errors
     /// Fails when the URL uses another backend.
     pub fn connect<DB: Backend>(&self, config: ConnectionConfig) -> Result<Connection<DB>> {
-        Connection::new(Entry::new("on-demand".into(), config, self.base_path.clone()))
+        Connection::new(Entry::new(
+            "on-demand".into(),
+            config,
+            self.base_path.clone(),
+            Arc::clone(&self.diagnostics),
+        ))
     }
 
     /// Retire both pools. Existing logical handles reconnect lazily; checked-out transactions may finish.
@@ -194,7 +314,12 @@ impl DatabaseManager {
         let old = {
             let mut registry = self.registry.lock().unwrap_or_else(PoisonError::into_inner);
             registry.connections.get_mut(name).map(|entry| {
-                let fresh = Entry::new(entry.name.clone(), entry.config.clone(), entry.base_path.clone());
+                let fresh = Entry::new(
+                    entry.name.clone(),
+                    entry.config.clone(),
+                    entry.base_path.clone(),
+                    Arc::clone(&self.diagnostics),
+                );
                 std::mem::replace(entry, fresh)
             })
         };
@@ -258,6 +383,23 @@ pub fn connection<DB: Backend>() -> Result<Connection<DB>> {
 #[track_caller]
 pub fn named<DB: Backend>(name: &str) -> Result<Connection<DB>> {
     manager().named(name)
+}
+
+/// Run a future with a task-local default connection in the application context.
+/// See [`DatabaseManager::using_connection`] for inheritance and restoration behavior.
+///
+/// # Panics
+/// Panics outside an application context or when the manager is not registered.
+///
+/// ```no_run
+/// # async fn example() {
+/// laravel::db::using_connection("reporting", async {
+///     assert_eq!(laravel::db::manager().default_connection(), "reporting");
+/// }).await;
+/// # }
+/// ```
+pub async fn using_connection<F: Future>(name: impl Into<String>, future: F) -> F::Output {
+    manager().using_connection(name, future).await
 }
 
 pub(crate) struct DatabaseServiceProvider;

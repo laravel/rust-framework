@@ -1,14 +1,18 @@
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
+use futures_util::TryStreamExt;
+use futures_util::future::BoxFuture;
+use futures_util::stream::BoxStream;
 use sqlx::pool::PoolConnection;
-use sqlx::{Arguments, Encode, Execute, Executor, Type};
+use sqlx::{ColumnIndex, Decode, Either, Encode, Execute, Executor, Row, Type};
 
 use crate::Result;
 
 use super::routing::RoutingState;
-use super::{Backend, Connection, Entry};
+use super::{Backend, Binding, Connection, Entry, QueryInfo};
 
 pub(super) enum Source<'c, DB: Backend> {
     Connection(Connection<DB>),
@@ -26,11 +30,11 @@ enum Session<'c, DB: Backend> {
 }
 
 impl<DB: Backend> Session<'_, DB> {
-    fn finish<T>(&self, result: sqlx::Result<T>) -> Result<T> {
+    fn finish<T>(&self, result: sqlx::Result<T>, info: &QueryInfo) -> Result<T> {
         result.map_err(|error| {
-            let error = crate::Error::from(error);
+            let error = crate::Error::from(anyhow::Error::new(error).context(info.clone()));
             if let Self::Transaction(_, invalidated, failed) = self {
-                if DB::invalidates_transaction(&error) {
+                if DB::invalidates_transaction(&error) || super::is_lost_connection(&error) {
                     invalidated.store(true, Ordering::Release);
                 }
                 if DB::aborts_transaction_scope(&error) {
@@ -63,6 +67,13 @@ impl<DB: Backend> DerefMut for Session<'_, DB> {
 }
 
 impl<'c, DB: Backend> Source<'c, DB> {
+    fn entry(&self) -> Arc<Entry> {
+        match self {
+            Self::Connection(connection) => Arc::clone(&connection.entry),
+            Self::Transaction { entry, .. } => Arc::clone(entry),
+        }
+    }
+
     async fn acquire(self, read: bool, force_write: bool) -> Result<(Session<'c, DB>, Option<Arc<RoutingState>>)> {
         match self {
             Self::Connection(connection) => {
@@ -103,21 +114,50 @@ impl<'c, DB: Backend> Source<'c, DB> {
 pub struct Query<'c, DB: Backend> {
     source: Source<'c, DB>,
     query: sqlx::query::Query<'static, DB, DB::Arguments>,
+    sql: sqlx::SqlStr,
     force_write: bool,
+    bindings: Vec<Binding>,
+    replay: bool,
 }
 
 impl<'c, DB: Backend> Query<'c, DB> {
     pub(super) fn new(source: Source<'c, DB>, sql: impl sqlx::SqlSafeStr) -> Self {
+        let sql = sql.into_sql_str();
         Self {
             source,
-            query: sqlx::query(sql),
+            query: sqlx::query(sql.clone()),
+            sql,
             force_write: false,
+            bindings: Vec::new(),
+            replay: false,
         }
     }
 
     /// Bind a value using SQLx's native encoders. Never interpolate user input into SQL.
     pub fn bind<'t, T: Encode<'t, DB> + Type<DB>>(mut self, value: T) -> Self {
+        self.bindings.push(Binding {
+            type_name: std::any::type_name::<T>(),
+            value: None,
+        });
         self.query = self.query.bind(value);
+        self
+    }
+
+    /// Explicitly disclose a binding's Debug representation in diagnostics. Never use for secrets.
+    pub fn bind_visible<'t, T: Encode<'t, DB> + Type<DB> + std::fmt::Debug>(mut self, value: T) -> Self {
+        self.bindings.push(Binding {
+            type_name: std::any::type_name::<T>(),
+            value: Some(format!("{value:?}")),
+        });
+        self.query = self.query.bind(value);
+        self
+    }
+
+    /// Replay this complete non-streaming query once after a classified lost connection.
+    /// Only use for idempotent operations: a disconnected server may already have applied the first attempt.
+    /// Transactions and cursors never replay, even when this option is requested.
+    pub fn retry_on_lost_connection(mut self) -> Self {
+        self.replay = true;
         self
     }
 
@@ -127,11 +167,38 @@ impl<'c, DB: Backend> Query<'c, DB> {
         self.force_write = true;
         self
     }
+
+    fn info(&self, read: bool) -> QueryInfo {
+        let entry = self.source.entry();
+        QueryInfo {
+            connection: entry.name.clone(),
+            driver: DB::NAME,
+            sql: self.sql.as_str().to_owned(),
+            bindings: self.bindings.clone(),
+            read,
+            elapsed: Duration::ZERO,
+            pretending: false,
+        }
+    }
 }
 
-impl<DB: Backend> Query<'_, DB>
+enum Modification<T> {
+    None,
+    Before,
+    After(fn(&T) -> bool),
+}
+
+/// One native completion group, including empty groups and affected-only completions.
+pub struct ResultSet<DB: Backend> {
+    /// Rows preceding this completion.
+    pub rows: Vec<DB::Row>,
+    /// Native completion metadata, including affected rows and driver-specific insert IDs.
+    pub result: DB::QueryResult,
+}
+
+impl<'c, DB: Backend> Query<'c, DB>
 where
-    for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
+    for<'s> &'s mut DB::Connection: Executor<'s, Database = DB>,
     DB::Arguments: sqlx::IntoArguments<DB>,
 {
     /// Fetch all rows using the reader unless this scope or query requires the writer.
@@ -140,9 +207,10 @@ where
     /// # Errors
     /// Fails on connection, binding, or SQL execution errors.
     pub async fn select(self) -> Result<Vec<DB::Row>> {
-        let (mut session, _) = self.source.acquire(true, self.force_write).await?;
-        let result = self.query.fetch_all(&mut *session).await;
-        session.finish(result)
+        self.run(true, Modification::None, Vec::new(), |connection, query| {
+            Box::pin(query.fetch_all(connection))
+        })
+        .await
     }
 
     /// Fetch an optional row using the same routing as `select`.
@@ -150,9 +218,71 @@ where
     /// # Errors
     /// Fails on connection, binding, or SQL execution errors.
     pub async fn select_one(self) -> Result<Option<DB::Row>> {
-        let (mut session, _) = self.source.acquire(true, self.force_write).await?;
-        let result = self.query.fetch_optional(&mut *session).await;
-        session.finish(result)
+        self.run(true, Modification::None, None, |connection, query| {
+            Box::pin(query.fetch_optional(connection))
+        })
+        .await
+    }
+
+    /// Fetch the first row's only column, or `None` for no rows. SQL NULL requires an optional value type.
+    ///
+    /// ```no_run
+    /// # #[cfg(feature = "database-sqlite")]
+    /// # async fn example(connection: laravel::db::Connection<laravel::db::sqlx::Sqlite>) -> laravel::Result<()> {
+    /// let count = connection.query("SELECT COUNT(*) FROM users").scalar::<i64>().await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    /// Fails on execution/decoding errors or when the first row contains more than one column.
+    pub async fn scalar<T>(self) -> Result<Option<T>>
+    where
+        T: for<'r> Decode<'r, DB> + Type<DB>,
+        usize: ColumnIndex<DB::Row>,
+    {
+        self.select_one()
+            .await?
+            .map(|row| {
+                if row.columns().len() != 1 {
+                    return Err(crate::Error::msg(
+                        500,
+                        "A scalar database query must return exactly one column",
+                    ));
+                }
+                row.try_get(0).map_err(Into::into)
+            })
+            .transpose()
+    }
+
+    /// Collect every native result completion from a prepared query (including stored procedures).
+    /// Empty result sets, affected-only groups and a procedure's final completion are retained.
+    /// Use `use_write_connection` for calls with side effects; this read operation does not mark modified.
+    ///
+    /// # Errors
+    /// Fails on acquisition, bindings or query execution errors.
+    pub async fn select_result_sets(self) -> Result<Vec<ResultSet<DB>>> {
+        self.run(true, Modification::None, Vec::new(), |connection, query| {
+            Box::pin(collect_sets(connection.fetch_many(query)))
+        })
+        .await
+    }
+
+    /// Collect native result groups from unprepared SQL, supporting batches where the driver permits them.
+    /// Bindings are rejected. Routing/modification semantics match `select_result_sets`.
+    ///
+    /// # Errors
+    /// Fails on bindings, acquisition or execution errors.
+    pub async fn unprepared_result_sets(self) -> Result<Vec<ResultSet<DB>>> {
+        if !self.bindings.is_empty() {
+            return Err(crate::Error::msg(
+                500,
+                "Unprepared database statements do not accept bindings",
+            ));
+        }
+        self.run(true, Modification::None, Vec::new(), |connection, query| {
+            Box::pin(collect_sets(sqlx::raw_sql(query.sql()).fetch_many(connection)))
+        })
+        .await
     }
 
     /// Execute on the writer and return the native result. Marks modified before execution,
@@ -161,38 +291,34 @@ where
     /// # Errors
     /// Fails on connection, binding, or SQL execution errors.
     pub async fn statement(self) -> Result<DB::QueryResult> {
-        let (mut session, state) = self.source.acquire(false, true).await?;
-        let mut query = self.query;
-        let arguments = query.take_arguments().map_err(sqlx::Error::Encode)?.unwrap_or_default();
-        let sql = query.sql();
-        if let Some(state) = state {
-            state.mark_modified(true);
-        }
-        let result = sqlx::query_with::<DB, _>(sql, arguments).execute(&mut *session).await;
-        session.finish(result)
+        self.run(
+            false,
+            Modification::Before,
+            DB::QueryResult::default(),
+            |connection, query| Box::pin(query.execute(connection)),
+        )
+        .await
     }
 
     /// Execute unprepared SQL on the writer, including multiple statements where the backend permits them.
     /// Bindings are not accepted. Successful execution marks modified even when no rows are affected.
     ///
     /// # Errors
-    /// Fails on bindings, connection, or SQL execution errors. Never retries SQL after execution begins.
+    /// Fails on bindings, connection, or SQL execution errors.
     pub async fn unprepared(self) -> Result<DB::QueryResult> {
-        let mut query = self.query;
-        let arguments = query.take_arguments().map_err(sqlx::Error::Encode)?;
-        if arguments.is_some_and(|arguments| arguments.len() != 0) {
+        if !self.bindings.is_empty() {
             return Err(crate::Error::msg(
                 500,
                 "Unprepared database statements do not accept bindings",
             ));
         }
-        let (mut session, state) = self.source.acquire(false, true).await?;
-        let result = sqlx::raw_sql(query.sql()).execute(&mut *session).await;
-        let result = session.finish(result)?;
-        if let Some(state) = state {
-            state.mark_modified(true);
-        }
-        Ok(result)
+        self.run(
+            false,
+            Modification::After(|_| true),
+            DB::QueryResult::default(),
+            |connection, query| Box::pin(sqlx::raw_sql(query.sql()).execute(connection)),
+        )
+        .await
     }
 
     /// Execute an insert with statement-style routing and modification bookkeeping.
@@ -208,14 +334,15 @@ where
     /// # Errors
     /// Fails on connection, binding, or SQL execution errors.
     pub async fn update(self) -> Result<u64> {
-        let (mut session, state) = self.source.acquire(false, true).await?;
-        let result = self.query.execute(&mut *session).await;
-        let result = session.finish(result)?;
-        let count = DB::rows_affected(&result);
-        if let Some(state) = state {
-            state.mark_modified(count > 0);
-        }
-        Ok(count)
+        self.run(
+            false,
+            Modification::After(|count| *count > 0),
+            0,
+            |connection, query| {
+                Box::pin(async move { query.execute(connection).await.map(|result| DB::rows_affected(&result)) })
+            },
+        )
+        .await
     }
 
     /// Execute a delete with affected-row-style routing and modification bookkeeping.
@@ -225,4 +352,150 @@ where
     pub async fn delete(self) -> Result<u64> {
         self.update().await
     }
+
+    async fn run<T: Send>(
+        self,
+        read: bool,
+        modification: Modification<T>,
+        empty: T,
+        execute: impl for<'s> Fn(
+            &'s mut DB::Connection,
+            sqlx::query::Query<'static, DB, DB::Arguments>,
+        ) -> BoxFuture<'s, sqlx::Result<T>>,
+    ) -> Result<T> {
+        let entry = self.source.entry();
+        let mut info = self.info(read);
+        entry.before_query(&info)?;
+        let mut query = self.query;
+        let arguments = query
+            .take_arguments()
+            .map_err(|error| crate::Error::from(anyhow::Error::new(sqlx::Error::Encode(error)).context(info.clone())))?
+            .unwrap_or_default();
+        let sql = query.sql();
+        if super::pretend::active(entry.id) {
+            info.pretending = true;
+            super::pretend::record(entry.id, &info);
+            entry.record_query(&info);
+            return Ok(empty);
+        }
+        let reconnect = match &self.source {
+            Source::Connection(connection) if self.replay => Some(connection.clone()),
+            _ => None,
+        };
+        let retry_arguments = reconnect.as_ref().map(|_| DB::clone_arguments(&arguments));
+        let (mut session, state) = self.source.acquire(read, self.force_write).await?;
+        if matches!(modification, Modification::Before)
+            && let Some(state) = &state
+        {
+            state.mark_modified(true);
+        }
+        let started = Instant::now();
+        let result = execute(&mut session, sqlx::query_with(sql.clone(), arguments)).await;
+        info.elapsed = started.elapsed();
+        let result = session.finish(result, &info);
+        drop(session);
+        let result = match result {
+            Err(error) if reconnect.is_some() && super::is_lost_connection(&error) => {
+                let connection = reconnect.expect("only replayable connection queries enter this branch");
+                connection.disconnect();
+                let (mut session, _) = Source::Connection(connection).acquire(read, self.force_write).await?;
+                let started = Instant::now();
+                let result = execute(
+                    &mut session,
+                    sqlx::query_with(sql, retry_arguments.expect("replay arguments were saved")),
+                )
+                .await;
+                info.elapsed += started.elapsed();
+                session.finish(result, &info)
+            }
+            result => result,
+        };
+        let value = result?;
+        if let Modification::After(modified) = modification
+            && let Some(state) = state
+        {
+            state.mark_modified(modified(&value));
+        }
+        super::pretend::record(entry.id, &info);
+        entry.record_query(&info);
+        Ok(value)
+    }
+
+    /// Stream rows incrementally, retaining one physical lease until exhaustion or drop.
+    /// Polling restores the creating application context and tracing span. Cursors never replay SQL.
+    /// Successful execution is observed at the first row (or empty completion), not after consumer delays.
+    /// Errors are yielded once and the stream ends; transaction errors retain failure tracking.
+    pub fn cursor(self) -> BoxStream<'c, Result<DB::Row>> {
+        let context = crate::context::Context::current();
+        let span = tracing::Span::current();
+        let stream = async_stream::try_stream! {
+            let entry = self.source.entry();
+            let mut info = self.info(true);
+            entry.before_query(&info)?;
+            let mut query = self.query;
+            let arguments = query.take_arguments()
+                .map_err(|error| crate::Error::from(anyhow::Error::new(sqlx::Error::Encode(error)).context(info.clone())))?
+                .unwrap_or_default();
+            let query = sqlx::query_with(query.sql(), arguments);
+            if super::pretend::active(entry.id) {
+                info.pretending = true;
+                super::pretend::record(entry.id, &info);
+                entry.record_query(&info);
+            } else {
+                let (mut session, _) = self.source.acquire(true, self.force_write).await?;
+                let started = Instant::now();
+                let mut observed = false;
+                let mut rows = query.fetch(&mut *session);
+                let error = loop {
+                    match rows.try_next().await {
+                        Ok(row) => {
+                            if !observed {
+                                info.elapsed = started.elapsed();
+                                super::pretend::record(entry.id, &info);
+                                entry.record_query(&info);
+                                observed = true;
+                            }
+                            match row {
+                                Some(row) => yield row,
+                                None => break None,
+                            }
+                        }
+                        Err(error) => break Some(error),
+                    }
+                };
+                drop(rows);
+                if let Some(error) = error {
+                    info.elapsed = started.elapsed();
+                    session.finish::<()>(Err(error), &info)?;
+                }
+            }
+        };
+        let mut stream = Box::pin(stream);
+        Box::pin(futures_util::stream::poll_fn(move |cx| {
+            let _entered = span.enter();
+            match &context {
+                Some(context) => context
+                    .clone()
+                    .sync_scope(|| futures_util::Stream::poll_next(stream.as_mut(), cx)),
+                None => futures_util::Stream::poll_next(stream.as_mut(), cx),
+            }
+        }))
+    }
+}
+
+async fn collect_sets<DB: Backend>(
+    mut stream: BoxStream<'_, sqlx::Result<Either<DB::QueryResult, DB::Row>>>,
+) -> sqlx::Result<Vec<ResultSet<DB>>> {
+    let mut sets = Vec::new();
+    let mut rows = Vec::new();
+    while let Some(item) = stream.try_next().await? {
+        match item {
+            Either::Right(row) => rows.push(row),
+            Either::Left(result) => sets.push(ResultSet {
+                rows: std::mem::take(&mut rows),
+                result,
+            }),
+        }
+    }
+    Ok(sets)
 }

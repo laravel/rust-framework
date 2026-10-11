@@ -22,6 +22,12 @@ mod context_values;
 mod cookies;
 #[cfg(feature = "database-sqlite")]
 mod database;
+#[cfg(feature = "database-sqlite")]
+mod database_management;
+#[cfg(feature = "database-sqlite")]
+mod database_options;
+#[cfg(feature = "database-sqlite")]
+mod database_queries;
 mod defaults;
 mod errors;
 mod event_fakes;
@@ -31,6 +37,9 @@ mod headers;
 mod http;
 mod inertia;
 mod logging;
+#[cfg(all(feature = "database-sqlite", feature = "database-postgres"))]
+#[path = "fixtures/postgres_proxy.rs"]
+mod postgres_proxy;
 mod requests;
 mod root_views;
 mod routing;
