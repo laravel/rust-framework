@@ -28,10 +28,8 @@ pub struct QueryInfo {
     pub bindings: Vec<Binding>,
     /// Whether this is a read-routed operation. Writer overrides and transactions still take precedence.
     pub read: bool,
-    /// Time executing SQL, excluding pool acquisition. Zero for pretend queries.
+    /// Time executing SQL, excluding pool acquisition.
     pub elapsed: Duration,
-    /// Whether execution was skipped by a pretend scope.
-    pub pretending: bool,
 }
 
 impl std::fmt::Display for QueryInfo {

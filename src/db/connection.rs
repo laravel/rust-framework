@@ -117,9 +117,6 @@ impl<DB: Backend> Connection<DB> {
     /// # Errors
     /// Fails when acquiring the writer or starting the transaction fails.
     pub async fn begin(&self) -> Result<Transaction<'static, DB>> {
-        if super::pretend::active(self.entry.id) {
-            return Err(Error::msg(500, "Database transactions cannot begin inside pretend"));
-        }
         self.entry.before_transaction(0)?;
         for attempt in 0..2 {
             let result = Transaction::new(

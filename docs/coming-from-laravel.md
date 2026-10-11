@@ -404,7 +404,6 @@ Read/write operation routing, sticky reads, zero-row update behavior and sticky 
 | PDO connection state follows transaction depth | Omega retains the physical pool lease and uses SQLx's transaction manager; an InnoDB deadlock invalidates all savepoints and discards that lease instead of masking the deadlock with stale savepoint cleanup errors |
 | Connector policy applies Laravel session defaults | Native SQLx builders and ordered `initialize` SQL expose session policy on every new physical connection; SQLx defaults remain unless explicitly configured |
 | Query logs include values and can interpolate raw SQL | Values are redacted unless explicitly bound with `bind_visible`; logs retain SQL templates, not interpolated SQL. State is scope-local and timing excludes pool acquisition |
-| Pretend mode skips queries and transaction commands | Task-local pretend skips managed queries, but rejects transaction begin rather than simulating transaction depth; native calls and spawned tasks are outside pretend |
 | Rollback callbacks run synchronously during rollback | Async `after_rollback` callbacks run on awaited rollback, including failed retry attempts; drop/cancellation/unknown commit outcomes discard them. Callback failures return `AfterRollbackError` |
 
 <a name="differs-routing"></a>

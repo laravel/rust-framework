@@ -148,62 +148,6 @@ async fn logs_and_thresholds_are_scoped_and_rearmable() -> laravel::Result<()> {
 }
 
 #[tokio::test]
-async fn pretend_skips_io_and_never_leaks_into_a_concurrent_branch() -> laravel::Result<()> {
-    let connection = connection()?;
-    connection
-        .query("CREATE TABLE records (value INTEGER)")
-        .statement()
-        .await?;
-    let (pretended, inserted) = tokio::join!(
-        connection.pretend(async {
-            assert_eq!(
-                connection
-                    .query("INSERT INTO records VALUES (?)")
-                    .bind(7)
-                    .update()
-                    .await?,
-                0
-            );
-            tokio::task::yield_now().await;
-            assert!(connection.query("SELECT invalid syntax").select().await?.is_empty());
-            assert!(connection.begin().await.is_err());
-            Ok(())
-        }),
-        connection.query("INSERT INTO records VALUES (11)").insert(),
-    );
-    inserted?;
-    let log = pretended?;
-    assert_eq!(log.len(), 2);
-    assert!(log.iter().all(|info| info.pretending && info.elapsed == Duration::ZERO));
-    assert_eq!(
-        connection.query("SELECT value FROM records").scalar::<i64>().await?,
-        Some(11)
-    );
-    let log = connection
-        .pretend(async {
-            connection
-                .without_pretending(connection.query("INSERT INTO records VALUES (19)").insert())
-                .await?;
-            connection.query("INSERT INTO records VALUES (23)").insert().await?;
-            Ok(())
-        })
-        .await?;
-    assert!(!log[0].pretending);
-    assert!(log[1].pretending);
-    assert_eq!(
-        connection.query("SELECT COUNT(*) FROM records").scalar::<i64>().await?,
-        Some(2)
-    );
-
-    let unopened = DatabaseManager::new(&Database::default(), "/tmp")
-        .connect::<Sqlite>(ConnectionConfig::new("sqlite:missing-directory/database.sqlite"))?;
-    let pool = unopened.pool().await?;
-    unopened.pretend(unopened.query("SELECT anything").select()).await?;
-    assert_eq!(pool.size(), 0);
-    Ok(())
-}
-
-#[tokio::test]
 async fn cursors_restore_context_and_release_leases_on_drop_and_error() -> laravel::Result<()> {
     let connection = connection()?;
     let app = Application::configure().with_env(Env::default()).create();

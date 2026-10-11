@@ -177,7 +177,6 @@ impl<'c, DB: Backend> Query<'c, DB> {
             bindings: self.bindings.clone(),
             read,
             elapsed: Duration::ZERO,
-            pretending: false,
         }
     }
 }
@@ -207,7 +206,7 @@ where
     /// # Errors
     /// Fails on connection, binding, or SQL execution errors.
     pub async fn select(self) -> Result<Vec<DB::Row>> {
-        self.run(true, Modification::None, Vec::new(), |connection, query| {
+        self.run(true, Modification::None, |connection, query| {
             Box::pin(query.fetch_all(connection))
         })
         .await
@@ -218,7 +217,7 @@ where
     /// # Errors
     /// Fails on connection, binding, or SQL execution errors.
     pub async fn select_one(self) -> Result<Option<DB::Row>> {
-        self.run(true, Modification::None, None, |connection, query| {
+        self.run(true, Modification::None, |connection, query| {
             Box::pin(query.fetch_optional(connection))
         })
         .await
@@ -261,7 +260,7 @@ where
     /// # Errors
     /// Fails on acquisition, bindings or query execution errors.
     pub async fn select_result_sets(self) -> Result<Vec<ResultSet<DB>>> {
-        self.run(true, Modification::None, Vec::new(), |connection, query| {
+        self.run(true, Modification::None, |connection, query| {
             Box::pin(collect_sets(connection.fetch_many(query)))
         })
         .await
@@ -279,7 +278,7 @@ where
                 "Unprepared database statements do not accept bindings",
             ));
         }
-        self.run(true, Modification::None, Vec::new(), |connection, query| {
+        self.run(true, Modification::None, |connection, query| {
             Box::pin(collect_sets(sqlx::raw_sql(query.sql()).fetch_many(connection)))
         })
         .await
@@ -291,12 +290,9 @@ where
     /// # Errors
     /// Fails on connection, binding, or SQL execution errors.
     pub async fn statement(self) -> Result<DB::QueryResult> {
-        self.run(
-            false,
-            Modification::Before,
-            DB::QueryResult::default(),
-            |connection, query| Box::pin(query.execute(connection)),
-        )
+        self.run(false, Modification::Before, |connection, query| {
+            Box::pin(query.execute(connection))
+        })
         .await
     }
 
@@ -312,12 +308,9 @@ where
                 "Unprepared database statements do not accept bindings",
             ));
         }
-        self.run(
-            false,
-            Modification::After(|_| true),
-            DB::QueryResult::default(),
-            |connection, query| Box::pin(sqlx::raw_sql(query.sql()).execute(connection)),
-        )
+        self.run(false, Modification::After(|_| true), |connection, query| {
+            Box::pin(sqlx::raw_sql(query.sql()).execute(connection))
+        })
         .await
     }
 
@@ -334,14 +327,9 @@ where
     /// # Errors
     /// Fails on connection, binding, or SQL execution errors.
     pub async fn update(self) -> Result<u64> {
-        self.run(
-            false,
-            Modification::After(|count| *count > 0),
-            0,
-            |connection, query| {
-                Box::pin(async move { query.execute(connection).await.map(|result| DB::rows_affected(&result)) })
-            },
-        )
+        self.run(false, Modification::After(|count| *count > 0), |connection, query| {
+            Box::pin(async move { query.execute(connection).await.map(|result| DB::rows_affected(&result)) })
+        })
         .await
     }
 
@@ -357,7 +345,6 @@ where
         self,
         read: bool,
         modification: Modification<T>,
-        empty: T,
         execute: impl for<'s> Fn(
             &'s mut DB::Connection,
             sqlx::query::Query<'static, DB, DB::Arguments>,
@@ -372,12 +359,6 @@ where
             .map_err(|error| crate::Error::from(anyhow::Error::new(sqlx::Error::Encode(error)).context(info.clone())))?
             .unwrap_or_default();
         let sql = query.sql();
-        if super::pretend::active(entry.id) {
-            info.pretending = true;
-            super::pretend::record(entry.id, &info);
-            entry.record_query(&info);
-            return Ok(empty);
-        }
         let reconnect = match &self.source {
             Source::Connection(connection) if self.replay => Some(connection.clone()),
             _ => None,
@@ -416,7 +397,6 @@ where
         {
             state.mark_modified(modified(&value));
         }
-        super::pretend::record(entry.id, &info);
         entry.record_query(&info);
         Ok(value)
     }
@@ -437,37 +417,30 @@ where
                 .map_err(|error| crate::Error::from(anyhow::Error::new(sqlx::Error::Encode(error)).context(info.clone())))?
                 .unwrap_or_default();
             let query = sqlx::query_with(query.sql(), arguments);
-            if super::pretend::active(entry.id) {
-                info.pretending = true;
-                super::pretend::record(entry.id, &info);
-                entry.record_query(&info);
-            } else {
-                let (mut session, _) = self.source.acquire(true, self.force_write).await?;
-                let started = Instant::now();
-                let mut observed = false;
-                let mut rows = query.fetch(&mut *session);
-                let error = loop {
-                    match rows.try_next().await {
-                        Ok(row) => {
-                            if !observed {
-                                info.elapsed = started.elapsed();
-                                super::pretend::record(entry.id, &info);
-                                entry.record_query(&info);
-                                observed = true;
-                            }
-                            match row {
-                                Some(row) => yield row,
-                                None => break None,
-                            }
+            let (mut session, _) = self.source.acquire(true, self.force_write).await?;
+            let started = Instant::now();
+            let mut observed = false;
+            let mut rows = query.fetch(&mut *session);
+            let error = loop {
+                match rows.try_next().await {
+                    Ok(row) => {
+                        if !observed {
+                            info.elapsed = started.elapsed();
+                            entry.record_query(&info);
+                            observed = true;
                         }
-                        Err(error) => break Some(error),
+                        match row {
+                            Some(row) => yield row,
+                            None => break None,
+                        }
                     }
-                };
-                drop(rows);
-                if let Some(error) = error {
-                    info.elapsed = started.elapsed();
-                    session.finish::<()>(Err(error), &info)?;
+                    Err(error) => break Some(error),
                 }
+            };
+            drop(rows);
+            if let Some(error) = error {
+                info.elapsed = started.elapsed();
+                session.finish::<()>(Err(error), &info)?;
             }
         };
         let mut stream = Box::pin(stream);

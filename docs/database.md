@@ -202,7 +202,7 @@ Result sets retain every native completion group, including empty sets, affected
 
 Prefer bindings. When SQL cannot accept a parameter, `connection.escape(value)` returns a driver-specific `SqlStr` without acquisition. It supports null, booleans, numbers, Unicode text and binary bytes; rejects text NUL and nonfinite floats; and escapes values, **not identifiers**. MySQL text uses a UTF-8 hex expression independent of SQL modes; PostgreSQL explicitly escapes backslashes independent of `standard_conforming_strings`.
 
-## Query diagnostics and pretend mode
+## Query diagnostics
 
 ```rust
 use std::time::Duration;
@@ -230,16 +230,6 @@ connection.rearm_query_duration_handlers();
 Hooks can be installed on the manager or a logical connection. They are synchronous, execute outside framework locks, and can reenter framework APIs. Listeners/logs observe successful managed queries; cumulative duration excludes acquisition, and cursor timing ends at its first row or empty completion. Thresholds fire once per logical connection/scope until explicitly rearmed. Resetting duration and rearming handlers are independent, matching Laravel Classic. Log state and duration are scoped to requests/commands/application scopes; outside context they belong to the connection entry. Logging is disabled by default; enabled in-memory logs grow until flushed or their scope ends.
 
 Bindings disclose their Rust type but redact values by default. `.bind_visible(value)` explicitly opts into a Debug representation. There is no automatically interpolated SQL log. Literal SQL and backend error messages can independently contain secrets; account for this in application logging/reporting.
-
-```rust
-let log = connection.pretend(async {
-    connection.query("DELETE FROM users WHERE id = ?").bind(42_i64).delete().await?;
-    Ok(())
-}).await?;
-assert!(log[0].pretending);
-```
-
-Pretend scopes collect queries without acquisition, execution or sticky modification. Reads return empty results; writes return zero/default native results. Encoding and before-execution guards still run. `connection.without_pretending(future)` temporarily executes real queries while retaining their log entries. Scopes nest and restore on failure/cancellation, apply only to this task/logical connection, and do not cover spawned tasks or native SQLx calls. Transaction lifecycle operations are not simulated: beginning a transaction inside pretend returns an error.
 
 ## Lost-connection recovery
 
@@ -425,7 +415,7 @@ These tests create and replace `omega_*` tables, functions and procedures. Cance
 
 `connection.pool().await?` returns a cheap clone of the writer `Pool<DB>`; `read_pool().await?` returns the pool selected by the current scope's read policy. Both remain physically lazy. Native queries use `&pool`, and `connection.acquire().await?` checks out a writer connection. Transactions expose their native physical connection through `&mut *transaction`.
 
-Native access supports SQLx's `query_as`, streaming, `raw_sql` and backend-specific operations, but bypasses Omega's modification tracking, diagnostics, pretend, replay policy and acquisition failover. Call `set_record_modification_state(true)` after a native write when sticky routing is needed.
+Native access supports SQLx's `query_as`, streaming, `raw_sql` and backend-specific operations, but bypasses Omega's modification tracking, diagnostics, replay policy and acquisition failover. Call `set_record_modification_state(true)` after a native write when sticky routing is needed.
 
 Native queries also bypass transaction failure tracking. Propagate their errors out of the transaction helper; do not swallow native database errors and continue. SQL transaction-control statements, including through `query`, and native `Connection::begin` on `&mut *tx` bypass Omega's callback ownership: use Omega transactions/savepoints whenever after-commit behavior is required.
 

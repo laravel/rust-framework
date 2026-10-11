@@ -20,7 +20,6 @@ pub(crate) mod defaults;
 mod diagnostics;
 mod literal;
 mod pools;
-mod pretend;
 mod query;
 pub(crate) mod routing;
 mod transaction;
