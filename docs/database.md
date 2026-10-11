@@ -231,6 +231,8 @@ Retries cover PostgreSQL serialization failures/deadlocks (`40001`, `40P01`), My
 
 Each failed attempt rolls back or discards an invalidated lease, discards its callbacks, and begins a new transaction. Commit-time concurrency failures may also retry the closure; a confirmed commit with a callback failure never does. InnoDB deadlocks invalidate the entire physical transaction, including its savepoints: Omega preserves the original deadlock, skips stale savepoint rollback commands and discards that lease. Further Omega queries and commit reject an invalidated transaction, even if application code caught the original query error.
 
+PostgreSQL statement errors abort the current transaction scope. Even if application code catches the error, Omega rejects further queries, savepoints and commit instead of treating PostgreSQL's implicit rollback at `COMMIT` as success. Roll back the failed scope; rolling back a failed savepoint leaves the outer transaction usable.
+
 Keep non-database side effects out of a retryable body, or make them idempotent. Register events and other follow-up work with `after_commit`. Do not catch a database deadlock and continue the body. Database-managed implicit commits, such as MySQL DDL, break transaction guarantees; run schema changes outside these transactions.
 
 ### After-commit work from business logic
@@ -287,13 +289,13 @@ Normal `event::dispatch(OrderPlaced { ... }).await?` then defers the **whole dis
 
 ### Live-driver regression tests
 
-Two opt-in tests exercise a PostgreSQL commit-time serialization failure and a real InnoDB deadlock inside a savepoint. Set `OMEGA_TEST_POSTGRES_URL` and `OMEGA_TEST_MYSQL_URL` to **dedicated disposable databases**, then run:
+Three opt-in tests exercise a PostgreSQL commit-time serialization failure, caught PostgreSQL statement errors with savepoint recovery, and a real InnoDB deadlock inside a savepoint. Set `OMEGA_TEST_POSTGRES_URL` and `OMEGA_TEST_MYSQL_URL` to **dedicated disposable databases**, then run:
 
 ```sh
 cargo test --all-features --test integration database:: -- --include-ignored
 ```
 
-These tests create and replace `omega_retry_*` fixtures. Never point them at application or production databases. Ordinary database tests require no external server.
+These tests create and replace `omega_retry_*` and `omega_aborted_records` fixtures. Never point them at application or production databases. Ordinary database tests require no external server.
 
 ## Native SQLx access
 
@@ -301,6 +303,6 @@ These tests create and replace `omega_retry_*` fixtures. Never point them at app
 
 Native access supports SQLx's `query_as`, streaming, `raw_sql` and backend-specific operations, but bypasses Omega's modification tracking and acquisition failover. Call `set_record_modification_state(true)` after a native write when sticky routing is needed.
 
-Native queries also bypass transaction invalidation tracking. Propagate their errors out of the transaction helper; do not swallow a native deadlock and continue. Native SQL transaction-control statements or `Connection::begin` on `&mut *tx` bypass Omega's callback ownership: use Omega transactions/savepoints whenever after-commit behavior is required.
+Native queries also bypass transaction failure tracking. Propagate their errors out of the transaction helper; do not swallow native database errors and continue. Native SQL transaction-control statements or `Connection::begin` on `&mut *tx` bypass Omega's callback ownership: use Omega transactions/savepoints whenever after-commit behavior is required.
 
 Compile-time query macros are not required; applications choosing them must enable SQLx's macros feature and manage their schema/offline metadata themselves. Migration execution and coordinated framework shutdown of pools are not yet integrated; SQLx owns pool cleanup, and explicit `close` is available.

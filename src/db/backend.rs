@@ -23,6 +23,10 @@ pub trait Backend: Database + private::Sealed {
     fn invalidates_transaction(_: &crate::Error) -> bool {
         false
     }
+    #[doc(hidden)]
+    fn aborts_transaction_scope(_: &crate::Error) -> bool {
+        false
+    }
 }
 
 mod private {
@@ -52,6 +56,12 @@ impl Backend for sqlx::Postgres {
             .and_then(sqlx::Error::as_database_error)
             .and_then(|error| error.try_downcast_ref::<sqlx::postgres::PgDatabaseError>())
             .is_some_and(|error| matches!(error.code(), "40001" | "40P01"))
+    }
+    fn aborts_transaction_scope(error: &crate::Error) -> bool {
+        error
+            .downcast_ref::<sqlx::Error>()
+            .and_then(sqlx::Error::as_database_error)
+            .is_some()
     }
 }
 

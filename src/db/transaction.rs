@@ -48,6 +48,7 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
             lease,
             open: false,
             invalidated,
+            failed: Arc::new(AtomicBool::new(false)),
         };
         inner.ensure_valid()?;
         DB::TransactionManager::begin(&mut inner, None).await?;
@@ -64,11 +65,13 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
     /// Prepare SQL on this transaction's pinned writer, never on another pooled connection.
     pub fn query(&mut self, sql: impl sqlx::SqlSafeStr) -> Query<'_, DB> {
         let invalidated = Arc::clone(&self.inner.invalidated);
+        let failed = Arc::clone(&self.inner.failed);
         Query::new(
             Source::Transaction {
                 connection: &mut self.inner,
                 entry: self.connection.entry.clone(),
                 invalidated,
+                failed,
             },
             sql,
         )
@@ -79,6 +82,7 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
     /// # Errors
     /// Fails when the database cannot establish the savepoint.
     pub async fn begin(&mut self) -> Result<Transaction<'_, DB>> {
+        self.inner.ensure_valid()?;
         let invalidated = Arc::clone(&self.inner.invalidated);
         Transaction::new(
             self.connection.clone(),
@@ -181,6 +185,7 @@ struct Physical<'c, DB: Backend> {
     lease: Lease<'c, DB>,
     open: bool,
     invalidated: Arc<AtomicBool>,
+    failed: Arc<AtomicBool>,
 }
 
 impl<DB: Backend> Physical<'_, DB> {
@@ -189,6 +194,12 @@ impl<DB: Backend> Physical<'_, DB> {
             return Err(Error::msg(
                 500,
                 "The database rolled back this transaction after a deadlock",
+            ));
+        }
+        if self.failed.load(Ordering::Acquire) {
+            return Err(Error::msg(
+                500,
+                "This transaction scope failed; roll it back before continuing",
             ));
         }
         Ok(())

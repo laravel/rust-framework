@@ -16,22 +16,26 @@ pub(super) enum Source<'c, DB: Backend> {
         connection: &'c mut DB::Connection,
         entry: Arc<Entry>,
         invalidated: Arc<AtomicBool>,
+        failed: Arc<AtomicBool>,
     },
 }
 
 enum Session<'c, DB: Backend> {
     Pooled(PoolConnection<DB>),
-    Transaction(&'c mut DB::Connection, Arc<AtomicBool>),
+    Transaction(&'c mut DB::Connection, Arc<AtomicBool>, Arc<AtomicBool>),
 }
 
 impl<DB: Backend> Session<'_, DB> {
     fn finish<T>(&self, result: sqlx::Result<T>) -> Result<T> {
         result.map_err(|error| {
             let error = crate::Error::from(error);
-            if let Self::Transaction(_, invalidated) = self
-                && DB::invalidates_transaction(&error)
-            {
-                invalidated.store(true, Ordering::Release);
+            if let Self::Transaction(_, invalidated, failed) = self {
+                if DB::invalidates_transaction(&error) {
+                    invalidated.store(true, Ordering::Release);
+                }
+                if DB::aborts_transaction_scope(&error) {
+                    failed.store(true, Ordering::Release);
+                }
             }
             error
         })
@@ -44,7 +48,7 @@ impl<DB: Backend> Deref for Session<'_, DB> {
     fn deref(&self) -> &Self::Target {
         match self {
             Self::Pooled(connection) => connection,
-            Self::Transaction(connection, _) => connection,
+            Self::Transaction(connection, _, _) => connection,
         }
     }
 }
@@ -53,7 +57,7 @@ impl<DB: Backend> DerefMut for Session<'_, DB> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         match self {
             Self::Pooled(connection) => connection,
-            Self::Transaction(connection, _) => connection,
+            Self::Transaction(connection, _, _) => connection,
         }
     }
 }
@@ -74,6 +78,7 @@ impl<'c, DB: Backend> Source<'c, DB> {
                 connection,
                 entry,
                 invalidated,
+                failed,
             } => {
                 if invalidated.load(Ordering::Acquire) {
                     return Err(crate::Error::msg(
@@ -81,7 +86,13 @@ impl<'c, DB: Backend> Source<'c, DB> {
                         "The database rolled back this transaction after a deadlock",
                     ));
                 }
-                Ok((Session::Transaction(connection, invalidated), entry.routing()))
+                if failed.load(Ordering::Acquire) {
+                    return Err(crate::Error::msg(
+                        500,
+                        "This transaction scope failed; roll it back before continuing",
+                    ));
+                }
+                Ok((Session::Transaction(connection, invalidated, failed), entry.routing()))
             }
         }
     }

@@ -850,6 +850,81 @@ async fn ambient_callbacks_are_isolated_between_joined_transactions_and_inherite
 #[cfg(feature = "database-postgres")]
 #[tokio::test]
 #[ignore = "requires OMEGA_TEST_POSTGRES_URL pointing to a disposable database"]
+async fn postgres_caught_statement_error_cannot_commit_or_dispatch_callbacks() -> laravel::Result<()> {
+    use laravel::db::sqlx::Postgres;
+    let manager = application().resolve::<DatabaseManager>().await;
+    let connection = manager.connect::<Postgres>(ConnectionConfig::new(std::env::var("OMEGA_TEST_POSTGRES_URL")?))?;
+    connection
+        .query("CREATE TABLE omega_aborted_records (value INTEGER PRIMARY KEY)")
+        .unprepared()
+        .await?;
+    let records = Arc::new(Mutex::new(Vec::new()));
+    let mut tx = connection.begin().await?;
+    tx.query("INSERT INTO omega_aborted_records VALUES (1)")
+        .insert()
+        .await?;
+    let callbacks = Arc::clone(&records);
+    tx.after_commit(move || async move {
+        callbacks.lock().unwrap().push(1);
+        Ok(())
+    })
+    .await?;
+    assert!(
+        tx.query("INSERT INTO omega_aborted_records VALUES (1)")
+            .insert()
+            .await
+            .is_err()
+    );
+    assert!(tx.commit().await.is_err());
+    assert!(records.lock().unwrap().is_empty());
+    assert!(
+        connection
+            .query("SELECT * FROM omega_aborted_records")
+            .select()
+            .await?
+            .is_empty()
+    );
+
+    let mut tx = connection.begin().await?;
+    tx.query("INSERT INTO omega_aborted_records VALUES (2)")
+        .insert()
+        .await?;
+    let mut child = tx.begin().await?;
+    assert!(
+        child
+            .query("INSERT INTO omega_aborted_records VALUES (2)")
+            .insert()
+            .await
+            .is_err()
+    );
+    child.rollback().await?;
+    let callbacks = Arc::clone(&records);
+    tx.after_commit(move || async move {
+        callbacks.lock().unwrap().push(2);
+        Ok(())
+    })
+    .await?;
+    tx.commit().await?;
+    assert_eq!(*records.lock().unwrap(), [2]);
+    assert_eq!(
+        connection
+            .query("SELECT * FROM omega_aborted_records")
+            .select()
+            .await?
+            .len(),
+        1
+    );
+    connection
+        .query("DROP TABLE omega_aborted_records")
+        .unprepared()
+        .await?;
+    connection.close().await;
+    Ok(())
+}
+
+#[cfg(feature = "database-postgres")]
+#[tokio::test]
+#[ignore = "requires OMEGA_TEST_POSTGRES_URL pointing to a disposable database"]
 async fn postgres_commit_failure_retries_without_retaining_failed_attempt_callbacks() -> laravel::Result<()> {
     use laravel::db::sqlx::Postgres;
     let manager = application().resolve::<DatabaseManager>().await;
