@@ -401,6 +401,38 @@ where
         Ok(value)
     }
 
+    /// Stream rows to an async callback sequentially, without collecting the complete result.
+    /// Pool leases remain checked out while callbacks run and are released on completion,
+    /// error or cancellation. Transaction queries borrow their transaction's connection instead.
+    /// Routing and replay behavior match [`Self::cursor`].
+    ///
+    /// ```no_run
+    /// # #[cfg(feature = "database-sqlite")]
+    /// # async fn example(connection: laravel::db::Connection<laravel::db::sqlx::Sqlite>) -> laravel::Result<()> {
+    /// use laravel::db::sqlx::Row;
+    /// connection.query("SELECT email FROM users").each(|row| async move {
+    ///     let email: String = row.try_get("email")?;
+    ///     println!("{email}");
+    ///     Ok(())
+    /// }).await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    /// Stops at the first acquisition, binding, query or callback error and returns it.
+    pub async fn each<F, Fut>(self, mut callback: F) -> Result<()>
+    where
+        F: FnMut(DB::Row) -> Fut,
+        Fut: Future<Output = Result<()>>,
+    {
+        let mut cursor = self.cursor();
+        while let Some(row) = cursor.try_next().await? {
+            callback(row).await?;
+        }
+
+        Ok(())
+    }
+
     /// Stream rows incrementally, retaining one physical lease until exhaustion or drop.
     /// Polling restores the creating application context and tracing span. Cursors never replay SQL.
     /// Successful execution is observed at the first row (or empty completion), not after consumer delays.

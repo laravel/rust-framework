@@ -135,6 +135,98 @@ async fn query_listeners_and_guards_preserve_context_and_reject_queries() -> lar
 }
 
 #[tokio::test]
+async fn each_streams_sequentially_stops_on_errors_and_releases_its_connection() -> laravel::Result<()> {
+    let connection = connection()?;
+    let values = Arc::new(Mutex::new(Vec::new()));
+    connection
+        .query("SELECT ? AS value UNION ALL SELECT 31 UNION ALL SELECT 43 ORDER BY value")
+        .bind(17_i64)
+        .each(|row| {
+            let values = Arc::clone(&values);
+            async move {
+                tokio::task::yield_now().await;
+                values.lock().unwrap().push(row.try_get::<i64, _>(0)?);
+                Ok(())
+            }
+        })
+        .await?;
+    assert_eq!(*values.lock().unwrap(), [17, 31, 43]);
+
+    values.lock().unwrap().clear();
+    let error = connection
+        .query("SELECT 17 AS value UNION ALL SELECT 31 UNION ALL SELECT 43 ORDER BY value")
+        .each(|row| {
+            let values = Arc::clone(&values);
+            async move {
+                let value = row.try_get::<i64, _>(0)?;
+                values.lock().unwrap().push(value);
+                if value == 31 {
+                    return Err(laravel::Error::msg(403, "callback rejected row"));
+                }
+                Ok(())
+            }
+        })
+        .await
+        .expect_err("callback failure stops iteration");
+    assert_eq!(error.to_string(), "callback rejected row");
+    assert_eq!(*values.lock().unwrap(), [17, 31]);
+
+    values.lock().unwrap().clear();
+    let error = connection
+        .query("SELECT 23 UNION ALL SELECT abs(-9223372036854775808)")
+        .each(|row| {
+            let values = Arc::clone(&values);
+            async move {
+                values.lock().unwrap().push(row.try_get::<i64, _>(0)?);
+                Ok(())
+            }
+        })
+        .await
+        .expect_err("query failure is propagated after the preceding row");
+    assert!(error.is::<sqlx::Error>());
+    assert_eq!(*values.lock().unwrap(), [23]);
+
+    connection
+        .query("SELECT 1 WHERE 0")
+        .each(|_| async { Err(laravel::Error::msg(500, "an empty query must not invoke the callback")) })
+        .await?;
+
+    let mut transaction = connection.begin().await?;
+    let mut rows = 0;
+    tokio::time::timeout(
+        Duration::from_secs(1),
+        transaction.query("SELECT 71").each(|row| {
+            rows += 1;
+            async move {
+                assert_eq!(row.try_get::<i64, _>(0)?, 71);
+                Ok(())
+            }
+        }),
+    )
+    .await
+    .expect("transaction iteration must borrow its connection rather than acquire another")?;
+    assert_eq!(rows, 1);
+    assert_eq!(transaction.query("SELECT 73").scalar::<i64>().await?, Some(73));
+    transaction.rollback().await?;
+
+    let started = tokio::sync::Notify::new();
+    let mut running = Box::pin(connection.query("SELECT 1").each(|_| {
+        started.notify_one();
+        std::future::pending::<laravel::Result<()>>()
+    }));
+    tokio::select! {
+        _ = started.notified() => {}
+        result = &mut running => panic!("iteration ended before cancellation: {result:?}"),
+    }
+    drop(running);
+    let value = tokio::time::timeout(Duration::from_secs(1), connection.query("SELECT 59").scalar::<i64>())
+        .await
+        .expect("completion, error and cancellation must release the sole pool connection")?;
+    assert_eq!(value, Some(59));
+    Ok(())
+}
+
+#[tokio::test]
 async fn cursors_restore_context_and_release_leases_on_drop_and_error() -> laravel::Result<()> {
     let connection = connection()?;
     let app = Application::configure().with_env(Env::default()).create();

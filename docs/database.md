@@ -150,6 +150,8 @@ async fn active_users() -> laravel::Result<Vec<String>> {
 
 Use `db::named::<Sqlite>("reporting")` for a specific connection, or `Postgres` / `MySql` for other drivers. These helpers work inside requests, console commands and `Application::scope`. Outside application context, use `app.resolve::<DatabaseManager>().await` and call `connection` or `named` on the manager.
 
+Handlers and other injectable callbacks can request `Inject<laravel::db::DatabaseManager>` and call `database.named::<Postgres>("reporting")` or `database.connection::<Postgres>()`. The manager is registered automatically with database support. Connection handles remain driver-typed: there is no driver-neutral query API today. An integration that accepts any configured default driver must resolve the effective `default_connection()`, inspect its `configuration(name)`, and dispatch to the appropriate typed backend and SQL dialect. Resolve at operation time when the integration should honor `using_connection` overrides rather than permanently capturing a startup default.
+
 Values are parameter bindings, not SQL interpolation. SQLite and MySQL use `?`; PostgreSQL uses `$1`, `$2`, etc. SQL is not translated between dialects, and identifiers cannot be bound as values.
 
 SQLx 0.9 accepts SQL literals directly. Dynamically constructed SQL must be explicitly wrapped in `sqlx::AssertSqlSafe(...)` after auditing it for injection vulnerabilities; Omega preserves that boundary rather than automatically bypassing it.
@@ -187,6 +189,12 @@ while let Some(row) = cursor.try_next().await? {
 }
 drop(cursor);
 
+connection.query("SELECT email FROM users").each(|row| async move {
+    let email: String = row.try_get("email")?;
+    println!("{email}");
+    Ok(())
+}).await?;
+
 let results = connection.query("CALL reporting_summary(?)")
     .bind(2026_i32).select_result_sets().await?;
 for result in results {
@@ -196,6 +204,8 @@ for result in results {
 ```
 
 `scalar` reads the first row and requires exactly one column. No row returns `None`; SQL NULL requires an optional decoding type and returns `Some(None)`. A cursor begins on first poll, pins its lease until completion/drop, and restores its creating application context and tracing span while polled. Transaction cursors borrow their transaction. Cursors never replay after a lost connection, including before the first row.
+
+`each` consumes that same row stream and awaits a callback for each row, sequentially, without collecting the complete result. The callback returns `laravel::Result<()>`, so ordinary `Ok(())` suffices. An empty result invokes no callbacks; the first query or callback error stops iteration. Completion, error and cancellation release the cursor's lease. The connection remains checked out while callbacks await, so avoid slow external work when pool capacity matters. Transaction queries support `each` too; they keep using the transaction's owned connection. Use `cursor` directly when you need an early `break` or stream transformations. No `futures_util` import is needed for `each`; row decoding still uses `laravel::db::sqlx::Row`.
 
 Result sets retain every native completion group, including empty sets, affected-only groups and MySQL procedure trailing OK metadata. Use `unprepared_result_sets` for unbound batches where the driver supports them. Both are **read** operations: force the writer and explicitly mark modification state for side-effecting calls. SQLx and each server determine which statements permit multiple result sets.
 
