@@ -205,8 +205,6 @@ Prefer bindings. When SQL cannot accept a parameter, `connection.escape(value)` 
 ## Query diagnostics
 
 ```rust
-use std::time::Duration;
-
 manager.listen(|query| {
     tracing::debug!(connection = %query.connection, sql = %query.sql, elapsed = ?query.elapsed);
 });
@@ -214,22 +212,11 @@ manager.before_executing(|query| {
     // Return an error to prevent acquisition and execution.
     Ok(())
 });
-manager.when_querying_for_longer_than(Duration::from_millis(500), |query| {
-    tracing::warn!(connection = %query.connection, "Cumulative database time exceeded budget");
-});
-
-connection.enable_query_log(true);
-connection.query("SELECT ?").bind(42_i64).select().await?;
-let log = connection.query_log();
-let elapsed = connection.total_query_duration();
-connection.flush_query_log();
-connection.reset_query_duration();
-connection.rearm_query_duration_handlers();
 ```
 
-Hooks can be installed on the manager or a logical connection. They are synchronous, execute outside framework locks, and can reenter framework APIs. Listeners/logs observe successful managed queries; cumulative duration excludes acquisition, and cursor timing ends at its first row or empty completion. Thresholds fire once per logical connection/scope until explicitly rearmed. Resetting duration and rearming handlers are independent, matching Laravel Classic. Log state and duration are scoped to requests/commands/application scopes; outside context they belong to the connection entry. Logging is disabled by default; enabled in-memory logs grow until flushed or their scope ends.
+Hooks can be installed on the manager or a logical connection. They are synchronous, execute outside framework locks, and can reenter framework APIs. Listeners observe successful managed queries with per-query execution time excluding acquisition; cursor timing ends at its first row or empty completion. Omega does not retain query history or accumulate query durations. Applications and developer tooling can collect observations through listeners or forward them to `tracing`.
 
-Bindings disclose their Rust type but redact values by default. `.bind_visible(value)` explicitly opts into a Debug representation. There is no automatically interpolated SQL log. Literal SQL and backend error messages can independently contain secrets; account for this in application logging/reporting.
+Bindings disclose their Rust type but redact values by default. `.bind_visible(value)` explicitly opts into a Debug representation. SQL templates are never automatically interpolated with binding values. Literal SQL and backend error messages can independently contain secrets; account for this in application logging/reporting.
 
 ## Lost-connection recovery
 

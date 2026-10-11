@@ -35,7 +35,7 @@ use crate::container::{Inject, Registrar};
 use crate::foundation::ServiceProvider;
 use crate::{Error, Result};
 
-use self::diagnostics::{Diagnostics, Observation};
+use self::diagnostics::Diagnostics;
 use self::pools::Pools;
 use self::routing::RoutingState;
 
@@ -57,7 +57,6 @@ struct Entry {
     pools: Mutex<Arc<Pools>>,
     diagnostics: Arc<Diagnostics>,
     global_diagnostics: Arc<Diagnostics>,
-    fallback_observation: Arc<Observation>,
 }
 
 impl Entry {
@@ -77,7 +76,6 @@ impl Entry {
             pools: Mutex::new(Arc::new(Pools::default())),
             diagnostics: Arc::default(),
             global_diagnostics,
-            fallback_observation: Arc::default(),
         })
     }
 

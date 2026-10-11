@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -15,7 +14,7 @@ pub struct Binding {
     pub value: Option<String>,
 }
 
-/// Execution metadata for query listeners, logs and query-error context.
+/// Execution metadata for query listeners and query-error context.
 #[derive(Clone, Debug)]
 pub struct QueryInfo {
     /// Logical connection name.
@@ -46,17 +45,11 @@ type Listener = Arc<dyn Fn(&QueryInfo) + Send + Sync>;
 type Before = Arc<dyn Fn(&QueryInfo) -> Result<()> + Send + Sync>;
 type BeforeTransaction = Arc<dyn Fn(&str, usize) -> Result<()> + Send + Sync>;
 
-struct Threshold {
-    duration: Duration,
-    callback: Listener,
-}
-
 #[derive(Default)]
 struct Hooks {
     listeners: Vec<Listener>,
     before: Vec<Before>,
     before_transaction: Vec<BeforeTransaction>,
-    thresholds: Vec<Arc<Threshold>>,
 }
 
 #[derive(Default)]
@@ -78,29 +71,7 @@ impl Diagnostics {
             .before
             .push(Arc::new(callback));
     }
-
-    fn threshold(&self, duration: Duration, callback: impl Fn(&QueryInfo) + Send + Sync + 'static) {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .thresholds
-            .push(Arc::new(Threshold {
-                duration,
-                callback: Arc::new(callback),
-            }));
-    }
 }
-
-#[derive(Default)]
-struct Recorded {
-    logging: bool,
-    log: Vec<QueryInfo>,
-    elapsed: Duration,
-    fired: HashSet<usize>,
-}
-
-#[derive(Default)]
-pub(super) struct Observation(Mutex<Recorded>);
 
 impl Entry {
     pub(super) fn before_transaction(&self, level: usize) -> Result<()> {
@@ -119,13 +90,6 @@ impl Entry {
             callback(&self.name, level)?;
         }
         Ok(())
-    }
-
-    pub(super) fn observation(&self) -> Arc<Observation> {
-        self.routing().map_or_else(
-            || Arc::clone(&self.fallback_observation),
-            |state| Arc::clone(&state.observation),
-        )
     }
 
     pub(super) fn before_query(&self, info: &QueryInfo) -> Result<()> {
@@ -147,32 +111,19 @@ impl Entry {
     }
 
     pub(super) fn record_query(&self, info: &QueryInfo) {
-        let mut listeners = Vec::new();
-        let mut thresholds = Vec::new();
-        for diagnostics in [&self.global_diagnostics, &self.diagnostics] {
-            let hooks = diagnostics.0.lock().unwrap_or_else(PoisonError::into_inner);
-            listeners.extend(hooks.listeners.iter().cloned());
-            thresholds.extend(hooks.thresholds.iter().cloned());
-        }
-        let observation = self.observation();
-        let fired = {
-            let mut recorded = observation.0.lock().unwrap_or_else(PoisonError::into_inner);
-            recorded.elapsed += info.elapsed;
-            if recorded.logging {
-                recorded.log.push(info.clone());
-            }
-            thresholds
-                .into_iter()
-                .filter(|threshold| {
-                    recorded.elapsed > threshold.duration && recorded.fired.insert(Arc::as_ptr(threshold) as usize)
-                })
-                .collect::<Vec<_>>()
-        };
+        let listeners = [&self.global_diagnostics, &self.diagnostics]
+            .into_iter()
+            .flat_map(|diagnostics| {
+                diagnostics
+                    .0
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .listeners
+                    .clone()
+            })
+            .collect::<Vec<_>>();
         for listener in listeners {
             listener(info);
-        }
-        for threshold in fired {
-            (threshold.callback)(info);
         }
     }
 }
@@ -206,15 +157,6 @@ impl DatabaseManager {
     pub fn before_executing(&self, callback: impl Fn(&QueryInfo) -> Result<()> + Send + Sync + 'static) {
         self.diagnostics.before(callback);
     }
-
-    /// Observe cumulative query time once per logical connection in each application scope.
-    pub fn when_querying_for_longer_than(
-        &self,
-        duration: Duration,
-        callback: impl Fn(&QueryInfo) + Send + Sync + 'static,
-    ) {
-        self.diagnostics.threshold(duration, callback);
-    }
 }
 
 impl<DB: Backend> Connection<DB> {
@@ -237,88 +179,6 @@ impl<DB: Backend> Connection<DB> {
     /// Guard managed queries on this logical connection before acquisition/execution.
     pub fn before_executing(&self, callback: impl Fn(&QueryInfo) -> Result<()> + Send + Sync + 'static) {
         self.entry.diagnostics.before(callback);
-    }
-
-    /// Invoke a callback once when this scope's accumulated query time exceeds the threshold.
-    pub fn when_querying_for_longer_than(
-        &self,
-        duration: Duration,
-        callback: impl Fn(&QueryInfo) + Send + Sync + 'static,
-    ) {
-        self.entry.diagnostics.threshold(duration, callback);
-    }
-
-    /// Enable or disable this scope's in-memory query log. Outside context, state belongs to the handle's entry.
-    pub fn enable_query_log(&self, enabled: bool) {
-        self.entry
-            .observation()
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .logging = enabled;
-    }
-
-    /// Whether the query log is enabled in the current scope.
-    pub fn logging(&self) -> bool {
-        self.entry
-            .observation()
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .logging
-    }
-
-    /// Return an independent copy of this scope's query log.
-    pub fn query_log(&self) -> Vec<QueryInfo> {
-        self.entry
-            .observation()
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .log
-            .clone()
-    }
-
-    /// Clear this scope's recorded queries, retaining its logging setting and cumulative time.
-    pub fn flush_query_log(&self) {
-        self.entry
-            .observation()
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .log
-            .clear();
-    }
-
-    /// Total execution time of successful managed queries in this scope.
-    pub fn total_query_duration(&self) -> Duration {
-        self.entry
-            .observation()
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .elapsed
-    }
-
-    /// Reset accumulated time without changing which cumulative-time handlers have fired.
-    pub fn reset_query_duration(&self) {
-        self.entry
-            .observation()
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .elapsed = Duration::ZERO;
-    }
-
-    /// Allow cumulative-time handlers to fire again without resetting accumulated time.
-    pub fn rearm_query_duration_handlers(&self) {
-        self.entry
-            .observation()
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .fired
-            .clear();
     }
 }
 

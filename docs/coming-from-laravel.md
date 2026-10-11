@@ -403,7 +403,7 @@ Read/write operation routing, sticky reads, zero-row update behavior and sticky 
 | Callback exceptions propagate after commit | Deferred failures return a distinct `AfterCommitError`; data is already committed and the database transaction is never retried |
 | PDO connection state follows transaction depth | Omega retains the physical pool lease and uses SQLx's transaction manager; an InnoDB deadlock invalidates all savepoints and discards that lease instead of masking the deadlock with stale savepoint cleanup errors |
 | Connector policy applies Laravel session defaults | Native SQLx builders and ordered `initialize` SQL expose session policy on every new physical connection; SQLx defaults remain unless explicitly configured |
-| Query logs include values and can interpolate raw SQL | Values are redacted unless explicitly bound with `bind_visible`; logs retain SQL templates, not interpolated SQL. State is scope-local and timing excludes pool acquisition |
+| Connections retain query logs and cumulative duration with threshold handlers | Listeners expose individual query metadata/timing; history and aggregation belong to application tooling. Bindings redact values unless explicitly disclosed with `bind_visible` |
 | Rollback callbacks run synchronously during rollback | Async `after_rollback` callbacks run on awaited rollback, including failed retry attempts; drop/cancellation/unknown commit outcomes discard them. Callback failures return `AfterRollbackError` |
 
 <a name="differs-routing"></a>

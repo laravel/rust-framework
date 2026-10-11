@@ -87,50 +87,33 @@ async fn query_errors_preserve_native_classification_and_binding_privacy() -> la
     assert_eq!(info.bindings.len(), 2);
     assert!(info.bindings.iter().all(|binding| binding.value.is_none()));
     assert!(!format!("{info:?}").contains("secret-password"));
-    connection.enable_query_log(true);
+    connection.listen(|info| {
+        assert_eq!(info.bindings[0].value.as_deref(), Some("13"));
+    });
     connection.query("SELECT ?").bind_visible(13_i64).select().await?;
-    assert_eq!(connection.query_log()[0].bindings[0].value.as_deref(), Some("13"));
     Ok(())
 }
 
 #[tokio::test]
-async fn logs_and_thresholds_are_scoped_and_rearmable() -> laravel::Result<()> {
+async fn query_listeners_and_guards_preserve_context_and_reject_queries() -> laravel::Result<()> {
     let connection = connection()?;
     let app = Application::configure().with_env(Env::default()).create();
     let calls = Arc::new(AtomicUsize::new(0));
-    connection.when_querying_for_longer_than(Duration::ZERO, {
+    connection.listen({
         let calls = Arc::clone(&calls);
         move |_| {
+            assert!(laravel::context::Context::current().is_some());
             calls.fetch_add(1, Ordering::SeqCst);
         }
     });
     app.scope(async {
-        connection.enable_query_log(true);
-        connection.listen(|_| {
-            assert!(laravel::context::Context::current().is_some());
-        });
         connection.query("SELECT 1").select().await?;
         connection.query("SELECT 2").select().await?;
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        assert_eq!(connection.query_log().len(), 2);
-        assert!(connection.total_query_duration() > Duration::ZERO);
-        connection.flush_query_log();
-        assert!(connection.query_log().is_empty());
-        connection.reset_query_duration();
-        assert_eq!(connection.total_query_duration(), Duration::ZERO);
-        connection.query("SELECT 3").select().await?;
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        let elapsed = connection.total_query_duration();
-        connection.rearm_query_duration_handlers();
-        assert_eq!(connection.total_query_duration(), elapsed);
-        connection.query("SELECT 4").select().await?;
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         Ok::<_, laravel::Error>(())
     })
     .await?;
     app.scope(async {
-        assert!(!connection.logging());
-        assert!(connection.query_log().is_empty());
         connection.query("SELECT 4").select().await?;
         assert_eq!(calls.load(Ordering::SeqCst), 3);
         Ok::<_, laravel::Error>(())
@@ -143,7 +126,11 @@ async fn logs_and_thresholds_are_scoped_and_rearmable() -> laravel::Result<()> {
             Ok(())
         }
     });
-    assert!(connection.query("SELECT 999").select().await.is_err());
+    app.scope(async {
+        assert!(connection.query("SELECT 999").select().await.is_err());
+    })
+    .await;
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
     Ok(())
 }
 
@@ -447,7 +434,7 @@ async fn canceled_savepoint_finish_invalidates_the_parent_and_never_drains_callb
 }
 
 #[test]
-fn observers_can_reenter_logs_and_hook_registration_without_holding_framework_locks() -> laravel::Result<()> {
+fn observers_can_reenter_hook_registration_without_holding_framework_locks() -> laravel::Result<()> {
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -457,10 +444,8 @@ fn observers_can_reenter_logs_and_hook_registration_without_holding_framework_lo
         let result = runtime.block_on(async {
             let connection = Arc::new(connection()?);
             let weak = Arc::downgrade(&connection);
-            connection.enable_query_log(true);
             connection.listen(move |_| {
                 let connection = weak.upgrade().unwrap();
-                assert_eq!(connection.query_log().len(), 1);
                 connection.before_executing(|_| Ok(()));
             });
             connection.query("SELECT 1").select().await?;
