@@ -1536,6 +1536,7 @@ dependencies = [
  "shlex",
  "signal-hook",
  "sqlx",
+ "sqlx-core",
  "subtle",
  "tempfile",
  "thiserror",

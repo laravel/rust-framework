@@ -14,6 +14,7 @@
 //! ```
 
 mod backend;
+pub(crate) mod callbacks;
 mod connection;
 mod pools;
 mod query;
@@ -35,6 +36,7 @@ use self::pools::Pools;
 use self::routing::RoutingState;
 
 pub use self::backend::Backend;
+pub use self::callbacks::{AfterCommitError, after_commit};
 pub use self::connection::Connection;
 pub use self::query::Query;
 pub use self::transaction::Transaction;

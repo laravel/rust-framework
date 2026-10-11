@@ -1,7 +1,14 @@
 use std::ops::{Deref, DerefMut};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::Result;
+use futures_util::future::BoxFuture;
+use sqlx::pool::PoolConnection;
+use sqlx_core::transaction::TransactionManager;
 
+use crate::{Error, Result};
+
+use super::callbacks::{self, Callbacks, Frame};
 use super::query::Source;
 use super::routing::ActiveTransaction;
 use super::{Backend, Connection, Query};
@@ -24,26 +31,44 @@ use super::{Backend, Connection, Query};
 /// ```
 pub struct Transaction<'c, DB: Backend> {
     connection: Connection<DB>,
-    inner: sqlx::Transaction<'c, DB>,
+    inner: Physical<'c, DB>,
     active: ActiveTransaction,
+    callbacks: Callbacks,
 }
 
 impl<'c, DB: Backend> Transaction<'c, DB> {
-    pub(super) fn new(connection: Connection<DB>, inner: sqlx::Transaction<'c, DB>) -> Self {
+    pub(super) async fn new(
+        connection: Connection<DB>,
+        lease: Lease<'c, DB>,
+        parent: Option<Arc<Frame>>,
+        invalidated: Arc<AtomicBool>,
+    ) -> Result<Self> {
+        let callbacks = Callbacks::new(parent)?;
+        let mut inner = Physical {
+            lease,
+            open: false,
+            invalidated,
+        };
+        inner.ensure_valid()?;
+        DB::TransactionManager::begin(&mut inner, None).await?;
+        inner.open = true;
         let active = ActiveTransaction::new(connection.entry.routing());
-        Self {
+        Ok(Self {
             connection,
             inner,
             active,
-        }
+            callbacks,
+        })
     }
 
     /// Prepare SQL on this transaction's pinned writer, never on another pooled connection.
     pub fn query(&mut self, sql: impl sqlx::SqlSafeStr) -> Query<'_, DB> {
+        let invalidated = Arc::clone(&self.inner.invalidated);
         Query::new(
             Source::Transaction {
                 connection: &mut self.inner,
                 entry: self.connection.entry.clone(),
+                invalidated,
             },
             sql,
         )
@@ -54,28 +79,152 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
     /// # Errors
     /// Fails when the database cannot establish the savepoint.
     pub async fn begin(&mut self) -> Result<Transaction<'_, DB>> {
-        let inner = sqlx::Transaction::begin(&mut *self.inner, None).await?;
-        Ok(Transaction::new(self.connection.clone(), inner))
+        let invalidated = Arc::clone(&self.inner.invalidated);
+        Transaction::new(
+            self.connection.clone(),
+            Lease::Borrowed(&mut *self.inner),
+            Some(Arc::clone(&self.callbacks.frame)),
+            invalidated,
+        )
+        .await
+    }
+
+    /// Run business logic in this transaction's callback context without committing it.
+    /// Global `db::after_commit` registrations belong to this transaction during the closure.
+    ///
+    /// ```no_run
+    /// # #[cfg(feature = "database-sqlite")]
+    /// # async fn example(connection: laravel::db::Connection<laravel::db::sqlx::Sqlite>) -> laravel::Result<()> {
+    /// let mut tx = connection.begin().await?;
+    /// tx.scope(|tx| Box::pin(async move {
+    ///     tx.query("INSERT INTO notes (body) VALUES (?)").bind("A note").insert().await?;
+    ///     laravel::db::after_commit(|| async { Ok(()) }).await?;
+    ///     Ok(())
+    /// })).await?;
+    /// tx.commit().await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    /// Returns the closure's error. The caller still owns commit or rollback.
+    pub async fn scope<T, F>(&mut self, callback: F) -> Result<T>
+    where
+        F: for<'tx> FnOnce(&'tx mut Self) -> BoxFuture<'tx, Result<T>>,
+    {
+        callbacks::scope(Some(Arc::clone(&self.callbacks.frame)), callback(self)).await
+    }
+
+    /// Register an owned async callback directly on this transaction, including outside its scope.
+    /// Callbacks wait for the outermost commit and are discarded on rollback.
+    ///
+    /// ```no_run
+    /// # #[cfg(feature = "database-sqlite")]
+    /// # async fn example(connection: laravel::db::Connection<laravel::db::sqlx::Sqlite>) -> laravel::Result<()> {
+    /// let tx = connection.begin().await?;
+    /// tx.after_commit(|| async { Ok(()) }).await?;
+    /// tx.commit().await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    /// Rejects registration if the inherited parent context has been aborted.
+    pub async fn after_commit<F, Fut>(&self, callback: F) -> Result<()>
+    where
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: Future<Output = Result<()>> + Send + 'static,
+    {
+        callbacks::register(Some(Arc::clone(&self.callbacks.frame)), callback).await
     }
 
     /// Commit the transaction or release a savepoint. Modification state remains set after completion.
     ///
     /// # Errors
-    /// Fails when the database cannot commit or release the savepoint.
-    pub async fn commit(self) -> Result<()> {
-        self.inner.commit().await?;
+    /// Fails when the database cannot commit or release the savepoint. An `AfterCommitError`
+    /// means the commit succeeded but deferred work failed; do not retry the transaction.
+    pub async fn commit(mut self) -> Result<()> {
+        self.inner.ensure_valid()?;
+        DB::TransactionManager::commit(&mut self.inner).await?;
+        self.inner.open = false;
+        drop(self.inner);
         drop(self.active);
-        Ok(())
+        self.callbacks.commit().await
     }
 
     /// Roll back the transaction or savepoint. This does not clear the scope's modification state.
     ///
     /// # Errors
     /// Fails when the database cannot roll back.
-    pub async fn rollback(self) -> Result<()> {
-        self.inner.rollback().await?;
+    pub async fn rollback(mut self) -> Result<()> {
+        if !self.inner.invalidated.load(Ordering::Acquire) {
+            DB::TransactionManager::rollback(&mut self.inner).await?;
+        }
+        self.inner.open = false;
+        drop(self.inner);
         drop(self.active);
         Ok(())
+    }
+
+    pub(super) async fn rollback_after_error(self, error: &Error) -> Result<()> {
+        if DB::invalidates_transaction(error) {
+            self.inner.invalidated.store(true, Ordering::Release);
+        }
+        self.rollback().await
+    }
+}
+
+pub(super) enum Lease<'c, DB: Backend> {
+    Owned(PoolConnection<DB>),
+    Borrowed(&'c mut DB::Connection),
+}
+
+struct Physical<'c, DB: Backend> {
+    lease: Lease<'c, DB>,
+    open: bool,
+    invalidated: Arc<AtomicBool>,
+}
+
+impl<DB: Backend> Physical<'_, DB> {
+    fn ensure_valid(&self) -> Result<()> {
+        if self.invalidated.load(Ordering::Acquire) {
+            return Err(Error::msg(
+                500,
+                "The database rolled back this transaction after a deadlock",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl<DB: Backend> Deref for Physical<'_, DB> {
+    type Target = DB::Connection;
+
+    fn deref(&self) -> &Self::Target {
+        match &self.lease {
+            Lease::Owned(connection) => connection,
+            Lease::Borrowed(connection) => connection,
+        }
+    }
+}
+
+impl<DB: Backend> DerefMut for Physical<'_, DB> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match &mut self.lease {
+            Lease::Owned(connection) => connection,
+            Lease::Borrowed(connection) => connection,
+        }
+    }
+}
+
+impl<DB: Backend> Drop for Physical<'_, DB> {
+    fn drop(&mut self) {
+        if self.invalidated.load(Ordering::Acquire) {
+            // The server removed every savepoint; discard the lease without sending stale rollback SQL...
+            if let Lease::Owned(connection) = &mut self.lease {
+                connection.close_on_drop();
+            }
+        } else if self.open {
+            DB::TransactionManager::start_rollback(self);
+        }
     }
 }
 

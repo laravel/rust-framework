@@ -17,6 +17,12 @@ pub trait Backend: Database + private::Sealed {
     ) -> Result<<Self::Connection as sqlx::Connection>::Options>;
     #[doc(hidden)]
     fn rows_affected(result: &Self::QueryResult) -> u64;
+    #[doc(hidden)]
+    fn retryable(error: &crate::Error) -> bool;
+    #[doc(hidden)]
+    fn invalidates_transaction(_: &crate::Error) -> bool {
+        false
+    }
 }
 
 mod private {
@@ -40,6 +46,13 @@ impl Backend for sqlx::Postgres {
     fn rows_affected(result: &Self::QueryResult) -> u64 {
         result.rows_affected()
     }
+    fn retryable(error: &crate::Error) -> bool {
+        error
+            .downcast_ref::<sqlx::Error>()
+            .and_then(sqlx::Error::as_database_error)
+            .and_then(|error| error.try_downcast_ref::<sqlx::postgres::PgDatabaseError>())
+            .is_some_and(|error| matches!(error.code(), "40001" | "40P01"))
+    }
 }
 
 #[cfg(feature = "database-mysql")]
@@ -58,6 +71,20 @@ impl Backend for sqlx::MySql {
     }
     fn rows_affected(result: &Self::QueryResult) -> u64 {
         result.rows_affected()
+    }
+    fn retryable(error: &crate::Error) -> bool {
+        error
+            .downcast_ref::<sqlx::Error>()
+            .and_then(sqlx::Error::as_database_error)
+            .and_then(|error| error.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>())
+            .is_some_and(|error| matches!(error.number(), 1205 | 1213))
+    }
+    fn invalidates_transaction(error: &crate::Error) -> bool {
+        error
+            .downcast_ref::<sqlx::Error>()
+            .and_then(sqlx::Error::as_database_error)
+            .and_then(|error| error.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>())
+            .is_some_and(|error| error.number() == 1213)
     }
 }
 
@@ -90,5 +117,14 @@ impl Backend for sqlx::Sqlite {
     }
     fn rows_affected(result: &Self::QueryResult) -> u64 {
         result.rows_affected()
+    }
+    fn retryable(error: &crate::Error) -> bool {
+        error
+            .downcast_ref::<sqlx::Error>()
+            .and_then(sqlx::Error::as_database_error)
+            .and_then(|error| error.try_downcast_ref::<sqlx::sqlite::SqliteError>())
+            .and_then(sqlx::error::DatabaseError::code)
+            .and_then(|code| code.parse::<u32>().ok())
+            .is_some_and(|code| code & 0xff == 5)
     }
 }

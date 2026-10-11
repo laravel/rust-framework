@@ -1,6 +1,6 @@
 use std::fmt;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures_util::future::BoxFuture;
 use sqlx::Pool;
@@ -105,10 +105,13 @@ impl<DB: Backend> Connection<DB> {
     /// # Errors
     /// Fails when acquiring the writer or starting the transaction fails.
     pub async fn begin(&self) -> Result<Transaction<'static, DB>> {
-        Ok(Transaction::new(
+        Transaction::new(
             self.clone(),
-            sqlx::Transaction::begin(self.acquire().await?, None).await?,
-        ))
+            super::transaction::Lease::Owned(self.acquire().await?),
+            super::callbacks::current(),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .await
     }
 
     /// Run an async closure on one writer transaction. Success commits; errors roll back. No automatic retries.
@@ -133,16 +136,60 @@ impl<DB: Backend> Connection<DB> {
         F: for<'tx> FnOnce(&'tx mut Transaction<'static, DB>) -> BoxFuture<'tx, Result<T>>,
     {
         let mut transaction = self.begin().await?;
-        match callback(&mut transaction).await {
+        match transaction.scope(callback).await {
             Ok(value) => {
                 transaction.commit().await?;
                 Ok(value)
             }
             Err(error) => {
-                transaction.rollback().await?;
+                transaction.rollback_after_error(&error).await?;
                 Err(error)
             }
         }
+    }
+
+    /// Retry the complete transaction after a database deadlock, serialization failure or SQLite busy error.
+    /// `attempts` counts the initial attempt and must be positive. Only outermost callbacks may retry.
+    /// Each failed attempt rolls back and discards callbacks before another attempt begins.
+    ///
+    /// ```no_run
+    /// # #[cfg(feature = "database-sqlite")]
+    /// # async fn example(connection: laravel::db::Connection<laravel::db::sqlx::Sqlite>) -> laravel::Result<()> {
+    /// connection.transaction_with_attempts(3, |tx| Box::pin(async move {
+    ///     tx.query("UPDATE accounts SET balance = balance + 1 WHERE id = ?").bind(1_i64).update().await?;
+    ///     Ok(())
+    /// })).await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    /// Returns non-retryable errors, exhaustion, or rollback failures. Confirmed commits with callback
+    /// failures and lost-connection errors are never retried. External side effects must be retry-safe.
+    pub async fn transaction_with_attempts<T, F>(&self, attempts: u32, mut callback: F) -> Result<T>
+    where
+        F: for<'tx> FnMut(&'tx mut Transaction<'static, DB>) -> BoxFuture<'tx, Result<T>>,
+    {
+        if attempts == 0 || (attempts > 1 && super::callbacks::current().is_some()) {
+            return Err(Error::msg(
+                500,
+                "Transaction attempts must be positive; only outermost transactions may retry",
+            ));
+        }
+        for attempt in 1..=attempts {
+            let mut transaction = self.begin().await?;
+            let result = match transaction.scope(&mut callback).await {
+                Ok(value) => transaction.commit().await.map(|()| value),
+                Err(error) => {
+                    transaction.rollback_after_error(&error).await?;
+                    Err(error)
+                }
+            };
+            match result {
+                Err(error) if attempt < attempts && DB::retryable(&error) => continue,
+                result => return result,
+            }
+        }
+        unreachable!("positive attempt count returns on its final attempt")
     }
 
     /// Force reads onto the writer for this logical connection in the current scope.

@@ -1,6 +1,6 @@
 # Database
 
-Laravel Omega provides named, lazy [SQLx](https://github.com/launchbadge/sqlx) connections for raw SQL, read/write routing and writer-pinned transactions. It does not include a relational query builder, models, migrations or automatic transaction retries.
+Laravel Omega provides named, lazy [SQLx](https://github.com/launchbadge/sqlx) connections for raw SQL, read/write routing, writer-pinned transactions, concurrency retries and after-commit callbacks. It does not include a relational query builder, models or migrations.
 
 ## Drivers
 
@@ -194,7 +194,7 @@ connection.transaction(|tx| Box::pin(async move {
 })).await?;
 ```
 
-The boxed future allows the closure to borrow the transaction across awaits and works in `Send` HTTP handlers. The closure can return a value. There are no automatic transaction retries.
+The boxed future allows the closure to borrow the transaction across awaits and works in `Send` HTTP handlers. The closure can return a value. `transaction` makes one attempt; use `transaction_with_attempts` to opt into retries.
 
 Manual transactions and nested savepoints use the same query API:
 
@@ -215,10 +215,92 @@ Explicit `rollback().await` awaits rollback; dropping an unfinished transaction 
 
 **Participating queries must use `transaction.query(...)`.** Queries through `connection.query(...)` run on a separate pooled connection, not the active transaction; reads still route to the writer while a transaction is active in their scope. With a pool limit of one, those separate queries wait for the transaction's lease and can time out. There are no ambient or cross-connection transactions, and unrelated concurrent tasks cannot accidentally join a transaction.
 
+### Retrying concurrency failures
+
+```rust
+connection.transaction_with_attempts(3, |tx| Box::pin(async move {
+    tx.query("UPDATE accounts SET balance = balance + 1 WHERE id = ?")
+        .bind(42_i64).update().await?;
+    Ok(())
+})).await?;
+```
+
+The number counts **total attempts**, including the first, and must be positive. The closure is `FnMut`: each attempt produces a new future. Owned captured values used by every attempt must be cloned inside that factory, before `Box::pin`. Only the outermost callback context may opt into more than one attempt; retry the whole operation rather than an inner savepoint. Independent concurrent root transactions may each retry.
+
+Retries cover PostgreSQL serialization failures/deadlocks (`40001`, `40P01`), MySQL/MariaDB deadlocks and lock wait timeouts (`1213`, `1205`), and SQLite's `BUSY` family, including extended busy codes. SQLite `LOCKED`, constraint failures, ordinary application errors and lost connections are not retried. Begin failures return directly. There is no retry backoff.
+
+Each failed attempt rolls back or discards an invalidated lease, discards its callbacks, and begins a new transaction. Commit-time concurrency failures may also retry the closure; a confirmed commit with a callback failure never does. InnoDB deadlocks invalidate the entire physical transaction, including its savepoints: Omega preserves the original deadlock, skips stale savepoint rollback commands and discards that lease. Further Omega queries and commit reject an invalidated transaction, even if application code caught the original query error.
+
+Keep non-database side effects out of a retryable body, or make them idempotent. Register events and other follow-up work with `after_commit`. Do not catch a database deadlock and continue the body. Database-managed implicit commits, such as MySQL DDL, break transaction guarantees; run schema changes outside these transactions.
+
+### After-commit work from business logic
+
+`db::after_commit` uses the task's active **callback context**, not a process-wide transaction stack. Deep business logic can register work without receiving a transaction:
+
+```rust
+async fn announce_order(order_id: i64) -> laravel::Result<()> {
+    laravel::db::after_commit(move || async move {
+        tracing::info!(order_id, "Order committed");
+        Ok(())
+    }).await
+}
+
+connection.transaction(|tx| Box::pin(async move {
+    tx.query("INSERT INTO orders (id) VALUES (?)").bind(42_i64).insert().await?;
+    announce_order(42).await?;
+    Ok(())
+})).await?;
+```
+
+With no active callback context, the closure executes immediately and is awaited. Transaction helpers install the context automatically. Manual transactions do not silently become ambient: use `tx.after_commit(...)` directly, or `tx.scope` around business logic that calls the global helper:
+
+```rust
+let mut tx = connection.begin().await?;
+tx.scope(|tx| Box::pin(async move {
+    tx.query("INSERT INTO orders (id) VALUES (?)").bind(43_i64).insert().await?;
+    announce_order(43).await?;
+    Ok(())
+})).await?;
+tx.after_commit(|| async { Ok(()) }).await?;
+tx.commit().await?;
+```
+
+Use `savepoint.scope(...)` similarly for global registrations belonging to a savepoint. Callbacks registered directly on a savepoint belong to it without a scope. Successful children wait for their outermost callback ancestor; rollback of any ancestor discards that branch, including already-released grandchildren. Successful sibling branches remain intact. Child callbacks run before their parent's, with FIFO order within each frame, matching Laravel Classic's sequential nesting behavior.
+
+Callbacks run after confirmed SQL commit and after releasing the writer lease and active routing guard. They keep the registering application context, but not its transaction context: a callback can reenter `db::after_commit`, start a new transaction or resolve services. Callbacks are owned, `Send` and `'static`; capture values rather than borrowing request or transaction state. The first callback error stops the drain and returns `AfterCommitError`; committed data remains committed. A callback panic also unwinds after commit. Cancellation after commit can skip remaining callbacks. Do not retry database work to recover deferred work.
+
+`task::spawn`, `task::spawn_blocking` and explicitly captured `Context` scopes inherit the callback frame. Raw `tokio::spawn` does not. **Await transaction-dependent spawned work before returning from the transaction.** A released inherited frame forwards new registrations to its pending parent. After final commit, registrations run immediately; an aborted frame rejects them. A child transaction still pending when its parent finishes loses its callbacks; committing that child later reports `AfterCommitError` after its own SQL commit. An independent connection inside a callback scope is not a distributed transaction: its data may commit before the parent and cannot be undone by the parent's rollback.
+
+After-commit callbacks are in-memory coordination, not durable delivery. Use a future transactional outbox/queue for reliable delivery across process failure. Asynchronous after-rollback callbacks are not implemented; an async closure cannot be reliably awaited during drop/cancellation.
+
+### Events after commit
+
+Mark an event type in application configuration or provider registration:
+
+```rust
+Application::configure().with_events(|events, _| {
+    events.after_commit::<OrderPlaced>();
+});
+```
+
+Normal `event::dispatch(OrderPlaced { ... }).await?` then defers the **whole dispatch**, including listeners and fake recording, to the active transaction's commit. Outside a callback scope it runs normally. `dispatch_background` defers scheduling until commit; shutdown admission is checked again then. Listener failures from awaited deferred dispatch become `AfterCommitError`; background listener failures are still reported asynchronously. See [Events](events.md#events-after-commit).
+
+### Live-driver regression tests
+
+Two opt-in tests exercise a PostgreSQL commit-time serialization failure and a real InnoDB deadlock inside a savepoint. Set `OMEGA_TEST_POSTGRES_URL` and `OMEGA_TEST_MYSQL_URL` to **dedicated disposable databases**, then run:
+
+```sh
+cargo test --all-features --test integration database:: -- --include-ignored
+```
+
+These tests create and replace `omega_retry_*` fixtures. Never point them at application or production databases. Ordinary database tests require no external server.
+
 ## Native SQLx access
 
 `connection.pool().await?` returns a cheap clone of the writer `Pool<DB>`; `read_pool().await?` returns the pool selected by the current scope's read policy. Both remain physically lazy. Native queries use `&pool`, and `connection.acquire().await?` checks out a writer connection. Transactions expose their native physical connection through `&mut *transaction`.
 
 Native access supports SQLx's `query_as`, streaming, `raw_sql` and backend-specific operations, but bypasses Omega's modification tracking and acquisition failover. Call `set_record_modification_state(true)` after a native write when sticky routing is needed.
+
+Native queries also bypass transaction invalidation tracking. Propagate their errors out of the transaction helper; do not swallow a native deadlock and continue. Native SQL transaction-control statements or `Connection::begin` on `&mut *tx` bypass Omega's callback ownership: use Omega transactions/savepoints whenever after-commit behavior is required.
 
 Compile-time query macros are not required; applications choosing them must enable SQLx's macros feature and manage their schema/offline metadata themselves. Migration execution and coordinated framework shutdown of pools are not yet integrated; SQLx owns pool cleanup, and explicit `close` is available.

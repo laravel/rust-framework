@@ -1,5 +1,6 @@
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use sqlx::pool::PoolConnection;
 use sqlx::{Arguments, Encode, Execute, Executor, Type};
@@ -14,12 +15,27 @@ pub(super) enum Source<'c, DB: Backend> {
     Transaction {
         connection: &'c mut DB::Connection,
         entry: Arc<Entry>,
+        invalidated: Arc<AtomicBool>,
     },
 }
 
 enum Session<'c, DB: Backend> {
     Pooled(PoolConnection<DB>),
-    Transaction(&'c mut DB::Connection),
+    Transaction(&'c mut DB::Connection, Arc<AtomicBool>),
+}
+
+impl<DB: Backend> Session<'_, DB> {
+    fn finish<T>(&self, result: sqlx::Result<T>) -> Result<T> {
+        result.map_err(|error| {
+            let error = crate::Error::from(error);
+            if let Self::Transaction(_, invalidated) = self
+                && DB::invalidates_transaction(&error)
+            {
+                invalidated.store(true, Ordering::Release);
+            }
+            error
+        })
+    }
 }
 
 impl<DB: Backend> Deref for Session<'_, DB> {
@@ -28,7 +44,7 @@ impl<DB: Backend> Deref for Session<'_, DB> {
     fn deref(&self) -> &Self::Target {
         match self {
             Self::Pooled(connection) => connection,
-            Self::Transaction(connection) => connection,
+            Self::Transaction(connection, _) => connection,
         }
     }
 }
@@ -37,7 +53,7 @@ impl<DB: Backend> DerefMut for Session<'_, DB> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         match self {
             Self::Pooled(connection) => connection,
-            Self::Transaction(connection) => connection,
+            Self::Transaction(connection, _) => connection,
         }
     }
 }
@@ -54,7 +70,19 @@ impl<'c, DB: Backend> Source<'c, DB> {
                 };
                 Ok((Session::Pooled(physical), state))
             }
-            Self::Transaction { connection, entry } => Ok((Session::Transaction(connection), entry.routing())),
+            Self::Transaction {
+                connection,
+                entry,
+                invalidated,
+            } => {
+                if invalidated.load(Ordering::Acquire) {
+                    return Err(crate::Error::msg(
+                        500,
+                        "The database rolled back this transaction after a deadlock",
+                    ));
+                }
+                Ok((Session::Transaction(connection, invalidated), entry.routing()))
+            }
         }
     }
 }
@@ -102,7 +130,8 @@ where
     /// Fails on connection, binding, or SQL execution errors.
     pub async fn select(self) -> Result<Vec<DB::Row>> {
         let (mut session, _) = self.source.acquire(true, self.force_write).await?;
-        Ok(self.query.fetch_all(&mut *session).await?)
+        let result = self.query.fetch_all(&mut *session).await;
+        session.finish(result)
     }
 
     /// Fetch an optional row using the same routing as `select`.
@@ -111,7 +140,8 @@ where
     /// Fails on connection, binding, or SQL execution errors.
     pub async fn select_one(self) -> Result<Option<DB::Row>> {
         let (mut session, _) = self.source.acquire(true, self.force_write).await?;
-        Ok(self.query.fetch_optional(&mut *session).await?)
+        let result = self.query.fetch_optional(&mut *session).await;
+        session.finish(result)
     }
 
     /// Execute on the writer and return the native result. Marks modified before execution,
@@ -127,7 +157,8 @@ where
         if let Some(state) = state {
             state.mark_modified(true);
         }
-        Ok(sqlx::query_with::<DB, _>(sql, arguments).execute(&mut *session).await?)
+        let result = sqlx::query_with::<DB, _>(sql, arguments).execute(&mut *session).await;
+        session.finish(result)
     }
 
     /// Execute unprepared SQL on the writer, including multiple statements where the backend permits them.
@@ -145,7 +176,8 @@ where
             ));
         }
         let (mut session, state) = self.source.acquire(false, true).await?;
-        let result = sqlx::raw_sql(query.sql()).execute(&mut *session).await?;
+        let result = sqlx::raw_sql(query.sql()).execute(&mut *session).await;
+        let result = session.finish(result)?;
         if let Some(state) = state {
             state.mark_modified(true);
         }
@@ -166,7 +198,8 @@ where
     /// Fails on connection, binding, or SQL execution errors.
     pub async fn update(self) -> Result<u64> {
         let (mut session, state) = self.source.acquire(false, true).await?;
-        let result = self.query.execute(&mut *session).await?;
+        let result = self.query.execute(&mut *session).await;
+        let result = session.finish(result)?;
         let count = DB::rows_affected(&result);
         if let Some(state) = state {
             state.mark_modified(count > 0);
