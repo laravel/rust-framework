@@ -4,10 +4,10 @@ Laravel Omega provides named, lazy [SQLx](https://github.com/launchbadge/sqlx) c
 
 ## Drivers
 
-SQLite is enabled by default. Enable PostgreSQL or MySQL/MariaDB in your application's dependency:
+SQLite, PostgreSQL and MySQL/MariaDB are enabled by default. Applications do not need driver feature flags:
 
 ```toml
-laravel-omega = { path = "../omega-framework", features = ["database-postgres", "database-mysql"] }
+laravel-omega = { path = "../omega-framework" }
 ```
 
 The database features require Rust 1.94 or later. Applications disabling default features can enable any of `database-sqlite`, `database-postgres`, or `database-mysql`. SQLx is re-exported as `laravel::db::sqlx`.
@@ -17,24 +17,27 @@ The database features require Rust 1.94 or later. Applications disabling default
 `config.database.default` is a connection **name**, not a driver. Define any number of names, including multiple connections using the same driver:
 
 ```rust
-use laravel::config::{Config, Env};
-use laravel::config::database::ConnectionConfig;
+use laravel::config::Env;
+use laravel::config::database::{ConnectionConfig, Database};
 
-pub fn configure(config: &mut Config, env: &Env) {
-    config.database.default = "primary".into();
-    config.database.connections.insert(
+pub fn config(env: &Env) -> Database {
+    let mut database = Database::from_env(env);
+    database.default = "primary".into();
+    database.connections.insert(
         "primary".into(),
         ConnectionConfig::new(env.get::<String>("PRIMARY_DATABASE_URL")
             .unwrap_or_else(|| "sqlite://storage/app/database.sqlite?mode=rwc".into())),
     );
-    config.database.connections.insert(
+    database.connections.insert(
         "reporting".into(),
         ConnectionConfig::new("sqlite://storage/app/reporting.sqlite?mode=rwc"),
     );
+
+    database
 }
 ```
 
-This can live in the application's `src/config/database.rs`; declare it in `src/config/mod.rs` and call it from the configuration hook already registered with `with_config`. Rust modules are explicit: files are not discovered automatically. Without application overrides, `DB_CONNECTION` names the default (initially `sqlite`) and `DATABASE_URL` defines that connection. No URL means no implicitly configured database. Unlike Laravel Classic, this implementation uses URLs rather than separate `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME` and `DB_PASSWORD` settings.
+This can live in the application's `src/config/database.rs`. Declare `mod database;` in `src/config/mod.rs` and assign `config.database = database::config(env)` in its `configure(config: &mut Config, env: &Env)` hook, alongside `config.cors = cors::config()`. Rust modules are explicit: files are not discovered automatically. Without application overrides, `DB_CONNECTION` names the default (initially `sqlite`) and `DATABASE_URL` defines that connection. No URL means no implicitly configured database. Unlike Laravel Classic, this implementation uses URLs rather than separate `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME` and `DB_PASSWORD` settings.
 
 SQLite paths are resolved against `config.app.base_path`, not the current working directory. `mode=rwc` creates a missing file on first use; its parent directory must already exist. For an isolated in-memory database, use `sqlite::memory:` and set `max_connections = 1`. In-memory data lasts only while its physical connection exists; consider setting `idle_timeout` and `max_lifetime` to `None` for long-lived tests.
 
