@@ -132,6 +132,51 @@ These rules follow Laravel Classic's [read PDO selection](https://github.com/lar
 
 ## Raw queries
 
+### Captured bindings
+
+`db::query!` accepts a connection or transaction and a SQL literal. Captured variables
+are borrowed, encoded as parameters, and never inserted into the SQL text:
+
+```rust
+let connection = db::named::<Postgres>("reporting")?;
+let email = String::from("taylor@example.com");
+let roles = vec!["admin", "editor"];
+
+let users = db::query!(connection,
+    "SELECT * FROM users WHERE email = {email} AND role IN ({roles*})"
+).select().await?;
+
+let mut transaction = connection.begin().await?;
+let active = true;
+db::query!(transaction,
+    "UPDATE users SET active = {active} WHERE email = {email}"
+).update().await?;
+transaction.commit().await?;
+```
+
+The connection expression is evaluated once without consuming an existing handle.
+Transactions are mutably borrowed until the query is consumed or dropped, then can
+be used again. Values and collections remain usable afterward. Lists use `.iter()`,
+supporting vectors, arrays and slices; each item gets its own parameter. Repeated
+captures are bound separately. Placeholder numbering spans both scalar and list
+captures: PostgreSQL uses `$1`, `$2`, etc.; MySQL and SQLite use `?`.
+
+An empty list returns a binding error on execution, including for `NOT IN`, without
+executing the statement. Database parameter limits still apply. The returned query
+supports the same writer overrides, diagnostics, retries, cursors and `each` as
+ordinary queries; binding values remain redacted.
+
+Only variable names are accepted: `{email}` and `{roles*}`, not arbitrary expressions,
+identifiers or SQL fragments. Place captures outside SQL quotes and comments. Escape
+literal braces as `{{` and `}}`, including in JSON literals and comments. There is no
+compile-time schema validation. Manual `?` and `$1` parameters cannot be mixed with
+captures. The lexer conservatively recognizes backslash escapes, bracket-quoted
+identifiers and `#` comments across drivers; use ordinary `query().bind()` for
+dialect-specific constructs such as PostgreSQL `?`/`#` operators or array subscripts
+containing captures.
+
+### Explicit bindings
+
 Select the backend explicitly so SQLx's native value and row types remain available:
 
 ```rust

@@ -4,6 +4,7 @@
 
 mod command;
 mod listener;
+mod query;
 mod testing;
 mod validation;
 
@@ -12,6 +13,14 @@ use std::path::{Path, PathBuf};
 use proc_macro::TokenStream;
 use quote::quote;
 use syn::{LitStr, parse_macro_input};
+
+/// Bind captured variables in a SQL literal. Use through `laravel::db::query!`.
+#[proc_macro]
+pub fn query(input: TokenStream) -> TokenStream {
+    query::expand(parse_macro_input!(input as query::Input))
+        .unwrap_or_else(|error| error.to_compile_error())
+        .into()
+}
 
 /// Declare typed request input rules. Use through `laravel::validation::Validate`.
 #[proc_macro_derive(Validate, attributes(validate, serde))]

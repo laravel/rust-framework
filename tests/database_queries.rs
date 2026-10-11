@@ -18,6 +18,143 @@ fn connection() -> laravel::Result<Connection<Sqlite>> {
 }
 
 #[tokio::test]
+async fn captured_queries_borrow_values_and_connections_and_expand_lists_safely() -> laravel::Result<()> {
+    let connection = connection()?;
+    db::query!(connection, "CREATE TABLE users (id INTEGER, email TEXT)")
+        .statement()
+        .await?;
+    let email = String::from("é' OR 1=1 -- {untrusted}");
+    let id = 17_i64;
+    db::query!(connection, "INSERT INTO users VALUES ({id}, {email})")
+        .insert()
+        .await?;
+    let other = 29_i64;
+    db::query!(connection, "INSERT INTO users VALUES ({other}, 'other')")
+        .insert()
+        .await?;
+    let ids = vec![other, id];
+    let rows = db::query!(
+        connection,
+        "SELECT id FROM users WHERE id IN ({ids*}) AND email = {email} AND email = {email}"
+    )
+    .select()
+    .await?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].try_get::<i64, _>(0)?, id);
+    assert_eq!(email, "é' OR 1=1 -- {untrusted}");
+    assert_eq!(ids, [29, 17]);
+    let literals = db::query!(connection, "SELECT '{{literal}}', 'it''s quoted' /* {{comment}} */")
+        .select_one()
+        .await?
+        .unwrap();
+    assert_eq!(literals.try_get::<String, _>(0)?, "{literal}");
+    assert_eq!(literals.try_get::<String, _>(1)?, "it's quoted");
+    let ids: Vec<i64> = Vec::new();
+    let error = db::query!(connection, "DELETE FROM users WHERE id NOT IN ({ids*})")
+        .delete()
+        .await
+        .unwrap_err();
+    let Some(sqlx::Error::Encode(source)) = error.downcast_ref::<sqlx::Error>() else {
+        panic!("expected a binding error, got {error:?}");
+    };
+    assert!(source.to_string().contains("at least one value"));
+    assert_eq!(
+        connection.query("SELECT COUNT(*) FROM users").scalar::<i64>().await?,
+        Some(2)
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn captured_transaction_queries_preserve_the_transaction_and_evaluate_the_source_once() -> laravel::Result<()> {
+    let connection = connection()?;
+    connection
+        .query("CREATE TABLE records (id INTEGER)")
+        .statement()
+        .await?;
+    let mut calls = 0;
+    let id = 41_i64;
+    let query = db::query!(
+        {
+            calls += 1;
+            &connection
+        },
+        "SELECT {id}"
+    );
+    assert_eq!(calls, 1);
+    assert_eq!(query.scalar::<i64>().await?, Some(41));
+    let mut transaction = connection.begin().await?;
+    db::query!(transaction, "INSERT INTO records VALUES ({id})")
+        .insert()
+        .await?;
+    let ids = [id, 13];
+    assert_eq!(
+        db::query!(transaction, "SELECT id FROM records WHERE id IN ({ids*})")
+            .scalar::<i64>()
+            .await?,
+        Some(41)
+    );
+    transaction.rollback().await?;
+    let ids = ids.as_slice();
+    assert_eq!(
+        db::query!(connection, "SELECT {id} IN ({ids*})")
+            .scalar::<i64>()
+            .await?,
+        Some(1)
+    );
+    assert_eq!(
+        db::query!(connection, "SELECT COUNT(*) FROM records")
+            .scalar::<i64>()
+            .await?,
+        Some(0)
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn captured_queries_expose_driver_placeholders_and_redacted_bindings_to_guards() -> laravel::Result<()> {
+    macro_rules! check_driver {
+        ($driver:ty, $url:literal, $sql:literal) => {{
+            let connection =
+                DatabaseManager::new(&Database::default(), "/tmp").connect::<$driver>(ConnectionConfig::new($url))?;
+            let observed = Arc::new(AtomicUsize::new(0));
+            connection.before_executing({
+                let observed = Arc::clone(&observed);
+                move |info| {
+                    assert_eq!(info.sql, $sql);
+                    assert_eq!(info.bindings.len(), 4);
+                    assert!(info.bindings.iter().all(|binding| binding.value.is_none()));
+                    observed.fetch_add(1, Ordering::SeqCst);
+                    Err(laravel::Error::msg(403, "guard prevented execution"))
+                }
+            });
+            let value = 11_i64;
+            let values = [17_i64, 23];
+            let error = db::query!(connection, "SELECT {value} IN ({values*}), {value}")
+                .select()
+                .await
+                .unwrap_err();
+            assert_eq!(error.status().as_u16(), 403);
+            assert_eq!(observed.load(Ordering::SeqCst), 1);
+        }};
+    }
+
+    check_driver!(Sqlite, "sqlite::memory:", "SELECT ? IN (?, ?), ?");
+    #[cfg(feature = "database-postgres")]
+    check_driver!(
+        sqlx::Postgres,
+        "postgres://localhost/unused",
+        "SELECT $1 IN ($2, $3), $4"
+    );
+    #[cfg(feature = "database-mysql")]
+    check_driver!(sqlx::MySql, "mysql://localhost/unused", "SELECT ? IN (?, ?), ?");
+
+    Ok(())
+}
+
+#[tokio::test]
 async fn scalars_and_result_groups_preserve_empty_null_and_multiple_completion_semantics() -> laravel::Result<()> {
     let connection = connection()?;
     assert_eq!(

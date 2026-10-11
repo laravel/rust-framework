@@ -1,0 +1,242 @@
+use proc_macro2::{Span, TokenStream};
+use quote::quote;
+use syn::parse::{Parse, ParseStream};
+use syn::{Expr, Ident, LitStr, Token};
+
+pub struct Input {
+    connection: Expr,
+    sql: LitStr,
+}
+
+impl Parse for Input {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        let connection = input.parse()?;
+        input.parse::<Token![,]>()?;
+        let sql = input.parse()?;
+        if input.peek(Token![,]) {
+            input.parse::<Token![,]>()?;
+        }
+        if !input.is_empty() {
+            return Err(input.error("expected a connection and a SQL string literal"));
+        }
+
+        Ok(Self { connection, sql })
+    }
+}
+
+enum Part {
+    Sql(String),
+    Value(Ident),
+    List(Ident),
+}
+
+enum State {
+    Sql,
+    Quote(char),
+    LineComment,
+    BlockComment(usize),
+    DollarQuote(String),
+}
+
+pub fn expand(input: Input) -> syn::Result<TokenStream> {
+    let parts = parse_template(&input.sql)?;
+    let connection = input.connection;
+    let query = Ident::new("__omega_query", Span::mixed_site());
+    let sql = Ident::new("__omega_sql", Span::mixed_site());
+    let empty = Ident::new("__omega_empty_list", Span::mixed_site());
+    let value = Ident::new("__omega_value", Span::mixed_site());
+    let first = Ident::new("__omega_first", Span::mixed_site());
+    let steps = parts.into_iter().map(|part| match part {
+        Part::Sql(text) => quote! { #sql.push_str(#text); },
+        Part::Value(name) => quote! {
+            #query = #query.__bind_template(&mut #sql, &#name);
+        },
+        Part::List(name) => quote! {
+            let mut #first = true;
+            for #value in #name.iter() {
+                if !#first {
+                    #sql.push_str(", ");
+                }
+                #first = false;
+                #query = #query.__bind_template(&mut #sql, #value);
+            }
+            #empty |= #first;
+        },
+    });
+
+    Ok(quote! {{
+        let mut #query = (#connection).query("");
+        let mut #sql = ::std::string::String::new();
+        let mut #empty = false;
+        #(#steps)*
+        #query.__finish_template(::laravel::db::sqlx::AssertSqlSafe(#sql), #empty)
+    }})
+}
+
+fn parse_template(literal: &LitStr) -> syn::Result<Vec<Part>> {
+    let text = literal.value();
+    let mut parts = Vec::new();
+    let mut chunk = String::new();
+    let mut state = State::Sql;
+    let mut offset = 0;
+    while offset < text.len() {
+        let remaining = &text[offset..];
+        let ch = remaining.chars().next().unwrap();
+        if remaining.starts_with("{{") || remaining.starts_with("}}") {
+            chunk.push(ch);
+            offset += 2;
+            continue;
+        }
+        if ch == '{' {
+            if !matches!(state, State::Sql) {
+                return Err(syn::Error::new(
+                    literal.span(),
+                    "bindings cannot appear inside SQL quotes or comments; use doubled braces for literal braces",
+                ));
+            }
+            let end = remaining
+                .find('}')
+                .ok_or_else(|| syn::Error::new(literal.span(), "unclosed SQL binding"))?;
+            let hole = &remaining[1..end];
+            let (name, list) = hole.strip_suffix('*').map_or((hole, false), |name| (name, true));
+            let mut name = syn::parse_str::<Ident>(name).map_err(|_| {
+                syn::Error::new(
+                    literal.span(),
+                    "SQL bindings must be variable names: {value} or {values*}",
+                )
+            })?;
+            name.set_span(literal.span());
+            parts.push(Part::Sql(std::mem::take(&mut chunk)));
+            parts.push(if list { Part::List(name) } else { Part::Value(name) });
+            offset += end + 1;
+            continue;
+        }
+        if ch == '}' {
+            return Err(syn::Error::new(
+                literal.span(),
+                "unmatched closing brace; use }} for a literal brace",
+            ));
+        }
+
+        let mut consumed = ch.len_utf8();
+        match &mut state {
+            State::Sql => {
+                if remaining.starts_with("--") || ch == '#' {
+                    state = State::LineComment;
+                } else if remaining.starts_with("/*") {
+                    state = State::BlockComment(1);
+                    consumed = 2;
+                } else if matches!(ch, '\'' | '"' | '`' | '[') {
+                    state = State::Quote(if ch == '[' { ']' } else { ch });
+                } else if ch == '$' {
+                    if let Some(end) = remaining[1..].find('$') {
+                        let tag = &remaining[1..end + 1];
+                        if tag.is_empty()
+                            || (tag.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                                && tag.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+                        {
+                            consumed = end + 2;
+                            state = State::DollarQuote(remaining[..consumed].into());
+                        }
+                    }
+                    if remaining.as_bytes().get(1).is_some_and(u8::is_ascii_digit) {
+                        return Err(syn::Error::new(
+                            literal.span(),
+                            "use captured bindings instead of numbered SQL parameters",
+                        ));
+                    }
+                } else if ch == '?' {
+                    return Err(syn::Error::new(
+                        literal.span(),
+                        "use captured bindings instead of ? SQL parameters (including ? operators)",
+                    ));
+                }
+            }
+            State::Quote(quote) => {
+                if ch == *quote {
+                    if remaining[ch.len_utf8()..].starts_with(*quote) {
+                        consumed *= 2;
+                    } else {
+                        state = State::Sql;
+                    }
+                } else if ch == '\\' {
+                    consumed += remaining[1..].chars().next().map_or(0, char::len_utf8);
+                }
+            }
+            State::LineComment => {
+                if ch == '\n' {
+                    state = State::Sql;
+                }
+            }
+            State::BlockComment(depth) => {
+                if remaining.starts_with("/*") {
+                    *depth += 1;
+                    consumed = 2;
+                } else if remaining.starts_with("*/") {
+                    *depth -= 1;
+                    consumed = 2;
+                    if *depth == 0 {
+                        state = State::Sql;
+                    }
+                }
+            }
+            State::DollarQuote(tag) => {
+                if remaining.starts_with(tag.as_str()) {
+                    consumed = tag.len();
+                    state = State::Sql;
+                }
+            }
+        }
+        chunk.push_str(&remaining[..consumed]);
+        offset += consumed;
+    }
+    if !matches!(state, State::Sql | State::LineComment) {
+        return Err(syn::Error::new(literal.span(), "unclosed SQL quote or comment"));
+    }
+    parts.push(Part::Sql(chunk));
+
+    Ok(parts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn templates_reject_non_value_interpolation_and_ambiguous_parameters() {
+        for sql in [
+            "SELECT '{value}'",
+            "SELECT \"{value}\"",
+            "SELECT `{value}`",
+            "SELECT [{value}]",
+            "SELECT $$ {value} $$",
+            "SELECT $tag$ {value} $tag$",
+            "SELECT 1 -- {value}",
+            "SELECT 1 # {value}",
+            "SELECT 1 /* outer /* nested */ {value} */",
+            "SELECT {value + 1}",
+            "SELECT {value",
+            "SELECT value}",
+            "SELECT ?",
+            "SELECT $1",
+            "SELECT 'unclosed",
+            "SELECT /* unclosed",
+        ] {
+            let literal = LitStr::new(sql, Span::call_site());
+            let input = syn::parse2(quote! { connection, #literal }).unwrap();
+            assert!(expand(input).is_err(), "accepted invalid template: {sql}");
+        }
+
+        for sql in [
+            "SELECT {value}, {values*}, {value}",
+            "SELECT '{{json}}', 'it''s quoted', {value}",
+            "SELECT $tag$ {{literal}} $tag$, {value}",
+            "SELECT 1 /* outer /* nested */ comment */ + {value}",
+            "SELECT 1 -- {{comment}}\n + {value}",
+        ] {
+            let literal = LitStr::new(sql, Span::call_site());
+            let input = syn::parse2(quote! { connection, #literal }).unwrap();
+            assert!(expand(input).is_ok(), "rejected valid template: {sql}");
+        }
+    }
+}

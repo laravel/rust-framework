@@ -143,6 +143,37 @@ impl<'c, DB: Backend> Query<'c, DB> {
         self
     }
 
+    #[doc(hidden)]
+    pub fn __bind_template<'t, T: Encode<'t, DB> + Type<DB>>(self, sql: &mut String, value: T) -> Self {
+        use std::fmt::Write;
+
+        if DB::NAME == "PostgreSQL" {
+            write!(sql, "${}", self.bindings.len() + 1).expect("writing to a String cannot fail");
+        } else {
+            sql.push('?');
+        }
+
+        self.bind(value)
+    }
+
+    #[doc(hidden)]
+    pub fn __finish_template(mut self, sql: impl sqlx::SqlSafeStr, empty_list: bool) -> Self
+    where
+        DB::Arguments: sqlx::IntoArguments<DB>,
+    {
+        let arguments = if empty_list {
+            Err("SQL list expansion requires at least one value".into())
+        } else {
+            self.query
+                .take_arguments()
+                .map(|arguments| arguments.unwrap_or_default())
+        };
+        self.sql = sql.into_sql_str();
+        self.query = sqlx::__query_with_result(self.sql.clone(), arguments);
+
+        self
+    }
+
     /// Explicitly disclose a binding's Debug representation in diagnostics. Never use for secrets.
     pub fn bind_visible<'t, T: Encode<'t, DB> + Type<DB> + std::fmt::Debug>(mut self, value: T) -> Self {
         self.bindings.push(Binding {

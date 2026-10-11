@@ -46,6 +46,43 @@ pub use self::diagnostics::{Binding, QueryInfo, is_lost_connection, is_unique_vi
 pub use self::literal::Literal;
 pub use self::query::{Query, ResultSet};
 pub use self::transaction::Transaction;
+/// Build a raw query with borrowed captured values and driver-specific placeholders.
+///
+/// `{value}` binds a variable; `{values*}` binds each item of a borrowed collection.
+/// Empty lists fail when executed. Use `{{` and `}}` for literal braces, including
+/// inside quoted SQL or comments. Bindings inside quotes/comments are rejected.
+/// The connection expression is evaluated once and is not consumed. Transactions
+/// are mutably borrowed until the returned query is executed or dropped.
+/// SQL is checked by the database at execution, not against a schema at compilation.
+/// Manual `?`/`$1` parameters are rejected; use ordinary `query().bind()` for SQL
+/// containing `?` operators or dialect syntax outside the template lexer.
+///
+/// ```no_run
+/// # #[cfg(feature = "database-sqlite")]
+/// # async fn example() -> laravel::Result<()> {
+/// use laravel::db::{self, sqlx::Sqlite};
+/// let connection = db::connection::<Sqlite>()?;
+/// let email = String::from("taylor@example.com");
+/// let roles = vec!["admin", "editor"];
+/// let users = db::query!(connection,
+///     "SELECT * FROM users WHERE email = {email} AND role IN ({roles*})"
+/// ).select().await?;
+/// let mut transaction = connection.begin().await?;
+/// let active = true;
+/// db::query!(transaction, "UPDATE users SET active = {active} WHERE email = {email}")
+///     .update().await?;
+/// transaction.commit().await?;
+/// println!("{email}: {} roles", roles.len());
+/// # Ok(()) }
+/// ```
+///
+/// ```compile_fail
+/// use laravel::db::{self, Connection, sqlx::Sqlite};
+/// fn invalid(connection: Connection<Sqlite>, email: String) {
+///     db::query!(connection, "SELECT '{email}'");
+/// }
+/// ```
+pub use laravel_omega_macros::query;
 /// SQLx, re-exported so applications use the framework's driver and value types.
 pub use sqlx;
 
