@@ -13,6 +13,64 @@ use super::query::Source;
 use super::routing::ActiveTransaction;
 use super::{Backend, Connection, Query};
 
+pub(super) trait ManagedTransaction: Sized {
+    fn frame(&self) -> Arc<Frame>;
+    fn commit(self) -> impl Future<Output = Result<()>>;
+    fn rollback_after_error(self, error: &Error) -> impl Future<Output = Result<()>>;
+}
+
+pub(super) async fn run_once<T, Tx, F, BeginFuture>(begin: impl FnMut() -> BeginFuture, callback: F) -> Result<T>
+where
+    Tx: ManagedTransaction,
+    BeginFuture: Future<Output = Result<Tx>>,
+    F: for<'tx> FnOnce(&'tx mut Tx) -> BoxFuture<'tx, Result<T>>,
+{
+    let mut callback = Some(callback);
+    run(
+        1,
+        begin,
+        |tx| callback.take().expect("a single attempt calls its callback once")(tx),
+        |_| false,
+    )
+    .await
+}
+
+pub(super) async fn run<T, Tx, F, Begin, BeginFuture>(
+    attempts: u32,
+    mut begin: Begin,
+    mut callback: F,
+    retryable: impl Fn(&Error) -> bool,
+) -> Result<T>
+where
+    Tx: ManagedTransaction,
+    Begin: FnMut() -> BeginFuture,
+    BeginFuture: Future<Output = Result<Tx>>,
+    F: for<'tx> FnMut(&'tx mut Tx) -> BoxFuture<'tx, Result<T>>,
+{
+    if attempts == 0 || (attempts > 1 && callbacks::current().is_some()) {
+        return Err(Error::msg(
+            500,
+            "Transaction attempts must be positive; only outermost transactions may retry",
+        ));
+    }
+    for attempt in 1..=attempts {
+        let mut transaction = begin().await?;
+        let result = callbacks::scope(Some(transaction.frame()), async { callback(&mut transaction).await }).await;
+        let result = match result {
+            Ok(value) => transaction.commit().await.map(|()| value),
+            Err(error) => {
+                transaction.rollback_after_error(&error).await?;
+                Err(error)
+            }
+        };
+        match result {
+            Err(error) if attempt < attempts && retryable(&error) => continue,
+            result => return result,
+        }
+    }
+    unreachable!("positive attempt count returns on its final attempt")
+}
+
 /// An owned writer transaction, or a borrowed savepoint. Unfinished transactions roll back on drop.
 /// Use `query` for routing bookkeeping; native access through `&mut *transaction` bypasses it.
 /// Use transaction/savepoint methods for lifecycle control, not raw SQL transaction-control statements.
@@ -222,6 +280,20 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
             self.inner.invalidated.store(true, Ordering::Release);
         }
         self.rollback().await
+    }
+}
+
+impl<DB: Backend> ManagedTransaction for Transaction<'_, DB> {
+    fn frame(&self) -> Arc<Frame> {
+        Arc::clone(&self.callbacks.frame)
+    }
+
+    async fn commit(self) -> Result<()> {
+        self.commit().await
+    }
+
+    async fn rollback_after_error(self, error: &Error) -> Result<()> {
+        self.rollback_after_error(error).await
     }
 }
 

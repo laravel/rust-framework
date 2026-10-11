@@ -1,0 +1,252 @@
+use futures_util::stream::BoxStream;
+use futures_util::{StreamExt, TryStreamExt};
+
+use crate::{Error, Result};
+
+use super::super::{Query, sqlx};
+use super::{AnyRow, Decode, Value};
+
+macro_rules! bind_value {
+    ($query:expr, $method:ident, $value:expr $(, $sql:expr)?) => {
+        match $value {
+            Value::Boolean(value) => $query.$method($($sql,)? value),
+            Value::SmallInteger(value) => $query.$method($($sql,)? value),
+            Value::Integer(value) => $query.$method($($sql,)? value),
+            Value::BigInteger(value) => $query.$method($($sql,)? value),
+            Value::Real(value) => $query.$method($($sql,)? value),
+            Value::Double(value) => $query.$method($($sql,)? value),
+            Value::Text(value) => $query.$method($($sql,)? value.as_deref()),
+            Value::Binary(value) => $query.$method($($sql,)? value.as_deref()),
+        }
+    };
+}
+
+/// A driver-neutral raw query using the selected backend's existing execution path.
+#[must_use = "a query does nothing until it is executed"]
+pub enum AnyQuery<'c> {
+    /// A managed PostgreSQL query.
+    #[cfg(feature = "database-postgres")]
+    Postgres(Query<'c, sqlx::Postgres>),
+    /// A managed MySQL query.
+    #[cfg(feature = "database-mysql")]
+    MySql(Query<'c, sqlx::MySql>),
+    /// A managed SQLite query.
+    #[cfg(feature = "database-sqlite")]
+    Sqlite(Query<'c, sqlx::Sqlite>),
+}
+
+native_from!(
+    AnyQuery<'c>,
+    Query<'c, sqlx::Postgres>,
+    Query<'c, sqlx::MySql>,
+    Query<'c, sqlx::Sqlite>
+);
+
+impl<'c> AnyQuery<'c> {
+    /// Encode a primitive or nullable parameter immediately. Borrowed values remain usable.
+    pub fn bind<'a>(self, value: impl Into<Value<'a>>) -> Self {
+        let value = value.into();
+        dispatch!(self, AnyQuery, query => bind_value!(query, bind, value).into())
+    }
+
+    /// Bind a parameter while explicitly disclosing its debug value in diagnostics.
+    /// Never use this for credentials or other secrets.
+    pub fn bind_visible<'a>(self, value: impl Into<Value<'a>>) -> Self {
+        let value = value.into();
+        dispatch!(self, AnyQuery, query => bind_value!(query, bind_visible, value).into())
+    }
+
+    #[doc(hidden)]
+    pub fn __bind_template<'a>(self, sql: &mut String, value: impl Into<Value<'a>>) -> Self {
+        let value = value.into();
+        dispatch!(self, AnyQuery, query => bind_value!(query, __bind_template, value, sql).into())
+    }
+
+    #[doc(hidden)]
+    pub fn __finish_template(self, sql: impl sqlx::SqlSafeStr, empty_list: bool) -> Self {
+        dispatch!(self, AnyQuery, query => query.__finish_template(sql, empty_list).into())
+    }
+
+    /// Route reads for this query to the writer. Writes and transactions already use it.
+    pub fn use_write_connection(self) -> Self {
+        dispatch!(self, AnyQuery, query => query.use_write_connection().into())
+    }
+
+    /// Permit one lost-connection replay of an idempotent non-streaming query outside transactions.
+    pub fn retry_on_lost_connection(self) -> Self {
+        dispatch!(self, AnyQuery, query => query.retry_on_lost_connection().into())
+    }
+
+    /// Fetch all native-backed rows using managed read routing.
+    ///
+    /// # Errors
+    /// Fails on acquisition, binding or execution errors.
+    pub async fn select(self) -> Result<Vec<AnyRow>> {
+        dispatch!(self, AnyQuery, query => query.select().await.map(|rows| rows.into_iter().map(Into::into).collect()))
+    }
+
+    /// Fetch an optional native-backed row using managed read routing.
+    ///
+    /// # Errors
+    /// Fails on acquisition, binding or execution errors.
+    pub async fn select_one(self) -> Result<Option<AnyRow>> {
+        dispatch!(self, AnyQuery, query => query.select_one().await.map(|row| row.map(Into::into)))
+    }
+
+    /// Decode the first row's only column; nullable decoding distinguishes SQL NULL from no row.
+    ///
+    /// # Errors
+    /// Fails on execution/decoding errors or when a returned row has multiple columns.
+    pub async fn scalar<T: Decode>(self) -> Result<Option<T>> {
+        self.select_one()
+            .await?
+            .map(|row| {
+                if row.len() != 1 {
+                    return Err(Error::msg(
+                        500,
+                        "A scalar database query must return exactly one column",
+                    ));
+                }
+                row.try_get(0_usize)
+            })
+            .transpose()
+    }
+
+    /// Execute on the writer with statement-style modification bookkeeping.
+    ///
+    /// # Errors
+    /// Fails on acquisition, binding or execution errors.
+    pub async fn statement(self) -> Result<AnyQueryResult> {
+        dispatch!(self, AnyQuery, query => query.statement().await.map(Into::into))
+    }
+
+    /// Execute an insert on the writer, retaining native completion metadata.
+    ///
+    /// # Errors
+    /// Fails on acquisition, binding or execution errors.
+    pub async fn insert(self) -> Result<AnyQueryResult> {
+        dispatch!(self, AnyQuery, query => query.insert().await.map(Into::into))
+    }
+
+    /// Execute an update on the writer; positive affected rows mark the scope modified.
+    ///
+    /// # Errors
+    /// Fails on acquisition, binding or execution errors.
+    pub async fn update(self) -> Result<u64> {
+        dispatch!(self, AnyQuery, query => query.update().await)
+    }
+
+    /// Execute a delete with affected-row-style modification bookkeeping.
+    ///
+    /// # Errors
+    /// Fails on acquisition, binding or execution errors.
+    pub async fn delete(self) -> Result<u64> {
+        dispatch!(self, AnyQuery, query => query.delete().await)
+    }
+
+    /// Execute unbound SQL on the writer, including batches where supported by the driver.
+    ///
+    /// # Errors
+    /// Rejects bindings and returns acquisition or execution errors.
+    pub async fn unprepared(self) -> Result<AnyQueryResult> {
+        dispatch!(self, AnyQuery, query => query.unprepared().await.map(Into::into))
+    }
+
+    /// Collect prepared native result groups. Side effects require writer forcing and explicit modification state.
+    ///
+    /// # Errors
+    /// Fails on acquisition, binding or execution errors.
+    pub async fn select_result_sets(self) -> Result<Vec<AnyResultSet>> {
+        dispatch!(self, AnyQuery, query => query.select_result_sets().await.map(|sets| sets.into_iter().map(|set| AnyResultSet {
+            rows: set.rows.into_iter().map(Into::into).collect(),
+            result: set.result.into(),
+        }).collect()))
+    }
+
+    /// Collect unbound native batch results using the same read routing as `select_result_sets`.
+    ///
+    /// # Errors
+    /// Rejects bindings and returns acquisition or execution errors.
+    pub async fn unprepared_result_sets(self) -> Result<Vec<AnyResultSet>> {
+        dispatch!(self, AnyQuery, query => query.unprepared_result_sets().await.map(|sets| sets.into_iter().map(|set| AnyResultSet {
+            rows: set.rows.into_iter().map(Into::into).collect(),
+            result: set.result.into(),
+        }).collect()))
+    }
+
+    /// Stream native-backed rows, retaining the underlying managed cursor's lease and context.
+    pub fn cursor(self) -> BoxStream<'c, Result<AnyRow>> {
+        dispatch!(self, AnyQuery, query => query.cursor().map_ok(AnyRow::from).boxed())
+    }
+
+    /// Await a callback sequentially for each streamed row; stop on the first query or callback error.
+    ///
+    /// # Errors
+    /// Returns query, decoding or callback errors. The connection is held while callbacks await.
+    pub async fn each<F, Fut>(self, mut callback: F) -> Result<()>
+    where
+        F: FnMut(AnyRow) -> Fut,
+        Fut: Future<Output = Result<()>>,
+    {
+        let mut cursor = self.cursor();
+        while let Some(row) = cursor.try_next().await? {
+            callback(row).await?;
+        }
+
+        Ok(())
+    }
+}
+
+/// Native completion metadata behind a driver-neutral interface.
+#[derive(Debug)]
+pub enum AnyQueryResult {
+    /// PostgreSQL completion metadata.
+    #[cfg(feature = "database-postgres")]
+    Postgres(sqlx::postgres::PgQueryResult),
+    /// MySQL completion metadata.
+    #[cfg(feature = "database-mysql")]
+    MySql(sqlx::mysql::MySqlQueryResult),
+    /// SQLite completion metadata.
+    #[cfg(feature = "database-sqlite")]
+    Sqlite(sqlx::sqlite::SqliteQueryResult),
+}
+
+native_from!(
+    AnyQueryResult,
+    sqlx::postgres::PgQueryResult,
+    sqlx::mysql::MySqlQueryResult,
+    sqlx::sqlite::SqliteQueryResult
+);
+
+impl AnyQueryResult {
+    /// The driver's affected-row count.
+    pub fn rows_affected(&self) -> u64 {
+        dispatch!(self, AnyQueryResult, result => result.rows_affected())
+    }
+
+    /// The native last-insert ID when available. Use on insert results, not unrelated statements.
+    /// PostgreSQL returns `None`; use `RETURNING`. SQLite retains its native last-insert-rowid semantics.
+    ///
+    /// # Errors
+    /// Rejects a MySQL unsigned ID exceeding `i64::MAX`; the enum retains the full native result.
+    pub fn last_insert_id(&self) -> Result<Option<i64>> {
+        match self {
+            #[cfg(feature = "database-postgres")]
+            Self::Postgres(_) => Ok(None),
+            #[cfg(feature = "database-mysql")]
+            Self::MySql(result) if result.last_insert_id() == 0 => Ok(None),
+            #[cfg(feature = "database-mysql")]
+            Self::MySql(result) => i64::try_from(result.last_insert_id()).map(Some).map_err(Error::from),
+            #[cfg(feature = "database-sqlite")]
+            Self::Sqlite(result) => Ok(Some(result.last_insert_rowid())),
+        }
+    }
+}
+
+/// A native result completion group, including empty and affected-only groups.
+pub struct AnyResultSet {
+    /// Native-backed rows preceding this completion.
+    pub rows: Vec<AnyRow>,
+    /// Native completion metadata.
+    pub result: AnyQueryResult,
+}

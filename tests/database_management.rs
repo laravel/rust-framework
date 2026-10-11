@@ -62,7 +62,7 @@ async fn defaults_restore_and_concurrent_branches_are_isolated() -> laravel::Res
                 .using_connection(name, async {
                     tokio::task::yield_now().await;
                     assert_eq!(manager.default_connection(), name);
-                    assert_eq!(manager.connection::<Sqlite>()?.name(), name);
+                    assert_eq!(manager.connection_for::<Sqlite>()?.name(), name);
                     assert_eq!(other.default_connection(), "sqlite");
                     Ok::<_, laravel::Error>(())
                 })
@@ -76,7 +76,7 @@ async fn defaults_restore_and_concurrent_branches_are_isolated() -> laravel::Res
         .using_connection("reporting", async {
             manager
                 .using_connection("missing", async {
-                    assert!(manager.connection::<Sqlite>().is_err());
+                    assert!(manager.connection_for::<Sqlite>().is_err());
                 })
                 .await;
             assert_eq!(manager.default_connection(), "reporting");
@@ -111,7 +111,7 @@ async fn context_snapshots_inherit_defaults_but_fresh_scopes_and_raw_tasks_do_no
         .scope(async {
             manager
                 .using_connection("reporting", async {
-                    assert_eq!(db::connection::<Sqlite>()?.name(), "reporting");
+                    assert_eq!(db::connection_for::<Sqlite>()?.name(), "reporting");
                     assert_eq!(
                         laravel::task::spawn(async { db::manager().default_connection() }).await?,
                         "reporting"

@@ -1,0 +1,184 @@
+use std::borrow::Cow;
+
+#[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
+use sqlx::TypeInfo as _;
+use sqlx::{Column as _, Row as _, ValueRef as _};
+
+use crate::{Error, Result};
+
+/// A native row decoded only when a column is requested.
+/// Unsupported native columns remain accessible by matching the driver's variant.
+#[derive(Debug)]
+pub enum AnyRow {
+    /// A native PostgreSQL row.
+    #[cfg(feature = "database-postgres")]
+    Postgres(sqlx::postgres::PgRow),
+    /// A native MySQL row.
+    #[cfg(feature = "database-mysql")]
+    MySql(sqlx::mysql::MySqlRow),
+    /// A native SQLite row.
+    #[cfg(feature = "database-sqlite")]
+    Sqlite(sqlx::sqlite::SqliteRow),
+}
+
+native_from!(
+    AnyRow,
+    sqlx::postgres::PgRow,
+    sqlx::mysql::MySqlRow,
+    sqlx::sqlite::SqliteRow
+);
+
+/// A column's zero-based position or name.
+pub enum ColumnIndex<'a> {
+    /// Zero-based position.
+    Position(usize),
+    /// Column name, resolved using the native driver's lookup rules.
+    Name(Cow<'a, str>),
+}
+
+impl From<usize> for ColumnIndex<'_> {
+    fn from(value: usize) -> Self {
+        Self::Position(value)
+    }
+}
+
+impl<'a> From<&'a str> for ColumnIndex<'a> {
+    fn from(value: &'a str) -> Self {
+        Self::Name(value.into())
+    }
+}
+
+impl From<String> for ColumnIndex<'_> {
+    fn from(value: String) -> Self {
+        Self::Name(value.into())
+    }
+}
+
+impl AnyRow {
+    /// Decode a primitive column by name or zero-based position, using checked integer conversions.
+    ///
+    /// # Errors
+    /// Fails for missing columns, SQL NULL without `Option`, incompatible types or integer overflow.
+    pub fn try_get<'a, T: Decode>(&self, index: impl Into<ColumnIndex<'a>>) -> Result<T> {
+        let index = match index.into() {
+            ColumnIndex::Position(index) => dispatch!(self, AnyRow, row => row.try_column(index)?.ordinal()),
+            ColumnIndex::Name(name) => dispatch!(self, AnyRow, row => row.try_column(name.as_ref())?.ordinal()),
+        };
+        // Reject SQL NULL before native decoders can substitute an empty value...
+        if !T::NULLABLE && dispatch!(self, AnyRow, row => row.try_get_raw(index)?.is_null()) {
+            return Err(conversion_error(index, sqlx::error::UnexpectedNullError));
+        }
+        T::decode(self, index)
+    }
+
+    /// Number of columns, without decoding their values.
+    pub fn len(&self) -> usize {
+        dispatch!(self, AnyRow, row => row.len())
+    }
+
+    /// Whether this row contains no columns.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Names of columns in their native result order, without decoding values.
+    pub fn column_names(&self) -> Vec<&str> {
+        dispatch!(self, AnyRow, row => row.columns().iter().map(|column| column.name()).collect())
+    }
+}
+
+/// A primitive supported by the driver-neutral row interface.
+/// Implemented for booleans, signed integers, floats, owned text/bytes and their nullable forms.
+pub trait Decode: private::Sealed + Sized {
+    #[doc(hidden)]
+    const NULLABLE: bool = false;
+    #[doc(hidden)]
+    fn decode(row: &AnyRow, index: usize) -> Result<Self>;
+}
+
+mod private {
+    pub trait Sealed {}
+}
+
+fn conversion_error(index: usize, error: impl Into<sqlx::error::BoxDynError>) -> Error {
+    sqlx::Error::ColumnDecode {
+        index: index.to_string(),
+        source: error.into(),
+    }
+    .into()
+}
+
+impl private::Sealed for i64 {}
+impl Decode for i64 {
+    fn decode(row: &AnyRow, index: usize) -> Result<Self> {
+        match row {
+            #[cfg(feature = "database-postgres")]
+            AnyRow::Postgres(row) => match row.try_get_raw(index)?.type_info().name() {
+                "INT2" => row.try_get::<i16, _>(index).map(i64::from).map_err(Into::into),
+                "INT4" => row.try_get::<i32, _>(index).map(i64::from).map_err(Into::into),
+                _ => row.try_get(index).map_err(Into::into),
+            },
+            #[cfg(feature = "database-mysql")]
+            AnyRow::MySql(row) => {
+                if row.try_get_raw(index)?.type_info().name().contains("UNSIGNED") {
+                    let value = row.try_get::<u64, _>(index)?;
+                    return i64::try_from(value).map_err(|error| conversion_error(index, error));
+                }
+                row.try_get(index).map_err(Into::into)
+            }
+            #[cfg(feature = "database-sqlite")]
+            AnyRow::Sqlite(row) => row.try_get(index).map_err(Into::into),
+        }
+    }
+}
+
+macro_rules! integer {
+    ($($type:ty),+) => { $(
+        impl private::Sealed for $type {}
+        impl Decode for $type {
+            fn decode(row: &AnyRow, index: usize) -> Result<Self> {
+                Self::try_from(i64::decode(row, index)?).map_err(|error| conversion_error(index, error))
+            }
+        }
+    )+ };
+}
+
+integer!(i8, i16, i32);
+
+impl private::Sealed for f64 {}
+impl Decode for f64 {
+    fn decode(row: &AnyRow, index: usize) -> Result<Self> {
+        match row {
+            #[cfg(feature = "database-postgres")]
+            AnyRow::Postgres(row) if row.try_get_raw(index)?.type_info().name() == "FLOAT4" => {
+                row.try_get::<f32, _>(index).map(f64::from).map_err(Into::into)
+            }
+            _ => dispatch!(row, AnyRow, row => row.try_get(index).map_err(Into::into)),
+        }
+    }
+}
+
+macro_rules! native {
+    ($($type:ty),+) => { $(
+        impl private::Sealed for $type {}
+        impl Decode for $type {
+            fn decode(row: &AnyRow, index: usize) -> Result<Self> {
+                dispatch!(row, AnyRow, row => row.try_get(index).map_err(Into::into))
+            }
+        }
+    )+ };
+}
+
+native!(bool, f32, String, Vec<u8>);
+
+impl<T: Decode> private::Sealed for Option<T> {}
+impl<T: Decode> Decode for Option<T> {
+    const NULLABLE: bool = true;
+
+    fn decode(row: &AnyRow, index: usize) -> Result<Self> {
+        if dispatch!(row, AnyRow, row => row.try_get_raw(index)?.is_null()) {
+            return Ok(None);
+        }
+        T::decode(row, index).map(Some)
+    }
+}

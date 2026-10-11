@@ -25,6 +25,8 @@ mod database;
 #[cfg(feature = "database-sqlite")]
 mod database_management;
 #[cfg(feature = "database-sqlite")]
+mod database_neutral;
+#[cfg(feature = "database-sqlite")]
 mod database_options;
 #[cfg(feature = "database-sqlite")]
 mod database_queries;

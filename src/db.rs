@@ -4,7 +4,7 @@
 //! # #[cfg(feature = "database-sqlite")]
 //! # async fn example() -> laravel::Result<()> {
 //! use laravel::db::{self, sqlx::{Row, Sqlite}};
-//! let connection = db::connection::<Sqlite>()?;
+//! let connection = db::connection_for::<Sqlite>()?;
 //! let users = connection.query("SELECT name FROM users WHERE active = ?")
 //!     .bind(true).select().await?;
 //! for user in users {
@@ -19,6 +19,12 @@ mod connection;
 pub(crate) mod defaults;
 mod diagnostics;
 mod literal;
+#[cfg(any(
+    feature = "database-sqlite",
+    feature = "database-postgres",
+    feature = "database-mysql"
+))]
+mod neutral;
 mod pools;
 mod query;
 pub(crate) mod routing;
@@ -44,6 +50,14 @@ pub use self::callbacks::{AfterCommitError, AfterRollbackError, after_commit, af
 pub use self::connection::Connection;
 pub use self::diagnostics::{Binding, QueryInfo, is_lost_connection, is_unique_violation};
 pub use self::literal::Literal;
+#[cfg(any(
+    feature = "database-sqlite",
+    feature = "database-postgres",
+    feature = "database-mysql"
+))]
+pub use self::neutral::{
+    AnyConnection, AnyQuery, AnyQueryResult, AnyResultSet, AnyRow, AnyTransaction, ColumnIndex, Decode, Driver, Value,
+};
 pub use self::query::{Query, ResultSet};
 pub use self::transaction::Transaction;
 /// Build a raw query with borrowed captured values and driver-specific placeholders.
@@ -53,6 +67,8 @@ pub use self::transaction::Transaction;
 /// inside quoted SQL or comments. Bindings inside quotes/comments are rejected.
 /// The connection expression is evaluated once and is not consumed. Transactions
 /// are mutably borrowed until the returned query is executed or dropped.
+/// Without a receiver, resolves the effective default at construction using `?`;
+/// this requires a fallible caller and never implicitly joins an active transaction.
 /// SQL is checked by the database at execution, not against a schema at compilation.
 /// Manual `?`/`$1` parameters are rejected; use ordinary `query().bind()` for SQL
 /// containing `?` operators or dialect syntax outside the template lexer.
@@ -61,7 +77,7 @@ pub use self::transaction::Transaction;
 /// # #[cfg(feature = "database-sqlite")]
 /// # async fn example() -> laravel::Result<()> {
 /// use laravel::db::{self, sqlx::Sqlite};
-/// let connection = db::connection::<Sqlite>()?;
+/// let connection = db::connection_for::<Sqlite>()?;
 /// let email = String::from("taylor@example.com");
 /// let roles = vec!["admin", "editor"];
 /// let users = db::query!(connection,
@@ -73,6 +89,18 @@ pub use self::transaction::Transaction;
 ///     .update().await?;
 /// transaction.commit().await?;
 /// println!("{email}: {} roles", roles.len());
+/// # Ok(()) }
+/// ```
+///
+/// ```no_run
+/// # #[cfg(any(feature = "database-sqlite", feature = "database-postgres", feature = "database-mysql"))]
+/// # async fn example() -> laravel::Result<()> {
+/// let email = "taylor@example.com";
+/// let user = laravel::db::query!("SELECT id FROM users WHERE email = {email}")
+///     .select_one().await?;
+/// if let Some(user) = user {
+///     let id: i64 = user.try_get("id")?;
+/// }
 /// # Ok(()) }
 /// ```
 ///
@@ -287,17 +315,27 @@ impl DatabaseManager {
     ///
     /// # Errors
     /// Fails when the default name is undefined or its URL uses another backend.
-    pub fn connection<DB: Backend>(&self) -> Result<Connection<DB>> {
-        let name = self.default_connection();
-        self.named(&name)
+    pub fn connection_for<DB: Backend>(&self) -> Result<Connection<DB>> {
+        Connection::new(self.default_entry()?)
     }
 
     /// Get a named logical connection without opening it. Clones share lazy reader and writer pools.
     ///
     /// # Errors
     /// Fails when the name is undefined or its URL uses another backend.
-    pub fn named<DB: Backend>(&self, name: &str) -> Result<Connection<DB>> {
+    pub fn named_for<DB: Backend>(&self, name: &str) -> Result<Connection<DB>> {
         Connection::new(self.entry(name)?)
+    }
+
+    fn default_entry(&self) -> Result<Arc<Entry>> {
+        let scoped = defaults::name(&self.diagnostics);
+        let (name, entry) = {
+            let registry = self.registry.lock().unwrap_or_else(PoisonError::into_inner);
+            let name = scoped.as_deref().unwrap_or(&registry.default);
+            (name.to_owned(), registry.connections.get(name).cloned())
+        };
+
+        entry.ok_or_else(|| Error::msg(500, format!("Database connection `{name}` is not defined")))
     }
 
     fn entry(&self, name: &str) -> Result<Arc<Entry>> {
@@ -316,7 +354,7 @@ impl DatabaseManager {
     ///
     /// # Errors
     /// Fails when the URL uses another backend.
-    pub fn connect<DB: Backend>(&self, config: ConnectionConfig) -> Result<Connection<DB>> {
+    pub fn connect_for<DB: Backend>(&self, config: ConnectionConfig) -> Result<Connection<DB>> {
         Connection::new(Entry::new(
             "on-demand".into(),
             config,
@@ -397,6 +435,38 @@ pub fn manager() -> Inject<DatabaseManager> {
     crate::resolve()
 }
 
+/// Resolve the effective default driver-neutral connection, without opening it.
+///
+/// # Errors
+/// Fails for missing definitions or unsupported/disabled drivers.
+/// # Panics
+/// Panics outside application context.
+#[cfg(any(
+    feature = "database-sqlite",
+    feature = "database-postgres",
+    feature = "database-mysql"
+))]
+#[track_caller]
+pub fn connection() -> Result<AnyConnection> {
+    manager().connection()
+}
+
+/// Resolve a named driver-neutral connection, without opening it.
+///
+/// # Errors
+/// Fails for missing definitions or unsupported/disabled drivers.
+/// # Panics
+/// Panics outside application context.
+#[cfg(any(
+    feature = "database-sqlite",
+    feature = "database-postgres",
+    feature = "database-mysql"
+))]
+#[track_caller]
+pub fn named(name: &str) -> Result<AnyConnection> {
+    manager().named(name)
+}
+
 /// Get the default connection from the application context, without opening it.
 ///
 /// # Errors
@@ -404,8 +474,8 @@ pub fn manager() -> Inject<DatabaseManager> {
 /// # Panics
 /// Panics outside an application context.
 #[track_caller]
-pub fn connection<DB: Backend>() -> Result<Connection<DB>> {
-    manager().connection()
+pub fn connection_for<DB: Backend>() -> Result<Connection<DB>> {
+    manager().connection_for()
 }
 
 /// Get a named connection from the application context, without opening it.
@@ -415,8 +485,8 @@ pub fn connection<DB: Backend>() -> Result<Connection<DB>> {
 /// # Panics
 /// Panics outside an application context.
 #[track_caller]
-pub fn named<DB: Backend>(name: &str) -> Result<Connection<DB>> {
-    manager().named(name)
+pub fn named_for<DB: Backend>(name: &str) -> Result<Connection<DB>> {
+    manager().named_for(name)
 }
 
 /// Run a future with a task-local default connection in the application context.

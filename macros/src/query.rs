@@ -4,20 +4,25 @@ use syn::parse::{Parse, ParseStream};
 use syn::{Expr, Ident, LitStr, Token};
 
 pub struct Input {
-    connection: Expr,
+    connection: Option<Expr>,
     sql: LitStr,
 }
 
 impl Parse for Input {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
-        let connection = input.parse()?;
-        input.parse::<Token![,]>()?;
+        let connection = if input.peek(LitStr) {
+            None
+        } else {
+            let connection = input.parse()?;
+            input.parse::<Token![,]>()?;
+            Some(connection)
+        };
         let sql = input.parse()?;
         if input.peek(Token![,]) {
             input.parse::<Token![,]>()?;
         }
         if !input.is_empty() {
-            return Err(input.error("expected a connection and a SQL string literal"));
+            return Err(input.error("expected a SQL literal, optionally preceded by a connection"));
         }
 
         Ok(Self { connection, sql })
@@ -40,7 +45,10 @@ enum State {
 
 pub fn expand(input: Input) -> syn::Result<TokenStream> {
     let parts = parse_template(&input.sql)?;
-    let connection = input.connection;
+    let connection = input.connection.map_or_else(
+        || quote! { ::laravel::db::connection()? },
+        |connection| quote! { #connection },
+    );
     let query = Ident::new("__omega_query", Span::mixed_site());
     let sql = Ident::new("__omega_sql", Span::mixed_site());
     let empty = Ident::new("__omega_empty_list", Span::mixed_site());

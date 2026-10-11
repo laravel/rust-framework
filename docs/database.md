@@ -132,13 +132,96 @@ These rules follow Laravel Classic's [read PDO selection](https://github.com/lar
 
 ## Raw queries
 
+### Driver-neutral connections
+
+Resolve a connection without knowing its configured driver:
+
+```rust
+use laravel::db;
+
+let connection = db::connection()?; // Effective default, including scoped overrides.
+let reporting = db::named("reporting")?;
+let email = String::from("taylor@example.com");
+let user = db::query!(connection,
+    "SELECT id, email FROM users WHERE email = {email}"
+).select_one().await?;
+if let Some(user) = user {
+    let id: i64 = user.try_get("id")?;
+    let email: String = user.try_get("email")?;
+}
+
+// Omit the connection to resolve the effective default when constructing the query.
+let user = db::query!("SELECT id, email FROM users WHERE email = {email}")
+    .select_one().await?;
+```
+
+These return `AnyConnection`, `AnyQuery`, `AnyRow`, and `AnyQueryResult` from Omega,
+not SQLx's `Any` backend. They dispatch to the existing concrete driver implementations:
+there is no second registry, pool set or transaction state machine. Lookup selects the
+driver from one captured definition and opens no physical connection. Queries retain
+that identity even if the default or definition changes afterward. Routing remains
+execution-time and scope-local.
+
+Handlers and services can request `Inject<laravel::db::DatabaseManager>` and use
+`database.connection()`, `database.named("reporting")` or `database.connect(config)`.
+This also works outside application context through `app.resolve::<DatabaseManager>().await`.
+Integrations should resolve at operation time to honor scoped defaults; a handle retained
+at startup deliberately retains its original connection. Use `connection.driver()` to
+choose dialect-specific SQL; the neutral interface does not translate SQL dialects.
+
+The first pass supports `bool`, `i8`/`i16`/`i32`/`i64`, `f32`/`f64`, `String`/`&str`,
+`Vec<u8>`/byte slices, and nullable versions through `Option<T>`. Strings and bytes
+may be borrowed while binding; the native encoder owns the resulting query arguments,
+so callers may reuse, mutate or drop their originals before execution. SQL NULL retains
+its parameter type. Row decoding uses owned strings/bytes and checked integer conversions,
+not stringification or truncation. SQL NULL requires `Option<T>` on every driver.
+Booleans and floats retain native decoding rules. Arrays/JSON, UUIDs/ULIDs, dates,
+timestamps, decimals and custom codecs are deferred to a follow-up; use typed access meanwhile.
+`{values*}` still expands collections into individual primitive parameters for `IN` clauses.
+
+Rows retain the native row and decode only the requested column, so an unsupported sibling
+column does not make the fetch fail. `try_get` accepts a name or zero-based `usize`; `len`
+and `column_names` inspect metadata. `scalar` preserves the distinction between no row
+(`None`) and SQL NULL (`Some(None)` with an optional decoding type).
+
+`statement`/`insert` return native-backed completion metadata. `rows_affected()` returns
+the native count; `last_insert_id()?` returns `Option<i64>`. PostgreSQL returns `None`
+(use `RETURNING`); MySQL returns `None` for its zero/no-generated-ID sentinel and rejects
+IDs exceeding `i64::MAX`; SQLite preserves native last-insert-rowid semantics, so only
+rely on it for insert results. Matching the result enum gives full native metadata.
+
+Neutral queries support the same writer overrides, explicit lost-connection replay,
+result sets, `cursor` and sequential `each`. Neutral transactions support `begin`,
+savepoints, `scope`, commit/rollback callbacks and the existing transaction helpers/retries.
+Pass the transaction explicitly to the macro: **a connection-free query never implicitly
+joins an active transaction**, and may wait for a pool lease if the transaction holds the only one.
+
+### Typed access
+
+Typed lookups now use `db::connection_for::<Postgres>()` and
+`db::named_for::<Postgres>("reporting")`. The manager equivalents are `connection_for`,
+`named_for` and `connect_for`; this replaces the earlier generic lookup names.
+Recover a typed handle without allocating new pools:
+
+```rust
+let connection = db::connection()?;
+let postgres = connection.typed::<Postgres>()?; // Errors on a driver mismatch.
+let pool = postgres.pool().await?; // Native SQLx escape hatch.
+```
+
+Both handles share identity, lifecycle, diagnostics and scoped routing state. Matching
+the public connection/query/row/result/transaction enums also exposes their native typed
+variants. Native SQLx operations still bypass Omega's managed bookkeeping.
+
 ### Captured bindings
 
-`db::query!` accepts a connection or transaction and a SQL literal. Captured variables
+`db::query!` accepts a typed or neutral connection/transaction and a SQL literal, or
+just a literal to resolve the effective default. The connection-free form uses `?`
+for lookup errors and therefore requires a fallible surrounding context. Captured variables
 are borrowed, encoded as parameters, and never inserted into the SQL text:
 
 ```rust
-let connection = db::named::<Postgres>("reporting")?;
+let connection = db::named("reporting")?;
 let email = String::from("taylor@example.com");
 let roles = vec!["admin", "editor"];
 
@@ -183,7 +266,7 @@ Select the backend explicitly so SQLx's native value and row types remain availa
 use laravel::db::{self, sqlx::{Row, Sqlite}};
 
 async fn active_users() -> laravel::Result<Vec<String>> {
-    let connection = db::connection::<Sqlite>()?;
+    let connection = db::connection_for::<Sqlite>()?;
     let rows = connection.query("SELECT name FROM users WHERE active = ?")
         .bind(true)
         .select()
@@ -193,13 +276,18 @@ async fn active_users() -> laravel::Result<Vec<String>> {
 }
 ```
 
-Use `db::named::<Sqlite>("reporting")` for a specific connection, or `Postgres` / `MySql` for other drivers. These helpers work inside requests, console commands and `Application::scope`. Outside application context, use `app.resolve::<DatabaseManager>().await` and call `connection` or `named` on the manager.
+Use `db::named_for::<Sqlite>("reporting")` for a specific connection, or `Postgres` / `MySql` for other drivers. These helpers work inside requests, console commands and `Application::scope`. Outside application context, use `app.resolve::<DatabaseManager>().await` and call `connection_for` or `named_for` on the manager for a typed handle.
 
-Handlers and other injectable callbacks can request `Inject<laravel::db::DatabaseManager>` and call `database.named::<Postgres>("reporting")` or `database.connection::<Postgres>()`. The manager is registered automatically with database support. Connection handles remain driver-typed: there is no driver-neutral query API today. An integration that accepts any configured default driver must resolve the effective `default_connection()`, inspect its `configuration(name)`, and dispatch to the appropriate typed backend and SQL dialect. Resolve at operation time when the integration should honor `using_connection` overrides rather than permanently capturing a startup default.
+Handlers and other injectable callbacks can request `Inject<laravel::db::DatabaseManager>` and call `database.named_for::<Postgres>("reporting")` or `database.connection_for::<Postgres>()`. The manager is registered automatically with database support. These typed lookups return driver-specific connection handles.
 
 Values are parameter bindings, not SQL interpolation. SQLite and MySQL use `?`; PostgreSQL uses `$1`, `$2`, etc. SQL is not translated between dialects, and identifiers cannot be bound as values.
 
 SQLx 0.9 accepts SQL literals directly. Dynamically constructed SQL must be explicitly wrapped in `sqlx::AssertSqlSafe(...)` after auditing it for injection vulnerabilities; Omega preserves that boundary rather than automatically bypassing it.
+
+Prepared queries retain SQLx's native statement caching. Keep parameter types stable
+for the same SQL text on a connection, particularly on PostgreSQL: reusing a cached
+statement with different parameter encoding types can produce a server error. Nullable
+bindings preserve their type rather than substituting an untyped NULL.
 
 ```rust
 let inserted = connection.query("INSERT INTO users (name) VALUES (?)")
@@ -305,7 +393,7 @@ Application::configure().booted(|app| {
 
 Providers can do the same in `boot`; their `register` hooks can supply defaults through configuration or replace the manager service. Requests and commands can use `db::manager().add_connection(...)`, or inject `DatabaseManager`.
 
-For an ad-hoc definition without registering a name, use `manager.connect::<Sqlite>(ConnectionConfig::new(...))`. Retain that handle to reuse its pools.
+For an ad-hoc definition without registering a name, use `manager.connect_for::<Sqlite>(ConnectionConfig::new(...))`. Retain that handle to reuse its pools.
 
 | Lifecycle operation | Contract |
 | --- | --- |
@@ -322,7 +410,7 @@ Disconnect/reconnect preserve scope-local modification and forced-read state; re
 
 ```rust
 db::using_connection("tenant_42", async {
-    let tenant = db::connection::<Sqlite>()?;
+    let tenant = db::connection_for::<Sqlite>()?;
     tenant.query("SELECT 1").select().await?;
     Ok::<_, laravel::Error>(())
 }).await?;

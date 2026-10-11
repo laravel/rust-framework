@@ -155,17 +155,7 @@ impl<DB: Backend> Connection<DB> {
     where
         F: for<'tx> FnOnce(&'tx mut Transaction<'static, DB>) -> BoxFuture<'tx, Result<T>>,
     {
-        let mut transaction = self.begin().await?;
-        match transaction.scope(callback).await {
-            Ok(value) => {
-                transaction.commit().await?;
-                Ok(value)
-            }
-            Err(error) => {
-                transaction.rollback_after_error(&error).await?;
-                Err(error)
-            }
-        }
+        super::transaction::run_once(|| self.begin(), callback).await
     }
 
     /// Retry the complete transaction after a database deadlock, serialization failure or SQLite busy error.
@@ -185,31 +175,11 @@ impl<DB: Backend> Connection<DB> {
     /// # Errors
     /// Returns non-retryable errors, exhaustion, or rollback failures. Confirmed commits with callback
     /// failures and lost-connection errors are never retried. External side effects must be retry-safe.
-    pub async fn transaction_with_attempts<T, F>(&self, attempts: u32, mut callback: F) -> Result<T>
+    pub async fn transaction_with_attempts<T, F>(&self, attempts: u32, callback: F) -> Result<T>
     where
         F: for<'tx> FnMut(&'tx mut Transaction<'static, DB>) -> BoxFuture<'tx, Result<T>>,
     {
-        if attempts == 0 || (attempts > 1 && super::callbacks::current().is_some()) {
-            return Err(Error::msg(
-                500,
-                "Transaction attempts must be positive; only outermost transactions may retry",
-            ));
-        }
-        for attempt in 1..=attempts {
-            let mut transaction = self.begin().await?;
-            let result = match transaction.scope(&mut callback).await {
-                Ok(value) => transaction.commit().await.map(|()| value),
-                Err(error) => {
-                    transaction.rollback_after_error(&error).await?;
-                    Err(error)
-                }
-            };
-            match result {
-                Err(error) if attempt < attempts && DB::retryable(&error) => continue,
-                result => return result,
-            }
-        }
-        unreachable!("positive attempt count returns on its final attempt")
+        super::transaction::run(attempts, || self.begin(), callback, DB::retryable).await
     }
 
     /// Force reads onto the writer for this logical connection in the current scope.
