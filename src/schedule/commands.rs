@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use futures_util::FutureExt;
 use futures_util::stream::{FuturesUnordered, StreamExt};
+use jiff::{Timestamp, Unit};
 use serde::Serialize;
 use tokio::process::Command as Process;
 use tokio::sync::Notify;
@@ -105,17 +106,83 @@ struct List {
     json: bool,
 }
 
-#[derive(Serialize)]
 struct Listing {
-    #[serde(flatten)]
     task: TaskInfo,
     next_run: Option<String>,
+}
+
+#[derive(Serialize)]
+struct JsonListing<'a> {
+    expression: String,
+    command: String,
+    description: Option<&'a str>,
+    next_due_date: String,
+    next_due_date_human: String,
+    timezone: &'static str,
+    has_mutex: bool,
+    repeat_seconds: Option<u8>,
+    environments: &'a [String],
+    on_one_server: bool,
+}
+
+impl<'a> JsonListing<'a> {
+    fn new(task: &'a super::Task, now: Timestamp) -> Result<Self> {
+        let next = task.next_run(now).ok_or_else(|| {
+            crate::Error::msg(
+                500,
+                format!(
+                    "Scheduled task `{}` has no occurrence within four years",
+                    task.description
+                ),
+            )
+        })?;
+        let current = now.to_zoned(jiff::tz::TimeZone::UTC);
+        // Whole months require reaching the same day and time, without month-end clamping...
+        let months = (i64::from(next.year()) - i64::from(current.year())) * 12 + i64::from(next.month())
+            - i64::from(current.month())
+            - i64::from((next.day(), next.time()) < (current.day(), current.time()));
+        let seconds = now.until((Unit::Second, next.timestamp()))?.get_seconds();
+        let (count, unit) = [
+            (months / 12, "year"),
+            (months, "month"),
+            (seconds / (7 * 86_400), "week"),
+            (seconds / 86_400, "day"),
+            (seconds / 3_600, "hour"),
+            (seconds / 60, "minute"),
+            (seconds, "second"),
+        ]
+        .into_iter()
+        .find(|(count, _)| *count > 0)
+        .unwrap_or((0, "second"));
+        let plural = if count == 1 { "" } else { "s" };
+        Ok(Self {
+            expression: task.fields.join(" "),
+            command: task.command_for_display(),
+            description: task.name.as_deref(),
+            next_due_date: next.strftime("%Y-%m-%d %H:%M:%S %:z").to_string(),
+            next_due_date_human: format!("{count} {unit}{plural} from now"),
+            timezone: "UTC",
+            has_mutex: false,
+            repeat_seconds: None,
+            environments: &task.environments,
+            on_one_server: false,
+        })
+    }
 }
 
 #[crate::console::command]
 impl List {
     async fn handle(self, schedule: Inject<Schedule>, console: &mut Console) -> Result<()> {
         let now = crate::now().timestamp();
+        if self.json {
+            let tasks = schedule
+                .tasks
+                .iter()
+                .map(|task| JsonListing::new(task, now))
+                .collect::<Result<Vec<_>>>()?;
+            console.line(serde_json::to_string(&tasks)?)?;
+            return Ok(());
+        }
         let tasks: Vec<_> = schedule
             .tasks
             .iter()
@@ -124,9 +191,7 @@ impl List {
                 next_run: task.next_run(now).map(|time| time.to_string()),
             })
             .collect();
-        if self.json {
-            console.line(serde_json::to_string_pretty(&tasks)?)?;
-        } else if tasks.is_empty() {
+        if tasks.is_empty() {
             console.info("Your application has no scheduled tasks.")?;
         } else {
             console.table(

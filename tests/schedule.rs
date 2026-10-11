@@ -125,7 +125,7 @@ async fn restricted_day_fields_use_union_even_with_wildcard_steps() {
     at(&app, "2026-10-06T12:00:00Z");
     let listing = app.command("schedule:list --json").await;
     let listing: serde_json::Value = serde_json::from_str(listing.output()).unwrap();
-    assert_eq!(listing[0]["next_run"], "2026-10-07T12:00:00+00:00[UTC]");
+    assert_eq!(listing[0]["next_due_date"], "2026-10-07 12:00:00 +00:00");
 }
 
 #[tokio::test]
@@ -485,11 +485,11 @@ async fn definitions_and_listings_stay_in_utc_across_local_dst_transitions() {
     let list: serde_json::Value = serde_json::from_str(list.output()).unwrap();
     assert_eq!(list[0]["timezone"], "UTC");
     assert_eq!(list[0]["expression"], "30 1 * * *");
-    assert_eq!(list[0]["next_run"], "2026-11-02T01:30:00+00:00[UTC]");
+    assert_eq!(list[0]["next_due_date"], "2026-11-02 01:30:00 +00:00");
     at(&app, "2026-03-08T06:59:00Z");
     let list = app.command("schedule:list --json").await;
     let list: serde_json::Value = serde_json::from_str(list.output()).unwrap();
-    assert_eq!(list[1]["next_run"], "2026-03-09T02:30:00+00:00[UTC]");
+    assert_eq!(list[1]["next_due_date"], "2026-03-09 02:30:00 +00:00");
 }
 
 #[tokio::test]
@@ -506,9 +506,9 @@ async fn listing_respects_composed_frequencies_leap_days_and_empty_schedules() {
     listing.assert_successful();
     let listing: serde_json::Value = serde_json::from_str(listing.output()).unwrap();
     assert_eq!(listing[0]["expression"], "17 13 * * 1");
-    assert_eq!(listing[0]["next_run"], "2027-02-01T13:17:00+00:00[UTC]");
-    assert_eq!(listing[1]["next_run"], "2027-02-28T15:00:00+00:00[UTC]");
-    assert_eq!(listing[2]["next_run"], "2028-02-29T09:00:00+00:00[UTC]");
+    assert_eq!(listing[0]["next_due_date"], "2027-02-01 13:17:00 +00:00");
+    assert_eq!(listing[1]["next_due_date"], "2027-02-28 15:00:00 +00:00");
+    assert_eq!(listing[2]["next_due_date"], "2028-02-29 09:00:00 +00:00");
     let empty = configure().create();
     empty
         .command("schedule:list --json")
@@ -520,6 +520,66 @@ async fn listing_respects_composed_frequencies_leap_days_and_empty_schedules() {
         .await
         .assert_successful()
         .assert_error_output_contains("no scheduled tasks");
+}
+
+#[tokio::test]
+async fn json_listing_matches_classic_fixtures_without_evaluating_tasks_or_filters() {
+    let fixtures: Vec<serde_json::Value> = serde_json::from_str(include_str!("fixtures/schedule-list.json")).unwrap();
+    for fixture in fixtures {
+        let expression = fixture["expression"].as_str().unwrap().to_owned();
+        let app = configure()
+            .with_schedule(move |schedule, _| {
+                schedule
+                    .call(|| async { Err(laravel::Error::msg(500, "must not execute")) })
+                    .name("probe")
+                    .cron(expression)
+                    .environments(["production", "staging"])
+                    .when(|| async { Err(laravel::Error::msg(500, "must not evaluate")) });
+            })
+            .create();
+        at(&app, fixture["now"].as_str().unwrap());
+        let listing = app.command("schedule:list --json").await;
+        listing.assert_successful();
+        let listing: serde_json::Value = serde_json::from_str(listing.output()).unwrap();
+        assert_eq!(
+            listing, fixture["rows"],
+            "{} / {}",
+            fixture["now"], fixture["expression"]
+        );
+    }
+}
+
+#[tokio::test]
+async fn json_listing_preserves_command_arguments_and_nullable_descriptions() {
+    async fn named_callback() {}
+    let app = configure()
+        .with_commands(|commands, _| {
+            commands.add::<Greet>();
+        })
+        .with_schedule(|schedule, _| {
+            schedule.command("greet").args(["O'Neil"]);
+            schedule.exec("printf").args(["%s", "two words"]);
+            schedule.shell("echo hello | cat").name("shell");
+            schedule.call(named_callback);
+        })
+        .create();
+    let listing = app.command("schedule:list --json").await;
+    listing.assert_successful();
+    let rows: serde_json::Value = serde_json::from_str(listing.output()).unwrap();
+    assert_eq!(rows[0]["command"], "app greet 'O'\\''Neil'");
+    assert_eq!(rows[0]["description"], serde_json::Value::Null);
+    assert_eq!(rows[0]["environments"], serde_json::json!([]));
+    assert_eq!(rows[1]["command"], "printf '%s' 'two words'");
+    assert_eq!(rows[2]["command"], "echo hello | cat");
+    assert_eq!(rows[2]["description"], "shell");
+    assert!(rows[3]["command"].as_str().unwrap().ends_with("::named_callback"));
+    assert_eq!(rows[3]["description"], serde_json::Value::Null);
+    let impossible = configure()
+        .with_schedule(|schedule, _| {
+            schedule.call(|| async {}).name("impossible").cron("0 0 31 2 *");
+        })
+        .create();
+    impossible.command("schedule:list --json").await.assert_exit_code(1);
 }
 
 #[rstest::rstest]

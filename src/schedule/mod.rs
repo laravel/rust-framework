@@ -140,7 +140,7 @@ impl fmt::Debug for Schedule {
     }
 }
 
-/// A scheduled task's definition, included in lifecycle events and JSON listings.
+/// A scheduled task's definition, included in lifecycle events.
 #[derive(Clone, Debug, Serialize)]
 pub struct TaskInfo {
     /// The explicit name, or the callback/command description.

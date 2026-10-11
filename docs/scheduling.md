@@ -116,7 +116,17 @@ cargo run -- schedule:run
 cargo run -- schedule:work
 ```
 
-`schedule:list` includes all definitions and the next calendar occurrence, regardless of runtime predicates or environment restrictions. Listing never evaluates callbacks or filters. JSON includes `name`, `command`, `arguments`, `expression`, `timezone` (always `UTC`) and `next_run`. A definition with no occurrence within the next four years has `next_run: null`.
+`schedule:list` includes all definitions and the next calendar occurrence, regardless of runtime predicates or environment restrictions. Listing never evaluates callbacks or filters. `--json` emits a compact array using Laravel Classic 13.x's field names and types:
+
+```json
+[{"expression":"* * * * *","command":"probe","description":"probe","next_due_date":"2026-10-05 08:01:00 +00:00","next_due_date_human":"1 minute from now","timezone":"UTC","has_mutex":false,"repeat_seconds":null,"environments":[],"on_one_server":false}]
+```
+
+`description` is the explicit `name(...)`, or `null` for unnamed tasks. Application commands use a portable `app` prefix, such as `app emails:send 'Taylor' '--force'`; arguments are quoted for display only. External programs and shell scripts retain their command text. Callbacks use their explicit name, or the Rust callback type/function name, rather than PHP closure locations.
+
+`next_due_date` uses `YYYY-MM-DD HH:MM:SS +00:00`, and `next_due_date_human` uses English calendar-relative text like Classic's default Carbon output. The next occurrence is strictly after the current minute, including when invoked exactly on a due minute. Every row uses the original UTC expression, without timezone conversion or splitting. Deferred features have truthful values: `has_mutex: false`, `repeat_seconds: null`, and `on_one_server: false`. `environments` contains the configured environment names, with an empty array meaning unrestricted.
+
+An empty schedule emits `[]`. If any definition has no occurrence within the next four years, JSON listing fails with a nonzero exit code instead of emitting a nullable next-due date. The human-readable table still describes that definition as having no occurrence.
 
 In production, invoke the deployed application's binary every minute:
 

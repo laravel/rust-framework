@@ -22,12 +22,13 @@ use crate::{Application, Result};
 /// application creation. All tasks execute in the foreground, in registration order.
 pub struct Task {
     pub(super) description: String,
+    pub(super) name: Option<String>,
     pub(super) fields: [String; 5],
     pub(super) invalid: Option<String>,
     action: Action,
     arguments: Vec<OsString>,
     expression: Option<Expression>,
-    environments: Vec<String>,
+    pub(super) environments: Vec<String>,
     windows: Vec<(String, String, bool)>,
     filters: Vec<Filter>,
     skips: Vec<Filter>,
@@ -40,6 +41,7 @@ impl Task {
     pub(super) fn new(description: String, action: Action) -> Self {
         Self {
             description,
+            name: None,
             action,
             fields: std::array::from_fn(|_| "*".to_owned()),
             invalid: None,
@@ -57,7 +59,9 @@ impl Task {
 
     /// Give this task a readable name for listings, events and diagnostics.
     pub fn name(&mut self, name: impl Into<String>) -> &mut Self {
-        self.description = name.into();
+        let name = name.into();
+        self.description = name.clone();
+        self.name = Some(name);
         self
     }
 
@@ -249,6 +253,21 @@ impl Task {
             expression: self.fields.join(" "),
             timezone: "UTC".to_owned(),
         }
+    }
+
+    pub(super) fn command_for_display(&self) -> String {
+        let mut command = match &self.action {
+            Action::Call(_) => return self.description.clone(),
+            Action::Command(command) => format!("app {command}"),
+            Action::Exec(program) => program.to_string_lossy().into_owned(),
+            Action::Shell(command) => return command.clone(),
+        };
+        for argument in &self.arguments {
+            command.push_str(" '");
+            command.push_str(&argument.to_string_lossy().replace('\'', "'\\''"));
+            command.push('\'');
+        }
+        command
     }
 
     pub(super) fn is_due(&self, timestamp: Timestamp, config: &Config) -> bool {
