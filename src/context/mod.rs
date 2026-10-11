@@ -191,15 +191,14 @@ impl Context {
     }
 
     /// Run a future in this context, so helpers work inside it.
-    pub async fn scope<F: Future>(self, future: F) -> F::Output {
+    pub fn scope<F: Future>(self, future: F) -> impl Future<Output = F::Output> {
         #[cfg(feature = "database")]
         return crate::db::defaults::scope(
             self.2.clone(),
             crate::db::callbacks::scope(self.1.clone(), CURRENT.scope(self, future)),
-        )
-        .await;
+        );
         #[cfg(not(feature = "database"))]
-        CURRENT.scope(self, future).await
+        CURRENT.scope(self, future)
     }
 
     /// Run a function in this context: for polling something, such as a

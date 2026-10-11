@@ -33,8 +33,8 @@ pub(super) async fn using<F: Future>(manager: Arc<Diagnostics>, name: String, fu
     scope(defaults, future).await
 }
 
-pub(crate) async fn scope<F: Future>(defaults: Defaults, future: F) -> F::Output {
-    CURRENT.scope(defaults, future).await
+pub(crate) fn scope<F: Future>(defaults: Defaults, future: F) -> impl Future<Output = F::Output> {
+    CURRENT.scope(defaults, future)
 }
 
 pub(crate) fn sync_scope<T>(defaults: Defaults, function: impl FnOnce() -> T) -> T {

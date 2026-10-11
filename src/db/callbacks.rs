@@ -15,8 +15,8 @@ pub(crate) fn current() -> Option<Arc<Frame>> {
     CURRENT.try_with(Clone::clone).ok().flatten()
 }
 
-pub(crate) async fn scope<F: Future>(frame: Option<Arc<Frame>>, future: F) -> F::Output {
-    CURRENT.scope(frame, future).await
+pub(crate) fn scope<F: Future>(frame: Option<Arc<Frame>>, future: F) -> impl Future<Output = F::Output> {
+    CURRENT.scope(frame, future)
 }
 
 pub(crate) fn sync_scope<T>(frame: Option<Arc<Frame>>, function: impl FnOnce() -> T) -> T {
