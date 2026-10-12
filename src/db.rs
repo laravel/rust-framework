@@ -57,6 +57,13 @@ pub use self::literal::Literal;
     feature = "database-mysql"
 ))]
 pub use self::neutral::Nullable as __Nullable;
+#[doc(hidden)]
+#[cfg(any(
+    feature = "database-sqlite",
+    feature = "database-postgres",
+    feature = "database-mysql"
+))]
+pub use self::neutral::{__DecodeSealed, __decode_enum};
 #[cfg(any(
     feature = "database-sqlite",
     feature = "database-postgres",
@@ -68,6 +75,32 @@ pub use self::neutral::{
 };
 pub use self::query::{Query, ResultSet};
 pub use self::transaction::Transaction;
+/// Bind and decode fieldless enums as text on driver-neutral queries.
+/// Requires Serde `Serialize` and `Deserialize`; uses their string representation,
+/// renames and aliases. Non-string serialization fails before query execution.
+/// Use `db::Json` for enums with associated data or structured representations.
+///
+/// ```no_run
+/// # #[cfg(any(feature = "database-sqlite", feature = "database-postgres", feature = "database-mysql"))]
+/// # async fn example() -> laravel::Result<()> {
+/// use laravel::db;
+/// #[derive(serde::Serialize, serde::Deserialize, db::Enum)]
+/// #[serde(rename_all = "snake_case")]
+/// enum Status { Pending, Active }
+/// let status = Status::Active;
+/// let ip: std::net::IpAddr = "2001:db8::42".parse()?;
+/// db::query!("INSERT INTO users (status, ip) VALUES ({status}, {ip})").insert().await?;
+/// let row = db::query!("SELECT status, ip FROM users LIMIT 1").select_one().await?.unwrap();
+/// let status: Status = row.try_get("status")?;
+/// let ip: std::net::IpAddr = row.try_get("ip")?;
+/// # Ok(()) }
+/// ```
+///
+/// ```compile_fail
+/// #[derive(serde::Serialize, serde::Deserialize, laravel::db::Enum)]
+/// enum Status { Active { id: i64 } }
+/// ```
+pub use laravel_omega_macros::Enum;
 /// Derive direct JSON binding for serializable application types.
 ///
 /// ```no_run

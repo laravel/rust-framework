@@ -281,6 +281,50 @@ field captures and list expansion, and `row.try_get::<db::Uuid>("id")` /
 `row.try_get::<db::Ulid>("id")` decode them. UUID decoding accepts native PostgreSQL
 UUID or textual UUID columns; binary UUID layouts require typed/native access.
 
+### Enums and IP addresses
+
+Fieldless enums opt into scalar text binding and decoding with `#[derive(db::Enum)]`:
+
+```rust
+use laravel::db;
+
+#[derive(serde::Serialize, serde::Deserialize, db::Enum)]
+#[serde(rename_all = "snake_case")]
+enum Status {
+    PendingReview,
+    #[serde(rename = "enabled", alias = "old-active")]
+    Active,
+}
+
+let status = Status::Active;
+let ip: std::net::IpAddr = "2001:db8::42".parse()?;
+db::query!("INSERT INTO users (status, ip) VALUES ({status}, {ip})")
+    .insert().await?;
+let row = db::query!("SELECT status, ip FROM users LIMIT 1")
+    .select_one().await?.unwrap();
+let status: Status = row.try_get("status")?;
+let ip: std::net::IpAddr = row.try_get("ip")?;
+```
+
+This stores `enabled`, not JSON `"enabled"`. Serde owns the mapping in both directions,
+including renames, aliases and any deliberately configured deserialization fallback.
+Unknown strings otherwise fail decoding. The derive requires `Serialize` and owned
+`Deserialize`; numeric discriminants are not implicitly stored. Associated-data variants
+are rejected at compilation. Tagged, untagged or custom serialization must produce a
+string, otherwise execution returns an encoding error before acquiring a connection.
+Use `db::Json` for structured enum representations instead; do not derive both on one type.
+
+`std::net::IpAddr`, `Ipv4Addr` and `Ipv6Addr` bind as canonical address text and decode
+from text. Invalid addresses and address-family mismatches return decoding errors.
+Use TEXT/VARCHAR columns; native PostgreSQL `inet`/`cidr` codecs are not included.
+An explicit `CAST({ip} AS inet)` can write an `inet` column; select `ip::text` to decode
+a host address, removing any subnet suffix explicitly if your schema stores networks.
+
+Both enums and IPs work directly in validated DTO fields, borrowed bindings, nullable
+`Option<T>` values and scalar `{values*}` expansions. Collections without `*` use JSON,
+as with other supported collection elements. These conversions belong to driver-neutral
+connections and transactions; typed SQLx queries retain their native codec requirements.
+
 ### Dates, timestamps and decimals
 
 Use the framework's existing `laravel::time` (Jiff) types and `laravel::numeric::Decimal`:

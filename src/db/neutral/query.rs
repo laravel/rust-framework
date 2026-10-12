@@ -54,6 +54,7 @@ macro_rules! bind_value {
             Value::Json(value) => $query.$method($($sql,)? value.map(|value| sqlx::types::Json(JsonArgument(value)))),
             Value::Uuid(value) => bind_uuid!($query, $method, value, $driver $(, $sql)?),
             Value::Ulid(value) => $query.$method($($sql,)? value.map(|value| value.to_string())),
+            Value::EncodingError(error) => $query.$method($($sql,)? super::value::FailedArgument(error)),
         }
     };
 }

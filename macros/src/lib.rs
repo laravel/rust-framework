@@ -3,6 +3,7 @@
 //! `#[laravel::event::listener]` and `laravel::validation::Validate`.
 
 mod command;
+mod database_enum;
 mod json;
 mod listener;
 mod query;
@@ -19,6 +20,14 @@ use syn::{LitStr, parse_macro_input};
 #[proc_macro_derive(Json)]
 pub fn json(input: TokenStream) -> TokenStream {
     json::expand(parse_macro_input!(input as syn::DeriveInput)).into()
+}
+
+/// Bind and decode a fieldless enum as Serde string text. Use through `laravel::db::Enum`.
+#[proc_macro_derive(Enum, attributes(serde))]
+pub fn database_enum(input: TokenStream) -> TokenStream {
+    database_enum::expand(parse_macro_input!(input as syn::DeriveInput))
+        .unwrap_or_else(|error| error.to_compile_error())
+        .into()
 }
 
 /// Bind captured variables in a SQL literal. Use through `laravel::db::query!`.

@@ -29,6 +29,7 @@ async fn primitive_and_transaction_contract(connection: AnyConnection) -> larave
     unsigned_contract(&connection).await?;
     insert_returning_contract(&connection).await?;
     validated_payment_contract(connection.configuration().clone()).await?;
+    validated_contact_contract(connection.configuration().clone()).await?;
     let binary_type = match connection.driver() {
         Driver::Postgres => "BYTEA",
         _ => "BLOB",
@@ -435,6 +436,210 @@ struct NewPayment {
     #[validate(required, min_value = 1)]
     quantity: u32,
     optional_quantity: Option<u64>,
+}
+
+#[derive(Debug, PartialEq, Deserialize, Serialize, db::Enum)]
+#[serde(rename_all = "snake_case")]
+enum ContactStatus {
+    PendingReview,
+    #[serde(rename = "enabled", alias = "old-active")]
+    Active,
+}
+
+#[derive(Deserialize, Serialize, Validate)]
+struct NewContact {
+    #[validate(required)]
+    id: u32,
+    #[validate(required)]
+    status: ContactStatus,
+    optional_status: Option<ContactStatus>,
+    #[validate(required)]
+    ip: std::net::IpAddr,
+    #[validate(required)]
+    ipv4: std::net::Ipv4Addr,
+    #[validate(required)]
+    ipv6: std::net::Ipv6Addr,
+    optional_ip: Option<std::net::IpAddr>,
+}
+
+async fn validated_contact_contract(definition: ConnectionConfig) -> laravel::Result<()> {
+    let app = Application::configure().with_env(Env::default())
+        .with_config(move |config, _| {
+            config.database.default = "primary".into();
+            config.database.connections.insert("primary".into(), definition);
+        })
+        .with_routing(|routing, _| {
+            routing.api(|router: &mut Router| {
+                router.post("/contacts", |Valid(input): Valid<NewContact>| async {
+                    db::query!("INSERT INTO neutral_contacts VALUES ({input.id}, {input.status}, {input.optional_status}, {input.ip}, {input.ipv4}, {input.ipv6}, {input.optional_ip})")
+                        .insert().await?;
+                    Ok::<_, laravel::Error>((StatusCode::CREATED, Json(input)))
+                });
+            });
+        }).create();
+    let connection = app.resolve::<DatabaseManager>().await.connection()?;
+    connection.query("CREATE TEMPORARY TABLE neutral_contacts (id BIGINT PRIMARY KEY, status TEXT, optional_status TEXT, ip TEXT, ipv4 TEXT, ipv6 TEXT, optional_ip TEXT)")
+        .statement().await?;
+    let input = json!({
+        "id": 1, "status": "pending_review", "optional_status": "enabled",
+        "ip": "2001:db8::42", "ipv4": "192.0.2.7", "ipv6": "2001:db8::99", "optional_ip": null,
+    });
+    app.post("/api/contacts")
+        .json(&input)
+        .await
+        .assert_created()
+        .assert_json(input.clone());
+    app.post("/api/contacts")
+        .form([
+            ("id", "2"),
+            ("status", "old-active"),
+            ("ip", "192.0.2.8"),
+            ("ipv4", "192.0.2.7"),
+            ("ipv6", "2001:db8::99"),
+        ])
+        .await
+        .assert_created()
+        .assert_json_path("status", "enabled");
+
+    let rows = connection
+        .query("SELECT * FROM neutral_contacts ORDER BY id")
+        .select()
+        .await?;
+    let statuses = [ContactStatus::PendingReview, ContactStatus::Active];
+    for (index, row) in rows.iter().enumerate() {
+        assert_eq!(row.try_get::<ContactStatus>("status")?, statuses[index]);
+        assert_eq!(row.try_get::<String>("status")?, ["pending_review", "enabled"][index]);
+        assert_eq!(
+            row.try_get::<Option<ContactStatus>>("optional_status")?,
+            if index == 0 { Some(ContactStatus::Active) } else { None }
+        );
+        assert_eq!(
+            row.try_get::<std::net::IpAddr>("ip")?,
+            ["2001:db8::42", "192.0.2.8"][index].parse::<std::net::IpAddr>()?
+        );
+        assert_eq!(
+            row.try_get::<std::net::Ipv4Addr>("ipv4")?,
+            "192.0.2.7".parse::<std::net::Ipv4Addr>()?
+        );
+        assert_eq!(
+            row.try_get::<std::net::Ipv6Addr>("ipv6")?,
+            "2001:db8::99".parse::<std::net::Ipv6Addr>()?
+        );
+        assert_eq!(row.try_get::<Option<std::net::IpAddr>>("optional_ip")?, None);
+    }
+    assert!(rows[1].try_get::<ContactStatus>("optional_status").is_err());
+    assert!(rows[0].try_get::<std::net::Ipv4Addr>("ip").is_err());
+    assert!(rows[1].try_get::<std::net::Ipv6Addr>("ip").is_err());
+    for (field, value) in [
+        ("status", "unknown"),
+        ("ip", "invalid"),
+        ("ipv4", "2001:db8::1"),
+        ("ipv6", "192.0.2.1"),
+    ] {
+        let mut invalid = input.clone();
+        invalid["id"] = json!(3);
+        invalid[field] = json!(value);
+        app.post("/api/contacts").json(invalid).await.assert_status(422);
+    }
+    assert_eq!(
+        db::query!(
+            connection,
+            "SELECT COUNT(*) FROM neutral_contacts WHERE status IN ({statuses*})"
+        )
+        .scalar::<i64>()
+        .await?,
+        Some(2)
+    );
+    assert_eq!(
+        db::query!(connection, "SELECT {statuses}")
+            .scalar::<serde_json::Value>()
+            .await?,
+        Some(json!(["pending_review", "enabled"]))
+    );
+    let ips = ["2001:db8::42".parse::<std::net::IpAddr>()?, "192.0.2.8".parse()?];
+    assert_eq!(
+        db::query!(connection, "SELECT COUNT(*) FROM neutral_contacts WHERE ip IN ({ips*})")
+            .scalar::<i64>()
+            .await?,
+        Some(2)
+    );
+    assert_eq!(
+        db::query!(connection, "SELECT {ips}")
+            .scalar::<serde_json::Value>()
+            .await?,
+        Some(json!(["2001:db8::42", "192.0.2.8"]))
+    );
+    let alias = connection
+        .query("SELECT 'old-active'")
+        .scalar::<ContactStatus>()
+        .await?;
+    assert_eq!(alias, Some(ContactStatus::Active));
+    assert!(
+        connection
+            .query("SELECT 'unknown'")
+            .scalar::<ContactStatus>()
+            .await
+            .is_err()
+    );
+    assert!(
+        connection
+            .query("SELECT 'invalid'")
+            .scalar::<std::net::IpAddr>()
+            .await
+            .is_err()
+    );
+
+    let mut tx = connection.begin().await?;
+    let status = ContactStatus::Active;
+    let ip: std::net::IpAddr = "192.0.2.42".parse()?;
+    let updated = db::query!(tx, "UPDATE neutral_contacts SET status = {status}, optional_ip = {ip}")
+        .update()
+        .await?;
+    assert_eq!(updated, 2);
+    let row = tx
+        .query("SELECT status, optional_ip FROM neutral_contacts WHERE id = 1")
+        .select_one()
+        .await?
+        .unwrap();
+    assert_eq!(row.try_get::<ContactStatus>("status")?, ContactStatus::Active);
+    assert_eq!(row.try_get::<Option<std::net::IpAddr>>("optional_ip")?, Some(ip));
+    tx.rollback().await?;
+    assert_eq!(
+        connection
+            .query("SELECT COUNT(*) FROM neutral_contacts WHERE optional_ip IS NOT NULL")
+            .scalar::<i64>()
+            .await?,
+        Some(0)
+    );
+
+    #[derive(Serialize, Deserialize, db::Enum)]
+    #[serde(tag = "type")]
+    enum StructuredStatus {
+        Active,
+    }
+    #[derive(Serialize, Deserialize, db::Enum)]
+    enum UnserializableStatus {
+        #[serde(skip_serializing)]
+        Hidden,
+    }
+    let structured = StructuredStatus::Active;
+    let unserializable = UnserializableStatus::Hidden;
+    let tx = connection.begin().await?;
+    for query in [
+        db::query!(connection, "SELECT {structured}"),
+        db::query!(connection, "SELECT {unserializable}"),
+    ] {
+        let error = tokio::time::timeout(Duration::from_secs(1), query.select())
+            .await?
+            .unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<db::sqlx::Error>(),
+            Some(db::sqlx::Error::Encode(_))
+        ));
+    }
+    tx.rollback().await?;
+    connection.close().await;
+    Ok(())
 }
 
 async fn validated_payment_contract(definition: ConnectionConfig) -> laravel::Result<()> {

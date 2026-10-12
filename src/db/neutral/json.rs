@@ -31,7 +31,10 @@ elements!(
     serde_json::Value,
     crate::numeric::Decimal,
     super::super::Uuid,
-    super::super::Ulid
+    super::super::Ulid,
+    std::net::IpAddr,
+    std::net::Ipv4Addr,
+    std::net::Ipv6Addr
 );
 
 impl<T: JsonElement + ?Sized> JsonElement for &T {}

@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 
 use jiff::Timestamp;
@@ -64,6 +65,8 @@ pub enum Value<'a> {
     Uuid(Option<Uuid>),
     /// A ULID stored as text.
     Ulid(Option<Ulid>),
+    /// A serialization failure returned before query execution.
+    EncodingError(Arc<serde_json::Error>),
 }
 
 impl Value<'_> {
@@ -72,7 +75,55 @@ impl Value<'_> {
     pub fn json(value: impl serde::Serialize) -> Self {
         Self::Json(Some(serde_json::to_value(value).map_err(Arc::new)))
     }
+
+    #[doc(hidden)]
+    pub fn __enum(value: impl serde::Serialize) -> Self {
+        match serde_json::to_value(value) {
+            Ok(serde_json::Value::String(value)) => Self::Text(Some(Cow::Owned(value))),
+            Ok(_) => Self::EncodingError(Arc::new(serde::ser::Error::custom(
+                "db::Enum requires a Serde string representation; use db::Json for other representations",
+            ))),
+            Err(error) => Self::EncodingError(Arc::new(error)),
+        }
+    }
 }
+
+#[derive(Debug)]
+pub(super) struct FailedArgument(pub Arc<serde_json::Error>);
+
+impl<DB: sqlx::Database> sqlx::Type<DB> for FailedArgument
+where
+    String: sqlx::Type<DB>,
+{
+    fn type_info() -> DB::TypeInfo {
+        <String as sqlx::Type<DB>>::type_info()
+    }
+}
+
+impl<'q, DB: sqlx::Database> sqlx::Encode<'q, DB> for FailedArgument {
+    fn encode_by_ref(&self, _: &mut DB::ArgumentBuffer) -> Result<sqlx::encode::IsNull, sqlx::error::BoxDynError> {
+        Err(Arc::clone(&self.0).into())
+    }
+}
+
+macro_rules! address {
+    ($($type:ty),+) => { $(
+        impl Nullable for $type {
+            fn null() -> Value<'static> { Value::Text(None) }
+        }
+        impl From<$type> for Value<'_> {
+            fn from(value: $type) -> Self { Self::Text(Some(Cow::Owned(value.to_string()))) }
+        }
+        impl From<&$type> for Value<'_> {
+            fn from(value: &$type) -> Self { (*value).into() }
+        }
+        impl From<&&$type> for Value<'_> {
+            fn from(value: &&$type) -> Self { (**value).into() }
+        }
+    )+ };
+}
+
+address!(IpAddr, Ipv4Addr, Ipv6Addr);
 
 macro_rules! primitive {
     ($type:ty, $variant:ident) => {

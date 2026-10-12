@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use jiff::Timestamp;
 use jiff::civil::{Date, DateTime, Time};
@@ -104,7 +105,17 @@ pub trait Decode: private::Sealed + Sized {
 }
 
 mod private {
+    #[doc(hidden)]
     pub trait Sealed {}
+}
+
+#[doc(hidden)]
+pub use private::Sealed as __DecodeSealed;
+
+#[doc(hidden)]
+pub fn __decode_enum<T: serde::de::DeserializeOwned>(row: &AnyRow, index: usize) -> Result<T> {
+    let value = String::decode(row, index)?;
+    serde_json::from_value(serde_json::Value::String(value)).map_err(|error| conversion_error(index, error))
 }
 
 pub(super) fn conversion_error(index: usize, error: impl Into<sqlx::error::BoxDynError>) -> Error {
@@ -203,6 +214,19 @@ macro_rules! native {
 }
 
 native!(bool, f32, String, Vec<u8>);
+
+macro_rules! address {
+    ($($type:ty),+) => { $(
+        impl private::Sealed for $type {}
+        impl Decode for $type {
+            fn decode(row: &AnyRow, index: usize) -> Result<Self> {
+                String::decode(row, index)?.parse().map_err(|error| conversion_error(index, error))
+            }
+        }
+    )+ };
+}
+
+address!(IpAddr, Ipv4Addr, Ipv6Addr);
 
 impl<T: serde::de::DeserializeOwned> private::Sealed for Json<T> {}
 impl<T: serde::de::DeserializeOwned> Decode for Json<T> {
