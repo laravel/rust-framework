@@ -200,9 +200,12 @@ impl CacheManager {
             StoreConfig::Memory => Ok(Arc::new(MemoryStore::default())),
             StoreConfig::Null => Ok(Arc::new(NullStore)),
             StoreConfig::Database(store) => self.create_database_store(store),
-            StoreConfig::Custom { driver, .. } => Err(Error::msg(
+            StoreConfig::Custom(store) => Err(Error::msg(
                 500,
-                format!("The cache store `{name}` uses the driver `{driver}`, which isn't registered"),
+                format!(
+                    "The cache store `{name}` uses the driver `{}`, which isn't registered",
+                    store.driver
+                ),
             )),
         }
     }

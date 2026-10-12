@@ -343,7 +343,7 @@ impl ApplicationBuilder {
     /// ```
     /// use laravel::{Application, cache::MemoryStore, config::cache::StoreConfig};
     /// Application::configure().with_config(|config, _| {
-    ///     config.cache.add_store("shared", StoreConfig::custom("shared", ()));
+    ///     config.cache.add_store("shared", StoreConfig::custom("shared"));
     /// }).with_cache(|cache, _| {
     ///     cache.extend("shared", |_app, _store| async { Ok(MemoryStore::default()) });
     /// });

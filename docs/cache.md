@@ -21,6 +21,7 @@
 - [Values and Expiration](#values-and-expiration)
 - [Events](#events)
 - [Custom Drivers](#custom-drivers)
+    - [Several Stores, One Driver](#several-stores-one-driver)
 - [Clearing the Cache](#clearing-the-cache)
 - [Testing](#testing)
 
@@ -483,45 +484,52 @@ Events are built only when a listener or an [event fake](events.md#testing-event
 
 A store is any type implementing `laravel::cache::Store`: six async methods that keep encoded values by key. The `Repository` handles serialization, prefixes, lifetimes, events and memoization, so a store only keeps strings. `increment_or_add`, `touch`, `many` and `put_many` combine the required methods unless the store overrides them with one step, and `prune` does nothing unless the store has expired entries to delete. Locks are optional: implement `acquire_lock`, `release_lock`, `force_release_lock`, `refresh_lock` and `lock_owner` to support them, or locks on the store fail with an error.
 
-Register a store under a driver name, as session drivers are registered. A package does it in its provider's `register`, and registers the store's settings as its own type:
+Drivers are registered by name, as [session drivers](session.md#session-stores-of-your-own) are. A package registers its store as an ordinary singleton, reading its settings from a config section of its own, and the named driver's factory resolves the store:
 
 ```rust
-use laravel::cache::Store;
+use laravel::config::{Config, Env};
 use laravel::container::Registrar;
 use laravel::foundation::ServiceProvider;
 
-#[derive(Debug)]
-pub struct RedisStoreSettings {
+pub struct RedisCacheConfig {
     pub connection: String,
 }
 
 pub struct RedisCacheProvider;
 
 impl ServiceProvider for RedisCacheProvider {
-    fn register(&self, app: &mut Registrar) {
-        app.cache().extend("redis", |app, store| async move {
-            let settings = store.settings::<RedisStoreSettings>()?;
-            let connections = app.resolve::<RedisConnections>().await?;
+    fn config(&self, config: &mut Config, env: &Env) {
+        config.set(RedisCacheConfig {
+            connection: env.get("REDIS_CACHE_CONNECTION").unwrap_or_else(|| "cache".to_owned()),
+        });
+    }
 
-            Ok(RedisStore::new(connections, &settings.connection))
+    fn register(&self, app: &mut Registrar) {
+        app.singleton(|app| async move {
+            let connection = &app.config().section::<RedisCacheConfig>().connection;
+            Ok(RedisStore::new(app.resolve::<RedisConnections>().await?, connection))
+        });
+
+        app.cache().extend("redis", |app, _store| async move {
+            app.resolve::<RedisStore>().await
         });
     }
 }
 ```
 
-The application names the driver and its settings in a store definition, and selects the store as usual:
+The application adds the provider, defines a store using the driver, and selects it as usual:
 
 ```rust
 use laravel::config::cache::{Cache, StoreConfig};
 
-cache.add_store("redis", StoreConfig::custom("redis", RedisStoreSettings { connection: "cache".into() }));
+cache.add_store("redis", StoreConfig::custom("redis"));
 ```
 
 ```dotenv
 CACHE_STORE=redis
 ```
 
-The factory receives `laravel::container::Resolver`, with the final configuration and asynchronous service resolution, and the `StoreDefinition` it creates: its `name()`, `config()`, and `settings::<T>()`, which fails when the settings are of another type. Each store using the driver gets its own call, once during application boot, so several stores can use one driver with different settings. Factories run at boot, so they shouldn't connect to their backend: a store should connect when it's first used.
+The factory receives `laravel::container::Resolver`, the same resolver singleton factories receive, with the final configuration and asynchronous service resolution. `Arc<S>` implements `Store` whenever `S` does, so the factory returns the singleton without rebuilding it. Factories run once per store during application boot, so a store shouldn't connect to its backend until it's first used.
 
 Driver names are case-insensitive. Later registrations replace earlier ones, including the built-in `memory`, `database` and `null` drivers, and the application's `with_cache` callbacks run after every provider's `register`:
 
@@ -532,6 +540,33 @@ Application::configure().with_cache(|cache, _| {
 ```
 
 A store whose driver isn't registered stops `.try_create()`; a factory error stops `.boot()`. Serving and test requests boot automatically.
+
+<a name="several-stores-one-driver"></a>
+### Several Stores, One Driver
+
+Unlike sessions, an application can have several stores using one driver, such as two Redis stores on different connections. A single singleton can't be both, so give each store its own settings, of the driver's own type:
+
+```rust
+#[derive(Debug)]
+pub struct RedisStoreSettings {
+    pub connection: String,
+}
+
+cache.add_store("redis", StoreConfig::custom("redis").settings(RedisStoreSettings { connection: "cache".into() }));
+cache.add_store("reports", StoreConfig::custom("redis").settings(RedisStoreSettings { connection: "reports".into() }));
+```
+
+The factory's second argument is the `StoreDefinition` it's creating: its `name()`, its `config()`, and `settings::<T>()`, which returns the settings it was given. Each store gets its own call:
+
+```rust
+app.cache().extend("redis", |app, store| async move {
+    let settings = store.settings::<RedisStoreSettings>()?;
+
+    Ok(RedisStore::new(app.resolve::<RedisConnections>().await?, &settings.connection))
+});
+```
+
+`settings` fails, stopping boot, when the store was given no settings or settings of another type, naming the store and both types.
 
 `MemoryStore` and `NullStore` are public too. To add one instance under a name without a driver, such as in a test, use `CacheManager::add_store` from a `booted` callback.
 

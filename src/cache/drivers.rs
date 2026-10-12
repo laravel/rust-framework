@@ -8,7 +8,7 @@ use futures_util::future::BoxFuture;
 
 use super::store::ErasedStore;
 use super::{CacheManager, Store};
-use crate::config::cache::StoreConfig;
+use crate::config::cache::{CustomStore, StoreConfig};
 use crate::container::{Registrar, Resolver};
 use crate::error::{Error, Result};
 
@@ -17,29 +17,29 @@ type Factory = Arc<dyn Fn(Resolver, StoreDefinition) -> BoxFuture<'static, Resul
 /// Cache driver factories, configured before the application boots.
 ///
 /// A store configured with [`StoreConfig::custom`] names its driver, and the driver's factory
-/// creates the store during asynchronous application boot. Each store using the driver gets a
-/// call, with its own [`StoreDefinition`]. Later registrations replace earlier ones, including
-/// the built-in `memory`, `database` and `null` drivers.
+/// creates the store during asynchronous application boot. Later registrations replace earlier
+/// ones, including the built-in `memory`, `database` and `null` drivers.
 ///
 /// ```
 /// use laravel::Application;
 /// use laravel::cache::MemoryStore;
 /// use laravel::config::cache::StoreConfig;
 ///
-/// #[derive(Debug)]
-/// struct SharedSettings { capacity: usize }
-///
 /// Application::configure()
+///     .with_services(|app| {
+///         app.singleton(|_| async { Ok(MemoryStore::default()) });
+///     })
 ///     .with_config(|config, _| {
-///         config.cache.add_store("shared", StoreConfig::custom("shared", SharedSettings { capacity: 100 }));
+///         config.cache.add_store("shared", StoreConfig::custom("shared"));
 ///     })
 ///     .with_cache(|cache, _| {
-///         cache.extend("shared", |_app, store| async move {
-///             let _capacity = store.settings::<SharedSettings>()?.capacity;
-///             Ok(MemoryStore::default())
-///         });
+///         cache.extend("shared", |app, _store| async move { app.resolve::<MemoryStore>().await });
 ///     });
 /// ```
+///
+/// Each store using a driver gets its own call, with its [`StoreDefinition`], so several stores
+/// can use one driver differently: give each its own [settings](crate::config::cache::CustomStore::settings),
+/// and read them in the factory with [`StoreDefinition::settings`].
 #[derive(Default)]
 pub struct Drivers {
     factories: HashMap<String, Factory>,
@@ -73,12 +73,15 @@ impl Drivers {
     /// provider or the application registered their own.
     pub(crate) fn register(self, app: &mut Registrar) -> Result<()> {
         for (name, store) in &app.config().cache.stores {
-            if let StoreConfig::Custom { driver, .. } = store
-                && !self.factories.contains_key(&driver.to_ascii_lowercase())
+            if let StoreConfig::Custom(store) = store
+                && !self.factories.contains_key(&store.driver.to_ascii_lowercase())
             {
                 return Err(Error::msg(
                     500,
-                    format!("The cache store `{name}` uses the driver `{driver}`, which isn't registered"),
+                    format!(
+                        "The cache store `{name}` uses the driver `{}`, which isn't registered",
+                        store.driver
+                    ),
                 ));
             }
         }
@@ -147,16 +150,25 @@ impl StoreDefinition {
         &self.config
     }
 
-    /// The settings given to [`StoreConfig::custom`], as the driver's own type.
+    /// The store's own settings, given with [`CustomStore::settings`](crate::config::cache::CustomStore::settings),
+    /// as the driver's own type.
     ///
     /// # Errors
     ///
-    /// Fails when the store isn't a custom store, or its settings are of another type.
+    /// Fails when the store wasn't given settings, or they're of another type.
     pub fn settings<T: 'static>(&self) -> Result<&T> {
-        let StoreConfig::Custom { settings, .. } = &self.config else {
+        let StoreConfig::Custom(CustomStore {
+            settings: Some(settings),
+            ..
+        }) = &self.config
+        else {
             return Err(Error::msg(
                 500,
-                format!("The cache store `{}` has no custom driver settings", self.name),
+                format!(
+                    "The cache store `{}` has no settings, but its driver expects `{}`",
+                    self.name,
+                    std::any::type_name::<T>(),
+                ),
             ));
         };
 

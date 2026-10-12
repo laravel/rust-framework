@@ -7,7 +7,7 @@ use laravel::Application;
 use laravel::cache::events::CacheHit;
 use laravel::cache::{self, CacheManager, MemoryStore, Store};
 use laravel::config::Env;
-use laravel::config::cache::StoreConfig;
+use laravel::config::cache::{CustomStore, StoreConfig};
 use laravel::container::Registrar;
 use laravel::event;
 use laravel::foundation::{ServiceProvider, StartupError};
@@ -73,8 +73,14 @@ async fn stores_use_drivers_registered_by_name() -> laravel::Result<()> {
         .with_config(|config, _| {
             config
                 .cache
-                .add_store("stub", StoreConfig::custom("stub", StubSettings { label: "first" }))
-                .add_store("other", StoreConfig::custom("Stub", StubSettings { label: "second" }));
+                .add_store(
+                    "stub",
+                    StoreConfig::custom("stub").settings(StubSettings { label: "first" }),
+                )
+                .add_store(
+                    "other",
+                    StoreConfig::custom("Stub").settings(StubSettings { label: "second" }),
+                );
         })
         .with_cache({
             let created = Arc::clone(&created);
@@ -121,7 +127,7 @@ fn stores_with_unregistered_drivers_stop_the_application_from_starting() {
     let error = Application::configure()
         .with_env(Env::default())
         .with_config(|config, _| {
-            config.cache.add_store("redis", StoreConfig::custom("redis", ()));
+            config.cache.add_store("redis", StoreConfig::custom("redis"));
         })
         .try_create()
         .unwrap_err();
@@ -134,14 +140,12 @@ fn stores_with_unregistered_drivers_stop_the_application_from_starting() {
     );
 }
 
-#[tokio::test]
-async fn settings_of_another_type_fail_boot() {
+/// The error booting an application whose `stub` store reads `StubSettings` fails with.
+async fn boot_error(store: CustomStore) -> String {
     let app = Application::configure()
         .with_env(Env::default())
-        .with_config(|config, _| {
-            config
-                .cache
-                .add_store("stub", StoreConfig::custom("stub", "not the settings"));
+        .with_config(move |config, _| {
+            config.cache.add_store("stub", store);
         })
         .with_cache(|cache, _| {
             cache.extend("stub", |_app, store| async move {
@@ -151,9 +155,17 @@ async fn settings_of_another_type_fail_boot() {
         })
         .create();
 
-    let error = app.boot().await.unwrap_err().to_string();
-    assert!(error.contains("Failed to create the cache store `stub`"), "{error}");
-    assert!(error.contains("has settings of type `&str`"), "{error}");
+    app.boot().await.unwrap_err().to_string()
+}
+
+#[tokio::test]
+async fn missing_settings_or_settings_of_another_type_fail_boot() {
+    let wrong = boot_error(StoreConfig::custom("stub").settings("not the settings")).await;
+    assert!(wrong.contains("Failed to create the cache store `stub`"), "{wrong}");
+    assert!(wrong.contains("has settings of type `&str`"), "{wrong}");
+
+    let missing = boot_error(StoreConfig::custom("stub")).await;
+    assert!(missing.contains("The cache store `stub` has no settings"), "{missing}");
 }
 
 struct StubPackage;
@@ -206,7 +218,7 @@ async fn memo_app() -> laravel::Result<(Application, StubStore)> {
     let app = Application::configure()
         .with_env(Env::from_iter([("CACHE_STORE", "stub")]))
         .with_config(|config, _| {
-            config.cache.add_store("stub", StoreConfig::custom("stub", ()));
+            config.cache.add_store("stub", StoreConfig::custom("stub"));
         })
         .with_cache({
             let stub = stub.clone();

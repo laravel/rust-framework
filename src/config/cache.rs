@@ -100,33 +100,26 @@ pub enum StoreConfig {
     Database(DatabaseStore),
     /// Nowhere: every read misses. Useful for turning caching off.
     Null,
-    /// With a driver an application or package registered by name, given the store's settings.
-    /// See [`StoreConfig::custom`].
-    Custom {
-        /// The driver's name, matched case-insensitively.
-        driver: String,
-        /// The settings the driver's factory reads.
-        settings: DriverSettings,
-    },
+    /// With a driver an application or package registered by name. See [`StoreConfig::custom`].
+    Custom(CustomStore),
 }
 
 impl StoreConfig {
-    /// A store using a driver registered with [`Drivers::extend`](crate::cache::Drivers::extend),
-    /// with settings of the driver's own type, which its factory reads back.
+    /// A store using a driver registered with [`Drivers::extend`](crate::cache::Drivers::extend).
     ///
     /// ```
     /// use laravel::config::cache::{Cache, StoreConfig};
     ///
-    /// #[derive(Debug)]
-    /// struct RedisSettings { connection: String }
-    ///
     /// let mut cache = Cache::default();
-    /// cache.add_store("redis", StoreConfig::custom("redis", RedisSettings { connection: "cache".into() }));
+    /// cache.add_store("redis", StoreConfig::custom("redis"));
     /// ```
-    pub fn custom<T: fmt::Debug + Send + Sync + 'static>(driver: impl Into<String>, settings: T) -> Self {
-        Self::Custom {
+    ///
+    /// When several stores use one driver differently, give each its own
+    /// [settings](CustomStore::settings).
+    pub fn custom(driver: impl Into<String>) -> CustomStore {
+        CustomStore {
             driver: driver.into(),
-            settings: DriverSettings::new(settings),
+            settings: None,
         }
     }
 
@@ -136,8 +129,48 @@ impl StoreConfig {
             Self::Memory => "memory",
             Self::Database(_) => "database",
             Self::Null => "null",
-            Self::Custom { driver, .. } => driver,
+            Self::Custom(store) => &store.driver,
         }
+    }
+}
+
+/// A store using a driver an application or package registered by name: what
+/// [`StoreConfig::custom`] returns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomStore {
+    /// The driver's name, matched case-insensitively.
+    pub driver: String,
+    /// The store's own settings, which the driver's factory reads with
+    /// [`StoreDefinition::settings`](crate::cache::StoreDefinition::settings).
+    pub settings: Option<DriverSettings>,
+}
+
+impl CustomStore {
+    /// Give the store settings of the driver's own type, for a driver that several stores
+    /// use differently.
+    ///
+    /// ```
+    /// use laravel::config::cache::{Cache, StoreConfig};
+    ///
+    /// #[derive(Debug)]
+    /// struct RedisStoreSettings { connection: String }
+    ///
+    /// let mut cache = Cache::default();
+    /// cache.add_store(
+    ///     "reports",
+    ///     StoreConfig::custom("redis").settings(RedisStoreSettings { connection: "reports".into() }),
+    /// );
+    /// ```
+    #[must_use]
+    pub fn settings<T: fmt::Debug + Send + Sync + 'static>(mut self, settings: T) -> Self {
+        self.settings = Some(DriverSettings::new(settings));
+        self
+    }
+}
+
+impl From<CustomStore> for StoreConfig {
+    fn from(store: CustomStore) -> Self {
+        Self::Custom(store)
     }
 }
 

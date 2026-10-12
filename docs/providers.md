@@ -109,7 +109,7 @@ Your application's own `with_middleware` runs after every provider's `register`,
 
 Use `app.sessions()` in `register` to register named [session driver factories](session.md#session-stores-of-your-own). The application's `with_sessions` callbacks run after every provider, so they can replace package defaults. The selected name is checked during application creation; its async factory runs once during application boot using the container resolver, before provider `boot` hooks. Register stores as ordinary singletons in the same method, then resolve them in the named factory. An unregistered name stops application creation; factory failures stop boot.
 
-Use `app.cache()` in `register` to register named [cache drivers](cache.md#custom-drivers) the same way. Each configured store using a driver gets its own factory call during boot, with the store's definition and typed settings. A store whose driver isn't registered stops application creation; factory failures stop boot.
+Use `app.cache()` in `register` to register named [cache drivers](cache.md#custom-drivers) the same way. Each configured store using a driver gets its own factory call during boot, with the store's definition and any settings it was given. A store whose driver isn't registered stops application creation; factory failures stop boot.
 
 <a name="the-views-method"></a>
 ### Views
