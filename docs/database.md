@@ -237,7 +237,24 @@ The field type must implement `serde::de::DeserializeOwned`; nested structs deri
 `#[db(rename = "permissions", json)]`. Invalid JSON or a mismatched shape returns a
 decoding error. Like SQLx's `#[sqlx(json)]`, this expects a non-NULL SQL column:
 an `Option<T>` field accepts the JSON value `null`, not SQL NULL. For a nullable SQL
-column, keep using `Option<db::Json<T>>` without the attribute.
+column, use `#[db(json(nullable))]` on an `Option<T>` field:
+
+```rust
+#[derive(serde::Deserialize)]
+struct Preferences { theme: String }
+
+#[derive(db::FromRow)]
+struct User {
+    id: i64,
+    #[db(json(nullable))]
+    preferences: Option<Preferences>,
+}
+```
+
+SQL NULL becomes `None`; non-NULL JSON is decoded as `T` and wrapped in `Some`.
+For `Preferences` above, JSON `null` or an invalid object returns an error. Missing
+columns still fail. This also composes with `rename`; use an explicit `Option<T>`
+field rather than a type alias for the option.
 
 These methods preserve managed read routing, bindings and transaction behavior.
 `cursor_as::<User>()` streams mapped rows and ends on the first query or mapping error.

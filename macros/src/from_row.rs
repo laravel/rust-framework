@@ -32,6 +32,7 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         let mut column = LitStr::new(field_name.strip_prefix("r#").unwrap_or(&field_name), ident.span());
         let mut renamed = false;
         let mut json = false;
+        let mut nullable = false;
         for attr in &field.attrs {
             if !attr.path().is_ident("db") {
                 continue;
@@ -50,6 +51,18 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                         return Err(meta.error("duplicate FromRow json"));
                     }
                     json = true;
+                    if meta.input.peek(syn::token::Paren) {
+                        meta.parse_nested_meta(|option| {
+                            if !option.path.is_ident("nullable") || nullable {
+                                return Err(option.error("expected a single nullable option"));
+                            }
+                            nullable = true;
+                            Ok(())
+                        })?;
+                        if !nullable {
+                            return Err(meta.error("expected json(nullable)"));
+                        }
+                    }
                 } else {
                     return Err(meta.error("FromRow supports #[db(rename = \"column\")] and #[db(json)]"));
                 }
@@ -60,12 +73,40 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             }
         }
         let ty = &field.ty;
-        let decoded = if json { quote!(::laravel::db::Json<#ty>) } else { quote!(#ty) };
+        let decoded = if nullable {
+            let inner = match ty {
+                syn::Type::Path(path) => path.path.segments.last().and_then(|segment| {
+                    if segment.ident != "Option" {
+                        return None;
+                    }
+                    match &segment.arguments {
+                        syn::PathArguments::AngleBracketed(arguments) if arguments.args.len() == 1 => {
+                            match arguments.args.first() {
+                                Some(syn::GenericArgument::Type(inner)) => Some(inner),
+                                _ => None,
+                            }
+                        }
+                        _ => None,
+                    }
+                }),
+                _ => None,
+            }
+            .ok_or_else(|| syn::Error::new_spanned(ty, "json(nullable) requires an Option<T> field"))?;
+            quote!(::core::option::Option<::laravel::db::Json<#inner>>)
+        } else if json {
+            quote!(::laravel::db::Json<#ty>)
+        } else {
+            quote!(#ty)
+        };
         generics
             .make_where_clause()
             .predicates
             .push(parse_quote!(#decoded: ::laravel::db::Decode));
-        let unwrap = json.then(|| quote!(.0));
+        let unwrap = if nullable {
+            Some(quote!(.map(|value| value.0)))
+        } else {
+            json.then(|| quote!(.0))
+        };
         assignments.push(quote!(#ident: row.try_get::<#decoded>(#column)? #unwrap));
     }
     let (implementation, types, constraints) = generics.split_for_impl();
@@ -127,10 +168,49 @@ mod tests {
                     id: i64,
                 }
             ),
-            quote!(struct Record { #[db(json, json)] value: String }),
-            quote!(struct Record { #[db(json)] #[db(json)] value: String }),
-            quote!(struct Record { #[db(json = true)] value: String }),
-            quote!(struct Record { #[db(json(unknown))] value: String }),
+            quote!(
+                struct Record {
+                    #[db(json, json)]
+                    value: String,
+                }
+            ),
+            quote!(
+                struct Record {
+                    #[db(json)]
+                    #[db(json)]
+                    value: String,
+                }
+            ),
+            quote!(
+                struct Record {
+                    #[db(json = true)]
+                    value: String,
+                }
+            ),
+            quote!(
+                struct Record {
+                    #[db(json(unknown))]
+                    value: String,
+                }
+            ),
+            quote!(
+                struct Record {
+                    #[db(json(nullable))]
+                    value: String,
+                }
+            ),
+            quote!(
+                struct Record {
+                    #[db(json(nullable, nullable))]
+                    value: Option<String>,
+                }
+            ),
+            quote!(
+                struct Record {
+                    #[db(json())]
+                    value: Option<String>,
+                }
+            ),
         ] {
             assert!(expand(syn::parse2(input).unwrap()).is_err());
         }

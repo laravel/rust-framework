@@ -19,6 +19,8 @@ use super::temporal;
 /// overrides a field's name. Extra columns are ignored; missing columns still fail for `Option` fields.
 /// `#[db(json)]` deserializes a non-NULL JSON column into a field implementing
 /// `serde::de::DeserializeOwned`. Optional JSON fields accept JSON null, not SQL NULL.
+/// Use `#[db(json(nullable))]` on an explicit `Option<T>` field to decode SQL NULL
+/// as `None` and non-NULL JSON as `T`.
 ///
 /// ```
 /// use laravel::db;
@@ -29,6 +31,8 @@ use super::temporal;
 ///     email: String,
 ///     #[db(json)]
 ///     roles: Vec<String>,
+///     #[db(json(nullable))]
+///     preferences: Option<serde_json::Value>,
 /// }
 /// ```
 pub trait FromRow: Sized {
