@@ -30,8 +30,8 @@ elements!(
     str,
     serde_json::Value,
     crate::numeric::Decimal,
-    super::super::Uuid,
-    super::super::Ulid,
+    uuid::Uuid,
+    ulid::Ulid,
     std::net::IpAddr,
     std::net::Ipv4Addr,
     std::net::Ipv6Addr

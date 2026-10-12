@@ -7,11 +7,13 @@ use jiff::civil::{Date, DateTime, Time};
 use sqlx::TypeInfo as _;
 use sqlx::types::chrono;
 use sqlx::{Column as _, Row as _, ValueRef as _};
+use ulid::Ulid;
+use uuid::Uuid;
 
 use crate::numeric::Decimal;
 use crate::{Error, Result};
 
-use super::super::{Json, Ulid, Uuid};
+use super::super::Json;
 use super::temporal;
 
 /// Map a driver-neutral row to an owned value without an ORM or Serde requirement.

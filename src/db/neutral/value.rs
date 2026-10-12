@@ -4,10 +4,10 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use jiff::civil::{Date, DateTime, Time};
+use ulid::Ulid;
+use uuid::Uuid;
 
 use crate::numeric::Decimal;
-
-use super::super::{Ulid, Uuid};
 
 /// A parameter retaining its encoding type even when it is SQL NULL.
 /// References and optional values convert automatically. Bytes remain binary;

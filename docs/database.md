@@ -348,10 +348,15 @@ present JSON value. Invalid JSON and incompatible column types return decoding e
 Serialization occurs at binding, so originals remain reusable. Serialization errors are
 retained and returned on execution before acquiring a database connection.
 
-`db::Uuid` binds as native UUID on PostgreSQL and canonical text on MySQL/SQLite.
-`db::Ulid` binds as canonical text everywhere. Both support borrowing, `Option`,
-field captures and list expansion, and `row.try_get::<db::Uuid>("id")` /
-`row.try_get::<db::Ulid>("id")` decode them. UUID decoding accepts native PostgreSQL
+Use the types directly from their crates; add `uuid = "1"` and/or `ulid = "1"`
+to your application's dependencies. Enable their `serde` features if your DTOs
+serialize or deserialize identifiers, and UUID generation features such as `v4`
+if needed. There are no identifier re-exports in `db`.
+
+`uuid::Uuid` binds as native UUID on PostgreSQL and canonical text on MySQL/SQLite.
+`ulid::Ulid` binds as canonical text everywhere. Both support borrowing, `Option`,
+field captures and list expansion, and `row.try_get::<uuid::Uuid>("id")` /
+`row.try_get::<ulid::Ulid>("id")` decode them. UUID decoding accepts native PostgreSQL
 UUID or textual UUID columns; binary UUID layouts require typed/native access.
 
 ### Enums and IP addresses

@@ -188,10 +188,6 @@ pub use sqlx;
 /// Explicit JSON binding and decoding, including arbitrary serializable structs.
 /// `Json(None::<i64>)` represents JSON null; `None::<Json<i64>>` represents SQL NULL.
 pub use sqlx::types::Json;
-/// A ULID encoded as canonical text on every driver.
-pub use ulid::Ulid;
-/// A UUID; PostgreSQL uses its native type, other drivers use canonical text.
-pub use uuid::Uuid;
 
 struct Entry {
     id: u64,

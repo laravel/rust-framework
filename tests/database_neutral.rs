@@ -1041,8 +1041,8 @@ async fn json_and_identifier_contract(connection: &AnyConnection) -> laravel::Re
         notifications: bool,
     }
     struct User {
-        id: db::Uuid,
-        ulid: db::Ulid,
+        id: uuid::Uuid,
+        ulid: ulid::Ulid,
         preferences: Preferences,
         roles: Vec<String>,
     }
@@ -1078,8 +1078,8 @@ async fn json_and_identifier_contract(connection: &AnyConnection) -> laravel::Re
         .select_one()
         .await?
         .unwrap();
-    assert_eq!(row.try_get::<db::Uuid>("id")?, user.id);
-    assert_eq!(row.try_get::<db::Ulid>("ulid")?, user.ulid);
+    assert_eq!(row.try_get::<uuid::Uuid>("id")?, user.id);
+    assert_eq!(row.try_get::<ulid::Ulid>("ulid")?, user.ulid);
     assert_eq!(row.try_get::<db::Json<Preferences>>("preferences")?.0, user.preferences);
     assert_eq!(
         row.try_get::<serde_json::Value>("roles")?,
@@ -1120,8 +1120,8 @@ async fn json_and_identifier_contract(connection: &AnyConnection) -> laravel::Re
     let json_null = serde_json::Value::Null;
     let sql_null = None::<Vec<String>>;
     let null_struct = None::<Preferences>;
-    let null_uuid = None::<db::Uuid>;
-    let null_ulid = None::<db::Ulid>;
+    let null_uuid = None::<uuid::Uuid>;
+    let null_ulid = None::<ulid::Ulid>;
     let row = db::query!(
         connection,
         "SELECT {json_null}, {sql_null}, {null_struct}, {null_uuid}, {null_ulid}"
@@ -1135,8 +1135,8 @@ async fn json_and_identifier_contract(connection: &AnyConnection) -> laravel::Re
     );
     assert_eq!(row.try_get::<Option<serde_json::Value>>(1_usize)?, None);
     assert_eq!(row.try_get::<Option<db::Json<Preferences>>>(2_usize)?, None);
-    assert_eq!(row.try_get::<Option<db::Uuid>>(3_usize)?, None);
-    assert_eq!(row.try_get::<Option<db::Ulid>>(4_usize)?, None);
+    assert_eq!(row.try_get::<Option<uuid::Uuid>>(3_usize)?, None);
+    assert_eq!(row.try_get::<Option<ulid::Ulid>>(4_usize)?, None);
     let explicit = db::Json(vec![0_u8, 255]);
     assert_eq!(
         db::query!(connection, "SELECT {explicit}")
@@ -1147,13 +1147,13 @@ async fn json_and_identifier_contract(connection: &AnyConnection) -> laravel::Re
     let invalid = "not an identifier";
     assert!(
         db::query!(connection, "SELECT {invalid}")
-            .scalar::<db::Uuid>()
+            .scalar::<uuid::Uuid>()
             .await
             .is_err()
     );
     assert!(
         db::query!(connection, "SELECT {invalid}")
-            .scalar::<db::Ulid>()
+            .scalar::<ulid::Ulid>()
             .await
             .is_err()
     );
