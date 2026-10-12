@@ -131,6 +131,17 @@ async fn primitive_and_transaction_contract(connection: AnyConnection) -> larave
             .await?,
         Some(127)
     );
+    let byte = -42_i8;
+    let borrowed_byte = &byte;
+    let optional_byte = Some(borrowed_byte);
+    let null_byte = None::<&i8>;
+    let row = db::query!(connection, "SELECT {borrowed_byte}, {optional_byte}, {null_byte}")
+        .select_one()
+        .await?
+        .unwrap();
+    assert_eq!(row.try_get::<i8>(0_usize)?, byte);
+    assert_eq!(row.try_get::<Option<i8>>(1_usize)?, Some(byte));
+    assert_eq!(row.try_get::<Option<i8>>(2_usize)?, None);
     let small_float = 2.5_f32;
     assert_eq!(
         db::query!(connection, "SELECT {small_float} AS small_float")
@@ -1119,6 +1130,33 @@ async fn temporal_and_decimal_contract(connection: &AnyConnection) -> laravel::R
         Some(expected)
     );
     if connection.driver() == Driver::Sqlite {
+        // These binary-exact fractions are 1.318359375 seconds either side of the Unix epoch...
+        for (julian, expected) in [
+            (2440587.5 - 1.0 / 65536.0, "1969-12-31T23:59:58.681640625Z"),
+            (2440587.5 + 1.0 / 65536.0, "1970-01-01T00:00:01.318359375Z"),
+            (-0.25, "-004713-11-24T06:00:00Z"),
+            (0.25, "-004713-11-24T18:00:00Z"),
+        ] {
+            let expected: Timestamp = expected.parse()?;
+            let row = db::query!(connection, "SELECT {julian}").select_one().await?.unwrap();
+            assert_eq!(row.try_get::<Timestamp>(0_usize)?, expected);
+            assert_eq!(
+                row.try_get::<DateTime>(0_usize)?,
+                expected.to_zoned(jiff::tz::TimeZone::UTC).datetime()
+            );
+        }
+        for sql in ["SELECT 1e999", "SELECT -1e999", "SELECT 1e100", "SELECT -1e100"] {
+            let row = connection
+                .query(db::sqlx::AssertSqlSafe(sql))
+                .select_one()
+                .await?
+                .unwrap();
+            assert!(row.try_get::<Timestamp>(0_usize).is_err());
+            assert!(row.try_get::<DateTime>(0_usize).is_err());
+        }
+        let row = connection.query("SELECT -1").select_one().await?.unwrap();
+        assert_eq!(row.try_get::<Timestamp>(0_usize)?, "1969-12-31T23:59:59Z".parse()?);
+        assert_eq!(row.try_get::<DateTime>(0_usize)?, "1969-12-31T23:59:59".parse()?);
         assert!(
             connection
                 .query("SELECT '2016-12-31T23:59:60Z'")
@@ -1228,6 +1266,26 @@ async fn neutral_mysql_queries_and_transactions() -> laravel::Result<()> {
         .unwrap();
     assert!(row.try_get::<i64>("id").is_err());
     assert!(row.try_get::<String>("unsupported").is_err());
+    for sql in [
+        "SELECT CAST('-01:02:03.123456' AS TIME(6))",
+        "SELECT CAST('24:00:00' AS TIME(6))",
+        "SELECT CAST('25:02:03' AS TIME(6))",
+    ] {
+        assert!(
+            connection
+                .query(db::sqlx::AssertSqlSafe(sql))
+                .scalar::<Time>()
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(
+        connection
+            .query("SELECT CAST('01:02:03.123456' AS TIME(6))")
+            .scalar::<Time>()
+            .await?,
+        Some("01:02:03.123456".parse()?)
+    );
     connection.close().await;
     primitive_and_transaction_contract(manager.connect(config)?).await
 }

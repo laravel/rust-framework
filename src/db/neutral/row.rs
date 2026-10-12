@@ -268,6 +268,15 @@ impl Decode for Ulid {
 
 macro_rules! temporal {
     ($type:ty, $native:ty, $convert:ident) => {
+        temporal!(
+            $type,
+            $native,
+            $convert,
+            |row: &sqlx::mysql::MySqlRow, index| row.try_get::<$native, _>(index),
+            |row: &sqlx::sqlite::SqliteRow, index| row.try_get::<$native, _>(index)
+        );
+    };
+    ($type:ty, $native:ty, $convert:ident, $mysql:expr, $sqlite:expr) => {
         impl private::Sealed for $type {}
         impl Decode for $type {
             fn decode(row: &AnyRow, index: usize) -> Result<Self> {
@@ -278,9 +287,9 @@ macro_rules! temporal {
                         row.try_get::<$native, _>(index)
                     }
                     #[cfg(feature = "database-mysql")]
-                    AnyRow::MySql(row) => row.try_get::<$native, _>(index),
+                    AnyRow::MySql(row) => ($mysql)(row, index),
                     #[cfg(feature = "database-sqlite")]
-                    AnyRow::Sqlite(row) => row.try_get::<$native, _>(index),
+                    AnyRow::Sqlite(row) => ($sqlite)(row, index),
                 }?;
                 temporal::$convert(value).map_err(|error| conversion_error(index, error))
             }
@@ -289,9 +298,27 @@ macro_rules! temporal {
 }
 
 temporal!(Date, chrono::NaiveDate, from_date);
-temporal!(Time, chrono::NaiveTime, from_time);
-temporal!(DateTime, chrono::NaiveDateTime, from_datetime);
-temporal!(Timestamp, chrono::DateTime<chrono::Utc>, from_timestamp);
+temporal!(
+    Time,
+    chrono::NaiveTime,
+    from_time,
+    temporal::mysql_time,
+    |row: &sqlx::sqlite::SqliteRow, index| row.try_get::<chrono::NaiveTime, _>(index)
+);
+temporal!(
+    DateTime,
+    chrono::NaiveDateTime,
+    from_datetime,
+    |row: &sqlx::mysql::MySqlRow, index| row.try_get::<chrono::NaiveDateTime, _>(index),
+    temporal::sqlite_datetime
+);
+temporal!(
+    Timestamp,
+    chrono::DateTime<chrono::Utc>,
+    from_timestamp,
+    |row: &sqlx::mysql::MySqlRow, index| row.try_get::<chrono::DateTime<chrono::Utc>, _>(index),
+    temporal::sqlite_timestamp
+);
 
 impl private::Sealed for Decimal {}
 impl Decode for Decimal {

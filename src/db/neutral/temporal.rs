@@ -56,6 +56,67 @@ pub(super) fn from_timestamp(value: chrono::DateTime<chrono::Utc>) -> Result<Tim
     Timestamp::new(value.timestamp(), value.timestamp_subsec_nanos() as i32)
 }
 
+#[cfg(feature = "database-mysql")]
+pub(super) fn mysql_time(row: &sqlx::mysql::MySqlRow, index: usize) -> sqlx::Result<chrono::NaiveTime> {
+    use sqlx::Row as _;
+
+    let value: sqlx::mysql::types::MySqlTime = row.try_get(index)?;
+    if !value.is_valid_time_of_day() {
+        return Err(sqlx::Error::ColumnDecode {
+            index: index.to_string(),
+            source: "Database TIME is not a valid time of day".into(),
+        });
+    }
+
+    value.try_into().map_err(|error| sqlx::Error::ColumnDecode {
+        index: index.to_string(),
+        source: error,
+    })
+}
+
+#[cfg(feature = "database-sqlite")]
+pub(super) fn sqlite_timestamp(
+    row: &sqlx::sqlite::SqliteRow,
+    index: usize,
+) -> sqlx::Result<chrono::DateTime<chrono::Utc>> {
+    use sqlx::{Row as _, TypeInfo as _, ValueRef as _};
+
+    if row.try_get_raw(index)?.type_info().name() != "REAL" {
+        return row.try_get(index);
+    }
+
+    let julian: f64 = row.try_get(index)?;
+    let timestamp = (julian - 2_440_587.5) * 86_400.0;
+    let seconds = timestamp.floor();
+    if !timestamp.is_finite() || !(i64::MIN as f64..-(i64::MIN as f64)).contains(&seconds) {
+        return Err(sqlx::Error::ColumnDecode {
+            index: index.to_string(),
+            source: "Database Julian day is outside the supported finite range".into(),
+        });
+    }
+
+    // Floor keeps the fractional seconds nonnegative, including before the Unix epoch...
+    let nanos = ((timestamp - seconds) * 1_000_000_000.0) as u32;
+    let seconds = (seconds as i64).checked_add(i64::from(nanos / 1_000_000_000));
+    seconds
+        .and_then(|seconds| chrono::DateTime::from_timestamp(seconds, nanos % 1_000_000_000))
+        .ok_or_else(|| sqlx::Error::ColumnDecode {
+            index: index.to_string(),
+            source: "Database Julian day is outside the supported finite range".into(),
+        })
+}
+
+#[cfg(feature = "database-sqlite")]
+pub(super) fn sqlite_datetime(row: &sqlx::sqlite::SqliteRow, index: usize) -> sqlx::Result<chrono::NaiveDateTime> {
+    use sqlx::{Row as _, TypeInfo as _, ValueRef as _};
+
+    if row.try_get_raw(index)?.type_info().name() == "REAL" {
+        return sqlite_timestamp(row, index).map(|value| value.naive_utc());
+    }
+
+    row.try_get(index)
+}
+
 #[cfg(feature = "database-postgres")]
 pub(super) fn guard_postgres(row: &sqlx::postgres::PgRow, index: usize) -> crate::Result<()> {
     use sqlx::{Row as _, TypeInfo as _, ValueRef as _};

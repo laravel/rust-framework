@@ -242,6 +242,12 @@ impl From<&i8> for Value<'_> {
     }
 }
 
+impl From<&&i8> for Value<'_> {
+    fn from(value: &&i8) -> Self {
+        Self::SmallInteger(Some((**value).into()))
+    }
+}
+
 impl Nullable for i8 {
     fn null() -> Value<'static> {
         Value::SmallInteger(None)
