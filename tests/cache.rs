@@ -13,6 +13,7 @@ use laravel::testing::{MakesConsoleRequests, MakesHttpRequests};
 use serde::{Deserialize, Serialize};
 
 const MINUTE: Duration = Duration::from_secs(60);
+const HOUR: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct User {
@@ -56,7 +57,7 @@ async fn helpers_keep_typed_values_in_the_default_store() -> laravel::Result<()>
         assert!(!cache::has("user:42").await?);
         assert!(!cache::forget("user:42").await?);
 
-        cache::forever("greeting", "Hello").await?;
+        cache::put("greeting", "Hello", MINUTE).await?;
         assert!(cache::forget("greeting").await?);
 
         Ok(())
@@ -84,7 +85,7 @@ async fn values_expire_on_the_applications_clock() -> laravel::Result<()> {
 
     app.scope(async {
         cache::put("short", 1, MINUTE).await?;
-        cache::forever("long", 2).await
+        cache::put("long", 2, HOUR).await
     })
     .await?;
 
@@ -94,7 +95,6 @@ async fn values_expire_on_the_applications_clock() -> laravel::Result<()> {
     app.travel(Duration::from_secs(1));
     assert_eq!(app.scope(cache::get::<i64>("short")).await?, None);
 
-    app.travel(Duration::from_secs(10 * 365 * 24 * 60 * 60));
     assert_eq!(app.scope(cache::get::<i64>("long")).await?, Some(2));
 
     Ok(())
@@ -104,7 +104,7 @@ async fn values_expire_on_the_applications_clock() -> laravel::Result<()> {
 async fn zero_ttls_store_nothing() -> laravel::Result<()> {
     app()
         .scope(async {
-            cache::forever("key", 1).await?;
+            cache::put("key", 1, MINUTE).await?;
             cache::put("key", 2, Duration::ZERO).await?;
             assert!(!cache::has("key").await?);
 
@@ -151,10 +151,10 @@ async fn counters_change_existing_integers_and_keep_their_expiry() -> laravel::R
         assert_eq!(cache::decrement("visits", 2).await?, Some(3));
         assert_eq!(cache::get::<i64>("visits").await?, Some(3));
 
-        cache::forever("name", "Taylor").await?;
+        cache::put("name", "Taylor", MINUTE).await?;
         assert!(cache::increment("name", 1).await.is_err());
 
-        cache::forever("max", i64::MAX).await?;
+        cache::put("max", i64::MAX, MINUTE).await?;
         assert!(cache::increment("max", 1).await.is_err());
         assert!(cache::decrement("max", i64::MIN).await.is_err());
         assert_eq!(cache::get::<i64>("max").await?, Some(i64::MAX));
@@ -180,9 +180,7 @@ async fn remember_stores_what_the_callback_returns() -> laravel::Result<()> {
         .scope(async {
             assert_eq!(cache::remember("user", MINUTE, compute).await?, taylor());
             assert_eq!(cache::remember("user", MINUTE, compute).await?, taylor());
-            assert_eq!(cache::remember_forever("forever", compute).await?, taylor());
-            assert_eq!(cache::remember_forever("forever", compute).await?, taylor());
-            assert_eq!(calls.load(Ordering::SeqCst), 2);
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
 
             let failed = cache::remember("failing", MINUTE, || async {
                 Err::<User, _>(laravel::Error::msg(503, "unavailable"))
@@ -202,8 +200,8 @@ async fn named_stores_are_created_once_and_kept_apart() -> laravel::Result<()> {
     let manager = app.resolve::<CacheManager>().await;
 
     assert_eq!(manager.store_names(), ["database", "memory", "null", "other"]);
-    manager.store("memory")?.forever("key", "default").await?;
-    manager.store("other")?.forever("key", "other").await?;
+    manager.store("memory")?.put("key", "default", MINUTE).await?;
+    manager.store("other")?.put("key", "other", MINUTE).await?;
 
     assert_eq!(
         manager.store("memory")?.get::<String>("key").await?.as_deref(),
@@ -225,7 +223,7 @@ async fn named_stores_are_created_once_and_kept_apart() -> laravel::Result<()> {
 async fn the_null_store_keeps_nothing() -> laravel::Result<()> {
     let null = app().resolve::<CacheManager>().await.store("null")?;
 
-    null.forever("key", 1).await?;
+    null.put("key", 1, MINUTE).await?;
     assert_eq!(null.get::<i64>("key").await?, None);
     assert!(!null.add("key", 1, MINUTE).await?);
     assert_eq!(null.increment("key", 1).await?, None);
@@ -240,7 +238,7 @@ async fn each_application_has_its_own_array_store() -> laravel::Result<()> {
     let first = app().resolve::<CacheManager>().await.default_store()?;
     let second = app().resolve::<CacheManager>().await.default_store()?;
 
-    first.forever("key", 1).await?;
+    first.put("key", 1, MINUTE).await?;
 
     assert_eq!(second.get::<i64>("key").await?, None);
     Ok(())
@@ -258,7 +256,7 @@ async fn keys_carry_the_prefix_and_stores_can_be_added_at_runtime() -> laravel::
         .create();
     let store = app.resolve::<CacheManager>().await.store("shared")?;
 
-    store.forever("key", "value").await?;
+    store.put("key", "value", MINUTE).await?;
 
     assert_eq!(
         Store::get(&shared, "my_app_cache_key").await?.as_deref(),
@@ -295,8 +293,8 @@ async fn handlers_use_the_cache_through_the_manager_or_the_helpers() {
 async fn cache_clear_flushes_the_default_or_a_named_store() -> laravel::Result<()> {
     let app = app();
     let manager = app.resolve::<CacheManager>().await;
-    manager.store("memory")?.forever("key", 1).await?;
-    manager.store("other")?.forever("key", 1).await?;
+    manager.store("memory")?.put("key", 1, MINUTE).await?;
+    manager.store("other")?.put("key", 1, MINUTE).await?;
 
     app.command("cache:clear")
         .await
@@ -315,7 +313,7 @@ async fn cache_clear_flushes_the_default_or_a_named_store() -> laravel::Result<(
 #[tokio::test]
 async fn concurrent_counters_and_claims_are_atomic() -> laravel::Result<()> {
     let cache = Arc::new(app().resolve::<CacheManager>().await.default_store()?);
-    cache.forever("counter", 0).await?;
+    cache.put("counter", 0, MINUTE).await?;
 
     let tasks = (0..50).map(|_| {
         let cache = Arc::clone(&cache);
@@ -437,7 +435,7 @@ async fn locks_exclude_other_owners_until_released_or_expired() -> laravel::Resu
         assert!(first.acquire().await?, "an expired lock can be taken");
         assert!(!second.refresh().await?, "an expired lock can't be refreshed");
 
-        store.forever("value", 1).await?;
+        store.put("value", 1, MINUTE).await?;
         store.flush().await?;
         assert!(first.is_owned().await?, "flushing keeps locks");
 
@@ -544,10 +542,10 @@ async fn lock_names_carry_the_prefix_and_stores_without_locks_fail() -> laravel:
         async fn get(&self, key: &str) -> laravel::Result<Option<String>> {
             self.0.get(key).await
         }
-        async fn put(&self, key: &str, value: String, ttl: Option<Duration>) -> laravel::Result<()> {
+        async fn put(&self, key: &str, value: String, ttl: Duration) -> laravel::Result<()> {
             self.0.put(key, value, ttl).await
         }
-        async fn add(&self, key: &str, value: String, ttl: Option<Duration>) -> laravel::Result<bool> {
+        async fn add(&self, key: &str, value: String, ttl: Duration) -> laravel::Result<bool> {
             self.0.add(key, value, ttl).await
         }
         async fn increment(&self, key: &str, by: i64) -> laravel::Result<Option<i64>> {

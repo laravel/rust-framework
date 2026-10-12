@@ -16,8 +16,7 @@ use crate::error::{Error, Result};
 /// in a table with `key`, `owner` and `expiration` columns.
 ///
 /// Connections are looked up for each operation, so scoped default connections and
-/// replaced definitions apply. Expirations are Unix timestamps in seconds, and `NULL`
-/// for values kept until they're forgotten.
+/// replaced definitions apply. Expirations are Unix timestamps in seconds.
 pub(super) struct DatabaseStore {
     database: Arc<DatabaseManager>,
     connection: Option<String>,
@@ -119,10 +118,7 @@ impl Store for DatabaseStore {
         };
 
         let now = now();
-        if row
-            .try_get::<Option<i64>>(1_usize)?
-            .is_some_and(|expiration| expiration <= now)
-        {
+        if row.try_get::<i64>(1_usize)? <= now {
             self.query(&connection, "DELETE FROM {table} WHERE {key} = ? AND {expiration} <= ?")
                 .bind(key)
                 .bind(now)
@@ -134,7 +130,7 @@ impl Store for DatabaseStore {
         Ok(Some(row.try_get(0_usize)?))
     }
 
-    async fn put(&self, key: &str, value: String, ttl: Option<Duration>) -> Result<()> {
+    async fn put(&self, key: &str, value: String, ttl: Duration) -> Result<()> {
         let connection = self.connection()?;
         let upsert = match connection.driver() {
             Driver::MySql => {
@@ -157,7 +153,7 @@ impl Store for DatabaseStore {
         Ok(())
     }
 
-    async fn add(&self, key: &str, value: String, ttl: Option<Duration>) -> Result<bool> {
+    async fn add(&self, key: &str, value: String, ttl: Duration) -> Result<bool> {
         let connection = self.connection()?;
 
         // An expired row would otherwise make the insert below a conflict...
@@ -196,10 +192,7 @@ impl Store for DatabaseStore {
             let Some(row) = row else {
                 return Ok(None);
             };
-            if row
-                .try_get::<Option<i64>>(1_usize)?
-                .is_some_and(|expiration| expiration <= now())
-            {
+            if row.try_get::<i64>(1_usize)? <= now() {
                 return Ok(None);
             }
 
@@ -228,10 +221,7 @@ impl Store for DatabaseStore {
     async fn forget(&self, key: &str) -> Result<bool> {
         let connection = self.connection()?;
         let removed = self
-            .query(
-                &connection,
-                "DELETE FROM {table} WHERE {key} = ? AND ({expiration} IS NULL OR {expiration} > ?)",
-            )
+            .query(&connection, "DELETE FROM {table} WHERE {key} = ? AND {expiration} > ?")
             .bind(key)
             .bind(now())
             .delete()
@@ -273,10 +263,7 @@ impl Store for DatabaseStore {
         let now = now();
         let mut found = HashMap::new();
         for row in query.retry_on_lost_connection().select().await? {
-            if row
-                .try_get::<Option<i64>>(2_usize)?
-                .is_none_or(|expiration| expiration > now)
-            {
+            if row.try_get::<i64>(2_usize)? > now {
                 found.insert(row.try_get::<String>(0_usize)?, row.try_get::<String>(1_usize)?);
             }
         }
@@ -284,7 +271,7 @@ impl Store for DatabaseStore {
         Ok(keys.iter().map(|key| found.get(key).cloned()).collect())
     }
 
-    async fn put_many(&self, values: Vec<(String, String)>, ttl: Option<Duration>) -> Result<()> {
+    async fn put_many(&self, values: Vec<(String, String)>, ttl: Duration) -> Result<()> {
         // One statement can't change a row twice, so a repeated key keeps its last value...
         let mut unique: Vec<(String, String)> = Vec::with_capacity(values.len());
         let mut positions = HashMap::new();
@@ -331,7 +318,7 @@ impl Store for DatabaseStore {
             .query(&connection, insert)
             .bind(name)
             .bind(owner)
-            .bind(expiration(Some(ttl)))
+            .bind(expiration(ttl))
             .insert()
             .await?;
 
@@ -343,7 +330,7 @@ impl Store for DatabaseStore {
                     "UPDATE {locks} SET {owner} = ?, {expiration} = ? WHERE {key} = ? AND {expiration} <= ?",
                 )
                 .bind(owner)
-                .bind(expiration(Some(ttl)))
+                .bind(expiration(ttl))
                 .bind(name)
                 .bind(now())
                 .update()
@@ -388,7 +375,7 @@ impl Store for DatabaseStore {
                 &connection,
                 "UPDATE {locks} SET {expiration} = ? WHERE {key} = ? AND {owner} = ? AND {expiration} > ?",
             )
-            .bind(expiration(Some(ttl)))
+            .bind(expiration(ttl))
             .bind(name)
             .bind(owner)
             .bind(now())
@@ -425,11 +412,10 @@ fn now() -> i64 {
 }
 
 /// When a value stored now with `ttl` expires, rounding partial seconds up so it's never already expired.
-fn expiration(ttl: Option<Duration>) -> Option<i64> {
-    let ttl = ttl?;
+fn expiration(ttl: Duration) -> i64 {
     let seconds = ttl.as_secs().saturating_add(u64::from(ttl.subsec_nanos() > 0));
 
-    Some(now().saturating_add(i64::try_from(seconds).unwrap_or(i64::MAX)))
+    now().saturating_add(i64::try_from(seconds).unwrap_or(i64::MAX))
 }
 
 /// Whether a table name is safe to quote into SQL: identifiers, optionally schema-qualified.
@@ -487,8 +473,7 @@ mod tests {
     fn partial_seconds_round_up() {
         let now = now();
 
-        assert_eq!(expiration(None), None);
-        assert!(expiration(Some(Duration::from_millis(1))).unwrap() > now);
-        assert_eq!(expiration(Some(Duration::MAX)), Some(i64::MAX));
+        assert!(expiration(Duration::from_millis(1)) > now);
+        assert_eq!(expiration(Duration::MAX), i64::MAX);
     }
 }

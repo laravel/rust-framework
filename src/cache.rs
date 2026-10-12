@@ -304,15 +304,6 @@ pub async fn add(key: &str, value: impl Serialize, ttl: impl Into<ZonedArithmeti
     default_store()?.add(key, value, ttl).await
 }
 
-/// Store a value in the default store until it's forgotten. See [`Repository::forever`].
-///
-/// # Errors
-///
-/// Fails when the value can't be serialized, or the store can't be written.
-pub async fn forever(key: &str, value: impl Serialize) -> Result<()> {
-    default_store()?.forever(key, value).await
-}
-
 /// Add to an integer in the default store. See [`Repository::increment`].
 ///
 /// # Errors
@@ -353,22 +344,6 @@ where
     Fut: Future<Output = Result<T>>,
 {
     default_store()?.remember(key, ttl, callback).await
-}
-
-/// The cached value of a key in the default store, or the callback's, kept until it's
-/// forgotten. See [`Repository::remember_forever`].
-///
-/// # Errors
-///
-/// Fails when the store can't be read or written, when the cached value can't be read
-/// as a `T`, or with the callback's error.
-pub async fn remember_forever<T, F, Fut>(key: &str, callback: F) -> Result<T>
-where
-    T: Serialize + DeserializeOwned,
-    F: FnOnce() -> Fut,
-    Fut: Future<Output = Result<T>>,
-{
-    default_store()?.remember_forever(key, callback).await
 }
 
 /// The cached value of a key in the default store, served while it's stale and refreshed in

@@ -136,7 +136,7 @@ impl Repository {
         }
 
         self.store
-            .put(&self.key(key), serde_json::to_string(&value)?, Some(ttl))
+            .put(&self.key(key), serde_json::to_string(&value)?, ttl)
             .await
     }
 
@@ -182,18 +182,7 @@ impl Repository {
         }
 
         self.store
-            .add(&self.key(key), serde_json::to_string(&value)?, Some(ttl))
-            .await
-    }
-
-    /// Store a value until it's forgotten or the cache is flushed.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the value can't be serialized, or the store can't be written.
-    pub async fn forever(&self, key: &str, value: impl Serialize) -> Result<()> {
-        self.store
-            .put(&self.key(key), serde_json::to_string(&value)?, None)
+            .add(&self.key(key), serde_json::to_string(&value)?, ttl)
             .await
     }
 
@@ -277,29 +266,6 @@ impl Repository {
 
         let value = callback().await?;
         self.put(key, &value, ttl).await?;
-
-        Ok(value)
-    }
-
-    /// The cached value of a key, or the callback's value, which is stored until it's forgotten.
-    /// See [`remember`](Self::remember).
-    ///
-    /// # Errors
-    ///
-    /// Fails when the store can't be read or written, when the cached value can't be read
-    /// as a `T`, or with the callback's error.
-    pub async fn remember_forever<T, F, Fut>(&self, key: &str, callback: F) -> Result<T>
-    where
-        T: Serialize + DeserializeOwned,
-        F: FnOnce() -> Fut,
-        Fut: Future<Output = Result<T>>,
-    {
-        if let Some(value) = self.get(key).await? {
-            return Ok(value);
-        }
-
-        let value = callback().await?;
-        self.forever(key, &value).await?;
 
         Ok(value)
     }
@@ -423,7 +389,7 @@ impl Repository {
             return Ok(());
         }
 
-        self.store.put_many(values, Some(ttl)).await
+        self.store.put_many(values, ttl).await
     }
 
     async fn put_flexible(&self, key: &str, value: String, stale: Duration) -> Result<()> {

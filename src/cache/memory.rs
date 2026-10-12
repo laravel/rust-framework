@@ -33,9 +33,9 @@ struct Entry {
 }
 
 impl Entry {
-    fn new(value: String, ttl: Option<Duration>, now: SystemTime) -> Self {
+    fn new(value: String, ttl: Duration, now: SystemTime) -> Self {
         // A TTL too long to represent never expires...
-        let expires_at = ttl.and_then(|ttl| now.checked_add(ttl));
+        let expires_at = now.checked_add(ttl);
 
         Self { value, expires_at }
     }
@@ -54,7 +54,7 @@ impl Entries {
         self.values.get_mut(key)
     }
 
-    fn insert(&mut self, key: &str, value: String, ttl: Option<Duration>, now: SystemTime) {
+    fn insert(&mut self, key: &str, value: String, ttl: Duration, now: SystemTime) {
         self.values.insert(key.to_owned(), Entry::new(value, ttl, now));
 
         // Sweeping once per as many writes as there are entries keeps each write's share constant...
@@ -88,14 +88,14 @@ impl Store for MemoryStore {
         Ok(self.entries().live(key, now).map(|entry| entry.value.clone()))
     }
 
-    async fn put(&self, key: &str, value: String, ttl: Option<Duration>) -> Result<()> {
+    async fn put(&self, key: &str, value: String, ttl: Duration) -> Result<()> {
         let now = crate::clock::system_now();
         self.entries().insert(key, value, ttl, now);
 
         Ok(())
     }
 
-    async fn add(&self, key: &str, value: String, ttl: Option<Duration>) -> Result<bool> {
+    async fn add(&self, key: &str, value: String, ttl: Duration) -> Result<bool> {
         let now = crate::clock::system_now();
         let mut entries = self.entries();
         if entries.live(key, now).is_some() {
@@ -146,7 +146,7 @@ impl Store for MemoryStore {
             .collect())
     }
 
-    async fn put_many(&self, values: Vec<(String, String)>, ttl: Option<Duration>) -> Result<()> {
+    async fn put_many(&self, values: Vec<(String, String)>, ttl: Duration) -> Result<()> {
         let now = crate::clock::system_now();
         let mut entries = self.entries();
         for (key, value) in values {
@@ -165,7 +165,7 @@ impl Store for MemoryStore {
 
         entries
             .locks
-            .insert(name.to_owned(), Entry::new(owner.to_owned(), Some(ttl), now));
+            .insert(name.to_owned(), Entry::new(owner.to_owned(), ttl, now));
 
         Ok(true)
     }
@@ -195,7 +195,7 @@ impl Store for MemoryStore {
             return Ok(false);
         };
 
-        *lock = Entry::new(owner.to_owned(), Some(ttl), now);
+        *lock = Entry::new(owner.to_owned(), ttl, now);
 
         Ok(true)
     }
@@ -211,14 +211,14 @@ impl Store for MemoryStore {
 mod tests {
     use super::*;
 
-    const MINUTE: Option<Duration> = Some(Duration::from_secs(60));
+    const MINUTE: Duration = Duration::from_secs(60);
 
     #[tokio::test]
     async fn writes_sweep_expired_values() {
         let store = MemoryStore::default();
         for key in 0..10 {
             store
-                .put(&key.to_string(), "1".into(), Some(Duration::from_nanos(1)))
+                .put(&key.to_string(), "1".into(), Duration::from_nanos(1))
                 .await
                 .unwrap();
         }
@@ -235,7 +235,7 @@ mod tests {
     #[tokio::test]
     async fn ttls_too_long_to_represent_never_expire() {
         let store = MemoryStore::default();
-        store.put("long", "1".into(), Some(Duration::MAX)).await.unwrap();
+        store.put("long", "1".into(), Duration::MAX).await.unwrap();
 
         assert_eq!(store.entries().values["long"].expires_at, None);
     }
@@ -243,10 +243,7 @@ mod tests {
     #[tokio::test]
     async fn forgetting_an_expired_value_reports_nothing_removed() {
         let store = MemoryStore::default();
-        store
-            .put("gone", "1".into(), Some(Duration::from_nanos(1)))
-            .await
-            .unwrap();
+        store.put("gone", "1".into(), Duration::from_nanos(1)).await.unwrap();
         std::thread::sleep(Duration::from_millis(1));
 
         assert!(!store.forget("gone").await.unwrap());

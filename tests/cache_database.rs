@@ -14,6 +14,7 @@ use laravel::testing::MakesConsoleRequests;
 use crate::support::TempDir;
 
 const MINUTE: Duration = Duration::from_secs(60);
+const HOUR: Duration = Duration::from_secs(60 * 60);
 
 fn create_table(connection: &AnyConnection, table: &str) -> String {
     let (key, value) = match connection.driver() {
@@ -21,7 +22,7 @@ fn create_table(connection: &AnyConnection, table: &str) -> String {
         _ => ("\"key\" VARCHAR(255) NOT NULL PRIMARY KEY", "\"value\" TEXT NOT NULL"),
     };
 
-    format!("CREATE TABLE {table} ({key}, {value}, expiration BIGINT NULL)")
+    format!("CREATE TABLE {table} ({key}, {value}, expiration BIGINT NOT NULL)")
 }
 
 fn create_lock_table(connection: &AnyConnection, table: &str) -> String {
@@ -119,7 +120,7 @@ async fn store_contract(app: &Application) -> laravel::Result<()> {
     assert_eq!(cache.increment("missing", 1).await?, None);
     assert!(cache.increment("user", 1).await.is_err());
 
-    cache.forever("forever", true).await?;
+    cache.put("long", true, HOUR).await?;
     app.travel(MINUTE);
     assert_eq!(cache.get::<Vec<String>>("user").await?, None);
     assert_eq!(cache.increment("visits", 1).await?, None, "counters keep their expiry");
@@ -128,15 +129,15 @@ async fn store_contract(app: &Application) -> laravel::Result<()> {
         "an expired value can be replaced"
     );
     assert_eq!(cache.get::<String>("claim").await?.as_deref(), Some("third"));
-    assert_eq!(cache.get::<bool>("forever").await?, Some(true));
+    assert_eq!(cache.get::<bool>("long").await?, Some(true));
 
     cache.put("expired", 1, Duration::from_secs(1)).await?;
     app.travel(Duration::from_secs(1));
     assert!(!cache.forget("expired").await?);
-    assert!(cache.forget("forever").await?);
-    assert!(!cache.has("forever").await?);
+    assert!(cache.forget("long").await?);
+    assert!(!cache.has("long").await?);
 
-    reports.forever("kept", 1).await?;
+    reports.put("kept", 1, MINUTE).await?;
     cache.flush().await?;
     assert!(!cache.has("claim").await?);
     assert!(reports.has("kept").await?, "flushing empties only the store's table");
@@ -244,7 +245,7 @@ async fn flexible_contract(app: &Application, cache: &Repository) -> laravel::Re
 
 async fn concurrency_contract(app: &Application) -> laravel::Result<()> {
     let cache = Arc::new(store(app, "database").await?);
-    cache.forever("counter", 0).await?;
+    cache.put("counter", 0, MINUTE).await?;
 
     let tasks = (0..20).map(|_| {
         let cache = Arc::clone(&cache);
@@ -300,7 +301,7 @@ async fn rows_hold_prefixed_keys_json_values_and_unix_expirations() -> laravel::
         cache
             .put("user", serde_json::json!({ "name": "Taylor" }), MINUTE)
             .await?;
-        cache.forever("forever", 1).await
+        cache.put("hour", 1, HOUR).await
     })
     .await?;
 
@@ -311,7 +312,7 @@ async fn rows_hold_prefixed_keys_json_values_and_unix_expirations() -> laravel::
         .query("SELECT \"key\", \"value\", expiration FROM omega_cache ORDER BY \"key\"")
         .select()
         .await?;
-    let rows: Vec<(String, String, Option<i64>)> = rows
+    let rows: Vec<(String, String, i64)> = rows
         .iter()
         .map(|row| Ok((row.try_get(0_usize)?, row.try_get(1_usize)?, row.try_get(2_usize)?)))
         .collect::<laravel::Result<_>>()?;
@@ -319,11 +320,11 @@ async fn rows_hold_prefixed_keys_json_values_and_unix_expirations() -> laravel::
     assert_eq!(
         rows,
         [
-            ("laravel_cache_forever".to_owned(), "1".to_owned(), None),
+            ("laravel_cache_hour".to_owned(), "1".to_owned(), 1_791_806_400 + 3600),
             (
                 "laravel_cache_user".to_owned(),
                 r#"{"name":"Taylor"}"#.to_owned(),
-                Some(1_791_806_400 + 60)
+                1_791_806_400 + 60
             ),
         ]
     );
@@ -340,9 +341,9 @@ async fn the_connection_is_chosen_for_each_operation() -> laravel::Result<()> {
     recreate_tables(&manager.named("tenant")?, &["omega_report_cache"]).await?;
 
     let reports = store(&app, "reports").await?;
-    reports.forever("key", "default").await?;
+    reports.put("key", "default", MINUTE).await?;
     manager
-        .using_connection("tenant", reports.forever("key", "tenant"))
+        .using_connection("tenant", reports.put("key", "tenant", MINUTE))
         .await?;
 
     assert_eq!(reports.get::<String>("key").await?.as_deref(), Some("default"));

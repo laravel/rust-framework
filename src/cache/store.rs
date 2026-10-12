@@ -26,12 +26,12 @@ use crate::error::{Error, Result};
 ///         # Ok(None)
 ///     }
 ///
-///     async fn put(&self, key: &str, value: String, ttl: Option<Duration>) -> laravel::Result<()> {
+///     async fn put(&self, key: &str, value: String, ttl: Duration) -> laravel::Result<()> {
 ///         // SET key value PX ttl...
 ///         # Ok(())
 ///     }
 ///
-///     async fn add(&self, key: &str, value: String, ttl: Option<Duration>) -> laravel::Result<bool> {
+///     async fn add(&self, key: &str, value: String, ttl: Duration) -> laravel::Result<bool> {
 ///         // SET key value NX PX ttl...
 ///         # Ok(true)
 ///     }
@@ -55,8 +55,7 @@ use crate::error::{Error, Result};
 ///
 /// Keys arrive with the cache prefix already applied. Values are JSON, encoded by the
 /// [`Repository`](super::Repository); integers are their decimal digits, so stores can
-/// increment them in place. A `ttl` of `None` keeps a value until it's forgotten; a
-/// `Some` TTL is never zero.
+/// increment them in place. Every value has a TTL, and it's never zero.
 ///
 /// `many` and `put_many` work key by key unless a store overrides them with one round trip.
 /// Locks are optional: the default lock methods fail, so a store supports
@@ -74,14 +73,14 @@ pub trait Store: Send + Sync + 'static {
     /// # Errors
     ///
     /// Fails when the store can't be written.
-    fn put(&self, key: &str, value: String, ttl: Option<Duration>) -> impl Future<Output = Result<()>> + Send;
+    fn put(&self, key: &str, value: String, ttl: Duration) -> impl Future<Output = Result<()>> + Send;
 
     /// Store a value only when the key has none, atomically, and say whether it was stored.
     ///
     /// # Errors
     ///
     /// Fails when the store can't be written.
-    fn add(&self, key: &str, value: String, ttl: Option<Duration>) -> impl Future<Output = Result<bool>> + Send;
+    fn add(&self, key: &str, value: String, ttl: Duration) -> impl Future<Output = Result<bool>> + Send;
 
     /// Add `by` to an integer value atomically, keeping its expiry, and return the result.
     /// A missing or expired key is `None`, and is left missing.
@@ -126,11 +125,7 @@ pub trait Store: Send + Sync + 'static {
     /// # Errors
     ///
     /// Fails when the store can't be written.
-    fn put_many(
-        &self,
-        values: Vec<(String, String)>,
-        ttl: Option<Duration>,
-    ) -> impl Future<Output = Result<()>> + Send {
+    fn put_many(&self, values: Vec<(String, String)>, ttl: Duration) -> impl Future<Output = Result<()>> + Send {
         async move {
             for (key, value) in values {
                 self.put(&key, value, ttl).await?;
@@ -197,11 +192,11 @@ impl<S: Store> Store for Arc<S> {
         self.as_ref().get(key).await
     }
 
-    async fn put(&self, key: &str, value: String, ttl: Option<Duration>) -> Result<()> {
+    async fn put(&self, key: &str, value: String, ttl: Duration) -> Result<()> {
         self.as_ref().put(key, value, ttl).await
     }
 
-    async fn add(&self, key: &str, value: String, ttl: Option<Duration>) -> Result<bool> {
+    async fn add(&self, key: &str, value: String, ttl: Duration) -> Result<bool> {
         self.as_ref().add(key, value, ttl).await
     }
 
@@ -221,7 +216,7 @@ impl<S: Store> Store for Arc<S> {
         self.as_ref().many(keys).await
     }
 
-    async fn put_many(&self, values: Vec<(String, String)>, ttl: Option<Duration>) -> Result<()> {
+    async fn put_many(&self, values: Vec<(String, String)>, ttl: Duration) -> Result<()> {
         self.as_ref().put_many(values, ttl).await
     }
 
@@ -256,11 +251,11 @@ impl Store for NullStore {
         Ok(None)
     }
 
-    async fn put(&self, _key: &str, _value: String, _ttl: Option<Duration>) -> Result<()> {
+    async fn put(&self, _key: &str, _value: String, _ttl: Duration) -> Result<()> {
         Ok(())
     }
 
-    async fn add(&self, _key: &str, _value: String, _ttl: Option<Duration>) -> Result<bool> {
+    async fn add(&self, _key: &str, _value: String, _ttl: Duration) -> Result<bool> {
         Ok(false)
     }
 
@@ -318,13 +313,13 @@ type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// `Store`'s `async fn`s can't be called through `dyn`, so this boxes their futures.
 pub(super) trait ErasedStore: Send + Sync {
     fn get<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<String>>>;
-    fn put<'a>(&'a self, key: &'a str, value: String, ttl: Option<Duration>) -> BoxFuture<'a, Result<()>>;
-    fn add<'a>(&'a self, key: &'a str, value: String, ttl: Option<Duration>) -> BoxFuture<'a, Result<bool>>;
+    fn put<'a>(&'a self, key: &'a str, value: String, ttl: Duration) -> BoxFuture<'a, Result<()>>;
+    fn add<'a>(&'a self, key: &'a str, value: String, ttl: Duration) -> BoxFuture<'a, Result<bool>>;
     fn increment<'a>(&'a self, key: &'a str, by: i64) -> BoxFuture<'a, Result<Option<i64>>>;
     fn forget<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<bool>>;
     fn flush(&self) -> BoxFuture<'_, Result<()>>;
     fn many<'a>(&'a self, keys: &'a [String]) -> BoxFuture<'a, Result<Vec<Option<String>>>>;
-    fn put_many(&self, values: Vec<(String, String)>, ttl: Option<Duration>) -> BoxFuture<'_, Result<()>>;
+    fn put_many(&self, values: Vec<(String, String)>, ttl: Duration) -> BoxFuture<'_, Result<()>>;
     fn acquire_lock<'a>(&'a self, name: &'a str, owner: &'a str, ttl: Duration) -> BoxFuture<'a, Result<bool>>;
     fn release_lock<'a>(&'a self, name: &'a str, owner: &'a str) -> BoxFuture<'a, Result<bool>>;
     fn force_release_lock<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<()>>;
@@ -337,11 +332,11 @@ impl<S: Store> ErasedStore for S {
         Box::pin(Store::get(self, key))
     }
 
-    fn put<'a>(&'a self, key: &'a str, value: String, ttl: Option<Duration>) -> BoxFuture<'a, Result<()>> {
+    fn put<'a>(&'a self, key: &'a str, value: String, ttl: Duration) -> BoxFuture<'a, Result<()>> {
         Box::pin(Store::put(self, key, value, ttl))
     }
 
-    fn add<'a>(&'a self, key: &'a str, value: String, ttl: Option<Duration>) -> BoxFuture<'a, Result<bool>> {
+    fn add<'a>(&'a self, key: &'a str, value: String, ttl: Duration) -> BoxFuture<'a, Result<bool>> {
         Box::pin(Store::add(self, key, value, ttl))
     }
 
@@ -361,7 +356,7 @@ impl<S: Store> ErasedStore for S {
         Box::pin(Store::many(self, keys))
     }
 
-    fn put_many(&self, values: Vec<(String, String)>, ttl: Option<Duration>) -> BoxFuture<'_, Result<()>> {
+    fn put_many(&self, values: Vec<(String, String)>, ttl: Duration) -> BoxFuture<'_, Result<()>> {
         Box::pin(Store::put_many(self, values, ttl))
     }
 

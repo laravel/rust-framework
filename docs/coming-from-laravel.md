@@ -423,7 +423,7 @@ The [cache](cache.md) keeps Laravel Classic's named stores, `CACHE_STORE`, `CACH
 | The `array` driver keeps values in a PHP array for one request, unserialized by default | The `memory` driver keeps them as JSON for as long as the application runs, so it caches across requests within one process |
 | Values are PHP-serialized | Values are JSON, with Serde; reading a value as another type is an error rather than a miss |
 | `null` means a miss, so `remember` runs again for a `null` result | `None` is cached like any other value |
-| TTLs are seconds, a `DateTime` or `null` for forever | TTLs are `Duration`s; `forever` is explicit, and `NULL` in the database's `expiration` column |
+| TTLs are seconds, a `DateTime` or `null` for forever, and `forever` and `rememberForever` store values without one | Every value has a lifetime, a span like `5.minutes()` or a `Duration`; there's no `forever` or `remember_forever`, so give long-lived values a long lifetime |
 | Incrementing a missing key creates it in some stores | Every store returns `None` and leaves the key missing; `add` a starting value first |
 | The database store's counters lock the row in a transaction | Counters compare-and-swap without a transaction, so they never hold a row lock |
 | `Cache::lock('foo')` with no seconds holds the lock until it's released | A lock's `Duration` is required, and zero is an error |

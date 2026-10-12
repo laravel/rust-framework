@@ -97,7 +97,7 @@ The `database` driver needs a table, which Laravel Omega doesn't create for you.
 CREATE TABLE cache (
     "key" VARCHAR(255) NOT NULL PRIMARY KEY,
     "value" TEXT NOT NULL,
-    expiration BIGINT NULL
+    expiration BIGINT NOT NULL
 );
 CREATE INDEX cache_expiration_index ON cache (expiration);
 ```
@@ -107,12 +107,12 @@ CREATE INDEX cache_expiration_index ON cache (expiration);
 CREATE TABLE cache (
     `key` VARCHAR(255) NOT NULL PRIMARY KEY,
     `value` MEDIUMTEXT NOT NULL,
-    expiration BIGINT NULL,
+    expiration BIGINT NOT NULL,
     INDEX cache_expiration_index (expiration)
 );
 ```
 
-Keys include the prefix, and must fit the `key` column. `value` holds JSON. `expiration` is a Unix timestamp in seconds, or `NULL` for values stored [forever](#storing-items). The table name may be qualified by its schema, such as `cache.entries`; it may contain only letters, digits and underscores.
+Keys include the prefix, and must fit the `key` column. `value` holds JSON. `expiration` is a Unix timestamp in seconds. The table name may be qualified by its schema, such as `cache.entries`; it may contain only letters, digits and underscores.
 
 The connection is looked up for every operation, so a scoped default from [`db::using_connection`](database.md#laziness-and-dynamic-connections) applies to a store without a `connection` of its own. Cache queries never join a transaction you have open, and reads may use a [read replica](database.md#read-and-write-connections) unless the store's connection is sticky; `add` and counters read from the writer.
 
@@ -165,13 +165,13 @@ let users: Vec<Option<User>> = cache::many(["user:1", "user:2"]).await?;
 <a name="storing-items"></a>
 ### Storing Items
 
-`put` stores any value Serde can serialize, for a lifetime such as `5.minutes()`, with `laravel::time::ToSpan` in scope, or a `std::time::Duration`. `forever` stores a value until it's removed:
+`put` stores any value Serde can serialize, for a lifetime such as `5.minutes()`, with `laravel::time::ToSpan` in scope, or a `std::time::Duration`. Every value has a lifetime; for one that rarely changes, give it a long one:
 
 ```rust
 use laravel::time::ToSpan;
 
 cache::put("user:42", &user, 5.minutes()).await?;
-cache::forever("settings", &settings).await?;
+cache::put("settings", &settings, 1.day()).await?;
 ```
 
 `put_many` stores several values for the same lifetime, in one query with the `database` driver:
@@ -212,7 +212,7 @@ let users: Vec<User> = cache::remember("users", 1.minute(), || async {
 }).await?;
 ```
 
-`remember_forever` caches the value until it's removed. When several requests miss at once, each runs the callback; use a [lock](#atomic-locks) when the work must happen once.
+When several requests miss at once, each runs the callback; use a [lock](#atomic-locks) when the work must happen once.
 
 <a name="stale-while-revalidate"></a>
 ### Stale While Revalidate
