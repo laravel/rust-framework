@@ -195,6 +195,34 @@ the native count; `last_insert_id()?` returns `Option<i64>`. PostgreSQL returns 
 IDs exceeding `i64::MAX`; SQLite preserves native last-insert-rowid semantics, so only
 rely on it for insert results. Matching the result enum gives full native metadata.
 
+For inserts that return values, both typed and neutral connection/transaction queries offer:
+
+```rust
+let name = "Taylor";
+let id: Option<i64> = db::query!("INSERT INTO users (name) VALUES ({name}) RETURNING id")
+    .insert_returning_id().await?;
+let user = db::query!("INSERT INTO users (name) VALUES ({name}) RETURNING id, name")
+    .insert_returning().await?;
+```
+
+Both operations use the writer and mark modification state before execution, exactly like
+`insert()`, including failed and zero-row inserts. No manual writer forcing or sticky-read
+bookkeeping is needed. `insert_returning()` returns the first row as `Option<Row>`;
+decode UUIDs, timestamps or other returned columns normally. `insert_returning_id()` returns
+the first integer ID as `Option<i64>`, widening PostgreSQL SMALLINT/INTEGER/BIGINT without
+truncation. It rejects NULL, noninteger and multiple-column results. Decode errors occur
+**after** the insert executes; use a transaction if the insert must roll back on decoding failure.
+
+Supply `RETURNING` explicitly on PostgreSQL and SQLite. MySQL's `insert_returning_id()`
+instead uses native auto-increment metadata with ordinary INSERT SQL **without `RETURNING`**;
+it returns `None` for the no-generated-ID sentinel and rejects IDs above `i64::MAX`.
+`insert_returning()` requires backend support for returning rows (standard MySQL has none;
+MariaDB supports INSERT RETURNING). SQL is never rewritten or schema-inferred.
+These helpers return only the first row/ID, not every ID from a bulk insert. MySQL upserts,
+ignored inserts and explicit IDs retain native metadata semantics; they are not portable
+primary-key lookup mechanisms. SQLite uses returned rows here, not potentially stale rowid
+metadata. `ON CONFLICT DO NOTHING RETURNING id` therefore returns `None` when no row is inserted.
+
 Neutral queries support the same writer overrides, explicit lost-connection replay,
 result sets, `cursor` and sequential `each`. Neutral transactions support `begin`,
 savepoints, `scope`, commit/rollback callbacks and the existing transaction helpers/retries.
@@ -452,7 +480,7 @@ connection.query("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)")
     .statement().await?;
 ```
 
-`select` returns native rows; `select_one` returns an optional row. `update` and `delete` return affected row counts. `insert`, `statement` and `unprepared` return the native SQLx query result. For PostgreSQL generated IDs, use `INSERT ... RETURNING id` with `use_write_connection().select_one()`.
+`select` returns native rows; `select_one` returns an optional row. `update` and `delete` return affected row counts. `insert`, `statement` and `unprepared` return the native SQLx query result. For PostgreSQL generated IDs, use `INSERT ... RETURNING id` with `insert_returning_id()`, or `insert_returning()` for multiple returned columns.
 
 ### Scalars, streaming and multiple results
 

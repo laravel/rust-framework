@@ -178,6 +178,44 @@ impl<'c> AnyQuery<'c> {
         dispatch!(self, AnyQuery, query => query.insert().await.map(Into::into))
     }
 
+    /// Execute an insert on the writer and fetch its first returned row, or `None` for no rows.
+    /// Supply `RETURNING` explicitly where supported; this method does not rewrite SQL.
+    /// Modification bookkeeping matches [`Self::insert`].
+    ///
+    /// ```no_run
+    /// # async fn example() -> laravel::Result<()> {
+    /// let name = "Taylor";
+    /// let user = laravel::db::query!("INSERT INTO users (name) VALUES ({name}) RETURNING id, name")
+    ///     .insert_returning().await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    /// Fails on acquisition, bindings or execution, including unsupported SQL syntax.
+    pub async fn insert_returning(self) -> Result<Option<AnyRow>> {
+        dispatch!(self, AnyQuery, query => query.insert_returning().await.map(|row| row.map(Into::into)))
+    }
+
+    /// Execute an insert on the writer and return its first generated integer ID.
+    /// PostgreSQL/SQLite require `RETURNING` with one integer column; MySQL uses native
+    /// auto-increment metadata without `RETURNING`. No SQL rewriting is performed.
+    /// `None` means no returned row or no MySQL generated ID. Use [`Self::insert_returning`]
+    /// for UUIDs, other key types or multiple columns. Modification bookkeeping matches [`Self::insert`].
+    ///
+    /// ```no_run
+    /// # async fn example() -> laravel::Result<()> {
+    /// let name = "Taylor";
+    /// let id = laravel::db::query!("INSERT INTO users (name) VALUES ({name}) RETURNING id")
+    ///     .insert_returning_id().await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    /// Fails on execution/decoding, multiple returned columns or MySQL IDs above `i64::MAX`.
+    pub async fn insert_returning_id(self) -> Result<Option<i64>> {
+        dispatch!(self, AnyQuery, query => query.insert_returning_id().await)
+    }
+
     /// Execute an update on the writer; positive affected rows mark the scope modified.
     ///
     /// # Errors
@@ -282,13 +320,11 @@ impl AnyQueryResult {
     pub fn last_insert_id(&self) -> Result<Option<i64>> {
         match self {
             #[cfg(feature = "database-postgres")]
-            Self::Postgres(_) => Ok(None),
+            Self::Postgres(result) => <sqlx::Postgres as super::super::Backend>::last_insert_id(result),
             #[cfg(feature = "database-mysql")]
-            Self::MySql(result) if result.last_insert_id() == 0 => Ok(None),
-            #[cfg(feature = "database-mysql")]
-            Self::MySql(result) => i64::try_from(result.last_insert_id()).map(Some).map_err(Error::from),
+            Self::MySql(result) => <sqlx::MySql as super::super::Backend>::last_insert_id(result),
             #[cfg(feature = "database-sqlite")]
-            Self::Sqlite(result) => Ok(Some(result.last_insert_rowid())),
+            Self::Sqlite(result) => <sqlx::Sqlite as super::super::Backend>::last_insert_id(result),
         }
     }
 }

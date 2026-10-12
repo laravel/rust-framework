@@ -7,7 +7,7 @@ use futures_util::TryStreamExt;
 use futures_util::future::BoxFuture;
 use futures_util::stream::BoxStream;
 use sqlx::pool::PoolConnection;
-use sqlx::{ColumnIndex, Decode, Either, Encode, Execute, Executor, Row, Type};
+use sqlx::{Column, ColumnIndex, Decode, Either, Encode, Execute, Executor, Row, Type, ValueRef};
 
 use crate::Result;
 
@@ -351,6 +351,83 @@ where
     /// Fails on connection, binding, or SQL execution errors.
     pub async fn insert(self) -> Result<DB::QueryResult> {
         self.statement().await
+    }
+
+    /// Execute an insert on the writer and fetch its first returned row, or `None` for no rows.
+    /// Supply the SQL's `RETURNING` clause explicitly on a backend that supports it.
+    /// Modification bookkeeping matches [`Self::insert`], including failures and zero-row inserts.
+    ///
+    /// ```no_run
+    /// # #[cfg(feature = "database-sqlite")]
+    /// # async fn example(connection: laravel::db::Connection<laravel::db::sqlx::Sqlite>) -> laravel::Result<()> {
+    /// let user = connection.query("INSERT INTO users (name) VALUES (?) RETURNING id, name")
+    ///     .bind("Taylor").insert_returning().await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    /// Fails on acquisition, binding or execution errors, including unsupported SQL syntax.
+    pub async fn insert_returning(self) -> Result<Option<DB::Row>> {
+        self.run(false, Modification::Before, |connection, query| {
+            Box::pin(query.fetch_optional(connection))
+        })
+        .await
+    }
+
+    /// Execute an insert on the writer and return its first generated integer ID.
+    /// PostgreSQL/SQLite require an explicit `RETURNING` clause with exactly one integer column.
+    /// MySQL uses native auto-increment metadata instead, without a `RETURNING` clause.
+    /// `None` means no returned row, or no MySQL generated ID. No SQL rewriting is performed.
+    /// Use [`Self::insert_returning`] for UUIDs, other key types or multiple returned columns.
+    /// Modification bookkeeping matches [`Self::insert`].
+    ///
+    /// ```no_run
+    /// # #[cfg(feature = "database-sqlite")]
+    /// # async fn example(connection: laravel::db::Connection<laravel::db::sqlx::Sqlite>) -> laravel::Result<()> {
+    /// let id = connection.query("INSERT INTO users (name) VALUES (?) RETURNING id")
+    ///     .bind("Taylor").insert_returning_id().await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    /// Fails on execution/decoding errors, multiple returned columns or MySQL IDs above `i64::MAX`.
+    pub async fn insert_returning_id(self) -> Result<Option<i64>>
+    where
+        i64: for<'r> Decode<'r, DB> + Type<DB>,
+        i32: for<'r> Decode<'r, DB> + Type<DB>,
+        i16: for<'r> Decode<'r, DB> + Type<DB>,
+        usize: ColumnIndex<DB::Row>,
+    {
+        if DB::INSERT_ID_FROM_RESULT {
+            return DB::last_insert_id(&self.insert().await?);
+        }
+
+        self.insert_returning()
+            .await?
+            .map(|row| {
+                if row.columns().len() != 1 {
+                    return Err(crate::Error::msg(
+                        500,
+                        "An insert returning ID must return exactly one column",
+                    ));
+                }
+                if row.try_get_raw(0)?.is_null() {
+                    return Err(sqlx::Error::ColumnDecode {
+                        index: "0".into(),
+                        source: sqlx::error::UnexpectedNullError.into(),
+                    }
+                    .into());
+                }
+                let type_info = row.columns()[0].type_info();
+                if <i64 as Type<DB>>::compatible(type_info) {
+                    row.try_get::<i64, _>(0).map_err(Into::into)
+                } else if <i32 as Type<DB>>::compatible(type_info) {
+                    row.try_get::<i32, _>(0).map(i64::from).map_err(Into::into)
+                } else {
+                    row.try_get::<i16, _>(0).map(i64::from).map_err(Into::into)
+                }
+            })
+            .transpose()
     }
 
     /// Execute on the writer, returning affected rows. Only a positive count marks modified.

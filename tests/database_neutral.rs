@@ -27,6 +27,7 @@ async fn primitive_and_transaction_contract(connection: AnyConnection) -> larave
     temporal_and_decimal_contract(&connection).await?;
     json_and_identifier_contract(&connection).await?;
     unsigned_contract(&connection).await?;
+    insert_returning_contract(&connection).await?;
     validated_payment_contract(connection.configuration().clone()).await?;
     let binary_type = match connection.driver() {
         Driver::Postgres => "BYTEA",
@@ -273,6 +274,85 @@ async fn primitive_and_transaction_contract(connection: AnyConnection) -> larave
     assert!(native_error.is::<db::sqlx::Error>());
     connection.close().await;
 
+    Ok(())
+}
+
+async fn insert_returning_contract(connection: &AnyConnection) -> laravel::Result<()> {
+    let identity = match connection.driver() {
+        Driver::Postgres => "SERIAL PRIMARY KEY",
+        Driver::MySql => "BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY",
+        Driver::Sqlite => "INTEGER PRIMARY KEY",
+    };
+    connection
+        .query(db::sqlx::AssertSqlSafe(format!(
+            "CREATE TEMPORARY TABLE neutral_insert_ids (id {identity}, label VARCHAR(255) UNIQUE)"
+        )))
+        .statement()
+        .await?;
+    let insert = match connection.driver() {
+        Driver::MySql => "INSERT INTO neutral_insert_ids (label) VALUES (?)",
+        Driver::Postgres => "INSERT INTO neutral_insert_ids (label) VALUES ($1) RETURNING id",
+        Driver::Sqlite => "INSERT INTO neutral_insert_ids (label) VALUES (?) RETURNING id",
+    };
+    let id = connection.query(insert).bind("first").insert_returning_id().await?;
+    assert_eq!(id, Some(1));
+    let mut tx = connection.begin().await?;
+    let rolled_back = tx.query(insert).bind("rolled back").insert_returning_id().await?;
+    assert!(rolled_back.is_some_and(|id| id > 1));
+    tx.rollback().await?;
+    assert_eq!(
+        connection
+            .query("SELECT COUNT(*) FROM neutral_insert_ids")
+            .scalar::<i64>()
+            .await?,
+        Some(1)
+    );
+
+    if connection.driver() == Driver::MySql {
+        assert_eq!(
+            connection
+                .query("INSERT IGNORE INTO neutral_insert_ids (label) VALUES (?)")
+                .bind("first")
+                .insert_returning_id()
+                .await?,
+            None
+        );
+    } else {
+        assert_eq!(connection.query("INSERT INTO neutral_insert_ids (id, label) VALUES (1, 'duplicate') ON CONFLICT DO NOTHING RETURNING id")
+            .insert_returning_id().await?, None);
+        assert_eq!(connection.query("INSERT INTO neutral_insert_ids (id, label) VALUES (1, 'duplicate') ON CONFLICT DO NOTHING RETURNING id, label")
+            .insert_returning().await?.map(|row| row.len()), None);
+        let mut tx = connection.begin().await?;
+        let row = tx
+            .query("INSERT INTO neutral_insert_ids (id, label) VALUES (17, 'returned row') RETURNING id, label")
+            .insert_returning()
+            .await?
+            .unwrap();
+        assert_eq!(row.try_get::<i64>("id")?, 17);
+        assert_eq!(row.try_get::<String>("label")?, "returned row");
+        tx.commit().await?;
+        assert!(
+            connection
+                .query("INSERT INTO neutral_insert_ids (id, label) VALUES (19, 'too many columns') RETURNING id, label")
+                .insert_returning_id()
+                .await
+                .is_err()
+        );
+        assert!(
+            connection
+                .query("INSERT INTO neutral_insert_ids (id, label) VALUES (23, 'wrong type') RETURNING label")
+                .insert_returning_id()
+                .await
+                .is_err()
+        );
+        assert!(
+            connection
+                .query("INSERT INTO neutral_insert_ids (id, label) VALUES (29, 'null') RETURNING NULL")
+                .insert_returning_id()
+                .await
+                .is_err()
+        );
+    }
     Ok(())
 }
 

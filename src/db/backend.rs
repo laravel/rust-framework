@@ -14,6 +14,8 @@ use crate::config::database::NativeOptions;
 /// The supported SQLx backends. Driver implementations are enabled by database features.
 pub trait Backend: Database + Sync + private::Sealed {
     #[doc(hidden)]
+    const INSERT_ID_FROM_RESULT: bool = false;
+    #[doc(hidden)]
     fn clone_arguments(arguments: &Self::Arguments) -> Self::Arguments;
     #[doc(hidden)]
     fn initialize<'c>(
@@ -30,6 +32,10 @@ pub trait Backend: Database + Sync + private::Sealed {
     ) -> Result<<Self::Connection as sqlx::Connection>::Options>;
     #[doc(hidden)]
     fn rows_affected(result: &Self::QueryResult) -> u64;
+    #[doc(hidden)]
+    fn last_insert_id(_: &Self::QueryResult) -> Result<Option<i64>> {
+        Ok(None)
+    }
     #[doc(hidden)]
     fn retryable(error: &crate::Error) -> bool;
     #[doc(hidden)]
@@ -110,6 +116,8 @@ impl Backend for sqlx::Postgres {
 impl private::Sealed for sqlx::MySql {}
 #[cfg(feature = "database-mysql")]
 impl Backend for sqlx::MySql {
+    const INSERT_ID_FROM_RESULT: bool = true;
+
     connection_methods!();
 
     fn accepts(url: &str) -> bool {
@@ -129,6 +137,12 @@ impl Backend for sqlx::MySql {
     }
     fn rows_affected(result: &Self::QueryResult) -> u64 {
         result.rows_affected()
+    }
+    fn last_insert_id(result: &Self::QueryResult) -> Result<Option<i64>> {
+        match result.last_insert_id() {
+            0 => Ok(None),
+            id => i64::try_from(id).map(Some).map_err(Into::into),
+        }
     }
     fn retryable(error: &crate::Error) -> bool {
         error
@@ -182,6 +196,9 @@ impl Backend for sqlx::Sqlite {
     }
     fn rows_affected(result: &Self::QueryResult) -> u64 {
         result.rows_affected()
+    }
+    fn last_insert_id(result: &Self::QueryResult) -> Result<Option<i64>> {
+        Ok(Some(result.last_insert_rowid()))
     }
     fn retryable(error: &crate::Error) -> bool {
         error

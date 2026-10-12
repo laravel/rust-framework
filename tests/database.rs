@@ -533,6 +533,70 @@ async fn transactions_pin_the_writer_and_savepoints_do_not_commit_the_outer_tran
 }
 
 #[tokio::test]
+async fn returning_inserts_use_the_writer_and_activate_sticky_reads() -> laravel::Result<()> {
+    let (app, _directory) = read_write_application(true).await?;
+    app.scope(async {
+        let typed = db::connection_for::<Sqlite>()?;
+        assert_eq!(value(&typed).await?, 7);
+        assert!(!typed.has_modified_records());
+        assert_eq!(
+            typed
+                .query("INSERT INTO records VALUES (2, 77) RETURNING id")
+                .insert_returning_id()
+                .await?,
+            Some(2)
+        );
+        assert!(typed.has_modified_records());
+        assert_eq!(
+            typed
+                .query("SELECT value FROM records WHERE id = 2")
+                .scalar::<i64>()
+                .await?,
+            Some(77)
+        );
+
+        typed.set_record_modification_state(false);
+        let connection = db::connection()?;
+        let row = connection
+            .query("INSERT INTO records VALUES (3, 88) RETURNING id, value")
+            .insert_returning()
+            .await?
+            .unwrap();
+        assert_eq!(row.try_get::<i64>("id")?, 3);
+        assert_eq!(row.try_get::<i64>("value")?, 88);
+        assert!(connection.has_modified_records());
+        assert_eq!(
+            connection
+                .query("SELECT value FROM records WHERE id = 3")
+                .scalar::<i64>()
+                .await?,
+            Some(88)
+        );
+
+        typed.set_record_modification_state(false);
+        assert_eq!(
+            typed
+                .query("INSERT INTO records VALUES (2, 99) ON CONFLICT DO NOTHING RETURNING id")
+                .insert_returning_id()
+                .await?,
+            None
+        );
+        assert!(typed.has_modified_records());
+        typed.set_record_modification_state(false);
+        assert!(
+            connection
+                .query("INSERT INTO records VALUES (2, 99) RETURNING id, value")
+                .insert_returning()
+                .await
+                .is_err()
+        );
+        assert!(connection.has_modified_records());
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn routing_is_isolated_between_concurrent_scopes_and_shared_with_inherited_tasks() -> laravel::Result<()> {
     let (app, _directory) = read_write_application(true).await?;
     let barrier = tokio::sync::Barrier::new(2);
