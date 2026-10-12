@@ -31,7 +31,7 @@ fn app() -> Application {
     Application::configure()
         .with_env(Env::default())
         .with_config(|config, _| {
-            config.cache.stores.insert("other".into(), StoreConfig::Array);
+            config.cache.add_store("other", StoreConfig::Array);
         })
         .create()
 }

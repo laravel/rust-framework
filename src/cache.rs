@@ -173,7 +173,7 @@ impl CacheManager {
         match config {
             StoreConfig::Array => Ok(Arc::new(ArrayStore::default())),
             StoreConfig::Null => Ok(Arc::new(NullStore)),
-            StoreConfig::Database { connection, table } => self.create_database_store(connection.clone(), table),
+            StoreConfig::Database(store) => self.create_database_store(store.connection.clone(), &store.table),
         }
     }
 

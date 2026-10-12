@@ -17,17 +17,12 @@ use super::{App, Env};
 ///
 /// ```
 /// use laravel::config::Env;
-/// use laravel::config::cache::{Cache, StoreConfig};
+/// use laravel::config::cache::{Cache, DatabaseStore};
 ///
 /// pub fn config(env: &Env) -> Cache {
 ///     let mut cache = Cache::from_env(env);
-///     cache.stores.insert(
-///         "reports".into(),
-///         StoreConfig::Database {
-///             connection: Some("reporting".into()),
-///             table: "report_cache".into(),
-///         },
-///     );
+///
+///     cache.add_store("reports", DatabaseStore::new().connection("reporting").table("report_cache"));
 ///
 ///     cache
 /// }
@@ -44,15 +39,17 @@ pub struct Cache {
 
 impl Default for Cache {
     fn default() -> Self {
-        Self {
+        let mut cache = Self {
             default: "array".into(),
             prefix: prefix(&App::default().name),
-            stores: BTreeMap::from([
-                ("array".into(), StoreConfig::Array),
-                ("database".into(), StoreConfig::database()),
-                ("null".into(), StoreConfig::Null),
-            ]),
-        }
+            stores: BTreeMap::new(),
+        };
+        cache
+            .add_store("array", StoreConfig::Array)
+            .add_store("database", DatabaseStore::new())
+            .add_store("null", StoreConfig::Null);
+
+        cache
     }
 }
 
@@ -65,15 +62,24 @@ impl Cache {
             .get("CACHE_PREFIX")
             .or_else(|| env.get::<String>("APP_NAME").map(|name| prefix(&name)))
             .unwrap_or(cache.prefix);
-        cache.stores.insert(
-            "database".into(),
-            StoreConfig::Database {
-                connection: env.get("DB_CACHE_CONNECTION"),
-                table: env.get("DB_CACHE_TABLE").unwrap_or_else(|| "cache".into()),
-            },
-        );
+        cache.add_store("database", DatabaseStore::from_env(env));
 
         cache
+    }
+
+    /// Add a named store, replacing any store with the same name.
+    ///
+    /// ```
+    /// use laravel::config::cache::{Cache, DatabaseStore, StoreConfig};
+    ///
+    /// let mut cache = Cache::default();
+    /// cache.add_store("local", StoreConfig::Array);
+    /// cache.add_store("reports", DatabaseStore::new().table("report_cache"));
+    /// ```
+    pub fn add_store(&mut self, name: impl Into<String>, store: impl Into<StoreConfig>) -> &mut Self {
+        self.stores.insert(name.into(), store.into());
+
+        self
     }
 }
 
@@ -85,23 +91,69 @@ pub enum StoreConfig {
     /// application has its own, so tests never share cached values.
     Array,
     /// In a database table, which the application creates with the cache table schema.
-    Database {
-        /// The database connection's name, or `None` for the default connection.
-        connection: Option<String>,
-        /// The table, optionally qualified by its schema, as `cache.entries`.
-        table: String,
-    },
+    Database(DatabaseStore),
     /// Nowhere: every read misses. Useful for turning caching off.
     Null,
 }
 
-impl StoreConfig {
-    /// A database store using the default connection and the `cache` table.
-    pub fn database() -> Self {
-        Self::Database {
+/// A store keeping values in a database table: the `database` driver.
+///
+/// ```
+/// use laravel::config::cache::DatabaseStore;
+///
+/// let store = DatabaseStore::new().connection("reporting").table("report_cache");
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DatabaseStore {
+    /// The database connection's name, or `None` for the default connection.
+    pub connection: Option<String>,
+    /// The table, optionally qualified by its schema, as `cache.entries`.
+    pub table: String,
+}
+
+impl DatabaseStore {
+    /// A store using the default database connection and the `cache` table.
+    pub fn new() -> Self {
+        Self {
             connection: None,
             table: "cache".into(),
         }
+    }
+
+    /// A store using `DB_CACHE_CONNECTION` and `DB_CACHE_TABLE`, when they're set.
+    pub fn from_env(env: &Env) -> Self {
+        let store = Self::new();
+
+        Self {
+            connection: env.get("DB_CACHE_CONNECTION").or(store.connection),
+            table: env.get("DB_CACHE_TABLE").unwrap_or(store.table),
+        }
+    }
+
+    /// Use a named database connection rather than the default one.
+    #[must_use]
+    pub fn connection(mut self, name: impl Into<String>) -> Self {
+        self.connection = Some(name.into());
+        self
+    }
+
+    /// Use another table.
+    #[must_use]
+    pub fn table(mut self, table: impl Into<String>) -> Self {
+        self.table = table.into();
+        self
+    }
+}
+
+impl Default for DatabaseStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl From<DatabaseStore> for StoreConfig {
+    fn from(store: DatabaseStore) -> Self {
+        Self::Database(store)
     }
 }
 
@@ -121,7 +173,7 @@ mod tests {
         assert_eq!(cache.default, "array");
         assert_eq!(cache.prefix, "laravel_cache_");
         assert_eq!(cache.stores.keys().collect::<Vec<_>>(), ["array", "database", "null"]);
-        assert_eq!(cache.stores["database"], StoreConfig::database());
+        assert_eq!(cache.stores["database"], DatabaseStore::new().into());
     }
 
     #[test]
@@ -136,10 +188,7 @@ mod tests {
         assert_eq!(cache.default, "database");
         assert_eq!(
             cache.stores["database"],
-            StoreConfig::Database {
-                connection: Some("cache".into()),
-                table: "cache_entries".into(),
-            }
+            DatabaseStore::new().connection("cache").table("cache_entries").into()
         );
     }
 

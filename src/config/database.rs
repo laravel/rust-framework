@@ -11,7 +11,7 @@ use super::Env;
 /// ```
 /// use laravel::config::database::{Database, ConnectionConfig};
 /// let mut database = Database::default();
-/// database.connections.insert("reporting".into(), ConnectionConfig::new("sqlite::memory:"));
+/// database.add_connection("reporting", ConnectionConfig::new("sqlite::memory:"));
 /// ```
 #[derive(Debug, Clone)]
 pub struct Database {
@@ -36,12 +36,25 @@ impl Database {
         let mut database = Self::default();
         database.default = env.get("DB_CONNECTION").unwrap_or(database.default);
         if let Some(url) = env.get::<String>("DATABASE_URL") {
-            database
-                .connections
-                .insert(database.default.clone(), ConnectionConfig::new(url));
+            let name = database.default.clone();
+            database.add_connection(name, ConnectionConfig::new(url));
         }
 
         database
+    }
+
+    /// Add a named connection, replacing any connection with the same name.
+    ///
+    /// ```
+    /// use laravel::config::database::{ConnectionConfig, Database};
+    ///
+    /// let mut database = Database::default();
+    /// database.add_connection("reporting", ConnectionConfig::new("sqlite://storage/app/reporting.sqlite?mode=rwc"));
+    /// ```
+    pub fn add_connection(&mut self, name: impl Into<String>, connection: ConnectionConfig) -> &mut Self {
+        self.connections.insert(name.into(), connection);
+
+        self
     }
 }
 

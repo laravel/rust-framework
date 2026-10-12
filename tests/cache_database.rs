@@ -6,7 +6,7 @@ use std::time::Duration;
 use laravel::Application;
 use laravel::cache::{CacheManager, Repository};
 use laravel::config::Env;
-use laravel::config::cache::StoreConfig;
+use laravel::config::cache::DatabaseStore;
 use laravel::config::database::ConnectionConfig;
 use laravel::db::{self, AnyConnection, DatabaseManager, Driver};
 use laravel::testing::MakesConsoleRequests;
@@ -45,21 +45,14 @@ async fn application(connection: ConnectionConfig) -> laravel::Result<Applicatio
         .with_env(Env::from_iter([("CACHE_STORE", "database")]))
         .with_config(move |config, _| {
             config.database.default = "cache".into();
-            config.database.connections.insert("cache".into(), connection);
-            config.cache.stores.insert(
-                "database".into(),
-                StoreConfig::Database {
-                    connection: Some("cache".into()),
-                    table: "omega_cache".into(),
-                },
-            );
-            config.cache.stores.insert(
-                "reports".into(),
-                StoreConfig::Database {
-                    connection: None,
-                    table: "omega_report_cache".into(),
-                },
-            );
+            config.database.add_connection("cache", connection);
+            config
+                .cache
+                .add_store(
+                    "database",
+                    DatabaseStore::new().connection("cache").table("omega_cache"),
+                )
+                .add_store("reports", DatabaseStore::new().table("omega_report_cache"));
         })
         .create();
 
@@ -244,7 +237,7 @@ async fn database_stores_open_nothing_until_used() -> laravel::Result<()> {
             config.database.default = "unreachable".into();
             let mut unreachable = ConnectionConfig::new("postgres://omega@127.0.0.1:1/omega");
             unreachable.acquire_timeout = Duration::from_millis(100);
-            config.database.connections.insert("unreachable".into(), unreachable);
+            config.database.add_connection("unreachable", unreachable);
         })
         .create();
 
@@ -262,14 +255,10 @@ async fn missing_tables_and_invalid_table_names_are_errors() -> laravel::Result<
     let app = Application::configure()
         .with_env(Env::from_iter([("CACHE_STORE", "database")]))
         .with_config(move |config, _| {
-            config.database.connections.insert("sqlite".into(), connection);
-            config.cache.stores.insert(
-                "invalid".into(),
-                StoreConfig::Database {
-                    connection: None,
-                    table: "cache; DROP TABLE users".into(),
-                },
-            );
+            config.database.add_connection("sqlite", connection);
+            config
+                .cache
+                .add_store("invalid", DatabaseStore::new().table("cache; DROP TABLE users"));
         })
         .create();
     let manager = app.resolve::<CacheManager>().await;

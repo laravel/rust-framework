@@ -48,21 +48,22 @@ The default configuration defines an `array`, a `database` and a `null` store. L
 
 ```rust
 use laravel::config::Env;
-use laravel::config::cache::{Cache, StoreConfig};
+use laravel::config::cache::{Cache, DatabaseStore, StoreConfig};
 
 pub fn config(env: &Env) -> Cache {
     let mut cache = Cache::from_env(env);
-    cache.stores.insert(
-        "reports".into(),
-        StoreConfig::Database {
-            connection: Some("reporting".into()),
-            table: "report_cache".into(),
-        },
-    );
+
+    cache.add_store("array", StoreConfig::Array);
+    cache.add_store("database", DatabaseStore::from_env(env));
+    cache.add_store("null", StoreConfig::Null);
+
+    cache.add_store("reports", DatabaseStore::new().connection("reporting").table("report_cache"));
 
     cache
 }
 ```
+
+`DatabaseStore::new()` uses the default database connection and the `cache` table; `connection` and `table` change them. `DatabaseStore::from_env(env)` does the same with `DB_CACHE_CONNECTION` and `DB_CACHE_TABLE`, when they're set. `add_store` replaces any store with the same name.
 
 Assign it in `src/config/mod.rs` with `config.cache = cache::config(env)`. The prefix applies to every store; it keeps applications that share a store from reading each other's keys. A store's name is not part of its keys, so two stores sharing a table share their values.
 
@@ -75,7 +76,7 @@ Stores are created when they're first used, and they open their backend, such as
 | --- | --- |
 | `array` | In the application's memory, for as long as the application runs. Each application has its own, so tests never share values, and processes don't share them either. Expired values are removed as they're read, and swept as values are written. |
 | `database` | In a table, through a [database connection](database.md). Every process and server using the table shares it. |
-| `null` | Nowhere: every read misses, `add` stores nothing and `remember` always runs its callback. Use it to turn caching off: `CACHE_STORE=null`. |
+| `null` | Nowhere: every read misses, `add` stores nothing and `remember` always runs its callback. Use it to turn caching off with `cache.default = String::from("null")` in your config file: `CACHE_STORE=null` means the variable isn't set, as `null` does for every variable. |
 
 The `array` store is the default because it needs no setup. An application server is one long-running process, so it caches across requests; use the `database` store when several processes or servers should share values.
 

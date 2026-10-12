@@ -22,20 +22,15 @@ use laravel::config::database::{ConnectionConfig, Database};
 
 pub fn config(env: &Env) -> Database {
     let mut database = Database::from_env(env);
-    database.default = "primary".into();
-    database.connections.insert(
-        "primary".into(),
-        ConnectionConfig::new(env.get::<String>("PRIMARY_DATABASE_URL")
-            .unwrap_or_else(|| "sqlite://storage/app/database.sqlite?mode=rwc".into())),
-    );
-    database.connections.insert(
-        "reporting".into(),
-        ConnectionConfig::new("sqlite://storage/app/reporting.sqlite?mode=rwc"),
-    );
+
+    database.add_connection("primary", ConnectionConfig::new("sqlite://storage/app/database.sqlite?mode=rwc"));
+    database.add_connection("reporting", ConnectionConfig::new("sqlite://storage/app/reporting.sqlite?mode=rwc"));
 
     database
 }
 ```
+
+With `DB_CONNECTION=primary`, `primary` is the default connection. `add_connection` replaces any connection with the same name; `database.connections` is an ordinary map when you need more control.
 
 This can live in the application's `src/config/database.rs`. Declare `mod database;` in `src/config/mod.rs` and assign `config.database = database::config(env)` in its `configure(config: &mut Config, env: &Env)` hook, alongside `config.cors = cors::config()`. Rust modules are explicit: files are not discovered automatically. Without application overrides, `DB_CONNECTION` names the default (initially `sqlite`) and `DATABASE_URL` defines that connection. No URL means no implicitly configured database. Unlike Laravel Classic, this implementation uses URLs rather than separate `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME` and `DB_PASSWORD` settings.
 
@@ -82,7 +77,7 @@ let mut primary = ConnectionConfig::new("postgres://app:password@primary/app");
 primary.write = Some(Endpoint::hosts(["primary", "standby"]));
 primary.read = Some(Endpoint::hosts(["replica-1", "replica-2"]));
 primary.sticky = true;
-config.database.connections.insert("primary".into(), primary);
+config.database.add_connection("primary", primary);
 ```
 
 Host overrides inherit the main URL's port, database, credentials and driver options. `Endpoint::new(url)` replaces the complete URL instead, for a different port, database or credentials. An endpoint may contain both a replacement `url` and `hosts`; those hosts override the replacement URL's host. SQLite supports separate URL endpoints but not host overrides. Pool settings are shared configuration, applied independently to each endpoint pool. `write: None` uses the main URL; `read: None` uses the writer for everything. `sticky` defaults to `false`.
