@@ -95,6 +95,7 @@ pub(crate) fn layer(
         .with_filter(filter_fn(|metadata| {
             metadata.is_span()
                 && metadata.target() != "laravel::health"
+                && metadata.target() != "laravel::request"
                 && !metadata.target().starts_with("opentelemetry")
                 && !metadata.target().starts_with("reqwest")
                 && !metadata.target().starts_with("hyper")
@@ -129,6 +130,35 @@ pub(crate) fn failure(span: &Span, kind: &str) {
 pub(crate) fn end(span: &Span) {
     // End the operation even when a spawned task retains a tracing span handle...
     span.context().span().end();
+}
+
+#[cfg(feature = "database")]
+pub(crate) fn query(driver: &str, connection: &str, sql: &str) -> Span {
+    let system = match driver {
+        "SQLite" => "sqlite",
+        "PostgreSQL" => "postgresql",
+        "MySQL" => "mysql",
+        _ => "other_sql",
+    };
+    // Only recognized verbs become attributes; SQL may contain literals, comments or credentials...
+    let first = sql.split_whitespace().next().unwrap_or_default();
+    let operation = [
+        "SELECT", "INSERT", "UPDATE", "DELETE", "CREATE", "ALTER", "DROP", "TRUNCATE",
+    ]
+    .into_iter()
+    .find(|operation| first.eq_ignore_ascii_case(operation));
+    let span = tracing::debug_span!(
+        target: "laravel::db",
+        "database.query",
+        otel.name = operation.unwrap_or("database.query"),
+        otel.kind = "client",
+        "db.system.name" = system,
+        "db.connection.name" = connection,
+    );
+    if let Some(operation) = operation {
+        span.set_attribute("db.operation.name", operation);
+    }
+    span
 }
 
 pub(crate) async fn command(name: &str, future: impl Future<Output = crate::Result<u8>>) -> crate::Result<u8> {

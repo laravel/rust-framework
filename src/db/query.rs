@@ -8,6 +8,8 @@ use futures_util::future::BoxFuture;
 use futures_util::stream::BoxStream;
 use sqlx::pool::PoolConnection;
 use sqlx::{Column, ColumnIndex, Decode, Either, Encode, Execute, Executor, Row, Type, ValueRef};
+#[cfg(feature = "otel")]
+use tracing::Instrument;
 
 use crate::Result;
 
@@ -524,53 +526,70 @@ where
     ) -> Result<T> {
         let entry = self.source.entry();
         let mut info = self.info(read);
-        entry.before_query(&info)?;
-        let mut query = self.query;
-        let arguments = query
-            .take_arguments()
-            .map_err(|error| crate::Error::from(anyhow::Error::new(sqlx::Error::Encode(error)).context(info.clone())))?
-            .unwrap_or_default();
-        let sql = query.sql();
-        let reconnect = match &self.source {
-            Source::Connection(connection) if self.replay => Some(connection.clone()),
-            _ => None,
-        };
-        let retry_arguments = reconnect.as_ref().map(|_| DB::clone_arguments(&arguments));
-        let (mut session, state) = self.source.acquire(read, self.force_write).await?;
-        if matches!(modification, Modification::Before)
-            && let Some(state) = &state
-        {
-            state.mark_modified(true);
-        }
-        let started = Instant::now();
-        let result = execute(&mut session, sqlx::query_with(sql.clone(), arguments)).await;
-        info.elapsed = started.elapsed();
-        let result = session.finish(result, &info);
-        drop(session);
-        let result = match result {
-            Err(error) if reconnect.is_some() && super::is_lost_connection(&error) => {
-                let connection = reconnect.expect("only replayable connection queries enter this branch");
-                connection.disconnect();
-                let (mut session, _) = Source::Connection(connection).acquire(read, self.force_write).await?;
-                let started = Instant::now();
-                let result = execute(
-                    &mut session,
-                    sqlx::query_with(sql, retry_arguments.expect("replay arguments were saved")),
-                )
-                .await;
-                info.elapsed += started.elapsed();
-                session.finish(result, &info)
+        #[cfg(feature = "otel")]
+        let span = crate::telemetry::query(info.driver, &info.connection, &info.sql);
+        let result = async {
+            entry.before_query(&info)?;
+            let mut query = self.query;
+            let arguments = query
+                .take_arguments()
+                .map_err(|error| {
+                    crate::Error::from(anyhow::Error::new(sqlx::Error::Encode(error)).context(info.clone()))
+                })?
+                .unwrap_or_default();
+            let sql = query.sql();
+            let reconnect = match &self.source {
+                Source::Connection(connection) if self.replay => Some(connection.clone()),
+                _ => None,
+            };
+            let retry_arguments = reconnect.as_ref().map(|_| DB::clone_arguments(&arguments));
+            let (mut session, state) = self.source.acquire(read, self.force_write).await?;
+            if matches!(modification, Modification::Before)
+                && let Some(state) = &state
+            {
+                state.mark_modified(true);
             }
-            result => result,
+            let started = Instant::now();
+            let result = execute(&mut session, sqlx::query_with(sql.clone(), arguments)).await;
+            info.elapsed = started.elapsed();
+            let result = session.finish(result, &info);
+            drop(session);
+            let result = match result {
+                Err(error) if reconnect.is_some() && super::is_lost_connection(&error) => {
+                    let connection = reconnect.expect("only replayable connection queries enter this branch");
+                    connection.disconnect();
+                    let (mut session, _) = Source::Connection(connection).acquire(read, self.force_write).await?;
+                    let started = Instant::now();
+                    let result = execute(
+                        &mut session,
+                        sqlx::query_with(sql, retry_arguments.expect("replay arguments were saved")),
+                    )
+                    .await;
+                    info.elapsed += started.elapsed();
+                    session.finish(result, &info)
+                }
+                result => result,
+            };
+            let value = result?;
+            if let Modification::After(modified) = modification
+                && let Some(state) = state
+            {
+                state.mark_modified(modified(&value));
+            }
+            entry.record_query(&info);
+            Ok(value)
         };
-        let value = result?;
-        if let Modification::After(modified) = modification
-            && let Some(state) = state
+        #[cfg(feature = "otel")]
+        let result = result.instrument(span.clone());
+        let result = result.await;
+        #[cfg(feature = "otel")]
         {
-            state.mark_modified(modified(&value));
+            if result.is_err() {
+                crate::telemetry::failure(&span, "database_error");
+            }
+            crate::telemetry::end(&span);
         }
-        entry.record_query(&info);
-        Ok(value)
+        result
     }
 
     /// Stream rows to an async callback sequentially, without collecting the complete result.
@@ -612,6 +631,8 @@ where
     pub fn cursor(self) -> BoxStream<'c, Result<DB::Row>> {
         let context = crate::context::Context::current();
         let span = tracing::Span::current();
+        #[cfg(feature = "otel")]
+        let (entry, sql, mut query_span) = (self.source.entry(), self.sql.clone(), None);
         let stream = async_stream::try_stream! {
             let entry = self.source.entry();
             let mut info = self.info(true);
@@ -650,12 +671,27 @@ where
         let mut stream = Box::pin(stream);
         Box::pin(futures_util::stream::poll_fn(move |cx| {
             let _entered = span.enter();
-            match &context {
+            #[cfg(feature = "otel")]
+            let query_span =
+                query_span.get_or_insert_with(|| crate::telemetry::query(DB::NAME, &entry.name, sql.as_str()));
+            #[cfg(feature = "otel")]
+            let _query = query_span.enter();
+            let result = match &context {
                 Some(context) => context
                     .clone()
                     .sync_scope(|| futures_util::Stream::poll_next(stream.as_mut(), cx)),
                 None => futures_util::Stream::poll_next(stream.as_mut(), cx),
+            };
+            #[cfg(feature = "otel")]
+            if let std::task::Poll::Ready(row) = &result {
+                if matches!(row, Some(Err(_))) {
+                    crate::telemetry::failure(query_span, "database_error");
+                }
+                if row.is_none() || matches!(row, Some(Err(_))) {
+                    crate::telemetry::end(query_span);
+                }
             }
+            result
         }))
     }
 }

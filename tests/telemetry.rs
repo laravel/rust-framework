@@ -42,6 +42,10 @@ impl Probe {
         async {
             assert!(!self.panic, "private panic detail");
             tracing::error!("private log detail");
+            #[cfg(feature = "database-sqlite")]
+            if std::env::var("OMEGA_OTEL_TEST").as_deref() == Ok("database-command") {
+                database().await?;
+            }
             if self.cancel {
                 return Err(laravel::console::PromptError::Cancelled.into());
             }
@@ -59,6 +63,20 @@ fn app() -> Application {
             if std::env::var("OMEGA_OTEL_TEST").as_deref() == Ok("headers") {
                 config.telemetry.headers = "authorization=Bearer%20test-token".into();
             }
+            #[cfg(feature = "database-sqlite")]
+            {
+                use laravel::config::database::ConnectionConfig;
+
+                config.database.default = "primary".into();
+                for name in ["primary", "reporting"] {
+                    let mut connection = ConnectionConfig::new("sqlite::memory:");
+                    connection.max_connections = 1;
+                    config.database.add_connection(name, connection);
+                }
+                let mut unavailable = ConnectionConfig::new("sqlite:///missing-otel-directory/database.sqlite");
+                unavailable.acquire_timeout = Duration::from_millis(30);
+                config.database.add_connection("unavailable", unavailable);
+            }
         })
         .with_commands(|commands, _| {
             commands.add::<Probe>();
@@ -74,7 +92,13 @@ fn app() -> Application {
                     })
                     .await
                     .unwrap();
+                    tracing::info!("private request log detail");
                     "ok"
+                });
+                #[cfg(feature = "database-sqlite")]
+                route.get("/database", || async {
+                    database().await?;
+                    Ok::<_, laravel::Error>("queried")
                 });
                 route.get("/fail", || async {
                     Err::<&str, _>(laravel::Error::msg(500, "private failure detail"))
@@ -102,10 +126,103 @@ fn app() -> Application {
         .create()
 }
 
+#[cfg(feature = "database-sqlite")]
+async fn database() -> laravel::Result<()> {
+    use futures_util::TryStreamExt;
+    use laravel::db::{self, sqlx::Sqlite};
+
+    let connection = db::connection_for::<Sqlite>()?;
+    connection
+        .query("CREATE TABLE private_table (value TEXT)")
+        .statement()
+        .await?;
+    connection
+        .query("INSERT INTO private_table VALUES (?)")
+        .bind_visible("private-binding")
+        .insert()
+        .await?;
+    assert_eq!(
+        connection.query("SELECT 'private-literal'").scalar::<String>().await?,
+        Some("private-literal".into())
+    );
+    assert_eq!(
+        connection
+            .query("/* private-comment */ SELECT 41")
+            .scalar::<i64>()
+            .await?,
+        Some(41)
+    );
+    let mut transaction = connection.begin().await?;
+    assert_eq!(
+        transaction
+            .query("UPDATE private_table SET value = 'private-update'")
+            .update()
+            .await?,
+        1
+    );
+    transaction.rollback().await?;
+
+    async {
+        let mut cursor = connection.query("SELECT 1 UNION ALL SELECT 2").cursor();
+        assert!(cursor.try_next().await?.is_some());
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert!(cursor.try_next().await?.is_some());
+        assert!(cursor.try_next().await?.is_none());
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        drop(cursor);
+        Ok::<_, laravel::Error>(())
+    }
+    .instrument(tracing::info_span!("cursor.consume"))
+    .await?;
+
+    let mut cursor = connection.query("SELECT 1 UNION ALL SELECT 2").cursor();
+    tokio::spawn(
+        async move {
+            assert!(cursor.try_next().await?.is_some());
+            drop(cursor);
+            Ok::<_, laravel::Error>(())
+        }
+        .instrument(tracing::info_span!("cursor.consumer")),
+    )
+    .await
+    .unwrap()?;
+    drop(connection.query("SELECT 'private-unpolled'").cursor());
+    let empty: Vec<i64> = Vec::new();
+    assert!(
+        db::query!(
+            connection,
+            "SELECT value FROM private_table WHERE rowid IN ({...empty})"
+        )
+        .select()
+        .await
+        .is_err()
+    );
+    assert!(connection.query("SELECT private_missing_table").select().await.is_err());
+    let mut cursor = connection.query("SELECT private_missing_cursor").cursor();
+    assert!(cursor.try_next().await.is_err());
+    assert!(cursor.try_next().await?.is_none());
+    drop(cursor);
+    assert!(
+        db::named_for::<Sqlite>("unavailable")?
+            .query("SELECT 1")
+            .select()
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        db::named_for::<Sqlite>("reporting")?
+            .query("SELECT 19")
+            .scalar::<i64>()
+            .await?,
+        Some(19)
+    );
+    Ok(())
+}
+
 fn main() -> ExitCode {
     if let Ok(mode) = std::env::var("OMEGA_OTEL_TEST") {
         let app = app();
-        if mode == "command" {
+        if matches!(mode.as_str(), "command" | "database-command") {
             return app.run();
         }
 
@@ -115,9 +232,10 @@ fn main() -> ExitCode {
                 let ambient = tracing::info_span!("ambient");
                 async {
                     let (first, second) = tokio::join!(
-                        app.get("/users/11?secret=private-query")
+                        app.get("/users/private-identifier?secret=private-query")
                             .header("traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
                             .header("tracestate", "vendor=value")
+                            .header("x-request-id", "private-request-id")
                             .send(),
                         app.get("/users/22").send(),
                     );
@@ -125,7 +243,7 @@ fn main() -> ExitCode {
                     second.assert_ok();
                     app.get("/users/33").header("traceparent", "invalid").await.assert_ok();
                     app.get("/fail").await.assert_status(500);
-                    app.get("/missing").await.assert_status(404);
+                    app.get("/private-missing-path").await.assert_status(404);
                     app.get("/up").await.assert_ok();
                     app.request(http::Method::HEAD, "/up").await.assert_ok();
                     app.get("/retained").await.assert_ok();
@@ -154,6 +272,8 @@ fn main() -> ExitCode {
                 }
                 .instrument(ambient)
                 .await;
+            } else if mode == "database" {
+                app.get("/database").await.assert_ok();
             } else {
                 app.get("/users/44").await.assert_ok();
                 app.get("/users/55")
@@ -223,7 +343,14 @@ async fn receive(
     StatusCode::OK
 }
 
-async fn child(endpoint: &str, mode: &str, enabled: bool, ratio: &str, arguments: &[&str], expected: i32) {
+async fn child(
+    endpoint: &str,
+    mode: &str,
+    enabled: bool,
+    ratio: &str,
+    arguments: &[&str],
+    expected: i32,
+) -> std::process::Output {
     let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
     command
         .kill_on_drop(true)
@@ -240,6 +367,9 @@ async fn child(endpoint: &str, mode: &str, enabled: bool, ratio: &str, arguments
     if mode == "headers" {
         command.env("OTEL_EXPORTER_OTLP_HEADERS", "authorization=wrong,x-stale-secret=wrong");
     }
+    if mode == "http" {
+        command.env("LOG_LEVEL", "info").env("LOG_FORMAT", "json");
+    }
     let output = tokio::time::timeout(Duration::from_secs(15), command.output())
         .await
         .expect("application export and shutdown must be bounded")
@@ -250,6 +380,7 @@ async fn child(endpoint: &str, mode: &str, enabled: bool, ratio: &str, arguments
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    output
 }
 
 fn spans(receiver: &mut mpsc::UnboundedReceiver<ExportTraceServiceRequest>) -> Vec<Span> {
@@ -307,14 +438,33 @@ async fn exports() {
         .unwrap();
     });
 
-    child(&endpoint, "http", true, "1", &[], 0).await;
+    let output = child(&endpoint, "http", true, "1", &[], 0).await;
+    let logs = String::from_utf8_lossy(&output.stderr);
+    let line = logs
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|line| {
+            line["fields"]["message"] == "private request log detail"
+                && line["spans"]
+                    .as_array()
+                    .is_some_and(|spans| spans.iter().any(|span| span["path"] == "/users/private-identifier"))
+        });
+    assert!(
+        line.is_some(),
+        "request paths must remain available in normal logs: {logs}"
+    );
     let exported = spans(&mut receiver);
     let requests: Vec<_> = exported
         .iter()
         .filter(|span| span.kind == SpanKind::Server as i32)
         .collect();
     assert_eq!(requests.len(), 9, "{exported:#?}");
-    assert!(!format!("{exported:?}").contains("private-query"));
+    assert!(!format!("{exported:?}").contains("private-"));
+    assert!(
+        requests
+            .iter()
+            .all(|span| !span.attributes.iter().any(|attribute| attribute.key == "path"))
+    );
     assert!(
         !exported
             .iter()
@@ -387,6 +537,95 @@ async fn exports() {
         let child = exported.iter().find(|span| span.name == "business.operation").unwrap();
         assert_eq!(child.parent_span_id, command.span_id);
         assert_eq!(child.trace_id, command.trace_id);
+    }
+
+    #[cfg(feature = "database-sqlite")]
+    for (mode, arguments, parent_name) in [
+        ("database", vec![], "GET /database"),
+        ("database-command", vec!["probe"], "business.operation"),
+    ] {
+        child(&endpoint, mode, true, "1", &arguments, 0).await;
+        let exported = spans(&mut receiver);
+        assert!(!format!("{exported:?}").contains("private"));
+        let parent = exported.iter().find(|span| span.name == parent_name).unwrap();
+        let queries: Vec<_> = exported
+            .iter()
+            .filter(|span| span.kind == SpanKind::Client as i32)
+            .collect();
+        assert_eq!(
+            queries.len(),
+            12,
+            "unpolled cursors must not export spans: {exported:#?}"
+        );
+        let consuming = exported.iter().find(|span| span.name == "cursor.consume").unwrap();
+        for query in &queries {
+            assert_eq!(query.trace_id, parent.trace_id);
+            assert!(query.parent_span_id == parent.span_id || query.parent_span_id == consuming.span_id);
+            assert_eq!(
+                attribute(&query.attributes, "db.system.name"),
+                any_value::Value::StringValue("sqlite".into())
+            );
+            assert!(
+                !query
+                    .attributes
+                    .iter()
+                    .any(|attribute| attribute.key == "db.query.text" || attribute.key == "db.statement")
+            );
+            if query.name != "database.query" {
+                assert_eq!(
+                    attribute(&query.attributes, "db.operation.name"),
+                    any_value::Value::StringValue(query.name.clone())
+                );
+            } else {
+                assert!(
+                    !query
+                        .attributes
+                        .iter()
+                        .any(|attribute| attribute.key == "db.operation.name")
+                );
+            }
+        }
+        assert_eq!(queries.iter().filter(|span| span.name == "SELECT").count(), 8);
+        assert_eq!(queries.iter().filter(|span| span.name == "database.query").count(), 1);
+        for operation in ["CREATE", "INSERT", "UPDATE"] {
+            assert_eq!(queries.iter().filter(|span| span.name == operation).count(), 1);
+        }
+        let failures: Vec<_> = queries
+            .iter()
+            .filter(|span| span.status.as_ref().unwrap().code == TraceStatus::Error as i32)
+            .collect();
+        assert_eq!(failures.len(), 4);
+        for failure in failures {
+            assert_eq!(
+                attribute(&failure.attributes, "error.type"),
+                any_value::Value::StringValue("database_error".into())
+            );
+        }
+        for (connection, count) in [("primary", 10), ("reporting", 1), ("unavailable", 1)] {
+            assert_eq!(
+                queries
+                    .iter()
+                    .filter(|span| attribute(&span.attributes, "db.connection.name")
+                        == any_value::Value::StringValue(connection.into()))
+                    .count(),
+                count
+            );
+        }
+        let cursor = queries
+            .iter()
+            .find(|span| span.parent_span_id == consuming.span_id)
+            .unwrap();
+        assert!(cursor.end_time_unix_nano - cursor.start_time_unix_nano >= 70_000_000);
+        assert!(
+            consuming.end_time_unix_nano - cursor.end_time_unix_nano >= 200_000_000,
+            "an exhausted cursor must end its span before the handle is dropped"
+        );
+    }
+    #[cfg(feature = "database-sqlite")]
+    {
+        child(&endpoint, "database", false, "1", &[], 0).await;
+        assert!(spans(&mut receiver).is_empty());
+        println!("Database OTLP passed: parenting, privacy, errors and cursor lifetimes");
     }
 
     child(&endpoint, "sampling", true, "0", &[], 0).await;

@@ -752,6 +752,8 @@ Hooks can be installed on the manager or a logical connection. They are synchron
 
 Bindings disclose their Rust type but redact values by default. `.bind_visible(value)` explicitly opts into a Debug representation. SQL templates are never automatically interpolated with binding values. Literal SQL and backend error messages can independently contain secrets; account for this in application logging/reporting.
 
+With [OpenTelemetry](telemetry.md#database-queries) enabled, managed queries also create child spans automatically. Exported metadata identifies the driver, logical connection and recognized SQL operation, never SQL text or binding values. Spans include acquisition time; cursor spans cover consumption through exhaustion, error or drop. Existing listener timings and behavior are unchanged.
+
 ## Lost-connection recovery
 
 ```rust

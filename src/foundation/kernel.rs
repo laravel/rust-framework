@@ -89,21 +89,29 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
             method = %method,
             path = %path,
             route = tracing::field::Empty,
-            otel.name = tracing::field::Empty,
-            otel.kind = tracing::field::Empty,
         )
     };
 
     #[cfg(feature = "otel")]
-    if kernel.app.config.telemetry.enabled && !is_health_check {
+    let span = if kernel.app.config.telemetry.enabled && !is_health_check {
         use tracing_opentelemetry::OpenTelemetrySpanExt;
 
-        span.record("otel.name", method.as_str());
-        span.record("otel.kind", "server");
-        span.set_attribute("http.request.method", method.to_string());
-        crate::telemetry::parent(&span, request.headers());
-        request.extensions_mut().insert(RequestSpan(span.clone()));
-    }
+        // Keep private request fields in the logging parent, not the exported server span...
+        let server = tracing::info_span!(
+            target: "laravel::telemetry",
+            parent: &span,
+            "http.server",
+            otel.name = %method,
+            otel.kind = "server",
+            route = tracing::field::Empty,
+        );
+        server.set_attribute("http.request.method", method.to_string());
+        crate::telemetry::parent(&server, request.headers());
+        request.extensions_mut().insert(RequestSpan(server.clone()));
+        server
+    } else {
+        span
+    };
 
     let context = Context::new(
         Arc::clone(&kernel.app),

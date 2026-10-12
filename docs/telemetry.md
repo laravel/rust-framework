@@ -1,6 +1,6 @@
 # OpenTelemetry
 
-Laravel Omega can export HTTP request and console command traces to an OpenTelemetry-compatible service. A trace follows one operation; nested spans show where its time went. This initial integration exports traces only, not metrics or log records, and does not yet add managed database or outbound HTTP instrumentation.
+Laravel Omega can export HTTP request and console command traces to an OpenTelemetry-compatible service, with child spans for managed database queries. A trace follows one operation; nested spans show where its time went. This integration exports traces only, not metrics or log records, and does not yet add outbound HTTP instrumentation.
 
 ## Enabling Tracing
 
@@ -53,18 +53,28 @@ Completed spans enter a bounded 2,048-span queue. Export runs on a background th
 
 Each non-health request creates a server span. A valid W3C `traceparent` header supplies its remote parent; `tracestate` is preserved. Missing or malformed context starts a new trace, independent of ambient work. Baggage is not extracted.
 
-Matched requests use names such as `GET /users/{user}`, with `http.request.method`, `http.route`, and `http.response.status_code` attributes. Unmatched requests use the method alone rather than inventing a route from user input. Server failures mark the span as an error; ordinary `4xx` responses do not. The existing request ID, method, path and route logging fields are also exported as span attributes.
+Matched requests use names such as `GET /users/{user}`, with `http.request.method`, `http.route`, and `http.response.status_code` attributes. Unmatched requests use the method alone rather than inventing a route from user input. Server failures mark the span as an error; ordinary `4xx` responses do not. Raw paths and request IDs stay in ordinary logging context, not exported spans; logging layers retain them in the request's parent span.
 
 The span remains active while the response body is polled, and ends at body completion, failure, or drop after disconnect. Streaming failures mark the span as an error without exporting their messages. Shutdown cutoff marks an error without changing the status code already sent. Work retaining a request span cannot keep its exported server span open indefinitely. Configured health probes are excluded.
 
 > [!WARNING]
-> Request paths can contain sensitive identifiers, even without query strings. Omega does not capture query strings, headers, cookies, request or response bodies, or exception messages through this integration. Attributes you put on your own spans are exported: do not put passwords, tokens or other secrets on them.
+> Omega does not export raw request paths, query strings, headers, cookies, request or response bodies, or exception messages through this integration. Ordinary request logs still contain paths, which can include sensitive identifiers. Attributes you put on your own spans are exported: do not put passwords, tokens or other secrets on them.
 
 ## Console Commands
 
 Each dispatched command creates a root span named `command: <name>`, with `command.name` and `command.exit_code` attributes. Aliases use the canonical registered name. Nonzero exits, returned errors and unwind panics mark the span as an error. Raw command arguments and error messages are not exported.
 
 `serve` and `schedule:work` are long-running hosts, not single traced operations, so they do not create command spans. HTTP requests within `serve` still create their own traces. Command spans begin after argument parsing and application boot; startup and parse failures are not command executions. Automatic spans for individual scheduled tasks and future queue jobs are outside this initial slice.
+
+## Database Queries
+
+With a database driver feature enabled, managed queries automatically create client spans within the active request, command or custom span. PostgreSQL, MySQL and SQLite share the same instrumentation; no query listeners or application changes are required.
+
+Spans include `db.system.name` and `db.connection.name` (the logical connection name, not a database URL or filename). Recognized leading SQL verbs such as `SELECT`, `INSERT` and `UPDATE` supply the span name and `db.operation.name`. Queries beginning with comments, CTEs or an unrecognized token use `database.query` without guessing an operation or exposing that token.
+
+SQL text, table names, bindings (even `bind_visible` values), connection credentials and error messages are never attached by the framework. Failed acquisition, binding or execution marks the query span as an error with `error.type=database_error`. Queries within transactions are traced normally; transaction-control operations and native SQLx access are not instrumented.
+
+Non-streaming spans cover acquisition and execution, including any managed lost-connection replay. Cursor spans begin on first poll and cover consumption until exhaustion, error or drop, retaining the creating span as their parent. An unpolled cursor exports nothing. Consumer delays count toward cursor span duration, unlike query-listener timings, which stop at the first row. `each` uses the same cursor boundary.
 
 ## Custom Spans
 
