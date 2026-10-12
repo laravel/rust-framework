@@ -11,7 +11,7 @@ use laravel::crypt::{Cipher, Encrypter};
 use laravel::http::middleware::{Middleware, Next, PreventRequestForgery, TrimStrings};
 use laravel::http::{HeaderValue, Json, Response, header};
 use laravel::routing::Router;
-use laravel::session::{ArrayStore, SessionStore, StartSession};
+use laravel::session::{MemoryStore, SessionStore, StartSession};
 use laravel::testing::MakesHttpRequests;
 use laravel::testing::{TestRequest, TestResponse};
 use laravel::{Application, Redirect, Request};
@@ -142,7 +142,7 @@ async fn remember_taylor(app: &Application) -> TestResponse {
 }
 
 #[rstest]
-#[case::array(Driver::Array)]
+#[case::memory(Driver::Memory)]
 #[case::file(Driver::File)]
 #[case::cookie(Driver::Cookie)]
 #[tokio::test]
@@ -157,7 +157,7 @@ async fn sessions_persist_to_the_next_request(#[case] driver: Driver) {
 }
 
 #[rstest]
-#[case::array(Driver::Array)]
+#[case::memory(Driver::Memory)]
 #[case::file(Driver::File)]
 #[case::cookie(Driver::Cookie)]
 #[tokio::test]
@@ -174,7 +174,7 @@ async fn sessions_expire_after_their_lifetime(#[case] driver: Driver) {
 }
 
 #[rstest]
-#[case::array(Driver::Array)]
+#[case::memory(Driver::Memory)]
 #[case::file(Driver::File)]
 #[case::cookie(Driver::Cookie)]
 #[tokio::test]
@@ -204,7 +204,7 @@ async fn a_semicolon_in_the_url_doesnt_end_a_cookie_session() {
 
 #[tokio::test]
 async fn response_cookies_keep_values_with_semicolons_and_non_ascii_text() {
-    let app = app(Driver::Array);
+    let app = app(Driver::Memory);
     let response = app.get("/cookie-unusual").await;
 
     app.get("/theme")
@@ -216,7 +216,7 @@ async fn response_cookies_keep_values_with_semicolons_and_non_ascii_text() {
 /// A store of the application's own: memory, counting its writes.
 #[derive(Clone, Default)]
 struct CountingStore {
-    sessions: ArrayStore,
+    sessions: MemoryStore,
     writes: Arc<AtomicUsize>,
 }
 
@@ -274,7 +274,7 @@ impl laravel::foundation::ServiceProvider for SessionProvider {
         services.singleton(move |app| async move {
             assert_eq!(app.config().session.lifetime, Duration::from_secs(90));
             Ok(CountingStore {
-                sessions: app.resolve::<ArrayStore>().await?.as_ref().clone(),
+                sessions: app.resolve::<MemoryStore>().await?.as_ref().clone(),
                 writes: store.writes,
             })
         });
@@ -282,7 +282,7 @@ impl laravel::foundation::ServiceProvider for SessionProvider {
         let sessions = services.sessions();
         sessions.extend("Package", |app| async move { app.resolve::<CountingStore>().await });
         sessions.extend("unused", |_| async {
-            Err::<ArrayStore, _>(anyhow::anyhow!("an unselected factory must not run").into())
+            Err::<MemoryStore, _>(anyhow::anyhow!("an unselected factory must not run").into())
         });
     }
 }
@@ -368,7 +368,7 @@ async fn session_driver_errors_stop_startup() {
         .with_env(Env::from_iter([("SESSION_DRIVER", "broken")]))
         .with_sessions(|sessions, _| {
             sessions.extend("broken", |_| async {
-                Err::<ArrayStore, _>(anyhow::anyhow!("session connection failed").into())
+                Err::<MemoryStore, _>(anyhow::anyhow!("session connection failed").into())
             });
         })
         .create();
@@ -389,12 +389,12 @@ async fn session_driver_errors_stop_startup() {
 async fn named_factories_can_replace_builtin_session_drivers() {
     let store = CountingStore::default();
     let app = Application::configure()
-        .with_env(Env::from_iter([("SESSION_DRIVER", "array")]))
+        .with_env(Env::from_iter([("SESSION_DRIVER", "memory")]))
         .with_config(|config, _| config.app.key = Some(key()))
         .with_sessions({
             let store = store.clone();
             move |sessions, _| {
-                sessions.extend("ARRAY", |_| async move { Ok(store) });
+                sessions.extend("MEMORY", |_| async move { Ok(store) });
             }
         })
         .with_routing(|routing, _| {
@@ -410,7 +410,7 @@ async fn named_factories_can_replace_builtin_session_drivers() {
 }
 
 #[rstest]
-#[case::array(Driver::Array)]
+#[case::memory(Driver::Memory)]
 #[case::cookie(Driver::Cookie)]
 #[tokio::test]
 async fn redirects_flash_data_to_the_next_request(#[case] driver: Driver) {
@@ -431,7 +431,7 @@ async fn redirects_flash_data_to_the_next_request(#[case] driver: Driver) {
 async fn redirects_flash_nothing_without_a_session() {
     let app = Application::configure()
         .with_env(Env::default())
-        .with_config(|config, _| configure(config, Driver::Array))
+        .with_config(|config, _| configure(config, Driver::Memory))
         .with_routing(|routing, _| {
             routing.api(|route| {
                 route.get("/saved", || async { Redirect::to("/").with("status", "Lost") });
@@ -444,7 +444,7 @@ async fn redirects_flash_nothing_without_a_session() {
 }
 
 #[rstest]
-#[case::array(Driver::Array)]
+#[case::memory(Driver::Memory)]
 #[case::file(Driver::File)]
 #[case::cookie(Driver::Cookie)]
 #[tokio::test]
@@ -477,7 +477,7 @@ async fn invalidated_sessions_cant_be_used_again(#[case] logout: &str) {
 
 #[tokio::test]
 async fn the_previous_url_is_the_page_before_this_one() {
-    let app = app(Driver::Array);
+    let app = app(Driver::Memory);
     let first = app.get("/show").await;
 
     let second = app.get("/previous").with_cookies_from(&first).await;
@@ -492,7 +492,7 @@ async fn the_previous_url_is_the_page_before_this_one() {
 
 #[tokio::test]
 async fn sessions_are_there_in_the_web_group_only() {
-    let app = app(Driver::Array);
+    let app = app(Driver::Memory);
 
     app.get("/has-session").await.assert_see("true");
     app.get("/api/has-session").await.assert_see("false");
@@ -504,7 +504,7 @@ async fn sessions_are_there_in_the_web_group_only() {
 }
 
 #[rstest]
-#[case::array(Driver::Array)]
+#[case::memory(Driver::Memory)]
 #[case::file(Driver::File)]
 #[case::cookie(Driver::Cookie)]
 #[tokio::test]
@@ -531,7 +531,7 @@ async fn tests_start_sessions_with_values_and_assert_what_they_saved(#[case] dri
 #[tokio::test]
 #[should_panic(expected = "the route has no session")]
 async fn session_assertions_need_a_session() {
-    app(Driver::Array)
+    app(Driver::Memory)
         .get("/api/response-cookie")
         .await
         .assert_session_missing("anything");
@@ -539,14 +539,14 @@ async fn session_assertions_need_a_session() {
 
 #[tokio::test]
 async fn the_browser_only_sees_encrypted_cookies() {
-    let response = app(Driver::Array).get("/cookie").await;
+    let response = app(Driver::Memory).get("/cookie").await;
 
     assert_ne!(response.cookie("theme").unwrap(), "dark");
 }
 
 #[tokio::test]
 async fn encrypted_cookies_are_decrypted() {
-    let app = app(Driver::Array);
+    let app = app(Driver::Memory);
     let theme = app.get("/cookie").await.cookie("theme").unwrap();
 
     app.get("/theme").cookie("theme", &theme).await.assert_see("dark");
@@ -554,7 +554,7 @@ async fn encrypted_cookies_are_decrypted() {
 
 #[tokio::test]
 async fn unencrypted_cookies_are_dropped() {
-    app(Driver::Array)
+    app(Driver::Memory)
         .get("/theme")
         .cookie("theme", "dark")
         .await
@@ -563,7 +563,7 @@ async fn unencrypted_cookies_are_dropped() {
 
 #[tokio::test]
 async fn values_encrypted_for_another_cookie_are_dropped() {
-    let app = app(Driver::Array);
+    let app = app(Driver::Memory);
     let session = app.get("/cookie").await.cookie("laravel_session").unwrap();
 
     app.get("/theme").cookie("theme", &session).await.assert_see("none");
@@ -571,7 +571,7 @@ async fn values_encrypted_for_another_cookie_are_dropped() {
 
 #[tokio::test]
 async fn response_cookies_are_sent_encrypted() {
-    let app = app(Driver::Array);
+    let app = app(Driver::Memory);
     let theme = app.get("/response-cookie").await.cookie("theme").unwrap();
 
     assert_ne!(theme, "dark");
@@ -580,7 +580,7 @@ async fn response_cookies_are_sent_encrypted() {
 
 #[tokio::test]
 async fn cookies_on_discarded_responses_arent_sent_with_errors() {
-    let response = app(Driver::Array).get("/cookie-then-fail").await;
+    let response = app(Driver::Memory).get("/cookie-then-fail").await;
 
     response.assert_unprocessable();
     assert!(response.cookie("theme").is_none());
@@ -588,7 +588,7 @@ async fn cookies_on_discarded_responses_arent_sent_with_errors() {
 
 #[tokio::test]
 async fn cookies_on_discarded_responses_arent_sent_after_a_panic() {
-    let app = app(Driver::Array);
+    let app = app(Driver::Memory);
     let response = app.get("/cookie-then-panic").await;
 
     response.assert_server_error();
@@ -609,7 +609,7 @@ impl Middleware for CookieAfterResponse {
 async fn cookies_added_by_outer_middleware_are_sent_unencrypted() {
     let app = Application::configure()
         .with_env(Env::default())
-        .with_config(|config, _| configure(config, Driver::Array))
+        .with_config(|config, _| configure(config, Driver::Memory))
         .with_routing(|routing, _| {
             routing.web(routes).api(|route| {
                 route.get("/response-cookie", response_cookie);
@@ -653,7 +653,7 @@ async fn cookies_added_by_outer_middleware_are_sent_unencrypted() {
 async fn inner_middleware_cookies_follow_encryption_policy(#[case] excepted: bool) {
     let app = Application::configure()
         .with_env(Env::default())
-        .with_config(|config, _| configure(config, Driver::Array))
+        .with_config(|config, _| configure(config, Driver::Memory))
         .with_routing(|routing, _| {
             routing.web(routes);
         })
@@ -690,14 +690,14 @@ async fn inner_middleware_cookies_follow_encryption_policy(#[case] excepted: boo
 
 #[tokio::test]
 async fn response_cookies_are_sent_without_the_web_group() {
-    let response = app(Driver::Array).get("/api/response-cookie").await;
+    let response = app(Driver::Memory).get("/api/response-cookie").await;
 
     assert_eq!(response.cookie("theme").as_deref(), Some("dark"));
 }
 
 #[tokio::test]
 async fn forgotten_cookies_expire() {
-    let response = app(Driver::Array).get("/forget").await;
+    let response = app(Driver::Memory).get("/forget").await;
     let set_cookie = response
         .headers()
         .get_all(header::SET_COOKIE)
@@ -716,12 +716,12 @@ fn cross_site(app: &Application) -> TestRequest {
 
 #[tokio::test]
 async fn same_origin_writes_are_allowed() {
-    app(Driver::Array).post("/echo").await.assert_ok();
+    app(Driver::Memory).post("/echo").await.assert_ok();
 }
 
 #[tokio::test]
 async fn cross_site_writes_without_the_csrf_token_are_rejected() {
-    cross_site(&app(Driver::Array))
+    cross_site(&app(Driver::Memory))
         .await
         .assert_status(419)
         .assert_see("CSRF token mismatch.");
@@ -729,7 +729,7 @@ async fn cross_site_writes_without_the_csrf_token_are_rejected() {
 
 #[tokio::test]
 async fn cross_site_writes_with_the_xsrf_token_are_allowed() {
-    let app = app(Driver::Array);
+    let app = app(Driver::Memory);
     let page = app.get("/show").await;
     let xsrf = page.cookie("XSRF-TOKEN").unwrap();
 
@@ -742,7 +742,7 @@ async fn cross_site_writes_with_the_xsrf_token_are_allowed() {
 
 #[tokio::test]
 async fn cross_site_writes_with_a_forged_xsrf_token_are_rejected() {
-    let app = app(Driver::Array);
+    let app = app(Driver::Memory);
     let page = app.get("/show").await;
 
     cross_site(&app)
@@ -754,7 +754,7 @@ async fn cross_site_writes_with_a_forged_xsrf_token_are_rejected() {
 
 #[tokio::test]
 async fn the_token_field_comes_before_the_headers() {
-    let app = app(Driver::Array);
+    let app = app(Driver::Memory);
     let page = app.get("/token").await;
     let token = page.text();
 
@@ -775,7 +775,7 @@ async fn the_token_field_comes_before_the_headers() {
 
 #[tokio::test]
 async fn the_xsrf_header_only_accepts_the_xsrf_cookie() {
-    let app = app(Driver::Array);
+    let app = app(Driver::Memory);
     let page = app.get("/show").await;
     let session = page.cookie("laravel_session").unwrap();
 
@@ -788,7 +788,7 @@ async fn the_xsrf_header_only_accepts_the_xsrf_cookie() {
 
 #[tokio::test]
 async fn excepted_paths_skip_forgery_protection() {
-    app(Driver::Array)
+    app(Driver::Memory)
         .post("/webhooks/stripe")
         .header("sec-fetch-site", "cross-site")
         .await
@@ -799,11 +799,11 @@ async fn excepted_paths_skip_forgery_protection() {
 async fn same_site_writes_need_a_token_unless_allowed() {
     let same_site = |app: &Application| app.post("/echo").header("sec-fetch-site", "same-site");
 
-    same_site(&app(Driver::Array)).await.assert_status(419);
+    same_site(&app(Driver::Memory)).await.assert_status(419);
 
     let allowing = Application::configure()
         .with_env(Env::default())
-        .with_config(|config, _| configure(config, Driver::Array))
+        .with_config(|config, _| configure(config, Driver::Memory))
         .with_routing(|routing, _| {
             routing.web(routes);
         })
@@ -819,7 +819,7 @@ async fn same_site_writes_need_a_token_unless_allowed() {
 async fn excepted_cookies_are_sent_as_they_are() {
     let app = Application::configure()
         .with_env(Env::default())
-        .with_config(|config, _| configure(config, Driver::Array))
+        .with_config(|config, _| configure(config, Driver::Memory))
         .with_routing(|routing, _| {
             routing.web(routes);
         })
@@ -837,7 +837,7 @@ async fn excepted_cookies_are_sent_as_they_are() {
 
 #[tokio::test]
 async fn only_routed_pages_are_remembered_as_previous() {
-    let app = app(Driver::Array);
+    let app = app(Driver::Memory);
 
     for request in [
         app.get("/theme").header("x-requested-with", "XMLHttpRequest"),
@@ -857,7 +857,7 @@ async fn only_routed_pages_are_remembered_as_previous() {
 fn origin_only_app() -> Application {
     Application::configure()
         .with_env(Env::default())
-        .with_config(|config, _| configure(config, Driver::Array))
+        .with_config(|config, _| configure(config, Driver::Memory))
         .with_routing(|routing, _| {
             routing.web(routes);
         })
@@ -886,7 +886,7 @@ async fn origin_only_protection_sets_no_token_cookie() {
 
 #[tokio::test]
 async fn input_is_trimmed_and_empty_strings_become_null() {
-    app(Driver::Array)
+    app(Driver::Memory)
         .post("/echo")
         .json(json!({ "name": "  Taylor ", "bio": "", "password": " secret " }))
         .await
@@ -897,7 +897,7 @@ async fn input_is_trimmed_and_empty_strings_become_null() {
 async fn removed_middleware_doesnt_run() {
     let untrimmed = Application::configure()
         .with_env(Env::default())
-        .with_config(|config, _| configure(config, Driver::Array))
+        .with_config(|config, _| configure(config, Driver::Memory))
         .with_routing(|routing, _| {
             routing.web(routes);
         })
@@ -915,7 +915,7 @@ async fn removed_middleware_doesnt_run() {
 
 #[tokio::test]
 async fn forwarded_headers_are_ignored_without_trusted_proxies() {
-    app(Driver::Array)
+    app(Driver::Memory)
         .get("/url")
         .header("x-forwarded-proto", "https")
         .header("x-forwarded-host", "evil.example")
@@ -947,7 +947,7 @@ async fn web_routes_need_an_encryption_key() {
 async fn routes_can_opt_out_of_group_middleware() {
     let app = Application::configure()
         .with_env(Env::default())
-        .with_config(|config, _| configure(config, Driver::Array))
+        .with_config(|config, _| configure(config, Driver::Memory))
         .with_routing(|routing, _| {
             routing.web(|route: &mut Router| {
                 route.post("/protected", || async { "protected" });
@@ -980,7 +980,7 @@ async fn routes_can_opt_out_of_group_middleware() {
 async fn fallbacks_handle_the_uris_under_their_groups_prefix() {
     let app = Application::configure()
         .with_env(Env::default())
-        .with_config(|config, _| configure(config, Driver::Array))
+        .with_config(|config, _| configure(config, Driver::Memory))
         .with_routing(|routing, _| {
             routing
                 .web(|route: &mut Router| {
@@ -1012,7 +1012,7 @@ async fn fallbacks_handle_the_uris_under_their_groups_prefix() {
 async fn fallback_routes_run_their_groups_middleware() {
     let app = Application::configure()
         .with_env(Env::default())
-        .with_config(|config, _| configure(config, Driver::Array))
+        .with_config(|config, _| configure(config, Driver::Memory))
         .with_routing(|routing, _| {
             routing.web(|route: &mut Router| {
                 route.fallback(|| async { laravel::abort(404) });

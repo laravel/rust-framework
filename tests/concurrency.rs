@@ -79,7 +79,7 @@ fn session_app(driver: Driver, sessions: &TempDir) -> Application {
 
 #[rstest]
 #[case::file(Driver::File)]
-#[case::array(Driver::Array)]
+#[case::memory(Driver::Memory)]
 #[case::cookie(Driver::Cookie)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn one_session_survives_many_requests_at_once(#[case] driver: Driver) {
@@ -175,7 +175,7 @@ async fn requests_at_once_each_see_their_own_context() {
             config.app.key = Some(laravel::crypt::Encrypter::generate_key(
                 laravel::crypt::Cipher::Aes256Cbc,
             ));
-            config.session.driver = Driver::Array;
+            config.session.driver = Driver::Memory;
         })
         .with_routing(|routing, _| {
             routing.web(|route: &mut Router| {

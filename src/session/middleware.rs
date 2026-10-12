@@ -27,7 +27,7 @@ const COOKIE_SIZE_WARNING: usize = 3500;
 /// store, replace it in the application's middleware:
 ///
 /// ```
-/// # use laravel::session::{ArrayStore as RedisStore, StartSession};
+/// # use laravel::session::{MemoryStore as RedisStore, StartSession};
 /// # use laravel::http::MiddlewareConfig;
 /// # fn configure(middleware: &mut MiddlewareConfig) {
 /// middleware.replace(StartSession::with_store(RedisStore::default()));

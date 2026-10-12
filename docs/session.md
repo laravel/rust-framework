@@ -24,7 +24,7 @@ Your application's session configuration is the `session` section of its [config
 
 - `cookie`, the default, keeps sessions in an encrypted cookie, so they need no storage;
 - `file` keeps sessions in `storage/framework/sessions`;
-- `array` keeps sessions in memory, and is primarily used during testing.
+- `memory` keeps sessions in memory, and is primarily used during testing.
 
 Sessions last for `SESSION_LIFETIME` minutes of inactivity, 120 by default. Cookie sessions are always encrypted. `SESSION_ENCRYPT=true` also encrypts the data stored by other drivers.
 
@@ -270,8 +270,8 @@ You can also tell `StartSession` to use a store directly, overriding the selecte
 use laravel::session::StartSession;
 
 .with_middleware(|middleware, _| {
-    middleware.replace(StartSession::with_store(laravel::session::ArrayStore::default()));
+    middleware.replace(StartSession::with_store(laravel::session::MemoryStore::default()));
 })
 ```
 
-This overrides request storage, but does not remove the selected backend's container binding or skip its boot-time construction. Laravel Omega's own stores, `FileStore` and `ArrayStore`, are built on the same trait.
+This overrides request storage, but does not remove the selected backend's container binding or skip its boot-time construction. Laravel Omega's own stores, `FileStore` and `MemoryStore`, are built on the same trait.

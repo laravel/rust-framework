@@ -12,7 +12,7 @@ use crate::error::Result;
 
 /// Keeps session payloads by session ID.
 ///
-/// Laravel Omega has [`FileStore`] and [`ArrayStore`]. A package adds another,
+/// Laravel Omega has [`FileStore`] and [`MemoryStore`]. A package adds another,
 /// such as Redis, by implementing this trait and registering a named factory
 /// with [`Drivers::extend`](super::Drivers::extend). Applications can also
 /// use [`StartSession::with_store`](super::StartSession::with_store) directly:
@@ -191,20 +191,20 @@ fn is_expired(modified: SystemTime, lifetime: Duration) -> bool {
     crate::clock::system_now().duration_since(modified).unwrap_or_default() > lifetime
 }
 
-/// Keeps sessions in memory, for tests: the `array` driver. Clones share
+/// Keeps sessions in memory, for tests: the `memory` driver. Clones share
 /// the sessions, which are lost when the process exits.
 #[derive(Debug, Clone, Default)]
-pub struct ArrayStore {
+pub struct MemoryStore {
     sessions: Arc<Mutex<HashMap<String, (String, SystemTime)>>>,
 }
 
-impl ArrayStore {
+impl MemoryStore {
     fn sessions(&self) -> std::sync::MutexGuard<'_, HashMap<String, (String, SystemTime)>> {
         self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
-impl SessionStore for ArrayStore {
+impl SessionStore for MemoryStore {
     async fn read(&self, id: &str, lifetime: Duration) -> Result<Option<String>> {
         Ok(self
             .sessions()
@@ -267,13 +267,13 @@ mod tests {
 
     use std::time::SystemTime;
 
-    use super::{ArrayStore, FileStore, SessionStore, is_expired};
+    use super::{FileStore, MemoryStore, SessionStore, is_expired};
 
     const HOUR: Duration = Duration::from_secs(3600);
 
     #[tokio::test]
-    async fn array_stores_keep_sessions_until_they_expire() {
-        let store = ArrayStore::default();
+    async fn memory_stores_keep_sessions_until_they_expire() {
+        let store = MemoryStore::default();
         store.write("abc", "payload".to_owned(), HOUR).await.unwrap();
 
         assert_eq!(store.read("abc", HOUR).await.unwrap().as_deref(), Some("payload"));
@@ -281,8 +281,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn array_stores_destroy_and_collect_sessions() {
-        let store = ArrayStore::default();
+    async fn memory_stores_destroy_and_collect_sessions() {
+        let store = MemoryStore::default();
         store.write("kept", "{}".to_owned(), HOUR).await.unwrap();
         store.write("destroyed", "{}".to_owned(), HOUR).await.unwrap();
         store.destroy("destroyed").await.unwrap();

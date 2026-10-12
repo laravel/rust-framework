@@ -373,6 +373,7 @@ Laravel Omega isn't a copy of PHP Laravel: it aims to feel like it, with the sam
 | PHP Laravel | Laravel Omega |
 | --- | --- |
 | The default session driver is `database` | `cookie`; a database session driver is not yet implemented |
+| The in-memory session and cache drivers are named `array` | They're named `memory`: `SESSION_DRIVER=memory` and `CACHE_STORE=memory` |
 | Database connections use individual `DB_HOST`, `DB_DATABASE` and credential settings | Named SQLx URL definitions; `DB_CONNECTION` and `DATABASE_URL` configure the default |
 | Connection lookup and query results are dynamically typed | Driver-neutral lookup and primitive decoding by default; typed SQLx access remains available through `connection_for` or `typed` |
 | Logs go to `storage/logs/laravel.log` at `debug` | Logs go to standard error at `info`; `LOG_CHANNEL` lists channels, such as `daily,stderr`, rather than naming a `stack` |
@@ -418,8 +419,8 @@ The [cache](cache.md) keeps Laravel Classic's named stores, `CACHE_STORE`, `CACH
 
 | PHP Laravel | Laravel Omega |
 | --- | --- |
-| The default store is `database` | `array`, which needs no table; the database cache table has no migration yet, so create it from the [schema](cache.md#the-database-cache-table) |
-| The `array` store lasts one request | It lasts as long as the application, so it caches across requests within one process |
+| The default store is `database` | `memory`, which needs no table; the database cache table has no migration yet, so create it from the [schema](cache.md#the-database-cache-table) |
+| The `array` driver keeps values in a PHP array for one request, unserialized by default | The `memory` driver keeps them as JSON for as long as the application runs, so it caches across requests within one process |
 | Values are PHP-serialized | Values are JSON, with Serde; reading a value as another type is an error rather than a miss |
 | `null` means a miss, so `remember` runs again for a `null` result | `None` is cached like any other value |
 | TTLs are seconds, a `DateTime` or `null` for forever | TTLs are `Duration`s; `forever` is explicit, and `NULL` in the database's `expiration` column |

@@ -8,9 +8,9 @@ use super::{App, Env};
 ///
 /// | Field | Variable | Default |
 /// | --- | --- | --- |
-/// | `default` | `CACHE_STORE` | `array` |
+/// | `default` | `CACHE_STORE` | `memory` |
 /// | `prefix` | `CACHE_PREFIX` | the app's name, as `my_app_cache_` |
-/// | `stores` | | `array`, `database` and `null` |
+/// | `stores` | | `memory`, `database` and `null` |
 ///
 /// The `database` store reads `DB_CACHE_CONNECTION` and `DB_CACHE_TABLE`.
 /// No store is opened while reading configuration.
@@ -40,12 +40,12 @@ pub struct Cache {
 impl Default for Cache {
     fn default() -> Self {
         let mut cache = Self {
-            default: "array".into(),
+            default: "memory".into(),
             prefix: prefix(&App::default().name),
             stores: BTreeMap::new(),
         };
         cache
-            .add_store("array", StoreConfig::Array)
+            .add_store("memory", StoreConfig::Memory)
             .add_store("database", DatabaseStore::new())
             .add_store("null", StoreConfig::Null);
 
@@ -73,7 +73,7 @@ impl Cache {
     /// use laravel::config::cache::{Cache, DatabaseStore, StoreConfig};
     ///
     /// let mut cache = Cache::default();
-    /// cache.add_store("local", StoreConfig::Array);
+    /// cache.add_store("local", StoreConfig::Memory);
     /// cache.add_store("reports", DatabaseStore::new().table("report_cache"));
     /// ```
     pub fn add_store(&mut self, name: impl Into<String>, store: impl Into<StoreConfig>) -> &mut Self {
@@ -89,7 +89,7 @@ impl Cache {
 pub enum StoreConfig {
     /// In the application's memory, for as long as the application runs. Each
     /// application has its own, so tests never share cached values.
-    Array,
+    Memory,
     /// In a database table, which the application creates with the cache table schema.
     Database(DatabaseStore),
     /// Nowhere: every read misses. Useful for turning caching off.
@@ -170,9 +170,9 @@ mod tests {
     fn the_defaults_define_every_built_in_store() {
         let cache = Cache::default();
 
-        assert_eq!(cache.default, "array");
+        assert_eq!(cache.default, "memory");
         assert_eq!(cache.prefix, "laravel_cache_");
-        assert_eq!(cache.stores.keys().collect::<Vec<_>>(), ["array", "database", "null"]);
+        assert_eq!(cache.stores.keys().collect::<Vec<_>>(), ["database", "memory", "null"]);
         assert_eq!(cache.stores["database"], DatabaseStore::new().into());
     }
 

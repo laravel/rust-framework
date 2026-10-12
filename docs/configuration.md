@@ -230,9 +230,9 @@ See [Serving Your Application](console.md#serving-your-application).
 
 | Field | Variable | Default |
 | --- | --- | --- |
-| `default` | `CACHE_STORE` | `array` |
+| `default` | `CACHE_STORE` | `memory` |
 | `prefix` | `CACHE_PREFIX` | the app's name, as `my_app_cache_` |
-| `stores` | `DB_CACHE_CONNECTION` and `DB_CACHE_TABLE`, for the `database` store | `array`, `database` and `null` |
+| `stores` | `DB_CACHE_CONNECTION` and `DB_CACHE_TABLE`, for the `database` store | `memory`, `database` and `null` |
 
 See [Cache](cache.md#configuration).
 
@@ -289,7 +289,7 @@ use laravel::config::Env;
 let key = laravel::crypt::Encrypter::generate_key(laravel::crypt::Cipher::Aes256Cbc);
 
 let app = Application::configure()
-    .with_env(Env::from_iter([("SESSION_DRIVER", "array"), ("APP_KEY", key.as_str())]))
+    .with_env(Env::from_iter([("SESSION_DRIVER", "memory"), ("APP_KEY", key.as_str())]))
     .with_config(config::configure)
     .create();
 ```

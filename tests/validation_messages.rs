@@ -87,7 +87,7 @@ fn app() -> Application {
         .with_env(Env::default())
         .with_config(|config, _| {
             config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
-            config.session.driver = Driver::Array;
+            config.session.driver = Driver::Memory;
         })
         .with_routing(|routing, _| {
             routing.api(|route: &mut Router| {
@@ -444,7 +444,7 @@ async fn customized_messages_reach_inertia_page_errors() {
         .with_env(Env::default())
         .with_config(|config, _| {
             config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
-            config.session.driver = Driver::Array;
+            config.session.driver = Driver::Memory;
         })
         .with_routing(|routing, _| {
             routing.web(|route: &mut Router| {
@@ -522,7 +522,7 @@ async fn customized_messages_render_in_form_fragments() {
         .with_config(move |config, _| {
             config.app.base_path = base;
             config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
-            config.session.driver = Driver::Array;
+            config.session.driver = Driver::Memory;
         })
         .with_routing(|routing, _| {
             routing.web(|route: &mut Router| {

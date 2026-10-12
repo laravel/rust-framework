@@ -20,7 +20,7 @@
 
 Some work is too slow or expensive to repeat for every request: a report that takes seconds to compute, or an API response you're rate-limited on. The cache keeps the result, so later requests can read it quickly.
 
-Laravel Omega's cache has any number of named **stores**. Each uses a driver, such as `array` or `database`, and the `laravel::cache` helpers use the default one:
+Laravel Omega's cache has any number of named **stores**. Each uses a driver, such as `memory` or `database`, and the `laravel::cache` helpers use the default one:
 
 ```rust
 use std::time::Duration;
@@ -39,12 +39,12 @@ cache::put("user:42", &user, Duration::from_secs(300)).await?;
 
 | Field | Variable | Default |
 | --- | --- | --- |
-| `default` | `CACHE_STORE` | `array` |
+| `default` | `CACHE_STORE` | `memory` |
 | `prefix` | `CACHE_PREFIX` | the app's name, as `my_app_cache_` |
 | `stores["database"]` connection | `DB_CACHE_CONNECTION` | the default database connection |
 | `stores["database"]` table | `DB_CACHE_TABLE` | `cache` |
 
-The default configuration defines an `array`, a `database` and a `null` store. Like [database connections](database.md#configuration), a store's name is yours to choose, and several stores can use the same driver with different settings. Define them in a config file, such as `src/config/cache.rs`:
+The default configuration defines a `memory`, a `database` and a `null` store. Like [database connections](database.md#configuration), a store's name is yours to choose, and several stores can use the same driver with different settings. Define them in a config file, such as `src/config/cache.rs`:
 
 ```rust
 use laravel::config::Env;
@@ -53,7 +53,7 @@ use laravel::config::cache::{Cache, DatabaseStore, StoreConfig};
 pub fn config(env: &Env) -> Cache {
     let mut cache = Cache::from_env(env);
 
-    cache.add_store("array", StoreConfig::Array);
+    cache.add_store("memory", StoreConfig::Memory);
     cache.add_store("database", DatabaseStore::from_env(env));
     cache.add_store("null", StoreConfig::Null);
 
@@ -74,11 +74,11 @@ Stores are created when they're first used, and they open their backend, such as
 
 | Driver | Keeps values |
 | --- | --- |
-| `array` | In the application's memory, for as long as the application runs. Each application has its own, so tests never share values, and processes don't share them either. Expired values are removed as they're read, and swept as values are written. |
+| `memory` | In the application's memory, for as long as the application runs. Each application has its own, so tests never share values, and processes don't share them either. Expired values are removed as they're read, and swept as values are written. |
 | `database` | In a table, through a [database connection](database.md). Every process and server using the table shares it. |
 | `null` | Nowhere: every read misses, `add` stores nothing and `remember` always runs its callback. Use it to turn caching off with `cache.default = String::from("null")` in your config file: `CACHE_STORE=null` means the variable isn't set, as `null` does for every variable. |
 
-The `array` store is the default because it needs no setup. An application server is one long-running process, so it caches across requests; use the `database` store when several processes or servers should share values.
+The `memory` store is the default because it needs no setup. An application server is one long-running process, so it caches across requests; use the `database` store when several processes or servers should share values.
 
 <a name="the-database-cache-table"></a>
 ### The Database Cache Table
@@ -232,7 +232,7 @@ Application::configure().booted(|app| {
 });
 ```
 
-`ArrayStore` and `NullStore` are public too, if you want another instance of either.
+`MemoryStore` and `NullStore` are public too, if you want another instance of either.
 
 <a name="clearing-the-cache"></a>
 ## Clearing the Cache
@@ -244,12 +244,12 @@ cargo run -- cache:clear
 cargo run -- cache:clear reports
 ```
 
-The `array` store lives in the application's process, so clearing it from a command clears only the command's own, empty store.
+The `memory` store lives in the application's process, so clearing it from a command clears only the command's own, empty store.
 
 <a name="testing"></a>
 ## Testing
 
-The skeleton's test factory uses `CACHE_STORE=array`, and every application test gets a fresh application, so tests start with an empty cache and never see each other's values. Use the cache in tests as you would in the application, inside its context:
+The skeleton's test factory uses `CACHE_STORE=memory`, and every application test gets a fresh application, so tests start with an empty cache and never see each other's values. Use the cache in tests as you would in the application, inside its context:
 
 ```rust
 use laravel::Application;

@@ -51,7 +51,7 @@ fn app_with(configure: impl FnOnce(&mut laravel::config::Config) + 'static) -> A
         .with_env(Env::default())
         .with_config(|config, _| {
             config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
-            config.session.driver = Driver::Array;
+            config.session.driver = Driver::Memory;
             configure(config);
         })
         .with_routing(|routing, _| {

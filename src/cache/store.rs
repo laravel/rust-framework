@@ -9,7 +9,7 @@ use crate::error::{Error, Result};
 
 /// Keeps encoded cache values by key: the contract behind every cache driver.
 ///
-/// Laravel Omega has [`ArrayStore`](super::ArrayStore), [`NullStore`](super::NullStore) and
+/// Laravel Omega has [`MemoryStore`](super::MemoryStore), [`NullStore`](super::NullStore) and
 /// a database store. A package adds another by implementing this trait and registering an instance
 /// with [`CacheManager::add_store`](super::CacheManager::add_store):
 ///

@@ -322,11 +322,11 @@ impl ApplicationBuilder {
     /// Application registrations replace package defaults of the same name.
     ///
     /// ```
-    /// use laravel::{Application, session::ArrayStore};
+    /// use laravel::{Application, session::MemoryStore};
     /// Application::configure().with_services(|app| {
-    ///     app.singleton(|_| async { Ok(ArrayStore::default()) });
+    ///     app.singleton(|_| async { Ok(MemoryStore::default()) });
     /// }).with_sessions(|sessions, _| {
-    ///     sessions.extend("memory", |app| async move { app.resolve::<ArrayStore>().await });
+    ///     sessions.extend("shared", |app| async move { app.resolve::<MemoryStore>().await });
     /// });
     /// ```
     pub fn with_sessions(mut self, configure: impl FnOnce(&mut Drivers, &Config) + 'static) -> Self {

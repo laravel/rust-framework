@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use laravel::Application;
-use laravel::cache::{self, ArrayStore, CacheManager, Store};
+use laravel::cache::{self, CacheManager, MemoryStore, Store};
 use laravel::config::Env;
 use laravel::config::cache::StoreConfig;
 use laravel::container::Inject;
@@ -31,7 +31,7 @@ fn app() -> Application {
     Application::configure()
         .with_env(Env::default())
         .with_config(|config, _| {
-            config.cache.add_store("other", StoreConfig::Array);
+            config.cache.add_store("other", StoreConfig::Memory);
         })
         .create()
 }
@@ -41,7 +41,7 @@ async fn helpers_keep_typed_values_in_the_default_store() -> laravel::Result<()>
     let app = app();
 
     app.scope(async {
-        assert_eq!(cache::manager().default_store_name(), "array");
+        assert_eq!(cache::manager().default_store_name(), "memory");
         assert_eq!(cache::get::<User>("user:42").await?, None);
 
         cache::put("user:42", taylor(), MINUTE).await?;
@@ -201,12 +201,12 @@ async fn named_stores_are_created_once_and_kept_apart() -> laravel::Result<()> {
     let app = app();
     let manager = app.resolve::<CacheManager>().await;
 
-    assert_eq!(manager.store_names(), ["array", "database", "null", "other"]);
-    manager.store("array")?.forever("key", "default").await?;
+    assert_eq!(manager.store_names(), ["database", "memory", "null", "other"]);
+    manager.store("memory")?.forever("key", "default").await?;
     manager.store("other")?.forever("key", "other").await?;
 
     assert_eq!(
-        manager.store("array")?.get::<String>("key").await?.as_deref(),
+        manager.store("memory")?.get::<String>("key").await?.as_deref(),
         Some("default")
     );
     assert_eq!(
@@ -248,7 +248,7 @@ async fn each_application_has_its_own_array_store() -> laravel::Result<()> {
 
 #[tokio::test]
 async fn keys_carry_the_prefix_and_stores_can_be_added_at_runtime() -> laravel::Result<()> {
-    let shared = ArrayStore::default();
+    let shared = MemoryStore::default();
     let app = Application::configure()
         .with_env(Env::from_iter([("APP_NAME", "My App")]))
         .booted({
@@ -295,14 +295,14 @@ async fn handlers_use_the_cache_through_the_manager_or_the_helpers() {
 async fn cache_clear_flushes_the_default_or_a_named_store() -> laravel::Result<()> {
     let app = app();
     let manager = app.resolve::<CacheManager>().await;
-    manager.store("array")?.forever("key", 1).await?;
+    manager.store("memory")?.forever("key", 1).await?;
     manager.store("other")?.forever("key", 1).await?;
 
     app.command("cache:clear")
         .await
         .assert_successful()
-        .assert_error_output_contains("The `array` cache store was cleared.");
-    assert!(!manager.store("array")?.has("key").await?);
+        .assert_error_output_contains("The `memory` cache store was cleared.");
+    assert!(!manager.store("memory")?.has("key").await?);
     assert!(manager.store("other")?.has("key").await?);
 
     app.command("cache:clear other").await.assert_successful();

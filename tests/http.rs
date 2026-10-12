@@ -163,7 +163,7 @@ fn app(debug: bool, trace: &Trace) -> Application {
         .with_config(move |config, _| {
             config.app.debug = debug;
             config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
-            config.session.driver = Driver::Array;
+            config.session.driver = Driver::Memory;
         })
         .with_routing(move |routing, _| {
             routing

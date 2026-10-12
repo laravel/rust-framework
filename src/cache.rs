@@ -23,13 +23,13 @@
 //! Stores are created on first use, and connect to their backend only when a value is read or
 //! written, so an unreachable database never stops the application from booting.
 
-mod array;
 #[cfg(any(
     feature = "database-sqlite",
     feature = "database-postgres",
     feature = "database-mysql"
 ))]
 mod database;
+mod memory;
 mod repository;
 mod store;
 
@@ -50,7 +50,7 @@ use crate::{Error, Result};
 
 use self::store::ErasedStore;
 
-pub use self::array::ArrayStore;
+pub use self::memory::MemoryStore;
 pub use self::repository::Repository;
 pub use self::store::{NullStore, Store};
 
@@ -154,10 +154,10 @@ impl CacheManager {
     /// already handed out keep the store they had.
     ///
     /// ```
-    /// use laravel::{Application, cache::{ArrayStore, CacheManager}};
+    /// use laravel::{Application, cache::{MemoryStore, CacheManager}};
     ///
     /// Application::configure().booted(|app| {
-    ///     app.resolve::<CacheManager>().add_store("sessions", ArrayStore::default());
+    ///     app.resolve::<CacheManager>().add_store("sessions", MemoryStore::default());
     /// });
     /// ```
     pub fn add_store(&self, name: impl Into<String>, store: impl Store) {
@@ -171,7 +171,7 @@ impl CacheManager {
 
     fn create(&self, config: &StoreConfig) -> Result<Arc<dyn ErasedStore>> {
         match config {
-            StoreConfig::Array => Ok(Arc::new(ArrayStore::default())),
+            StoreConfig::Memory => Ok(Arc::new(MemoryStore::default())),
             StoreConfig::Null => Ok(Arc::new(NullStore)),
             StoreConfig::Database(store) => self.create_database_store(store.connection.clone(), &store.table),
         }

@@ -40,7 +40,7 @@ fn app() -> Application {
         .with_config(|config, _| {
             config.app.name = "Test".to_owned();
             config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
-            config.session.driver = Driver::Array;
+            config.session.driver = Driver::Memory;
             config.session.cookie = "test_session".to_owned();
         })
         .with_routing(|routing, _| {
@@ -243,7 +243,7 @@ fn app_with(routes: impl FnOnce(&mut laravel::foundation::Routing) + 'static) ->
         .with_config(|config, _| {
             config.app.name = "Test".to_owned();
             config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
-            config.session.driver = Driver::Array;
+            config.session.driver = Driver::Memory;
         })
         .with_routing(|routing, _| routes(routing))
         .with_middleware(|middleware, _| {

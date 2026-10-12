@@ -32,7 +32,7 @@ fn app_with_key(key: Option<String>) -> Application {
         .with_env(Env::default())
         .with_config(move |config, _| {
             config.app.key = key;
-            config.session.driver = Driver::Array;
+            config.session.driver = Driver::Memory;
         })
         .with_exceptions(|exceptions, _| {
             exceptions.render(|invalid: &InvalidSignature, _request, status| {

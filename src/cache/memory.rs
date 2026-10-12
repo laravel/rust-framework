@@ -1,4 +1,4 @@
-//! The `array` driver: values in the application's memory.
+//! The `memory` driver: values in the application's memory.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -7,13 +7,13 @@ use std::time::{Duration, SystemTime};
 use super::store::{Store, add_to_integer};
 use crate::error::Result;
 
-/// Keeps values in memory, for as long as the application runs: the `array` driver.
+/// Keeps values in memory, for as long as the application runs: the `memory` driver.
 ///
 /// Each application has its own, so tests never see each other's values. Clones share the
 /// values. Expired values are removed as they're read, and swept now and then as values are
 /// written, so memory doesn't grow with keys that are never read again.
 #[derive(Debug, Clone, Default)]
-pub struct ArrayStore {
+pub struct MemoryStore {
     entries: Arc<Mutex<Entries>>,
 }
 
@@ -58,13 +58,13 @@ impl Entries {
     }
 }
 
-impl ArrayStore {
+impl MemoryStore {
     fn entries(&self) -> MutexGuard<'_, Entries> {
         self.entries.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
-impl Store for ArrayStore {
+impl Store for MemoryStore {
     async fn get(&self, key: &str) -> Result<Option<String>> {
         let now = crate::clock::system_now();
 
@@ -128,7 +128,7 @@ mod tests {
 
     #[tokio::test]
     async fn writes_sweep_expired_values() {
-        let store = ArrayStore::default();
+        let store = MemoryStore::default();
         for key in 0..10 {
             store
                 .put(&key.to_string(), "1".into(), Some(Duration::from_nanos(1)))
@@ -147,7 +147,7 @@ mod tests {
 
     #[tokio::test]
     async fn ttls_too_long_to_represent_never_expire() {
-        let store = ArrayStore::default();
+        let store = MemoryStore::default();
         store.put("long", "1".into(), Some(Duration::MAX)).await.unwrap();
 
         assert_eq!(store.entries().values["long"].expires_at, None);
@@ -155,7 +155,7 @@ mod tests {
 
     #[tokio::test]
     async fn forgetting_an_expired_value_reports_nothing_removed() {
-        let store = ArrayStore::default();
+        let store = MemoryStore::default();
         store
             .put("gone", "1".into(), Some(Duration::from_nanos(1)))
             .await

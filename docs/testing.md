@@ -383,7 +383,7 @@ async fn the_app_uses_its_configuration(_app: Application) {
 }
 ```
 
-The factory is a synchronous function returning an `Application`; Laravel Omega boots and scopes it. If you're testing a package without the skeleton, build the application with `Application::configure()` and provide a fixed `Env` using `with_env`. Supply an encryption key for web routes and use the `array` session driver to keep sessions in memory.
+The factory is a synchronous function returning an `Application`; Laravel Omega boots and scopes it. If you're testing a package without the skeleton, build the application with `Application::configure()` and provide a fixed `Env` using `with_env`. Supply an encryption key for web routes and use the `memory` session driver to keep sessions in memory.
 
 To test that the application *refuses* to start, such as with an invalid route or environment variable, use `try_create`, which returns the reason as a `StartupError`:
 
