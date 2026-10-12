@@ -28,6 +28,7 @@ async fn primitive_and_transaction_contract(connection: AnyConnection) -> larave
     json_and_identifier_contract(&connection).await?;
     unsigned_contract(&connection).await?;
     insert_returning_contract(&connection).await?;
+    bulk_insert_contract(&connection).await?;
     validated_payment_contract(connection.configuration().clone()).await?;
     validated_contact_contract(connection.configuration().clone()).await?;
     let binary_type = match connection.driver() {
@@ -55,7 +56,7 @@ async fn primitive_and_transaction_contract(connection: AnyConnection) -> larave
         _ => assert_eq!(inserted.last_insert_id()?, None),
     }
     let ids = [13_i64, id];
-    let row = db::query!(connection, "SELECT * FROM neutral_records WHERE id IN ({ids*})")
+    let row = db::query!(connection, "SELECT * FROM neutral_records WHERE id IN ({...ids})")
         .select_one()
         .await?
         .unwrap();
@@ -139,7 +140,7 @@ async fn primitive_and_transaction_contract(connection: AnyConnection) -> larave
     );
     let empty: Vec<i64> = vec![];
     assert!(
-        db::query!(connection, "DELETE FROM neutral_records WHERE id NOT IN ({empty*})")
+        db::query!(connection, "DELETE FROM neutral_records WHERE id NOT IN ({...empty})")
             .delete()
             .await
             .is_err()
@@ -391,7 +392,7 @@ async fn unsigned_contract(connection: &AnyConnection) -> laravel::Result<()> {
     );
     let ids = [0_u32, u32::MAX];
     assert_eq!(
-        db::query!(connection, "SELECT {integer} IN ({ids*})")
+        db::query!(connection, "SELECT {integer} IN ({...ids})")
             .scalar::<bool>()
             .await?,
         Some(true)
@@ -444,6 +445,125 @@ enum ContactStatus {
     PendingReview,
     #[serde(rename = "enabled", alias = "old-active")]
     Active,
+}
+
+async fn bulk_insert_contract(connection: &AnyConnection) -> laravel::Result<()> {
+    struct Profile {
+        email: String,
+    }
+    struct User {
+        id: u32,
+        profile: Profile,
+        status: ContactStatus,
+        ip: std::net::IpAddr,
+        amount: Decimal,
+        note: Option<String>,
+    }
+    struct Batch {
+        users: Vec<User>,
+    }
+    let decimal = if connection.driver() == Driver::Sqlite {
+        "TEXT"
+    } else {
+        "DECIMAL(20,2)"
+    };
+    connection.query(db::sqlx::AssertSqlSafe(format!(
+        "CREATE TEMPORARY TABLE neutral_bulk (id BIGINT PRIMARY KEY, email TEXT, status TEXT, ip TEXT, amount {decimal}, note TEXT)"
+    ))).statement().await?;
+    let mut batch = Batch {
+        users: (0..10)
+            .map(|id| User {
+                id,
+                profile: Profile {
+                    email: format!("user-{id}' -- {{untrusted}}"),
+                },
+                status: if id % 2 == 0 {
+                    ContactStatus::PendingReview
+                } else {
+                    ContactStatus::Active
+                },
+                ip: std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, id as u8 + 1)),
+                amount: format!("{id}.25").parse().unwrap(),
+                note: if id % 3 == 0 { None } else { Some(format!("note-{id}")) },
+            })
+            .collect(),
+    };
+    let query = db::query!(
+        connection,
+        "INSERT INTO neutral_bulk (id, email, status, ip, amount, note) VALUES {...batch.users(id, profile.email, status, ip, amount, note)}"
+    );
+    batch.users[0].profile.email.clear();
+    assert_eq!(query.insert().await?.rows_affected(), 10);
+    assert_eq!(batch.users.len(), 10);
+    let rows = connection
+        .query("SELECT * FROM neutral_bulk ORDER BY id")
+        .select()
+        .await?;
+    assert_eq!(rows.len(), 10);
+    for (id, row) in rows.iter().enumerate() {
+        assert_eq!(row.try_get::<u32>("id")?, id as u32);
+        assert_eq!(row.try_get::<String>("email")?, format!("user-{id}' -- {{untrusted}}"));
+        assert_eq!(
+            row.try_get::<String>("status")?,
+            if id % 2 == 0 { "pending_review" } else { "enabled" }
+        );
+        assert_eq!(
+            row.try_get::<std::net::IpAddr>("ip")?,
+            format!("192.0.2.{}", id + 1).parse::<std::net::IpAddr>()?
+        );
+        assert_eq!(
+            row.try_get::<Decimal>("amount")?,
+            format!("{id}.25").parse::<Decimal>()?
+        );
+        assert_eq!(
+            row.try_get::<Option<String>>("note")?,
+            if id % 3 == 0 { None } else { Some(format!("note-{id}")) }
+        );
+    }
+
+    let mut tx = connection.begin().await?;
+    tx.query("DELETE FROM neutral_bulk").delete().await?;
+    let pairs = [(51_i64, String::from("left")), (29, String::from("right"))];
+    let other = [(73_i64, String::from("tail"))];
+    let before = 11_i64;
+    let after = 97_i64;
+    assert_eq!(db::query!(tx,
+        "INSERT INTO neutral_bulk (id, email) VALUES ({before}, 'before'), {...pairs(0, 1)}, {...other(0, 1)}, ({after}, 'after')"
+    ).insert().await?.rows_affected(), 5);
+    let result = tx
+        .query("SELECT id, email FROM neutral_bulk ORDER BY id")
+        .select()
+        .await?;
+    let expected = [(11, "before"), (29, "right"), (51, "left"), (73, "tail"), (97, "after")];
+    assert_eq!(result.len(), expected.len());
+    for (row, (id, email)) in result.iter().zip(expected) {
+        assert_eq!(row.try_get::<i64>("id")?, id);
+        assert_eq!(row.try_get::<String>("email")?, email);
+    }
+    let empty = batch.users[..0].as_ref();
+    let error = tokio::time::timeout(
+        Duration::from_secs(1),
+        db::query!(
+            connection,
+            "INSERT INTO neutral_bulk (id, email) VALUES {...empty(id, profile.email)}"
+        )
+        .insert(),
+    )
+    .await?
+    .unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<db::sqlx::Error>(),
+        Some(db::sqlx::Error::Encode(_))
+    ));
+    tx.rollback().await?;
+    assert_eq!(
+        connection
+            .query("SELECT COUNT(*) FROM neutral_bulk")
+            .scalar::<i64>()
+            .await?,
+        Some(10)
+    );
+    Ok(())
 }
 
 #[derive(Deserialize, Serialize, Validate)]
@@ -544,7 +664,7 @@ async fn validated_contact_contract(definition: ConnectionConfig) -> laravel::Re
     assert_eq!(
         db::query!(
             connection,
-            "SELECT COUNT(*) FROM neutral_contacts WHERE status IN ({statuses*})"
+            "SELECT COUNT(*) FROM neutral_contacts WHERE status IN ({...statuses})"
         )
         .scalar::<i64>()
         .await?,
@@ -558,9 +678,12 @@ async fn validated_contact_contract(definition: ConnectionConfig) -> laravel::Re
     );
     let ips = ["2001:db8::42".parse::<std::net::IpAddr>()?, "192.0.2.8".parse()?];
     assert_eq!(
-        db::query!(connection, "SELECT COUNT(*) FROM neutral_contacts WHERE ip IN ({ips*})")
-            .scalar::<i64>()
-            .await?,
+        db::query!(
+            connection,
+            "SELECT COUNT(*) FROM neutral_contacts WHERE ip IN ({...ips})"
+        )
+        .scalar::<i64>()
+        .await?,
         Some(2)
     );
     assert_eq!(
@@ -781,7 +904,7 @@ async fn json_and_identifier_contract(connection: &AnyConnection) -> laravel::Re
         serde_json::json!(["admin", "editor"])
     );
     assert_eq!(
-        db::query!(connection, "SELECT {user.preferences.theme} IN ({user.roles*})")
+        db::query!(connection, "SELECT {user.preferences.theme} IN ({...user.roles})")
             .scalar::<bool>()
             .await?,
         Some(false)

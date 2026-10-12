@@ -181,7 +181,7 @@ and SQLite bind unsigned values as signed 64-bit integers, rejecting values abov
 values or values exceeding that type's range. Byte collections still bind as binary, not JSON.
 Booleans and floats retain native decoding rules. Jiff dates/times and exact decimals
 are supported as described below, along with JSON, supported collections and UUIDs/ULIDs.
-`{values*}` expands collections into individual parameters for `IN` clauses.
+`{...values}` expands collections into individual parameters for `IN` clauses.
 Native PostgreSQL arrays and custom neutral codecs remain outside this interface.
 
 Rows retain the native row and decode only the requested column, so an unsupported sibling
@@ -232,7 +232,7 @@ joins an active transaction**, and may wait for a pool lease if the transaction 
 ### JSON, collections and identifiers
 
 On neutral queries, `{roles}` binds a supported vector, slice or serializable array as
-one JSON parameter; `{roles*}` expands individual bound parameters for an `IN` clause.
+one JSON parameter; `{...roles}` expands individual bound parameters for an `IN` clause.
 Neither form interpolates values into SQL. Byte vectors/slices/arrays remain binary;
 use `db::Json(bytes)` to explicitly store them as JSON instead.
 
@@ -251,7 +251,7 @@ let preferences = Preferences { theme: "dark".into(), notifications: true };
 let roles = vec!["admin", "editor"];
 db::query!("INSERT INTO users (preferences, roles) VALUES ({preferences}, {roles})")
     .insert().await?;
-let users = db::query!("SELECT * FROM users WHERE role IN ({roles*})")
+let users = db::query!("SELECT * FROM users WHERE role IN ({...roles})")
     .select().await?;
 let row = db::query!("SELECT preferences, roles FROM users LIMIT 1")
     .select_one().await?.unwrap();
@@ -321,7 +321,7 @@ An explicit `CAST({ip} AS inet)` can write an `inet` column; select `ip::text` t
 a host address, removing any subnet suffix explicitly if your schema stores networks.
 
 Both enums and IPs work directly in validated DTO fields, borrowed bindings, nullable
-`Option<T>` values and scalar `{values*}` expansions. Collections without `*` use JSON,
+`Option<T>` values and scalar `{...values}` expansions. Collections without `...` use JSON,
 as with other supported collection elements. These conversions belong to driver-neutral
 connections and transactions; typed SQLx queries retain their native codec requirements.
 
@@ -441,7 +441,7 @@ let email = String::from("taylor@example.com");
 let roles = vec!["admin", "editor"];
 
 let users = db::query!(connection,
-    "SELECT * FROM users WHERE email = {email} AND role IN ({roles*})"
+    "SELECT * FROM users WHERE email = {email} AND role IN ({...roles})"
 ).select().await?;
 
 let mut transaction = connection.begin().await?;
@@ -459,13 +459,46 @@ supporting vectors, arrays and slices; each item gets its own parameter. Repeate
 captures are bound separately. Placeholder numbering spans both scalar and list
 captures: PostgreSQL uses `$1`, `$2`, etc.; MySQL and SQLite use `?`.
 
+#### Bulk row expansion
+
+`{...users(name, email)}` expands a collection into comma-separated, parenthesized rows.
+Each field gets its own bound parameter; no values become SQL text:
+
+```rust
+struct NewUser {
+    name: String,
+    email: String,
+}
+
+let users: Vec<NewUser> = validated_users;
+let inserted = db::query!(
+    "INSERT INTO users (name, email) VALUES {...users(name, email)}"
+).insert().await?;
+let count = inserted.rows_affected();
+```
+
+This creates one INSERT statement for any nonempty collection length. Keep the SQL column
+list explicit and put the row expansion directly after `VALUES`, without another pair of
+parentheses. Rows use `.iter()`, so vectors, slices and arrays remain usable afterward.
+Nested fields work (`{...users(profile.email, status)}`), as do tuple fields
+(`{...pairs(0, 1)}`) and collections on a field (`{...batch.users(name, email)}`).
+Scalar captures and multiple expansions share one parameter sequence. Fields use the
+receiver's usual codecs, including neutral enum/IP/JSON/temporal/decimal/nullable support;
+typed receivers still require SQLx-native codecs. Pass a transaction explicitly to keep
+the insert in that transaction. No schema inference, generated-ID collection or automatic
+chunking is performed; affected-row counts and metadata retain normal `insert()` behavior.
+Chunk large collections explicitly to respect backend parameter and statement-size limits,
+using a transaction when all chunks must commit together.
+
 An empty list returns a binding error on execution, including for `NOT IN`, without
-executing the statement. Database parameter limits still apply. The returned query
+executing the statement. Empty row expansions also fail before acquiring a connection.
+The old `{values*}` syntax is no longer accepted; use `{...values}` instead.
+Database parameter limits still apply. The returned query
 supports the same writer overrides, diagnostics, retries, cursors and `each` as
 ordinary queries; binding values remain redacted.
 
 Variables and field paths are accepted: `{email}`, `{user.id}`, `{user.profile.email}`
-and `{user.roles*}` (tuple fields such as `{pair.0}` also work). Fields are borrowed,
+and `{...user.roles}` (tuple fields such as `{pair.0}` also work). Fields are borrowed,
 not moved, so `user` remains usable. Method calls, indexing, arithmetic, SQL identifiers
 and SQL fragments are not accepted. Place captures outside SQL quotes and comments. Escape
 literal braces as `{{` and `}}`, including in JSON literals and comments. There is no

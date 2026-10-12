@@ -1,7 +1,7 @@
 use proc_macro2::{Span, TokenStream};
 use quote::quote;
 use syn::parse::{Parse, ParseStream};
-use syn::{Expr, Ident, LitStr, Token};
+use syn::{Expr, Ident, Lit, LitStr, Token};
 
 pub struct Input {
     connection: Option<Expr>,
@@ -33,6 +33,7 @@ enum Part {
     Sql(String),
     Value(Expr),
     List(Expr),
+    Rows(Expr, Vec<Expr>),
 }
 
 enum State {
@@ -70,6 +71,28 @@ pub fn expand(input: Input) -> syn::Result<TokenStream> {
             }
             #empty |= #first;
         },
+        Part::Rows(name, fields) => {
+            let bindings = fields.iter().enumerate().map(|(index, field)| {
+                let separator = (index > 0).then(|| quote! { #sql.push_str(", "); });
+                quote! {
+                    #separator
+                    #query = #query.__bind_template(&mut #sql, &#value.#field);
+                }
+            });
+            quote! {
+                let mut #first = true;
+                for #value in (#name).iter() {
+                    if !#first {
+                        #sql.push_str(", ");
+                    }
+                    #first = false;
+                    #sql.push('(');
+                    #(#bindings)*
+                    #sql.push(')');
+                }
+                #empty |= #first;
+            }
+        }
     });
 
     Ok(quote! {{
@@ -105,16 +128,9 @@ fn parse_template(literal: &LitStr) -> syn::Result<Vec<Part>> {
             let end = remaining
                 .find('}')
                 .ok_or_else(|| syn::Error::new(literal.span(), "unclosed SQL binding"))?;
-            let hole = &remaining[1..end];
-            let (name, list) = hole.strip_suffix('*').map_or((hole, false), |name| (name, true));
-            let name = syn::parse_str::<Expr>(name).ok().filter(is_field_path).ok_or_else(|| {
-                syn::Error::new(
-                    literal.span(),
-                    "SQL bindings must be variables or field paths: {value}, {user.id} or {user.roles*}",
-                )
-            })?;
+            let binding = parse_binding(remaining[1..end].trim(), literal.span())?;
             parts.push(Part::Sql(std::mem::take(&mut chunk)));
-            parts.push(if list { Part::List(name) } else { Part::Value(name) });
+            parts.push(binding);
             offset += end + 1;
             continue;
         }
@@ -205,6 +221,51 @@ fn parse_template(literal: &LitStr) -> syn::Result<Vec<Part>> {
     Ok(parts)
 }
 
+fn parse_binding(hole: &str, span: Span) -> syn::Result<Part> {
+    let (capture, spread) = hole.strip_prefix("...").map_or((hole, false), |name| (name, true));
+    let expression = syn::parse_str::<Expr>(capture).map_err(|_| binding_error(span))?;
+    if !spread {
+        if !is_field_path(&expression) {
+            return Err(binding_error(span));
+        }
+        return Ok(Part::Value(expression));
+    }
+
+    let (name, fields) = match expression {
+        Expr::Call(call) => (*call.func, call.args),
+        Expr::MethodCall(call) if call.turbofish.is_none() => {
+            let receiver = call.receiver;
+            let field = call.method;
+            (syn::parse2(quote! { #receiver.#field })?, call.args)
+        }
+        name if is_field_path(&name) => return Ok(Part::List(name)),
+        _ => return Err(binding_error(span)),
+    };
+    if !is_field_path(&name) || fields.is_empty() || !fields.iter().all(is_row_field) {
+        return Err(binding_error(span));
+    }
+
+    Ok(Part::Rows(name, fields.into_iter().collect()))
+}
+
+fn binding_error(span: Span) -> syn::Error {
+    syn::Error::new(
+        span,
+        "SQL bindings must use {value}, {user.id}, {...values} or {...users(name, email)}; row fields must be field paths or tuple indices",
+    )
+}
+
+fn is_row_field(expression: &Expr) -> bool {
+    if let Expr::Lit(literal) = expression
+        && let Lit::Int(index) = &literal.lit
+    {
+        return index.to_string().chars().all(|digit| digit.is_ascii_digit())
+            && syn::parse2::<syn::Index>(quote! { #index }).is_ok();
+    }
+
+    is_field_path(expression)
+}
+
 fn is_field_path(expression: &Expr) -> bool {
     match expression {
         Expr::Path(path) => path.qself.is_none() && path.path.get_ident().is_some(),
@@ -233,6 +294,14 @@ mod tests {
             "SELECT {user.id()}",
             "SELECT {users[0].id}",
             "SELECT {module::value}",
+            "SELECT {values*}",
+            "SELECT {...users()}",
+            "SELECT {...users(name, email())}",
+            "SELECT {...users(name, profile[0])}",
+            "SELECT {...users(name, 1 + 1)}",
+            "SELECT {...users(name, \"email\")}",
+            "SELECT {...users[0](name)}",
+            "SELECT {...users(name)} -- {...ids}",
             "SELECT {value",
             "SELECT value}",
             "SELECT ?",
@@ -246,8 +315,10 @@ mod tests {
         }
 
         for sql in [
-            "SELECT {value}, {values*}, {value}",
-            "SELECT {user.id}, {user.profile.email}, {user.roles*}, {pair.0}",
+            "SELECT {value}, {...values}, {value}",
+            "SELECT {user.id}, {user.profile.email}, {...user.roles}, {pair.0}",
+            "INSERT INTO users VALUES {...users(name, profile.email, optional,)}",
+            "INSERT INTO users VALUES {...batch.users(name)}, {...pairs(0, 1)}",
             "SELECT '{{json}}', 'it''s quoted', {value}",
             "SELECT $tag$ {{literal}} $tag$, {value}",
             "SELECT 1 /* outer /* nested */ comment */ + {value}",

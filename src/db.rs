@@ -116,9 +116,10 @@ pub use laravel_omega_macros::Enum;
 pub use laravel_omega_macros::Json;
 /// Build a raw query with borrowed captured values and driver-specific placeholders.
 ///
-/// `{value}` or `{user.id}` binds a borrowed value; `{values*}` or `{user.roles*}`
-/// binds each item of a borrowed collection.
-/// Empty lists fail when executed. Use `{{` and `}}` for literal braces, including
+/// `{value}` or `{user.id}` binds a borrowed value; `{...values}` or `{...user.roles}`
+/// binds each item of a borrowed collection. `{...users(name, email)}` expands rows
+/// using those borrowed fields, with parentheses around each row.
+/// Empty expansions fail before acquisition. Use `{{` and `}}` for literal braces, including
 /// inside quoted SQL or comments. Bindings inside quotes/comments are rejected.
 /// The connection expression is evaluated once and is not consumed. Transactions
 /// are mutably borrowed until the returned query is executed or dropped.
@@ -136,7 +137,7 @@ pub use laravel_omega_macros::Json;
 /// let email = String::from("taylor@example.com");
 /// let roles = vec!["admin", "editor"];
 /// let users = db::query!(connection,
-///     "SELECT * FROM users WHERE email = {email} AND role IN ({roles*})"
+///     "SELECT * FROM users WHERE email = {email} AND role IN ({...roles})"
 /// ).select().await?;
 /// let mut transaction = connection.begin().await?;
 /// let active = true;
@@ -156,6 +157,17 @@ pub use laravel_omega_macros::Json;
 /// if let Some(user) = user {
 ///     let id: i64 = user.try_get("id")?;
 /// }
+/// # Ok(()) }
+/// ```
+///
+/// ```no_run
+/// # struct NewUser { name: String, email: String }
+/// # #[cfg(any(feature = "database-sqlite", feature = "database-postgres", feature = "database-mysql"))]
+/// # async fn bulk(users: Vec<NewUser>) -> laravel::Result<()> {
+/// use laravel::db;
+/// let inserted = db::query!("INSERT INTO users (name, email) VALUES {...users(name, email)}")
+///     .insert().await?;
+/// println!("{} users inserted", inserted.rows_affected());
 /// # Ok(()) }
 /// ```
 ///

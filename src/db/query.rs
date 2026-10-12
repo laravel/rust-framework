@@ -162,7 +162,7 @@ impl<'c, DB: Backend> Query<'c, DB> {
         DB::Arguments: sqlx::IntoArguments<DB>,
     {
         let arguments = if empty_list {
-            Err("SQL list expansion requires at least one value".into())
+            Err("SQL expansion requires at least one value or row".into())
         } else {
             self.query
                 .take_arguments()

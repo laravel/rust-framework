@@ -35,7 +35,7 @@ async fn captured_queries_borrow_values_and_connections_and_expand_lists_safely(
     let ids = vec![other, id];
     let rows = db::query!(
         connection,
-        "SELECT id FROM users WHERE id IN ({ids*}) AND email = {email} AND email = {email}"
+        "SELECT id FROM users WHERE id IN ({...ids}) AND email = {email} AND email = {email}"
     )
     .select()
     .await?;
@@ -50,7 +50,7 @@ async fn captured_queries_borrow_values_and_connections_and_expand_lists_safely(
     assert_eq!(literals.try_get::<String, _>(0)?, "{literal}");
     assert_eq!(literals.try_get::<String, _>(1)?, "it's quoted");
     let ids: Vec<i64> = Vec::new();
-    let error = db::query!(connection, "DELETE FROM users WHERE id NOT IN ({ids*})")
+    let error = db::query!(connection, "DELETE FROM users WHERE id NOT IN ({...ids})")
         .delete()
         .await
         .unwrap_err();
@@ -88,9 +88,18 @@ async fn captured_transaction_queries_preserve_the_transaction_and_evaluate_the_
     db::query!(transaction, "INSERT INTO records VALUES ({id})")
         .insert()
         .await?;
+    let records = [(23_i64,), (7,)];
+    assert_eq!(
+        db::query!(transaction, "INSERT INTO records VALUES {...records(0)}")
+            .insert()
+            .await?
+            .rows_affected(),
+        2
+    );
+    assert_eq!(records, [(23,), (7,)]);
     let ids = [id, 13];
     assert_eq!(
-        db::query!(transaction, "SELECT id FROM records WHERE id IN ({ids*})")
+        db::query!(transaction, "SELECT id FROM records WHERE id IN ({...ids})")
             .scalar::<i64>()
             .await?,
         Some(41)
@@ -98,7 +107,7 @@ async fn captured_transaction_queries_preserve_the_transaction_and_evaluate_the_
     transaction.rollback().await?;
     let ids = ids.as_slice();
     assert_eq!(
-        db::query!(connection, "SELECT {id} IN ({ids*})")
+        db::query!(connection, "SELECT {id} IN ({...ids})")
             .scalar::<i64>()
             .await?,
         Some(1)
@@ -132,7 +141,7 @@ async fn captured_queries_expose_driver_placeholders_and_redacted_bindings_to_gu
             });
             let value = 11_i64;
             let values = [17_i64, 23];
-            let error = db::query!(connection, "SELECT {value} IN ({values*}), {value}")
+            let error = db::query!(connection, "SELECT {value} IN ({...values}), {value}")
                 .select()
                 .await
                 .unwrap_err();
