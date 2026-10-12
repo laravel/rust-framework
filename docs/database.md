@@ -405,6 +405,12 @@ losing precision in JavaScript clients. A client that constructs its amount with
 arithmetic can already have lost precision before sending it; quoted decimal strings remain
 the safest wire representation.
 
+Exact numeric input is supported by Omega's request decoder for ordinary Decimal fields,
+including optional fields, collections and nested structs. Serde's `untagged` enums and
+`flatten` can buffer numbers before the Decimal decoder sees them; use quoted decimal
+strings in those structures. Direct `serde_json` deserialization uses BigDecimal's own
+decoder, which can convert JSON numbers through floating point; use strings there too.
+
 SQLite has no native exact decimal arithmetic: **do not use NUMERIC/DECIMAL affinity**
 for this storage, since SQLite can convert bound text into a lossy REAL. Neutral decimal
 decoding requires TEXT and rejects REAL/INTEGER instead of pretending their precision

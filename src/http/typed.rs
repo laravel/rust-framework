@@ -272,8 +272,26 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
         let result = match value {
             Value::Null => visitor.visit_unit(),
             Value::Bool(value) => visitor.visit_bool(*value),
-            // Preserve the JSON number representation for consumers that support exact decimals...
-            Value::Number(number) => de::Deserializer::deserialize_any(number, visitor).map_err(de::Error::custom),
+            Value::Number(number) => {
+                // Decimal's deserialize_any has no exact-number hint; keep its text out of the float visitor...
+                let output = std::any::type_name::<V::Value>();
+                if output == std::any::type_name::<crate::numeric::Decimal>() {
+                    visitor.visit_str(number.as_str())
+                } else if output == std::any::type_name::<Value>()
+                    || output == std::any::type_name::<serde_json::Number>()
+                {
+                    de::Deserializer::deserialize_any(number, visitor).map_err(de::Error::custom)
+                } else if let Some(value) = number.as_u64() {
+                    visitor.visit_u64(value)
+                } else if let Some(value) = number.as_i64() {
+                    visitor.visit_i64(value)
+                } else if let Some(value) = number.as_f64().filter(|value| value.is_finite()) {
+                    // Untagged enums buffer ordinary numeric tokens, not serde_json's private number map...
+                    visitor.visit_f64(value)
+                } else {
+                    Err(de::Error::custom("JSON number exceeds the finite numeric range"))
+                }
+            }
             Value::String(text) => visitor.visit_borrowed_str(text),
             Value::Array(items) => {
                 let items = items.iter().enumerate().map(|(index, item)| (index.to_string(), item));

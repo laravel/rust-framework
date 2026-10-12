@@ -3,6 +3,8 @@
 /// An arbitrary-precision decimal: [`bigdecimal::BigDecimal`], re-exported.
 /// Serde accepts decimal strings and JSON numbers; serialization produces a string
 /// to preserve precision in clients. Prefer parsing text over converting a float.
+/// Omega request decoding preserves numeric text for ordinary Decimal fields. Use
+/// strings with direct Serde decoding or `untagged`/`flatten` buffering to avoid floats.
 ///
 /// ```
 /// use laravel::numeric::Decimal;

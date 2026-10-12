@@ -77,6 +77,52 @@ fn floats_that_overflow_the_requested_type_are_unprocessable() {
     assert_eq!(request.get::<f64>("price").unwrap(), Some(1e100));
 }
 
+#[tokio::test]
+async fn numeric_json_spelling_does_not_change_untagged_input_types() {
+    #[derive(Debug, Deserialize, PartialEq)]
+    #[serde(untagged)]
+    enum Scalar {
+        Number(f64),
+        Text(String),
+    }
+
+    for (text, expected, retained) in [("12.0", 12.0, "12.0"), ("12.00", 12.0, "12.00"), ("1e0", 1.0, "1e+0")] {
+        let mut request = Request::from_http(
+            http::Request::post("/")
+                .header("content-type", "application/json")
+                .body(Body::from(format!(r#"{{"amount":{text}}}"#)))
+                .unwrap(),
+        );
+        request.load_input().await.unwrap();
+        assert_eq!(request.get::<Scalar>("amount").unwrap(), Some(Scalar::Number(expected)));
+        assert_eq!(
+            request.get::<serde_json::Number>("amount").unwrap().unwrap().as_str(),
+            retained
+        );
+        assert_eq!(
+            request.get::<serde_json::Value>("amount").unwrap().unwrap().to_string(),
+            retained
+        );
+    }
+
+    let mut request = Request::from_http(
+        http::Request::post("/")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"amount":1e400,"exact":12345678901234567890.123456789}"#))
+            .unwrap(),
+    );
+    request.load_input().await.unwrap();
+    assert_eq!(request.get::<Scalar>("amount").unwrap_err().status(), 422);
+    assert_eq!(
+        request.get::<serde_json::Number>("amount").unwrap().unwrap().as_str(),
+        "1e+400"
+    );
+    assert_eq!(
+        request.get::<serde_json::Value>("exact").unwrap().unwrap().to_string(),
+        "12345678901234567890.123456789"
+    );
+}
+
 #[test]
 fn urls_change_their_query() {
     let request = request("/users?sort=email&page=3&filters[role]=admin", &[]);
