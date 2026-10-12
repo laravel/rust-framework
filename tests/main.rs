@@ -39,6 +39,8 @@ mod database_queries;
 mod defaults;
 mod errors;
 mod event_fakes;
+#[cfg(feature = "database-sqlite")]
+mod event_transactions;
 mod events;
 mod files;
 mod headers;

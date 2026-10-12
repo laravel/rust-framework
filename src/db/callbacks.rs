@@ -1,5 +1,6 @@
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
+use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 
 use crate::context::Context;
@@ -273,6 +274,16 @@ where
         callback().await?;
     }
     Ok(())
+}
+
+/// Run synchronous work when `frame` commits, or now if it already has.
+pub(crate) fn defer_sync(frame: Arc<Frame>, work: impl FnOnce() -> Result<()> + Send + 'static) -> Result<()> {
+    match defer(Some(frame), move || std::future::ready(work()), false)? {
+        Some(callback) => callback()
+            .now_or_never()
+            .unwrap_or_else(|| unreachable!("synchronous work completes on its first poll")),
+        None => Ok(()),
+    }
 }
 
 fn defer<F, Fut>(frame: Option<Arc<Frame>>, callback: F, rollback: bool) -> Result<Option<Callback>>

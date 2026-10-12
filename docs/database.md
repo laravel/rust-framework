@@ -923,6 +923,8 @@ Callbacks run after confirmed SQL commit and after releasing the writer lease an
 
 `task::spawn`, `task::spawn_blocking` and explicitly captured `Context` scopes inherit the callback frame. Raw `tokio::spawn` does not. **Await transaction-dependent spawned work before returning from the transaction.** A released inherited frame forwards new registrations to its pending parent. After final commit, registrations run immediately; an aborted frame rejects them. A child transaction still pending when its parent finishes loses its callbacks; committing that child later reports `AfterCommitError` after its own SQL commit. An independent connection inside a callback scope is not a distributed transaction: its data may commit before the parent and cannot be undone by the parent's rollback.
 
+To hold an event's listeners until commit, mark the event type with [`#[after_commit]`](events.md#dispatching-events-after-commit), or individual listeners with `#[listener(after_commit)]`, instead of wrapping each dispatch in `after_commit`.
+
 After-commit callbacks are in-memory coordination, not durable delivery. Use a future transactional outbox/queue for reliable delivery across process failure.
 
 ### After-rollback work

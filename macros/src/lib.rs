@@ -1,7 +1,9 @@
 //! Laravel Omega's procedural macros. Use them through the `laravel` crate, which
 //! re-exports them as `laravel::embed!`, `#[laravel::test]`, `#[laravel::console::command]`,
-//! `#[laravel::event::listener]` and `laravel::validation::Validate`.
+//! `#[laravel::event::listener]`, `#[laravel::event::after_commit]` and
+//! `laravel::validation::Validate`.
 
+mod after_commit;
 mod command;
 mod database_enum;
 mod from_row;
@@ -68,15 +70,24 @@ pub fn command(args: TokenStream, input: TokenStream) -> TokenStream {
         .into()
 }
 
-/// Register an async event listener for opt-in discovery.
+/// Register an async event listener for opt-in discovery: `#[listener]` or `#[listener(after_commit)]`.
 #[proc_macro_attribute]
 pub fn listener(args: TokenStream, input: TokenStream) -> TokenStream {
+    let args = parse_macro_input!(args as listener::Args);
+    listener::expand(args, parse_macro_input!(input as syn::ItemFn))
+        .unwrap_or_else(|error| error.to_compile_error())
+        .into()
+}
+
+/// Defer an event's dispatch until the active database transaction commits.
+#[proc_macro_attribute]
+pub fn after_commit(args: TokenStream, input: TokenStream) -> TokenStream {
     if !args.is_empty() {
-        return syn::Error::new(proc_macro2::Span::call_site(), "`listener` takes no arguments")
+        return syn::Error::new(proc_macro2::Span::call_site(), "`after_commit` takes no arguments")
             .to_compile_error()
             .into();
     }
-    listener::expand(parse_macro_input!(input as syn::ItemFn))
+    after_commit::expand(parse_macro_input!(input as syn::DeriveInput))
         .unwrap_or_else(|error| error.to_compile_error())
         .into()
 }

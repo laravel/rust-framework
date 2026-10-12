@@ -123,7 +123,7 @@ The first listener error stops dispatch and returns unchanged to the caller. Lat
 
 There is no propagation-control API. Returning `Ok(())` early skips that listener's own work; other listeners still run. Put authorization and validation before the operation that raises an event.
 
-Cancelling the dispatch future drops the current listener's future and skips remaining listeners. This happens naturally when an enclosing request times out. Event dispatch provides no transaction or rollback guarantee.
+Cancelling the dispatch future drops the current listener's future and skips remaining listeners. This happens naturally when an enclosing request times out. Listeners don't roll back a database transaction they run in; to wait for its outcome, [hold them until commit](#database-transactions).
 
 ## Background Dispatch
 
@@ -138,6 +138,57 @@ This schedules work immediately, without `.await`. Its result only indicates whe
 The server waits for admitted background events during graceful shutdown, up to its configured deadline, then cancels remaining work. [Console commands](console.md#background-work) wait the same way when they finish. New background dispatches are rejected once shutdown begins. A Tokio runtime is required.
 
 Background events run in the current process. They have no durable storage, retries or guarantee of completion if the process exits. Nested and test command invocations, and custom runtimes, do not wait for background work; use awaited dispatch when completion is required.
+
+## Database Transactions
+
+Listeners often send emails or call other services. Inside a database transaction, that work could act on data that later rolls back. Laravel Omega can hold an event, or individual listeners, until the transaction commits.
+
+### Dispatching Events After Commit
+
+Mark the event type with `#[after_commit]`:
+
+```rust
+use laravel::event::after_commit;
+
+#[after_commit]
+pub struct OrderPlaced {
+    pub order_id: i64,
+}
+```
+
+Dispatching it inside a [transaction](database.md#transactions) holds the whole dispatch until the outermost transaction commits. If the transaction rolls back, the event is discarded. With no transaction in progress, the event dispatches immediately:
+
+```rust
+connection.transaction(|tx| Box::pin(async move {
+    let order = tx.query("INSERT INTO orders (total) VALUES (?)").bind(total).insert().await?;
+    event::dispatch(OrderPlaced { order_id: order.last_insert_rowid() }).await?;
+    Ok(())
+})).await?;
+```
+
+Inside the transaction, `dispatch` resolves as soon as the event is held. `dispatch_background` waits the same way and schedules the event when the transaction commits. The marker belongs to the event type, so every dispatch of it waits; generic event types can't be marked.
+
+### Handling Events After Commit
+
+When only some listeners should wait, mark those listeners instead:
+
+```rust
+use laravel::container::Inject;
+use laravel::event::{Event, listener};
+
+#[listener(after_commit)]
+async fn send_receipt(event: Event<OrderPlaced>, mailer: Inject<Mailer>) -> laravel::Result<()> {
+    mailer.send_receipt(event.order_id).await
+}
+```
+
+Register explicit listeners with `events.listen_after_commit(send_receipt)`. Dispatch still runs the event's other listeners immediately, in registration order, but holds each marked listener until the outermost transaction commits, and discards it on rollback. With no transaction in progress, a marked listener runs in its place like any other. In a background dispatch, the marked listeners run in their own background task, scheduled when the transaction commits.
+
+### Commit Behavior
+
+Held listeners run once the transaction commits and its connection is released, so they can query the committed data. They run in the order they were held, alongside other [`db::after_commit`](database.md#after-commit-work-from-business-logic) work. The first error returns from the transaction helper as `laravel::db::AfterCommitError`; the data stays committed and the transaction isn't retried. This includes scheduling failures for background dispatch, such as when the application is shutting down. Work held in a savepoint waits for the outermost commit, and is discarded when that savepoint rolls back.
+
+Holding follows the same rules as `db::after_commit`. Work belongs to the transaction of the current task and of tasks spawned with `task::spawn`. Manual transactions only hold work inside `tx.scope`. Held work lives in memory: if the process exits before the listeners finish, it is lost.
 
 ## Testing Events
 
@@ -198,6 +249,6 @@ Each fake starts with an empty recording. Nested fakes have separate recordings:
 
 Fake state belongs to the application and covers its HTTP requests, commands and application scopes. Separate application tests never share it. Concurrent work using the same application shares its active fake. `#[laravel::test]` supplies application context automatically; with a manually created application, install and use the fake inside `app.scope(async { ... })`.
 
-Awaited dispatch records when its future executes; creating an unpolled future records nothing. Faked background dispatch records synchronously before `dispatch_background` returns success and doesn't spawn listeners. Runtime and shutdown admission checks still apply, and a rejected dispatch isn't recorded. An event already admitted for real background execution continues with real listeners even if a fake is installed afterward.
+Awaited dispatch records when its future executes; creating an unpolled future records nothing. Inside a transaction, [`#[after_commit]`](#dispatching-events-after-commit) events are recorded when it commits, and not at all if it rolls back. Faked background dispatch records synchronously before `dispatch_background` returns success and doesn't spawn listeners. Runtime and shutdown admission checks still apply, and a rejected dispatch isn't recorded. An event already admitted for real background execution continues with real listeners even if a fake is installed afterward.
 
 Fakes test that an operation emits an event. Test listener behavior separately with normal dispatch and test implementations of its injected services.
