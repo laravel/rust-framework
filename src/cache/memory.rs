@@ -136,6 +136,18 @@ impl Store for MemoryStore {
         Ok(())
     }
 
+    async fn touch(&self, key: &str, ttl: Duration) -> Result<bool> {
+        let now = crate::clock::system_now();
+        let mut entries = self.entries();
+        let Some(entry) = entries.live(key, now) else {
+            return Ok(false);
+        };
+
+        entry.expires_at = now.checked_add(ttl);
+
+        Ok(true)
+    }
+
     async fn many(&self, keys: &[String]) -> Result<Vec<Option<String>>> {
         let now = crate::clock::system_now();
         let mut entries = self.entries();

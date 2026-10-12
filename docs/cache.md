@@ -174,6 +174,12 @@ cache::put("user:42", &user, 5.minutes()).await?;
 cache::put("settings", &settings, 1.day()).await?;
 ```
 
+`touch` gives a value that hasn't expired a new lifetime from now, without rewriting it, and says whether the key had a value. A zero lifetime removes the key:
+
+```rust
+cache::touch("report:monthly", 30.minutes()).await?;
+```
+
 `put_many` stores several values for the same lifetime, in one query with the `database` driver:
 
 ```rust
@@ -391,7 +397,7 @@ Expiration follows the application's clock, so [time travel](testing.md#time-tra
 <a name="stores-of-your-own"></a>
 ## Stores of Your Own
 
-A store is any type implementing `laravel::cache::Store`: six async methods that keep encoded values by key. The `Repository` handles serialization, prefixes and zero TTLs, so a store only keeps strings. `many` and `put_many` work key by key unless the store overrides them. Locks are optional: implement `acquire_lock`, `release_lock`, `force_release_lock`, `refresh_lock` and `lock_owner` to support them, or locks on the store fail with an error. Register an instance under a name, from a provider's `boot` or a `booted` callback:
+A store is any type implementing `laravel::cache::Store`: six async methods that keep encoded values by key. The `Repository` handles serialization, prefixes and zero TTLs, so a store only keeps strings. `touch`, `many` and `put_many` work key by key unless the store overrides them. Locks are optional: implement `acquire_lock`, `release_lock`, `force_release_lock`, `refresh_lock` and `lock_owner` to support them, or locks on the store fail with an error. Register an instance under a name, from a provider's `boot` or a `booted` callback:
 
 ```rust
 use laravel::Application;

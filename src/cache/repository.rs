@@ -232,6 +232,29 @@ impl Repository {
         self.store.forget(&self.key(key)).await
     }
 
+    /// Give a value that hasn't expired a new lifetime, `ttl` from now, without rewriting it,
+    /// and say whether the key had a value. A zero lifetime removes the key instead.
+    ///
+    /// ```no_run
+    /// use laravel::time::ToSpan;
+    ///
+    /// # async fn example() -> laravel::Result<()> {
+    /// laravel::cache::touch("session:summary", 30.minutes()).await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Fails when the store can't be read or written.
+    pub async fn touch(&self, key: &str, ttl: impl Into<ZonedArithmetic>) -> Result<bool> {
+        let ttl = exact_duration(ttl);
+        if ttl.is_zero() {
+            return self.forget(key).await;
+        }
+
+        self.store.touch(&self.key(key), ttl).await
+    }
+
     /// The cached value of a key, or the callback's value, which is stored for `ttl`.
     ///
     /// Concurrent misses each run the callback; use [`add`](Self::add) as a claim when the

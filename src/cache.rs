@@ -331,6 +331,15 @@ pub async fn forget(key: &str) -> Result<bool> {
     default_store()?.forget(key).await
 }
 
+/// Give a value in the default store a new lifetime. See [`Repository::touch`].
+///
+/// # Errors
+///
+/// Fails when the store can't be read or written.
+pub async fn touch(key: &str, ttl: impl Into<ZonedArithmetic>) -> Result<bool> {
+    default_store()?.touch(key, ttl).await
+}
+
 /// The cached value of a key in the default store, or the callback's. See [`Repository::remember`].
 ///
 /// # Errors

@@ -245,6 +245,22 @@ impl Store for DatabaseStore {
         Ok(())
     }
 
+    async fn touch(&self, key: &str, ttl: Duration) -> Result<bool> {
+        let connection = self.connection()?;
+        let touched = self
+            .query(
+                &connection,
+                "UPDATE {table} SET {expiration} = ? WHERE {key} = ? AND {expiration} > ?",
+            )
+            .bind(expiration(ttl))
+            .bind(key)
+            .bind(now())
+            .update()
+            .await?;
+
+        Ok(touched > 0)
+    }
+
     async fn many(&self, keys: &[String]) -> Result<Vec<Option<String>>> {
         if keys.is_empty() {
             return Ok(Vec::new());

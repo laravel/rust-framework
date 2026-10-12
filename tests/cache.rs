@@ -579,6 +579,11 @@ async fn lock_names_carry_the_prefix_and_stores_without_locks_fail() -> laravel:
         [Some(1), Some(2)],
         "many works key by key"
     );
+    assert!(
+        plain.touch("a", MINUTE).await?,
+        "touch works by storing the value again"
+    );
+    assert!(!plain.touch("missing", MINUTE).await?);
     let unsupported = plain.lock("reports", MINUTE).acquire().await.unwrap_err();
     assert!(unsupported.to_string().contains("doesn't support locks"));
     Ok(())
@@ -651,4 +656,33 @@ async fn lifetimes_can_be_spans() -> laravel::Result<()> {
     app.travel(Duration::from_secs(1));
     assert!(!app.scope(cache::has("daily")).await?);
     Ok(())
+}
+
+#[tokio::test]
+async fn touch_gives_a_value_a_new_lifetime() -> laravel::Result<()> {
+    let app = app();
+    app.freeze_time();
+    app.scope(cache::put("report", "ready", MINUTE)).await?;
+
+    app.travel(Duration::from_secs(50));
+    assert!(app.scope(cache::touch("report", MINUTE)).await?);
+    app.travel(Duration::from_secs(50));
+    assert_eq!(
+        app.scope(cache::get::<String>("report")).await?.as_deref(),
+        Some("ready"),
+        "the value outlives its first lifetime"
+    );
+
+    app.travel(Duration::from_secs(10));
+    app.scope(async {
+        assert!(!cache::has("report").await?);
+        assert!(!cache::touch("report", MINUTE).await?, "an expired value isn't revived");
+        assert!(!cache::touch("missing", MINUTE).await?);
+
+        cache::put("removed", 1, MINUTE).await?;
+        assert!(cache::touch("removed", Duration::ZERO).await?);
+        assert!(!cache::has("removed").await?, "a zero lifetime removes the key");
+        Ok(())
+    })
+    .await
 }

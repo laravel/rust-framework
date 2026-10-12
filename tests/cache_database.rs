@@ -142,11 +142,27 @@ async fn store_contract(app: &Application) -> laravel::Result<()> {
     assert!(!cache.has("claim").await?);
     assert!(reports.has("kept").await?, "flushing empties only the store's table");
 
+    touch_contract(app, &cache).await?;
     many_contract(&cache).await?;
     lock_contract(app, &cache, &reports).await?;
     flexible_contract(app, &cache).await?;
 
     app.travel_back();
+    Ok(())
+}
+
+async fn touch_contract(app: &Application, cache: &Repository) -> laravel::Result<()> {
+    cache.put("touched", "ready", MINUTE).await?;
+
+    app.travel(Duration::from_secs(50));
+    assert!(cache.touch("touched", MINUTE).await?);
+    app.travel(Duration::from_secs(50));
+    assert!(cache.has("touched").await?, "the value outlives its first lifetime");
+
+    app.travel(Duration::from_secs(10));
+    assert!(!cache.has("touched").await?);
+    assert!(!cache.touch("touched", MINUTE).await?, "an expired value isn't revived");
+    assert!(!cache.touch("missing", MINUTE).await?);
     Ok(())
 }
 
