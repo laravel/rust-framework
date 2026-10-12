@@ -51,7 +51,7 @@ async fn app() -> (laravel::axum::Router, mpsc::UnboundedSender<&'static str>) {
         .with_env(Env::default())
         .with_config(|config, _| {
             config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
-            config.session.driver = Driver::Array;
+            config.session.driver = Driver::Memory;
         })
         .with_routing(move |routing, _| {
             routing.web(move |route: &mut Router| {

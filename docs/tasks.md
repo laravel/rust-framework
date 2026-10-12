@@ -61,9 +61,9 @@ task::background(async move {
 
 It accepts a `Send + 'static` future returning `laravel::Result<()>` and schedules it immediately. A successful return means the work was admitted, not completed. Returned errors and unwind panics use the application's exception reporting, including its normal ignored-error and HTTP-status rules. There is no response to render an error into.
 
-The server waits for admitted background work during graceful shutdown, up to its deadline, then cancels remaining async work. Admission fails without a Tokio runtime or after shutdown begins. Blocking or non-yielding code cannot be interrupted by async cancellation.
+The server waits for admitted background work during graceful shutdown, up to its deadline, then cancels remaining async work. Console commands run by `Application::run` do the same once the command finishes, so work started in a command or a scheduled callback completes before the process exits; see [Background Work](console.md#background-work). Both wait up to `SERVER_SHUTDOWN_TIMEOUT`, and a signal during a command's wait cuts the work off immediately. Admission fails without a Tokio runtime or after shutdown begins. Blocking or non-yielding code cannot be interrupted by async cancellation.
 
-This is not after-response deferral or a durable queue. There are no retries or guarantees after process exit. Console commands and custom runtimes do not wait for background work before exiting; await work that must complete.
+This is not after-response deferral or a durable queue. There are no retries or guarantees after process exit. Nested and test command invocations, and custom runtimes, do not wait for background work; await work that must complete.
 
 ## Context and Shared State
 
@@ -71,4 +71,4 @@ The three task functions require an application context, naming the helper in a 
 
 Services can perform async I/O normally. A database pool can support independent concurrent queries, but a single connection or transaction may need sequential access. Concurrency does not create a transaction or roll back completed writes. Do not mutate session or response state from work that outlives the response; capture IDs and owned inputs instead.
 
-For ordinary request-level concurrency, prefer `join!` or `try_join!`. Use `spawn` only when independent scheduling is useful, `spawn_blocking` for synchronous work, and `background` for work owned by the server lifecycle.
+For ordinary request-level concurrency, prefer `join!` or `try_join!`. Use `spawn` only when independent scheduling is useful, `spawn_blocking` for synchronous work, and `background` for work owned by the application's shutdown lifecycle.

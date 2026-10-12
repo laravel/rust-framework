@@ -54,7 +54,7 @@ fn app(root: &Path, debug: bool, middleware: impl inertia::Middleware) -> Applic
         .with_config(|config, _| {
             config.app.name = "Tom & Jerry".to_owned();
             config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
-            config.session.driver = Driver::Array;
+            config.session.driver = Driver::Memory;
         })
         .with_routing(|routing, _| {
             routing.web(|route: &mut Router| {

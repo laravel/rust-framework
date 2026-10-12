@@ -33,7 +33,7 @@ use serde_json::{Map, Value};
 pub(crate) use self::drivers::Backend;
 pub use self::drivers::Drivers;
 pub use self::middleware::StartSession;
-pub use self::store::{ArrayStore, FileStore, SessionStore};
+pub use self::store::{FileStore, MemoryStore, SessionStore};
 use crate::config::session::Session as SessionConfig;
 use crate::error::{Error, Result};
 

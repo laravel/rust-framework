@@ -34,7 +34,7 @@ fn app() -> Application {
         .with_env(Env::default())
         .with_config(|config, _| {
             config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
-            config.session.driver = Driver::Array;
+            config.session.driver = Driver::Memory;
         })
         .with_routing(|routing, _| {
             routing.api(|route: &mut Router| {
@@ -394,7 +394,7 @@ async fn pages_and_fragments_can_render_the_same_field_errors() {
         .with_config(move |config, _| {
             config.app.base_path = base;
             config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
-            config.session.driver = Driver::Array;
+            config.session.driver = Driver::Memory;
         })
         .with_routing(|routing, _| {
             routing.web(|route: &mut Router| {
@@ -441,7 +441,7 @@ async fn inertia_redirects_and_version_reload_preserve_errors() {
         .with_env(Env::default())
         .with_config(|config, _| {
             config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
-            config.session.driver = Driver::Array;
+            config.session.driver = Driver::Memory;
         })
         .with_routing(|routing, _| {
             routing.web(|route: &mut Router| {

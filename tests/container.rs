@@ -79,7 +79,7 @@ async fn mailer(mailer: Inject<Mailer>) -> String {
 fn testing(config: &mut Config, _: &Env) {
     config.app.debug = true;
     config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
-    config.session.driver = Driver::Array;
+    config.session.driver = Driver::Memory;
 }
 
 fn app(providers: impl FnOnce(&mut laravel::foundation::Providers)) -> Application {

@@ -294,6 +294,11 @@ See [HTTP Tests](testing.md).
 | `response()->stream(...)` | `Streamed::new(chunks)`, or `Streamed::channel(\|sender\| async { .. })` |
 | `response()->streamJson([...])` | `JsonStream::new(items).key("users")` |
 | `response()->eventStream(...)` | `laravel::http::sse::EventStream` |
+| `Cache::get('key')`, `cache('key')` | `cache::get::<T>("key").await?` |
+| `Cache::put('key', $value, 300)` | `cache::put("key", &value, 5.minutes()).await?` |
+| `Cache::remember('key', 300, fn () => ...)` | `cache::remember("key", ttl, \|\| async { .. }).await?` |
+| `Cache::store('redis')` | `cache::store("redis")?` |
+| `php artisan cache:clear` | `cargo run -- cache:clear` |
 | `->middleware('cache.headers:public;max_age=300;etag')` | `.middleware(CacheHeaders::new().public().max_age(..).etag())` |
 | `resources/views/errors/404.blade.php` | `resources/views/errors/404.html`, and `4xx.html`/`5xx.html` |
 | Controller classes | Modules of handler functions |
@@ -368,6 +373,7 @@ Laravel Omega isn't a copy of PHP Laravel: it aims to feel like it, with the sam
 | PHP Laravel | Laravel Omega |
 | --- | --- |
 | The default session driver is `database` | `cookie`; a database session driver is not yet implemented |
+| The in-memory session and cache drivers are named `array` | They're named `memory`: `SESSION_DRIVER=memory` and `CACHE_STORE=memory` |
 | Database connections use individual `DB_HOST`, `DB_DATABASE` and credential settings | Named SQLx URL definitions; `DB_CONNECTION` and `DATABASE_URL` configure the default |
 | Connection lookup and query results are dynamically typed | Driver-neutral lookup and primitive decoding by default; typed SQLx access remains available through `connection_for` or `typed` |
 | Logs go to `storage/logs/laravel.log` at `debug` | Logs go to standard error at `info`; `LOG_CHANNEL` lists channels, such as `daily,stderr`, rather than naming a `stack` |
@@ -405,6 +411,30 @@ Read/write operation routing, sticky reads, zero-row update behavior and sticky 
 | Connector policy applies Laravel session defaults | Native SQLx builders and ordered `initialize` SQL expose session policy on every new physical connection; SQLx defaults remain unless explicitly configured |
 | Connections retain query logs and cumulative duration with threshold handlers | Listeners expose individual query metadata/timing; history and aggregation belong to application tooling. Bindings redact values unless explicitly disclosed with `bind_visible` |
 | Rollback callbacks run synchronously during rollback | Async `after_rollback` callbacks run on awaited rollback, including failed retry attempts; drop/cancellation/unknown commit outcomes discard them. Callback failures return `AfterRollbackError` |
+
+<a name="differs-cache"></a>
+### Cache
+
+The [cache](cache.md) keeps Laravel Classic's named stores, `CACHE_STORE`, `CACHE_PREFIX`, the `DB_CACHE_*` variables and the familiar repository methods. These differences follow from Rust's types and a long-running server:
+
+| PHP Laravel | Laravel Omega |
+| --- | --- |
+| The default store is `database` | `memory`, which needs no table; the database cache table has no migration yet, so create it from the [schema](cache.md#the-database-cache-table) |
+| The `array` driver keeps values in a PHP array for one request, unserialized by default | The `memory` driver keeps them as JSON for as long as the application runs, so it caches across requests within one process |
+| Values are PHP-serialized | Values are JSON, with Serde; reading a value as another type is an error rather than a miss |
+| `null` means a miss, so `remember` runs again for a `null` result | `None` is cached like any other value |
+| TTLs are seconds, a `DateTime` or `null` for forever, and `forever` and `rememberForever` store values without one | Every value has a lifetime, a span like `5.minutes()` or a `Duration`; there's no `forever` or `remember_forever`, so give long-lived values a long lifetime |
+| Incrementing a missing key creates it, without an expiry, in some stores, and fails in others | `increment` never creates a key, in any store; `increment_or_add(key, by, lifetime)` creates it with a lifetime |
+| Expired database cache rows that are never read again stay in the table; only expired locks are cleaned up, by a lottery | The `database` store prunes expired values and locks in the background, once an hour across all servers; `cache:prune` does it on demand |
+| The database store's counters lock the row in a transaction | Counters compare-and-swap without a transaction, so they never hold a row lock |
+| `Cache::lock('foo')` with no seconds holds the lock until it's released | A lock's `Duration` is required, and zero is an error |
+| `$lock->get()`, and `$lock->get($callback)` | `lock.acquire()`, and `lock.get(callback)`, which returns `None` when the lock is held |
+| `$lock->block(5, $callback)` | `lock.block(wait).get(callback)`; await `lock.block(wait)` alone to take the lock |
+| An uncaught `LockTimeoutException` is a reported `500` | An uncaught `LockTimeout` is an unreported `423 Locked`, with a message for the user |
+| The database store lets a lock's owner acquire it again | No store does: a held lock is extended with `refresh` |
+| `Cache::flexible` defers its refresh until after the response | It runs on a background task right away, without delaying the response; outside the application it runs before returning |
+| `Cache::many(['a', 'b'])` returns values keyed by key | `cache::many(["a", "b"])` returns them in the keys' order |
+| Tags, events, `funnel`, `withoutOverlapping`, and file, Redis, Memcached and DynamoDB stores | Not yet implemented |
 
 <a name="differs-routing"></a>
 ### Routing and URLs
@@ -551,7 +581,7 @@ The [scheduler](scheduling.md) retains the one-minute `schedule:run` cron entry,
 | `schedule:list --json` describes PHP commands and callback locations | Same 13.x JSON fields and UTC date formatting; commands use an `app` prefix and callbacks use Rust names. Human next-due labels are English |
 | `runInBackground` starts commands independently | No task-background API; dispatch durable jobs from callbacks once queues are available |
 | `thenPing`, ping hooks and `emailOutputTo` integrate external notifications | No ping or email-output API; use typed hooks and application services |
-| Cache-backed `withoutOverlapping`, `onOneServer` and shared scheduler controls | Deferred until the cache/lock subsystem exists |
+| Cache-backed `withoutOverlapping`, `onOneServer` and shared scheduler controls | Not yet built on the new [cache locks](cache.md#atomic-locks) |
 | Sub-minute tasks repeat within the invocation minute | Familiar second-frequency helpers with monotonic deadlines; active executions skip their own ticks through completion hooks, without catch-up bursts |
 | Maintenance-mode controls | Deferred |
 | Callback failures may stop the rest of `schedule:run`; command failures do not determine its exit status | Task, filter, hook and event failures are reported; later tasks still run, and the invocation exits with status `1` |
@@ -564,6 +594,7 @@ The [scheduler](scheduling.md) retains the one-minute `schedule:run` cron entry,
 | --- | --- |
 | `now()` and date defaults use `config('app.timezone')` | Framework time, calendar time travel and default view date formatting use UTC; no app timezone setting. Convert explicitly for local display or calendar input |
 | `Concurrency::run` runs serialized closures in child processes; `defer` starts after the response | [`task::join!` and `try_join!`](tasks.md) poll futures in the calling task; `spawn` schedules independently and `background` starts immediately in-process, with server shutdown tracking |
+| `defer` callbacks run when an Artisan command finishes successfully, or always with `always()`, without a time limit | [`task::background`](tasks.md#managed-background-work) work starts immediately and runs alongside the command. [When the binary's command finishes](console.md#background-work), whatever its exit status, it waits for that work up to `SERVER_SHUTDOWN_TIMEOUT`, then cuts it off; Ctrl+C or `SIGTERM` during the wait cuts it off immediately. Nested invocations don't wait |
 | Events can use string names, wildcards and propagation controls | [Events](events.md) are typed structs with async listeners; tagged listeners in `app` are discovered automatically, other crates opt in, and errors stop dispatch |
 | Event facade fakes remain active until replaced or a scoped callback ends | [Event fakes](events.md#testing-events) belong to an application and remain active while their handle is alive; assertions inspect typed payloads |
 | The container autowires classes, resolves interfaces, and has `bind`, `scoped`, `extend` and tags | Services are registered instances and singletons, found by type and built at boot |

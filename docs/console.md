@@ -113,6 +113,23 @@ Use `console.table` to format headers and rows, including Unicode and multiline 
 console.table(["Name", "Queue"], [["Taylor", "high"], ["Jess", "default"]])?;
 ```
 
+<a name="background-work"></a>
+### Background Work
+
+A command may start [background work](tasks.md#managed-background-work) with `task::background` or `event::dispatch_background`, including from [scheduled callbacks](scheduling.md). When the command run by your binary finishes, the application stops admitting new background work and waits for what it already admitted before the process exits:
+
+```rust
+async fn handle(self, console: &mut Console) -> laravel::Result<()> {
+    task::background(async { laravel::resolve::<Metrics>().flush().await })?;
+    console.success("Imported.")?;
+    Ok(())
+}
+```
+
+The wait is bounded by `SERVER_SHUTDOWN_TIMEOUT`, 20 seconds by default, the same grace period the server gives work when [stopping gracefully](#stopping-gracefully). Work still running at that deadline, or when you press Ctrl+C or the process receives `SIGTERM` during the wait, is cut off, with a warning in the log. [Database pools](database.md#laziness-and-dynamic-connections) close only after the wait. A command without background work exits immediately.
+
+Background failures are reported through the application's [exception handler](errors.md#reporting-errors), as on the server. They never change the command's exit status. Nested invocations and [command tests](#testing-commands) leave the application running and do not wait.
+
 <a name="quiet-and-verbose-output"></a>
 ## Quiet and Verbose Output
 
@@ -576,7 +593,7 @@ app.command("mail:send 42 --queue=high")
     .assert_error_output_contains("Sent.");
 ```
 
-Each invocation boots normally, uses a fresh context, and captures stdout and stderr independently. It does not install logging, handle process signals, export `.env` into the process environment or start a subprocess.
+Each invocation boots normally, uses a fresh context, and captures stdout and stderr independently. It does not install logging, handle process signals, export `.env` into the process environment, start a subprocess or wait for [background work](#background-work) the command started.
 
 The string form supports quoting and escapes without executing a shell or expanding variables. Use `command_args(["mail:send", "42", "--queue=high"])` for exact arguments, including OS strings for non-UTF-8 paths. The result provides `output`, `error_output`, `exit_code`, `assert_exit_code`, `assert_failed` and `assert_error_output_contains`. Use `output` and `assert_output_contains` for `line` and tables; use `error_output` and `assert_error_output_contains` for `info`, `warn`, `error`, `step` and `success` messages.
 
@@ -669,7 +686,7 @@ INFO laravel::server: Stopped
 
 Initialized [database pools](database.md#laziness-and-dynamic-connections) close after requests and admitted background work finish, using the same grace period. At the deadline, pool admission closes and remaining work gets up to one additional second to release connections. A native lease held by application code cannot prevent the server from returning indefinitely. Unused database definitions are never opened for cleanup.
 
-`Application::run` also closes pools before its runtime exits after a console command, bounded by `server.shutdown_timeout`. Nested commands and captured command tests leave the application usable. When serving an extracted Axum router yourself, drain your work and call `DatabaseManager::shutdown()` with your own deadline.
+`Application::run` also closes pools before its runtime exits after a console command, once the command's [background work](#background-work) finishes or is cut off. Nested commands and captured command tests leave the application usable. When serving an extracted Axum router yourself, drain your work and call `DatabaseManager::shutdown()` with your own deadline.
 
 <a name="logging"></a>
 ## Logging

@@ -155,7 +155,7 @@ pub enum Driver {
     #[default]
     Cookie,
     /// In memory, for tests: lost when the process exits.
-    Array,
+    Memory,
     /// In a store registered by an application or package.
     Custom(String),
 }
@@ -167,7 +167,7 @@ impl FromStr for Driver {
         match value.to_ascii_lowercase().as_str() {
             "file" => Ok(Self::File),
             "cookie" => Ok(Self::Cookie),
-            "array" => Ok(Self::Array),
+            "memory" => Ok(Self::Memory),
             "" => Err(UnknownValue::new(value, "a session driver name")),
             name => Ok(Self::Custom(name.to_owned())),
         }
@@ -210,7 +210,7 @@ impl FromStr for SameSite {
 }
 
 /// `My App` becomes `my_app`.
-fn snake(value: &str) -> String {
+pub(super) fn snake(value: &str) -> String {
     let snake: String = value
         .chars()
         .map(|c| {

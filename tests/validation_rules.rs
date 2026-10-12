@@ -83,7 +83,7 @@ fn app() -> Application {
         .with_env(Env::default())
         .with_config(|config, _| {
             config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
-            config.session.driver = Driver::Array;
+            config.session.driver = Driver::Memory;
         })
         .with_routing(|routing, _| {
             routing.api(|route: &mut Router| {

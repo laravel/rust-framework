@@ -1,0 +1,362 @@
+//! Atomic locks, kept by a cache store so every process using the store respects them.
+
+use std::fmt;
+use std::future::{Future, IntoFuture};
+use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use jiff::ZonedArithmetic;
+
+use super::repository::exact_duration;
+use super::store::ErasedStore;
+use crate::error::{Error, Result};
+
+/// A named lock in a cache store, held by its owner until it's released or its duration passes.
+///
+/// Only one owner holds a lock at a time, across every process using the store. Getting a
+/// `Lock` does no I/O; [`acquire`](Self::acquire), [`get`](Self::get) and [`block`](Self::block)
+/// take it.
+///
+/// ```no_run
+/// use laravel::cache;
+/// use laravel::time::ToSpan;
+///
+/// # async fn example() -> laravel::Result<()> {
+/// let lock = cache::lock("reports", 10.seconds())?;
+///
+/// if lock.acquire().await? {
+///     // Held for up to 10 seconds...
+///
+///     lock.release().await?;
+/// }
+///
+/// // Released when the callback finishes...
+/// cache::lock("reports", 10.seconds())?
+///     .get(|| async { Ok(()) })
+///     .await?;
+/// # Ok(()) }
+/// ```
+///
+/// A lock isn't released when it's dropped, or when a task holding it panics: its duration
+/// is what frees it then. Choose one longer than the work it protects, or [refresh](Self::refresh) it.
+#[derive(Clone)]
+pub struct Lock {
+    store: Arc<dyn ErasedStore>,
+    name: String,
+    key: String,
+    owner: String,
+    ttl: Duration,
+    between_attempts: Duration,
+}
+
+impl Lock {
+    pub(super) fn new(
+        store: Arc<dyn ErasedStore>,
+        name: &str,
+        key: String,
+        ttl: Duration,
+        owner: Option<&str>,
+    ) -> Self {
+        Self {
+            store,
+            name: name.to_owned(),
+            key,
+            owner: owner.map_or_else(owner_token, str::to_owned),
+            ttl,
+            between_attempts: Duration::from_millis(250),
+        }
+    }
+
+    /// The lock's name, without the cache prefix.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The owner token this lock holds the lock with. Pass it to another process, such as
+    /// a queued job, to release the lock there with [`restore_lock`](super::Repository::restore_lock).
+    pub fn owner(&self) -> &str {
+        &self.owner
+    }
+
+    /// Wait this long between attempts while [blocking](Self::block). Defaults to 250 milliseconds.
+    #[must_use]
+    pub fn between_attempts(mut self, wait: impl Into<ZonedArithmetic>) -> Self {
+        self.between_attempts = exact_duration(wait);
+        self
+    }
+
+    /// Take the lock, unless anyone holds it, and say whether it was taken. A lock this owner
+    /// already holds isn't taken again: [refresh](Self::refresh) it instead.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the store can't be written or doesn't support locks, or when the lock's
+    /// duration is zero, as a [restored](super::Repository::restore_lock) lock's is.
+    pub async fn acquire(&self) -> Result<bool> {
+        self.store
+            .acquire_lock(&self.key, &self.owner, self.positive_ttl(self.ttl)?)
+            .await
+    }
+
+    /// Take the lock, run the callback, and release the lock, even when the callback fails.
+    /// Returns `None` without running the callback when someone else holds the lock.
+    ///
+    /// ```no_run
+    /// # async fn send_invoices() -> laravel::Result<usize> { Ok(0) }
+    /// use laravel::time::ToSpan;
+    ///
+    /// # async fn example() -> laravel::Result<()> {
+    /// let sent = laravel::cache::lock("invoices", 2.minutes())?
+    ///     .get(|| async { send_invoices().await })
+    ///     .await?;
+    ///
+    /// if sent.is_none() {
+    ///     // Another process is sending them...
+    /// }
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Fails like [`acquire`](Self::acquire) and [`release`](Self::release), or with the callback's error.
+    pub async fn get<T, F, Fut>(&self, callback: F) -> Result<Option<T>>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<T>>,
+    {
+        if !self.acquire().await? {
+            return Ok(None);
+        }
+
+        self.run_and_release(callback).await.map(Some)
+    }
+
+    /// Wait up to `wait` for the lock, trying again every [`between_attempts`](Self::between_attempts).
+    /// Await it to take the lock, or call [`get`](Block::get) on it to run a callback while holding it.
+    ///
+    /// ```no_run
+    /// use laravel::cache::{self, LockTimeout};
+    /// use laravel::time::ToSpan;
+    ///
+    /// # async fn example() -> laravel::Result<()> {
+    /// let lock = cache::lock("reports", 10.seconds())?;
+    ///
+    /// match lock.block(5.seconds()).await {
+    ///     Ok(()) => {
+    ///         // Held, after waiting up to 5 seconds...
+    ///         lock.release().await?;
+    ///     }
+    ///     Err(error) if error.is::<LockTimeout>() => {
+    ///         // Still held by someone else...
+    ///     }
+    ///     Err(error) => return Err(error),
+    /// }
+    ///
+    /// let report = lock.block(5.seconds()).get(|| async { Ok("generated") }).await?;
+    /// # Ok(()) }
+    /// ```
+    pub fn block(&self, wait: impl Into<ZonedArithmetic>) -> Block<'_> {
+        Block {
+            lock: self,
+            wait: exact_duration(wait),
+        }
+    }
+
+    /// Release the lock if this owner holds it, and say whether it did.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the store can't be written or doesn't support locks.
+    pub async fn release(&self) -> Result<bool> {
+        self.store.release_lock(&self.key, &self.owner).await
+    }
+
+    /// Release the lock whoever holds it.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the store can't be written or doesn't support locks.
+    pub async fn force_release(&self) -> Result<()> {
+        self.store.force_release_lock(&self.key).await
+    }
+
+    /// Extend the lock, if this owner still holds it, to its duration from now. Says whether it did.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the store can't be written or doesn't support locks, or when the lock's
+    /// duration is zero: refresh a restored lock with [`refresh_for`](Self::refresh_for).
+    pub async fn refresh(&self) -> Result<bool> {
+        self.refresh_for(self.ttl).await
+    }
+
+    /// Extend the lock, if this owner still holds it, to `ttl` from now. Says whether it did.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the store can't be written or doesn't support locks, or when `ttl` is zero.
+    pub async fn refresh_for(&self, ttl: impl Into<ZonedArithmetic>) -> Result<bool> {
+        let ttl = self.positive_ttl(exact_duration(ttl))?;
+
+        self.store.refresh_lock(&self.key, &self.owner, ttl).await
+    }
+
+    /// Whether anyone holds the lock.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the store can't be read or doesn't support locks.
+    pub async fn is_locked(&self) -> Result<bool> {
+        Ok(self.store.lock_owner(&self.key).await?.is_some())
+    }
+
+    /// Whether this owner holds the lock.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the store can't be read or doesn't support locks.
+    pub async fn is_owned(&self) -> Result<bool> {
+        Ok(self.store.lock_owner(&self.key).await?.as_deref() == Some(self.owner.as_str()))
+    }
+
+    async fn run_and_release<T, F, Fut>(&self, callback: F) -> Result<T>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<T>>,
+    {
+        let result = callback().await;
+        let released = self.release().await;
+
+        // The callback's error explains more than a failure to release afterwards...
+        let value = result?;
+        released?;
+
+        Ok(value)
+    }
+
+    fn positive_ttl(&self, ttl: Duration) -> Result<Duration> {
+        if ttl.is_zero() {
+            return Err(Error::msg(
+                500,
+                format!("The cache lock `{}` needs a duration longer than zero", self.name),
+            ));
+        }
+
+        Ok(ttl)
+    }
+}
+
+impl fmt::Debug for Lock {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Lock")
+            .field("name", &self.name)
+            .field("owner", &self.owner)
+            .field("ttl", &self.ttl)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Waiting for a [`Lock`]: await it to take the lock, or [`get`](Self::get) to run a callback holding it.
+#[must_use = "a lock is only taken when this is awaited"]
+pub struct Block<'a> {
+    lock: &'a Lock,
+    wait: Duration,
+}
+
+impl Block<'_> {
+    /// Take the lock, run the callback, and release the lock, even when the callback fails.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`LockTimeout`], a `423 Locked` error, when the lock isn't free in time, like [`Lock::acquire`]
+    /// and [`Lock::release`], or with the callback's error.
+    pub async fn get<T, F, Fut>(self, callback: F) -> Result<T>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<T>>,
+    {
+        let lock = self.lock;
+        self.await?;
+
+        lock.run_and_release(callback).await
+    }
+
+    async fn acquire(self) -> Result<()> {
+        let started = tokio::time::Instant::now();
+
+        while !self.lock.acquire().await? {
+            if started.elapsed() + self.lock.between_attempts > self.wait {
+                return Err(Error::new(
+                    423,
+                    LockTimeout {
+                        name: self.lock.name.clone(),
+                        wait: self.wait,
+                    },
+                ));
+            }
+
+            tokio::time::sleep(self.lock.between_attempts).await;
+        }
+
+        Ok(())
+    }
+}
+
+impl<'a> IntoFuture for Block<'a> {
+    type Output = Result<()>;
+    type IntoFuture = Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(self.acquire())
+    }
+}
+
+/// A lock that wasn't free within the time [`Lock::block`] waited. Match it with
+/// `error.is::<LockTimeout>()`.
+///
+/// Returned from a handler, it's a `423 Locked` response, which isn't reported. Its message is
+/// meant for the user, so it doesn't name the lock: [`name`](Self::name) and [`wait`](Self::wait) do.
+#[derive(Debug)]
+pub struct LockTimeout {
+    name: String,
+    wait: Duration,
+}
+
+impl LockTimeout {
+    /// The lock's name, without the cache prefix.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// How long [`Lock::block`] waited.
+    pub fn wait(&self) -> Duration {
+        self.wait
+    }
+}
+
+impl fmt::Display for LockTimeout {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("This resource is busy. Please try again.")
+    }
+}
+
+impl std::error::Error for LockTimeout {}
+
+/// A token unique to one lock owner, across processes.
+pub(super) fn owner_token() -> String {
+    let mut bytes = [0_u8; 16];
+    if getrandom::fill(&mut bytes).is_err() {
+        // Without the OS's randomness, the time, process and a counter are still unique...
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let unique = (nanos << 32) ^ u128::from(std::process::id()) ^ u128::from(NEXT.fetch_add(1, Ordering::Relaxed));
+        bytes = unique.to_le_bytes();
+    }
+
+    hex::encode(bytes)
+}

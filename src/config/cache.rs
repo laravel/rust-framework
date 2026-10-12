@@ -1,0 +1,279 @@
+//! The `cache` configuration section: named stores and their key prefix.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use jiff::ZonedArithmetic;
+
+use super::{App, Env};
+
+/// The cache: any number of named stores, each using one of the built-in drivers.
+///
+/// | Field | Variable | Default |
+/// | --- | --- | --- |
+/// | `default` | `CACHE_STORE` | `memory` |
+/// | `prefix` | `CACHE_PREFIX` | the app's name, as `my_app_cache_` |
+/// | `stores` | | `memory`, `database` and `null` |
+///
+/// The `database` store reads `DB_CACHE_CONNECTION`, `DB_CACHE_TABLE`, `DB_CACHE_LOCK_CONNECTION`
+/// and `DB_CACHE_LOCK_TABLE`. No store is opened while reading configuration.
+///
+/// ```
+/// use laravel::config::Env;
+/// use laravel::config::cache::{Cache, DatabaseStore};
+///
+/// pub fn config(env: &Env) -> Cache {
+///     let mut cache = Cache::from_env(env);
+///
+///     cache.add_store("reports", DatabaseStore::new().connection("reporting").table("report_cache"));
+///
+///     cache
+/// }
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cache {
+    /// The name of the store the `laravel::cache` helpers use.
+    pub default: String,
+    /// Prepended to every key, so applications sharing a store don't collide.
+    pub prefix: String,
+    /// Store definitions, keyed by arbitrary application-defined names.
+    pub stores: BTreeMap<String, StoreConfig>,
+}
+
+impl Default for Cache {
+    fn default() -> Self {
+        let mut cache = Self {
+            default: "memory".into(),
+            prefix: prefix(&App::default().name),
+            stores: BTreeMap::new(),
+        };
+        cache
+            .add_store("memory", StoreConfig::Memory)
+            .add_store("database", DatabaseStore::new())
+            .add_store("null", StoreConfig::Null);
+
+        cache
+    }
+}
+
+impl Cache {
+    /// Read the section from the environment, over its defaults.
+    pub fn from_env(env: &Env) -> Self {
+        let mut cache = Self::default();
+        cache.default = env.get("CACHE_STORE").unwrap_or(cache.default);
+        cache.prefix = env
+            .get("CACHE_PREFIX")
+            .or_else(|| env.get::<String>("APP_NAME").map(|name| prefix(&name)))
+            .unwrap_or(cache.prefix);
+        cache.add_store("database", DatabaseStore::from_env(env));
+
+        cache
+    }
+
+    /// Add a named store, replacing any store with the same name.
+    ///
+    /// ```
+    /// use laravel::config::cache::{Cache, DatabaseStore, StoreConfig};
+    ///
+    /// let mut cache = Cache::default();
+    /// cache.add_store("local", StoreConfig::Memory);
+    /// cache.add_store("reports", DatabaseStore::new().table("report_cache"));
+    /// ```
+    pub fn add_store(&mut self, name: impl Into<String>, store: impl Into<StoreConfig>) -> &mut Self {
+        self.stores.insert(name.into(), store.into());
+
+        self
+    }
+}
+
+/// How a named store keeps its values.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StoreConfig {
+    /// In the application's memory, for as long as the application runs. Each
+    /// application has its own, so tests never share cached values.
+    Memory,
+    /// In a database table, which the application creates with the cache table schema.
+    Database(DatabaseStore),
+    /// Nowhere: every read misses. Useful for turning caching off.
+    Null,
+}
+
+/// A store keeping values in a database table, and locks in another: the `database` driver.
+///
+/// ```
+/// use laravel::config::cache::DatabaseStore;
+///
+/// let store = DatabaseStore::new().connection("reporting").table("report_cache");
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DatabaseStore {
+    /// The database connection's name, or `None` for the default connection.
+    pub connection: Option<String>,
+    /// The table, optionally qualified by its schema, as `cache.entries`.
+    pub table: String,
+    /// The database connection for locks, or `None` for the store's connection.
+    pub lock_connection: Option<String>,
+    /// The table for locks, optionally qualified by its schema.
+    pub lock_table: String,
+    /// How often expired values and locks are deleted in the background, or `None` to never
+    /// delete them automatically. Defaults to an hour.
+    pub prune_every: Option<Duration>,
+}
+
+impl DatabaseStore {
+    /// A store using the default database connection, the `cache` table and the `cache_locks` table.
+    pub fn new() -> Self {
+        Self {
+            connection: None,
+            table: "cache".into(),
+            lock_connection: None,
+            lock_table: "cache_locks".into(),
+            prune_every: Some(Duration::from_secs(60 * 60)),
+        }
+    }
+
+    /// A store using `DB_CACHE_CONNECTION`, `DB_CACHE_TABLE`, `DB_CACHE_LOCK_CONNECTION` and
+    /// `DB_CACHE_LOCK_TABLE`, when they're set.
+    pub fn from_env(env: &Env) -> Self {
+        let store = Self::new();
+
+        Self {
+            connection: env.get("DB_CACHE_CONNECTION").or(store.connection),
+            table: env.get("DB_CACHE_TABLE").unwrap_or(store.table),
+            lock_connection: env.get("DB_CACHE_LOCK_CONNECTION").or(store.lock_connection),
+            lock_table: env.get("DB_CACHE_LOCK_TABLE").unwrap_or(store.lock_table),
+            ..store
+        }
+    }
+
+    /// Use a named database connection rather than the default one.
+    #[must_use]
+    pub fn connection(mut self, name: impl Into<String>) -> Self {
+        self.connection = Some(name.into());
+        self
+    }
+
+    /// Use another table.
+    #[must_use]
+    pub fn table(mut self, table: impl Into<String>) -> Self {
+        self.table = table.into();
+        self
+    }
+
+    /// Keep locks on a named database connection rather than the store's.
+    #[must_use]
+    pub fn lock_connection(mut self, name: impl Into<String>) -> Self {
+        self.lock_connection = Some(name.into());
+        self
+    }
+
+    /// Keep locks in another table.
+    #[must_use]
+    pub fn lock_table(mut self, table: impl Into<String>) -> Self {
+        self.lock_table = table.into();
+        self
+    }
+
+    /// Delete expired values and locks in the background at most this often, such as
+    /// `30.minutes()` with [`ToSpan`](crate::time::ToSpan) in scope. Every process sharing the
+    /// tables counts as one: a prune in one process skips the rest until the interval passes.
+    /// A zero interval turns pruning off.
+    ///
+    /// ```
+    /// use laravel::config::cache::DatabaseStore;
+    /// use laravel::time::ToSpan;
+    ///
+    /// let store = DatabaseStore::new().prune_every(30.minutes());
+    /// ```
+    #[must_use]
+    pub fn prune_every(mut self, interval: impl Into<ZonedArithmetic>) -> Self {
+        self.prune_every = Some(crate::cache::exact_duration(interval)).filter(|interval| !interval.is_zero());
+        self
+    }
+
+    /// Never delete expired values and locks in the background. Run `cache:prune` yourself,
+    /// such as from the scheduler, to delete them.
+    #[must_use]
+    pub fn without_pruning(mut self) -> Self {
+        self.prune_every = None;
+        self
+    }
+}
+
+impl Default for DatabaseStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl From<DatabaseStore> for StoreConfig {
+    fn from(store: DatabaseStore) -> Self {
+        Self::Database(store)
+    }
+}
+
+/// The key prefix named after the application: `My App` uses `my_app_cache_`.
+fn prefix(app_name: &str) -> String {
+    format!("{}_cache_", super::session::snake(app_name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_defaults_define_every_built_in_store() {
+        let cache = Cache::default();
+
+        assert_eq!(cache.default, "memory");
+        assert_eq!(cache.prefix, "laravel_cache_");
+        assert_eq!(cache.stores.keys().collect::<Vec<_>>(), ["database", "memory", "null"]);
+        assert_eq!(cache.stores["database"], DatabaseStore::new().into());
+    }
+
+    #[test]
+    fn the_environment_selects_the_store_and_its_table() {
+        let env = Env::from_iter([
+            ("CACHE_STORE", "database"),
+            ("DB_CACHE_CONNECTION", "cache"),
+            ("DB_CACHE_TABLE", "cache_entries"),
+            ("DB_CACHE_LOCK_CONNECTION", "locks"),
+            ("DB_CACHE_LOCK_TABLE", "cache_entry_locks"),
+        ]);
+        let cache = Cache::from_env(&env);
+
+        assert_eq!(cache.default, "database");
+        assert_eq!(
+            cache.stores["database"],
+            DatabaseStore::new()
+                .connection("cache")
+                .table("cache_entries")
+                .lock_connection("locks")
+                .lock_table("cache_entry_locks")
+                .into()
+        );
+    }
+
+    #[test]
+    fn database_stores_prune_hourly_unless_told_otherwise() {
+        use crate::time::ToSpan;
+
+        assert_eq!(DatabaseStore::new().prune_every, Some(Duration::from_secs(60 * 60)));
+        assert_eq!(
+            DatabaseStore::new().prune_every(30.minutes()).prune_every,
+            Some(Duration::from_secs(30 * 60))
+        );
+        assert_eq!(DatabaseStore::new().prune_every(Duration::ZERO).prune_every, None);
+        assert_eq!(DatabaseStore::new().without_pruning().prune_every, None);
+    }
+
+    #[test]
+    fn the_prefix_follows_the_app_name_unless_set() {
+        let named = Cache::from_env(&Env::from_iter([("APP_NAME", "My App")]));
+        let prefixed = Cache::from_env(&Env::from_iter([("APP_NAME", "My App"), ("CACHE_PREFIX", "shared:")]));
+
+        assert_eq!(named.prefix, "my_app_cache_");
+        assert_eq!(prefixed.prefix, "shared:");
+    }
+}

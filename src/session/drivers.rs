@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::future::Future;
 
 use super::store::ErasedStore;
-use super::{ArrayStore, FileStore, SessionStore};
+use super::{FileStore, MemoryStore, SessionStore};
 use crate::config::session::Driver;
 use crate::container::{Registrar, Resolver};
 use crate::error::Result;
@@ -22,12 +22,12 @@ pub(crate) struct Backend {
 /// registrations replace earlier ones, including the built-in drivers.
 ///
 /// ```
-/// use laravel::{Application, session::ArrayStore};
+/// use laravel::{Application, session::MemoryStore};
 ///
 /// Application::configure().with_services(|app| {
-///     app.singleton(|_| async { Ok(ArrayStore::default()) });
+///     app.singleton(|_| async { Ok(MemoryStore::default()) });
 /// }).with_sessions(|sessions, _| {
-///     sessions.extend("memory", |app| async move { app.resolve::<ArrayStore>().await });
+///     sessions.extend("shared", |app| async move { app.resolve::<MemoryStore>().await });
 /// });
 /// ```
 #[derive(Default)]
@@ -63,7 +63,7 @@ impl Drivers {
         let name = match &config.session.driver {
             Driver::File => "file",
             Driver::Cookie => "cookie",
-            Driver::Array => "array",
+            Driver::Memory => "memory",
             Driver::Custom(name) => name,
         };
 
@@ -76,8 +76,14 @@ impl Drivers {
             Driver::File => Some(Box::new(FileStore::new(
                 config.app.base_path.join(&config.session.files),
             ))),
-            Driver::Array => Some(Box::new(ArrayStore::default())),
+            Driver::Memory => Some(Box::new(MemoryStore::default())),
             Driver::Cookie => None,
+            Driver::Custom(name) if name == "array" => {
+                return Err(anyhow::anyhow!(
+                    "The session driver `array` is not registered: the in-memory driver is `memory`"
+                )
+                .into());
+            }
             Driver::Custom(name) => return Err(anyhow::anyhow!("The session driver `{name}` is not registered").into()),
         };
         app.instance(Backend { store });
