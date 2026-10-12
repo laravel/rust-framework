@@ -295,7 +295,7 @@ See [HTTP Tests](testing.md).
 | `response()->streamJson([...])` | `JsonStream::new(items).key("users")` |
 | `response()->eventStream(...)` | `laravel::http::sse::EventStream` |
 | `Cache::get('key')`, `cache('key')` | `cache::get::<T>("key").await?` |
-| `Cache::put('key', $value, 300)` | `cache::put("key", &value, Duration::from_secs(300)).await?` |
+| `Cache::put('key', $value, 300)` | `cache::put("key", &value, 5.minutes()).await?` |
 | `Cache::remember('key', 300, fn () => ...)` | `cache::remember("key", ttl, \|\| async { .. }).await?` |
 | `Cache::store('redis')` | `cache::store("redis")?` |
 | `php artisan cache:clear` | `cargo run -- cache:clear` |

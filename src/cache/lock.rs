@@ -7,6 +7,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use jiff::ZonedArithmetic;
+
+use super::repository::exact_duration;
 use super::store::ErasedStore;
 use crate::error::{Error, Result};
 
@@ -17,12 +20,11 @@ use crate::error::{Error, Result};
 /// take it.
 ///
 /// ```no_run
-/// use std::time::Duration;
-///
 /// use laravel::cache;
+/// use laravel::time::ToSpan;
 ///
 /// # async fn example() -> laravel::Result<()> {
-/// let lock = cache::lock("reports", Duration::from_secs(10))?;
+/// let lock = cache::lock("reports", 10.seconds())?;
 ///
 /// if lock.acquire().await? {
 ///     // Held for up to 10 seconds...
@@ -31,7 +33,7 @@ use crate::error::{Error, Result};
 /// }
 ///
 /// // Released when the callback finishes...
-/// cache::lock("reports", Duration::from_secs(10))?
+/// cache::lock("reports", 10.seconds())?
 ///     .get(|| async { Ok(()) })
 ///     .await?;
 /// # Ok(()) }
@@ -80,8 +82,8 @@ impl Lock {
 
     /// Wait this long between attempts while [blocking](Self::block). Defaults to 250 milliseconds.
     #[must_use]
-    pub fn between_attempts(mut self, wait: Duration) -> Self {
-        self.between_attempts = wait;
+    pub fn between_attempts(mut self, wait: impl Into<ZonedArithmetic>) -> Self {
+        self.between_attempts = exact_duration(wait);
         self
     }
 
@@ -103,10 +105,10 @@ impl Lock {
     ///
     /// ```no_run
     /// # async fn send_invoices() -> laravel::Result<usize> { Ok(0) }
-    /// use std::time::Duration;
+    /// use laravel::time::ToSpan;
     ///
     /// # async fn example() -> laravel::Result<()> {
-    /// let sent = laravel::cache::lock("invoices", Duration::from_secs(120))?
+    /// let sent = laravel::cache::lock("invoices", 2.minutes())?
     ///     .get(|| async { send_invoices().await })
     ///     .await?;
     ///
@@ -135,14 +137,13 @@ impl Lock {
     /// Await it to take the lock, or call [`get`](Block::get) on it to run a callback while holding it.
     ///
     /// ```no_run
-    /// use std::time::Duration;
-    ///
     /// use laravel::cache::{self, LockTimeout};
+    /// use laravel::time::ToSpan;
     ///
     /// # async fn example() -> laravel::Result<()> {
-    /// let lock = cache::lock("reports", Duration::from_secs(10))?;
+    /// let lock = cache::lock("reports", 10.seconds())?;
     ///
-    /// match lock.block(Duration::from_secs(5)).await {
+    /// match lock.block(5.seconds()).await {
     ///     Ok(()) => {
     ///         // Held, after waiting up to 5 seconds...
     ///         lock.release().await?;
@@ -153,11 +154,14 @@ impl Lock {
     ///     Err(error) => return Err(error),
     /// }
     ///
-    /// let report = lock.block(Duration::from_secs(5)).get(|| async { Ok("generated") }).await?;
+    /// let report = lock.block(5.seconds()).get(|| async { Ok("generated") }).await?;
     /// # Ok(()) }
     /// ```
-    pub fn block(&self, wait: Duration) -> Block<'_> {
-        Block { lock: self, wait }
+    pub fn block(&self, wait: impl Into<ZonedArithmetic>) -> Block<'_> {
+        Block {
+            lock: self,
+            wait: exact_duration(wait),
+        }
     }
 
     /// Release the lock if this owner holds it, and say whether it did.
@@ -193,10 +197,10 @@ impl Lock {
     /// # Errors
     ///
     /// Fails when the store can't be written or doesn't support locks, or when `ttl` is zero.
-    pub async fn refresh_for(&self, ttl: Duration) -> Result<bool> {
-        self.store
-            .refresh_lock(&self.key, &self.owner, self.positive_ttl(ttl)?)
-            .await
+    pub async fn refresh_for(&self, ttl: impl Into<ZonedArithmetic>) -> Result<bool> {
+        let ttl = self.positive_ttl(exact_duration(ttl))?;
+
+        self.store.refresh_lock(&self.key, &self.owner, ttl).await
     }
 
     /// Whether anyone holds the lock.

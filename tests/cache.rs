@@ -626,3 +626,31 @@ async fn outside_the_application_stale_values_refresh_before_returning() -> lara
     assert_eq!(store.get::<i64>("stats").await?, Some(2), "and it was refreshed first");
     Ok(())
 }
+
+#[tokio::test]
+async fn lifetimes_can_be_spans() -> laravel::Result<()> {
+    use laravel::time::ToSpan;
+
+    let app = app();
+    app.freeze_time();
+
+    app.scope(async {
+        cache::put("daily", 1, 1.day()).await?;
+        cache::put("past", 1, (-5).seconds()).await?;
+        assert!(!cache::has("past").await?, "a negative lifetime stores nothing");
+
+        let lock = cache::lock("reports", 10.seconds())?.between_attempts(5.milliseconds());
+        assert!(lock.acquire().await?);
+        assert!(lock.refresh_for(1.minute()).await?);
+        let waiting = cache::lock("reports", 10.seconds())?.between_attempts(5.milliseconds());
+        assert!(waiting.block(20.milliseconds()).await.unwrap_err().is::<LockTimeout>());
+        Ok::<_, laravel::Error>(())
+    })
+    .await?;
+
+    app.travel(Duration::from_secs(24 * 60 * 60 - 1));
+    assert!(app.scope(cache::has("daily")).await?);
+    app.travel(Duration::from_secs(1));
+    assert!(!app.scope(cache::has("daily")).await?);
+    Ok(())
+}

@@ -5,6 +5,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
+use jiff::ZonedArithmetic;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -21,13 +22,13 @@ use crate::error::Result;
 /// ```no_run
 /// # #[derive(serde::Serialize, serde::Deserialize)] struct Report;
 /// # async fn generate_report() -> laravel::Result<Report> { Ok(Report) }
-/// use std::time::Duration;
+/// use laravel::time::ToSpan;
 ///
 /// # async fn example() -> laravel::Result<()> {
 /// let reports = laravel::cache::store("reports")?;
 ///
 /// let report: Report = reports
-///     .remember("monthly", Duration::from_secs(600), || async { generate_report().await })
+///     .remember("monthly", 10.minutes(), || async { generate_report().await })
 ///     .await?;
 /// # Ok(()) }
 /// ```
@@ -113,12 +114,22 @@ impl Repository {
         Ok(value)
     }
 
-    /// Store a value for `ttl`. A zero TTL removes the key instead.
+    /// Store a value for `ttl`, such as `5.minutes()` with [`ToSpan`](crate::time::ToSpan) in
+    /// scope, or a `std::time::Duration`. A zero TTL removes the key instead.
+    ///
+    /// ```no_run
+    /// use laravel::time::ToSpan;
+    ///
+    /// # async fn example() -> laravel::Result<()> {
+    /// laravel::cache::put("greeting", "Hello", 5.minutes()).await?;
+    /// # Ok(()) }
+    /// ```
     ///
     /// # Errors
     ///
     /// Fails when the value can't be serialized, or the store can't be written.
-    pub async fn put(&self, key: &str, value: impl Serialize, ttl: Duration) -> Result<()> {
+    pub async fn put(&self, key: &str, value: impl Serialize, ttl: impl Into<ZonedArithmetic>) -> Result<()> {
+        let ttl = exact_duration(ttl);
         if ttl.is_zero() {
             self.forget(key).await?;
             return Ok(());
@@ -133,10 +144,10 @@ impl Repository {
     /// writes them in one query.
     ///
     /// ```no_run
-    /// use std::time::Duration;
+    /// use laravel::time::ToSpan;
     ///
     /// # async fn example() -> laravel::Result<()> {
-    /// laravel::cache::put_many([("user:1", "Taylor"), ("user:2", "Abigail")], Duration::from_secs(60)).await?;
+    /// laravel::cache::put_many([("user:1", "Taylor"), ("user:2", "Abigail")], 1.minute()).await?;
     /// # Ok(()) }
     /// ```
     ///
@@ -146,8 +157,9 @@ impl Repository {
     pub async fn put_many<K: AsRef<str>, V: Serialize>(
         &self,
         values: impl IntoIterator<Item = (K, V)>,
-        ttl: Duration,
+        ttl: impl Into<ZonedArithmetic>,
     ) -> Result<()> {
+        let ttl = exact_duration(ttl);
         let values = values
             .into_iter()
             .map(|(key, value)| Ok((self.key(key.as_ref()), serde_json::to_string(&value)?)))
@@ -163,7 +175,8 @@ impl Repository {
     /// # Errors
     ///
     /// Fails when the value can't be serialized, or the store can't be written.
-    pub async fn add(&self, key: &str, value: impl Serialize, ttl: Duration) -> Result<bool> {
+    pub async fn add(&self, key: &str, value: impl Serialize, ttl: impl Into<ZonedArithmetic>) -> Result<bool> {
+        let ttl = exact_duration(ttl);
         if ttl.is_zero() {
             return Ok(false);
         }
@@ -189,11 +202,11 @@ impl Repository {
     /// starting value first.
     ///
     /// ```no_run
-    /// use std::time::Duration;
+    /// use laravel::time::ToSpan;
     ///
     /// # async fn example() -> laravel::Result<()> {
     /// let cache = laravel::cache::store("database")?;
-    /// cache.add("visits", 0, Duration::from_secs(3600)).await?;
+    /// cache.add("visits", 0, 1.hour()).await?;
     /// let visits = cache.increment("visits", 1).await?;
     /// # Ok(()) }
     /// ```
@@ -238,10 +251,10 @@ impl Repository {
     /// ```no_run
     /// # #[derive(serde::Serialize, serde::Deserialize)] struct User;
     /// # async fn find_users() -> laravel::Result<Vec<User>> { Ok(Vec::new()) }
-    /// use std::time::Duration;
+    /// use laravel::time::ToSpan;
     ///
     /// # async fn example() -> laravel::Result<()> {
-    /// let users: Vec<User> = laravel::cache::remember("users", Duration::from_secs(60), || async {
+    /// let users: Vec<User> = laravel::cache::remember("users", 1.minute(), || async {
     ///     find_users().await
     /// }).await?;
     /// # Ok(()) }
@@ -251,12 +264,13 @@ impl Repository {
     ///
     /// Fails when the store can't be read or written, when the cached value can't be read
     /// as a `T`, or with the callback's error.
-    pub async fn remember<T, F, Fut>(&self, key: &str, ttl: Duration, callback: F) -> Result<T>
+    pub async fn remember<T, F, Fut>(&self, key: &str, ttl: impl Into<ZonedArithmetic>, callback: F) -> Result<T>
     where
         T: Serialize + DeserializeOwned,
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<T>>,
     {
+        let ttl = exact_duration(ttl);
         if let Some(value) = self.get(key).await? {
             return Ok(value);
         }
@@ -301,10 +315,10 @@ impl Repository {
     /// ```no_run
     /// # #[derive(serde::Serialize, serde::Deserialize)] struct Stats;
     /// # async fn compute_stats() -> laravel::Result<Stats> { Ok(Stats) }
-    /// use std::time::Duration;
+    /// use laravel::time::ToSpan;
     ///
     /// # async fn example() -> laravel::Result<()> {
-    /// let stats: Stats = laravel::cache::flexible("stats", Duration::from_secs(5), Duration::from_secs(10), || async {
+    /// let stats: Stats = laravel::cache::flexible("stats", 5.seconds(), 10.seconds(), || async {
     ///     compute_stats().await
     /// }).await?;
     /// # Ok(()) }
@@ -318,12 +332,19 @@ impl Repository {
     ///
     /// Fails when the store can't be read or written, when the cached value can't be read
     /// as a `T`, or with the callback's error when it runs before returning.
-    pub async fn flexible<T, F, Fut>(&self, key: &str, fresh: Duration, stale: Duration, callback: F) -> Result<T>
+    pub async fn flexible<T, F, Fut>(
+        &self,
+        key: &str,
+        fresh: impl Into<ZonedArithmetic>,
+        stale: impl Into<ZonedArithmetic>,
+        callback: F,
+    ) -> Result<T>
     where
         T: Serialize + DeserializeOwned + Send + 'static,
         F: FnOnce() -> Fut + Send + 'static,
         Fut: Future<Output = Result<T>> + Send + 'static,
     {
+        let (fresh, stale) = (exact_duration(fresh), exact_duration(stale));
         let keys = [self.key(key), self.key(&flexible_created_key(key))];
         let mut found = self.store.many(&keys).await?.into_iter();
 
@@ -357,10 +378,10 @@ impl Repository {
     /// A lock in this store, held for `ttl` once it's taken. Getting it does no I/O.
     ///
     /// ```no_run
-    /// use std::time::Duration;
+    /// use laravel::time::ToSpan;
     ///
     /// # async fn example() -> laravel::Result<()> {
-    /// let lock = laravel::cache::store("database")?.lock("reports", Duration::from_secs(10));
+    /// let lock = laravel::cache::store("database")?.lock("reports", 10.seconds());
     ///
     /// if lock.acquire().await? {
     ///     // ...
@@ -368,8 +389,8 @@ impl Repository {
     /// }
     /// # Ok(()) }
     /// ```
-    pub fn lock(&self, name: &str, ttl: Duration) -> Lock {
-        Lock::new(Arc::clone(&self.store), name, self.key(name), ttl, None)
+    pub fn lock(&self, name: &str, ttl: impl Into<ZonedArithmetic>) -> Lock {
+        Lock::new(Arc::clone(&self.store), name, self.key(name), exact_duration(ttl), None)
     }
 
     /// A lock held by `owner`, from another lock's [`owner`](Lock::owner), to release or check it
@@ -452,6 +473,17 @@ impl Repository {
 
         Ok(())
     }
+}
+
+/// A lifetime as an exact duration from now, on the application's clock. Calendar units count
+/// in UTC; a negative lifetime is zero, and one too long to represent is the longest duration.
+pub(super) fn exact_duration(lifetime: impl Into<ZonedArithmetic>) -> Duration {
+    let now = crate::now();
+    let Ok(later) = now.checked_add(lifetime) else {
+        return Duration::MAX;
+    };
+
+    Duration::try_from(later.timestamp().duration_since(now.timestamp())).unwrap_or(Duration::ZERO)
 }
 
 /// The key holding when a flexible value was computed, in milliseconds since the Unix epoch.

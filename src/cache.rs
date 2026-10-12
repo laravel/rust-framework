@@ -6,16 +6,15 @@
 //! # #[derive(serde::Serialize, serde::Deserialize)] struct User;
 //! # #[derive(serde::Serialize, serde::Deserialize)] struct Report;
 //! # async fn generate_report() -> laravel::Result<Report> { Ok(Report) }
-//! use std::time::Duration;
-//!
 //! use laravel::cache;
+//! use laravel::time::ToSpan;
 //!
 //! # async fn example(user: User) -> laravel::Result<()> {
-//! cache::put("user:42", &user, Duration::from_secs(300)).await?;
+//! cache::put("user:42", &user, 5.minutes()).await?;
 //! let user: Option<User> = cache::get("user:42").await?;
 //!
 //! let report: Report = cache::store("reports")?
-//!     .remember("monthly", Duration::from_secs(600), || async { generate_report().await })
+//!     .remember("monthly", 10.minutes(), || async { generate_report().await })
 //!     .await?;
 //! # Ok(()) }
 //! ```
@@ -38,8 +37,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
 
+use jiff::ZonedArithmetic;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -280,7 +279,7 @@ pub async fn pull<T: DeserializeOwned>(key: &str) -> Result<Option<T>> {
 /// # Errors
 ///
 /// Fails when the value can't be serialized, or the store can't be written.
-pub async fn put(key: &str, value: impl Serialize, ttl: Duration) -> Result<()> {
+pub async fn put(key: &str, value: impl Serialize, ttl: impl Into<ZonedArithmetic>) -> Result<()> {
     default_store()?.put(key, value, ttl).await
 }
 
@@ -291,7 +290,7 @@ pub async fn put(key: &str, value: impl Serialize, ttl: Duration) -> Result<()> 
 /// Fails when a value can't be serialized, or the store can't be written.
 pub async fn put_many<K: AsRef<str>, V: Serialize>(
     values: impl IntoIterator<Item = (K, V)>,
-    ttl: Duration,
+    ttl: impl Into<ZonedArithmetic>,
 ) -> Result<()> {
     default_store()?.put_many(values, ttl).await
 }
@@ -301,7 +300,7 @@ pub async fn put_many<K: AsRef<str>, V: Serialize>(
 /// # Errors
 ///
 /// Fails when the value can't be serialized, or the store can't be written.
-pub async fn add(key: &str, value: impl Serialize, ttl: Duration) -> Result<bool> {
+pub async fn add(key: &str, value: impl Serialize, ttl: impl Into<ZonedArithmetic>) -> Result<bool> {
     default_store()?.add(key, value, ttl).await
 }
 
@@ -347,7 +346,7 @@ pub async fn forget(key: &str) -> Result<bool> {
 ///
 /// Fails when the store can't be read or written, when the cached value can't be read
 /// as a `T`, or with the callback's error.
-pub async fn remember<T, F, Fut>(key: &str, ttl: Duration, callback: F) -> Result<T>
+pub async fn remember<T, F, Fut>(key: &str, ttl: impl Into<ZonedArithmetic>, callback: F) -> Result<T>
 where
     T: Serialize + DeserializeOwned,
     F: FnOnce() -> Fut,
@@ -379,7 +378,12 @@ where
 ///
 /// Fails when the store can't be read or written, when the cached value can't be read
 /// as a `T`, or with the callback's error when it runs before returning.
-pub async fn flexible<T, F, Fut>(key: &str, fresh: Duration, stale: Duration, callback: F) -> Result<T>
+pub async fn flexible<T, F, Fut>(
+    key: &str,
+    fresh: impl Into<ZonedArithmetic>,
+    stale: impl Into<ZonedArithmetic>,
+    callback: F,
+) -> Result<T>
 where
     T: Serialize + DeserializeOwned + Send + 'static,
     F: FnOnce() -> Fut + Send + 'static,
@@ -398,7 +402,7 @@ where
 ///
 /// Panics outside an application context.
 #[track_caller]
-pub fn lock(name: &str, ttl: Duration) -> Result<Lock> {
+pub fn lock(name: &str, ttl: impl Into<ZonedArithmetic>) -> Result<Lock> {
     Ok(manager().default_store()?.lock(name, ttl))
 }
 

@@ -29,13 +29,12 @@ Some work is too slow or expensive to repeat for every request: a report that ta
 Laravel Omega's cache has any number of named **stores**. Each uses a driver, such as `memory` or `database`, and the `laravel::cache` helpers use the default one:
 
 ```rust
-use std::time::Duration;
-
 use laravel::cache;
+use laravel::time::ToSpan;
 
 let user: Option<User> = cache::get("user:42").await?;
 
-cache::put("user:42", &user, Duration::from_secs(300)).await?;
+cache::put("user:42", &user, 5.minutes()).await?;
 ```
 
 <a name="configuration"></a>
@@ -166,25 +165,25 @@ let users: Vec<Option<User>> = cache::many(["user:1", "user:2"]).await?;
 <a name="storing-items"></a>
 ### Storing Items
 
-`put` stores any value Serde can serialize, for a `Duration`. `forever` stores a value until it's removed:
+`put` stores any value Serde can serialize, for a lifetime such as `5.minutes()`, with `laravel::time::ToSpan` in scope, or a `std::time::Duration`. `forever` stores a value until it's removed:
 
 ```rust
-use std::time::Duration;
+use laravel::time::ToSpan;
 
-cache::put("user:42", &user, Duration::from_secs(300)).await?;
+cache::put("user:42", &user, 5.minutes()).await?;
 cache::forever("settings", &settings).await?;
 ```
 
-`put_many` stores several values for the same `Duration`, in one query with the `database` driver:
+`put_many` stores several values for the same lifetime, in one query with the `database` driver:
 
 ```rust
-cache::put_many([("user:1", &taylor), ("user:2", &abigail)], Duration::from_secs(300)).await?;
+cache::put_many([("user:1", &taylor), ("user:2", &abigail)], 5.minutes()).await?;
 ```
 
 `add` stores a value only when the key doesn't have one, and returns whether it did. Checking and storing are one atomic operation in every driver, so when several requests try at once, exactly one succeeds:
 
 ```rust
-if cache::add("report:monthly:started", true, Duration::from_secs(600)).await? {
+if cache::add("report:monthly:started", true, 10.minutes()).await? {
     // This request generates the report...
 }
 ```
@@ -195,7 +194,7 @@ if cache::add("report:monthly:started", true, Duration::from_secs(600)).await? {
 `increment` and `decrement` change an integer atomically and return the new value. They keep the value's expiry. A missing or expired key returns `None` and stays missing, so `add` a starting value first:
 
 ```rust
-cache::add("visits", 0, Duration::from_secs(3600)).await?;
+cache::add("visits", 0, 1.hour()).await?;
 
 let visits = cache::increment("visits", 1).await?;
 ```
@@ -208,7 +207,7 @@ Incrementing a value that isn't an integer, or past `i64`'s range, is an error.
 `remember` returns the cached value, or runs its callback and caches what it returns. The callback returns a `laravel::Result`, so `?` works inside it, and an error is returned without caching anything:
 
 ```rust
-let users: Vec<User> = cache::remember("users", Duration::from_secs(60), || async {
+let users: Vec<User> = cache::remember("users", 1.minute(), || async {
     find_active_users().await
 }).await?;
 ```
@@ -221,7 +220,7 @@ let users: Vec<User> = cache::remember("users", Duration::from_secs(60), || asyn
 When a value is slow to compute, the request that finds it expired waits for it. `flexible` avoids that by serving a stale value while it's recomputed. It takes how long the value is fresh, and how long it can be served stale:
 
 ```rust
-let stats: Stats = cache::flexible("stats", Duration::from_secs(5), Duration::from_secs(10), || async {
+let stats: Stats = cache::flexible("stats", 5.seconds(), 10.seconds(), || async {
     compute_stats().await
 }).await?;
 ```
@@ -255,11 +254,10 @@ Locks make sure only one process does something at a time, across every process 
 `cache::lock` takes a name and how long the lock is held once it's taken. Getting a lock does no I/O; `acquire` tries to take it, and says whether it did:
 
 ```rust
-use std::time::Duration;
-
 use laravel::cache;
+use laravel::time::ToSpan;
 
-let lock = cache::lock("reports", Duration::from_secs(10))?;
+let lock = cache::lock("reports", 10.seconds())?;
 
 if lock.acquire().await? {
     // Lock acquired for 10 seconds...
@@ -271,7 +269,7 @@ if lock.acquire().await? {
 `get` takes the lock, runs a callback, and releases the lock when the callback finishes, even when it fails. It returns `None`, without running the callback, when someone else holds the lock:
 
 ```rust
-let sent = cache::lock("invoices", Duration::from_secs(120))?
+let sent = cache::lock("invoices", 2.minutes())?
     .get(|| async { send_invoices().await })
     .await?;
 ```
@@ -281,9 +279,9 @@ let sent = cache::lock("invoices", Duration::from_secs(120))?
 ```rust
 use laravel::cache::LockTimeout;
 
-let lock = cache::lock("reports", Duration::from_secs(10))?;
+let lock = cache::lock("reports", 10.seconds())?;
 
-match lock.block(Duration::from_secs(5)).await {
+match lock.block(5.seconds()).await {
     Ok(()) => {
         // Lock acquired after waiting a maximum of 5 seconds...
         lock.release().await?;
@@ -298,8 +296,8 @@ match lock.block(Duration::from_secs(5)).await {
 Call `get` on the wait to run a callback holding the lock, released when it finishes:
 
 ```rust
-let report = cache::lock("reports", Duration::from_secs(10))?
-    .block(Duration::from_secs(5))
+let report = cache::lock("reports", 10.seconds())?
+    .block(5.seconds())
     .get(|| async { generate_report().await })
     .await?;
 ```
@@ -315,7 +313,7 @@ A lock isn't taken again by its own owner while it's held, and only its owner ca
 Sometimes a lock is taken in one place and released in another, such as a request that starts work a background task finishes. Pass the lock's `owner` token along, and restore the lock with it:
 
 ```rust
-let lock = cache::lock("processing", Duration::from_secs(120))?;
+let lock = cache::lock("processing", 2.minutes())?;
 
 if lock.acquire().await? {
     let owner = lock.owner().to_owned();
@@ -331,7 +329,7 @@ if lock.acquire().await? {
 `force_release` releases a lock whoever holds it:
 
 ```rust
-cache::lock("processing", Duration::from_secs(120))?.force_release().await?;
+cache::lock("processing", 2.minutes())?.force_release().await?;
 ```
 
 <a name="refreshing-locks"></a>
@@ -340,7 +338,7 @@ cache::lock("processing", Duration::from_secs(120))?.force_release().await?;
 `refresh` extends a lock its owner still holds to its duration from now, and `refresh_for` to another duration. Both return `false` when the lock has expired or someone else holds it. Rather than one long lock, take a short one and refresh it as long-running work makes progress:
 
 ```rust
-let lock = cache::lock("generate-reports", Duration::from_secs(60))?;
+let lock = cache::lock("generate-reports", 1.minute())?;
 
 if lock.acquire().await? {
     for report in reports {
@@ -388,7 +386,7 @@ Lock names include the cache prefix. An expired lock's row stays until someone t
 
 Values are stored as JSON, so anything that implements `Serialize` can be cached, and read back as any type that implements `Deserialize`. A value that can't be read as the type you ask for is an error, not a miss: after you change a cached struct, flush the cache or change its keys when you deploy. `None` is cached like any other value, so `remember` doesn't run again for a callback that returned `None`.
 
-Expiration follows the application's clock, so [time travel](testing.md#time-travel) in tests expires values without waiting. A zero `Duration` stores nothing: `put` removes the key, and `add` returns `false`. The `database` driver stores expiration in whole seconds, rounding a partial second up.
+Expiration follows the application's clock, so [time travel](testing.md#time-travel) in tests expires values without waiting. Lifetimes are Jiff spans like `30.seconds()` or `1.day()`, or `Duration`s, anywhere the cache takes one, including locks; calendar units count from `laravel::now()` in UTC. A zero lifetime stores nothing: `put` removes the key, and `add` returns `false`. The `database` driver stores expiration in whole seconds, rounding a partial second up.
 
 <a name="stores-of-your-own"></a>
 ## Stores of Your Own
