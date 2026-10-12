@@ -26,6 +26,11 @@ impl Application {
     /// It loads `.env` into the process's environment first, for libraries
     /// that read it directly, so call it from `main` before starting threads
     /// of your own.
+    ///
+    /// Once a command finishes, admitted [background work](crate::task::background)
+    /// gets up to the `server` section's `shutdown_timeout` to finish before
+    /// the process exits, and is cut off at that deadline or on Ctrl+C or
+    /// `SIGTERM`. The command's exit code is kept either way.
     pub fn run(self) -> ExitCode {
         // Export `.env` for external libraries before the runtime and logging threads can read it...
         if let Some(contents) = &self.dotenv {
@@ -47,11 +52,20 @@ impl Application {
         };
 
         let mut console = Console::terminal();
-        ExitCode::from(runtime.block_on(async {
-            let code = self.run_command(program, Ok(arguments), &mut console).await;
-            finish_database(&self.shared).await;
-            code
-        }))
+        ExitCode::from(runtime.block_on(self.run_and_finish(program, arguments, &mut console, shutdown_signal())))
+    }
+
+    /// Run the process's command, then stop the application it leaves running.
+    async fn run_and_finish(
+        &self,
+        program: OsString,
+        arguments: Vec<OsString>,
+        console: &mut Console,
+        interrupted: impl Future<Output = ()>,
+    ) -> u8 {
+        let code = self.run_command(program, Ok(arguments), console).await;
+        finish(&self.shared, interrupted).await;
+        code
     }
 
     pub(crate) async fn run_command(
@@ -130,7 +144,7 @@ impl Application {
             self.serve_on(listener, console, shutdown_signal()).await
         }
         .await;
-        finish_database(&shared).await;
+        finish(&shared, shutdown_signal()).await;
         result
     }
 
@@ -217,16 +231,38 @@ fn close_database(shared: &Shared) -> impl Future<Output = ()> + Send + use<> {
     }
 }
 
-async fn finish_database(shared: &Shared) {
-    // Serving already used the shutdown budget; command completion and startup errors have not...
+/// Stop admitting background work and let admitted work finish, cutting it off at the
+/// grace period's end or when interrupted, then close the database.
+async fn finish(shared: &Shared, interrupted: impl Future<Output = ()>) {
+    // Serving has already finished its work within the grace period...
     if shared.shutdown.is_stopping() {
         return;
     }
     shared.shutdown.begin();
-    if tokio::time::timeout(shared.config.server.shutdown_timeout, close_database(shared))
-        .await
-        .is_err()
-    {
+
+    let grace = shared.config.server.shutdown_timeout;
+    let mut deadline = tokio::time::Instant::now() + grace;
+    let finished = tokio::select! {
+        biased;
+        () = shared.shutdown.background_finished() => true,
+        () = tokio::time::sleep_until(deadline) => {
+            tracing::warn!(target: "laravel::console", "Cutting off background work still in progress after {grace:?}");
+            false
+        }
+        () = interrupted => {
+            tracing::warn!(target: "laravel::console", "Interrupted: cutting off background work still in progress");
+            false
+        }
+    };
+
+    // Cut-off work ends at its next poll; let it release connections before the pools close...
+    if !finished {
+        shared.shutdown.cut_off();
+        deadline = tokio::time::Instant::now() + CLOSING;
+        let _ = tokio::time::timeout_at(deadline, shared.shutdown.background_finished()).await;
+    }
+
+    if tokio::time::timeout_at(deadline, close_database(shared)).await.is_err() {
         tracing::warn!(target: "laravel::db", "Database shutdown deadline expired with connections still checked out");
     }
 }
@@ -246,7 +282,7 @@ fn default_to_serve(arguments: &mut Vec<OsString>) {
     }
 }
 
-/// How long connections get to close once their requests are cut off.
+/// How long connections and background work get to close once they are cut off.
 const CLOSING: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Wait to be told to stop: Ctrl+C, or `SIGTERM` where there are signals.
@@ -287,8 +323,202 @@ mod tests {
     use super::*;
     use crate::event::{self, Event};
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
     use tokio::sync::Notify;
+
+    use crate::console::clap;
+    use crate::container::Inject;
+    use futures_util::future::BoxFuture;
+
+    /// Background work for the `work` command to start, set by each test.
+    struct Work(std::sync::Mutex<Option<BoxFuture<'static, crate::Result<()>>>>);
+
+    #[derive(clap::Parser)]
+    #[command(name = "work")]
+    struct WorkCommand;
+
+    #[crate::console::command]
+    impl WorkCommand {
+        async fn handle(self, work: Inject<Work>) -> crate::Result<()> {
+            let work = work.0.lock().unwrap().take().expect("each test starts its work once");
+            crate::task::background(work)?;
+            Ok(())
+        }
+    }
+
+    fn working(
+        work: impl Future<Output = crate::Result<()>> + Send + 'static,
+    ) -> crate::foundation::ApplicationBuilder {
+        let work = Work(std::sync::Mutex::new(Some(Box::pin(work))));
+        Application::configure()
+            .with_env(crate::config::Env::default())
+            .with_services(|services| {
+                services.instance(work);
+            })
+            .with_commands(|commands, _| {
+                commands.add::<WorkCommand>();
+            })
+    }
+
+    /// Run a command as the process's own on another task, so a hang fails the test.
+    async fn run_and_finish(
+        app: &Application,
+        command: &str,
+        interrupted: impl Future<Output = ()> + Send + 'static,
+    ) -> (u8, Duration) {
+        let app = app.clone();
+        let command = OsString::from(command);
+        let started = Instant::now();
+        let mut run = tokio::spawn(async move {
+            app.run_and_finish("app".into(), vec![command], &mut Console::captured(), interrupted)
+                .await
+        });
+        let result = tokio::time::timeout(Duration::from_secs(5), &mut run).await;
+        if result.is_err() {
+            run.abort();
+        }
+        let code = result
+            .expect("finishing a command is bounded")
+            .expect("finishing did not panic");
+        (code, started.elapsed())
+    }
+
+    struct Dropped(Arc<AtomicUsize>);
+
+    impl Drop for Dropped {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_command_waits_for_its_background_work_before_finishing() {
+        let finished = Arc::new(AtomicUsize::new(0));
+        let app = working({
+            let finished = Arc::clone(&finished);
+            async move {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                assert_eq!(crate::config().app.name, "Laravel");
+                finished.store(1, Ordering::SeqCst);
+                Ok(())
+            }
+        })
+        .create();
+
+        let (code, _) = run_and_finish(&app, "work", std::future::pending()).await;
+
+        assert_eq!(code, 0);
+        assert_eq!(finished.load(Ordering::SeqCst), 1);
+        let error = app
+            .scope(async { crate::task::background(async { Ok(()) }) })
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("shutting down"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn background_failures_are_reported_without_changing_the_exit_code() {
+        let reported = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let app = working(async {
+            tokio::task::yield_now().await;
+            Err(anyhow::anyhow!("metrics are down").into())
+        })
+        .with_exceptions({
+            let reported = Arc::clone(&reported);
+            move |exceptions, _| {
+                exceptions.report_all(move |error| reported.lock().unwrap().push(error.to_string()));
+            }
+        })
+        .create();
+
+        let (code, _) = run_and_finish(&app, "work", std::future::pending()).await;
+
+        assert_eq!(code, 0);
+        assert_eq!(*reported.lock().unwrap(), ["metrics are down"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn hung_background_work_is_cut_off_at_the_deadline_or_when_interrupted() {
+        for interrupt in [false, true] {
+            let dropped = Arc::new(AtomicUsize::new(0));
+            let payload = Dropped(Arc::clone(&dropped));
+            let app = working(async move {
+                let _payload = payload;
+                std::future::pending::<crate::Result<()>>().await
+            })
+            .with_config(move |config, _| {
+                config.server.shutdown_timeout = if interrupt {
+                    Duration::from_secs(60)
+                } else {
+                    Duration::from_millis(200)
+                };
+            })
+            .create();
+            let interrupted = async move {
+                if interrupt {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            };
+
+            let (code, elapsed) = run_and_finish(&app, "work", interrupted).await;
+
+            assert_eq!(code, 0);
+            assert_eq!(dropped.load(Ordering::SeqCst), 1, "cut-off work is dropped");
+            assert!(
+                elapsed >= Duration::from_millis(100),
+                "waits until cut off: {elapsed:?}"
+            );
+            assert!(elapsed < Duration::from_secs(2), "cuts off promptly: {elapsed:?}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn commands_without_background_work_finish_immediately() {
+        let app = Application::configure()
+            .with_env(crate::config::Env::default())
+            .with_config(|config, _| config.server.shutdown_timeout = Duration::from_secs(60))
+            .with_routing(|routing, _| {
+                routing.web(|route| {
+                    route.get("/", || async { "Home" });
+                });
+            })
+            .create();
+
+        let (code, elapsed) = run_and_finish(&app, "route:list", std::future::pending()).await;
+
+        assert_eq!(code, 0);
+        assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn nested_and_test_commands_leave_background_work_running() {
+        let release = Arc::new(Notify::new());
+        let finished = Arc::new(AtomicUsize::new(0));
+        let app = working({
+            let release = Arc::clone(&release);
+            let finished = Arc::clone(&finished);
+            async move {
+                release.notified().await;
+                finished.store(1, Ordering::SeqCst);
+                Ok(())
+            }
+        })
+        .create();
+
+        let code = tokio::time::timeout(
+            Duration::from_secs(5),
+            app.run_command("app".into(), Ok(vec!["work".into()]), &mut Console::captured()),
+        )
+        .await
+        .expect("nested commands do not wait for background work");
+
+        assert_eq!(code, 0);
+        assert_eq!(finished.load(Ordering::SeqCst), 0);
+        assert!(!app.shared.shutdown.is_stopping());
+        release.notify_one();
+    }
 
     #[cfg(feature = "database-sqlite")]
     #[tokio::test]
@@ -368,6 +598,66 @@ mod tests {
                 .unwrap();
             assert_eq!(pool.size(), 0);
         }
+        Ok(())
+    }
+
+    #[cfg(feature = "database-sqlite")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_command_closes_database_pools_after_its_background_work() -> crate::Result<()> {
+        use crate::config::database::ConnectionConfig;
+        use crate::db::{DatabaseManager, sqlx::Sqlite};
+
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let finished = Arc::new(AtomicUsize::new(0));
+        let app = working({
+            let entered = Arc::clone(&entered);
+            let release = Arc::clone(&release);
+            let finished = Arc::clone(&finished);
+            async move {
+                let connection = crate::resolve::<DatabaseManager>().connection_for::<Sqlite>()?;
+                let mut tx = connection.begin().await?;
+                entered.notify_one();
+                release.notified().await;
+                assert_eq!(tx.query("SELECT 42").scalar::<i64>().await?, Some(42));
+                tx.commit().await?;
+                assert_eq!(connection.query("SELECT 17").scalar::<i64>().await?, Some(17));
+                finished.store(1, Ordering::SeqCst);
+                Ok(())
+            }
+        })
+        .with_config(|config, _| {
+            config
+                .database
+                .connections
+                .insert("sqlite".into(), ConnectionConfig::new("sqlite::memory:"));
+        })
+        .create();
+        let pool = app
+            .resolve::<DatabaseManager>()
+            .await
+            .connection_for::<Sqlite>()?
+            .pool()
+            .await?;
+
+        let finishing = run_and_finish(&app, "work", std::future::pending());
+        let ((code, _), ()) = tokio::join!(finishing, async {
+            tokio::time::timeout(Duration::from_secs(5), entered.notified())
+                .await
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(5), app.shared.shutdown.begun())
+                .await
+                .unwrap();
+            assert!(
+                !pool.is_closed(),
+                "background work may still acquire database connections"
+            );
+            release.notify_one();
+        });
+
+        assert_eq!(code, 0);
+        assert_eq!(finished.load(Ordering::SeqCst), 1);
+        assert!(pool.is_closed());
         Ok(())
     }
 

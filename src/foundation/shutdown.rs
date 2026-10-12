@@ -21,7 +21,7 @@ struct BackgroundWork {
     finished: Notify,
 }
 
-/// Keeps admitted background work in the server's graceful shutdown.
+/// Keeps admitted background work in the application's graceful shutdown.
 pub(crate) struct Background(Arc<BackgroundWork>);
 
 impl Drop for Background {

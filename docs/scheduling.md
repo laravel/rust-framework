@@ -240,4 +240,4 @@ Callbacks and external programs execute normally. In captured console tests, sch
 
 The scheduler does not provide overlap locks, single-server election, shared pause/interrupt controls, maintenance integration or a queue API. Run cron on one host and account for overlapping minute invocations yourself until cache-backed protections are available.
 
-There is deliberately no `run_in_background`, URL-ping or email-output API. For long-running work, dispatch a durable queued job from a scheduled callback once a queue integration is available. `task::background` and `event::dispatch_background` are best-effort in-process work, not durable queues; console runtimes exit without waiting for them.
+There is deliberately no `run_in_background`, URL-ping or email-output API. For long-running work, dispatch a durable queued job from a scheduled callback once a queue integration is available. `task::background` and `event::dispatch_background` are best-effort in-process work, not durable queues: `schedule:run` [waits for them](console.md#background-work) after its tasks finish, up to `SERVER_SHUTDOWN_TIMEOUT`, then cuts them off.

@@ -2,7 +2,7 @@
 //!
 //! Use [`join!`] or [`try_join!`] for concurrent work within the calling task,
 //! [`spawn`] for an independently scheduled task, and [`background`] for
-//! best-effort work managed by the server's shutdown lifecycle.
+//! best-effort work managed by the application's shutdown lifecycle.
 
 use std::panic::AssertUnwindSafe;
 
@@ -79,14 +79,15 @@ where
 ///
 /// Starts immediately with the caller's shared context and tracing span. A
 /// successful return means admission, not completion. The server waits for
-/// admitted work during graceful shutdown and cancels it at the deadline.
-/// This is not after-response deferral or a durable queue: there are no retries
-/// or guarantees after process exit. Console commands and custom runtimes do
-/// not wait for background work before exiting.
+/// admitted work during graceful shutdown, and [`Application::run`](crate::Application::run)
+/// once its console command finishes; both cancel it at the deadline. This is
+/// not after-response deferral or a durable queue: there are no retries or
+/// guarantees after process exit. Nested and test command invocations and
+/// custom runtimes do not wait for background work.
 ///
 /// # Errors
 ///
-/// Fails without a Tokio runtime or when server shutdown has begun.
+/// Fails without a Tokio runtime or when the application has begun to shut down.
 ///
 /// # Panics
 ///

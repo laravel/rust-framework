@@ -135,9 +135,9 @@ event::dispatch_background(order_placed)?;
 
 This schedules work immediately, without `.await`. Its result only indicates whether the work could be scheduled. It preserves the caller's context and tracing span. Listener errors and panics are reported through the application's exception handler; the first failure still skips later listeners.
 
-The server waits for admitted background events during graceful shutdown, up to its configured deadline, then cancels remaining work. New background dispatches are rejected once shutdown begins. A Tokio runtime is required.
+The server waits for admitted background events during graceful shutdown, up to its configured deadline, then cancels remaining work. [Console commands](console.md#background-work) wait the same way when they finish. New background dispatches are rejected once shutdown begins. A Tokio runtime is required.
 
-Background events run in the current process. They have no durable storage, retries or guarantee of completion if the process exits. Console commands and custom runtimes do not wait for background work before exiting; use awaited dispatch when completion is required.
+Background events run in the current process. They have no durable storage, retries or guarantee of completion if the process exits. Nested and test command invocations, and custom runtimes, do not wait for background work; use awaited dispatch when completion is required.
 
 ## Testing Events
 

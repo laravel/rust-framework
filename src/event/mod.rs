@@ -243,7 +243,8 @@ pub fn dispatch<E: Send + Sync + 'static>(event: E) -> impl Future<Output = Resu
 ///
 /// Keeps the caller's context and tracing span. Listener errors and panics are
 /// reported through the exception handler. Work is allowed to finish during
-/// server shutdown, then cancelled at its deadline. This is in-process work,
+/// server shutdown or after the process's console command, then cancelled at
+/// the deadline. This is in-process work,
 /// without durability, retries or guarantees after a process exits.
 ///
 /// # Errors

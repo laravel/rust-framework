@@ -804,7 +804,8 @@ Application serving closes database pools after requests and admitted background
 finish, within the existing shutdown grace period. At the deadline, unfinished work is
 cut off and pools stop accepting acquisitions, with up to one additional second to
 finish closing. `Application::run` also closes initialized pools when a console command
-ends; nested and test command invocations do not shut down the reusable application.
+ends, after its background work finishes or is cut off at the same deadline; nested and
+test command invocations do not shut down the reusable application.
 
 Shutdown includes reader and writer pools, ad-hoc connections, removed or replaced
 definitions and native pool clones. Initialized pools remain tracked until retired and
