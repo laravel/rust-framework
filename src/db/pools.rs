@@ -1,7 +1,8 @@
 use std::any::Any;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
+use futures_util::future::{BoxFuture, join_all};
 use sqlx::Pool;
 use sqlx::pool::{PoolConnection, PoolOptions};
 use tokio::sync::OnceCell;
@@ -15,6 +16,8 @@ use super::{Backend, Entry};
 trait ManagedPools: Any + Send + Sync {
     fn as_any(&self) -> &dyn Any;
     fn retire(&self);
+    fn close(&self) -> BoxFuture<'_, ()>;
+    fn drained(&self) -> bool;
 }
 
 impl<DB: Backend> ManagedPools for Vec<Pool<DB>> {
@@ -24,8 +27,72 @@ impl<DB: Backend> ManagedPools for Vec<Pool<DB>> {
 
     fn retire(&self) {
         for pool in self {
-            // Calling close retires the pool immediately without waiting for active transactions...
+            let closing = pool.is_closed();
+            // Initiate closure even if there is no runtime available to await the drain...
             drop(pool.close());
+            if !closing && let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                let pool = pool.clone();
+                runtime.spawn(async move { pool.close().await });
+            }
+        }
+    }
+
+    fn close(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {
+            join_all(self.iter().map(Pool::close)).await;
+        })
+    }
+
+    fn drained(&self) -> bool {
+        self.iter().all(|pool| pool.is_closed() && pool.size() == 0)
+    }
+}
+
+/// Own initialized pools independently of names and escaped native handles...
+#[derive(Default)]
+pub(super) struct Lifecycle(Mutex<Resources>);
+
+#[derive(Default)]
+struct Resources {
+    closed: bool,
+    pools: Vec<Arc<dyn ManagedPools>>,
+}
+
+impl Lifecycle {
+    fn register(&self, pools: &Arc<dyn ManagedPools>) -> Result<()> {
+        let accepted = {
+            let mut resources = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            if resources.closed {
+                false
+            } else {
+                resources.pools.retain(|pool| !pool.drained());
+                resources.pools.push(Arc::clone(pools));
+                true
+            }
+        };
+        if !accepted {
+            pools.retire();
+            return Err(sqlx::Error::PoolClosed.into());
+        }
+        Ok(())
+    }
+
+    fn is_closed(&self) -> bool {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).closed
+    }
+
+    pub(super) fn shutdown(&self) -> impl Future<Output = ()> + Send + use<> {
+        let pools = {
+            let mut resources = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            resources.closed = true;
+            resources.pools.clone()
+        };
+        // Close every pool before waiting for any lease; cancellation cannot reopen admission...
+        for pool in &pools {
+            pool.retire();
+        }
+        async move {
+            join_all(pools.iter().map(|pool| pool.close())).await;
         }
     }
 }
@@ -79,6 +146,9 @@ impl Default for Group {
 
 impl Group {
     async fn pools<DB: Backend>(&self, entry: &Entry, endpoint: Option<&Endpoint>) -> Result<&Vec<Pool<DB>>> {
+        if entry.lifecycle.is_closed() || self.retired.load(Ordering::Acquire) {
+            return Err(sqlx::Error::PoolClosed.into());
+        }
         let pools = self
             .pools
             .get_or_try_init(|| async {
@@ -123,12 +193,14 @@ impl Group {
                     })
                     .collect::<Result<Vec<_>>>()?;
 
-                Ok::<_, Error>(Arc::new(pools) as Arc<dyn ManagedPools>)
+                let pools = Arc::new(pools) as Arc<dyn ManagedPools>;
+                entry.lifecycle.register(&pools)?;
+                Ok::<_, Error>(pools)
             })
             .await?;
 
         // A concurrent disconnect must also retire a generation that was still initializing...
-        if self.retired.load(Ordering::Acquire) {
+        if self.retired.load(Ordering::Acquire) || entry.lifecycle.is_closed() {
             pools.retire();
             return Err(sqlx::Error::PoolClosed.into());
         }

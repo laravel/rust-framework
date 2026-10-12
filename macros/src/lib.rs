@@ -4,6 +4,7 @@
 
 mod command;
 mod database_enum;
+mod from_row;
 mod json;
 mod listener;
 mod query;
@@ -15,6 +16,14 @@ use std::path::{Path, PathBuf};
 use proc_macro::TokenStream;
 use quote::quote;
 use syn::{LitStr, parse_macro_input};
+
+/// Decode a named-field struct by column name. Use through `laravel::db::FromRow`.
+#[proc_macro_derive(FromRow, attributes(db))]
+pub fn from_row(input: TokenStream) -> TokenStream {
+    from_row::expand(parse_macro_input!(input as syn::DeriveInput))
+        .unwrap_or_else(|error| error.to_compile_error())
+        .into()
+}
 
 /// Opt a serializable type into direct JSON binding. Use through `laravel::db::Json`.
 #[proc_macro_derive(Json)]

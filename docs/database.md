@@ -189,6 +189,41 @@ column does not make the fetch fail. `try_get` accepts a name or zero-based `usi
 and `column_names` inspect metadata. `scalar` preserves the distinction between no row
 (`None`) and SQL NULL (`Some(None)` with an optional decoding type).
 
+To map rows directly into structs, derive `db::FromRow` and use `select_as` or
+`select_one_as` on a driver-neutral query:
+
+```rust
+use laravel::db;
+
+#[derive(Debug, db::FromRow)]
+struct User {
+    id: i64,
+    #[db(rename = "email_address")]
+    email: String,
+    nickname: Option<String>,
+}
+
+let id = 42;
+let user: Option<User> = db::query!(
+    "SELECT id, email_address, nickname FROM users WHERE id = {id}"
+).select_one_as().await?;
+
+let users = db::query!("SELECT id, email_address, nickname FROM users")
+    .select_as::<User>().await?;
+```
+
+Fields map by column name, not position; SQL aliases work too. Extra columns are
+ignored. Missing columns, incompatible values and integer overflow return errors.
+`Option<T>` accepts SQL NULL, not a missing column. Fields use the same codecs as
+`try_get`, including exact decimals, Jiff types, JSON and enums. No Serde derives are
+required for the row struct.
+
+These methods preserve managed read routing, bindings and transaction behavior.
+`cursor_as::<User>()` streams mapped rows and ends on the first query or mapping error.
+For custom mapping, implement `db::FromRow::from_row(&db::AnyRow)` yourself; it also
+works for a single row returned by `insert_returning()`. This is an owned row mapping
+interface, not an ORM. Native SQLx `query_as` uses SQLx's separate `FromRow` trait.
+
 `statement`/`insert` return native-backed completion metadata. `rows_affected()` returns
 the native count; `last_insert_id()?` returns `Option<i64>`. PostgreSQL returns `None`
 (use `RETURNING`); MySQL returns `None` for its zero/no-generated-ID sentinel and rejects
@@ -659,8 +694,27 @@ For an ad-hoc definition without registering a name, use `manager.connect_for::<
 | `manager.purge(name)` | Retain the definition but give future lookups a new identity and fresh pools. Old handles and transactions stay valid. |
 | `manager.remove_connection(name)` | Remove the definition from future lookups. Old handles and transactions stay valid. |
 | `connection.close().await` | Retire both pools without initializing them and wait for checked-out connections. All clones remain closed until disconnect/reconnect refreshes them. |
+| `manager.shutdown().await` | Permanently close all initialized pools owned by this manager and wait for checked-out connections. No handle can reopen them, including after disconnect/reconnect. Unused definitions stay unopened. |
 
 Disconnect/reconnect preserve scope-local modification and forced-read state; replacement/purge start a new identity with fresh state. These lifecycle methods affect shared application pools, so do not use them as per-request cleanup. Do not await `close` while holding a transaction or lease from the same connection: it waits for you to release it.
+
+Application serving closes database pools after requests and admitted background work
+finish, within the existing shutdown grace period. At the deadline, unfinished work is
+cut off and pools stop accepting acquisitions, with up to one additional second to
+finish closing. `Application::run` also closes initialized pools when a console command
+ends; nested and test command invocations do not shut down the reusable application.
+
+Shutdown includes reader and writer pools, ad-hoc connections, removed or replaced
+definitions and native pool clones. Initialized pools remain tracked until retired and
+drained or the manager's lifecycle ends, even if their logical handles are dropped.
+There is no automatic tenant-pool eviction. Use disconnect/close to retire pools you
+no longer need rather than generating unbounded one-off connection definitions.
+
+If you own the server/runtime, call `manager.shutdown()` after draining your work and
+bound the wait with your deadline. Closure begins when called, even if the returned
+future is dropped; checked-out transactions can still finish. SQLx cannot revoke a
+native lease held by your code, so release leases before awaiting shutdown. A raw
+connection detached from a pool is caller-owned and must be closed separately.
 
 `manager.set_default_connection(name)` changes the application-wide default. For request-specific tenancy, select an explicit name or use a scoped override instead; do not change the global default per request:
 
@@ -808,4 +862,4 @@ Native access supports SQLx's `query_as`, streaming, `raw_sql` and backend-speci
 
 Native queries also bypass transaction failure tracking. Propagate their errors out of the transaction helper; do not swallow native database errors and continue. SQL transaction-control statements, including through `query`, and native `Connection::begin` on `&mut *tx` bypass Omega's callback ownership: use Omega transactions/savepoints whenever after-commit behavior is required.
 
-Compile-time query macros are not required; applications choosing them must enable SQLx's macros feature and manage their schema/offline metadata themselves. Migration execution and coordinated framework shutdown of pools are not yet integrated; SQLx owns pool cleanup, and explicit `close` is available.
+Compile-time query macros are not required; applications choosing them must enable SQLx's macros feature and manage their schema/offline metadata themselves. Migration execution is not yet integrated. Application-owned pools participate in framework shutdown as described above; independently created SQLx pools remain your responsibility.

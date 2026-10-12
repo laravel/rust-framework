@@ -5,6 +5,7 @@ use crate::{Error, Result};
 
 use super::super::{Query, sqlx};
 use super::json::JsonArgument;
+use super::row::FromRow;
 use super::{AnyRow, Decode, Value, temporal};
 
 macro_rules! bind_unsigned {
@@ -144,6 +145,31 @@ impl<'c> AnyQuery<'c> {
         dispatch!(self, AnyQuery, query => query.select_one().await.map(|row| row.map(Into::into)))
     }
 
+    /// Fetch and map all rows using the same managed read routing as [`Self::select`].
+    ///
+    /// ```no_run
+    /// # async fn example(connection: laravel::db::AnyConnection) -> laravel::Result<()> {
+    /// #[derive(laravel::db::FromRow)]
+    /// struct User { id: i64, name: String }
+    /// let users = connection.query("SELECT id, name FROM users").select_as::<User>().await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    /// Returns query errors or the first row-mapping error.
+    pub async fn select_as<T: FromRow>(self) -> Result<Vec<T>> {
+        self.select().await?.iter().map(T::from_row).collect()
+    }
+
+    /// Fetch and map the first row, returning `None` when no rows match.
+    /// See [`Self::select_as`] for a derived mapping example.
+    ///
+    /// # Errors
+    /// Returns query or row-mapping errors.
+    pub async fn select_one_as<T: FromRow>(self) -> Result<Option<T>> {
+        self.select_one().await?.as_ref().map(T::from_row).transpose()
+    }
+
     /// Decode the first row's only column; nullable decoding distinguishes SQL NULL from no row.
     ///
     /// # Errors
@@ -266,6 +292,18 @@ impl<'c> AnyQuery<'c> {
     /// Stream native-backed rows, retaining the underlying managed cursor's lease and context.
     pub fn cursor(self) -> BoxStream<'c, Result<AnyRow>> {
         dispatch!(self, AnyQuery, query => query.cursor().map_ok(AnyRow::from).boxed())
+    }
+
+    /// Stream mapped rows with the managed cursor's lease and context.
+    /// The stream ends after its first query or decoding error.
+    /// See [`Self::select_as`] for a derived mapping example.
+    pub fn cursor_as<T: FromRow + Send + 'c>(self) -> BoxStream<'c, Result<T>> {
+        let mut cursor = self.cursor();
+        Box::pin(async_stream::try_stream! {
+            while let Some(row) = cursor.try_next().await? {
+                yield T::from_row(&row)?;
+            }
+        })
     }
 
     /// Await a callback sequentially for each streamed row; stop on the first query or callback error.

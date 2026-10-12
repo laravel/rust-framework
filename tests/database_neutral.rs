@@ -24,6 +24,7 @@ fn definition(url: impl Into<String>) -> ConnectionConfig {
 }
 
 async fn primitive_and_transaction_contract(connection: AnyConnection) -> laravel::Result<()> {
+    row_mapping_contract(&connection).await?;
     temporal_and_decimal_contract(&connection).await?;
     json_and_identifier_contract(&connection).await?;
     unsigned_contract(&connection).await?;
@@ -287,6 +288,97 @@ async fn primitive_and_transaction_contract(connection: AnyConnection) -> larave
     assert!(native_error.is::<db::sqlx::Error>());
     connection.close().await;
 
+    Ok(())
+}
+
+async fn row_mapping_contract(connection: &AnyConnection) -> laravel::Result<()> {
+    #[derive(Debug, PartialEq, db::FromRow)]
+    struct Record<T> {
+        id: T,
+        #[db(rename = "label")]
+        name: String,
+        note: Option<String>,
+        r#type: i64,
+    }
+    let expected = Record {
+        id: 17_i64,
+        name: "mapped".into(),
+        note: None,
+        r#type: 3,
+    };
+    let sql = "SELECT NULL AS note, 'mapped' AS label, 17 AS id, 3 AS type, 99 AS extra";
+    assert_eq!(connection.query(sql).select_as::<Record<i64>>().await?, [expected]);
+    let mut tx = connection.begin().await?;
+    let mapped = tx.query(sql).select_one_as::<Record<i64>>().await?.unwrap();
+    assert_eq!(mapped.id, 17);
+    assert_eq!(mapped.name, "mapped");
+    tx.rollback().await?;
+    assert!(
+        connection
+            .query("SELECT 1 AS id WHERE 1 = 0")
+            .select_as::<Record<i64>>()
+            .await?
+            .is_empty()
+    );
+    assert!(
+        connection
+            .query("SELECT 1 AS id WHERE 1 = 0")
+            .select_one_as::<Record<i64>>()
+            .await?
+            .is_none()
+    );
+    for sql in [
+        "SELECT 17 AS id, 'mapped' AS label, 3 AS type",
+        "SELECT NULL AS id, 'mapped' AS label, NULL AS note, 3 AS type",
+        "SELECT 256 AS id, 'mapped' AS label, NULL AS note, 3 AS type",
+    ] {
+        let error = connection
+            .query(db::sqlx::AssertSqlSafe(sql))
+            .select_one_as::<Record<u8>>()
+            .await
+            .unwrap_err();
+        assert!(error.is::<db::sqlx::Error>());
+    }
+    let mut cursor = connection.query(sql).cursor_as::<Record<i64>>();
+    assert_eq!(cursor.try_next().await?.unwrap().id, 17);
+    assert!(cursor.try_next().await?.is_none());
+    drop(cursor);
+
+    #[derive(Debug, db::FromRow)]
+    struct Byte {
+        id: u8,
+    }
+    let mut cursor = connection
+        .query("SELECT 256 AS id UNION ALL SELECT 1 AS id")
+        .cursor_as::<Byte>();
+    assert!(cursor.try_next().await.is_err());
+    assert!(cursor.try_next().await?.is_none());
+    drop(cursor);
+    assert_eq!(
+        connection
+            .query("SELECT 7 AS id")
+            .select_one_as::<Byte>()
+            .await?
+            .unwrap()
+            .id,
+        7
+    );
+
+    struct Manual(i64);
+    impl db::FromRow for Manual {
+        fn from_row(row: &db::AnyRow) -> laravel::Result<Self> {
+            Ok(Self(row.try_get("id")?))
+        }
+    }
+    assert_eq!(
+        connection
+            .query("SELECT 42 AS id")
+            .select_one_as::<Manual>()
+            .await?
+            .unwrap()
+            .0,
+        42
+    );
     Ok(())
 }
 
@@ -1067,6 +1159,24 @@ async fn temporal_and_decimal_contract(connection: &AnyConnection) -> laravel::R
     assert_eq!(row.try_get::<Option<Decimal>>("amount")?, Some(amount.clone()));
     assert!(row.try_get::<f64>("amount").is_err());
     assert!(row.try_get::<Date>("amount").is_err());
+    #[derive(db::FromRow)]
+    struct Temporal {
+        day: Date,
+        clock: Time,
+        local: DateTime,
+        instant: Timestamp,
+        amount: Decimal,
+    }
+    let mapped = connection
+        .query("SELECT * FROM neutral_temporal WHERE id = 1")
+        .select_one_as::<Temporal>()
+        .await?
+        .unwrap();
+    assert_eq!(mapped.day, day);
+    assert_eq!(mapped.clock, clock);
+    assert_eq!(mapped.local, local);
+    assert_eq!(mapped.instant, instant);
+    assert_eq!(mapped.amount, amount);
     let borrowed = Some(&amount);
     db::query!(
         connection,

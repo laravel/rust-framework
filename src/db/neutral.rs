@@ -50,7 +50,7 @@ pub use json::JsonElement;
 pub use query::{AnyQuery, AnyQueryResult, AnyResultSet};
 #[doc(hidden)]
 pub use row::{__DecodeSealed, __decode_enum};
-pub use row::{AnyRow, ColumnIndex, Decode};
+pub use row::{AnyRow, ColumnIndex, Decode, FromRow};
 pub use transaction::AnyTransaction;
 pub use value::Nullable;
 pub use value::Value;
@@ -301,6 +301,7 @@ impl DatabaseManager {
             config,
             self.base_path.clone(),
             Arc::clone(&self.diagnostics),
+            Arc::clone(&self.lifecycle),
         ))
     }
 }

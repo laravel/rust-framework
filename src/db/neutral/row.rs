@@ -14,6 +14,27 @@ use crate::{Error, Result};
 use super::super::{Json, Ulid, Uuid};
 use super::temporal;
 
+/// Map a driver-neutral row to an owned value without an ORM or Serde requirement.
+/// Deriving this trait maps named fields by column name; `#[db(rename = "column")]`
+/// overrides a field's name. Extra columns are ignored; missing columns still fail for `Option` fields.
+///
+/// ```
+/// use laravel::db;
+/// #[derive(db::FromRow)]
+/// struct User {
+///     id: i64,
+///     #[db(rename = "email_address")]
+///     email: String,
+/// }
+/// ```
+pub trait FromRow: Sized {
+    /// Decode this value from a row, returning missing-column or decoding errors.
+    ///
+    /// # Errors
+    /// Returns an error when a required column is missing or cannot be decoded.
+    fn from_row(row: &AnyRow) -> Result<Self>;
+}
+
 /// A native row decoded only when a column is requested.
 /// Unsupported native columns remain accessible by matching the driver's variant.
 #[derive(Debug)]

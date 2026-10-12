@@ -104,6 +104,72 @@ async fn defaults_restore_and_concurrent_branches_are_isolated() -> laravel::Res
 }
 
 #[tokio::test]
+async fn shutdown_closes_all_generations_and_native_handles_without_opening_unused_definitions() -> laravel::Result<()>
+{
+    let app = application();
+    let manager = app.resolve::<DatabaseManager>().await;
+    let original = manager.connection_for::<Sqlite>()?;
+    let retired = original.pool().await?;
+    let lease = retired.acquire().await?;
+    original.disconnect();
+    let replacement = original.pool().await?;
+    manager.purge("primary");
+    let purged = manager.connection_for::<Sqlite>()?.pool().await?;
+    manager.remove_connection("primary");
+    let native = manager
+        .connect_for::<Sqlite>(ConnectionConfig::new("sqlite::memory:"))?
+        .pool()
+        .await?;
+    let mut transaction = manager.named("reporting")?.begin().await?;
+    let reporting = manager.named_for::<Sqlite>("reporting")?.pool().await?;
+    let mut split = ConnectionConfig::new("sqlite::memory:");
+    split.read = Some(laravel::config::database::Endpoint {
+        url: Some("sqlite::memory:".into()),
+        ..Default::default()
+    });
+    manager.add_connection("split", split);
+    let reader = app
+        .scope(async { manager.named_for::<Sqlite>("split")?.read_pool().await })
+        .await?;
+    manager.add_connection("unused", ConnectionConfig::new("not a database URL"));
+
+    let mut closing = Box::pin(manager.shutdown());
+    for pool in [&retired, &replacement, &purged, &native, &reporting, &reader] {
+        assert!(pool.is_closed());
+        assert!(matches!(pool.acquire().await, Err(db::sqlx::Error::PoolClosed)));
+    }
+    assert!(
+        closing.as_mut().now_or_never().is_none(),
+        "outstanding leases delay completion"
+    );
+    drop(closing);
+    original.disconnect();
+    manager.reconnect("reporting")?;
+    manager.add_connection("late", ConnectionConfig::new("sqlite::memory:"));
+    for connection in [
+        original,
+        manager.named_for::<Sqlite>("reporting")?,
+        manager.named_for::<Sqlite>("late")?,
+    ] {
+        assert!(connection.pool().await.unwrap_err().is::<db::sqlx::Error>());
+    }
+
+    // Closing admission must not interrupt a transaction that already owns its connection...
+    assert_eq!(transaction.query("SELECT 42").scalar::<i64>().await?, Some(42));
+    transaction.commit().await?;
+    let mut waiting = Box::pin(manager.shutdown());
+    assert!(
+        waiting.as_mut().now_or_never().is_none(),
+        "a disconnected generation remains tracked"
+    );
+    drop(lease);
+    tokio::time::timeout(Duration::from_secs(5), waiting).await.unwrap();
+    assert!(retired.size() == 0 && reporting.size() == 0);
+    manager.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn context_snapshots_inherit_defaults_but_fresh_scopes_and_raw_tasks_do_not() -> laravel::Result<()> {
     let app = application();
     let manager = app.resolve::<DatabaseManager>().await;

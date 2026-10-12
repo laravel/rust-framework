@@ -42,7 +42,7 @@ use crate::foundation::ServiceProvider;
 use crate::{Error, Result};
 
 use self::diagnostics::Diagnostics;
-use self::pools::Pools;
+use self::pools::{Lifecycle, Pools};
 use self::routing::RoutingState;
 
 pub use self::backend::Backend;
@@ -71,7 +71,7 @@ pub use self::neutral::{__DecodeSealed, __decode_enum};
 ))]
 pub use self::neutral::{
     AnyConnection, AnyQuery, AnyQueryResult, AnyResultSet, AnyRow, AnyTransaction, ColumnIndex, Decode, Driver,
-    JsonElement, Value,
+    FromRow, JsonElement, Value,
 };
 pub use self::query::{Query, ResultSet};
 pub use self::transaction::Transaction;
@@ -101,6 +101,9 @@ pub use self::transaction::Transaction;
 /// enum Status { Active { id: i64 } }
 /// ```
 pub use laravel_omega_macros::Enum;
+/// Map named struct fields from database columns, with optional `#[db(rename = "column")]` attributes.
+/// Uses the driver-neutral codecs; missing columns and incompatible values return errors.
+pub use laravel_omega_macros::FromRow;
 /// Derive direct JSON binding for serializable application types.
 ///
 /// ```no_run
@@ -198,6 +201,7 @@ struct Entry {
     pools: Mutex<Arc<Pools>>,
     diagnostics: Arc<Diagnostics>,
     global_diagnostics: Arc<Diagnostics>,
+    lifecycle: Arc<Lifecycle>,
 }
 
 impl Entry {
@@ -206,6 +210,7 @@ impl Entry {
         config: ConnectionConfig,
         base_path: PathBuf,
         global_diagnostics: Arc<Diagnostics>,
+        lifecycle: Arc<Lifecycle>,
     ) -> Arc<Self> {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -217,6 +222,7 @@ impl Entry {
             pools: Mutex::new(Arc::new(Pools::default())),
             diagnostics: Arc::default(),
             global_diagnostics,
+            lifecycle,
         })
     }
 
@@ -247,6 +253,7 @@ pub struct DatabaseManager {
     base_path: PathBuf,
     registry: Mutex<Registry>,
     diagnostics: Arc<Diagnostics>,
+    lifecycle: Arc<Lifecycle>,
 }
 
 impl DatabaseManager {
@@ -255,6 +262,7 @@ impl DatabaseManager {
         let manager = Self {
             base_path: base_path.into(),
             diagnostics: Arc::default(),
+            lifecycle: Arc::default(),
             registry: Mutex::new(Registry {
                 default: config.default.clone(),
                 connections: BTreeMap::new(),
@@ -276,6 +284,7 @@ impl DatabaseManager {
             config,
             self.base_path.clone(),
             Arc::clone(&self.diagnostics),
+            Arc::clone(&self.lifecycle),
         );
         let old = self
             .registry
@@ -436,6 +445,7 @@ impl DatabaseManager {
             config,
             self.base_path.clone(),
             Arc::clone(&self.diagnostics),
+            Arc::clone(&self.lifecycle),
         ))
     }
 
@@ -467,6 +477,7 @@ impl DatabaseManager {
                     entry.config.clone(),
                     entry.base_path.clone(),
                     Arc::clone(&self.diagnostics),
+                    Arc::clone(&self.lifecycle),
                 );
                 std::mem::replace(entry, fresh)
             })
@@ -483,6 +494,22 @@ impl DatabaseManager {
             .connections
             .remove(name);
         drop(old);
+    }
+
+    /// Permanently close this manager's initialized pools and wait for checked-out connections.
+    /// Closure begins immediately, even if the returned future is dropped. Existing transactions may
+    /// finish, but no handle can acquire or reopen a pool afterward. Unused definitions stay unopened.
+    /// Includes ad-hoc connections, removed definitions, native pool clones and retired generations.
+    /// Do not await while retaining a lease yourself; custom runtimes should bound the wait.
+    ///
+    /// ```no_run
+    /// # async fn example(manager: &laravel::db::DatabaseManager) {
+    /// let closing = manager.shutdown();
+    /// let _ = tokio::time::timeout(std::time::Duration::from_secs(5), closing).await;
+    /// # }
+    /// ```
+    pub fn shutdown(&self) -> impl Future<Output = ()> + Send + use<> {
+        self.lifecycle.shutdown()
     }
 }
 

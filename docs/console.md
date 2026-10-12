@@ -667,6 +667,10 @@ INFO laravel::server: Stopped
 
 [Event streams](responses.md#event-streams), which may stay open indefinitely, end as the server begins to stop, and browsers reconnect to the new one. After `SERVER_SHUTDOWN_TIMEOUT` seconds, 20 by default, unfinished handlers return `503` and remaining response bodies are cut off. Keep this deadline below your process manager's termination grace period, so the application has time to stop itself.
 
+Initialized [database pools](database.md#laziness-and-dynamic-connections) close after requests and admitted background work finish, using the same grace period. At the deadline, pool admission closes and remaining work gets up to one additional second to release connections. A native lease held by application code cannot prevent the server from returning indefinitely. Unused database definitions are never opened for cleanup.
+
+`Application::run` also closes pools before its runtime exits after a console command, bounded by `server.shutdown_timeout`. Nested commands and captured command tests leave the application usable. When serving an extracted Axum router yourself, drain your work and call `DatabaseManager::shutdown()` with your own deadline.
+
 <a name="logging"></a>
 ## Logging
 

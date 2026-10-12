@@ -9,7 +9,7 @@ use std::sync::Arc;
 use super::Application;
 use crate::config::dotenv;
 use crate::console::Console;
-use crate::context::Context;
+use crate::context::{Context, Shared};
 use futures_util::{FutureExt, future::FusedFuture};
 
 impl Application {
@@ -47,7 +47,11 @@ impl Application {
         };
 
         let mut console = Console::terminal();
-        ExitCode::from(runtime.block_on(self.run_command(program, Ok(arguments), &mut console)))
+        ExitCode::from(runtime.block_on(async {
+            let code = self.run_command(program, Ok(arguments), &mut console).await;
+            finish_database(&self.shared).await;
+            code
+        }))
     }
 
     pub(crate) async fn run_command(
@@ -116,12 +120,18 @@ impl Application {
         address: impl tokio::net::ToSocketAddrs,
         console: &mut Console,
     ) -> std::io::Result<()> {
-        self.boot()
-            .await
-            .map_err(|error| std::io::Error::other(format!("The application failed to boot: {error}")))?;
+        let shared = Arc::clone(&self.shared);
+        let result = async {
+            self.boot()
+                .await
+                .map_err(|error| std::io::Error::other(format!("The application failed to boot: {error}")))?;
 
-        let listener = tokio::net::TcpListener::bind(address).await?;
-        self.serve_on(listener, console, shutdown_signal()).await
+            let listener = tokio::net::TcpListener::bind(address).await?;
+            self.serve_on(listener, console, shutdown_signal()).await
+        }
+        .await;
+        finish_database(&shared).await;
+        result
     }
 
     async fn serve_on(
@@ -166,6 +176,7 @@ impl Application {
                 let result = server.as_mut().await;
                 if result.is_err() { self.shared.shutdown.cut_off(); }
                 self.shared.shutdown.background_finished().await;
+                close_database(&self.shared).await;
                 result
             } => {
                 tracing::info!(target: "laravel::server", "Stopped");
@@ -176,15 +187,47 @@ impl Application {
 
                 // Connections outlive the server future; cut off requests before allowing connections to close...
                 self.shared.shutdown.cut_off();
+                let database = close_database(&self.shared);
                 let _ = tokio::time::timeout(CLOSING, async {
                     let connections = async {
                         if !server.is_terminated() { let _ = server.await; }
                     };
-                    let _ = tokio::join!(connections, self.shared.shutdown.background_finished());
+                    let _ = tokio::join!(connections, self.shared.shutdown.background_finished(), database);
                 }).await;
                 Ok(())
             }
         }
+    }
+}
+
+fn close_database(shared: &Shared) -> impl Future<Output = ()> + Send + use<> {
+    #[cfg(feature = "database")]
+    let closing = shared
+        .boot
+        .get()
+        .and_then(|services| services.service::<crate::db::DatabaseManager>())
+        .map(|manager| manager.shutdown());
+    #[cfg(not(feature = "database"))]
+    let _ = shared;
+    async move {
+        #[cfg(feature = "database")]
+        if let Some(closing) = closing {
+            closing.await;
+        }
+    }
+}
+
+async fn finish_database(shared: &Shared) {
+    // Serving already used the shutdown budget; command completion and startup errors have not...
+    if shared.shutdown.is_stopping() {
+        return;
+    }
+    shared.shutdown.begin();
+    if tokio::time::timeout(shared.config.server.shutdown_timeout, close_database(shared))
+        .await
+        .is_err()
+    {
+        tracing::warn!(target: "laravel::db", "Database shutdown deadline expired with connections still checked out");
     }
 }
 
@@ -246,6 +289,87 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
     use tokio::sync::Notify;
+
+    #[cfg(feature = "database-sqlite")]
+    #[tokio::test]
+    async fn server_drains_database_work_before_closing_pools_and_bounds_external_leases() -> crate::Result<()> {
+        use crate::config::database::ConnectionConfig;
+        use crate::db::{DatabaseManager, sqlx::Sqlite};
+
+        for held_lease in [false, true] {
+            let app = Application::configure()
+                .with_env(crate::config::Env::default())
+                .with_config(|config, _| {
+                    config.server.shutdown_timeout = Duration::from_millis(200);
+                    config
+                        .database
+                        .connections
+                        .insert("sqlite".into(), ConnectionConfig::new("sqlite::memory:"));
+                })
+                .create();
+            let manager = app.resolve::<DatabaseManager>().await;
+            let connection = manager.connection_for::<Sqlite>()?;
+            let pool = connection.pool().await?;
+            let lease = if held_lease { Some(pool.acquire().await?) } else { None };
+            let entered = Arc::new(Notify::new());
+            let release = Arc::new(Notify::new());
+            let finished = Arc::new(AtomicUsize::new(0));
+            app.scope({
+                let entered = Arc::clone(&entered);
+                let release = Arc::clone(&release);
+                let finished = Arc::clone(&finished);
+                async move {
+                    crate::task::background(async move {
+                        let mut tx = connection.begin().await?;
+                        entered.notify_one();
+                        release.notified().await;
+                        assert_eq!(tx.query("SELECT 42").scalar::<i64>().await?, Some(42));
+                        tx.commit().await?;
+                        assert_eq!(connection.query("SELECT 17").scalar::<i64>().await?, Some(17));
+                        finished.store(1, Ordering::SeqCst);
+                        Ok(())
+                    })
+                }
+            })
+            .await?;
+            tokio::time::timeout(Duration::from_secs(5), entered.notified())
+                .await
+                .unwrap();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+            let observer = app.clone();
+            let (stop, stopped) = tokio::sync::oneshot::channel();
+            let mut server = tokio::spawn(async move {
+                app.serve_on(listener, &mut Console::captured(), async {
+                    let _ = stopped.await;
+                })
+                .await
+            });
+            stop.send(()).unwrap();
+            tokio::time::timeout(Duration::from_secs(5), observer.shared.shutdown.begun())
+                .await
+                .unwrap();
+            assert!(
+                !pool.is_closed(),
+                "in-flight work may still acquire database connections"
+            );
+            release.notify_one();
+            let result = tokio::time::timeout(Duration::from_secs(4), &mut server).await;
+            if result.is_err() {
+                server.abort();
+            }
+            result
+                .expect("held native leases cannot hang server shutdown")
+                .unwrap()?;
+            assert_eq!(finished.load(Ordering::SeqCst), 1);
+            assert!(pool.is_closed());
+            drop(lease);
+            tokio::time::timeout(Duration::from_secs(5), manager.shutdown())
+                .await
+                .unwrap();
+            assert_eq!(pool.size(), 0);
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn an_idle_server_waits_for_background_work_then_enforces_its_deadline() {
