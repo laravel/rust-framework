@@ -17,6 +17,8 @@ use super::temporal;
 /// Map a driver-neutral row to an owned value without an ORM or Serde requirement.
 /// Deriving this trait maps named fields by column name; `#[db(rename = "column")]`
 /// overrides a field's name. Extra columns are ignored; missing columns still fail for `Option` fields.
+/// `#[db(json)]` deserializes a non-NULL JSON column into a field implementing
+/// `serde::de::DeserializeOwned`. Optional JSON fields accept JSON null, not SQL NULL.
 ///
 /// ```
 /// use laravel::db;
@@ -25,6 +27,8 @@ use super::temporal;
 ///     id: i64,
 ///     #[db(rename = "email_address")]
 ///     email: String,
+///     #[db(json)]
+///     roles: Vec<String>,
 /// }
 /// ```
 pub trait FromRow: Sized {

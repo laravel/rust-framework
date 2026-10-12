@@ -218,6 +218,27 @@ ignored. Missing columns, incompatible values and integer overflow return errors
 `try_get`, including exact decimals, Jiff types, JSON and enums. No Serde derives are
 required for the row struct.
 
+Use `#[db(json)]` to deserialize a JSON column directly into a field without a
+`db::Json` wrapper:
+
+```rust
+#[derive(db::FromRow)]
+struct User {
+    id: i64,
+    #[db(json)]
+    roles: Vec<String>,
+}
+
+let users = db::query!("SELECT id, roles FROM users").select_as::<User>().await?;
+```
+
+The field type must implement `serde::de::DeserializeOwned`; nested structs derive
+`serde::Deserialize`. Renaming composes with JSON decoding:
+`#[db(rename = "permissions", json)]`. Invalid JSON or a mismatched shape returns a
+decoding error. Like SQLx's `#[sqlx(json)]`, this expects a non-NULL SQL column:
+an `Option<T>` field accepts the JSON value `null`, not SQL NULL. For a nullable SQL
+column, keep using `Option<db::Json<T>>` without the attribute.
+
 These methods preserve managed read routing, bindings and transaction behavior.
 `cursor_as::<User>()` streams mapped rows and ends on the first query or mapping error.
 For custom mapping, implement `db::FromRow::from_row(&db::AnyRow)` yourself; it also

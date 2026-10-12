@@ -364,6 +364,52 @@ async fn row_mapping_contract(connection: &AnyConnection) -> laravel::Result<()>
         7
     );
 
+    #[derive(Debug, PartialEq, serde::Deserialize)]
+    struct Preference {
+        theme: String,
+    }
+    #[derive(Debug, db::FromRow)]
+    struct JsonRecord<T> {
+        #[db(rename = "permissions", json)]
+        roles: Vec<String>,
+        #[db(json)]
+        #[db(rename = "settings")]
+        preferences: T,
+    }
+    let roles = serde_json::json!(["admin", "editor"]);
+    let preferences = serde_json::json!([{"theme": "dark"}, {"theme": "light"}]);
+    let record = db::query!(connection, "SELECT {roles} AS permissions, {preferences} AS settings")
+        .select_one_as::<JsonRecord<Vec<Preference>>>()
+        .await?
+        .unwrap();
+    assert_eq!(record.roles, ["admin", "editor"]);
+    assert_eq!(
+        record.preferences,
+        [
+            Preference { theme: "dark".into() },
+            Preference { theme: "light".into() }
+        ]
+    );
+
+    let null = serde_json::Value::Null;
+    let record = db::query!(connection, "SELECT {roles} AS permissions, {null} AS settings")
+        .select_one_as::<JsonRecord<Option<Preference>>>()
+        .await?
+        .unwrap();
+    assert_eq!(record.preferences, None);
+    assert!(
+        db::query!(connection, "SELECT {roles} AS permissions, NULL AS settings")
+            .select_one_as::<JsonRecord<Option<Preference>>>()
+            .await
+            .is_err()
+    );
+    assert!(
+        db::query!(connection, "SELECT {roles} AS permissions, {preferences} AS settings")
+            .select_one_as::<JsonRecord<Preference>>()
+            .await
+            .is_err()
+    );
+
     struct Manual(i64);
     impl db::FromRow for Manual {
         fn from_row(row: &db::AnyRow) -> laravel::Result<Self> {
