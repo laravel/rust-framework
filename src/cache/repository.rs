@@ -3,12 +3,13 @@
 use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use jiff::ZonedArithmetic;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use super::events::{CacheFlushed, CacheHit, CacheMissed, KeyForgotten, KeyWritten};
 use super::lock::Lock;
 use super::store::ErasedStore;
 use crate::error::Result;
@@ -59,7 +60,7 @@ impl Repository {
     ///
     /// Fails when the store can't be read, or when the value can't be read as a `T`.
     pub async fn get<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
-        let Some(value) = self.store.get(&self.key(key)).await? else {
+        let Some(value) = self.read(key).await? else {
             return Ok(None);
         };
 
@@ -72,7 +73,7 @@ impl Repository {
     ///
     /// Fails when the store can't be read.
     pub async fn has(&self, key: &str) -> Result<bool> {
-        Ok(self.store.get(&self.key(key)).await?.is_some())
+        Ok(self.read(key).await?.is_some())
     }
 
     /// The values of several keys, in the order of `keys`: `None` for each key that's missing
@@ -92,11 +93,17 @@ impl Repository {
         &self,
         keys: impl IntoIterator<Item = impl AsRef<str>>,
     ) -> Result<Vec<Option<T>>> {
-        let keys: Vec<String> = keys.into_iter().map(|key| self.key(key.as_ref())).collect();
+        let keys: Vec<String> = keys.into_iter().map(|key| key.as_ref().to_owned()).collect();
+        let prefixed: Vec<String> = keys.iter().map(|key| self.key(key)).collect();
 
-        self.store
-            .many(&keys)
-            .await?
+        let started = Instant::now();
+        let values = self.store.many(&prefixed).await?;
+        let duration = started.elapsed();
+        for (key, value) in keys.iter().zip(&values) {
+            self.retrieved(key, value.as_deref(), duration).await?;
+        }
+
+        values
             .into_iter()
             .map(|value| Ok(value.map(|value| serde_json::from_str(&value)).transpose()?))
             .collect()
@@ -135,9 +142,17 @@ impl Repository {
             return Ok(());
         }
 
-        self.store
-            .put(&self.key(key), serde_json::to_string(&value)?, ttl)
-            .await
+        let value = serde_json::to_string(&value)?;
+        let announced = crate::event::observed::<KeyWritten>().then(|| value.clone());
+
+        let started = Instant::now();
+        self.store.put(&self.key(key), value, ttl).await?;
+
+        if let Some(value) = announced {
+            self.written(key, value, ttl, started.elapsed()).await?;
+        }
+
+        Ok(())
     }
 
     /// Store several values for `ttl`. A zero TTL removes the keys instead. The database store
@@ -162,7 +177,7 @@ impl Repository {
         let ttl = exact_duration(ttl);
         let values = values
             .into_iter()
-            .map(|(key, value)| Ok((self.key(key.as_ref()), serde_json::to_string(&value)?)))
+            .map(|(key, value)| Ok((key.as_ref().to_owned(), serde_json::to_string(&value)?)))
             .collect::<Result<Vec<_>>>()?;
 
         self.put_encoded(values, ttl).await
@@ -181,9 +196,17 @@ impl Repository {
             return Ok(false);
         }
 
-        self.store
-            .add(&self.key(key), serde_json::to_string(&value)?, ttl)
-            .await
+        let value = serde_json::to_string(&value)?;
+        let announced = crate::event::observed::<KeyWritten>().then(|| value.clone());
+
+        let started = Instant::now();
+        let added = self.store.add(&self.key(key), value, ttl).await?;
+
+        if let Some(value) = announced.filter(|_| added) {
+            self.written(key, value, ttl, started.elapsed()).await?;
+        }
+
+        Ok(added)
     }
 
     /// Add `by` to an integer value atomically, keeping its expiry, and return the result.
@@ -254,7 +277,18 @@ impl Repository {
     ///
     /// Fails when the store can't be written.
     pub async fn forget(&self, key: &str) -> Result<bool> {
-        self.store.forget(&self.key(key)).await
+        let started = Instant::now();
+        let removed = self.store.forget(&self.key(key)).await?;
+
+        let duration = started.elapsed();
+        crate::event::dispatch_observed(|| KeyForgotten {
+            store: self.name.to_string(),
+            key: key.to_owned(),
+            duration,
+        })
+        .await?;
+
+        Ok(removed)
     }
 
     /// Give a value that hasn't expired a new lifetime, `ttl` from now, without rewriting it,
@@ -360,9 +394,15 @@ impl Repository {
     {
         let (fresh, stale) = (exact_duration(fresh), exact_duration(stale));
         let keys = [self.key(key), self.key(&flexible_created_key(key))];
+        let started = Instant::now();
         let mut found = self.store.many(&keys).await?.into_iter();
+        let (value, created) = (found.next().flatten(), found.next().flatten());
 
-        if let (Some(Some(value)), Some(Some(created))) = (found.next(), found.next()) {
+        // The time it was computed is internal, so only the value's key is announced...
+        let value = value.filter(|_| created.is_some());
+        self.retrieved(key, value.as_deref(), started.elapsed()).await?;
+
+        if let (Some(value), Some(created)) = (value, created) {
             let value: T = serde_json::from_str(&value)?;
             let created: i64 = serde_json::from_str(&created)?;
             if milliseconds_now() < created.saturating_add(milliseconds(fresh)) {
@@ -397,7 +437,15 @@ impl Repository {
     ///
     /// Fails when the store can't be written.
     pub async fn flush(&self) -> Result<()> {
-        self.store.flush().await
+        let started = Instant::now();
+        self.store.flush().await?;
+
+        let duration = started.elapsed();
+        crate::event::dispatch_observed(|| CacheFlushed {
+            store: self.name.to_string(),
+            duration,
+        })
+        .await
     }
 
     /// A lock in this store, held for `ttl` once it's taken. Getting it does no I/O.
@@ -440,24 +488,91 @@ impl Repository {
         format!("{}{key}", self.prefix)
     }
 
+    /// Read a key's value, announcing the hit or miss.
+    async fn read(&self, key: &str) -> Result<Option<String>> {
+        let started = Instant::now();
+        let value = self.store.get(&self.key(key)).await?;
+        self.retrieved(key, value.as_deref(), started.elapsed()).await?;
+
+        Ok(value)
+    }
+
+    async fn retrieved(&self, key: &str, value: Option<&str>, duration: Duration) -> Result<()> {
+        match value {
+            Some(value) => {
+                crate::event::dispatch_observed(|| CacheHit {
+                    store: self.name.to_string(),
+                    key: key.to_owned(),
+                    value: value.to_owned(),
+                    duration,
+                })
+                .await
+            }
+            None => {
+                crate::event::dispatch_observed(|| CacheMissed {
+                    store: self.name.to_string(),
+                    key: key.to_owned(),
+                    duration,
+                })
+                .await
+            }
+        }
+    }
+
+    async fn written(&self, key: &str, value: String, ttl: Duration, duration: Duration) -> Result<()> {
+        crate::event::dispatch_observed(|| KeyWritten {
+            store: self.name.to_string(),
+            key: key.to_owned(),
+            value,
+            ttl,
+            duration,
+        })
+        .await
+    }
+
+    /// Store encoded values by their keys without the prefix, announcing each.
     async fn put_encoded(&self, values: Vec<(String, String)>, ttl: Duration) -> Result<()> {
         if ttl.is_zero() {
             for (key, _) in &values {
-                self.store.forget(key).await?;
+                self.forget(key).await?;
             }
             return Ok(());
         }
 
-        self.store.put_many(values, ttl).await
+        let announced = crate::event::observed::<KeyWritten>().then(|| values.clone());
+        let prefixed = values.into_iter().map(|(key, value)| (self.key(&key), value)).collect();
+
+        let started = Instant::now();
+        self.store.put_many(prefixed, ttl).await?;
+
+        let duration = started.elapsed();
+        for (key, value) in announced.into_iter().flatten() {
+            self.written(&key, value, ttl, duration).await?;
+        }
+
+        Ok(())
     }
 
+    /// Store a flexible value and when it was computed, announcing only the value.
     async fn put_flexible(&self, key: &str, value: String, stale: Duration) -> Result<()> {
-        let values = vec![
-            (self.key(key), value),
-            (self.key(&flexible_created_key(key)), milliseconds_now().to_string()),
-        ];
+        let created_key = self.key(&flexible_created_key(key));
+        if stale.is_zero() {
+            self.store.forget(&created_key).await?;
+            self.forget(key).await?;
+            return Ok(());
+        }
 
-        self.put_encoded(values, stale).await
+        let announced = crate::event::observed::<KeyWritten>().then(|| value.clone());
+        let values = vec![(self.key(key), value), (created_key, milliseconds_now().to_string())];
+
+        let started = Instant::now();
+        self.store.put_many(values, stale).await?;
+
+        if let Some(value) = announced {
+            self.written(key, value, stale, started.elapsed()).await?;
+        }
+
+        Ok(())
     }
 
     /// Recompute a stale flexible value, in the background inside the application...
@@ -477,7 +592,11 @@ impl Repository {
 
             lock.get(|| async {
                 // Another process may have refreshed the value since it was read...
-                if repository.get::<i64>(&flexible_created_key(&key)).await? != Some(created) {
+                let current = repository
+                    .store
+                    .get(&repository.key(&flexible_created_key(&key)))
+                    .await?;
+                if current.and_then(|current| current.parse::<i64>().ok()) != Some(created) {
                     return Ok(());
                 }
 

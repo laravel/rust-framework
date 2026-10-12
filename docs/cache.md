@@ -18,6 +18,7 @@
     - [Refreshing Locks](#refreshing-locks)
     - [The Database Lock Table](#the-database-lock-table)
 - [Values and Expiration](#values-and-expiration)
+- [Events](#events)
 - [Stores of Your Own](#stores-of-your-own)
 - [Clearing the Cache](#clearing-the-cache)
 - [Testing](#testing)
@@ -430,6 +431,35 @@ Lock names include the cache prefix. An expired lock's row stays until someone t
 Values are stored as JSON, so anything that implements `Serialize` can be cached, and read back as any type that implements `Deserialize`. A value that can't be read as the type you ask for is an error, not a miss: after you change a cached struct, flush the cache or change its keys when you deploy. `None` is cached like any other value, so `remember` doesn't run again for a callback that returned `None`.
 
 Expiration follows the application's clock, so [time travel](testing.md#time-travel) in tests expires values without waiting. Lifetimes are Jiff spans like `30.seconds()` or `1.day()`, or `Duration`s, anywhere the cache takes one, including locks; calendar units count from `laravel::now()` in UTC. A zero lifetime stores nothing: `put` removes the key, and `add` returns `false`. The `database` driver stores expiration in whole seconds, rounding a partial second up.
+
+<a name="events"></a>
+## Events
+
+The cache dispatches [events](events.md) as values are read, written and removed, for logging, metrics and debugging tools:
+
+| Event | Dispatched when |
+| --- | --- |
+| `CacheHit` | A key read with `get`, `has`, `many`, `pull`, `remember` or `flexible` has a value |
+| `CacheMissed` | A key read the same ways is missing or expired |
+| `KeyWritten` | `put`, `put_many`, `remember` or `flexible` stores a value, or `add` adds one |
+| `KeyForgotten` | `forget` or `pull` removes a key, or a zero lifetime does |
+| `CacheFlushed` | `flush` empties a store |
+
+They're in `laravel::cache::events`. Each carries the store's name, the key as you wrote it, without the cache prefix, and how long the store took. `CacheHit` and `KeyWritten` also carry the value as the JSON the store keeps, and `KeyWritten` its lifetime:
+
+```rust
+use laravel::cache::events::CacheMissed;
+use laravel::event::{Event, listener};
+
+#[listener]
+async fn log_miss(event: Event<CacheMissed>) {
+    tracing::info!(store = %event.store, key = %event.key, duration = ?event.duration, "cache miss");
+}
+```
+
+For `many` and `put_many`, each key's event carries the whole batch's duration. Counters, `touch`, locks and the keys `flexible` keeps for itself don't dispatch events.
+
+Events are built only when a listener or an [event fake](events.md#testing-events) would receive them, so the cache costs nothing extra without one. They're dispatched and awaited before the cache operation returns, so a listener's error becomes the operation's error, after the store has changed. Outside the application's context, such as a `Repository` used in a plain test, no events are dispatched.
 
 <a name="stores-of-your-own"></a>
 ## Stores of Your Own

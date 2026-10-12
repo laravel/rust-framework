@@ -28,6 +28,7 @@
     feature = "database-mysql"
 ))]
 mod database;
+pub mod events;
 mod lock;
 mod memory;
 mod repository;

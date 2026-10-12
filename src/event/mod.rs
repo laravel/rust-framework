@@ -171,6 +171,11 @@ impl Dispatcher {
         self
     }
 
+    /// Whether dispatching `E` would reach a listener or an active fake.
+    fn observes<E: 'static>(&self) -> bool {
+        self.listeners.contains_key(&TypeId::of::<E>()) || self.fakes.records::<E>()
+    }
+
     async fn run<E: Send + Sync + 'static>(&self, event: E) -> Result<()> {
         match self.fakes.intercept(event) {
             Ok(()) => Ok(()),
@@ -237,6 +242,28 @@ pub fn dispatch<E: Send + Sync + 'static>(event: E) -> impl Future<Output = Resu
             .unwrap_or_else(|| panic!("{} (called at {caller})", container::missing::<Dispatcher>()));
         dispatcher.run(event).await
     }
+}
+
+/// Whether dispatching `E` here would reach a listener or an active fake. False outside the application.
+pub(crate) fn observed<E: 'static>() -> bool {
+    Context::current()
+        .and_then(|context| context.services().and_then(container::inject::<Dispatcher>))
+        .is_some_and(|dispatcher| dispatcher.observes::<E>())
+}
+
+/// Dispatch an event built only when a listener or fake would receive it, for the framework's
+/// frequent events. Does nothing outside the application.
+pub(crate) async fn dispatch_observed<E: Send + Sync + 'static>(event: impl FnOnce() -> E) -> Result<()> {
+    let Some(dispatcher) =
+        Context::current().and_then(|context| context.services().and_then(container::inject::<Dispatcher>))
+    else {
+        return Ok(());
+    };
+    if !dispatcher.observes::<E>() {
+        return Ok(());
+    }
+
+    dispatcher.run(event()).await
 }
 
 /// Dispatch in a background task without waiting for listener completion.

@@ -246,6 +246,19 @@ impl fmt::Debug for EventFake {
 pub(super) struct Fakes(Mutex<Vec<Arc<Recording>>>);
 
 impl Fakes {
+    /// Whether the active fake records `E`.
+    pub(super) fn records<E: 'static>(&self) -> bool {
+        let recording = self.0.lock().unwrap_or_else(PoisonError::into_inner).last().cloned();
+
+        recording.is_some_and(|recording| {
+            let state = recording.0.lock().unwrap_or_else(PoisonError::into_inner);
+            state
+                .only
+                .as_ref()
+                .is_none_or(|types| types.contains(&TypeId::of::<E>()))
+        })
+    }
+
     pub(super) fn intercept<E: Send + Sync + 'static>(&self, event: E) -> Result<(), E> {
         let recording = self.0.lock().unwrap_or_else(PoisonError::into_inner).last().cloned();
         let Some(recording) = recording else {
