@@ -29,6 +29,7 @@ async fn primitive_and_transaction_contract(connection: AnyConnection) -> larave
     json_and_identifier_contract(&connection).await?;
     unsigned_contract(&connection).await?;
     insert_returning_contract(&connection).await?;
+    typed_returning_contract(&connection).await?;
     bulk_insert_contract(&connection).await?;
     validated_payment_contract(connection.configuration().clone()).await?;
     validated_contact_contract(connection.configuration().clone()).await?;
@@ -457,6 +458,169 @@ async fn row_mapping_contract(connection: &AnyConnection) -> laravel::Result<()>
             .unwrap()
             .0,
         42
+    );
+    Ok(())
+}
+
+async fn typed_returning_contract(connection: &AnyConnection) -> laravel::Result<()> {
+    #[derive(Debug, db::FromRow)]
+    struct Record {
+        id: i64,
+        #[db(rename = "label")]
+        name: String,
+        #[db(json)]
+        roles: Vec<String>,
+    }
+    let json_type = match connection.driver() {
+        Driver::Postgres => "JSONB",
+        Driver::MySql => "JSON",
+        Driver::Sqlite => "TEXT",
+    };
+    connection
+        .query(db::sqlx::AssertSqlSafe(format!(
+            "CREATE TEMPORARY TABLE neutral_returned (id INTEGER PRIMARY KEY, label VARCHAR(255), roles {json_type})"
+        )))
+        .statement()
+        .await?;
+    let roles = vec!["reader", "editor"];
+    let records = [(73_i64, "second"), (41, "first"), (99, "third")];
+    let returned = db::query!(
+        connection,
+        "INSERT INTO neutral_returned (id, label) VALUES {...records(0, 1)} RETURNING id, label"
+    )
+    .insert_returning_all()
+    .await?;
+    let mut ids = returned
+        .iter()
+        .map(|row| row.try_get::<i64>("id"))
+        .collect::<laravel::Result<Vec<_>>>()?;
+    ids.sort();
+    assert_eq!(ids, [41, 73, 99]);
+    let record = db::query!(
+        connection,
+        "INSERT INTO neutral_returned VALUES (123, 'fourth', {roles}) RETURNING id, label, roles"
+    )
+    .insert_returning_as::<Record>()
+    .await?
+    .unwrap();
+    assert_eq!((record.id, record.name.as_str()), (123, "fourth"));
+    assert_eq!(record.roles, ["reader", "editor"]);
+
+    connection.query("DELETE FROM neutral_returned").delete().await?;
+    let mut tx = connection.begin().await?;
+    let mut records = db::query!(
+        tx,
+        "INSERT INTO neutral_returned VALUES (41, 'first', {roles}), (73, 'second', {roles}) RETURNING id, label, roles"
+    )
+    .insert_returning_all_as::<Record>()
+    .await?;
+    records.sort_by_key(|row| row.id);
+    assert_eq!(
+        records
+            .iter()
+            .map(|row| (row.id, row.name.as_str()))
+            .collect::<Vec<_>>(),
+        [(41, "first"), (73, "second")]
+    );
+    assert_eq!(records[1].roles, ["reader", "editor"]);
+    tx.commit().await?;
+
+    if connection.driver() != Driver::MySql {
+        let mut records = connection
+            .query("UPDATE neutral_returned SET label = 'updated' RETURNING id, label, roles")
+            .update_returning_all_as::<Record>()
+            .await?;
+        records.sort_by_key(|row| row.id);
+        assert_eq!(
+            records
+                .iter()
+                .map(|row| (row.id, row.name.as_str()))
+                .collect::<Vec<_>>(),
+            [(41, "updated"), (73, "updated")]
+        );
+        let record = connection
+            .query("UPDATE neutral_returned SET label = 'one' WHERE id = 41 RETURNING id, label, roles")
+            .update_returning_as::<Record>()
+            .await?
+            .unwrap();
+        assert_eq!((record.id, record.name.as_str()), (41, "one"));
+        assert!(
+            connection
+                .query("UPDATE neutral_returned SET label = 'missing' WHERE id = 0 RETURNING id, label, roles")
+                .update_returning_as::<Record>()
+                .await?
+                .is_none()
+        );
+
+        let result = connection
+            .transaction(|tx| {
+                Box::pin(async move {
+                    tx.query("UPDATE neutral_returned SET label = 'rollback' RETURNING label AS id, label, roles")
+                        .update_returning_all_as::<Record>()
+                        .await
+                })
+            })
+            .await;
+        assert!(result.is_err());
+        assert_eq!(
+            connection
+                .query("SELECT label FROM neutral_returned WHERE id = 41")
+                .scalar::<String>()
+                .await?
+                .as_deref(),
+            Some("one")
+        );
+    } else {
+        assert!(
+            connection
+                .query("UPDATE neutral_returned SET label = 'unsupported' RETURNING id, label, roles")
+                .update_returning_as::<Record>()
+                .await
+                .is_err()
+        );
+    }
+
+    let mut tx = connection.begin().await?;
+    let mut removed = tx
+        .query("DELETE FROM neutral_returned RETURNING id, label, roles")
+        .delete_returning_all_as::<Record>()
+        .await?;
+    removed.sort_by_key(|row| row.id);
+    assert_eq!(removed.iter().map(|row| row.id).collect::<Vec<_>>(), [41, 73]);
+    tx.rollback().await?;
+    assert_eq!(
+        connection
+            .query("SELECT COUNT(*) FROM neutral_returned")
+            .scalar::<i64>()
+            .await?,
+        Some(2)
+    );
+    assert!(
+        connection
+            .query("DELETE FROM neutral_returned WHERE id = 0 RETURNING id, label, roles")
+            .delete_returning_as::<Record>()
+            .await?
+            .is_none()
+    );
+    let removed = connection
+        .query("DELETE FROM neutral_returned RETURNING id, label, roles")
+        .delete_returning_as::<Record>()
+        .await?
+        .unwrap();
+    assert!([41, 73].contains(&removed.id));
+    assert_eq!(
+        connection
+            .query("SELECT COUNT(*) FROM neutral_returned")
+            .scalar::<i64>()
+            .await?,
+        Some(0)
+    );
+    assert!(
+        connection
+            .query("DELETE FROM neutral_returned RETURNING id, label, roles")
+            .delete_returning_all_as::<Record>()
+            .await?
+            .is_empty()
     );
     Ok(())
 }

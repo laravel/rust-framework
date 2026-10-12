@@ -591,6 +591,74 @@ async fn returning_inserts_use_the_writer_and_activate_sticky_reads() -> laravel
                 .is_err()
         );
         assert!(connection.has_modified_records());
+        #[derive(Debug, db::FromRow)]
+        struct Record {
+            id: i64,
+            value: i64,
+        }
+        connection.set_record_modification_state(false);
+        let updated = connection
+            .query("UPDATE records SET value = 91 WHERE id = 3 RETURNING id, value")
+            .update_returning_as::<Record>()
+            .await?
+            .unwrap();
+        assert_eq!((updated.id, updated.value), (3, 91));
+        assert!(connection.has_modified_records());
+        connection.set_record_modification_state(false);
+        assert!(
+            connection
+                .query("UPDATE records SET value = 99 WHERE id = 999 RETURNING id, value")
+                .update_returning_all_as::<Record>()
+                .await?
+                .is_empty()
+        );
+        assert!(!connection.has_modified_records());
+        assert!(
+            connection
+                .query("DELETE FROM records WHERE id = 999 RETURNING id, value")
+                .delete_returning_as::<Record>()
+                .await?
+                .is_none()
+        );
+        assert!(!connection.has_modified_records());
+        assert!(
+            connection
+                .query("UPDATE records SET value = 92 WHERE id = 3")
+                .update_returning_all()
+                .await?
+                .is_empty()
+        );
+        assert!(
+            connection.has_modified_records(),
+            "native affected rows count even without returned rows"
+        );
+        connection.set_record_modification_state(false);
+        assert!(
+            connection
+                .query("UPDATE records SET value = 93 WHERE id = 3 RETURNING id")
+                .update_returning_as::<Record>()
+                .await
+                .is_err()
+        );
+        assert!(
+            connection.has_modified_records(),
+            "decoding failure must not undo write bookkeeping"
+        );
+        assert_eq!(
+            connection
+                .query("SELECT value FROM records WHERE id = 3")
+                .scalar::<i64>()
+                .await?,
+            Some(93)
+        );
+        connection.set_record_modification_state(false);
+        let removed = connection
+            .query("DELETE FROM records WHERE id = 3 RETURNING id, value")
+            .delete_returning_as::<Record>()
+            .await?
+            .unwrap();
+        assert_eq!((removed.id, removed.value), (3, 93));
+        assert!(connection.has_modified_records());
         Ok::<_, laravel::Error>(())
     })
     .await

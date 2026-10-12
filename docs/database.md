@@ -119,7 +119,7 @@ let row = connection.query("INSERT INTO users (name) VALUES ($1) RETURNING id")
 connection.set_record_modification_state(true);
 ```
 
-Use locking reads through a transaction for a lock that survives the query. A `select` terminal never marks modified, even for `RETURNING`; explicitly set state when a native or row-returning write should enable sticky reads.
+Use locking reads through a transaction for a lock that survives the query. A `select` terminal never marks modified, even for `RETURNING`; prefer the managed returning-write methods below, or explicitly set state when using native or select-based writes.
 
 For a scope-wide override on that logical connection:
 
@@ -298,10 +298,62 @@ instead uses native auto-increment metadata with ordinary INSERT SQL **without `
 it returns `None` for the no-generated-ID sentinel and rejects IDs above `i64::MAX`.
 `insert_returning()` requires backend support for returning rows (standard MySQL has none;
 MariaDB supports INSERT RETURNING). SQL is never rewritten or schema-inferred.
-These helpers return only the first row/ID, not every ID from a bulk insert. MySQL upserts,
+These two helpers return only the first row/ID; use the all-row methods below for bulk inserts. MySQL upserts,
 ignored inserts and explicit IDs retain native metadata semantics; they are not portable
 primary-key lookup mechanisms. SQLite uses returned rows here, not potentially stale rowid
 metadata. `ON CONFLICT DO NOTHING RETURNING id` therefore returns `None` when no row is inserted.
+
+### Typed and bulk returning writes
+
+Driver-neutral queries map returned rows through the same `db::FromRow` derive as
+`select_as`, including renamed, JSON and nullable fields:
+
+```rust
+#[derive(db::FromRow)]
+struct User { id: i64, name: String }
+
+let name = "Taylor";
+let user: Option<User> = db::query!(
+    "INSERT INTO users (name) VALUES ({name}) RETURNING id, name"
+).insert_returning_as().await?;
+
+let id = 42;
+let user = db::query!(
+    "UPDATE users SET name = {name} WHERE id = {id} RETURNING id, name"
+).update_returning_as::<User>().await?;
+
+let removed = db::query!("DELETE FROM users WHERE id = {id} RETURNING id, name")
+    .delete_returning_as::<User>().await?;
+
+let users = [("Taylor",), ("Jess",)];
+let inserted = db::query!("INSERT INTO users (name) VALUES {...users(0)} RETURNING id, name")
+    .insert_returning_all_as::<User>().await?;
+```
+
+| Operation | First mapped row | All mapped rows |
+| --- | --- | --- |
+| Insert | `insert_returning_as::<T>()` | `insert_returning_all_as::<T>()` |
+| Update | `update_returning_as::<T>()` | `update_returning_all_as::<T>()` |
+| Delete | `delete_returning_as::<T>()` | `delete_returning_all_as::<T>()` |
+
+The first-row methods return `Option<T>`; the all-row methods return `Vec<T>`.
+Without `_as`, the same methods return native/neutral rows and work on both typed
+and neutral connections and transactions. No rows means `None` or an empty vector.
+First-row methods consume the complete execution but retain only one returned row;
+they do not limit how many records the SQL changes. Returned order is database-defined.
+
+Every operation uses the writer. Insert bookkeeping marks before execution; updates
+and deletes mark after success when native affected-row metadata is positive, even
+if the SQL returns no rows. Mapping happens after execution and bookkeeping; a mapping
+error does **not** undo the write. Use a transaction helper and propagate the error
+when decoding failure must roll back the operation.
+
+Supply the SQL explicitly: PostgreSQL and SQLite support INSERT/UPDATE/DELETE
+RETURNING. MariaDB supports INSERT/DELETE RETURNING on suitable versions, but not
+UPDATE RETURNING; standard MySQL does not support these RETURNING clauses. Unsupported
+syntax produces a database error—there is no emulated follow-up SELECT or SQL rewriting.
+Without a returning clause, the write still executes but there may be no rows to map.
+These methods do not change `insert_returning_id()`'s MySQL auto-increment behavior.
 
 Neutral queries support the same writer overrides, explicit lost-connection replay,
 result sets, `cursor` and sequential `each`. Neutral transactions support `begin`,

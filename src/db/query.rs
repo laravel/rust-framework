@@ -367,10 +367,75 @@ where
     /// # Errors
     /// Fails on acquisition, binding or execution errors, including unsupported SQL syntax.
     pub async fn insert_returning(self) -> Result<Option<DB::Row>> {
-        self.run(false, Modification::Before, |connection, query| {
-            Box::pin(query.fetch_optional(connection))
+        Ok(self.returning(true, 1).await?.into_iter().next())
+    }
+
+    /// Execute an insert and collect every returned row. Supply `RETURNING` explicitly.
+    /// Routing and modification bookkeeping match [`Self::insert_returning`].
+    ///
+    /// # Errors
+    /// Fails on acquisition, binding or execution errors, including unsupported SQL syntax.
+    pub async fn insert_returning_all(self) -> Result<Vec<DB::Row>> {
+        self.returning(true, usize::MAX).await
+    }
+
+    /// Execute an update on the writer and return its first row, or `None`.
+    /// Supply `RETURNING` explicitly. Only positive native affected rows mark modified.
+    /// All results are consumed before returning; additional rows are discarded.
+    ///
+    /// # Errors
+    /// Fails on acquisition, binding or execution errors, including unsupported SQL syntax.
+    pub async fn update_returning(self) -> Result<Option<DB::Row>> {
+        Ok(self.returning(false, 1).await?.into_iter().next())
+    }
+
+    /// Execute an update and collect every returned row, with [`Self::update_returning`] bookkeeping.
+    ///
+    /// # Errors
+    /// Fails on acquisition, binding or execution errors, including unsupported SQL syntax.
+    pub async fn update_returning_all(self) -> Result<Vec<DB::Row>> {
+        self.returning(false, usize::MAX).await
+    }
+
+    /// Execute a delete and return its first row, with [`Self::update_returning`] bookkeeping.
+    ///
+    /// # Errors
+    /// Fails on acquisition, binding or execution errors, including unsupported SQL syntax.
+    pub async fn delete_returning(self) -> Result<Option<DB::Row>> {
+        self.update_returning().await
+    }
+
+    /// Execute a delete and collect every returned row, with [`Self::update_returning`] bookkeeping.
+    ///
+    /// # Errors
+    /// Fails on acquisition, binding or execution errors, including unsupported SQL syntax.
+    pub async fn delete_returning_all(self) -> Result<Vec<DB::Row>> {
+        self.update_returning_all().await
+    }
+
+    async fn returning(self, insert: bool, limit: usize) -> Result<Vec<DB::Row>> {
+        let modification = if insert {
+            Modification::Before
+        } else {
+            Modification::After(|(_, modified)| *modified)
+        };
+        self.run(false, modification, move |connection, query| {
+            Box::pin(async move {
+                let mut stream = connection.fetch_many(query);
+                let mut rows = Vec::new();
+                let mut modified = false;
+                while let Some(result) = stream.try_next().await? {
+                    match result {
+                        Either::Left(result) => modified |= DB::rows_affected(&result) > 0,
+                        Either::Right(row) if rows.len() < limit => rows.push(row),
+                        Either::Right(_) => {}
+                    }
+                }
+                Ok((rows, modified))
+            })
         })
         .await
+        .map(|(rows, _)| rows)
     }
 
     /// Execute an insert on the writer and return its first generated integer ID.

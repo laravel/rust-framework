@@ -223,6 +223,111 @@ impl<'c> AnyQuery<'c> {
         dispatch!(self, AnyQuery, query => query.insert_returning().await.map(|row| row.map(Into::into)))
     }
 
+    /// Execute an insert and collect all returned rows, with [`Self::insert`] bookkeeping.
+    /// Supply `RETURNING` explicitly on a backend that supports it.
+    ///
+    /// # Errors
+    /// Returns acquisition, binding or SQL execution errors.
+    pub async fn insert_returning_all(self) -> Result<Vec<AnyRow>> {
+        dispatch!(self, AnyQuery, query => query.insert_returning_all().await.map(|rows| rows.into_iter().map(Into::into).collect()))
+    }
+
+    /// Execute an insert and map its first returned row, or `None`.
+    /// Mapping happens after execution; use a transaction to roll back on mapping failure.
+    ///
+    /// ```no_run
+    /// # async fn example() -> laravel::Result<()> {
+    /// use laravel::db;
+    /// #[derive(db::FromRow)]
+    /// struct User { id: i64, name: String }
+    /// let name = "Taylor";
+    /// let user = db::query!("INSERT INTO users (name) VALUES ({name}) RETURNING id, name")
+    ///     .insert_returning_as::<User>().await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    /// Returns execution or row-mapping errors; backend support is required.
+    pub async fn insert_returning_as<T: FromRow>(self) -> Result<Option<T>> {
+        self.insert_returning().await?.as_ref().map(T::from_row).transpose()
+    }
+
+    /// Execute an insert and map every returned row. See [`Self::insert_returning_as`].
+    ///
+    /// # Errors
+    /// Returns execution errors or the first mapping error, after the write executes.
+    pub async fn insert_returning_all_as<T: FromRow>(self) -> Result<Vec<T>> {
+        self.insert_returning_all().await?.iter().map(T::from_row).collect()
+    }
+
+    /// Execute an update on the writer and return its first row, or `None`.
+    /// Supply `RETURNING` explicitly; only positive native affected rows mark modified.
+    /// All results are consumed before returning; additional rows are discarded.
+    ///
+    /// # Errors
+    /// Returns acquisition, binding or SQL execution errors, including unsupported syntax.
+    pub async fn update_returning(self) -> Result<Option<AnyRow>> {
+        dispatch!(self, AnyQuery, query => query.update_returning().await.map(|row| row.map(Into::into)))
+    }
+
+    /// Execute an update and collect every returned row. See [`Self::update_returning`].
+    ///
+    /// # Errors
+    /// Returns acquisition, binding or SQL execution errors.
+    pub async fn update_returning_all(self) -> Result<Vec<AnyRow>> {
+        dispatch!(self, AnyQuery, query => query.update_returning_all().await.map(|rows| rows.into_iter().map(Into::into).collect()))
+    }
+
+    /// Execute an update and map its first returned row, or `None`.
+    /// See [`Self::insert_returning_as`] for mapping and [`Self::update_returning`] for bookkeeping.
+    ///
+    /// # Errors
+    /// Returns execution or mapping errors; mapping failure does not undo the write.
+    pub async fn update_returning_as<T: FromRow>(self) -> Result<Option<T>> {
+        self.update_returning().await?.as_ref().map(T::from_row).transpose()
+    }
+
+    /// Execute an update and map every returned row. See [`Self::update_returning_as`].
+    ///
+    /// # Errors
+    /// Returns execution errors or the first mapping error, after the write executes.
+    pub async fn update_returning_all_as<T: FromRow>(self) -> Result<Vec<T>> {
+        self.update_returning_all().await?.iter().map(T::from_row).collect()
+    }
+
+    /// Execute a delete and return its first row, with [`Self::update_returning`] bookkeeping.
+    ///
+    /// # Errors
+    /// Returns acquisition, binding or SQL execution errors, including unsupported syntax.
+    pub async fn delete_returning(self) -> Result<Option<AnyRow>> {
+        dispatch!(self, AnyQuery, query => query.delete_returning().await.map(|row| row.map(Into::into)))
+    }
+
+    /// Execute a delete and collect every returned row, with [`Self::update_returning`] bookkeeping.
+    ///
+    /// # Errors
+    /// Returns acquisition, binding or SQL execution errors.
+    pub async fn delete_returning_all(self) -> Result<Vec<AnyRow>> {
+        dispatch!(self, AnyQuery, query => query.delete_returning_all().await.map(|rows| rows.into_iter().map(Into::into).collect()))
+    }
+
+    /// Execute a delete and map its first returned row, or `None`.
+    /// See [`Self::insert_returning_as`] for mapping and [`Self::update_returning`] for bookkeeping.
+    ///
+    /// # Errors
+    /// Returns execution or mapping errors; mapping failure does not undo the write.
+    pub async fn delete_returning_as<T: FromRow>(self) -> Result<Option<T>> {
+        self.delete_returning().await?.as_ref().map(T::from_row).transpose()
+    }
+
+    /// Execute a delete and map every returned row. See [`Self::delete_returning_as`].
+    ///
+    /// # Errors
+    /// Returns execution errors or the first mapping error, after the write executes.
+    pub async fn delete_returning_all_as<T: FromRow>(self) -> Result<Vec<T>> {
+        self.delete_returning_all().await?.iter().map(T::from_row).collect()
+    }
+
     /// Execute an insert on the writer and return its first generated integer ID.
     /// PostgreSQL/SQLite require `RETURNING` with one integer column; MySQL uses native
     /// auto-increment metadata without `RETURNING`. No SQL rewriting is performed.
