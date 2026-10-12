@@ -63,6 +63,7 @@ pub struct Error {
     headers: Option<Box<HeaderMap>>,
     /// `None` for panics, whose message says where they happened.
     location: Option<&'static Location<'static>>,
+    pub(crate) trace: Option<Arc<backtrace::Backtrace>>,
 }
 
 impl Error {
@@ -95,6 +96,10 @@ impl Error {
             status: None,
             headers: None,
             location: Some(Location::caller()),
+            // Capture before the caller unwinds; resolve symbols only when rendering a debug page...
+            trace: crate::context::Context::current()
+                .filter(|context| context.config().app.debug)
+                .map(|_| Arc::new(backtrace::Backtrace::new_unresolved())),
         }
     }
 
@@ -217,6 +222,7 @@ impl Error {
     /// An error with no location of its own.
     pub(crate) fn without_location(mut self) -> Self {
         self.location = None;
+        self.trace = None;
 
         self
     }

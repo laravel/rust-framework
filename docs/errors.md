@@ -64,7 +64,7 @@ let license = tokio::fs::read_to_string(path)
 
 The context becomes the error's message, and the original error is listed as its cause, in your logs and on the [debug page](#debug-mode). Context never hides an error's type: an `io::Error` with context is still an `io::Error` to [`status`](#errors-with-their-own-status), [`report`](#reporting-errors) and `is`.
 
-When backtraces are enabled, with the `RUST_BACKTRACE=1` environment variable, the debug page shows where each error was created.
+Debug pages automatically attempt to find an application source frame; no `RUST_BACKTRACE` setting is needed. `RUST_BACKTRACE=1` separately enables the original error's backtrace through `Error::backtrace()`.
 
 <a name="errors-with-their-own-status"></a>
 ### Errors With Their Own Status
@@ -228,7 +228,9 @@ With `APP_DEBUG=true`, failures render a detailed page instead: the error, its t
 
 The built-in debug page ports Laravel Classic's exception-page layout, adapting to narrow screens and the system's light or dark appearance. Its compiled styles and Rust syntax-highlighting script are bundled in the framework and inlined in the response, so it needs neither your application's asset build nor external requests. Highlighting uses Shiki with light and dark themes; if scripts are blocked, the numbered source and failing-line highlight remain readable without syntax coloring.
 
-The **Caller location** inspector shows the recorded file and line, with the failing line highlighted in a source excerpt when the file is available. Relative caller paths resolve against `config.app.base_path`. Template failures also show the template's source. These are source locations, not a reconstructed stack trace; compiled deployments without source files still show the location with a “Source unavailable” message. Full stack-frame and database-query inspectors are not included yet.
+The **Application frame** inspector selects the first readable application source frame from a native backtrace captured when an error is converted into an Omega error within a debug-enabled application context. It skips files outside `config.app.base_path`, the framework's source, and the base path's `vendor` and `target` directories. Capture happens only in debug mode, and symbol resolution is deferred until HTML rendering. The heading above the inspector and JSON responses retain the original error-conversion location.
+
+Native traces describe the current thread's stack, not a reconstructed async task history: spawned tasks cannot recover their spawning caller, and optimized builds or missing debug symbols can limit available frames. When no suitable frame is found, the **Caller location** inspector shows the recorded conversion location instead. Relative caller paths resolve against `config.app.base_path`; missing source files show “Source unavailable”. Template failures also show the template's source. Full stack-frame and database-query inspectors are not included yet.
 
 > [!WARNING]
 > Never enable debug mode in production. The details it shows are for you, not your users.

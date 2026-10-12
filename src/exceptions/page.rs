@@ -1,7 +1,7 @@
 //! HTML error pages with production and debug layouts.
 
 use std::fmt::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use http::StatusCode;
 
@@ -29,7 +29,15 @@ pub(super) fn debug(error: &Error, status: StatusCode, request: &Request) -> Str
         .unwrap_or_default();
     let mut diagnostics = String::new();
 
-    if let Some(location) = error.location() {
+    if let Some((path, line)) = application_frame(error, &config.app.base_path) {
+        diagnostics.push_str(&source_panel(
+            "Application frame",
+            &config.app.base_path.join(&path),
+            &path.display().to_string(),
+            Some(line as usize),
+            "rust",
+        ));
+    } else if let Some(location) = error.location() {
         // Resolve relative tracked-caller paths against the configured base path, not the working directory...
         diagnostics.push_str(&source_panel(
             "Caller location",
@@ -99,6 +107,36 @@ pub(super) fn debug(error: &Error, status: StatusCode, request: &Request) -> Str
         diagnostics = diagnostics,
         context = context,
     )
+}
+
+fn application_frame(error: &Error, base_path: &Path) -> Option<(PathBuf, u32)> {
+    let base = base_path.canonicalize().ok()?;
+    let framework = Path::new(env!("CARGO_MANIFEST_DIR")).join("src").canonicalize().ok();
+    let mut trace = error.trace.as_deref()?.clone();
+    trace.resolve();
+
+    for symbol in trace.frames().iter().flat_map(|frame| frame.symbols()) {
+        let (Some(file), Some(line)) = (symbol.filename(), symbol.lineno()) else {
+            continue;
+        };
+        let Ok(path) = base.join(file).canonicalize() else {
+            continue;
+        };
+        let Ok(relative) = path.strip_prefix(&base) else {
+            continue;
+        };
+        if relative.starts_with("vendor")
+            || relative.starts_with("target")
+            || framework.as_ref().is_some_and(|framework| path.starts_with(framework))
+        {
+            continue;
+        }
+        if std::fs::read_to_string(&path).is_ok_and(|source| line > 0 && line as usize <= source.lines().count()) {
+            return Some((relative.to_path_buf(), line));
+        }
+    }
+
+    None
 }
 
 fn source_panel(title: &str, path: &Path, display_path: &str, line: Option<usize>, language: &str) -> String {

@@ -49,6 +49,7 @@ aes-gcm = "0.11"
 anyhow = "1"
 async-stream = { version = "0.3", optional = true }
 axum = { version = "0.8", features = ["original-uri", "matched-path"] }
+backtrace = "0.3"
 base64 = "0.23"
 bigdecimal = { version = "0.4", default-features = false, features = ["std", "serde"] }
 bytes = "1"

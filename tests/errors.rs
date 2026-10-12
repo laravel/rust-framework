@@ -464,6 +464,39 @@ async fn debug_pages_highlight_the_callers_source_from_the_app_base_path() {
         .assert_see("Source unavailable.");
 }
 
+#[cfg(feature = "database-sqlite")]
+#[tokio::test]
+async fn debug_pages_select_the_application_frame_for_async_database_errors() {
+    let query_line = line!() + 2;
+    async fn broken_query() -> laravel::Result<()> {
+        laravel::db::query!("SELEC id FROM users").select().await?;
+        Ok(())
+    }
+
+    let app = Application::configure()
+        .with_env(Env::from_iter([
+            ("APP_BASE_PATH", env!("CARGO_MANIFEST_DIR")),
+            ("APP_DEBUG", "true"),
+            ("DATABASE_URL", "sqlite::memory:"),
+        ]))
+        .with_routing(|routing, _| {
+            routing.routes(|route: &mut Router| {
+                route.get("/broken-query", broken_query);
+            });
+        })
+        .create();
+
+    app.get("/broken-query")
+        .await
+        .assert_server_error()
+        .assert_see("Application frame</h2>")
+        .assert_see(&format!("tests/errors.rs:{query_line}"))
+        .assert_see(&format!(
+            r#"aria-current="true"><span class="line-number">{query_line}</span>"#
+        ))
+        .assert_see("syntax error");
+}
+
 #[tokio::test]
 async fn anyhow_errors_convert_with_the_question_mark() {
     let response = quiet_app().post("/dispatch").await;
