@@ -12,6 +12,7 @@ mod cache;
 mod cache_database;
 mod cache_events;
 mod cache_extensions;
+mod cache_failover;
 mod cache_headers;
 mod concurrency;
 mod config;

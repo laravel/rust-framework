@@ -16,7 +16,7 @@ use super::{App, Env};
 /// | --- | --- | --- |
 /// | `default` | `CACHE_STORE` | `memory` |
 /// | `prefix` | `CACHE_PREFIX` | the app's name, as `my_app_cache_` |
-/// | `stores` | | `memory`, `database` and `null` |
+/// | `stores` | | `memory`, `database`, `null`, and `failover` over `database` then `memory` |
 ///
 /// The `database` store reads `DB_CACHE_CONNECTION`, `DB_CACHE_TABLE`, `DB_CACHE_LOCK_CONNECTION`
 /// and `DB_CACHE_LOCK_TABLE`. No store is opened while reading configuration.
@@ -53,7 +53,8 @@ impl Default for Cache {
         cache
             .add_store("memory", StoreConfig::Memory)
             .add_store("database", DatabaseStore::new())
-            .add_store("null", StoreConfig::Null);
+            .add_store("null", StoreConfig::Null)
+            .add_store("failover", StoreConfig::failover(["database", "memory"]));
 
         cache
     }
@@ -100,6 +101,8 @@ pub enum StoreConfig {
     Database(DatabaseStore),
     /// Nowhere: every read misses. Useful for turning caching off.
     Null,
+    /// In the first of several other stores that works. See [`StoreConfig::failover`].
+    Failover(FailoverStore),
     /// With a driver an application or package registered by name. See [`StoreConfig::custom`].
     Custom(CustomStore),
 }
@@ -123,15 +126,38 @@ impl StoreConfig {
         }
     }
 
+    /// A store using other stores, by name, in order: each operation uses the first that
+    /// doesn't fail, so the cache keeps working while one is down.
+    ///
+    /// ```
+    /// use laravel::config::cache::{Cache, StoreConfig};
+    ///
+    /// let mut cache = Cache::default();
+    /// cache.add_store("resilient", StoreConfig::failover(["database", "memory"]));
+    /// ```
+    pub fn failover(stores: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self::Failover(FailoverStore {
+            stores: stores.into_iter().map(Into::into).collect(),
+        })
+    }
+
     /// The name of the driver that keeps the store's values.
     pub fn driver(&self) -> &str {
         match self {
             Self::Memory => "memory",
             Self::Database(_) => "database",
             Self::Null => "null",
+            Self::Failover(_) => "failover",
             Self::Custom(store) => &store.driver,
         }
     }
+}
+
+/// A store using other stores, in order: the `failover` driver. See [`StoreConfig::failover`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailoverStore {
+    /// The names of the stores to use, first to last.
+    pub stores: Vec<String>,
 }
 
 /// A store using a driver an application or package registered by name: what
@@ -347,7 +373,11 @@ mod tests {
 
         assert_eq!(cache.default, "memory");
         assert_eq!(cache.prefix, "laravel_cache_");
-        assert_eq!(cache.stores.keys().collect::<Vec<_>>(), ["database", "memory", "null"]);
+        assert_eq!(
+            cache.stores.keys().collect::<Vec<_>>(),
+            ["database", "failover", "memory", "null"]
+        );
+        assert_eq!(cache.stores["failover"], StoreConfig::failover(["database", "memory"]));
         assert_eq!(cache.stores["database"], DatabaseStore::new().into());
     }
 

@@ -30,6 +30,7 @@
 mod database;
 mod drivers;
 pub mod events;
+mod failover;
 mod lock;
 mod memo;
 mod memory;
@@ -127,21 +128,43 @@ impl CacheManager {
     ///
     /// Fails when no store has the name, or its configuration is invalid.
     pub fn store(&self, name: &str) -> Result<Repository> {
-        let mut stores = self.stores.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(slot) = stores.get_mut(name) else {
-            return Err(Error::msg(500, format!("Cache store `{name}` is not defined")));
-        };
+        let (id, store) = self.resolve(name, &mut Vec::new())?;
 
-        if let Slot::Defined(config) = slot {
-            *slot = Slot::created(self.create(name, config)?);
+        Ok(Repository::new(name, Arc::clone(&self.prefix), store, id))
+    }
+
+    /// A store by name, created on first use. `creating` holds the stores being created, so a
+    /// failover store that leads back to itself fails rather than recursing.
+    fn resolve(&self, name: &str, creating: &mut Vec<String>) -> Result<(u64, Arc<dyn ErasedStore>)> {
+        let config = match self.stores.lock().unwrap_or_else(PoisonError::into_inner).get(name) {
+            None => return Err(Error::msg(500, format!("Cache store `{name}` is not defined"))),
+            Some(Slot::Created { id, store }) => return Ok((*id, Arc::clone(store))),
+            Some(Slot::Defined(config)) => config.clone(),
+        };
+        if creating.iter().any(|creating| creating == name) {
+            return Err(Error::msg(
+                500,
+                format!("The cache store `{name}` fails over to itself"),
+            ));
+        }
+
+        // Create outside the lock, since a failover store resolves the stores it uses...
+        creating.push(name.to_owned());
+        let created = self.create(name, &config, creating);
+        creating.pop();
+        let created = created?;
+
+        // Keep the first store created, should two callers create it at once...
+        let mut stores = self.stores.lock().unwrap_or_else(PoisonError::into_inner);
+        let slot = stores.entry(name.to_owned()).or_insert_with(|| Slot::Defined(config));
+        if let Slot::Defined(_) = slot {
+            *slot = Slot::created(created);
         }
         let Slot::Created { id, store } = slot else {
             unreachable!("the store was just created");
         };
-        let (id, store) = (*id, Arc::clone(store));
-        drop(stores);
 
-        Ok(Repository::new(name, Arc::clone(&self.prefix), store, id))
+        Ok((*id, Arc::clone(store)))
     }
 
     /// The default store, named by `config.cache.default`.
@@ -195,11 +218,20 @@ impl CacheManager {
             .insert(name, Slot::created(store));
     }
 
-    fn create(&self, name: &str, config: &StoreConfig) -> Result<Arc<dyn ErasedStore>> {
+    fn create(&self, name: &str, config: &StoreConfig, creating: &mut Vec<String>) -> Result<Arc<dyn ErasedStore>> {
         match config {
             StoreConfig::Memory => Ok(Arc::new(MemoryStore::default())),
             StoreConfig::Null => Ok(Arc::new(NullStore)),
             StoreConfig::Database(store) => self.create_database_store(store),
+            StoreConfig::Failover(failover) => {
+                let stores = failover
+                    .stores
+                    .iter()
+                    .map(|store| Ok((store.clone(), self.resolve(store, creating)?.1)))
+                    .collect::<Result<_>>()?;
+
+                Ok(Arc::new(failover::FailoverStore::new(name, stores)))
+            }
             StoreConfig::Custom(store) => Err(Error::msg(
                 500,
                 format!(

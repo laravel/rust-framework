@@ -91,3 +91,16 @@ pub struct CacheFlushed {
     /// How long the store took to flush.
     pub duration: Duration,
 }
+
+/// A failover store's operation failed in one of its stores, which it then skipped. Dispatched
+/// when a store starts failing, not again while it keeps failing.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct CacheFailedOver {
+    /// The failover store's name.
+    pub store: String,
+    /// The name of the store that failed.
+    pub failed_store: String,
+    /// What went wrong.
+    pub error: String,
+}

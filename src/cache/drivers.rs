@@ -1,6 +1,6 @@
 //! Named cache drivers supplied by applications and packages.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::sync::Arc;
 
@@ -18,7 +18,7 @@ type Factory = Arc<dyn Fn(Resolver, StoreDefinition) -> BoxFuture<'static, Resul
 ///
 /// A store configured with [`StoreConfig::custom`] names its driver, and the driver's factory
 /// creates the store during asynchronous application boot. Later registrations replace earlier
-/// ones, including the built-in `memory`, `database` and `null` drivers.
+/// ones, including the built-in `memory`, `database`, `null` and `failover` drivers.
 ///
 /// ```
 /// use laravel::Application;
@@ -86,6 +86,8 @@ impl Drivers {
             }
         }
 
+        check_failovers(&app.config().cache.stores)?;
+
         if app.is_bound::<CacheManager>() {
             return Ok(());
         }
@@ -129,6 +131,43 @@ impl CacheManager {
 
         Ok(manager)
     }
+}
+
+/// Check that every failover store's stores are configured, and none leads back to itself.
+fn check_failovers(stores: &BTreeMap<String, StoreConfig>) -> Result<()> {
+    fn visit<'a>(name: &'a str, stores: &'a BTreeMap<String, StoreConfig>, path: &mut Vec<&'a str>) -> Result<()> {
+        let Some(StoreConfig::Failover(failover)) = stores.get(name) else {
+            return Ok(());
+        };
+        if path.contains(&name) {
+            return Err(Error::msg(
+                500,
+                format!("The cache store `{name}` fails over to itself"),
+            ));
+        }
+        if failover.stores.is_empty() {
+            return Err(Error::msg(
+                500,
+                format!("The failover cache store `{name}` has no stores"),
+            ));
+        }
+
+        path.push(name);
+        for store in &failover.stores {
+            if !stores.contains_key(store) {
+                return Err(Error::msg(
+                    500,
+                    format!("The failover cache store `{name}` uses the store `{store}`, which isn't defined"),
+                ));
+            }
+            visit(store, stores, path)?;
+        }
+        path.pop();
+
+        Ok(())
+    }
+
+    stores.keys().try_for_each(|name| visit(name, stores, &mut Vec::new()))
 }
 
 /// The store a driver's factory creates: its name and configuration.

@@ -199,7 +199,10 @@ async fn named_stores_are_created_once_and_kept_apart() -> laravel::Result<()> {
     let app = app();
     let manager = app.resolve::<CacheManager>().await;
 
-    assert_eq!(manager.store_names(), ["database", "memory", "null", "other"]);
+    assert_eq!(
+        manager.store_names(),
+        ["database", "failover", "memory", "null", "other"]
+    );
     manager.store("memory")?.put("key", "default", MINUTE).await?;
     manager.store("other")?.put("key", "other", MINUTE).await?;
 

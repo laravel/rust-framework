@@ -55,7 +55,7 @@ cache::put("user:42", &user, 5.minutes()).await?;
 | `stores["database"]` lock connection | `DB_CACHE_LOCK_CONNECTION` | the store's connection |
 | `stores["database"]` lock table | `DB_CACHE_LOCK_TABLE` | `cache_locks` |
 
-The default configuration defines a `memory`, a `database` and a `null` store. Like [database connections](database.md#configuration), a store's name is yours to choose, and several stores can use the same driver with different settings. Define them in a config file, such as `src/config/cache.rs`:
+The default configuration defines a `memory`, a `database`, a `null` and a `failover` store. Like [database connections](database.md#configuration), a store's name is yours to choose, and several stores can use the same driver with different settings. Define them in a config file, such as `src/config/cache.rs`:
 
 ```rust
 use laravel::config::Env;
@@ -67,6 +67,7 @@ pub fn config(env: &Env) -> Cache {
     cache.add_store("memory", StoreConfig::Memory);
     cache.add_store("database", DatabaseStore::from_env(env));
     cache.add_store("null", StoreConfig::Null);
+    cache.add_store("failover", StoreConfig::failover(["database", "memory"]));
 
     cache.add_store("reports", DatabaseStore::new().connection("reporting").table("report_cache"));
 
@@ -87,9 +88,29 @@ Stores are created when they're first used, and they open their backend, such as
 | --- | --- |
 | `memory` | In the application's memory, for as long as the application runs. Each application has its own, so tests never share values, and processes don't share them either. Expired values are removed as they're read, and swept as values are written. |
 | `database` | In a table, through a [database connection](database.md). Every process and server using the table shares it. |
+| `failover` | In the first of several other stores that works. See [Failing Over](#failing-over). |
 | `null` | Nowhere: every read misses, `add` stores nothing and `remember` always runs its callback. Use it to turn caching off with `cache.default = String::from("null")` in your config file: `CACHE_STORE=null` means the variable isn't set, as `null` does for every variable. |
 
 The `memory` store is the default because it needs no setup. An application server is one long-running process, so it caches across requests; use the `database` store when several processes or servers should share values.
+
+<a name="failing-over"></a>
+### Failing Over
+
+A `failover` store uses other stores, by name, in order. Each operation runs on the first store, and when that fails, such as when its database is down, on the next, so the cache keeps working through an outage:
+
+```rust
+cache.add_store("failover", StoreConfig::failover(["database", "memory"]));
+```
+
+```dotenv
+CACHE_STORE=failover
+```
+
+Every operation tries the stores afresh, so the first store is used again as soon as it works. When every store fails, the last store's error is returned. A store that starts failing is logged as a warning and announced with a `CacheFailedOver` [event](#events), once, until it works again. The stores keep their own settings, and the failover store's keys carry the cache prefix once.
+
+Values aren't copied between the stores. During an outage, values are written to the next store, and once the first store works again, they're read from it as they were before the outage. Locks behave the same way: a lock taken in the next store during an outage isn't seen once the first store is back. Fail over to a store all your servers share, or accept that each server may cache and lock independently while the first store is down.
+
+A failover store's stores must be configured stores, and it mustn't lead back to itself, directly or through another failover store. Either mistake stops the application from starting.
 
 <a name="the-database-cache-table"></a>
 ### The Database Cache Table
@@ -462,6 +483,7 @@ The cache dispatches [events](events.md) as values are read, written and removed
 | `KeyWritten` | `put`, `put_many`, `remember` or `flexible` stores a value, or `add` adds one |
 | `KeyForgotten` | `forget` or `pull` removes a key, or a zero lifetime does |
 | `CacheFlushed` | `flush` empties a store |
+| `CacheFailedOver` | A [failover store](#failing-over)'s store starts failing, with its name and the error |
 
 They're in `laravel::cache::events`. Each carries the store's name, the key as you wrote it, without the cache prefix, and how long the store took. `CacheHit` and `KeyWritten` also carry the value as the JSON the store keeps, and `KeyWritten` its lifetime:
 
@@ -531,7 +553,7 @@ CACHE_STORE=redis
 
 The factory receives `laravel::container::Resolver`, the same resolver singleton factories receive, with the final configuration and asynchronous service resolution. `Arc<S>` implements `Store` whenever `S` does, so the factory returns the singleton without rebuilding it. Factories run once per store during application boot, so a store shouldn't connect to its backend until it's first used.
 
-Driver names are case-insensitive. Later registrations replace earlier ones, including the built-in `memory`, `database` and `null` drivers, and the application's `with_cache` callbacks run after every provider's `register`:
+Driver names are case-insensitive. Later registrations replace earlier ones, including the built-in `memory`, `database`, `null` and `failover` drivers, and the application's `with_cache` callbacks run after every provider's `register`:
 
 ```rust
 Application::configure().with_cache(|cache, _| {
