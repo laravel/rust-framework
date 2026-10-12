@@ -1,6 +1,6 @@
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use futures_util::future::BoxFuture;
 use sqlx::pool::PoolConnection;
@@ -12,6 +12,39 @@ use super::callbacks::{self, Callbacks, Frame};
 use super::query::Source;
 use super::routing::ActiveTransaction;
 use super::{Backend, Connection, Query};
+
+#[derive(Default)]
+pub(super) struct Invalidation(AtomicU8);
+
+impl Invalidation {
+    const VALID: u8 = 0;
+    const UNCERTAIN: u8 = 1;
+    const ROLLED_BACK: u8 = 2;
+
+    pub(super) fn is_set(&self) -> bool {
+        self.0.load(Ordering::Acquire) != Self::VALID
+    }
+
+    fn rollback_confirmed(&self) -> bool {
+        self.0.load(Ordering::Acquire) == Self::ROLLED_BACK
+    }
+
+    fn uncertain(&self) {
+        self.0.store(Self::UNCERTAIN, Ordering::Release);
+    }
+
+    fn clear(&self) {
+        self.0.store(Self::VALID, Ordering::Release);
+    }
+
+    pub(super) fn record<DB: Backend>(&self, error: &Error) {
+        if DB::invalidates_transaction(error) {
+            self.0.store(Self::ROLLED_BACK, Ordering::Release);
+        } else if super::is_lost_connection(error) {
+            self.uncertain();
+        }
+    }
+}
 
 pub(super) trait ManagedTransaction: Sized {
     fn frame(&self) -> Arc<Frame>;
@@ -100,7 +133,7 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
         connection: Connection<DB>,
         lease: Lease<'c, DB>,
         parent: Option<Arc<Frame>>,
-        invalidated: Arc<AtomicBool>,
+        invalidated: Arc<Invalidation>,
     ) -> Result<Self> {
         let callbacks = Callbacks::new(parent)?;
         let mut inner = Physical {
@@ -111,10 +144,10 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
         };
         inner.ensure_valid()?;
         // An interrupted begin leaves server state uncertain, including the parent of a savepoint...
-        inner.invalidated.store(true, Ordering::Release);
+        inner.invalidated.uncertain();
         DB::TransactionManager::begin(&mut inner, None).await?;
         inner.open = true;
-        inner.invalidated.store(false, Ordering::Release);
+        inner.invalidated.clear();
         let active = ActiveTransaction::new(connection.entry.routing());
         Ok(Self {
             connection,
@@ -233,13 +266,13 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
     /// means the commit succeeded but deferred work failed; do not retry the transaction.
     pub async fn commit(mut self) -> Result<()> {
         if let Err(error) = self.inner.ensure_valid() {
-            if !self.inner.invalidated.load(Ordering::Acquire) {
+            if !self.inner.invalidated.is_set() {
                 self.rollback().await?;
             }
             return Err(error);
         }
         // Interrupted lifecycle commands leave the entire physical transaction's state uncertain...
-        self.inner.invalidated.store(true, Ordering::Release);
+        self.inner.invalidated.uncertain();
         if let Err(error) = DB::TransactionManager::commit(&mut self.inner).await {
             let error = Error::from(error);
             if !super::is_lost_connection(&error)
@@ -247,12 +280,12 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
                     .downcast_ref::<sqlx::Error>()
                     .is_some_and(|error| error.as_database_error().is_some())
             {
-                self.inner.invalidated.store(false, Ordering::Release);
+                self.inner.invalidated.clear();
                 self.rollback_after_error(&error).await?;
             }
             return Err(error);
         }
-        self.inner.invalidated.store(false, Ordering::Release);
+        self.inner.invalidated.clear();
         self.inner.open = false;
         drop(self.inner);
         drop(self.active);
@@ -260,14 +293,20 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
     }
 
     /// Roll back the transaction or savepoint. This does not clear the scope's modification state.
+    /// If a prior interrupted command or lost connection made the outcome uncertain, discard the
+    /// transaction without running rollback callbacks. This does not confirm server-side rollback.
     ///
     /// # Errors
     /// Fails when the database cannot roll back.
     pub async fn rollback(mut self) -> Result<()> {
-        if !self.inner.invalidated.load(Ordering::Acquire) {
-            self.inner.invalidated.store(true, Ordering::Release);
+        if self.inner.invalidated.is_set() && !self.inner.invalidated.rollback_confirmed() {
+            // Discard uncertain state without claiming that rollback-dependent work is safe to run...
+            return Ok(());
+        }
+        if !self.inner.invalidated.is_set() {
+            self.inner.invalidated.uncertain();
             DB::TransactionManager::rollback(&mut self.inner).await?;
-            self.inner.invalidated.store(false, Ordering::Release);
+            self.inner.invalidated.clear();
         }
         self.inner.open = false;
         drop(self.inner);
@@ -276,9 +315,7 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
     }
 
     pub(super) async fn rollback_after_error(self, error: &Error) -> Result<()> {
-        if DB::invalidates_transaction(error) || super::is_lost_connection(error) {
-            self.inner.invalidated.store(true, Ordering::Release);
-        }
+        self.inner.invalidated.record::<DB>(error);
         self.rollback().await
     }
 }
@@ -305,13 +342,13 @@ pub(super) enum Lease<'c, DB: Backend> {
 struct Physical<'c, DB: Backend> {
     lease: Lease<'c, DB>,
     open: bool,
-    invalidated: Arc<AtomicBool>,
+    invalidated: Arc<Invalidation>,
     failed: Arc<AtomicBool>,
 }
 
 impl<DB: Backend> Physical<'_, DB> {
     fn ensure_valid(&self) -> Result<()> {
-        if self.invalidated.load(Ordering::Acquire) {
+        if self.invalidated.is_set() {
             return Err(Error::msg(
                 500,
                 "This physical transaction is no longer usable; discard it before continuing",
@@ -349,7 +386,7 @@ impl<DB: Backend> DerefMut for Physical<'_, DB> {
 
 impl<DB: Backend> Drop for Physical<'_, DB> {
     fn drop(&mut self) {
-        if self.invalidated.load(Ordering::Acquire) {
+        if self.invalidated.is_set() {
             // Uncertain server state cannot be repaired with the driver's current transaction depth...
             if let Lease::Owned(connection) = &mut self.lease {
                 connection.close_on_drop();

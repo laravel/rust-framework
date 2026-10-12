@@ -1,6 +1,6 @@
 use std::fmt;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 
 use futures_util::future::BoxFuture;
 use sqlx::Pool;
@@ -123,7 +123,7 @@ impl<DB: Backend> Connection<DB> {
                 self.clone(),
                 super::transaction::Lease::Owned(self.acquire().await?),
                 super::callbacks::current(),
-                Arc::new(AtomicBool::new(false)),
+                Arc::default(),
             )
             .await;
             match result {

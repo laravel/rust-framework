@@ -1259,6 +1259,12 @@ async fn mysql_nested_deadlock_discards_the_lease_and_retries_the_root_transacti
             let records = Arc::clone(&records);
             Box::pin(async move {
                 record_after_commit(Arc::clone(&records), attempt).await?;
+                let rollback_records = Arc::clone(&records);
+                db::after_rollback(move || async move {
+                    rollback_records.lock().unwrap().push(-attempt);
+                    Ok(())
+                })
+                .await?;
                 tx.query("UPDATE omega_retry_records SET value = value + 1 WHERE id = 1")
                     .update()
                     .await?;
@@ -1304,7 +1310,7 @@ async fn mysql_nested_deadlock_discards_the_lease_and_retries_the_root_transacti
     .unwrap()?;
     completion.await??;
     assert_eq!(attempts, 2);
-    assert_eq!(*records.lock().unwrap(), [102, 2]);
+    assert_eq!(*records.lock().unwrap(), [-1, 102, 2]);
     for id in [1_i32, 2] {
         assert_eq!(
             connection

@@ -101,6 +101,13 @@ Reads use the writer while this scope has an active transaction for the logical 
 
 Outside application context, reads conservatively use the writer. Enter `app.scope(...)` for replica routing. Shared pools never retain another request's sticky or forced-write flags.
 
+Sticky bookkeeping is not proof that a failed or canceled write had no effect. An
+`unprepared` batch outside a transaction can persist earlier statements before a later
+statement fails, without reaching its success-only modification mark. If you catch a
+write error and read to reconcile the outcome, explicitly force the writer with
+`connection.use_write_connection_when_reading(true)`. Use a transaction for atomic
+multi-statement work where the database supports it.
+
 Force a single read onto the writer, including a locking read or a write that returns rows:
 
 ```rust
@@ -802,7 +809,7 @@ savepoint.rollback().await?;
 transaction.commit().await?;
 ```
 
-Explicit `rollback().await` awaits rollback; dropping an unfinished transaction or canceling a closure queues rollback through SQLx. Inner commit releases a savepoint; only outer commit makes data durable. Rolling back a transaction or savepoint does not clear the scope's sticky modification state.
+Explicit `rollback().await` awaits rollback on a usable connection; dropping an unfinished transaction or canceling a closure queues rollback through SQLx. If a prior lifecycle interruption or lost connection has made the outcome uncertain, explicit rollback instead discards the transaction without dispatching callbacks or confirming server-side rollback. A confirmed server rollback, such as an InnoDB deadlock, still permits rollback callbacks. Inner commit releases a savepoint; only outer commit makes data durable. Rolling back a transaction or savepoint does not clear the scope's sticky modification state.
 
 `transaction.level()` returns its physical nesting level. `manager.before_starting_transaction` and the connection equivalent install synchronous guards receiving the connection name and current level before each begin/savepoint.
 

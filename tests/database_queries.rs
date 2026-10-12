@@ -626,7 +626,7 @@ async fn canceled_savepoint_finish_invalidates_the_parent_and_never_drains_callb
         .unprepared()
         .await?;
     let log = Arc::new(Mutex::new(Vec::new()));
-    for commit in [true, false] {
+    for (commit, rollback_parent) in [(true, false), (false, false), (true, true), (false, true)] {
         let mut parent = connection.begin().await?;
         parent.after_commit(notice(&log, "commit")).await?;
         parent.after_rollback(notice(&log, "rollback"))?;
@@ -649,11 +649,15 @@ async fn canceled_savepoint_finish_invalidates_the_parent_and_never_drains_callb
         }
         drop(finish);
         proxy.release.notify_one();
-        let error = parent.commit().await.unwrap_err();
-        assert!(
-            !error.is::<sqlx::Error>(),
-            "unusable parents reject work before issuing SQL"
-        );
+        if rollback_parent {
+            parent.rollback().await?;
+        } else {
+            let error = parent.commit().await.unwrap_err();
+            assert!(
+                !error.is::<sqlx::Error>(),
+                "unusable parents reject work before issuing SQL"
+            );
+        }
     }
     assert!(log.lock().unwrap().is_empty());
     assert_eq!(
@@ -796,6 +800,8 @@ async fn postgres_replays_only_opted_in_queries_and_literals_ignore_string_escap
         .statement()
         .await?;
     let mut tx = connection.begin().await?;
+    let rollback_log = Arc::new(Mutex::new(Vec::new()));
+    tx.after_rollback(notice(&rollback_log, "rollback"))?;
     assert!(
         tx.query("SELECT omega_disconnect_once()")
             .retry_on_lost_connection()
@@ -803,7 +809,8 @@ async fn postgres_replays_only_opted_in_queries_and_literals_ignore_string_escap
             .await
             .is_err()
     );
-    drop(tx);
+    tx.rollback().await?;
+    assert!(rollback_log.lock().unwrap().is_empty());
     assert_eq!(
         connection
             .query("SELECT last_value FROM omega_disconnect_sequence")

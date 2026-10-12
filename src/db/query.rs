@@ -12,6 +12,7 @@ use sqlx::{Column, ColumnIndex, Decode, Either, Encode, Execute, Executor, Row, 
 use crate::Result;
 
 use super::routing::RoutingState;
+use super::transaction::Invalidation;
 use super::{Backend, Binding, Connection, Entry, QueryInfo};
 
 pub(super) enum Source<'c, DB: Backend> {
@@ -19,14 +20,14 @@ pub(super) enum Source<'c, DB: Backend> {
     Transaction {
         connection: &'c mut DB::Connection,
         entry: Arc<Entry>,
-        invalidated: Arc<AtomicBool>,
+        invalidated: Arc<Invalidation>,
         failed: Arc<AtomicBool>,
     },
 }
 
 enum Session<'c, DB: Backend> {
     Pooled(PoolConnection<DB>),
-    Transaction(&'c mut DB::Connection, Arc<AtomicBool>, Arc<AtomicBool>),
+    Transaction(&'c mut DB::Connection, Arc<Invalidation>, Arc<AtomicBool>),
 }
 
 impl<DB: Backend> Session<'_, DB> {
@@ -34,9 +35,7 @@ impl<DB: Backend> Session<'_, DB> {
         result.map_err(|error| {
             let error = crate::Error::from(anyhow::Error::new(error).context(info.clone()));
             if let Self::Transaction(_, invalidated, failed) = self {
-                if DB::invalidates_transaction(&error) || super::is_lost_connection(&error) {
-                    invalidated.store(true, Ordering::Release);
-                }
+                invalidated.record::<DB>(&error);
                 if DB::aborts_transaction_scope(&error) {
                     failed.store(true, Ordering::Release);
                 }
@@ -91,7 +90,7 @@ impl<'c, DB: Backend> Source<'c, DB> {
                 invalidated,
                 failed,
             } => {
-                if invalidated.load(Ordering::Acquire) {
+                if invalidated.is_set() {
                     return Err(crate::Error::msg(
                         500,
                         "This physical transaction is no longer usable; discard it before continuing",
