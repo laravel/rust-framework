@@ -3,6 +3,7 @@
 //! `#[laravel::event::listener]` and `laravel::validation::Validate`.
 
 mod command;
+mod json;
 mod listener;
 mod query;
 mod testing;
@@ -13,6 +14,12 @@ use std::path::{Path, PathBuf};
 use proc_macro::TokenStream;
 use quote::quote;
 use syn::{LitStr, parse_macro_input};
+
+/// Opt a serializable type into direct JSON binding. Use through `laravel::db::Json`.
+#[proc_macro_derive(Json)]
+pub fn json(input: TokenStream) -> TokenStream {
+    json::expand(parse_macro_input!(input as syn::DeriveInput)).into()
+}
 
 /// Bind captured variables in a SQL literal. Use through `laravel::db::query!`.
 #[proc_macro]

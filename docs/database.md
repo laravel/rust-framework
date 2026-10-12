@@ -176,8 +176,9 @@ so callers may reuse, mutate or drop their originals before execution. SQL NULL 
 its parameter type. Row decoding uses owned strings/bytes and checked integer conversions,
 not stringification or truncation. SQL NULL requires `Option<T>` on every driver.
 Booleans and floats retain native decoding rules. Jiff dates/times and exact decimals
-are supported as described below. Arrays/JSON, UUIDs/ULIDs and custom codecs remain deferred.
-`{values*}` still expands collections into individual primitive parameters for `IN` clauses.
+are supported as described below, along with JSON, supported collections and UUIDs/ULIDs.
+`{values*}` expands collections into individual parameters for `IN` clauses.
+Native PostgreSQL arrays and custom neutral codecs remain outside this interface.
 
 Rows retain the native row and decode only the requested column, so an unsupported sibling
 column does not make the fetch fail. `try_get` accepts a name or zero-based `usize`; `len`
@@ -195,6 +196,58 @@ result sets, `cursor` and sequential `each`. Neutral transactions support `begin
 savepoints, `scope`, commit/rollback callbacks and the existing transaction helpers/retries.
 Pass the transaction explicitly to the macro: **a connection-free query never implicitly
 joins an active transaction**, and may wait for a pool lease if the transaction holds the only one.
+
+### JSON, collections and identifiers
+
+On neutral queries, `{roles}` binds a supported vector, slice or serializable array as
+one JSON parameter; `{roles*}` expands individual bound parameters for an `IN` clause.
+Neither form interpolates values into SQL. Byte vectors/slices/arrays remain binary;
+use `db::Json(bytes)` to explicitly store them as JSON instead.
+
+Custom serializable types opt into direct binding with `#[derive(db::Json)]`:
+
+```rust
+use laravel::db;
+
+#[derive(serde::Serialize, serde::Deserialize, db::Json)]
+struct Preferences {
+    theme: String,
+    notifications: bool,
+}
+
+let preferences = Preferences { theme: "dark".into(), notifications: true };
+let roles = vec!["admin", "editor"];
+db::query!("INSERT INTO users (preferences, roles) VALUES ({preferences}, {roles})")
+    .insert().await?;
+let users = db::query!("SELECT * FROM users WHERE role IN ({roles*})")
+    .select().await?;
+let row = db::query!("SELECT preferences, roles FROM users LIMIT 1")
+    .select_one().await?.unwrap();
+let preferences: db::Json<Preferences> = row.try_get("preferences")?;
+let roles: serde_json::Value = row.try_get("roles")?;
+```
+
+The derive supports generic types and borrowed fields. Ordinary JSON collection elements
+include strings, numbers, booleans, JSON values, UUIDs/ULIDs and JSON-derived types;
+nested serializable collections and optional elements work too. `JsonElement` marks
+elements for automatic collection conversion, excluding `u8` to preserve binary buffers.
+For any other serializable value, use `db::Json(value)` or `db::Value::json(&value)`;
+the wrapper also works with typed SQLx queries. Automatic conversions belong to the
+neutral API; typed connections retain SQLx's native codec requirements.
+
+JSON uses native PostgreSQL JSON/JSONB and MySQL JSON encoding, and JSON text on SQLite;
+text columns can also store JSON where accepted by the backend. This does not add native
+PostgreSQL array support. `serde_json::Value::Null` or `db::Json(None::<i64>)` is JSON null;
+`None::<db::Json<i64>>` is SQL NULL. Decode SQL NULL as `Option<T>`; JSON null remains a
+present JSON value. Invalid JSON and incompatible column types return decoding errors.
+Serialization occurs at binding, so originals remain reusable. Serialization errors are
+retained and returned on execution before acquiring a database connection.
+
+`db::Uuid` binds as native UUID on PostgreSQL and canonical text on MySQL/SQLite.
+`db::Ulid` binds as canonical text everywhere. Both support borrowing, `Option`,
+field captures and list expansion, and `row.try_get::<db::Uuid>("id")` /
+`row.try_get::<db::Ulid>("id")` decode them. UUID decoding accepts native PostgreSQL
+UUID or textual UUID columns; binary UUID layouts require typed/native access.
 
 ### Dates, timestamps and decimals
 
@@ -308,8 +361,10 @@ executing the statement. Database parameter limits still apply. The returned que
 supports the same writer overrides, diagnostics, retries, cursors and `each` as
 ordinary queries; binding values remain redacted.
 
-Only variable names are accepted: `{email}` and `{roles*}`, not arbitrary expressions,
-identifiers or SQL fragments. Place captures outside SQL quotes and comments. Escape
+Variables and field paths are accepted: `{email}`, `{user.id}`, `{user.profile.email}`
+and `{user.roles*}` (tuple fields such as `{pair.0}` also work). Fields are borrowed,
+not moved, so `user` remains usable. Method calls, indexing, arithmetic, SQL identifiers
+and SQL fragments are not accepted. Place captures outside SQL quotes and comments. Escape
 literal braces as `{{` and `}}`, including in JSON literals and comments. There is no
 compile-time schema validation. Manual `?` and `$1` parameters cannot be mixed with
 captures. The lexer conservatively recognizes backslash escapes, bracket-quoted

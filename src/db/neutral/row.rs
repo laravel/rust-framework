@@ -9,7 +9,7 @@ use sqlx::{Column as _, Row as _, ValueRef as _};
 
 use crate::{Error, Result};
 
-use super::super::Decimal;
+use super::super::{Decimal, Json, Ulid, Uuid};
 use super::temporal;
 
 /// A native row decoded only when a column is requested.
@@ -94,7 +94,7 @@ impl AnyRow {
 }
 
 /// A value supported by the driver-neutral row interface.
-/// Implemented for primitives, Jiff temporal types, decimals and their nullable forms.
+/// Implemented for primitives, temporal types, decimals, JSON, identifiers and nullable forms.
 pub trait Decode: private::Sealed + Sized {
     #[doc(hidden)]
     const NULLABLE: bool = false;
@@ -176,6 +176,44 @@ macro_rules! native {
 }
 
 native!(bool, f32, String, Vec<u8>);
+
+impl<T: serde::de::DeserializeOwned> private::Sealed for Json<T> {}
+impl<T: serde::de::DeserializeOwned> Decode for Json<T> {
+    fn decode(row: &AnyRow, index: usize) -> Result<Self> {
+        dispatch!(row, AnyRow, row => row.try_get(index).map_err(Into::into))
+    }
+}
+
+impl private::Sealed for serde_json::Value {}
+impl Decode for serde_json::Value {
+    fn decode(row: &AnyRow, index: usize) -> Result<Self> {
+        Json::<Self>::decode(row, index).map(|value| value.0)
+    }
+}
+
+impl private::Sealed for Uuid {}
+impl Decode for Uuid {
+    fn decode(row: &AnyRow, index: usize) -> Result<Self> {
+        match row {
+            #[cfg(feature = "database-postgres")]
+            AnyRow::Postgres(native) if native.try_get_raw(index)?.type_info().name() == "UUID" => {
+                native.try_get(index).map_err(Into::into)
+            }
+            _ => String::decode(row, index)?
+                .parse()
+                .map_err(|error| conversion_error(index, error)),
+        }
+    }
+}
+
+impl private::Sealed for Ulid {}
+impl Decode for Ulid {
+    fn decode(row: &AnyRow, index: usize) -> Result<Self> {
+        String::decode(row, index)?
+            .parse()
+            .map_err(|error| conversion_error(index, error))
+    }
+}
 
 macro_rules! temporal {
     ($type:ty, $native:ty, $convert:ident) => {

@@ -4,7 +4,17 @@ use futures_util::{StreamExt, TryStreamExt};
 use crate::{Error, Result};
 
 use super::super::{Query, sqlx};
+use super::json::JsonArgument;
 use super::{AnyRow, Decode, Value, temporal};
+
+macro_rules! bind_uuid {
+    ($query:expr, $method:ident, $value:expr, Postgres $(, $sql:expr)?) => {
+        $query.$method($($sql,)? $value)
+    };
+    ($query:expr, $method:ident, $value:expr, $driver:ident $(, $sql:expr)?) => {
+        $query.$method($($sql,)? $value.map(|value| value.to_string()))
+    };
+}
 
 macro_rules! bind_decimal {
     ($query:expr, $method:ident, $value:expr, Sqlite $(, $sql:expr)?) => {
@@ -31,6 +41,9 @@ macro_rules! bind_value {
             Value::DateTime(value) => $query.$method($($sql,)? value.map(temporal::datetime)),
             Value::Timestamp(value) => $query.$method($($sql,)? value.map(temporal::timestamp)),
             Value::Decimal(value) => bind_decimal!($query, $method, value, $driver $(, $sql)?),
+            Value::Json(value) => $query.$method($($sql,)? value.map(|value| sqlx::types::Json(JsonArgument(value)))),
+            Value::Uuid(value) => bind_uuid!($query, $method, value, $driver $(, $sql)?),
+            Value::Ulid(value) => $query.$method($($sql,)? value.map(|value| value.to_string())),
         }
     };
 }

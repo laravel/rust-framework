@@ -18,6 +18,7 @@ fn definition(url: impl Into<String>) -> ConnectionConfig {
 
 async fn primitive_and_transaction_contract(connection: AnyConnection) -> laravel::Result<()> {
     temporal_and_decimal_contract(&connection).await?;
+    json_and_identifier_contract(&connection).await?;
     let binary_type = match connection.driver() {
         Driver::Postgres => "BYTEA",
         _ => "BLOB",
@@ -262,6 +263,170 @@ async fn primitive_and_transaction_contract(connection: AnyConnection) -> larave
         .unwrap_err();
     assert!(native_error.is::<db::sqlx::Error>());
     connection.close().await;
+
+    Ok(())
+}
+
+async fn json_and_identifier_contract(connection: &AnyConnection) -> laravel::Result<()> {
+    #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize, db::Json)]
+    struct Preferences {
+        theme: String,
+        notifications: bool,
+    }
+    struct User {
+        id: db::Uuid,
+        ulid: db::Ulid,
+        preferences: Preferences,
+        roles: Vec<String>,
+    }
+    #[derive(serde::Serialize, db::Json)]
+    struct Envelope<'a, T> {
+        label: &'a str,
+        value: T,
+    }
+    let (uuid_type, json_type) = match connection.driver() {
+        Driver::Postgres => ("UUID", "JSONB"),
+        Driver::MySql => ("VARCHAR(36)", "JSON"),
+        Driver::Sqlite => ("TEXT", "TEXT"),
+    };
+    connection.query(db::sqlx::AssertSqlSafe(format!(
+        "CREATE TEMPORARY TABLE neutral_json (id {uuid_type}, ulid VARCHAR(26), preferences {json_type}, roles {json_type})"
+    ))).statement().await?;
+    let mut user = User {
+        id: "550e8400-e29b-41d4-a716-446655440000".parse()?,
+        ulid: "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse()?,
+        preferences: Preferences {
+            theme: "é' OR 1=1 --".into(),
+            notifications: false,
+        },
+        roles: vec!["admin".into(), "editor".into()],
+    };
+    let query = db::query!(
+        connection,
+        "INSERT INTO neutral_json VALUES ({user.id}, {user.ulid}, {user.preferences}, {user.roles})"
+    );
+    user.roles.push("author".into());
+    query.insert().await?;
+    let row = db::query!(connection, "SELECT * FROM neutral_json WHERE id = {user.id}")
+        .select_one()
+        .await?
+        .unwrap();
+    assert_eq!(row.try_get::<db::Uuid>("id")?, user.id);
+    assert_eq!(row.try_get::<db::Ulid>("ulid")?, user.ulid);
+    assert_eq!(row.try_get::<db::Json<Preferences>>("preferences")?.0, user.preferences);
+    assert_eq!(
+        row.try_get::<serde_json::Value>("roles")?,
+        serde_json::json!(["admin", "editor"])
+    );
+    assert_eq!(
+        db::query!(connection, "SELECT {user.preferences.theme} IN ({user.roles*})")
+            .scalar::<bool>()
+            .await?,
+        Some(false)
+    );
+
+    let envelope = Envelope {
+        label: "borrowed",
+        value: &user.preferences,
+    };
+    let empty = Vec::<String>::new();
+    let nested = vec![vec![1_i32, 7], vec![]];
+    let optional = vec![Some("one"), None];
+    let slice = &["left", "right"][..];
+    for (value, expected) in [
+        (
+            Into::<db::Value<'_>>::into(&envelope),
+            serde_json::json!({"label":"borrowed", "value": {"theme":"é' OR 1=1 --", "notifications":false}}),
+        ),
+        ((&empty).into(), serde_json::json!([])),
+        ((&nested).into(), serde_json::json!([[1, 7], []])),
+        ((&optional).into(), serde_json::json!(["one", null])),
+        ((&slice).into(), serde_json::json!(["left", "right"])),
+    ] {
+        assert_eq!(
+            db::query!(connection, "SELECT {value}")
+                .scalar::<serde_json::Value>()
+                .await?,
+            Some(expected)
+        );
+    }
+    let json_null = serde_json::Value::Null;
+    let sql_null = None::<Vec<String>>;
+    let null_struct = None::<Preferences>;
+    let null_uuid = None::<db::Uuid>;
+    let null_ulid = None::<db::Ulid>;
+    let row = db::query!(
+        connection,
+        "SELECT {json_null}, {sql_null}, {null_struct}, {null_uuid}, {null_ulid}"
+    )
+    .select_one()
+    .await?
+    .unwrap();
+    assert_eq!(
+        row.try_get::<Option<serde_json::Value>>(0_usize)?,
+        Some(serde_json::Value::Null)
+    );
+    assert_eq!(row.try_get::<Option<serde_json::Value>>(1_usize)?, None);
+    assert_eq!(row.try_get::<Option<db::Json<Preferences>>>(2_usize)?, None);
+    assert_eq!(row.try_get::<Option<db::Uuid>>(3_usize)?, None);
+    assert_eq!(row.try_get::<Option<db::Ulid>>(4_usize)?, None);
+    let explicit = db::Json(vec![0_u8, 255]);
+    assert_eq!(
+        db::query!(connection, "SELECT {explicit}")
+            .scalar::<serde_json::Value>()
+            .await?,
+        Some(serde_json::json!([0, 255]))
+    );
+    let invalid = "not an identifier";
+    assert!(
+        db::query!(connection, "SELECT {invalid}")
+            .scalar::<db::Uuid>()
+            .await
+            .is_err()
+    );
+    assert!(
+        db::query!(connection, "SELECT {invalid}")
+            .scalar::<db::Ulid>()
+            .await
+            .is_err()
+    );
+    assert!(
+        db::query!(connection, "SELECT {invalid}")
+            .scalar::<serde_json::Value>()
+            .await
+            .is_err()
+    );
+
+    #[derive(db::Json)]
+    struct InvalidJson;
+    impl serde::Serialize for InvalidJson {
+        fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+            Err(serde::ser::Error::custom("deliberate JSON failure"))
+        }
+    }
+    let invalid = InvalidJson;
+    let mut tx = connection.begin().await?;
+    let error = tokio::time::timeout(
+        Duration::from_secs(1),
+        db::query!(connection, "INSERT INTO neutral_json (preferences) VALUES ({invalid})").insert(),
+    )
+    .await?
+    .unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<db::sqlx::Error>(),
+        Some(db::sqlx::Error::Encode(_))
+    ));
+    assert_eq!(
+        tx.query("SELECT COUNT(*) FROM neutral_json").scalar::<i64>().await?,
+        Some(1)
+    );
+    db::query!(
+        tx,
+        "UPDATE neutral_json SET preferences = {envelope} WHERE id = {user.id}"
+    )
+    .update()
+    .await?;
+    tx.rollback().await?;
 
     Ok(())
 }

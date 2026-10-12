@@ -50,19 +50,41 @@ pub use self::callbacks::{AfterCommitError, AfterRollbackError, after_commit, af
 pub use self::connection::Connection;
 pub use self::diagnostics::{Binding, QueryInfo, is_lost_connection, is_unique_violation};
 pub use self::literal::Literal;
+#[doc(hidden)]
+#[cfg(any(
+    feature = "database-sqlite",
+    feature = "database-postgres",
+    feature = "database-mysql"
+))]
+pub use self::neutral::Nullable as __Nullable;
 #[cfg(any(
     feature = "database-sqlite",
     feature = "database-postgres",
     feature = "database-mysql"
 ))]
 pub use self::neutral::{
-    AnyConnection, AnyQuery, AnyQueryResult, AnyResultSet, AnyRow, AnyTransaction, ColumnIndex, Decode, Driver, Value,
+    AnyConnection, AnyQuery, AnyQueryResult, AnyResultSet, AnyRow, AnyTransaction, ColumnIndex, Decode, Driver,
+    JsonElement, Value,
 };
 pub use self::query::{Query, ResultSet};
 pub use self::transaction::Transaction;
+/// Derive direct JSON binding for serializable application types.
+///
+/// ```no_run
+/// # #[cfg(any(feature = "database-sqlite", feature = "database-postgres", feature = "database-mysql"))]
+/// # async fn example() -> laravel::Result<()> {
+/// use laravel::db;
+/// #[derive(serde::Serialize, db::Json)]
+/// struct Preferences { theme: String }
+/// let preferences = Preferences { theme: "dark".into() };
+/// db::query!("INSERT INTO users (preferences) VALUES ({preferences})").insert().await?;
+/// # Ok(()) }
+/// ```
+pub use laravel_omega_macros::Json;
 /// Build a raw query with borrowed captured values and driver-specific placeholders.
 ///
-/// `{value}` binds a variable; `{values*}` binds each item of a borrowed collection.
+/// `{value}` or `{user.id}` binds a borrowed value; `{values*}` or `{user.roles*}`
+/// binds each item of a borrowed collection.
 /// Empty lists fail when executed. Use `{{` and `}}` for literal braces, including
 /// inside quoted SQL or comments. Bindings inside quotes/comments are rejected.
 /// The connection expression is evaluated once and is not consumed. Transactions
@@ -111,11 +133,20 @@ pub use self::transaction::Transaction;
 /// }
 /// ```
 pub use laravel_omega_macros::query;
+#[doc(hidden)]
+pub use serde::Serialize as __Serialize;
 /// SQLx, re-exported so applications use the framework's driver and value types.
 pub use sqlx;
 /// An arbitrary-precision decimal backed by SQLx's native BigDecimal integration.
 /// SQLite stores exact decimals as TEXT rather than approximate numeric values.
 pub use sqlx::types::BigDecimal as Decimal;
+/// Explicit JSON binding and decoding, including arbitrary serializable structs.
+/// `Json(None::<i64>)` represents JSON null; `None::<Json<i64>>` represents SQL NULL.
+pub use sqlx::types::Json;
+/// A ULID encoded as canonical text on every driver.
+pub use ulid::Ulid;
+/// A UUID; PostgreSQL uses its native type, other drivers use canonical text.
+pub use uuid::Uuid;
 
 struct Entry {
     id: u64,

@@ -91,7 +91,7 @@ serde_urlencoded = "0.7"
 sha1 = "0.11"
 sha2 = "0.11"
 shlex = "2"
-sqlx = { version = "0.9", optional = true, default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "chrono", "bigdecimal"] }
+sqlx = { version = "0.9", optional = true, default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "chrono", "bigdecimal", "uuid", "json"] }
 sqlx-core = { version = "0.9", optional = true, default-features = false }
 subtle = "2"
 tempfile = "3"

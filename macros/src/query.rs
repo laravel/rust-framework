@@ -31,8 +31,8 @@ impl Parse for Input {
 
 enum Part {
     Sql(String),
-    Value(Ident),
-    List(Ident),
+    Value(Expr),
+    List(Expr),
 }
 
 enum State {
@@ -61,7 +61,7 @@ pub fn expand(input: Input) -> syn::Result<TokenStream> {
         },
         Part::List(name) => quote! {
             let mut #first = true;
-            for #value in #name.iter() {
+            for #value in (#name).iter() {
                 if !#first {
                     #sql.push_str(", ");
                 }
@@ -107,13 +107,12 @@ fn parse_template(literal: &LitStr) -> syn::Result<Vec<Part>> {
                 .ok_or_else(|| syn::Error::new(literal.span(), "unclosed SQL binding"))?;
             let hole = &remaining[1..end];
             let (name, list) = hole.strip_suffix('*').map_or((hole, false), |name| (name, true));
-            let mut name = syn::parse_str::<Ident>(name).map_err(|_| {
+            let name = syn::parse_str::<Expr>(name).ok().filter(is_field_path).ok_or_else(|| {
                 syn::Error::new(
                     literal.span(),
-                    "SQL bindings must be variable names: {value} or {values*}",
+                    "SQL bindings must be variables or field paths: {value}, {user.id} or {user.roles*}",
                 )
             })?;
-            name.set_span(literal.span());
             parts.push(Part::Sql(std::mem::take(&mut chunk)));
             parts.push(if list { Part::List(name) } else { Part::Value(name) });
             offset += end + 1;
@@ -206,6 +205,14 @@ fn parse_template(literal: &LitStr) -> syn::Result<Vec<Part>> {
     Ok(parts)
 }
 
+fn is_field_path(expression: &Expr) -> bool {
+    match expression {
+        Expr::Path(path) => path.qself.is_none() && path.path.get_ident().is_some(),
+        Expr::Field(field) => is_field_path(&field.base),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -223,6 +230,9 @@ mod tests {
             "SELECT 1 # {value}",
             "SELECT 1 /* outer /* nested */ {value} */",
             "SELECT {value + 1}",
+            "SELECT {user.id()}",
+            "SELECT {users[0].id}",
+            "SELECT {module::value}",
             "SELECT {value",
             "SELECT value}",
             "SELECT ?",
@@ -237,6 +247,7 @@ mod tests {
 
         for sql in [
             "SELECT {value}, {values*}, {value}",
+            "SELECT {user.id}, {user.profile.email}, {user.roles*}, {pair.0}",
             "SELECT '{{json}}', 'it''s quoted', {value}",
             "SELECT $tag$ {{literal}} $tag$, {value}",
             "SELECT 1 /* outer /* nested */ comment */ + {value}",

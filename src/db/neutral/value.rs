@@ -1,13 +1,14 @@
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use jiff::Timestamp;
 use jiff::civil::{Date, DateTime, Time};
 
-use super::super::Decimal;
+use super::super::{Decimal, Ulid, Uuid};
 
 /// A parameter retaining its encoding type even when it is SQL NULL.
-/// References and optional values convert automatically; collections other than bytes
-/// and custom codecs remain available through typed connections.
+/// References and optional values convert automatically. Bytes remain binary;
+/// supported collections and JSON-derived structs bind as JSON.
 ///
 /// ```
 /// use laravel::db::Value;
@@ -53,6 +54,20 @@ pub enum Value<'a> {
     Timestamp(Option<Timestamp>),
     /// An exact decimal. SQLite encodes this as text and requires TEXT-affinity storage.
     Decimal(Option<Cow<'a, Decimal>>),
+    /// JSON or SQL NULL. Serialization failures are returned when executing the query.
+    Json(Option<Result<serde_json::Value, Arc<serde_json::Error>>>),
+    /// A UUID, native on PostgreSQL and text on MySQL/SQLite.
+    Uuid(Option<Uuid>),
+    /// A ULID stored as text.
+    Ulid(Option<Ulid>),
+}
+
+impl Value<'_> {
+    /// Convert any serializable value to JSON, retaining errors for query execution.
+    /// Use this explicitly for JSON scalars, bytes-as-JSON or structs without `db::Json` derive.
+    pub fn json(value: impl serde::Serialize) -> Self {
+        Self::Json(Some(serde_json::to_value(value).map_err(Arc::new)))
+    }
 }
 
 macro_rules! primitive {
@@ -90,6 +105,8 @@ primitive!(Date, Date);
 primitive!(Time, Time);
 primitive!(DateTime, DateTime);
 primitive!(Timestamp, Timestamp);
+primitive!(Uuid, Uuid);
+primitive!(Ulid, Ulid);
 
 impl Nullable for Decimal {
     fn null() -> Value<'static> {
@@ -155,7 +172,8 @@ where
     }
 }
 
-trait Nullable {
+#[doc(hidden)]
+pub trait Nullable {
     fn null() -> Value<'static>;
 }
 

@@ -30,6 +30,7 @@ macro_rules! native_from {
     };
 }
 
+mod json;
 mod query;
 mod row;
 mod temporal;
@@ -45,9 +46,11 @@ use crate::{Error, Result};
 
 use super::{Backend, Connection, DatabaseManager, Entry, Literal, QueryInfo, sqlx};
 
+pub use json::JsonElement;
 pub use query::{AnyQuery, AnyQueryResult, AnyResultSet};
 pub use row::{AnyRow, ColumnIndex, Decode};
 pub use transaction::AnyTransaction;
+pub use value::Nullable;
 pub use value::Value;
 
 /// The database dialect selected by a logical connection.
