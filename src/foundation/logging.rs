@@ -82,7 +82,48 @@ impl PendingLayers {
 /// runs.
 #[derive(Debug)]
 #[must_use = "logs stop being written when the guard is dropped"]
-pub struct LogGuard(#[expect(dead_code, reason = "they flush when dropped")] Vec<WorkerGuard>);
+pub struct LogGuard {
+    #[expect(dead_code, reason = "they flush when dropped")]
+    writers: Vec<WorkerGuard>,
+    #[cfg(feature = "otel")]
+    telemetry: Option<opentelemetry_sdk::trace::SdkTracerProvider>,
+}
+
+impl LogGuard {
+    /// Flush and stop the trace exporter, waiting at most three seconds.
+    ///
+    /// Call after requests and commands finish, before stopping an externally owned runtime.
+    /// Ordinary log writers remain active until this guard drops. Dropping the guard also
+    /// shuts down tracing, but cannot report a flush failure.
+    ///
+    /// ```no_run
+    /// # fn example() -> Result<(), laravel::foundation::LoggingError> {
+    /// let app = laravel::Application::configure().create();
+    /// let mut logs = app.init_logging()?;
+    /// // Run the application before shutting down its exporter.
+    /// logs.shutdown()?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Fails when the trace exporter cannot finish within its shutdown budget.
+    pub fn shutdown(&mut self) -> Result<(), LoggingError> {
+        #[cfg(feature = "otel")]
+        if let Some(provider) = self.telemetry.take() {
+            provider
+                .shutdown_with_timeout(crate::telemetry::SHUTDOWN_TIMEOUT)
+                .map_err(|_| LoggingError::Telemetry("trace exporter shutdown failed or timed out"))?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for LogGuard {
+    fn drop(&mut self) {
+        let _ = self.shutdown();
+    }
+}
 
 /// Why the logger couldn't be installed.
 #[derive(Debug, thiserror::Error)]
@@ -98,6 +139,10 @@ pub enum LoggingError {
     /// The process already has a logger, such as one a test installed.
     #[error("A logger is already installed")]
     AlreadyInstalled,
+    /// Trace exporter configuration, initialization or shutdown failed.
+    #[cfg(feature = "otel")]
+    #[error("OpenTelemetry: {0}")]
+    Telemetry(&'static str),
 }
 
 impl Application {
@@ -123,12 +168,26 @@ impl Application {
         }
         layers.extend(self.log_layers.take().0);
 
+        #[cfg(feature = "otel")]
+        let telemetry = if self.config().telemetry.enabled {
+            let (layer, provider) = crate::telemetry::layer(self.config())?;
+            layers.push(Box::new(layer));
+            Some(provider)
+        } else {
+            None
+        };
+        let guard = LogGuard {
+            writers: guards,
+            #[cfg(feature = "otel")]
+            telemetry,
+        };
+
         tracing_subscriber::registry()
             .with(layers)
             .try_init()
             .map_err(|_| LoggingError::AlreadyInstalled)?;
 
-        Ok(LogGuard(guards))
+        Ok(guard)
     }
 
     /// The channel's writer, on a background thread so logging never slows

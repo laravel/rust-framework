@@ -24,6 +24,8 @@ Logs help you follow requests and diagnose failures. Laravel Omega writes them t
 
 Laravel Omega logs with [`tracing`](https://docs.rs/tracing), a logging and diagnostics library for async Rust. That means there's nothing new to learn if you've used it, and every crate in your application that logs with `tracing` (Laravel Omega, your packages, your database driver) writes to the same place, in the same format.
 
+For opt-in HTTP request and console command traces, see [OpenTelemetry](telemetry.md). Trace export runs alongside your logging channels; it does not export log records.
+
 <a name="configuration"></a>
 ## Configuration
 

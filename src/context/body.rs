@@ -56,9 +56,24 @@ impl HttpBody for InContext {
 
         // Cut off only pending bodies so ready responses, including shutdown errors, can still be sent...
         if frame.is_pending() && this.cut_off.as_mut().poll(cx).is_ready() {
+            #[cfg(feature = "otel")]
+            {
+                crate::telemetry::failure(&this.span, "shutdown");
+                crate::telemetry::end(&this.span);
+            }
             return Poll::Ready(Some(Err(axum::Error::new(
                 "the server stopped before the response was sent",
             ))));
+        }
+
+        #[cfg(feature = "otel")]
+        if let Poll::Ready(frame) = &frame {
+            if matches!(frame, Some(Err(_))) {
+                crate::telemetry::failure(&this.span, "response_body_error");
+            }
+            if frame.is_none() || matches!(frame, Some(Err(_))) || this.body.is_end_stream() {
+                crate::telemetry::end(&this.span);
+            }
         }
 
         frame
@@ -70,6 +85,13 @@ impl HttpBody for InContext {
 
     fn size_hint(&self) -> SizeHint {
         self.body.size_hint()
+    }
+}
+
+#[cfg(feature = "otel")]
+impl Drop for InContext {
+    fn drop(&mut self) {
+        crate::telemetry::end(&self.span);
     }
 }
 

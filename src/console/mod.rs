@@ -382,6 +382,14 @@ impl Commands {
         let (callbacks, signals) = signals::SignalScope::new(console.is_captured(), console.signals.clone());
         context.set_command_signals(callbacks);
 
+        #[cfg(feature = "otel")]
+        if app.config().telemetry.enabled {
+            return crate::telemetry::command(&name, async {
+                signals.run((registered.run)(matches, app, console)).await?
+            })
+            .await;
+        }
+
         signals.run((registered.run)(matches, app, console)).await?
     }
 }

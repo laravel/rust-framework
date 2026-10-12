@@ -65,6 +65,8 @@ pub mod schedule;
 pub mod session;
 pub mod stream;
 pub mod task;
+#[cfg(feature = "otel")]
+mod telemetry;
 pub mod testing;
 mod type_map;
 pub mod url;

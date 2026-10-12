@@ -5,6 +5,8 @@ mod commands;
 mod console;
 pub(crate) use console::shutdown_signal;
 mod kernel;
+#[cfg(feature = "otel")]
+pub(crate) use kernel::RequestSpan;
 mod logging;
 mod provider;
 mod shutdown;

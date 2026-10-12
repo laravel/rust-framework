@@ -36,6 +36,8 @@ pub mod logging;
 mod section;
 pub mod server;
 pub mod session;
+#[cfg(feature = "otel")]
+pub mod telemetry;
 mod unknown_value;
 
 pub use self::app::App;
@@ -88,6 +90,9 @@ pub struct Config {
     pub inertia: Inertia,
     /// Logging.
     pub logging: Logging,
+    /// Opt-in OpenTelemetry tracing.
+    #[cfg(feature = "otel")]
+    pub telemetry: telemetry::Telemetry,
     /// Serving the application: its address, and how it shuts down.
     pub server: Server,
     /// The application's own sections, by type.
@@ -109,6 +114,8 @@ impl Config {
             #[cfg(feature = "inertia")]
             inertia: Inertia::from_env(env),
             logging: Logging::from_env(env),
+            #[cfg(feature = "otel")]
+            telemetry: telemetry::Telemetry::from_env(env),
             server: Server::from_env(env),
             sections: Sections::default(),
         }

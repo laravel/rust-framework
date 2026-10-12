@@ -73,15 +73,37 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
     let id = RequestId::of(request.headers());
     request.extensions_mut().insert(id.clone());
 
+    // Answer GET and HEAD probes before middleware so TrustHosts cannot reject probes by IP address...
+    let is_health_check =
+        (method == Method::GET || method == Method::HEAD) && kernel.health.as_deref() == Some(path.as_str());
+
     // Attach request fields to every log event, including the route once routing records it...
-    let span = tracing::info_span!(
-        target: "laravel::request",
-        "request",
-        id = %id,
-        method = %method,
-        path = %path,
-        route = tracing::field::Empty,
-    );
+    let span = if is_health_check {
+        tracing::info_span!(target: "laravel::health", parent: None, "request", id = %id, method = %method, path = %path)
+    } else {
+        tracing::info_span!(
+            target: "laravel::request",
+            parent: None,
+            "request",
+            id = %id,
+            method = %method,
+            path = %path,
+            route = tracing::field::Empty,
+            otel.name = tracing::field::Empty,
+            otel.kind = tracing::field::Empty,
+        )
+    };
+
+    #[cfg(feature = "otel")]
+    if kernel.app.config.telemetry.enabled && !is_health_check {
+        use tracing_opentelemetry::OpenTelemetrySpanExt;
+
+        span.record("otel.name", method.as_str());
+        span.record("otel.kind", "server");
+        span.set_attribute("http.request.method", method.to_string());
+        crate::telemetry::parent(&span, request.headers());
+        request.extensions_mut().insert(RequestSpan(span.clone()));
+    }
 
     let context = Context::new(
         Arc::clone(&kernel.app),
@@ -97,10 +119,6 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
             .recording_reports(request.extensions().get::<RecordReports>().cloned()),
         ),
     );
-
-    // Answer GET and HEAD probes before middleware so TrustHosts cannot reject probes by IP address...
-    let is_health_check =
-        (method == Method::GET || method == Method::HEAD) && kernel.health.as_deref() == Some(path.as_str());
 
     let mut response = if is_health_check {
         health(&kernel.app).instrument(span.clone()).await
@@ -135,6 +153,8 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
     }
 
     let status = response.status().as_u16();
+    #[cfg(feature = "otel")]
+    crate::telemetry::response(&span, status);
     let elapsed = started.elapsed();
     let duration_ms = (elapsed.as_secs_f64() * 1_000_000.0).round() / 1000.0;
 
@@ -147,6 +167,10 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
 
     response.map(|body| InContext::wrap(body, context, span.clone()))
 }
+
+#[cfg(feature = "otel")]
+#[derive(Clone)]
+pub(crate) struct RequestSpan(pub(crate) tracing::Span);
 
 /// Route `/users/` as `/users`, and everything after
 /// routing sees the path without the slash. A directory in `public/` keeps

@@ -33,7 +33,17 @@ impl Application {
         }
 
         // Hold the logging guard until the command ends so buffered lines are written...
-        let _logs = self.init_logging().inspect_err(|error| eprintln!("{error}")).ok();
+        let mut logs = match self.init_logging() {
+            Ok(logs) => Some(logs),
+            Err(error) => {
+                eprintln!("{error}");
+                #[cfg(feature = "otel")]
+                if matches!(error, super::LoggingError::Telemetry(_)) {
+                    return ExitCode::FAILURE;
+                }
+                None
+            }
+        };
 
         let mut arguments = std::env::args_os();
         let program = arguments.next().unwrap_or_else(|| OsString::from("app"));
@@ -47,11 +57,15 @@ impl Application {
         };
 
         let mut console = Console::terminal();
-        ExitCode::from(runtime.block_on(async {
+        let code = runtime.block_on(async {
             let code = self.run_command(program, Ok(arguments), &mut console).await;
             finish_database(&self.shared).await;
             code
-        }))
+        });
+        if let Some(logs) = &mut logs {
+            let _ = logs.shutdown().inspect_err(|error| eprintln!("{error}"));
+        }
+        ExitCode::from(code)
     }
 
     pub(crate) async fn run_command(

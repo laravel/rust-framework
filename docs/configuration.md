@@ -236,6 +236,8 @@ See [Serving Your Application](console.md#serving-your-application).
 | --- | --- | --- |
 | `ssr` | `INERTIA_SSR` | `false` |
 
+**`config.telemetry`**, with the optional `otel` feature, configures HTTP request and console command traces. Tracing is disabled by default; see [OpenTelemetry](telemetry.md) for exporter settings and sampling.
+
 <a name="debug-mode"></a>
 ## Debug Mode
 

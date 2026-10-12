@@ -45,6 +45,7 @@ The prelude brings in `Application`, `Request`, `Redirect`, `Router`, `Json`, `S
 - [Cookies](cookies.md)
 - [Error Handling](errors.md)
 - [Logging](logging.md)
+- [OpenTelemetry](telemetry.md)
 - [Database](database.md)
 
 ## Frontend
