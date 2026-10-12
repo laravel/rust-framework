@@ -345,7 +345,7 @@ impl fmt::Display for LockTimeout {
 impl std::error::Error for LockTimeout {}
 
 /// A token unique to one lock owner, across processes.
-fn owner_token() -> String {
+pub(super) fn owner_token() -> String {
     let mut bytes = [0_u8; 16];
     if getrandom::fill(&mut bytes).is_err() {
         // Without the OS's randomness, the time, process and a counter are still unique...

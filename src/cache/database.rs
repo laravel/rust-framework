@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 use std::fmt::Write;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::{Duration, UNIX_EPOCH};
 
 use super::store::{Store, add_to_integer};
@@ -17,19 +17,32 @@ use crate::error::{Error, Result};
 ///
 /// Connections are looked up for each operation, so scoped default connections and
 /// replaced definitions apply. Expirations are Unix timestamps in seconds.
+///
+/// Expired rows are pruned in the background: after a write, at most once per `prune_every`
+/// in each process, and at most once per interval across every process sharing the tables.
 pub(super) struct DatabaseStore {
     database: Arc<DatabaseManager>,
     connection: Option<String>,
     table: String,
     lock_connection: Option<String>,
     lock_table: String,
-    lock_acquisitions: AtomicU64,
+    prune_every: Option<Duration>,
+    /// When this process next checks whether a prune is due, in seconds on the application's clock.
+    next_prune_check: AtomicI64,
+    /// The store itself, for the background prune task to own.
+    this: Weak<DatabaseStore>,
 }
+
+/// How many expired rows one prune statement deletes, keeping each statement short.
+const PRUNE_BATCH: u64 = 1000;
+
+/// How many batches a background prune deletes from each table, so a backlog is cleared over several intervals.
+const PRUNE_BATCHES: usize = 10;
 
 impl DatabaseStore {
     /// A store using the configured tables. They're checked here, since they're written
     /// into SQL rather than bound.
-    pub(super) fn new(database: Arc<DatabaseManager>, config: &DatabaseStoreConfig) -> Result<Self> {
+    pub(super) fn new(database: Arc<DatabaseManager>, config: &DatabaseStoreConfig) -> Result<Arc<Self>> {
         for table in [&config.table, &config.lock_table] {
             if !is_identifier_path(table) {
                 return Err(Error::msg(
@@ -41,14 +54,16 @@ impl DatabaseStore {
             }
         }
 
-        Ok(Self {
+        Ok(Arc::new_cyclic(|this| Self {
             database,
             connection: config.connection.clone(),
             table: config.table.clone(),
             lock_connection: config.lock_connection.clone(),
             lock_table: config.lock_table.clone(),
-            lock_acquisitions: AtomicU64::new(0),
-        })
+            prune_every: config.prune_every,
+            next_prune_check: AtomicI64::new(0),
+            this: this.clone(),
+        }))
     }
 
     fn connection(&self) -> Result<AnyConnection> {
@@ -89,16 +104,76 @@ impl DatabaseStore {
         connection.query(AssertSqlSafe(sql))
     }
 
-    /// Remove expired locks now and then, since an abandoned lock is only replaced when it's acquired again...
-    async fn prune_expired_locks(&self, connection: &AnyConnection) -> Result<()> {
-        if self.lock_acquisitions.fetch_add(1, Ordering::Relaxed) % 50 != 49 {
+    /// Start a background prune when this process's interval has passed. Called after writes.
+    fn prune_when_due(&self) {
+        let Some(interval) = self.prune_every else {
+            return;
+        };
+
+        // Only the caller that moves the next check forward starts a prune in this process...
+        let now = now();
+        let next = self.next_prune_check.load(Ordering::Relaxed);
+        let following = now.saturating_add(i64::try_from(interval.as_secs()).unwrap_or(i64::MAX));
+        if now < next
+            || self
+                .next_prune_check
+                .compare_exchange(next, following, Ordering::Relaxed, Ordering::Relaxed)
+                .is_err()
+        {
+            return;
+        }
+
+        let Some(store) = self.this.upgrade() else {
+            return;
+        };
+        if crate::context::Context::current().is_none() {
+            return;
+        }
+
+        // Once the server is shutting down, pruning waits for the next process...
+        let _ = crate::task::background(async move {
+            if let Err(error) = store.prune_once_per_interval(interval).await {
+                tracing::warn!(%error, table = %store.table, "The cache couldn't prune expired entries");
+            }
+
+            Ok(())
+        });
+    }
+
+    /// Prune unless another process has within the interval: its lock is held for the whole
+    /// interval and never released, so the processes sharing these tables prune once per interval.
+    async fn prune_once_per_interval(&self, interval: Duration) -> Result<()> {
+        let name = format!("laravel:cache:prune:{}", self.table);
+        if !Store::acquire_lock(self, &name, &super::lock::owner_token(), interval).await? {
             return Ok(());
         }
 
-        self.query(connection, "DELETE FROM {locks} WHERE {expiration} <= ?")
-            .bind(now())
-            .delete()
-            .await?;
+        self.prune_expired(Some(PRUNE_BATCHES)).await
+    }
+
+    /// Delete expired values and locks in batches, up to `batches` per table, or until none are left.
+    async fn prune_expired(&self, batches: Option<usize>) -> Result<()> {
+        let values = self.connection()?;
+        let locks = self.lock_connection()?;
+
+        for (connection, table) in [(&values, "{table}"), (&locks, "{locks}")] {
+            let delete = match connection.driver() {
+                Driver::MySql => format!("DELETE FROM {table} WHERE {{expiration}} <= ? LIMIT {PRUNE_BATCH}"),
+                _ => format!(
+                    "DELETE FROM {table} WHERE {{key}} IN \
+                     (SELECT {{key}} FROM {table} WHERE {{expiration}} <= ? LIMIT {PRUNE_BATCH})"
+                ),
+            };
+
+            let mut batch = 0;
+            while batches.is_none_or(|batches| batch < batches) {
+                let deleted = self.query(connection, &delete).bind(now()).delete().await?;
+                if deleted < PRUNE_BATCH {
+                    break;
+                }
+                batch += 1;
+            }
+        }
 
         Ok(())
     }
@@ -131,6 +206,7 @@ impl Store for DatabaseStore {
     }
 
     async fn put(&self, key: &str, value: String, ttl: Duration) -> Result<()> {
+        self.prune_when_due();
         let connection = self.connection()?;
         let upsert = match connection.driver() {
             Driver::MySql => {
@@ -154,6 +230,7 @@ impl Store for DatabaseStore {
     }
 
     async fn add(&self, key: &str, value: String, ttl: Duration) -> Result<bool> {
+        self.prune_when_due();
         let connection = self.connection()?;
 
         // An expired row would otherwise make the insert below a conflict...
@@ -288,6 +365,7 @@ impl Store for DatabaseStore {
     }
 
     async fn put_many(&self, values: Vec<(String, String)>, ttl: Duration) -> Result<()> {
+        self.prune_when_due();
         // One statement can't change a row twice, so a repeated key keeps its last value...
         let mut unique: Vec<(String, String)> = Vec::with_capacity(values.len());
         let mut positions = HashMap::new();
@@ -324,7 +402,12 @@ impl Store for DatabaseStore {
         Ok(())
     }
 
+    async fn prune(&self) -> Result<()> {
+        self.prune_expired(None).await
+    }
+
     async fn acquire_lock(&self, name: &str, owner: &str, ttl: Duration) -> Result<bool> {
+        self.prune_when_due();
         let connection = self.lock_connection()?;
         let insert = match connection.driver() {
             Driver::MySql => "INSERT IGNORE INTO {locks} ({key}, {owner}, {expiration}) VALUES (?, ?, ?)",
@@ -352,8 +435,6 @@ impl Store for DatabaseStore {
                 .update()
                 .await?
                 > 0;
-
-        self.prune_expired_locks(&connection).await?;
 
         Ok(acquired)
     }

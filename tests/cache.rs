@@ -769,3 +769,23 @@ async fn handlers_that_time_out_on_a_lock_respond_423() -> laravel::Result<()> {
     app.get("/reports").await.assert_ok().assert_see("generated");
     Ok(())
 }
+
+#[tokio::test]
+async fn cache_prune_runs_on_any_store() -> laravel::Result<()> {
+    let app = app();
+    app.freeze_time();
+    app.scope(async {
+        cache::put("old", 1, Duration::from_secs(1)).await?;
+        cache::put("kept", 1, MINUTE).await
+    })
+    .await?;
+    app.travel(Duration::from_secs(2));
+
+    app.command("cache:prune")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("Expired entries were pruned from the `memory` cache store.");
+    app.command("cache:prune null").await.assert_successful();
+    assert_eq!(app.scope(cache::get::<i64>("kept")).await?, Some(1));
+    Ok(())
+}

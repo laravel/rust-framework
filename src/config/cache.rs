@@ -1,6 +1,9 @@
 //! The `cache` configuration section: named stores and their key prefix.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
+
+use jiff::ZonedArithmetic;
 
 use super::{App, Env};
 
@@ -113,6 +116,9 @@ pub struct DatabaseStore {
     pub lock_connection: Option<String>,
     /// The table for locks, optionally qualified by its schema.
     pub lock_table: String,
+    /// How often expired values and locks are deleted in the background, or `None` to never
+    /// delete them automatically. Defaults to an hour.
+    pub prune_every: Option<Duration>,
 }
 
 impl DatabaseStore {
@@ -123,6 +129,7 @@ impl DatabaseStore {
             table: "cache".into(),
             lock_connection: None,
             lock_table: "cache_locks".into(),
+            prune_every: Some(Duration::from_secs(60 * 60)),
         }
     }
 
@@ -136,6 +143,7 @@ impl DatabaseStore {
             table: env.get("DB_CACHE_TABLE").unwrap_or(store.table),
             lock_connection: env.get("DB_CACHE_LOCK_CONNECTION").or(store.lock_connection),
             lock_table: env.get("DB_CACHE_LOCK_TABLE").unwrap_or(store.lock_table),
+            ..store
         }
     }
 
@@ -164,6 +172,31 @@ impl DatabaseStore {
     #[must_use]
     pub fn lock_table(mut self, table: impl Into<String>) -> Self {
         self.lock_table = table.into();
+        self
+    }
+
+    /// Delete expired values and locks in the background at most this often, such as
+    /// `30.minutes()` with [`ToSpan`](crate::time::ToSpan) in scope. Every process sharing the
+    /// tables counts as one: a prune in one process skips the rest until the interval passes.
+    /// A zero interval turns pruning off.
+    ///
+    /// ```
+    /// use laravel::config::cache::DatabaseStore;
+    /// use laravel::time::ToSpan;
+    ///
+    /// let store = DatabaseStore::new().prune_every(30.minutes());
+    /// ```
+    #[must_use]
+    pub fn prune_every(mut self, interval: impl Into<ZonedArithmetic>) -> Self {
+        self.prune_every = Some(crate::cache::exact_duration(interval)).filter(|interval| !interval.is_zero());
+        self
+    }
+
+    /// Never delete expired values and locks in the background. Run `cache:prune` yourself,
+    /// such as from the scheduler, to delete them.
+    #[must_use]
+    pub fn without_pruning(mut self) -> Self {
+        self.prune_every = None;
         self
     }
 }
@@ -220,6 +253,19 @@ mod tests {
                 .lock_table("cache_entry_locks")
                 .into()
         );
+    }
+
+    #[test]
+    fn database_stores_prune_hourly_unless_told_otherwise() {
+        use crate::time::ToSpan;
+
+        assert_eq!(DatabaseStore::new().prune_every, Some(Duration::from_secs(60 * 60)));
+        assert_eq!(
+            DatabaseStore::new().prune_every(30.minutes()).prune_every,
+            Some(Duration::from_secs(30 * 60))
+        );
+        assert_eq!(DatabaseStore::new().prune_every(Duration::ZERO).prune_every, None);
+        assert_eq!(DatabaseStore::new().without_pruning().prune_every, None);
     }
 
     #[test]

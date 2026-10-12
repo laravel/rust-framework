@@ -425,6 +425,7 @@ The [cache](cache.md) keeps Laravel Classic's named stores, `CACHE_STORE`, `CACH
 | `null` means a miss, so `remember` runs again for a `null` result | `None` is cached like any other value |
 | TTLs are seconds, a `DateTime` or `null` for forever, and `forever` and `rememberForever` store values without one | Every value has a lifetime, a span like `5.minutes()` or a `Duration`; there's no `forever` or `remember_forever`, so give long-lived values a long lifetime |
 | Incrementing a missing key creates it, without an expiry, in some stores, and fails in others | `increment` never creates a key, in any store; `increment_or_add(key, by, lifetime)` creates it with a lifetime |
+| Expired database cache rows that are never read again stay in the table; only expired locks are cleaned up, by a lottery | The `database` store prunes expired values and locks in the background, once an hour across all servers; `cache:prune` does it on demand |
 | The database store's counters lock the row in a transaction | Counters compare-and-swap without a transaction, so they never hold a row lock |
 | `Cache::lock('foo')` with no seconds holds the lock until it's released | A lock's `Duration` is required, and zero is an error |
 | `$lock->get()`, and `$lock->get($callback)` | `lock.acquire()`, and `lock.get(callback)`, which returns `None` when the lock is held |

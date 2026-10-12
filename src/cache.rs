@@ -53,6 +53,7 @@ use self::store::ErasedStore;
 pub use self::lock::{Block, Lock, LockTimeout};
 pub use self::memory::MemoryStore;
 pub use self::repository::Repository;
+pub(crate) use self::repository::exact_duration;
 pub use self::store::{NullStore, Store};
 
 /// The application's cache stores, by name. Looking a store up never opens its backend.
@@ -188,7 +189,7 @@ impl CacheManager {
             return Err(Error::msg(500, "The database cache store needs the database manager"));
         };
 
-        Ok(Arc::new(database::DatabaseStore::new(Arc::clone(database), config)?))
+        Ok(database::DatabaseStore::new(Arc::clone(database), config)?)
     }
 
     #[cfg(not(any(
@@ -445,7 +446,7 @@ impl ServiceProvider for CacheServiceProvider {
 
             Ok(manager)
         });
-        app.commands().add::<Clear>();
+        app.commands().add::<Clear>().add::<Prune>();
     }
 }
 
@@ -467,6 +468,31 @@ impl Clear {
         store.flush().await?;
 
         console.info(format!("The `{}` cache store was cleared.", store.name()))?;
+        Ok(())
+    }
+}
+
+/// Delete expired values and locks from the application cache.
+#[derive(clap::Parser)]
+#[command(name = "cache:prune")]
+struct Prune {
+    /// The store to prune (defaults to the default store).
+    store: Option<String>,
+}
+
+#[crate::console::command]
+impl Prune {
+    async fn handle(self, cache: Inject<CacheManager>, console: &mut Console) -> Result<()> {
+        let store = match &self.store {
+            Some(name) => cache.store(name)?,
+            None => cache.default_store()?,
+        };
+        store.prune().await?;
+
+        console.info(format!(
+            "Expired entries were pruned from the `{}` cache store.",
+            store.name()
+        ))?;
         Ok(())
     }
 }

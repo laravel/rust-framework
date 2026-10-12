@@ -179,6 +179,16 @@ pub trait Store: Send + Sync + 'static {
         }
     }
 
+    /// Remove expired values and locks now. Does nothing by default, for stores that expire
+    /// data themselves.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the store can't be written.
+    fn prune(&self) -> impl Future<Output = Result<()>> + Send {
+        async { Ok(()) }
+    }
+
     /// Take a lock for `owner` until `ttl` passes, unless anyone holds it, and say whether it was taken.
     /// Stores without locks fail by default.
     ///
@@ -270,6 +280,10 @@ impl<S: Store> Store for Arc<S> {
 
     async fn put_many(&self, values: Vec<(String, String)>, ttl: Duration) -> Result<()> {
         self.as_ref().put_many(values, ttl).await
+    }
+
+    async fn prune(&self) -> Result<()> {
+        self.as_ref().prune().await
     }
 
     async fn acquire_lock(&self, name: &str, owner: &str, ttl: Duration) -> Result<bool> {
@@ -378,6 +392,7 @@ pub(super) trait ErasedStore: Send + Sync {
     fn touch<'a>(&'a self, key: &'a str, ttl: Duration) -> BoxFuture<'a, Result<bool>>;
     fn many<'a>(&'a self, keys: &'a [String]) -> BoxFuture<'a, Result<Vec<Option<String>>>>;
     fn put_many(&self, values: Vec<(String, String)>, ttl: Duration) -> BoxFuture<'_, Result<()>>;
+    fn prune(&self) -> BoxFuture<'_, Result<()>>;
     fn acquire_lock<'a>(&'a self, name: &'a str, owner: &'a str, ttl: Duration) -> BoxFuture<'a, Result<bool>>;
     fn release_lock<'a>(&'a self, name: &'a str, owner: &'a str) -> BoxFuture<'a, Result<bool>>;
     fn force_release_lock<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<()>>;
@@ -424,6 +439,10 @@ impl<S: Store> ErasedStore for S {
 
     fn put_many(&self, values: Vec<(String, String)>, ttl: Duration) -> BoxFuture<'_, Result<()>> {
         Box::pin(Store::put_many(self, values, ttl))
+    }
+
+    fn prune(&self) -> BoxFuture<'_, Result<()>> {
+        Box::pin(Store::prune(self))
     }
 
     fn acquire_lock<'a>(&'a self, name: &'a str, owner: &'a str, ttl: Duration) -> BoxFuture<'a, Result<bool>> {

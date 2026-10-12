@@ -379,6 +379,17 @@ impl Repository {
         Ok(value)
     }
 
+    /// Remove expired values and locks from the store now. The database store also does this
+    /// in the background, at most once per its `prune_every` interval; the memory store sweeps
+    /// itself as values are written.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the store can't be written.
+    pub async fn prune(&self) -> Result<()> {
+        self.store.prune().await
+    }
+
     /// Remove every value in the store. The prefix doesn't limit what's removed: flushing a
     /// database store empties its table.
     ///
@@ -491,7 +502,7 @@ impl Repository {
 
 /// A lifetime as an exact duration from now, on the application's clock. Calendar units count
 /// in UTC; a negative lifetime is zero, and one too long to represent is the longest duration.
-pub(super) fn exact_duration(lifetime: impl Into<ZonedArithmetic>) -> Duration {
+pub(crate) fn exact_duration(lifetime: impl Into<ZonedArithmetic>) -> Duration {
     let now = crate::now();
     let Ok(later) = now.checked_add(lifetime) else {
         return Duration::MAX;

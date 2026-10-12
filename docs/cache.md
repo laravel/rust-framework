@@ -4,6 +4,7 @@
 - [Configuration](#configuration)
     - [Drivers](#drivers)
     - [The Database Cache Table](#the-database-cache-table)
+    - [Pruning Expired Entries](#pruning-expired-entries)
 - [Using the Cache](#using-the-cache)
     - [Retrieving Items](#retrieving-items)
     - [Storing Items](#storing-items)
@@ -70,7 +71,7 @@ pub fn config(env: &Env) -> Cache {
 }
 ```
 
-`DatabaseStore::new()` uses the default database connection, the `cache` table, and the `cache_locks` table for [locks](#atomic-locks); `connection`, `table`, `lock_connection` and `lock_table` change them. `DatabaseStore::from_env(env)` does the same with the `DB_CACHE_*` variables above, when they're set. `add_store` replaces any store with the same name.
+`DatabaseStore::new()` uses the default database connection, the `cache` table, and the `cache_locks` table for [locks](#atomic-locks); `connection`, `table`, `lock_connection` and `lock_table` change them, and `prune_every` and `without_pruning` change how often [expired entries are pruned](#pruning-expired-entries). `DatabaseStore::from_env(env)` does the same with the `DB_CACHE_*` variables above, when they're set. `add_store` replaces any store with the same name.
 
 Assign it in `src/config/mod.rs` with `config.cache = cache::config(env)`. The prefix applies to every store; it keeps applications that share a store from reading each other's keys. A store's name is not part of its keys, so two stores sharing a table share their values.
 
@@ -115,6 +116,34 @@ CREATE TABLE cache (
 Keys include the prefix, and must fit the `key` column. `value` holds JSON. `expiration` is a Unix timestamp in seconds. The table name may be qualified by its schema, such as `cache.entries`; it may contain only letters, digits and underscores.
 
 The connection is looked up for every operation, so a scoped default from [`db::using_connection`](database.md#laziness-and-dynamic-connections) applies to a store without a `connection` of its own. Cache queries never join a transaction you have open, and reads may use a [read replica](database.md#read-and-write-connections) unless the store's connection is sticky; `add` and counters read from the writer.
+
+<a name="pruning-expired-entries"></a>
+### Pruning Expired Entries
+
+Expired values are removed when they're read, but a key that's never read again would stay in the table. So the `database` store prunes its tables in the background, deleting expired values and locks. There's nothing to schedule:
+
+- After a write, at most once an hour in each process, a [background task](tasks.md) checks whether a prune is due, so requests never wait for it.
+- The task takes a [lock](#atomic-locks) for the hour and never releases it, so only one process prunes each hour, however many servers share the tables. The others try the lock, find it taken, and stop.
+- It deletes in batches of 1,000 rows, up to 10 batches per table, using the `expiration` index. A large backlog is cleared over several hours, without long-running deletes.
+- A failed prune is logged as a warning and tried again an hour later.
+
+Change the interval, or turn pruning off, on the store's configuration:
+
+```rust
+use laravel::time::ToSpan;
+
+cache.add_store("database", DatabaseStore::from_env(env).prune_every(15.minutes()));
+cache.add_store("reports", DatabaseStore::new().table("report_cache").without_pruning());
+```
+
+The `cache:prune` command deletes every expired value and lock from a store at once, in batches. Use it to clear a backlog, or schedule it for stores without automatic pruning:
+
+```shell
+cargo run -- cache:prune
+cargo run -- cache:prune reports
+```
+
+The `memory` store removes expired values as it goes, and has nothing to prune.
 
 <a name="using-the-cache"></a>
 ## Using the Cache
@@ -393,7 +422,7 @@ CREATE TABLE cache_locks (
 );
 ```
 
-Lock names include the cache prefix. An expired lock's row stays until someone takes the lock again, or the store removes expired rows, which it does every 50 acquisitions. Locks never join a database transaction you have open.
+Lock names include the cache prefix. An expired lock's row stays until someone takes the lock again, or the store [prunes](#pruning-expired-entries) it. Locks never join a database transaction you have open.
 
 <a name="values-and-expiration"></a>
 ## Values and Expiration

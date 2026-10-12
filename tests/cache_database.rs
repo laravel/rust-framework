@@ -66,13 +66,15 @@ async fn application(connection: ConnectionConfig) -> laravel::Result<Applicatio
                     DatabaseStore::new()
                         .connection("cache")
                         .table("omega_cache")
-                        .lock_table("omega_cache_locks"),
+                        .lock_table("omega_cache_locks")
+                        .without_pruning(),
                 )
                 .add_store(
                     "reports",
                     DatabaseStore::new()
                         .table("omega_report_cache")
-                        .lock_table("omega_cache_locks"),
+                        .lock_table("omega_cache_locks")
+                        .without_pruning(),
                 );
         })
         .create();
@@ -142,6 +144,7 @@ async fn store_contract(app: &Application) -> laravel::Result<()> {
     assert!(!cache.has("claim").await?);
     assert!(reports.has("kept").await?, "flushing empties only the store's table");
 
+    prune_contract(app, &cache).await?;
     increment_or_add_contract(app, &cache).await?;
     touch_contract(app, &cache).await?;
     many_contract(&cache).await?;
@@ -149,6 +152,53 @@ async fn store_contract(app: &Application) -> laravel::Result<()> {
     flexible_contract(app, &cache).await?;
 
     app.travel_back();
+    Ok(())
+}
+
+/// How many rows a table has.
+async fn count_rows(app: &Application, table: &str) -> laravel::Result<i64> {
+    let connection = app.resolve::<DatabaseManager>().await.connection()?;
+    let count = connection
+        .query(db::sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+        .scalar::<i64>()
+        .await?;
+
+    Ok(count.unwrap_or_default())
+}
+
+/// How many rows a table has that expired on the application's clock.
+async fn count_expired(app: &Application, table: &str) -> laravel::Result<i64> {
+    let now = app.scope(async { laravel::now().timestamp().as_second() }).await;
+    let connection = app.resolve::<DatabaseManager>().await.connection()?;
+    let placeholder = if connection.driver() == Driver::Postgres {
+        "$1"
+    } else {
+        "?"
+    };
+    let count = connection
+        .query(db::sqlx::AssertSqlSafe(format!(
+            "SELECT COUNT(*) FROM {table} WHERE expiration <= {placeholder}"
+        )))
+        .bind(now)
+        .scalar::<i64>()
+        .await?;
+
+    Ok(count.unwrap_or_default())
+}
+
+async fn prune_contract(app: &Application, cache: &Repository) -> laravel::Result<()> {
+    let expiring: Vec<(String, i64)> = (0..1500).map(|n| (format!("expiring:{n}"), n)).collect();
+    cache.put_many(expiring, Duration::from_secs(1)).await?;
+    cache.put("kept", true, HOUR).await?;
+    assert!(cache.lock("expiring", Duration::from_secs(1)).acquire().await?);
+    app.travel(Duration::from_secs(2));
+    assert!(count_expired(app, "omega_cache").await? >= 1500);
+
+    cache.prune().await?;
+
+    assert_eq!(count_expired(app, "omega_cache").await?, 0, "every batch was pruned");
+    assert_eq!(count_expired(app, "omega_cache_locks").await?, 0);
+    assert_eq!(cache.get::<bool>("kept").await?, Some(true));
     Ok(())
 }
 
@@ -461,4 +511,122 @@ async fn mysql_stores_values_in_their_tables() -> laravel::Result<()> {
 
     app.scope(store_contract(&app)).await?;
     concurrency_contract(&app).await
+}
+
+/// An application sharing `directory`'s database, standing in for one of several servers.
+fn server(directory: &TempDir, store: DatabaseStore) -> Application {
+    let connection = sqlite(directory);
+
+    Application::configure()
+        .with_env(Env::from_iter([("CACHE_STORE", "database")]))
+        .with_config(move |config, _| {
+            config.database.add_connection("sqlite", connection);
+            config
+                .cache
+                .add_store("database", store.table("omega_cache").lock_table("omega_cache_locks"));
+        })
+        .create()
+}
+
+async fn eventually(mut done: impl AsyncFnMut() -> laravel::Result<bool>) -> laravel::Result<bool> {
+    for _ in 0..200 {
+        if done().await? {
+            return Ok(true);
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    Ok(false)
+}
+
+#[tokio::test]
+async fn cache_prune_deletes_expired_values_and_locks() -> laravel::Result<()> {
+    let directory = TempDir::new("cache-sqlite-prune");
+    let app = server(&directory, DatabaseStore::new().without_pruning());
+    let connection = app.resolve::<DatabaseManager>().await.connection()?;
+    recreate_tables(&connection, &["omega_cache", "omega_cache_locks"]).await?;
+    app.freeze_time();
+
+    app.scope(async {
+        let cache = laravel::cache::store("database")?;
+        let expiring: Vec<(String, i64)> = (0..2500).map(|n| (format!("expiring:{n}"), n)).collect();
+        cache.put_many(expiring, Duration::from_secs(1)).await?;
+        cache.put("kept", 1, HOUR).await?;
+        cache.lock("expiring", Duration::from_secs(1)).acquire().await?;
+        cache.lock("held", HOUR).acquire().await
+    })
+    .await?;
+    app.travel(Duration::from_secs(2));
+
+    app.command("cache:prune database")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("Expired entries were pruned from the `database` cache store.");
+
+    assert_eq!(count_rows(&app, "omega_cache").await?, 1);
+    assert_eq!(count_rows(&app, "omega_cache_locks").await?, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn servers_sharing_the_tables_prune_once_per_interval() -> laravel::Result<()> {
+    let directory = TempDir::new("cache-sqlite-background-prune");
+    let first = server(&directory, DatabaseStore::new());
+    let second = server(&directory, DatabaseStore::new());
+    let connection = first.resolve::<DatabaseManager>().await.connection()?;
+    recreate_tables(&connection, &["omega_cache", "omega_cache_locks"]).await?;
+    let start = "2026-10-12T12:00:00Z".parse::<laravel::time::Timestamp>()?;
+    let travel = |offset: Duration| {
+        first.travel_to(start + offset);
+        second.travel_to(start + offset);
+    };
+
+    // The first write prunes, finding nothing, and holds the prune lock for an hour...
+    travel(Duration::ZERO);
+    first
+        .scope(laravel::cache::put("old", 1, Duration::from_secs(1)))
+        .await?;
+    assert!(
+        eventually(async || Ok(count_rows(&first, "omega_cache_locks").await? == 1)).await?,
+        "the prune lock is taken"
+    );
+
+    // Neither server prunes again within the hour...
+    travel(Duration::from_secs(2));
+    second.scope(laravel::cache::put("new", 1, HOUR)).await?;
+    first.scope(laravel::cache::put("newer", 1, HOUR)).await?;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        count_expired(&first, "omega_cache").await?,
+        1,
+        "the expired value is still there"
+    );
+
+    // After the hour, the next write prunes...
+    travel(HOUR + Duration::from_secs(1));
+    first.scope(laravel::cache::put("latest", 1, HOUR)).await?;
+    assert!(
+        eventually(async || Ok(count_expired(&first, "omega_cache").await? == 0)).await?,
+        "the expired value is pruned"
+    );
+    assert_eq!(count_rows(&first, "omega_cache").await?, 3);
+    Ok(())
+}
+
+#[tokio::test]
+async fn stores_without_pruning_leave_expired_rows() -> laravel::Result<()> {
+    let directory = TempDir::new("cache-sqlite-no-prune");
+    let app = server(&directory, DatabaseStore::new().without_pruning());
+    let connection = app.resolve::<DatabaseManager>().await.connection()?;
+    recreate_tables(&connection, &["omega_cache", "omega_cache_locks"]).await?;
+    app.freeze_time();
+
+    app.scope(laravel::cache::put("old", 1, Duration::from_secs(1))).await?;
+    app.travel(Duration::from_secs(2));
+    app.scope(laravel::cache::put("new", 1, HOUR)).await?;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    assert_eq!(count_expired(&app, "omega_cache").await?, 1);
+    assert_eq!(count_rows(&app, "omega_cache_locks").await?, 0);
+    Ok(())
 }
