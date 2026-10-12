@@ -33,7 +33,7 @@ type Factory = Arc<dyn Fn(Resolver, StoreDefinition) -> BoxFuture<'static, Resul
 ///         config.cache.add_store("shared", StoreConfig::custom("shared"));
 ///     })
 ///     .with_cache(|cache, _| {
-///         cache.extend("shared", |app, _store| async move { app.resolve::<MemoryStore>().await });
+///         cache.extend("shared", |app, _definition| async move { app.resolve::<MemoryStore>().await });
 ///     });
 /// ```
 ///
@@ -61,9 +61,9 @@ impl Drivers {
         let factory = Arc::new(factory);
         self.factories.insert(
             name.to_ascii_lowercase(),
-            Arc::new(move |app, store| {
+            Arc::new(move |app, definition| {
                 let factory = Arc::clone(&factory);
-                Box::pin(async move { Ok(Arc::new(factory(app, store).await?) as Arc<dyn ErasedStore>) })
+                Box::pin(async move { Ok(Arc::new(factory(app, definition).await?) as Arc<dyn ErasedStore>) })
             }),
         );
         self

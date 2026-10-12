@@ -345,7 +345,7 @@ impl ApplicationBuilder {
     /// Application::configure().with_config(|config, _| {
     ///     config.cache.add_store("shared", StoreConfig::custom("shared"));
     /// }).with_cache(|cache, _| {
-    ///     cache.extend("shared", |_app, _store| async { Ok(MemoryStore::default()) });
+    ///     cache.extend("shared", |_app, _definition| async { Ok(MemoryStore::default()) });
     /// });
     /// ```
     pub fn with_cache(mut self, configure: impl FnOnce(&mut crate::cache::Drivers, &Config) + 'static) -> Self {

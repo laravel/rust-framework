@@ -171,7 +171,7 @@ impl Registrar {
     /// struct Package;
     /// impl ServiceProvider for Package {
     ///     fn register(&self, app: &mut Registrar) {
-    ///         app.cache().extend("package", |_app, _store| async { Ok(MemoryStore::default()) });
+    ///         app.cache().extend("package", |_app, _definition| async { Ok(MemoryStore::default()) });
     ///     }
     /// }
     /// ```

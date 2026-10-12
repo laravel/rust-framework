@@ -85,14 +85,14 @@ async fn stores_use_drivers_registered_by_name() -> laravel::Result<()> {
         .with_cache({
             let created = Arc::clone(&created);
             move |cache, _| {
-                cache.extend("STUB", move |_app, store| {
+                cache.extend("STUB", move |_app, definition| {
                     let created = Arc::clone(&created);
                     async move {
-                        let label = store.settings::<StubSettings>()?.label;
+                        let label = definition.settings::<StubSettings>()?.label;
                         created
                             .lock()
                             .unwrap_or_else(PoisonError::into_inner)
-                            .push((store.name().to_owned(), label));
+                            .push((definition.name().to_owned(), label));
                         Ok(StubStore::default())
                     }
                 });
@@ -148,8 +148,8 @@ async fn boot_error(store: CustomStore) -> String {
             config.cache.add_store("stub", store);
         })
         .with_cache(|cache, _| {
-            cache.extend("stub", |_app, store| async move {
-                store.settings::<StubSettings>()?;
+            cache.extend("stub", |_app, definition| async move {
+                definition.settings::<StubSettings>()?;
                 Ok(StubStore::default())
             });
         })
@@ -173,8 +173,10 @@ struct StubPackage;
 impl ServiceProvider for StubPackage {
     fn register(&self, app: &mut Registrar) {
         app.singleton(|_| async { Ok(StubStore::default()) });
-        app.cache()
-            .extend("memory", |app, _store| async move { app.resolve::<StubStore>().await });
+        app.cache().extend(
+            "memory",
+            |app, _definition| async move { app.resolve::<StubStore>().await },
+        );
     }
 }
 
@@ -200,8 +202,8 @@ async fn packages_register_drivers_and_the_application_replaces_them() -> larave
             providers.add(StubPackage);
         })
         .with_cache(|cache, _| {
-            cache.extend("memory", |_app, store| async move {
-                assert_eq!(store.config(), &StoreConfig::Memory);
+            cache.extend("memory", |_app, definition| async move {
+                assert_eq!(definition.config(), &StoreConfig::Memory);
                 Ok(MemoryStore::default())
             });
         })
@@ -223,7 +225,7 @@ async fn memo_app() -> laravel::Result<(Application, StubStore)> {
         .with_cache({
             let stub = stub.clone();
             move |cache, _| {
-                cache.extend("stub", move |_app, _store| {
+                cache.extend("stub", move |_app, _definition| {
                     let stub = stub.clone();
                     async move { Ok(stub) }
                 });

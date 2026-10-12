@@ -532,7 +532,7 @@ impl ServiceProvider for RedisCacheProvider {
             Ok(RedisStore::new(app.resolve::<RedisConnections>().await?, connection))
         });
 
-        app.cache().extend("redis", |app, _store| async move {
+        app.cache().extend("redis", |app, _definition| async move {
             app.resolve::<RedisStore>().await
         });
     }
@@ -557,7 +557,7 @@ Driver names are case-insensitive. Later registrations replace earlier ones, inc
 
 ```rust
 Application::configure().with_cache(|cache, _| {
-    cache.extend("redis", |_app, _store| async { Ok(MemoryStore::default()) });
+    cache.extend("redis", |_app, _definition| async { Ok(MemoryStore::default()) });
 });
 ```
 
@@ -578,11 +578,11 @@ cache.add_store("redis", StoreConfig::custom("redis").settings(RedisStoreSetting
 cache.add_store("reports", StoreConfig::custom("redis").settings(RedisStoreSettings { connection: "reports".into() }));
 ```
 
-The factory's second argument is the `StoreDefinition` it's creating: its `name()`, its `config()`, and `settings::<T>()`, which returns the settings it was given. Each store gets its own call:
+The factory's second argument, its `definition`, describes the store to create rather than being the store: a `StoreDefinition` with the store's `name()`, its `config()`, and `settings::<T>()`, which returns the settings it was given. The factory builds the store from it. Each store gets its own call:
 
 ```rust
-app.cache().extend("redis", |app, store| async move {
-    let settings = store.settings::<RedisStoreSettings>()?;
+app.cache().extend("redis", |app, definition| async move {
+    let settings = definition.settings::<RedisStoreSettings>()?;
 
     Ok(RedisStore::new(app.resolve::<RedisConnections>().await?, &settings.connection))
 });
