@@ -29,7 +29,7 @@ pub struct Task {
     pub(super) invalid: Option<String>,
     pub(super) repeat_seconds: Option<u8>,
     pub(super) sequential: bool,
-    pub(super) on_one_server: bool,
+    pub(super) on_one_runner: bool,
     action: Action,
     arguments: Vec<OsString>,
     expression: Option<Expression>,
@@ -52,7 +52,7 @@ impl Task {
             invalid: None,
             repeat_seconds: None,
             sequential: false,
-            on_one_server: false,
+            on_one_runner: false,
             arguments: Vec::new(),
             expression: None,
             environments: Vec::new(),
@@ -93,11 +93,11 @@ impl Task {
     /// ```
     /// laravel::Application::configure().with_schedule(|schedule, _| {
     ///     schedule.use_cache("database");
-    ///     schedule.call(|| async {}).name("heartbeat").every_ten_seconds().on_one_server();
+    ///     schedule.call(|| async {}).name("heartbeat").every_ten_seconds().on_one_runner();
     /// });
     /// ```
-    pub fn on_one_server(&mut self) -> &mut Self {
-        self.on_one_server = true;
+    pub fn on_one_runner(&mut self) -> &mut Self {
+        self.on_one_runner = true;
         self
     }
 
@@ -250,11 +250,11 @@ impl Task {
         if let Some(error) = &self.invalid {
             return Err(error.clone());
         }
-        if self.on_one_server
+        if self.on_one_runner
             && matches!(self.action, Action::Call(_))
             && self.name.as_deref().is_none_or(str::is_empty)
         {
-            return Err("on_one_server callbacks require a nonempty explicit name".to_owned());
+            return Err("on_one_runner callbacks require a nonempty explicit name".to_owned());
         }
         if matches!(self.action, Action::Call(_) | Action::Shell(_)) && !self.arguments.is_empty() {
             return Err("args are only supported for application commands and external programs".to_owned());
@@ -342,7 +342,7 @@ impl Task {
             .next(timestamp)
     }
 
-    pub(super) async fn server_should_run(&self, minute: Timestamp, store: Option<&str>) -> Result<bool> {
+    pub(super) async fn runner_should_run(&self, minute: Timestamp, store: Option<&str>) -> Result<bool> {
         let mut hash = Sha256::new();
         let mut field = |value: &[u8]| {
             hash.update((value.len() as u64).to_be_bytes());

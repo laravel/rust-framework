@@ -63,14 +63,14 @@ async fn one_server_elects_one_invocation_per_minute_and_keeps_claims_after_fail
                     Err(laravel::Error::msg(500, "task failed"))
                 })
                 .name("report")
-                .on_one_server();
+                .on_one_runner();
         })
         .create();
     let second = coordinated(store)
         .with_schedule(|schedule, _| {
             schedule
                 .call(|records: Inject<Records>| async move { records.add("second") })
-                .on_one_server()
+                .on_one_runner()
                 .name("report");
         })
         .with_events(|events, _| {
@@ -109,7 +109,7 @@ async fn one_server_concurrent_invocations_keep_all_repeats_on_the_winner() {
                         .call(|records: Inject<Records>| async move { records.add("tick") })
                         .name("heartbeat")
                         .every_second()
-                        .on_one_server();
+                        .on_one_runner();
                 })
                 .create(),
         );
@@ -139,7 +139,7 @@ async fn one_server_filters_do_not_claim_a_minute_and_cache_failures_fail_closed
             schedule
                 .call(|| async {})
                 .name("report")
-                .on_one_server()
+                .on_one_runner()
                 .when(|| async { false });
         })
         .create();
@@ -148,7 +148,7 @@ async fn one_server_filters_do_not_claim_a_minute_and_cache_failures_fail_closed
             schedule
                 .call(|records: Inject<Records>| async move { records.add("winner") })
                 .name("report")
-                .on_one_server();
+                .on_one_runner();
         })
         .create();
     at(&skipped, "2026-10-05T12:00:00Z");
@@ -163,7 +163,7 @@ async fn one_server_filters_do_not_claim_a_minute_and_cache_failures_fail_closed
             schedule
                 .call(|records: Inject<Records>| async move { records.add("must-not-run") })
                 .name("report")
-                .on_one_server();
+                .on_one_runner();
             schedule.call(|records: Inject<Records>| async move { records.add("unprotected") });
         })
         .with_events(|events, _| {
@@ -185,7 +185,7 @@ fn one_server_callbacks_require_nonempty_explicit_names() {
     for name in [None, Some("")] {
         let error = configure()
             .with_schedule(move |schedule, _| {
-                let task = schedule.call(|| async {}).on_one_server();
+                let task = schedule.call(|| async {}).on_one_runner();
                 if let Some(name) = name {
                     task.name(name);
                 }
@@ -233,12 +233,12 @@ async fn one_server_uses_shared_database_locks_and_distinguishes_process_definit
                         } else if label == "hourly" {
                             task.hourly();
                         }
-                        task.on_one_server()
+                        task.on_one_runner()
                             .after(move |_: Event<TaskResult>, records: Inject<Records>| async move {
                                 records.add(label);
                             });
                     }
-                    schedule.shell("echo done").on_one_server().after(
+                    schedule.shell("echo done").on_one_runner().after(
                         |_: Event<TaskResult>, records: Inject<Records>| async move {
                             records.add("shell");
                         },

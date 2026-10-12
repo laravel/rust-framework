@@ -66,7 +66,7 @@ impl Schedule {
     /// ```
     /// laravel::Application::configure().with_schedule(|schedule, _| {
     ///     schedule.use_cache("database");
-    ///     schedule.call(|| async {}).name("heartbeat").on_one_server();
+    ///     schedule.call(|| async {}).name("heartbeat").on_one_runner();
     /// });
     /// ```
     pub fn use_cache(&mut self, store: impl Into<String>) -> &mut Self {
@@ -211,14 +211,14 @@ pub struct ScheduledTaskFinished {
     pub result: TaskResult,
 }
 
-/// Dispatched when an otherwise due task fails a runtime filter or loses its server election.
+/// Dispatched when an otherwise due task fails a runtime filter or loses its runner election.
 #[derive(Clone, Debug)]
 pub struct ScheduledTaskSkipped {
     /// The task that was skipped.
     pub task: TaskInfo,
 }
 
-/// Dispatched when task execution, a filter, a server election or a hook fails.
+/// Dispatched when task execution, a filter, a runner election or a hook fails.
 #[derive(Clone, Debug)]
 pub struct ScheduledTaskFailed {
     /// The task's completion information, including the failure.

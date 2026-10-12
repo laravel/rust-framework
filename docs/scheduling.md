@@ -4,7 +4,7 @@
 - [Frequencies and Constraints](#frequencies-and-constraints)
 - [Running the Scheduler](#running-the-scheduler)
 - [Concurrent Tasks](#concurrent-tasks)
-- [Running on One Server](#running-on-one-server)
+- [Running on One Runner](#running-on-one-runner)
 - [Sub-Minute Tasks](#sub-minute-tasks)
 - [Output and Hooks](#output-and-hooks)
 - [Lifecycle Events](#lifecycle-events)
@@ -139,7 +139,7 @@ In production, invoke the deployed application's binary every minute:
 * * * * * cd /path/to/app && ./app schedule:run >> /dev/null 2>&1
 ```
 
-`schedule:run` captures one current timestamp, selects tasks due in that minute, and admits them in definition order. Tasks run concurrently by default. Seconds do not affect cron matching: invoking at `12:00:47` still runs a task due at `12:00`. Missed minutes are not replayed, and repeated invocations in the same minute are not deduplicated unless the definition uses `on_one_server`.
+`schedule:run` captures one current timestamp, selects tasks due in that minute, and admits them in definition order. Tasks run concurrently by default. Seconds do not affect cron matching: invoking at `12:00:47` still runs a task due at `12:00`. Missed minutes are not replayed, and repeated invocations in the same minute are not deduplicated unless the definition uses `on_one_runner`.
 
 An error, nonzero process exit, or unwind panic is reported without preventing later tasks from running. Task, filter, hook or lifecycle-listener failures produce scheduler exit status `1`; otherwise it returns `0`. `--quiet` suppresses ordinary progress, not errors. SIGINT/SIGTERM stop admitting new tasks and drain every active attempt and its hooks; they do not impose an execution timeout.
 
@@ -163,7 +163,7 @@ Each definition has at most one active execution per scheduler invocation, inclu
 
 Tasks spawn through `laravel::task::spawn`, inside fresh application scopes. Application singleton services remain shared. There is no global concurrency limit: Tokio handles async waiting efficiently, but does not manage database capacity, command-process memory or external rate limits. Move blocking or CPU-heavy callback work off the async runtime using the task APIs, and dispatch durable queued jobs for substantial work when queues are available.
 
-## Running on One Server
+## Running on One Runner
 
 When multiple hosts invoke `schedule:run`, elect one invocation to execute a definition for each UTC minute:
 
@@ -171,12 +171,12 @@ When multiple hosts invoke `schedule:run`, elect one invocation to execute a def
 pub(crate) fn schedule(schedule: &mut Schedule, _: &Config) {
     schedule.use_cache("database");
 
-    schedule.command("reports:generate").daily_at("02:00").on_one_server();
-    schedule.call(check_status).name("check-status").every_ten_seconds().on_one_server();
+    schedule.command("reports:generate").daily_at("02:00").on_one_runner();
+    schedule.call(check_status).name("check-status").every_ten_seconds().on_one_runner();
 }
 ```
 
-`on_one_server` works with callbacks, application commands, external programs and shell scripts. The first eligible invocation acquires an atomic cache lock for that definition and starting minute. Its sub-minute repeats reuse the winning decision; losing invocations reuse their losing decision. Runtime predicates are checked before attempting election and again on each repeat. A skipped predicate does not claim the minute. Losing an election emits `ScheduledTaskSkipped` without running before or completion hooks.
+`on_one_runner` works with callbacks, application commands, external programs and shell scripts. A runner is one `schedule:run` invocation, whether competing invocations run on the same host or different hosts. The first eligible invocation acquires an atomic cache lock for that definition and starting minute. Its sub-minute repeats reuse the winning decision; losing invocations reuse their losing decision. Runtime predicates are checked before attempting election and again on each repeat. A skipped predicate does not claim the minute. Losing an election emits `ScheduledTaskSkipped` without running before or completion hooks. The Classic-compatible JSON field remains `on_one_server`.
 
 The claim expires one hour after acquisition and is deliberately not released when the task completes, fails or is interrupted. This prevents a late invocation from executing the same definition again for that minute. If the winner crashes, another host does not take over its remaining repeats. A subsequent minute has a different claim and can elect another host. **This is not overlap prevention:** a task still running from the previous minute can overlap the next minute's winner. `without_overlapping` is not implemented yet. Cache loss, manual lock removal or expiration can also permit another election; this is not an exactly-once delivery guarantee.
 
@@ -196,7 +196,7 @@ Callbacks require a nonempty explicit `name`, validated at application creation.
 for account in [42, 84] {
     schedule.call(move || async move {
         tracing::info!(account, "Checking account");
-    }).name(format!("check-account-{account}")).hourly().on_one_server();
+    }).name(format!("check-account-{account}")).hourly().on_one_runner();
 }
 ```
 
@@ -218,7 +218,7 @@ Execution is best-effort. A slow concurrent attempt skips its own occupied ticks
 
 UTC selects the minute; monotonic timers measure intervals and the captured remaining duration of that minute. Changing the system clock during an invocation does not change its repeat cadence or extend its lifetime. SIGINT/SIGTERM wake an idle runner immediately and stop admitting work; an active attempt drains normally.
 
-Keep sub-minute work short. Dispatch durable queued jobs for substantial work once a queue integration is available; there is no background-execution option. Separate minute invocations can still overlap. Use `on_one_server` with a shared cache for elections across hosts, and account for overlap across minutes yourself until overlap prevention is available.
+Keep sub-minute work short. Dispatch durable queued jobs for substantial work once a queue integration is available; there is no background-execution option. Separate minute invocations can still overlap. Use `on_one_runner` with a shared cache for elections across hosts, and account for overlap across minutes yourself until overlap prevention is available.
 
 `schedule:list --json` retains Laravel Classic's format and reports `repeat_seconds` as an integer. Within an eligible minute, `next_due_date` predicts the next whole repeat boundary, including rollover into the next minute; outside it, the next cron occurrence is reported. This prediction matches Classic's discovery output, not the invocation's elapsed-time execution history. The human table also shows each repeat interval.
 
@@ -278,6 +278,6 @@ Callbacks and external programs execute normally. In captured console tests, sch
 
 ## Current Scope
 
-The scheduler provides single-server election through `on_one_server`, but not overlap prevention, shared pause/interrupt controls, maintenance integration or a queue API. Account for overlapping minute invocations yourself until overlap prevention is available.
+The scheduler provides single-runner election through `on_one_runner`, but not overlap prevention, shared pause/interrupt controls, maintenance integration or a queue API. Account for overlapping minute invocations yourself until overlap prevention is available.
 
 There is deliberately no `run_in_background`, URL-ping or email-output API. For long-running work, dispatch a durable queued job from a scheduled callback once a queue integration is available. `task::background` and `event::dispatch_background` are best-effort in-process work, not durable queues: `schedule:run` [waits for them](console.md#background-work) after its tasks finish, up to `SERVER_SHUTDOWN_TIMEOUT`, then cuts them off.

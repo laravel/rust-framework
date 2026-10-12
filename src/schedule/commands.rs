@@ -190,10 +190,10 @@ async fn run_task(
             if !task.filters_pass().await? {
                 return Ok(false);
             }
-            if task.on_one_server {
+            if task.on_one_runner {
                 // Reuse the minute's election for repeats, including a losing decision...
                 return election
-                    .get_or_try_init(|| task.server_should_run(minute, cache_store))
+                    .get_or_try_init(|| task.runner_should_run(minute, cache_store))
                     .await
                     .copied();
             }
@@ -314,7 +314,7 @@ impl<'a> JsonListing<'a> {
             has_mutex: false,
             repeat_seconds: task.repeat_seconds,
             environments: &task.environments,
-            on_one_server: task.on_one_server,
+            on_one_server: task.on_one_runner,
         })
     }
 }
