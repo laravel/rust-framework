@@ -32,6 +32,23 @@ pub struct Telemetry {
     pub headers: String,
     /// Fraction of new traces to sample, from zero to one. Incoming sampling decisions win.
     pub sample_ratio: f64,
+    /// Transform HTTP paths before exporting `url.path`. Defaults to the concrete request path.
+    /// Return `None` to omit the attribute. Routing, span names and ordinary logs are unaffected.
+    ///
+    /// ```
+    /// use laravel::config::telemetry::Telemetry;
+    ///
+    /// let mut telemetry = Telemetry::default();
+    /// telemetry.path_filter = |path| {
+    ///     if path.starts_with("/reset-password/") {
+    ///         Some("/reset-password/REDACTED".into())
+    ///     } else {
+    ///         Some(path.to_owned())
+    ///     }
+    /// };
+    /// assert_eq!((telemetry.path_filter)("/reset-password/secret"), Some("/reset-password/REDACTED".into()));
+    /// ```
+    pub path_filter: fn(&str) -> Option<String>,
 }
 
 impl Default for Telemetry {
@@ -42,6 +59,7 @@ impl Default for Telemetry {
             endpoint: url::Url::parse("http://localhost:4318/v1/traces").expect("a valid OTLP endpoint"),
             headers: String::new(),
             sample_ratio: 1.0,
+            path_filter: |path| Some(path.to_owned()),
         }
     }
 }
@@ -79,6 +97,7 @@ impl Telemetry {
             sample_ratio: env
                 .get::<SampleRatio>("OTEL_TRACES_SAMPLER_ARG")
                 .map_or(default.sample_ratio, |ratio| ratio.0),
+            path_filter: default.path_filter,
         }
     }
 }

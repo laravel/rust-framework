@@ -96,7 +96,7 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
     let span = if kernel.app.config.telemetry.enabled && !is_health_check {
         use tracing_opentelemetry::OpenTelemetrySpanExt;
 
-        // Keep private request fields in the logging parent, not the exported server span...
+        // Keep logging fields separate from the HTTP attributes selected for export...
         let server = tracing::info_span!(
             target: "laravel::telemetry",
             parent: &span,
@@ -106,6 +106,9 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
             route = tracing::field::Empty,
         );
         server.set_attribute("http.request.method", method.to_string());
+        if let Some(path) = (kernel.app.config.telemetry.path_filter)(&path) {
+            server.set_attribute("url.path", path);
+        }
         crate::telemetry::parent(&server, request.headers());
         request.extensions_mut().insert(RequestSpan(server.clone()));
         server

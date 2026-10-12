@@ -53,12 +53,28 @@ Completed spans enter a bounded 2,048-span queue. Export runs on a background th
 
 Each non-health request creates a server span. A valid W3C `traceparent` header supplies its remote parent; `tracestate` is preserved. Missing or malformed context starts a new trace, independent of ambient work. Baggage is not extracted.
 
-Matched requests use names such as `GET /users/{user}`, with `http.request.method`, `http.route`, and `http.response.status_code` attributes. Unmatched requests use the method alone rather than inventing a route from user input. Server failures mark the span as an error; ordinary `4xx` responses do not. Raw paths and request IDs stay in ordinary logging context, not exported spans; logging layers retain them in the request's parent span.
+Matched requests use names such as `GET /users/{user}`, with `http.request.method`, `http.route`, and `http.response.status_code` attributes. The concrete request path is exported separately as `url.path`, such as `/users/123`, without its query string. Unmatched requests use the method alone as their span name but retain `url.path` for diagnosis. Server failures mark the span as an error; ordinary `4xx` responses do not. Request IDs stay in ordinary logging context, not exported spans.
+
+Applications can redact sensitive paths before export using `config.telemetry.path_filter`. It receives only the path, not the query string, and does not change routing, span names or ordinary logs:
+
+```rust
+app.with_config(|config, _| {
+    config.telemetry.path_filter = |path| {
+        if path.starts_with("/reset-password/") {
+            Some("/reset-password/REDACTED".into())
+        } else {
+            Some(path.to_owned())
+        }
+    };
+});
+```
+
+Return `None` to omit `url.path` for a request. To disable path capture entirely, set `config.telemetry.path_filter = |_| None`. This is an explicit privacy opt-out from the conventional HTTP path attribute; do not substitute the route template into `url.path`, since it already belongs in `http.route`.
 
 The span remains active while the response body is polled, and ends at body completion, failure, or drop after disconnect. Streaming failures mark the span as an error without exporting their messages. Shutdown cutoff marks an error without changing the status code already sent. Work retaining a request span cannot keep its exported server span open indefinitely. Configured health probes are excluded.
 
 > [!WARNING]
-> Omega does not export raw request paths, query strings, headers, cookies, request or response bodies, or exception messages through this integration. Ordinary request logs still contain paths, which can include sensitive identifiers. Attributes you put on your own spans are exported: do not put passwords, tokens or other secrets on them.
+> Concrete request paths are exported by default and can contain sensitive identifiers or tokens. Configure `path_filter` where needed. Query strings, headers, cookies, request or response bodies, and exception messages are not exported through this integration. Ordinary request logs retain the original path even when telemetry redacts it. Attributes you put on your own spans are exported: do not put passwords, tokens or other secrets on them.
 
 ## Console Commands
 

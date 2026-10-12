@@ -60,8 +60,19 @@ fn app() -> Application {
     Application::configure()
         .with_env(Env::from_process())
         .with_config(|config, _| {
-            if std::env::var("OMEGA_OTEL_TEST").as_deref() == Ok("headers") {
-                config.telemetry.headers = "authorization=Bearer%20test-token".into();
+            match std::env::var("OMEGA_OTEL_TEST").as_deref() {
+                Ok("headers") => config.telemetry.headers = "authorization=Bearer%20test-token".into(),
+                Ok("http-redacted") => {
+                    config.telemetry.path_filter = |path| {
+                        if path.starts_with("/users/") {
+                            Some("/users/REDACTED".into())
+                        } else {
+                            Some(path.to_owned())
+                        }
+                    };
+                }
+                Ok("http-no-path") => config.telemetry.path_filter = |_| None,
+                _ => {}
             }
             #[cfg(feature = "database-sqlite")]
             {
@@ -228,7 +239,7 @@ fn main() -> ExitCode {
 
         let mut logs = app.init_logging().unwrap();
         tokio::runtime::Runtime::new().unwrap().block_on(async {
-            if mode == "http" {
+            if matches!(mode.as_str(), "http" | "http-redacted" | "http-no-path") {
                 let ambient = tracing::info_span!("ambient");
                 async {
                     let (first, second) = tokio::join!(
@@ -367,7 +378,7 @@ async fn child(
     if mode == "headers" {
         command.env("OTEL_EXPORTER_OTLP_HEADERS", "authorization=wrong,x-stale-secret=wrong");
     }
-    if mode == "http" {
+    if matches!(mode, "http" | "http-redacted" | "http-no-path") {
         command.env("LOG_LEVEL", "info").env("LOG_FORMAT", "json");
     }
     let output = tokio::time::timeout(Duration::from_secs(15), command.output())
@@ -459,7 +470,9 @@ async fn exports() {
         .filter(|span| span.kind == SpanKind::Server as i32)
         .collect();
     assert_eq!(requests.len(), 9, "{exported:#?}");
-    assert!(!format!("{exported:?}").contains("private-"));
+    assert!(!format!("{exported:?}").contains("private-query"));
+    assert!(!format!("{exported:?}").contains("private-request-id"));
+    assert!(exported.iter().all(|span| !span.name.contains("private")));
     assert!(
         requests
             .iter()
@@ -479,6 +492,10 @@ async fn exports() {
         .iter()
         .find(|span| span.trace_id == hex::decode("4bf92f3577b34da6a3ce929d0e0e4736").unwrap())
         .unwrap();
+    assert_eq!(
+        attribute(&upstream.attributes, "url.path"),
+        any_value::Value::StringValue("/users/private-identifier".into())
+    );
     assert_eq!(upstream.parent_span_id, hex::decode("00f067aa0ba902b7").unwrap());
     assert_eq!(upstream.trace_state, "vendor=value");
     let roots: Vec<_> = users.iter().filter(|span| span.parent_span_id.is_empty()).collect();
@@ -514,6 +531,37 @@ async fn exports() {
     }
     let stream = requests.iter().find(|span| span.name == "GET /stream").unwrap();
     assert!(stream.end_time_unix_nano - stream.start_time_unix_nano >= 70_000_000);
+
+    for mode in ["http-redacted", "http-no-path"] {
+        let output = child(&endpoint, mode, true, "1", &[], 0).await;
+        assert!(String::from_utf8_lossy(&output.stderr).contains("/users/private-identifier"));
+        let exported = spans(&mut receiver);
+        assert!(!format!("{exported:?}").contains("private-identifier"));
+        let requests: Vec<_> = exported
+            .iter()
+            .filter(|span| span.kind == SpanKind::Server as i32)
+            .collect();
+        assert_eq!(requests.len(), 9);
+        assert_eq!(
+            requests.iter().filter(|span| span.name == "GET /users/{user}").count(),
+            3
+        );
+        for request in requests {
+            if mode == "http-no-path" {
+                assert!(!request.attributes.iter().any(|attribute| attribute.key == "url.path"));
+            } else if request.name == "GET /users/{user}" {
+                assert_eq!(
+                    attribute(&request.attributes, "url.path"),
+                    any_value::Value::StringValue("/users/REDACTED".into())
+                );
+            } else if request.name == "GET" {
+                assert_eq!(
+                    attribute(&request.attributes, "url.path"),
+                    any_value::Value::StringValue("/private-missing-path".into())
+                );
+            }
+        }
+    }
 
     for (arguments, code) in [
         (vec!["probe-alias", "--private", "private-argument"], 0),
