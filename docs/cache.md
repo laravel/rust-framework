@@ -314,6 +314,8 @@ let report = cache::lock("reports", 10.seconds())?
     .await?;
 ```
 
+A `LockTimeout` that a handler returns with `?` becomes a `423 Locked` response. Like other client errors, it isn't reported, and its message, "This resource is busy. Please try again.", is shown to the user, so it doesn't name the lock. Code that matches the error can read the lock's `name()` and how long it waited, `wait()`, with `error.downcast_ref::<LockTimeout>()`.
+
 A lock isn't taken again by its own owner while it's held, and only its owner can `release` it. `is_locked` says whether anyone holds it, and `is_owned` whether this owner does. Named stores have locks too: `cache::store("database")?.lock("reports", ttl)`.
 
 > [!WARNING]

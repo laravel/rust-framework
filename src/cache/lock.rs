@@ -270,7 +270,7 @@ impl Block<'_> {
     ///
     /// # Errors
     ///
-    /// Fails with [`LockTimeout`] when the lock isn't free in time, like [`Lock::acquire`]
+    /// Fails with [`LockTimeout`], a `423 Locked` error, when the lock isn't free in time, like [`Lock::acquire`]
     /// and [`Lock::release`], or with the callback's error.
     pub async fn get<T, F, Fut>(self, callback: F) -> Result<T>
     where
@@ -289,7 +289,7 @@ impl Block<'_> {
         while !self.lock.acquire().await? {
             if started.elapsed() + self.lock.between_attempts > self.wait {
                 return Err(Error::new(
-                    500,
+                    423,
                     LockTimeout {
                         name: self.lock.name.clone(),
                         wait: self.wait,
@@ -315,6 +315,9 @@ impl<'a> IntoFuture for Block<'a> {
 
 /// A lock that wasn't free within the time [`Lock::block`] waited. Match it with
 /// `error.is::<LockTimeout>()`.
+///
+/// Returned from a handler, it's a `423 Locked` response, which isn't reported. Its message is
+/// meant for the user, so it doesn't name the lock: [`name`](Self::name) and [`wait`](Self::wait) do.
 #[derive(Debug)]
 pub struct LockTimeout {
     name: String,
@@ -322,15 +325,20 @@ pub struct LockTimeout {
 }
 
 impl LockTimeout {
-    /// The lock's name.
+    /// The lock's name, without the cache prefix.
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// How long [`Lock::block`] waited.
+    pub fn wait(&self) -> Duration {
+        self.wait
     }
 }
 
 impl fmt::Display for LockTimeout {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "The cache lock `{}` wasn't free within {:?}", self.name, self.wait)
+        f.write_str("This resource is busy. Please try again.")
     }
 }
 

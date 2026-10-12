@@ -483,7 +483,10 @@ async fn block_waits_for_the_lock_or_times_out() -> laravel::Result<()> {
 
     let timeout = waiter.block(Duration::from_millis(20)).await.unwrap_err();
     assert!(timeout.is::<LockTimeout>());
-    assert!(timeout.to_string().contains("The cache lock `reports` wasn't free"));
+    assert_eq!(timeout.status(), 423);
+    assert_eq!(timeout.to_string(), "This resource is busy. Please try again.");
+    let details = timeout.downcast_ref::<LockTimeout>().expect("a lock timeout");
+    assert_eq!((details.name(), details.wait()), ("reports", Duration::from_millis(20)));
 
     let release = async {
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -730,5 +733,39 @@ async fn concurrent_first_hits_are_all_counted() -> laravel::Result<()> {
     }
 
     assert_eq!(store.get::<i64>("hits").await?, Some(50));
+    Ok(())
+}
+
+#[tokio::test]
+async fn handlers_that_time_out_on_a_lock_respond_423() -> laravel::Result<()> {
+    let app = Application::configure()
+        .with_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.routes(|route| {
+                route.get("/reports", || async {
+                    cache::lock("reports", MINUTE)?
+                        .between_attempts(Duration::from_millis(5))
+                        .block(Duration::from_millis(20))
+                        .get(|| async { Ok("generated") })
+                        .await
+                });
+            });
+        })
+        .create();
+    let holder = app
+        .resolve::<CacheManager>()
+        .await
+        .default_store()?
+        .lock("reports", MINUTE);
+    assert!(holder.acquire().await?);
+
+    app.get("/reports")
+        .await
+        .assert_status(423)
+        .assert_see("This resource is busy. Please try again.")
+        .assert_dont_see("reports`");
+
+    holder.release().await?;
+    app.get("/reports").await.assert_ok().assert_see("generated");
     Ok(())
 }
