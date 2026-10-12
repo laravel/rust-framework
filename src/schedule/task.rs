@@ -2,10 +2,11 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use jiff::civil::Time;
 use jiff::{Timestamp, Zoned};
+use sha2::{Digest, Sha256};
 use tokio::process::Command;
 
 use super::expression::Expression;
@@ -28,6 +29,7 @@ pub struct Task {
     pub(super) invalid: Option<String>,
     pub(super) repeat_seconds: Option<u8>,
     pub(super) sequential: bool,
+    pub(super) on_one_server: bool,
     action: Action,
     arguments: Vec<OsString>,
     expression: Option<Expression>,
@@ -50,6 +52,7 @@ impl Task {
             invalid: None,
             repeat_seconds: None,
             sequential: false,
+            on_one_server: false,
             arguments: Vec::new(),
             expression: None,
             environments: Vec::new(),
@@ -80,6 +83,21 @@ impl Task {
     /// ```
     pub fn sequential(&mut self) -> &mut Self {
         self.sequential = true;
+        self
+    }
+
+    /// Elect one scheduler invocation to run this definition and its repeats for a UTC minute.
+    /// Requires a shared cache store supporting atomic locks. Callbacks must have an explicit name.
+    /// Does not prevent overlap with the next minute's execution.
+    ///
+    /// ```
+    /// laravel::Application::configure().with_schedule(|schedule, _| {
+    ///     schedule.use_cache("database");
+    ///     schedule.call(|| async {}).name("heartbeat").every_ten_seconds().on_one_server();
+    /// });
+    /// ```
+    pub fn on_one_server(&mut self) -> &mut Self {
+        self.on_one_server = true;
         self
     }
 
@@ -232,6 +250,12 @@ impl Task {
         if let Some(error) = &self.invalid {
             return Err(error.clone());
         }
+        if self.on_one_server
+            && matches!(self.action, Action::Call(_))
+            && self.name.as_deref().is_none_or(str::is_empty)
+        {
+            return Err("on_one_server callbacks require a nonempty explicit name".to_owned());
+        }
         if matches!(self.action, Action::Call(_) | Action::Shell(_)) && !self.arguments.is_empty() {
             return Err("args are only supported for application commands and external programs".to_owned());
         }
@@ -316,6 +340,47 @@ impl Task {
             .as_ref()
             .expect("task expression was validated")
             .next(timestamp)
+    }
+
+    pub(super) async fn server_should_run(&self, minute: Timestamp, store: Option<&str>) -> Result<bool> {
+        let mut hash = Sha256::new();
+        let mut field = |value: &[u8]| {
+            hash.update((value.len() as u64).to_be_bytes());
+            hash.update(value);
+        };
+        field(self.fields.join(" ").as_bytes());
+        field(&[self.repeat_seconds.unwrap_or(0)]);
+        field(self.name.as_deref().unwrap_or_default().as_bytes());
+        match &self.action {
+            Action::Call(_) => field(b"callback"),
+            Action::Command(command) => {
+                field(b"command");
+                field(command.as_bytes());
+            }
+            Action::Exec(program) => {
+                field(b"exec");
+                field(program.as_encoded_bytes());
+            }
+            Action::Shell(script) => {
+                field(b"shell");
+                field(script.as_bytes());
+            }
+        }
+        for argument in &self.arguments {
+            field(argument.as_encoded_bytes());
+        }
+        let key = format!(
+            "framework/schedule-{}:{}",
+            hex::encode(hash.finalize()),
+            minute.as_second().div_euclid(60)
+        );
+        let cache = match store {
+            Some(store) => crate::cache::store(store)?,
+            None => crate::cache::manager().default_store()?,
+        };
+
+        // Keep the claim after completion so late invocations cannot win the same minute...
+        cache.lock(&key, Duration::from_secs(3_600)).acquire().await
     }
 
     pub(super) async fn filters_pass(&self) -> Result<bool> {

@@ -9,7 +9,7 @@ use futures_util::stream::{FuturesUnordered, StreamExt};
 use jiff::{Timestamp, Unit};
 use serde::Serialize;
 use tokio::process::Command as Process;
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::{Notify, OnceCell, mpsc};
 use tokio::time::Instant;
 
 use super::{
@@ -59,6 +59,8 @@ impl Run {
         let mut running = FuturesUnordered::new();
         let mut active = vec![false; schedule.tasks.len()];
         let mut repeats = vec![None; schedule.tasks.len()];
+        let elections: Vec<_> = schedule.tasks.iter().map(|_| Arc::new(OnceCell::new())).collect();
+        let minute = now;
         let has_repeats = due.iter().any(|index| schedule.tasks[*index].repeat_seconds.is_some());
         let mut initial = 0;
         let mut repeat_cursor = 0;
@@ -144,8 +146,9 @@ impl Run {
                     let app = app.clone();
                     let schedule = schedule.clone();
                     let output = output.clone();
+                    let election = Arc::clone(&elections[index]);
                     let handle = crate::task::spawn(async move {
-                        catch(run_task(&schedule.tasks[index], &app, captured, &output)).await
+                        catch(run_task(&schedule.tasks[index], &app, captured, &output, &election, minute, schedule.cache_store.as_deref())).await
                     });
                     running.push(async move { (index, handle.await.map_err(crate::Error::from).and_then(|result| result)) });
                 }
@@ -172,10 +175,32 @@ fn write_progress(message: Progress, console: &mut Console) -> Result<()> {
     Ok(())
 }
 
-async fn run_task(task: &Task, app: &Application, captured: bool, output: &mpsc::Sender<Progress>) -> Result<bool> {
+async fn run_task(
+    task: &Task,
+    app: &Application,
+    captured: bool,
+    output: &mpsc::Sender<Progress>,
+    election: &OnceCell<bool>,
+    minute: Timestamp,
+    cache_store: Option<&str>,
+) -> Result<bool> {
     app.scope(async {
         crate::context::add("scheduled_task", &task.description);
-        match catch(task.filters_pass()).await {
+        match catch(async {
+            if !task.filters_pass().await? {
+                return Ok(false);
+            }
+            if task.on_one_server {
+                // Reuse the minute's election for repeats, including a losing decision...
+                return election
+                    .get_or_try_init(|| task.server_should_run(minute, cache_store))
+                    .await
+                    .copied();
+            }
+            Ok(true)
+        })
+        .await
+        {
             Ok(false) => return emit(ScheduledTaskSkipped { task: task.info() }).await,
             Err(error) => {
                 let result = TaskResult {
@@ -289,7 +314,7 @@ impl<'a> JsonListing<'a> {
             has_mutex: false,
             repeat_seconds: task.repeat_seconds,
             environments: &task.environments,
-            on_one_server: false,
+            on_one_server: task.on_one_server,
         })
     }
 }

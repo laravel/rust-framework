@@ -56,9 +56,24 @@ enum Action {
 #[derive(Default)]
 pub struct Schedule {
     pub(super) tasks: Vec<Task>,
+    pub(super) cache_store: Option<String>,
 }
 
 impl Schedule {
+    /// Choose the cache store used for scheduler elections. Defaults to the application's default store.
+    /// All scheduler hosts must use the same shared store and cache prefix.
+    ///
+    /// ```
+    /// laravel::Application::configure().with_schedule(|schedule, _| {
+    ///     schedule.use_cache("database");
+    ///     schedule.call(|| async {}).name("heartbeat").on_one_server();
+    /// });
+    /// ```
+    pub fn use_cache(&mut self, store: impl Into<String>) -> &mut Self {
+        self.cache_store = Some(store.into());
+        self
+    }
+
     /// Schedule a reusable async callback, optionally taking `Inject<T>` services.
     /// Return `()` or `laravel::Result<()>`.
     ///
@@ -196,14 +211,14 @@ pub struct ScheduledTaskFinished {
     pub result: TaskResult,
 }
 
-/// Dispatched when an otherwise due task fails a runtime filter.
+/// Dispatched when an otherwise due task fails a runtime filter or loses its server election.
 #[derive(Clone, Debug)]
 pub struct ScheduledTaskSkipped {
     /// The task that was skipped.
     pub task: TaskInfo,
 }
 
-/// Dispatched when task execution or a hook fails.
+/// Dispatched when task execution, a filter, a server election or a hook fails.
 #[derive(Clone, Debug)]
 pub struct ScheduledTaskFailed {
     /// The task's completion information, including the failure.

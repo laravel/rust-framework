@@ -4,6 +4,7 @@
 - [Frequencies and Constraints](#frequencies-and-constraints)
 - [Running the Scheduler](#running-the-scheduler)
 - [Concurrent Tasks](#concurrent-tasks)
+- [Running on One Server](#running-on-one-server)
 - [Sub-Minute Tasks](#sub-minute-tasks)
 - [Output and Hooks](#output-and-hooks)
 - [Lifecycle Events](#lifecycle-events)
@@ -128,7 +129,7 @@ cargo run -- schedule:work
 
 `description` is the explicit `name(...)`, or `null` for unnamed tasks. Application commands use a portable `app` prefix, such as `app emails:send 'Taylor' '--force'`; arguments are quoted for display only. External programs and shell scripts retain their command text. Callbacks use their explicit name, or the Rust callback type/function name, rather than PHP closure locations.
 
-`next_due_date` uses `YYYY-MM-DD HH:MM:SS +00:00`, and `next_due_date_human` uses English calendar-relative text like Classic's default Carbon output. For minute-only definitions, the next occurrence is strictly after the current minute, including when invoked exactly on a due minute; [sub-minute definitions](#sub-minute-tasks) also predict repeat boundaries. Every row uses the original UTC expression, without timezone conversion or splitting. Deferred features have truthful values: `has_mutex: false` and `on_one_server: false`. `repeat_seconds` is an integer for repeating definitions, otherwise `null`. `environments` contains the configured environment names, with an empty array meaning unrestricted. Execution concurrency does not add fields to the compatible JSON format.
+`next_due_date` uses `YYYY-MM-DD HH:MM:SS +00:00`, and `next_due_date_human` uses English calendar-relative text like Classic's default Carbon output. For minute-only definitions, the next occurrence is strictly after the current minute, including when invoked exactly on a due minute; [sub-minute definitions](#sub-minute-tasks) also predict repeat boundaries. Every row uses the original UTC expression, without timezone conversion or splitting. `on_one_server` reflects the definition's election setting; `has_mutex` remains `false` because overlap prevention is deferred. Listing does not contact the cache or acquire elections. `repeat_seconds` is an integer for repeating definitions, otherwise `null`. `environments` contains the configured environment names, with an empty array meaning unrestricted. Execution concurrency does not add fields to the compatible JSON format.
 
 An empty schedule emits `[]`. If any definition has no occurrence within the next four years, JSON listing fails with a nonzero exit code instead of emitting a nullable next-due date. The human-readable table still describes that definition as having no occurrence.
 
@@ -138,7 +139,7 @@ In production, invoke the deployed application's binary every minute:
 * * * * * cd /path/to/app && ./app schedule:run >> /dev/null 2>&1
 ```
 
-`schedule:run` captures one current timestamp, selects tasks due in that minute, and admits them in definition order. Tasks run concurrently by default. Seconds do not affect cron matching: invoking at `12:00:47` still runs a task due at `12:00`. Missed minutes are not replayed, and repeated invocations in the same minute are not deduplicated.
+`schedule:run` captures one current timestamp, selects tasks due in that minute, and admits them in definition order. Tasks run concurrently by default. Seconds do not affect cron matching: invoking at `12:00:47` still runs a task due at `12:00`. Missed minutes are not replayed, and repeated invocations in the same minute are not deduplicated unless the definition uses `on_one_server`.
 
 An error, nonzero process exit, or unwind panic is reported without preventing later tasks from running. Task, filter, hook or lifecycle-listener failures produce scheduler exit status `1`; otherwise it returns `0`. `--quiet` suppresses ordinary progress, not errors. SIGINT/SIGTERM stop admitting new tasks and drain every active attempt and its hooks; they do not impose an execution timeout.
 
@@ -162,6 +163,45 @@ Each definition has at most one active execution per scheduler invocation, inclu
 
 Tasks spawn through `laravel::task::spawn`, inside fresh application scopes. Application singleton services remain shared. There is no global concurrency limit: Tokio handles async waiting efficiently, but does not manage database capacity, command-process memory or external rate limits. Move blocking or CPU-heavy callback work off the async runtime using the task APIs, and dispatch durable queued jobs for substantial work when queues are available.
 
+## Running on One Server
+
+When multiple hosts invoke `schedule:run`, elect one invocation to execute a definition for each UTC minute:
+
+```rust
+pub(crate) fn schedule(schedule: &mut Schedule, _: &Config) {
+    schedule.use_cache("database");
+
+    schedule.command("reports:generate").daily_at("02:00").on_one_server();
+    schedule.call(check_status).name("check-status").every_ten_seconds().on_one_server();
+}
+```
+
+`on_one_server` works with callbacks, application commands, external programs and shell scripts. The first eligible invocation acquires an atomic cache lock for that definition and starting minute. Its sub-minute repeats reuse the winning decision; losing invocations reuse their losing decision. Runtime predicates are checked before attempting election and again on each repeat. A skipped predicate does not claim the minute. Losing an election emits `ScheduledTaskSkipped` without running before or completion hooks.
+
+The claim expires one hour after acquisition and is deliberately not released when the task completes, fails or is interrupted. This prevents a late invocation from executing the same definition again for that minute. If the winner crashes, another host does not take over its remaining repeats. A subsequent minute has a different claim and can elect another host. **This is not overlap prevention:** a task still running from the previous minute can overlap the next minute's winner. `without_overlapping` is not implemented yet. Cache loss, manual lock removal or expiration can also permit another election; this is not an exactly-once delivery guarantee.
+
+### Shared cache requirements
+
+By default, elections use `config.cache.default`. `schedule.use_cache("name")` selects a named store for the whole schedule, including provider definitions, without changing the application's default cache.
+
+Every scheduler host must use the same shared backend, lock table and cache prefix, with synchronized UTC clocks and matching definitions. Configure the [database cache lock table](cache.md#atomic-locks), or use a custom shared driver implementing atomic locks. The default `memory` store coordinates only invocations within one application instance; `null` does not coordinate at all. Neither is suitable for production elections. Do not use failover between independent backends: hosts choosing different backends can both win.
+
+A missing store, unsupported lock operation or backend error fails the attempt closed: it emits `ScheduledTaskFailed`, runs no execution hooks, and makes `schedule:run` exit with status `1`. Other definitions still run. Errors are not cached as winning or losing decisions, so a later repeat can retry. Unprotected definitions and discovery do not access the election store.
+
+### Stable definition identities
+
+Callbacks require a nonempty explicit `name`, validated at application creation. Do not rely on a Rust function or closure type name as a cross-build identity. Give differently parameterized callbacks different names:
+
+```rust
+for account in [42, 84] {
+    schedule.call(move || async move {
+        tracing::info!(account, "Checking account");
+    }).name(format!("check-account-{account}")).hourly().on_one_server();
+}
+```
+
+Election identity includes the explicit name (if any), cron expression, repeat interval, action kind, and exact process command/arguments. Callback implementation type, executable location, definition order, filters, hooks and output paths are not included. Names can also distinguish otherwise identical process definitions. Identical definitions share a claim; changing identity during deployment permits a separate election. Keep names and schedules consistent between hosts. These internal keys are not shared with a Classic scheduler.
+
 ## Sub-Minute Tasks
 
 ```rust
@@ -178,7 +218,7 @@ Execution is best-effort. A slow concurrent attempt skips its own occupied ticks
 
 UTC selects the minute; monotonic timers measure intervals and the captured remaining duration of that minute. Changing the system clock during an invocation does not change its repeat cadence or extend its lifetime. SIGINT/SIGTERM wake an idle runner immediately and stop admitting work; an active attempt drains normally.
 
-Keep sub-minute work short. Dispatch durable queued jobs for substantial work once a queue integration is available; there is no background-execution option. Separate minute invocations can still overlap. Run the scheduler on one host until cache-backed protections are available.
+Keep sub-minute work short. Dispatch durable queued jobs for substantial work once a queue integration is available; there is no background-execution option. Separate minute invocations can still overlap. Use `on_one_server` with a shared cache for elections across hosts, and account for overlap across minutes yourself until overlap prevention is available.
 
 `schedule:list --json` retains Laravel Classic's format and reports `repeat_seconds` as an integer. Within an eligible minute, `next_due_date` predicts the next whole repeat boundary, including rollover into the next minute; outside it, the next cron occurrence is reported. This prediction matches Classic's discovery output, not the invocation's elapsed-time execution history. The human table also shows each repeat interval.
 
@@ -215,10 +255,10 @@ Listen with the existing event APIs to types in `laravel::schedule`:
 
 - `ScheduledTaskStarting`, with `task: TaskInfo`.
 - `ScheduledTaskFinished`, with `result: TaskResult`, after completion hooks.
-- `ScheduledTaskSkipped`, for due tasks excluded by runtime filters.
-- `ScheduledTaskFailed`, for execution, filter or hook failures.
+- `ScheduledTaskSkipped`, for due tasks excluded by runtime filters or a lost election.
+- `ScheduledTaskFailed`, for execution, filter, election or hook failures.
 
-Execution failures emit finished and then failed; filter failures emit failed without starting or finished. Environment or calendar exclusions are not selected and emit no events. Listener errors are reported, make the invocation unsuccessful and do not prevent task execution or later tasks. Scheduled scopes include a `scheduled_task` logging context value.
+Execution failures emit finished and then failed; filter and election failures emit failed without starting or finished. Environment or calendar exclusions are not selected and emit no events. Listener errors are reported, make the invocation unsuccessful and do not prevent task execution or later tasks. Scheduled scopes include a `scheduled_task` logging context value.
 
 ## Testing
 
@@ -238,6 +278,6 @@ Callbacks and external programs execute normally. In captured console tests, sch
 
 ## Current Scope
 
-The scheduler does not provide overlap locks, single-server election, shared pause/interrupt controls, maintenance integration or a queue API. Run cron on one host and account for overlapping minute invocations yourself until cache-backed protections are available.
+The scheduler provides single-server election through `on_one_server`, but not overlap prevention, shared pause/interrupt controls, maintenance integration or a queue API. Account for overlapping minute invocations yourself until overlap prevention is available.
 
 There is deliberately no `run_in_background`, URL-ping or email-output API. For long-running work, dispatch a durable queued job from a scheduled callback once a queue integration is available. `task::background` and `event::dispatch_background` are best-effort in-process work, not durable queues: `schedule:run` [waits for them](console.md#background-work) after its tasks finish, up to `SERVER_SHUTDOWN_TIMEOUT`, then cuts them off.

@@ -585,7 +585,9 @@ The [scheduler](scheduling.md) retains the one-minute `schedule:run` cron entry,
 | `schedule:list --json` describes PHP commands and callback locations | Same 13.x JSON fields and UTC date formatting; commands use an `app` prefix and callbacks use Rust names. Human next-due labels are English |
 | `runInBackground` starts commands independently | No task-background API; dispatch durable jobs from callbacks once queues are available |
 | `thenPing`, ping hooks and `emailOutputTo` integrate external notifications | No ping or email-output API; use typed hooks and application services |
-| Cache-backed `withoutOverlapping`, `onOneServer` and shared scheduler controls | Not yet built on the new [cache locks](cache.md#atomic-locks) |
+| `onOneServer` elects one invocation for a minute and reuses the result for sub-minute repeats | `on_one_server()` uses [cache locks](cache.md#atomic-locks) with the same election lifetime; `Schedule::use_cache` selects a store. Callbacks require explicit names |
+| Callback election identities use their names; process identities use the cron expression and command | Omega identities include name, cron, repeat interval, action kind and exact process arguments; keys include the full UTC minute and are not shared with Classic. Names can distinguish identical process definitions |
+| Cache-backed `withoutOverlapping` and shared scheduler controls | Overlap prevention and shared pause/interrupt controls are deferred |
 | Sub-minute tasks repeat within the invocation minute | Familiar second-frequency helpers with monotonic deadlines; active executions skip their own ticks through completion hooks, without catch-up bursts |
 | Maintenance-mode controls | Deferred |
 | Callback failures may stop the rest of `schedule:run`; command failures do not determine its exit status | Task, filter, hook and event failures are reported; later tasks still run, and the invocation exits with status `1` |
@@ -609,4 +611,4 @@ The [scheduler](scheduling.md) retains the one-minute `schedule:run` cron entry,
 <a name="what-isnt-here-yet"></a>
 ## What Isn't Here Yet
 
-Laravel Omega is young, and a few things you'll reach for aren't here yet: Eloquent and a database query builder, the rest of the validation rule catalog, queues, cache-backed scheduler locks, authentication and more. [Database support](database.md) provides named, lazy SQLx connections for raw SQL. The [documentation index](README.md#whats-next) keeps the list. You can use Rust crates for the remaining areas in the meantime, integrating them through services and middleware.
+Laravel Omega is young, and a few things you'll reach for aren't here yet: Eloquent and a database query builder, the rest of the validation rule catalog, queues, scheduler overlap prevention, authentication and more. [Database support](database.md) provides named, lazy SQLx connections for raw SQL. The [documentation index](README.md#whats-next) keeps the list. You can use Rust crates for the remaining areas in the meantime, integrating them through services and middleware.

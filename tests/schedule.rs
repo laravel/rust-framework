@@ -36,6 +36,249 @@ async fn records(app: &Application) -> Vec<String> {
     app.resolve::<Records>().await.0.lock().unwrap().clone()
 }
 
+fn coordinated(store: laravel::cache::MemoryStore) -> ApplicationBuilder {
+    configure()
+        .with_config(|config, _| {
+            config.cache.default = "shared".to_owned();
+            config
+                .cache
+                .add_store("shared", laravel::config::cache::StoreConfig::custom("shared"));
+        })
+        .with_cache(move |drivers, _| {
+            drivers.extend("shared", move |_, _| {
+                let store = store.clone();
+                async move { Ok(store) }
+            });
+        })
+}
+
+#[tokio::test]
+async fn one_server_elects_one_invocation_per_minute_and_keeps_claims_after_failure() {
+    let store = laravel::cache::MemoryStore::default();
+    let first = coordinated(store.clone())
+        .with_schedule(|schedule, _| {
+            schedule
+                .call(|records: Inject<Records>| async move {
+                    records.add("first");
+                    Err(laravel::Error::msg(500, "task failed"))
+                })
+                .name("report")
+                .on_one_server();
+        })
+        .create();
+    let second = coordinated(store)
+        .with_schedule(|schedule, _| {
+            schedule
+                .call(|records: Inject<Records>| async move { records.add("second") })
+                .on_one_server()
+                .name("report");
+        })
+        .with_events(|events, _| {
+            events.listen(|_: Event<ScheduledTaskSkipped>, records: Inject<Records>| async move {
+                records.add("skipped");
+            });
+        })
+        .create();
+    at(&first, "2026-10-05T12:00:03Z");
+    at(&second, "2026-10-05T12:00:47Z");
+    first.command("schedule:run").await.assert_exit_code(1);
+    second.command("schedule:run").await.assert_successful();
+    first.command("schedule:run").await.assert_successful();
+    assert_eq!(records(&first).await, ["first"]);
+    assert_eq!(records(&second).await, ["skipped"]);
+
+    at(&second, "2026-10-05T12:01:00Z");
+    second.command("schedule:run").await.assert_successful();
+    assert_eq!(records(&second).await, ["skipped", "second"]);
+    let listing = second.command("schedule:list --json").await;
+    listing.assert_successful();
+    let listing: serde_json::Value = serde_json::from_str(listing.output()).unwrap();
+    assert_eq!(listing[0]["on_one_server"], true);
+    assert_eq!(listing[0]["has_mutex"], false);
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_server_concurrent_invocations_keep_all_repeats_on_the_winner() {
+    let store = laravel::cache::MemoryStore::default();
+    let mut apps = Vec::new();
+    for _ in 0..4 {
+        apps.push(
+            coordinated(store.clone())
+                .with_schedule(|schedule, _| {
+                    schedule
+                        .call(|records: Inject<Records>| async move { records.add("tick") })
+                        .name("heartbeat")
+                        .every_second()
+                        .on_one_server();
+                })
+                .create(),
+        );
+    }
+    for app in &apps {
+        at(app, "2026-10-05T12:00:57.250Z");
+    }
+    futures_util::future::join_all(apps.iter().map(|app| async {
+        app.command("schedule:run").await.assert_successful();
+    }))
+    .await;
+    let mut counts = Vec::new();
+    for app in &apps {
+        counts.push(records(app).await.len());
+        app.command("schedule:run").await.assert_successful();
+        assert_eq!(records(app).await.len(), *counts.last().unwrap());
+    }
+    counts.sort();
+    assert_eq!(counts, [0, 0, 0, 3]);
+}
+
+#[tokio::test]
+async fn one_server_filters_do_not_claim_a_minute_and_cache_failures_fail_closed() {
+    let store = laravel::cache::MemoryStore::default();
+    let skipped = coordinated(store.clone())
+        .with_schedule(|schedule, _| {
+            schedule
+                .call(|| async {})
+                .name("report")
+                .on_one_server()
+                .when(|| async { false });
+        })
+        .create();
+    let winner = coordinated(store)
+        .with_schedule(|schedule, _| {
+            schedule
+                .call(|records: Inject<Records>| async move { records.add("winner") })
+                .name("report")
+                .on_one_server();
+        })
+        .create();
+    at(&skipped, "2026-10-05T12:00:00Z");
+    at(&winner, "2026-10-05T12:00:00Z");
+    skipped.command("schedule:run").await.assert_successful();
+    winner.command("schedule:run").await.assert_successful();
+    assert_eq!(records(&winner).await, ["winner"]);
+
+    let failed = configure()
+        .with_schedule(|schedule, _| {
+            schedule.use_cache("missing");
+            schedule
+                .call(|records: Inject<Records>| async move { records.add("must-not-run") })
+                .name("report")
+                .on_one_server();
+            schedule.call(|records: Inject<Records>| async move { records.add("unprotected") });
+        })
+        .with_events(|events, _| {
+            events.listen(|_: Event<ScheduledTaskFailed>, records: Inject<Records>| async move {
+                records.add("failed");
+            });
+        })
+        .create();
+    at(&failed, "2026-10-05T12:00:00Z");
+    failed.command("schedule:list --json").await.assert_successful();
+    failed.command("schedule:run").await.assert_exit_code(1);
+    let mut log = records(&failed).await;
+    log.sort();
+    assert_eq!(log, ["failed", "unprotected"]);
+}
+
+#[test]
+fn one_server_callbacks_require_nonempty_explicit_names() {
+    for name in [None, Some("")] {
+        let error = configure()
+            .with_schedule(move |schedule, _| {
+                let task = schedule.call(|| async {}).on_one_server();
+                if let Some(name) = name {
+                    task.name(name);
+                }
+            })
+            .try_create()
+            .unwrap_err();
+        assert!(matches!(error, StartupError::Schedule(_)));
+        assert!(error.to_string().contains("nonempty explicit name"));
+    }
+}
+
+#[cfg(feature = "database-sqlite")]
+#[tokio::test]
+async fn one_server_uses_shared_database_locks_and_distinguishes_process_definitions() -> laravel::Result<()> {
+    use laravel::config::database::ConnectionConfig;
+    use laravel::db::DatabaseManager;
+
+    let directory = tempfile::tempdir()?;
+    let url = format!("sqlite://{}?mode=rwc", directory.path().join("cache.sqlite").display());
+    let mut apps = Vec::new();
+    for _ in 0..2 {
+        let url = url.clone();
+        apps.push(
+            configure()
+                .with_config(move |config, _| {
+                    config.database.add_connection("elections", ConnectionConfig::new(url));
+                    config.cache.default = "null".to_owned();
+                    config.cache.add_store(
+                        "elections",
+                        laravel::config::cache::DatabaseStore::new()
+                            .connection("elections")
+                            .without_pruning(),
+                    );
+                })
+                .with_commands(|commands, _| {
+                    commands.add::<Greet>();
+                })
+                .with_schedule(|schedule, _| {
+                    schedule.use_cache("elections");
+                    for label in ["Taylor", "Jess", "named", "hourly"] {
+                        let task = schedule.command("greet");
+                        task.args([if label == "Jess" { "Jess" } else { "Taylor" }]);
+                        if label == "named" {
+                            task.name("another-greeting");
+                        } else if label == "hourly" {
+                            task.hourly();
+                        }
+                        task.on_one_server()
+                            .after(move |_: Event<TaskResult>, records: Inject<Records>| async move {
+                                records.add(label);
+                            });
+                    }
+                    schedule.shell("echo done").on_one_server().after(
+                        |_: Event<TaskResult>, records: Inject<Records>| async move {
+                            records.add("shell");
+                        },
+                    );
+                })
+                .create(),
+        );
+    }
+    let connection = apps[0].resolve::<DatabaseManager>().await.named("elections")?;
+    connection
+        .query("CREATE TABLE cache_locks (key TEXT PRIMARY KEY, owner TEXT NOT NULL, expiration INTEGER NOT NULL)")
+        .statement()
+        .await?;
+    for app in &apps {
+        at(app, "2026-10-05T12:00:00Z");
+    }
+    let (first, second) = tokio::join!(apps[0].command("schedule:run"), apps[1].command("schedule:run"));
+    first.assert_successful();
+    second.assert_successful();
+    let mut log = records(&apps[0]).await;
+    log.extend(records(&apps[1]).await);
+    log.sort();
+    assert_eq!(log, ["Jess", "Taylor", "hourly", "named", "shell"]);
+
+    connection.query("DROP TABLE cache_locks").statement().await?;
+    for app in &apps {
+        at(app, "2026-10-05T13:00:00Z");
+        app.command("schedule:list --json").await.assert_successful();
+        app.command("schedule:run").await.assert_exit_code(1);
+    }
+    let mut after = records(&apps[0]).await;
+    after.extend(records(&apps[1]).await);
+    after.sort();
+    assert_eq!(
+        after, log,
+        "a cache backend failure must not run actions or completion hooks"
+    );
+    Ok(())
+}
+
 struct Package;
 
 impl ServiceProvider for Package {
