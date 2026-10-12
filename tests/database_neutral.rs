@@ -8,6 +8,7 @@ use laravel::config::Env;
 use laravel::config::database::{ConnectionConfig, Database};
 use laravel::db::{self, AnyConnection, DatabaseManager, Driver, sqlx::Sqlite};
 use laravel::http::{Json, StatusCode};
+use laravel::numeric::Decimal;
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
 use laravel::time::Timestamp;
@@ -348,9 +349,9 @@ struct NewPayment {
     #[validate(required)]
     id: u32,
     #[validate(required, decimal(2), min_value = 0)]
-    amount: db::Decimal,
+    amount: Decimal,
     #[validate(decimal(2))]
-    optional_amount: Option<db::Decimal>,
+    optional_amount: Option<Decimal>,
     #[validate(required, min_value = 1)]
     quantity: u32,
     optional_quantity: Option<u64>,
@@ -405,12 +406,12 @@ async fn validated_payment_contract(definition: ConnectionConfig) -> laravel::Re
             .await?
             .unwrap();
         assert_eq!(
-            row.try_get::<db::Decimal>("amount")?,
-            "12345678901234567890.99".parse::<db::Decimal>()?
+            row.try_get::<Decimal>("amount")?,
+            "12345678901234567890.99".parse::<Decimal>()?
         );
         assert_eq!(row.try_get::<u32>("quantity")?, u32::MAX);
         assert_eq!(
-            row.try_get::<Option<db::Decimal>>("optional_amount")?,
+            row.try_get::<Option<Decimal>>("optional_amount")?,
             if id == 1 { Some("7.10".parse()?) } else { None }
         );
         assert_eq!(
@@ -620,7 +621,7 @@ async fn temporal_and_decimal_contract(connection: &AnyConnection) -> laravel::R
     let clock: Time = "23:17:41.123456".parse()?;
     let local: DateTime = "1999-12-31T23:17:41.123456".parse()?;
     let instant: Timestamp = "2024-02-29T23:17:41.654321+05:30".parse()?;
-    let amount: db::Decimal = "-123456789012345678901234567890.123456789012345678901234567890".parse()?;
+    let amount: Decimal = "-123456789012345678901234567890.123456789012345678901234567890".parse()?;
     let borrowed_day = Some(&day);
     let query = db::query!(
         connection,
@@ -643,8 +644,8 @@ async fn temporal_and_decimal_contract(connection: &AnyConnection) -> laravel::R
         row.try_get::<Timestamp>("instant")?,
         "2024-02-29T17:47:41.654321Z".parse::<Timestamp>()?
     );
-    assert_eq!(row.try_get::<db::Decimal>("amount")?, amount);
-    assert_eq!(row.try_get::<Option<db::Decimal>>("amount")?, Some(amount.clone()));
+    assert_eq!(row.try_get::<Decimal>("amount")?, amount);
+    assert_eq!(row.try_get::<Option<Decimal>>("amount")?, Some(amount.clone()));
     assert!(row.try_get::<f64>("amount").is_err());
     assert!(row.try_get::<Date>("amount").is_err());
     let borrowed = Some(&amount);
@@ -657,7 +658,7 @@ async fn temporal_and_decimal_contract(connection: &AnyConnection) -> laravel::R
     assert_eq!(
         connection
             .query("SELECT amount FROM neutral_temporal WHERE id = 1")
-            .scalar::<db::Decimal>()
+            .scalar::<Decimal>()
             .await?,
         Some(amount)
     );
@@ -666,7 +667,7 @@ async fn temporal_and_decimal_contract(connection: &AnyConnection) -> laravel::R
     let clock = None::<Time>;
     let local = None::<DateTime>;
     let instant = None::<Timestamp>;
-    let amount = None::<db::Decimal>;
+    let amount = None::<Decimal>;
     let mut tx = connection.begin().await?;
     db::query!(
         tx,
@@ -684,9 +685,9 @@ async fn temporal_and_decimal_contract(connection: &AnyConnection) -> laravel::R
     assert_eq!(row.try_get::<Option<Time>>("clock")?, None);
     assert_eq!(row.try_get::<Option<DateTime>>("local")?, None);
     assert_eq!(row.try_get::<Option<Timestamp>>("instant")?, None);
-    assert_eq!(row.try_get::<Option<db::Decimal>>("amount")?, None);
+    assert_eq!(row.try_get::<Option<Decimal>>("amount")?, None);
     assert!(row.try_get::<Timestamp>("instant").is_err());
-    assert!(row.try_get::<db::Decimal>("amount").is_err());
+    assert!(row.try_get::<Decimal>("amount").is_err());
 
     let past: Timestamp = "1969-12-31T23:59:59.123456Z".parse()?;
     let result = db::query!(connection, "SELECT {past} AS before_epoch")
@@ -717,11 +718,11 @@ async fn temporal_and_decimal_contract(connection: &AnyConnection) -> laravel::R
                 .await
                 .is_err()
         );
-        assert!(connection.query("SELECT 0.1").scalar::<db::Decimal>().await.is_err());
+        assert!(connection.query("SELECT 0.1").scalar::<Decimal>().await.is_err());
         assert!(
             connection
                 .query("SELECT 'not a decimal'")
-                .scalar::<db::Decimal>()
+                .scalar::<Decimal>()
                 .await
                 .is_err()
         );
@@ -797,7 +798,7 @@ async fn neutral_postgres_queries_and_transactions() -> laravel::Result<()> {
     assert!(
         connection
             .query("SELECT 'NaN'::numeric")
-            .scalar::<db::Decimal>()
+            .scalar::<Decimal>()
             .await
             .is_err()
     );

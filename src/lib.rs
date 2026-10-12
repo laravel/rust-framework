@@ -58,6 +58,7 @@ mod html;
 pub mod http;
 #[cfg(feature = "inertia")]
 pub mod inertia;
+pub mod numeric;
 pub mod prelude;
 pub mod routing;
 pub mod schedule;

@@ -255,14 +255,14 @@ UUID or textual UUID columns; binary UUID layouts require typed/native access.
 
 ### Dates, timestamps and decimals
 
-Use the framework's existing `laravel::time` (Jiff) types and `db::Decimal`:
+Use the framework's existing `laravel::time` (Jiff) types and `laravel::numeric::Decimal`:
 
 ```rust
-use laravel::{db, time::{Timestamp, civil::Date}};
+use laravel::{db, numeric::Decimal, time::{Timestamp, civil::Date}};
 
 let birthday: Date = "1990-04-17".parse()?;
 let created_at: Timestamp = "2026-10-11T15:30:00Z".parse()?;
-let balance: db::Decimal = "12345678901234567890.123456789".parse()?;
+let balance: Decimal = "12345678901234567890.123456789".parse()?;
 
 db::query!("INSERT INTO users (birthday, created_at, balance) VALUES ({birthday}, {created_at}, {balance})")
     .insert().await?;
@@ -271,7 +271,7 @@ let user = db::query!("SELECT birthday, created_at, balance FROM users LIMIT 1")
     .select_one().await?.unwrap();
 let birthday: Option<Date> = user.try_get("birthday")?;
 let created_at: Timestamp = user.try_get("created_at")?;
-let balance: db::Decimal = user.try_get("balance")?;
+let balance: Decimal = user.try_get("balance")?;
 ```
 
 Binding encodes Rust values into database parameters; **row decoding** does the reverse:
@@ -286,7 +286,7 @@ including transaction queries and list expansion.
 | `time::civil::Time` | Time of day, not a duration | `TIME` | `TIME` (time-of-day subset) | Time text |
 | `time::civil::DateTime` | Local date-time, no timezone | `TIMESTAMP` | `DATETIME` | Date-time text |
 | `time::Timestamp` | An instant, normalized to UTC | `TIMESTAMPTZ` | `TIMESTAMP`, or UTC-valued `DATETIME` | RFC 3339 text |
-| `db::Decimal` | Arbitrary-precision decimal (`BigDecimal`) | `NUMERIC` / `DECIMAL` | `DECIMAL` | **TEXT-affinity column** |
+| `numeric::Decimal` | Arbitrary-precision decimal (`BigDecimal`) | `NUMERIC` / `DECIMAL` | `DECIMAL` | **TEXT-affinity column** |
 
 Jiff remains the public temporal interface; SQLx's chrono codecs are an internal bridge.
 Timestamps preserve the instant, not its original display timezone. MySQL instant encoding
@@ -307,20 +307,21 @@ from approximate floating-point values. Database precision/scale limits still ap
 the server can round to a column's declared scale. Decimal numeric value is preserved
 within those limits; PostgreSQL may normalize display scale/trailing zeroes.
 
-Validated request structs can use `db::Decimal` directly:
+Validated request structs can use `numeric::Decimal` directly. It is a re-export of
+BigDecimal available even without database features, not a persistence-specific wrapper:
 
 ```rust
-use laravel::{db, validation::Validate};
+use laravel::{numeric::Decimal, validation::Validate};
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize, Serialize, Validate)]
 struct NewPayment {
     #[validate(required, decimal(2), min_value = 0)]
-    amount: db::Decimal,
+    amount: Decimal,
     #[validate(required, min_value = 1)]
     quantity: u32,
     #[validate(decimal(2))]
-    discount: Option<db::Decimal>,
+    discount: Option<Decimal>,
 }
 ```
 

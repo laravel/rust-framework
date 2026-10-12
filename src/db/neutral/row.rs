@@ -7,9 +7,10 @@ use sqlx::TypeInfo as _;
 use sqlx::types::chrono;
 use sqlx::{Column as _, Row as _, ValueRef as _};
 
+use crate::numeric::Decimal;
 use crate::{Error, Result};
 
-use super::super::{Decimal, Json, Ulid, Uuid};
+use super::super::{Json, Ulid, Uuid};
 use super::temporal;
 
 /// A native row decoded only when a column is requested.

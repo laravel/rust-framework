@@ -29,7 +29,7 @@ elements!(
     String,
     str,
     serde_json::Value,
-    super::super::Decimal,
+    crate::numeric::Decimal,
     super::super::Uuid,
     super::super::Ulid
 );

@@ -4,7 +4,9 @@ use std::sync::Arc;
 use jiff::Timestamp;
 use jiff::civil::{Date, DateTime, Time};
 
-use super::super::{Decimal, Ulid, Uuid};
+use crate::numeric::Decimal;
+
+use super::super::{Ulid, Uuid};
 
 /// A parameter retaining its encoding type even when it is SQL NULL.
 /// References and optional values convert automatically. Bytes remain binary;
@@ -18,10 +20,10 @@ use super::super::{Decimal, Ulid, Uuid};
 ///
 /// ```no_run
 /// # async fn example() -> laravel::Result<()> {
-/// use laravel::{db, time::{Timestamp, civil::Date}};
+/// use laravel::{db, numeric::Decimal, time::{Timestamp, civil::Date}};
 /// let day: Date = "2024-02-29".parse()?;
 /// let created_at: Timestamp = "2024-02-29T15:30:00Z".parse()?;
-/// let amount: db::Decimal = "19.99".parse()?;
+/// let amount: Decimal = "19.99".parse()?;
 /// db::query!("INSERT INTO orders (day, created_at, amount) VALUES ({day}, {created_at}, {amount})")
 ///     .insert().await?;
 /// # Ok(()) }

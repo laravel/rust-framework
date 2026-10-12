@@ -137,9 +137,6 @@ pub use laravel_omega_macros::query;
 pub use serde::Serialize as __Serialize;
 /// SQLx, re-exported so applications use the framework's driver and value types.
 pub use sqlx;
-/// An arbitrary-precision decimal backed by SQLx's native BigDecimal integration.
-/// SQLite stores exact decimals as TEXT rather than approximate numeric values.
-pub use sqlx::types::BigDecimal as Decimal;
 /// Explicit JSON binding and decoding, including arbitrary serializable structs.
 /// `Json(None::<i64>)` represents JSON null; `None::<Json<i64>>` represents SQL NULL.
 pub use sqlx::types::Json;
