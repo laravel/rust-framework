@@ -313,6 +313,16 @@ pub async fn increment(key: &str, by: i64) -> Result<Option<i64>> {
     default_store()?.increment(key, by).await
 }
 
+/// Add to an integer in the default store, or add it for `ttl` when it's missing. See
+/// [`Repository::increment_or_add`].
+///
+/// # Errors
+///
+/// Fails when the store can't be written, when the value isn't an integer, or on overflow.
+pub async fn increment_or_add(key: &str, by: i64, ttl: impl Into<ZonedArithmetic>) -> Result<i64> {
+    default_store()?.increment_or_add(key, by, ttl).await
+}
+
 /// Subtract from an integer in the default store. See [`Repository::decrement`].
 ///
 /// # Errors

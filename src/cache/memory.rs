@@ -136,6 +136,20 @@ impl Store for MemoryStore {
         Ok(())
     }
 
+    async fn increment_or_add(&self, key: &str, by: i64, ttl: Duration) -> Result<i64> {
+        let now = crate::clock::system_now();
+        let mut entries = self.entries();
+        if let Some(entry) = entries.live(key, now) {
+            let value = add_to_integer(key, &entry.value, by)?;
+            entry.value = value.to_string();
+            return Ok(value);
+        }
+
+        entries.insert(key, by.to_string(), ttl, now);
+
+        Ok(by)
+    }
+
     async fn touch(&self, key: &str, ttl: Duration) -> Result<bool> {
         let now = crate::clock::system_now();
         let mut entries = self.entries();

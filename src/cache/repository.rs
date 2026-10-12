@@ -207,6 +207,31 @@ impl Repository {
         self.store.increment(&self.key(key), by).await
     }
 
+    /// Add `by` to an integer value atomically, keeping its expiry, or [add](Self::add) the key
+    /// with `by` as its value for `ttl` when it's missing or expired. Returns the result. The
+    /// lifetime only applies when the key is added; refresh an existing one with [`touch`](Self::touch).
+    /// A negative `by` counts down. With a zero lifetime, only an existing value changes.
+    ///
+    /// ```no_run
+    /// use laravel::time::ToSpan;
+    ///
+    /// # async fn example() -> laravel::Result<()> {
+    /// let hits = laravel::cache::increment_or_add("hits:203.0.113.7", 1, 1.minute()).await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Fails when the store can't be written, when the value isn't an integer, or on overflow.
+    pub async fn increment_or_add(&self, key: &str, by: i64, ttl: impl Into<ZonedArithmetic>) -> Result<i64> {
+        let ttl = exact_duration(ttl);
+        if ttl.is_zero() {
+            return Ok(self.increment(key, by).await?.unwrap_or(by));
+        }
+
+        self.store.increment_or_add(&self.key(key), by, ttl).await
+    }
+
     /// Subtract `by` from an integer value atomically. See [`increment`](Self::increment).
     ///
     /// # Errors

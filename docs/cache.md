@@ -197,12 +197,18 @@ if cache::add("report:monthly:started", true, 10.minutes()).await? {
 <a name="counters"></a>
 ### Counters
 
-`increment` and `decrement` change an integer atomically and return the new value. They keep the value's expiry. A missing or expired key returns `None` and stays missing, so `add` a starting value first:
+`increment_or_add` counts in one atomic step: it adds to the counter, or, when the key is missing or expired, [adds](#storing-items) it with that amount for the given lifetime. It returns the new value:
 
 ```rust
-cache::add("visits", 0, 1.hour()).await?;
+let hits = cache::increment_or_add("hits:203.0.113.7", 1, 1.minute()).await?;
+```
 
-let visits = cache::increment("visits", 1).await?;
+The lifetime only applies when the counter is added; incrementing keeps the counter's expiry, so a counter for "hits this minute" starts its minute at the first hit. Concurrent first hits are all counted. A negative amount counts down. Use [`touch`](#storing-items) to give an existing counter a new lifetime.
+
+`increment` and `decrement` only change a counter that exists, keeping its expiry. They return the new value, or `None` for a missing or expired key, which stays missing:
+
+```rust
+let visits: Option<i64> = cache::increment("visits", 1).await?;
 ```
 
 Incrementing a value that isn't an integer, or past `i64`'s range, is an error.

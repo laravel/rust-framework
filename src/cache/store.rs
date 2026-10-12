@@ -57,7 +57,8 @@ use crate::error::{Error, Result};
 /// [`Repository`](super::Repository); integers are their decimal digits, so stores can
 /// increment them in place. Every value has a TTL, and it's never zero.
 ///
-/// `touch`, `many` and `put_many` work key by key unless a store overrides them with one step.
+/// `increment_or_add`, `touch`, `many` and `put_many` combine the required methods unless a
+/// store overrides them with one step.
 /// Locks are optional: the default lock methods fail, so a store supports
 /// [locks](super::Lock) by implementing all five.
 pub trait Store: Send + Sync + 'static {
@@ -103,6 +104,32 @@ pub trait Store: Send + Sync + 'static {
     ///
     /// Fails when the store can't be written.
     fn flush(&self) -> impl Future<Output = Result<()>> + Send;
+
+    /// Add `by` to an integer value, keeping its expiry, or [add](Self::add) `by` for `ttl` when
+    /// the key has no value, and return the result. By default, this tries `increment`, then `add`,
+    /// again if another caller changed the key in between.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the store can't be written, when the value isn't an integer, or on overflow.
+    fn increment_or_add(&self, key: &str, by: i64, ttl: Duration) -> impl Future<Output = Result<i64>> + Send {
+        async move {
+            // The key can expire, or be added, between the two steps...
+            for _ in 0..3 {
+                if let Some(value) = self.increment(key, by).await? {
+                    return Ok(value);
+                }
+                if self.add(key, by.to_string(), ttl).await? {
+                    return Ok(by);
+                }
+            }
+
+            Err(Error::msg(
+                500,
+                format!("The cached value of `{key}` kept changing while it was incremented"),
+            ))
+        }
+    }
 
     /// Give a value that hasn't expired a new expiry, `ttl` from now, and say whether it had one.
     /// By default, the value is read and stored again; stores override it to do it in one step.
@@ -229,6 +256,10 @@ impl<S: Store> Store for Arc<S> {
         self.as_ref().flush().await
     }
 
+    async fn increment_or_add(&self, key: &str, by: i64, ttl: Duration) -> Result<i64> {
+        self.as_ref().increment_or_add(key, by, ttl).await
+    }
+
     async fn touch(&self, key: &str, ttl: Duration) -> Result<bool> {
         self.as_ref().touch(key, ttl).await
     }
@@ -292,6 +323,10 @@ impl Store for NullStore {
         Ok(())
     }
 
+    async fn increment_or_add(&self, _key: &str, by: i64, _ttl: Duration) -> Result<i64> {
+        Ok(by)
+    }
+
     async fn acquire_lock(&self, _name: &str, _owner: &str, _ttl: Duration) -> Result<bool> {
         Ok(true)
     }
@@ -339,6 +374,7 @@ pub(super) trait ErasedStore: Send + Sync {
     fn increment<'a>(&'a self, key: &'a str, by: i64) -> BoxFuture<'a, Result<Option<i64>>>;
     fn forget<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<bool>>;
     fn flush(&self) -> BoxFuture<'_, Result<()>>;
+    fn increment_or_add<'a>(&'a self, key: &'a str, by: i64, ttl: Duration) -> BoxFuture<'a, Result<i64>>;
     fn touch<'a>(&'a self, key: &'a str, ttl: Duration) -> BoxFuture<'a, Result<bool>>;
     fn many<'a>(&'a self, keys: &'a [String]) -> BoxFuture<'a, Result<Vec<Option<String>>>>;
     fn put_many(&self, values: Vec<(String, String)>, ttl: Duration) -> BoxFuture<'_, Result<()>>;
@@ -372,6 +408,10 @@ impl<S: Store> ErasedStore for S {
 
     fn flush(&self) -> BoxFuture<'_, Result<()>> {
         Box::pin(Store::flush(self))
+    }
+
+    fn increment_or_add<'a>(&'a self, key: &'a str, by: i64, ttl: Duration) -> BoxFuture<'a, Result<i64>> {
+        Box::pin(Store::increment_or_add(self, key, by, ttl))
     }
 
     fn touch<'a>(&'a self, key: &'a str, ttl: Duration) -> BoxFuture<'a, Result<bool>> {

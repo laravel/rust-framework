@@ -142,12 +142,27 @@ async fn store_contract(app: &Application) -> laravel::Result<()> {
     assert!(!cache.has("claim").await?);
     assert!(reports.has("kept").await?, "flushing empties only the store's table");
 
+    increment_or_add_contract(app, &cache).await?;
     touch_contract(app, &cache).await?;
     many_contract(&cache).await?;
     lock_contract(app, &cache, &reports).await?;
     flexible_contract(app, &cache).await?;
 
     app.travel_back();
+    Ok(())
+}
+
+async fn increment_or_add_contract(app: &Application, cache: &Repository) -> laravel::Result<()> {
+    assert_eq!(cache.increment_or_add("hits", 1, MINUTE).await?, 1);
+    assert_eq!(cache.increment_or_add("hits", 2, HOUR).await?, 3);
+    assert_eq!(cache.increment_or_add("stock", -1, MINUTE).await?, -1);
+
+    app.travel(MINUTE);
+    assert_eq!(
+        cache.increment_or_add("hits", 1, MINUTE).await?,
+        1,
+        "an expired counter starts again"
+    );
     Ok(())
 }
 
@@ -276,6 +291,19 @@ async fn concurrency_contract(app: &Application) -> laravel::Result<()> {
     }
 
     assert_eq!(cache.get::<i64>("counter").await?, Some(20));
+
+    let tasks = (0..20).map(|_| {
+        let cache = Arc::clone(&cache);
+        tokio::spawn(async move { cache.increment_or_add("first-hits", 1, MINUTE).await })
+    });
+    for task in tasks {
+        task.await.expect("the task doesn't panic")?;
+    }
+    assert_eq!(
+        cache.get::<i64>("first-hits").await?,
+        Some(20),
+        "concurrent first hits are all counted"
+    );
     assert_eq!(claimed, 1);
 
     let tasks = (0..20).map(|_| {

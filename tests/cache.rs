@@ -227,6 +227,7 @@ async fn the_null_store_keeps_nothing() -> laravel::Result<()> {
     assert_eq!(null.get::<i64>("key").await?, None);
     assert!(!null.add("key", 1, MINUTE).await?);
     assert_eq!(null.increment("key", 1).await?, None);
+    assert_eq!(null.increment_or_add("key", 1, MINUTE).await?, 1);
     assert!(!null.forget("key").await?);
     assert_eq!(null.remember("key", MINUTE, || async { Ok(7) }).await?, 7);
 
@@ -584,6 +585,8 @@ async fn lock_names_carry_the_prefix_and_stores_without_locks_fail() -> laravel:
         "touch works by storing the value again"
     );
     assert!(!plain.touch("missing", MINUTE).await?);
+    assert_eq!(plain.increment_or_add("count", 2, MINUTE).await?, 2);
+    assert_eq!(plain.increment_or_add("count", 2, MINUTE).await?, 4);
     let unsupported = plain.lock("reports", MINUTE).acquire().await.unwrap_err();
     assert!(unsupported.to_string().contains("doesn't support locks"));
     Ok(())
@@ -685,4 +688,47 @@ async fn touch_gives_a_value_a_new_lifetime() -> laravel::Result<()> {
         Ok(())
     })
     .await
+}
+
+#[tokio::test]
+async fn increment_or_add_creates_missing_counters() -> laravel::Result<()> {
+    let app = app();
+    app.freeze_time();
+
+    app.scope(async {
+        assert_eq!(cache::increment_or_add("hits", 1, MINUTE).await?, 1);
+        assert_eq!(cache::increment_or_add("hits", 2, HOUR).await?, 3);
+        assert_eq!(cache::increment_or_add("stock", -1, MINUTE).await?, -1);
+        assert_eq!(cache::increment_or_add("zero", 1, Duration::ZERO).await?, 1);
+        assert!(!cache::has("zero").await?, "a zero lifetime adds nothing");
+
+        cache::put("name", "Taylor", MINUTE).await?;
+        assert!(cache::increment_or_add("name", 1, MINUTE).await.is_err());
+        Ok::<_, laravel::Error>(())
+    })
+    .await?;
+
+    app.travel(MINUTE);
+    assert_eq!(
+        app.scope(cache::increment_or_add("hits", 1, MINUTE)).await?,
+        1,
+        "the counter kept its first lifetime, then started again"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_first_hits_are_all_counted() -> laravel::Result<()> {
+    let store = Arc::new(app().resolve::<CacheManager>().await.default_store()?);
+
+    let tasks = (0..50).map(|_| {
+        let store = Arc::clone(&store);
+        tokio::spawn(async move { store.increment_or_add("hits", 1, MINUTE).await })
+    });
+    for task in tasks {
+        task.await.expect("the task doesn't panic")?;
+    }
+
+    assert_eq!(store.get::<i64>("hits").await?, Some(50));
+    Ok(())
 }
