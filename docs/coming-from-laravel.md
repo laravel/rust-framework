@@ -426,7 +426,13 @@ The [cache](cache.md) keeps Laravel Classic's named stores, `CACHE_STORE`, `CACH
 | TTLs are seconds, a `DateTime` or `null` for forever | TTLs are `Duration`s; `forever` is explicit, and `NULL` in the database's `expiration` column |
 | Incrementing a missing key creates it in some stores | Every store returns `None` and leaves the key missing; `add` a starting value first |
 | The database store's counters lock the row in a transaction | Counters compare-and-swap without a transaction, so they never hold a row lock |
-| Locks, tags, `flexible`, `many`, events, and file, Redis, Memcached and DynamoDB stores | Not yet implemented |
+| `Cache::lock('foo')` with no seconds holds the lock until it's released | A lock's `Duration` is required, and zero is an error |
+| `$lock->get()`, and `$lock->get($callback)` | `lock.acquire()`, and `lock.get(callback)`, which returns `None` when the lock is held |
+| `$lock->block(5, $callback)` | `lock.block(wait).get(callback)`; await `lock.block(wait)` alone to take the lock |
+| The database store lets a lock's owner acquire it again | No store does: a held lock is extended with `refresh` |
+| `Cache::flexible` defers its refresh until after the response | It runs on a background task right away, without delaying the response; outside the application it runs before returning |
+| `Cache::many(['a', 'b'])` returns values keyed by key | `cache::many(["a", "b"])` returns them in the keys' order |
+| Tags, events, `funnel`, `withoutOverlapping`, and file, Redis, Memcached and DynamoDB stores | Not yet implemented |
 
 <a name="differs-routing"></a>
 ### Routing and URLs
@@ -573,7 +579,7 @@ The [scheduler](scheduling.md) retains the one-minute `schedule:run` cron entry,
 | `schedule:list --json` describes PHP commands and callback locations | Same 13.x JSON fields and UTC date formatting; commands use an `app` prefix and callbacks use Rust names. Human next-due labels are English |
 | `runInBackground` starts commands independently | No task-background API; dispatch durable jobs from callbacks once queues are available |
 | `thenPing`, ping hooks and `emailOutputTo` integrate external notifications | No ping or email-output API; use typed hooks and application services |
-| Cache-backed `withoutOverlapping`, `onOneServer` and shared scheduler controls | Deferred until the cache/lock subsystem exists |
+| Cache-backed `withoutOverlapping`, `onOneServer` and shared scheduler controls | Not yet built on the new [cache locks](cache.md#atomic-locks) |
 | Sub-minute tasks repeat within the invocation minute | Familiar second-frequency helpers with monotonic deadlines; active executions skip their own ticks through completion hooks, without catch-up bursts |
 | Maintenance-mode controls | Deferred |
 | Callback failures may stop the rest of `schedule:run`; command failures do not determine its exit status | Task, filter, hook and event failures are reported; later tasks still run, and the invocation exits with status `1` |

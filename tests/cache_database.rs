@@ -24,16 +24,28 @@ fn create_table(connection: &AnyConnection, table: &str) -> String {
     format!("CREATE TABLE {table} ({key}, {value}, expiration BIGINT NULL)")
 }
 
+fn create_lock_table(connection: &AnyConnection, table: &str) -> String {
+    let key = match connection.driver() {
+        Driver::MySql => "`key` VARCHAR(255) NOT NULL PRIMARY KEY",
+        _ => "\"key\" VARCHAR(255) NOT NULL PRIMARY KEY",
+    };
+
+    format!("CREATE TABLE {table} ({key}, owner VARCHAR(255) NOT NULL, expiration BIGINT NOT NULL)")
+}
+
 async fn recreate_tables(connection: &AnyConnection, tables: &[&str]) -> laravel::Result<()> {
     for table in tables {
+        let create = if table.ends_with("_locks") {
+            create_lock_table(connection, table)
+        } else {
+            create_table(connection, table)
+        };
+
         connection
             .query(db::sqlx::AssertSqlSafe(format!("DROP TABLE IF EXISTS {table}")))
             .statement()
             .await?;
-        connection
-            .query(db::sqlx::AssertSqlSafe(create_table(connection, table)))
-            .statement()
-            .await?;
+        connection.query(db::sqlx::AssertSqlSafe(create)).statement().await?;
     }
 
     Ok(())
@@ -50,14 +62,22 @@ async fn application(connection: ConnectionConfig) -> laravel::Result<Applicatio
                 .cache
                 .add_store(
                     "database",
-                    DatabaseStore::new().connection("cache").table("omega_cache"),
+                    DatabaseStore::new()
+                        .connection("cache")
+                        .table("omega_cache")
+                        .lock_table("omega_cache_locks"),
                 )
-                .add_store("reports", DatabaseStore::new().table("omega_report_cache"));
+                .add_store(
+                    "reports",
+                    DatabaseStore::new()
+                        .table("omega_report_cache")
+                        .lock_table("omega_cache_locks"),
+                );
         })
         .create();
 
     let connection = app.resolve::<DatabaseManager>().await.connection()?;
-    recreate_tables(&connection, &["omega_cache", "omega_report_cache"]).await?;
+    recreate_tables(&connection, &["omega_cache", "omega_report_cache", "omega_cache_locks"]).await?;
 
     Ok(app)
 }
@@ -121,7 +141,104 @@ async fn store_contract(app: &Application) -> laravel::Result<()> {
     assert!(!cache.has("claim").await?);
     assert!(reports.has("kept").await?, "flushing empties only the store's table");
 
+    many_contract(&cache).await?;
+    lock_contract(app, &cache, &reports).await?;
+    flexible_contract(app, &cache).await?;
+
     app.travel_back();
+    Ok(())
+}
+
+async fn many_contract(cache: &Repository) -> laravel::Result<()> {
+    cache.put_many([("a", 1), ("b", 2), ("a", 3)], MINUTE).await?;
+    cache.put_many([("b", 4)], MINUTE).await?;
+
+    assert_eq!(
+        cache.many::<i64>(["a", "missing", "b"]).await?,
+        [Some(3), None, Some(4)],
+        "a repeated key keeps its last value, and existing keys are replaced"
+    );
+    assert!(cache.many::<i64>(Vec::<String>::new()).await?.is_empty());
+
+    cache.put_many([("a", 1)], Duration::ZERO).await?;
+    assert_eq!(cache.many::<i64>(["a", "b"]).await?, [None, Some(4)]);
+    Ok(())
+}
+
+async fn lock_contract(app: &Application, cache: &Repository, reports: &Repository) -> laravel::Result<()> {
+    let first = cache.lock("lock", Duration::from_secs(10));
+    let second = cache.lock("lock", Duration::from_secs(10));
+
+    assert!(first.acquire().await?);
+    assert!(!second.acquire().await?);
+    assert!(
+        !first.acquire().await?,
+        "a held lock isn't taken again, even by its owner"
+    );
+    assert!(first.is_owned().await? && !second.is_owned().await?);
+    assert!(!second.release().await?, "only the owner releases a lock");
+    assert!(
+        !reports.lock("lock", Duration::from_secs(10)).acquire().await?,
+        "stores sharing a lock table share their locks"
+    );
+
+    assert!(first.release().await?);
+    assert!(!first.is_locked().await?);
+    assert!(second.acquire().await?);
+
+    app.travel(Duration::from_secs(9));
+    assert!(second.refresh().await?);
+    app.travel(Duration::from_secs(9));
+    assert!(!first.acquire().await?, "a refreshed lock is still held");
+
+    app.travel(Duration::from_secs(1));
+    assert!(first.acquire().await?, "an expired lock can be taken");
+    assert!(!second.refresh().await?, "an expired lock can't be refreshed");
+
+    cache.flush().await?;
+    assert!(first.is_owned().await?, "flushing keeps locks");
+
+    let restored = cache.restore_lock("lock", first.owner());
+    assert!(restored.refresh_for(MINUTE).await?);
+    assert!(restored.release().await?);
+    assert!(!first.is_locked().await?);
+
+    assert!(second.acquire().await?);
+    first.force_release().await?;
+    assert!(!second.is_locked().await?);
+
+    let ran = cache.lock("lock", MINUTE).get(|| async { Ok(1) }).await?;
+    assert_eq!(ran, Some(1));
+    assert!(!first.is_locked().await?, "get releases the lock");
+    Ok(())
+}
+
+async fn flexible_contract(app: &Application, cache: &Repository) -> laravel::Result<()> {
+    let flexible = |value: i64| {
+        cache.flexible(
+            "flexible",
+            Duration::from_secs(5),
+            Duration::from_secs(10),
+            move || async move { Ok(value) },
+        )
+    };
+
+    assert_eq!(flexible(1).await?, 1);
+    app.travel(Duration::from_secs(4));
+    assert_eq!(flexible(2).await?, 1, "a fresh value is served");
+
+    app.travel(Duration::from_secs(2));
+    assert_eq!(flexible(3).await?, 1, "the stale value is served while it refreshes");
+    for _ in 0..200 {
+        if cache.get::<i64>("flexible").await? == Some(3) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(cache.get::<i64>("flexible").await?, Some(3));
+
+    app.travel(Duration::from_secs(11));
+    assert_eq!(flexible(4).await?, 4, "an expired value is computed");
     Ok(())
 }
 
@@ -143,6 +260,16 @@ async fn concurrency_contract(app: &Application) -> laravel::Result<()> {
 
     assert_eq!(cache.get::<i64>("counter").await?, Some(20));
     assert_eq!(claimed, 1);
+
+    let tasks = (0..20).map(|_| {
+        let lock = cache.lock("concurrent", MINUTE);
+        tokio::spawn(async move { lock.acquire().await })
+    });
+    let mut acquired = 0;
+    for task in tasks {
+        acquired += usize::from(task.await.expect("the task doesn't panic")?);
+    }
+    assert_eq!(acquired, 1);
     Ok(())
 }
 

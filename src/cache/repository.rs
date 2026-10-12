@@ -3,11 +3,12 @@
 use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use super::lock::Lock;
 use super::store::ErasedStore;
 use crate::error::Result;
 
@@ -73,6 +74,33 @@ impl Repository {
         Ok(self.store.get(&self.key(key)).await?.is_some())
     }
 
+    /// The values of several keys, in the order of `keys`: `None` for each key that's missing
+    /// or expired. The database store reads them in one query.
+    ///
+    /// ```no_run
+    /// # #[derive(serde::Deserialize)] struct User;
+    /// # async fn example() -> laravel::Result<()> {
+    /// let users: Vec<Option<User>> = laravel::cache::many(["user:1", "user:2"]).await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Fails when the store can't be read, or when a value can't be read as a `T`.
+    pub async fn many<T: DeserializeOwned>(
+        &self,
+        keys: impl IntoIterator<Item = impl AsRef<str>>,
+    ) -> Result<Vec<Option<T>>> {
+        let keys: Vec<String> = keys.into_iter().map(|key| self.key(key.as_ref())).collect();
+
+        self.store
+            .many(&keys)
+            .await?
+            .into_iter()
+            .map(|value| Ok(value.map(|value| serde_json::from_str(&value)).transpose()?))
+            .collect()
+    }
+
     /// The value of a key, removing it from the cache.
     ///
     /// # Errors
@@ -99,6 +127,33 @@ impl Repository {
         self.store
             .put(&self.key(key), serde_json::to_string(&value)?, Some(ttl))
             .await
+    }
+
+    /// Store several values for `ttl`. A zero TTL removes the keys instead. The database store
+    /// writes them in one query.
+    ///
+    /// ```no_run
+    /// use std::time::Duration;
+    ///
+    /// # async fn example() -> laravel::Result<()> {
+    /// laravel::cache::put_many([("user:1", "Taylor"), ("user:2", "Abigail")], Duration::from_secs(60)).await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Fails when a value can't be serialized, or the store can't be written.
+    pub async fn put_many<K: AsRef<str>, V: Serialize>(
+        &self,
+        values: impl IntoIterator<Item = (K, V)>,
+        ttl: Duration,
+    ) -> Result<()> {
+        let values = values
+            .into_iter()
+            .map(|(key, value)| Ok((self.key(key.as_ref()), serde_json::to_string(&value)?)))
+            .collect::<Result<Vec<_>>>()?;
+
+        self.put_encoded(values, ttl).await
     }
 
     /// Store a value only when the key has none, and say whether it was stored. Checking
@@ -235,6 +290,60 @@ impl Repository {
         Ok(value)
     }
 
+    /// The cached value of a key, served while it's stale and refreshed in the background.
+    ///
+    /// For `fresh` after the callback computes it, the value is returned as is. After that,
+    /// until `stale` has passed, the stale value is returned at once while a
+    /// [background task](crate::task::background) runs the callback and stores the new value,
+    /// holding a [lock](Self::lock) so only one process refreshes it. After `stale`, the value
+    /// has expired, and the callback runs before returning, as in [`remember`](Self::remember).
+    ///
+    /// ```no_run
+    /// # #[derive(serde::Serialize, serde::Deserialize)] struct Stats;
+    /// # async fn compute_stats() -> laravel::Result<Stats> { Ok(Stats) }
+    /// use std::time::Duration;
+    ///
+    /// # async fn example() -> laravel::Result<()> {
+    /// let stats: Stats = laravel::cache::flexible("stats", Duration::from_secs(5), Duration::from_secs(10), || async {
+    ///     compute_stats().await
+    /// }).await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// The callback may run after the request has finished, so it owns what it uses: clone
+    /// or move values into it. Outside the application, a stale value is refreshed before
+    /// it's returned. Background failures are reported rather than returned.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the store can't be read or written, when the cached value can't be read
+    /// as a `T`, or with the callback's error when it runs before returning.
+    pub async fn flexible<T, F, Fut>(&self, key: &str, fresh: Duration, stale: Duration, callback: F) -> Result<T>
+    where
+        T: Serialize + DeserializeOwned + Send + 'static,
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: Future<Output = Result<T>> + Send + 'static,
+    {
+        let keys = [self.key(key), self.key(&flexible_created_key(key))];
+        let mut found = self.store.many(&keys).await?.into_iter();
+
+        if let (Some(Some(value)), Some(Some(created))) = (found.next(), found.next()) {
+            let value: T = serde_json::from_str(&value)?;
+            let created: i64 = serde_json::from_str(&created)?;
+            if milliseconds_now() < created.saturating_add(milliseconds(fresh)) {
+                return Ok(value);
+            }
+
+            self.refresh_flexible(key, created, stale, callback).await?;
+            return Ok(value);
+        }
+
+        let value = callback().await?;
+        self.put_flexible(key, serde_json::to_string(&value)?, stale).await?;
+
+        Ok(value)
+    }
+
     /// Remove every value in the store. The prefix doesn't limit what's removed: flushing a
     /// database store empties its table.
     ///
@@ -245,9 +354,122 @@ impl Repository {
         self.store.flush().await
     }
 
+    /// A lock in this store, held for `ttl` once it's taken. Getting it does no I/O.
+    ///
+    /// ```no_run
+    /// use std::time::Duration;
+    ///
+    /// # async fn example() -> laravel::Result<()> {
+    /// let lock = laravel::cache::store("database")?.lock("reports", Duration::from_secs(10));
+    ///
+    /// if lock.acquire().await? {
+    ///     // ...
+    ///     lock.release().await?;
+    /// }
+    /// # Ok(()) }
+    /// ```
+    pub fn lock(&self, name: &str, ttl: Duration) -> Lock {
+        Lock::new(Arc::clone(&self.store), name, self.key(name), ttl, None)
+    }
+
+    /// A lock held by `owner`, from another lock's [`owner`](Lock::owner), to release or check it
+    /// in another task or process. Refresh it with [`refresh_for`](Lock::refresh_for).
+    ///
+    /// ```no_run
+    /// # async fn example(owner: String) -> laravel::Result<()> {
+    /// laravel::cache::restore_lock("processing", &owner)?.release().await?;
+    /// # Ok(()) }
+    /// ```
+    pub fn restore_lock(&self, name: &str, owner: &str) -> Lock {
+        Lock::new(
+            Arc::clone(&self.store),
+            name,
+            self.key(name),
+            Duration::ZERO,
+            Some(owner),
+        )
+    }
+
     fn key(&self, key: &str) -> String {
         format!("{}{key}", self.prefix)
     }
+
+    async fn put_encoded(&self, values: Vec<(String, String)>, ttl: Duration) -> Result<()> {
+        if ttl.is_zero() {
+            for (key, _) in &values {
+                self.store.forget(key).await?;
+            }
+            return Ok(());
+        }
+
+        self.store.put_many(values, Some(ttl)).await
+    }
+
+    async fn put_flexible(&self, key: &str, value: String, stale: Duration) -> Result<()> {
+        let values = vec![
+            (self.key(key), value),
+            (self.key(&flexible_created_key(key)), milliseconds_now().to_string()),
+        ];
+
+        self.put_encoded(values, stale).await
+    }
+
+    /// Recompute a stale flexible value, in the background inside the application...
+    async fn refresh_flexible<T, F, Fut>(&self, key: &str, created: i64, stale: Duration, callback: F) -> Result<()>
+    where
+        T: Serialize + DeserializeOwned + Send + 'static,
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: Future<Output = Result<T>> + Send + 'static,
+    {
+        let repository = self.clone();
+        let key = key.to_owned();
+        let refresh = async move {
+            let lock = repository.lock(
+                &format!("laravel:flexible:lock:{key}"),
+                stale.max(Duration::from_secs(1)),
+            );
+
+            lock.get(|| async {
+                // Another process may have refreshed the value since it was read...
+                if repository.get::<i64>(&flexible_created_key(&key)).await? != Some(created) {
+                    return Ok(());
+                }
+
+                let value = serde_json::to_string(&callback().await?)?;
+                repository.put_flexible(&key, value, stale).await
+            })
+            .await?;
+
+            Ok(())
+        };
+
+        if crate::context::Context::current().is_none() {
+            return refresh.await;
+        }
+
+        // Once the server is shutting down, the stale value is still served without a refresh...
+        let _ = crate::task::background(refresh);
+
+        Ok(())
+    }
+}
+
+/// The key holding when a flexible value was computed, in milliseconds since the Unix epoch.
+fn flexible_created_key(key: &str) -> String {
+    format!("laravel:flexible:created:{key}")
+}
+
+/// The application's time, in milliseconds since the Unix epoch.
+fn milliseconds_now() -> i64 {
+    let elapsed = crate::clock::system_now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+
+    i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
+}
+
+fn milliseconds(duration: Duration) -> i64 {
+    i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
 }
 
 impl fmt::Debug for Repository {

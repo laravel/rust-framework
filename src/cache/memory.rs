@@ -11,7 +11,8 @@ use crate::error::Result;
 ///
 /// Each application has its own, so tests never see each other's values. Clones share the
 /// values. Expired values are removed as they're read, and swept now and then as values are
-/// written, so memory doesn't grow with keys that are never read again.
+/// written, so memory doesn't grow with keys that are never read again. Locks are kept
+/// separately from values, so flushing the store leaves them alone.
 #[derive(Debug, Clone, Default)]
 pub struct MemoryStore {
     entries: Arc<Mutex<Entries>>,
@@ -20,9 +21,11 @@ pub struct MemoryStore {
 #[derive(Debug, Default)]
 struct Entries {
     values: HashMap<String, Entry>,
+    locks: HashMap<String, Entry>,
     writes_since_sweep: usize,
 }
 
+/// A value, or a lock whose value is its owner.
 #[derive(Debug)]
 struct Entry {
     value: String,
@@ -30,6 +33,13 @@ struct Entry {
 }
 
 impl Entry {
+    fn new(value: String, ttl: Option<Duration>, now: SystemTime) -> Self {
+        // A TTL too long to represent never expires...
+        let expires_at = ttl.and_then(|ttl| now.checked_add(ttl));
+
+        Self { value, expires_at }
+    }
+
     fn is_live(&self, now: SystemTime) -> bool {
         self.expires_at.is_none_or(|expires_at| expires_at > now)
     }
@@ -45,16 +55,23 @@ impl Entries {
     }
 
     fn insert(&mut self, key: &str, value: String, ttl: Option<Duration>, now: SystemTime) {
-        // A TTL too long to represent never expires...
-        let expires_at = ttl.and_then(|ttl| now.checked_add(ttl));
-        self.values.insert(key.to_owned(), Entry { value, expires_at });
+        self.values.insert(key.to_owned(), Entry::new(value, ttl, now));
 
-        // Sweeping once per as many writes as there are values keeps each write's share constant...
+        // Sweeping once per as many writes as there are entries keeps each write's share constant...
         self.writes_since_sweep += 1;
-        if self.writes_since_sweep >= self.values.len().max(64) {
+        if self.writes_since_sweep >= (self.values.len() + self.locks.len()).max(64) {
             self.values.retain(|_, entry| entry.is_live(now));
+            self.locks.retain(|_, lock| lock.is_live(now));
             self.writes_since_sweep = 0;
         }
+    }
+
+    fn held_lock(&mut self, name: &str, now: SystemTime) -> Option<&mut Entry> {
+        if self.locks.get(name).is_some_and(|lock| !lock.is_live(now)) {
+            self.locks.remove(name);
+        }
+
+        self.locks.get_mut(name)
     }
 }
 
@@ -117,6 +134,76 @@ impl Store for MemoryStore {
         self.entries().values.clear();
 
         Ok(())
+    }
+
+    async fn many(&self, keys: &[String]) -> Result<Vec<Option<String>>> {
+        let now = crate::clock::system_now();
+        let mut entries = self.entries();
+
+        Ok(keys
+            .iter()
+            .map(|key| entries.live(key, now).map(|entry| entry.value.clone()))
+            .collect())
+    }
+
+    async fn put_many(&self, values: Vec<(String, String)>, ttl: Option<Duration>) -> Result<()> {
+        let now = crate::clock::system_now();
+        let mut entries = self.entries();
+        for (key, value) in values {
+            entries.insert(&key, value, ttl, now);
+        }
+
+        Ok(())
+    }
+
+    async fn acquire_lock(&self, name: &str, owner: &str, ttl: Duration) -> Result<bool> {
+        let now = crate::clock::system_now();
+        let mut entries = self.entries();
+        if entries.held_lock(name, now).is_some() {
+            return Ok(false);
+        }
+
+        entries
+            .locks
+            .insert(name.to_owned(), Entry::new(owner.to_owned(), Some(ttl), now));
+
+        Ok(true)
+    }
+
+    async fn release_lock(&self, name: &str, owner: &str) -> Result<bool> {
+        let now = crate::clock::system_now();
+        let mut entries = self.entries();
+        if entries.held_lock(name, now).is_none_or(|lock| lock.value != owner) {
+            return Ok(false);
+        }
+
+        entries.locks.remove(name);
+
+        Ok(true)
+    }
+
+    async fn force_release_lock(&self, name: &str) -> Result<()> {
+        self.entries().locks.remove(name);
+
+        Ok(())
+    }
+
+    async fn refresh_lock(&self, name: &str, owner: &str, ttl: Duration) -> Result<bool> {
+        let now = crate::clock::system_now();
+        let mut entries = self.entries();
+        let Some(lock) = entries.held_lock(name, now).filter(|lock| lock.value == owner) else {
+            return Ok(false);
+        };
+
+        *lock = Entry::new(owner.to_owned(), Some(ttl), now);
+
+        Ok(true)
+    }
+
+    async fn lock_owner(&self, name: &str) -> Result<Option<String>> {
+        let now = crate::clock::system_now();
+
+        Ok(self.entries().held_lock(name, now).map(|lock| lock.value.clone()))
     }
 }
 

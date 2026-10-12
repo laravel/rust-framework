@@ -1,42 +1,54 @@
 //! The `database` driver: values in a table, through the application's database connections.
 
+use std::collections::HashMap;
 use std::fmt::Write;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
 
 use super::store::{Store, add_to_integer};
+use crate::config::cache::DatabaseStore as DatabaseStoreConfig;
 use crate::db::sqlx::AssertSqlSafe;
 use crate::db::{AnyConnection, AnyQuery, DatabaseManager, Driver};
 use crate::error::{Error, Result};
 
-/// Keeps values in a table with `key`, `value` and nullable `expiration` columns.
+/// Keeps values in a table with `key`, `value` and nullable `expiration` columns, and locks
+/// in a table with `key`, `owner` and `expiration` columns.
 ///
-/// The connection is looked up for each operation, so scoped default connections and
+/// Connections are looked up for each operation, so scoped default connections and
 /// replaced definitions apply. Expirations are Unix timestamps in seconds, and `NULL`
 /// for values kept until they're forgotten.
 pub(super) struct DatabaseStore {
     database: Arc<DatabaseManager>,
     connection: Option<String>,
     table: String,
+    lock_connection: Option<String>,
+    lock_table: String,
+    lock_acquisitions: AtomicU64,
 }
 
 impl DatabaseStore {
-    /// A store using a table on a named connection, or the default connection. The table
-    /// is checked here, since it's written into SQL rather than bound.
-    pub(super) fn new(database: Arc<DatabaseManager>, connection: Option<String>, table: &str) -> Result<Self> {
-        if !is_identifier_path(table) {
-            return Err(Error::msg(
-                500,
-                format!(
-                    "The cache table `{table}` must be letters, digits and underscores, optionally schema-qualified"
-                ),
-            ));
+    /// A store using the configured tables. They're checked here, since they're written
+    /// into SQL rather than bound.
+    pub(super) fn new(database: Arc<DatabaseManager>, config: &DatabaseStoreConfig) -> Result<Self> {
+        for table in [&config.table, &config.lock_table] {
+            if !is_identifier_path(table) {
+                return Err(Error::msg(
+                    500,
+                    format!(
+                        "The cache table `{table}` must be letters, digits and underscores, optionally schema-qualified"
+                    ),
+                ));
+            }
         }
 
         Ok(Self {
             database,
-            connection,
-            table: table.to_owned(),
+            connection: config.connection.clone(),
+            table: config.table.clone(),
+            lock_connection: config.lock_connection.clone(),
+            lock_table: config.lock_table.clone(),
+            lock_acquisitions: AtomicU64::new(0),
         })
     }
 
@@ -47,25 +59,49 @@ impl DatabaseStore {
         }
     }
 
-    /// Prepare SQL written with `{table}`, `{key}`, `{value}` and `{expiration}` identifiers and `?` placeholders.
+    fn lock_connection(&self) -> Result<AnyConnection> {
+        match &self.lock_connection {
+            Some(name) => self.database.named(name),
+            None => self.connection(),
+        }
+    }
+
+    /// Prepare SQL written with `{table}` and `{locks}` tables, `{key}`, `{value}`, `{owner}` and
+    /// `{expiration}` columns, and `?` placeholders.
     fn query(&self, connection: &AnyConnection, template: &str) -> AnyQuery<'static> {
         let driver = connection.driver();
         let quote = |identifier: &str| match driver {
             Driver::MySql => format!("`{identifier}`"),
             _ => format!("\"{identifier}\""),
         };
-        let table = self.table.split('.').map(quote).collect::<Vec<_>>().join(".");
+        let quote_table = |table: &str| table.split('.').map(quote).collect::<Vec<_>>().join(".");
 
         let mut sql = template
-            .replace("{table}", &table)
+            .replace("{table}", &quote_table(&self.table))
+            .replace("{locks}", &quote_table(&self.lock_table))
             .replace("{key}", &quote("key"))
             .replace("{value}", &quote("value"))
+            .replace("{owner}", &quote("owner"))
             .replace("{expiration}", &quote("expiration"));
         if driver == Driver::Postgres {
             sql = numbered_placeholders(&sql);
         }
 
         connection.query(AssertSqlSafe(sql))
+    }
+
+    /// Remove expired locks now and then, since an abandoned lock is only replaced when it's acquired again...
+    async fn prune_expired_locks(&self, connection: &AnyConnection) -> Result<()> {
+        if self.lock_acquisitions.fetch_add(1, Ordering::Relaxed) % 50 != 49 {
+            return Ok(());
+        }
+
+        self.query(connection, "DELETE FROM {locks} WHERE {expiration} <= ?")
+            .bind(now())
+            .delete()
+            .await?;
+
+        Ok(())
     }
 }
 
@@ -217,6 +253,165 @@ impl Store for DatabaseStore {
         self.query(&connection, "DELETE FROM {table}").delete().await?;
 
         Ok(())
+    }
+
+    async fn many(&self, keys: &[String]) -> Result<Vec<Option<String>>> {
+        if keys.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let connection = self.connection()?;
+        let placeholders = vec!["?"; keys.len()].join(", ");
+        let mut query = self.query(
+            &connection,
+            &format!("SELECT {{key}}, {{value}}, {{expiration}} FROM {{table}} WHERE {{key}} IN ({placeholders})"),
+        );
+        for key in keys {
+            query = query.bind(key);
+        }
+
+        let now = now();
+        let mut found = HashMap::new();
+        for row in query.retry_on_lost_connection().select().await? {
+            if row
+                .try_get::<Option<i64>>(2_usize)?
+                .is_none_or(|expiration| expiration > now)
+            {
+                found.insert(row.try_get::<String>(0_usize)?, row.try_get::<String>(1_usize)?);
+            }
+        }
+
+        Ok(keys.iter().map(|key| found.get(key).cloned()).collect())
+    }
+
+    async fn put_many(&self, values: Vec<(String, String)>, ttl: Option<Duration>) -> Result<()> {
+        // One statement can't change a row twice, so a repeated key keeps its last value...
+        let mut unique: Vec<(String, String)> = Vec::with_capacity(values.len());
+        let mut positions = HashMap::new();
+        for (key, value) in values {
+            match positions.get(&key) {
+                Some(&position) => unique[position] = (key, value),
+                None => {
+                    positions.insert(key.clone(), unique.len());
+                    unique.push((key, value));
+                }
+            }
+        }
+        if unique.is_empty() {
+            return Ok(());
+        }
+
+        let connection = self.connection()?;
+        let rows = vec!["(?, ?, ?)"; unique.len()].join(", ");
+        let upsert = match connection.driver() {
+            Driver::MySql => "ON DUPLICATE KEY UPDATE {value} = VALUES({value}), {expiration} = VALUES({expiration})",
+            _ => "ON CONFLICT ({key}) DO UPDATE SET {value} = excluded.{value}, {expiration} = excluded.{expiration}",
+        };
+        let mut query = self.query(
+            &connection,
+            &format!("INSERT INTO {{table}} ({{key}}, {{value}}, {{expiration}}) VALUES {rows} {upsert}"),
+        );
+        let expiration = expiration(ttl);
+        for (key, value) in unique {
+            query = query.bind(key).bind(value).bind(expiration);
+        }
+
+        query.insert().await?;
+
+        Ok(())
+    }
+
+    async fn acquire_lock(&self, name: &str, owner: &str, ttl: Duration) -> Result<bool> {
+        let connection = self.lock_connection()?;
+        let insert = match connection.driver() {
+            Driver::MySql => "INSERT IGNORE INTO {locks} ({key}, {owner}, {expiration}) VALUES (?, ?, ?)",
+            _ => "INSERT INTO {locks} ({key}, {owner}, {expiration}) VALUES (?, ?, ?) ON CONFLICT ({key}) DO NOTHING",
+        };
+        let inserted = self
+            .query(&connection, insert)
+            .bind(name)
+            .bind(owner)
+            .bind(expiration(Some(ttl)))
+            .insert()
+            .await?;
+
+        // A lock that's held by no one but still has a row, because it expired, can be taken over...
+        let acquired = inserted.rows_affected() > 0
+            || self
+                .query(
+                    &connection,
+                    "UPDATE {locks} SET {owner} = ?, {expiration} = ? WHERE {key} = ? AND {expiration} <= ?",
+                )
+                .bind(owner)
+                .bind(expiration(Some(ttl)))
+                .bind(name)
+                .bind(now())
+                .update()
+                .await?
+                > 0;
+
+        self.prune_expired_locks(&connection).await?;
+
+        Ok(acquired)
+    }
+
+    async fn release_lock(&self, name: &str, owner: &str) -> Result<bool> {
+        let connection = self.lock_connection()?;
+        let released = self
+            .query(
+                &connection,
+                "DELETE FROM {locks} WHERE {key} = ? AND {owner} = ? AND {expiration} > ?",
+            )
+            .bind(name)
+            .bind(owner)
+            .bind(now())
+            .delete()
+            .await?;
+
+        Ok(released > 0)
+    }
+
+    async fn force_release_lock(&self, name: &str) -> Result<()> {
+        let connection = self.lock_connection()?;
+        self.query(&connection, "DELETE FROM {locks} WHERE {key} = ?")
+            .bind(name)
+            .delete()
+            .await?;
+
+        Ok(())
+    }
+
+    async fn refresh_lock(&self, name: &str, owner: &str, ttl: Duration) -> Result<bool> {
+        let connection = self.lock_connection()?;
+        let refreshed = self
+            .query(
+                &connection,
+                "UPDATE {locks} SET {expiration} = ? WHERE {key} = ? AND {owner} = ? AND {expiration} > ?",
+            )
+            .bind(expiration(Some(ttl)))
+            .bind(name)
+            .bind(owner)
+            .bind(now())
+            .update()
+            .await?;
+
+        Ok(refreshed > 0)
+    }
+
+    async fn lock_owner(&self, name: &str) -> Result<Option<String>> {
+        let connection = self.lock_connection()?;
+        let row = self
+            .query(
+                &connection,
+                "SELECT {owner} FROM {locks} WHERE {key} = ? AND {expiration} > ?",
+            )
+            .bind(name)
+            .bind(now())
+            .use_write_connection()
+            .select_one()
+            .await?;
+
+        row.map(|row| row.try_get(0_usize)).transpose()
     }
 }
 

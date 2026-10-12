@@ -232,7 +232,7 @@ See [Serving Your Application](console.md#serving-your-application).
 | --- | --- | --- |
 | `default` | `CACHE_STORE` | `memory` |
 | `prefix` | `CACHE_PREFIX` | the app's name, as `my_app_cache_` |
-| `stores` | `DB_CACHE_CONNECTION` and `DB_CACHE_TABLE`, for the `database` store | `memory`, `database` and `null` |
+| `stores` | `DB_CACHE_CONNECTION`, `DB_CACHE_TABLE`, `DB_CACHE_LOCK_CONNECTION` and `DB_CACHE_LOCK_TABLE`, for the `database` store | `memory`, `database` and `null` |
 
 See [Cache](cache.md#configuration).
 

@@ -12,8 +12,8 @@ use super::{App, Env};
 /// | `prefix` | `CACHE_PREFIX` | the app's name, as `my_app_cache_` |
 /// | `stores` | | `memory`, `database` and `null` |
 ///
-/// The `database` store reads `DB_CACHE_CONNECTION` and `DB_CACHE_TABLE`.
-/// No store is opened while reading configuration.
+/// The `database` store reads `DB_CACHE_CONNECTION`, `DB_CACHE_TABLE`, `DB_CACHE_LOCK_CONNECTION`
+/// and `DB_CACHE_LOCK_TABLE`. No store is opened while reading configuration.
 ///
 /// ```
 /// use laravel::config::Env;
@@ -96,7 +96,7 @@ pub enum StoreConfig {
     Null,
 }
 
-/// A store keeping values in a database table: the `database` driver.
+/// A store keeping values in a database table, and locks in another: the `database` driver.
 ///
 /// ```
 /// use laravel::config::cache::DatabaseStore;
@@ -109,24 +109,33 @@ pub struct DatabaseStore {
     pub connection: Option<String>,
     /// The table, optionally qualified by its schema, as `cache.entries`.
     pub table: String,
+    /// The database connection for locks, or `None` for the store's connection.
+    pub lock_connection: Option<String>,
+    /// The table for locks, optionally qualified by its schema.
+    pub lock_table: String,
 }
 
 impl DatabaseStore {
-    /// A store using the default database connection and the `cache` table.
+    /// A store using the default database connection, the `cache` table and the `cache_locks` table.
     pub fn new() -> Self {
         Self {
             connection: None,
             table: "cache".into(),
+            lock_connection: None,
+            lock_table: "cache_locks".into(),
         }
     }
 
-    /// A store using `DB_CACHE_CONNECTION` and `DB_CACHE_TABLE`, when they're set.
+    /// A store using `DB_CACHE_CONNECTION`, `DB_CACHE_TABLE`, `DB_CACHE_LOCK_CONNECTION` and
+    /// `DB_CACHE_LOCK_TABLE`, when they're set.
     pub fn from_env(env: &Env) -> Self {
         let store = Self::new();
 
         Self {
             connection: env.get("DB_CACHE_CONNECTION").or(store.connection),
             table: env.get("DB_CACHE_TABLE").unwrap_or(store.table),
+            lock_connection: env.get("DB_CACHE_LOCK_CONNECTION").or(store.lock_connection),
+            lock_table: env.get("DB_CACHE_LOCK_TABLE").unwrap_or(store.lock_table),
         }
     }
 
@@ -141,6 +150,20 @@ impl DatabaseStore {
     #[must_use]
     pub fn table(mut self, table: impl Into<String>) -> Self {
         self.table = table.into();
+        self
+    }
+
+    /// Keep locks on a named database connection rather than the store's.
+    #[must_use]
+    pub fn lock_connection(mut self, name: impl Into<String>) -> Self {
+        self.lock_connection = Some(name.into());
+        self
+    }
+
+    /// Keep locks in another table.
+    #[must_use]
+    pub fn lock_table(mut self, table: impl Into<String>) -> Self {
+        self.lock_table = table.into();
         self
     }
 }
@@ -182,13 +205,20 @@ mod tests {
             ("CACHE_STORE", "database"),
             ("DB_CACHE_CONNECTION", "cache"),
             ("DB_CACHE_TABLE", "cache_entries"),
+            ("DB_CACHE_LOCK_CONNECTION", "locks"),
+            ("DB_CACHE_LOCK_TABLE", "cache_entry_locks"),
         ]);
         let cache = Cache::from_env(&env);
 
         assert_eq!(cache.default, "database");
         assert_eq!(
             cache.stores["database"],
-            DatabaseStore::new().connection("cache").table("cache_entries").into()
+            DatabaseStore::new()
+                .connection("cache")
+                .table("cache_entries")
+                .lock_connection("locks")
+                .lock_table("cache_entry_locks")
+                .into()
         );
     }
 

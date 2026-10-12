@@ -57,6 +57,10 @@ use crate::error::{Error, Result};
 /// [`Repository`](super::Repository); integers are their decimal digits, so stores can
 /// increment them in place. A `ttl` of `None` keeps a value until it's forgotten; a
 /// `Some` TTL is never zero.
+///
+/// `many` and `put_many` work key by key unless a store overrides them with one round trip.
+/// Locks are optional: the default lock methods fail, so a store supports
+/// [locks](super::Lock) by implementing all five.
 pub trait Store: Send + Sync + 'static {
     /// The value of a key that hasn't expired.
     ///
@@ -94,12 +98,98 @@ pub trait Store: Send + Sync + 'static {
     /// Fails when the store can't be written.
     fn forget(&self, key: &str) -> impl Future<Output = Result<bool>> + Send;
 
-    /// Remove every value in the store, whatever its prefix.
+    /// Remove every value in the store, whatever its prefix. Locks are kept.
     ///
     /// # Errors
     ///
     /// Fails when the store can't be written.
     fn flush(&self) -> impl Future<Output = Result<()>> + Send;
+
+    /// The values of several keys, in the order of `keys`. By default, each key is read in turn.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the store can't be read.
+    fn many(&self, keys: &[String]) -> impl Future<Output = Result<Vec<Option<String>>>> + Send {
+        async move {
+            let mut values = Vec::with_capacity(keys.len());
+            for key in keys {
+                values.push(self.get(key).await?);
+            }
+
+            Ok(values)
+        }
+    }
+
+    /// Store several values with one expiry. By default, each value is stored in turn.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the store can't be written.
+    fn put_many(
+        &self,
+        values: Vec<(String, String)>,
+        ttl: Option<Duration>,
+    ) -> impl Future<Output = Result<()>> + Send {
+        async move {
+            for (key, value) in values {
+                self.put(&key, value, ttl).await?;
+            }
+
+            Ok(())
+        }
+    }
+
+    /// Take a lock for `owner` until `ttl` passes, unless anyone holds it, and say whether it was taken.
+    /// Stores without locks fail by default.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the store can't be written, or doesn't support locks.
+    fn acquire_lock(&self, name: &str, owner: &str, ttl: Duration) -> impl Future<Output = Result<bool>> + Send {
+        let _ = (name, owner, ttl);
+        async { Err(locks_unsupported()) }
+    }
+
+    /// Release a lock `owner` holds, and say whether it did.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the store can't be written, or doesn't support locks.
+    fn release_lock(&self, name: &str, owner: &str) -> impl Future<Output = Result<bool>> + Send {
+        let _ = (name, owner);
+        async { Err(locks_unsupported()) }
+    }
+
+    /// Release a lock whoever holds it.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the store can't be written, or doesn't support locks.
+    fn force_release_lock(&self, name: &str) -> impl Future<Output = Result<()>> + Send {
+        let _ = name;
+        async { Err(locks_unsupported()) }
+    }
+
+    /// Extend a lock `owner` holds, that hasn't expired, to `ttl` from now, and say whether it did.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the store can't be written, or doesn't support locks.
+    fn refresh_lock(&self, name: &str, owner: &str, ttl: Duration) -> impl Future<Output = Result<bool>> + Send {
+        let _ = (name, owner, ttl);
+        async { Err(locks_unsupported()) }
+    }
+
+    /// The owner of a lock that's held and hasn't expired.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the store can't be read, or doesn't support locks.
+    fn lock_owner(&self, name: &str) -> impl Future<Output = Result<Option<String>>> + Send {
+        let _ = name;
+        async { Err(locks_unsupported()) }
+    }
 }
 
 impl<S: Store> Store for Arc<S> {
@@ -126,9 +216,38 @@ impl<S: Store> Store for Arc<S> {
     async fn flush(&self) -> Result<()> {
         self.as_ref().flush().await
     }
+
+    async fn many(&self, keys: &[String]) -> Result<Vec<Option<String>>> {
+        self.as_ref().many(keys).await
+    }
+
+    async fn put_many(&self, values: Vec<(String, String)>, ttl: Option<Duration>) -> Result<()> {
+        self.as_ref().put_many(values, ttl).await
+    }
+
+    async fn acquire_lock(&self, name: &str, owner: &str, ttl: Duration) -> Result<bool> {
+        self.as_ref().acquire_lock(name, owner, ttl).await
+    }
+
+    async fn release_lock(&self, name: &str, owner: &str) -> Result<bool> {
+        self.as_ref().release_lock(name, owner).await
+    }
+
+    async fn force_release_lock(&self, name: &str) -> Result<()> {
+        self.as_ref().force_release_lock(name).await
+    }
+
+    async fn refresh_lock(&self, name: &str, owner: &str, ttl: Duration) -> Result<bool> {
+        self.as_ref().refresh_lock(name, owner, ttl).await
+    }
+
+    async fn lock_owner(&self, name: &str) -> Result<Option<String>> {
+        self.as_ref().lock_owner(name).await
+    }
 }
 
-/// Keeps nothing, so every read misses: the `null` driver.
+/// Keeps nothing, so every read misses: the `null` driver. Its locks are always
+/// acquired and released, so they exclude nothing.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NullStore;
 
@@ -156,6 +275,30 @@ impl Store for NullStore {
     async fn flush(&self) -> Result<()> {
         Ok(())
     }
+
+    async fn acquire_lock(&self, _name: &str, _owner: &str, _ttl: Duration) -> Result<bool> {
+        Ok(true)
+    }
+
+    async fn release_lock(&self, _name: &str, _owner: &str) -> Result<bool> {
+        Ok(true)
+    }
+
+    async fn force_release_lock(&self, _name: &str) -> Result<()> {
+        Ok(())
+    }
+
+    async fn refresh_lock(&self, _name: &str, _owner: &str, _ttl: Duration) -> Result<bool> {
+        Ok(true)
+    }
+
+    async fn lock_owner(&self, _name: &str) -> Result<Option<String>> {
+        Ok(None)
+    }
+}
+
+fn locks_unsupported() -> Error {
+    Error::msg(500, "This cache store doesn't support locks")
 }
 
 /// Add `by` to a stored integer, for stores that increment by reading and writing the value.
@@ -180,6 +323,13 @@ pub(super) trait ErasedStore: Send + Sync {
     fn increment<'a>(&'a self, key: &'a str, by: i64) -> BoxFuture<'a, Result<Option<i64>>>;
     fn forget<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<bool>>;
     fn flush(&self) -> BoxFuture<'_, Result<()>>;
+    fn many<'a>(&'a self, keys: &'a [String]) -> BoxFuture<'a, Result<Vec<Option<String>>>>;
+    fn put_many(&self, values: Vec<(String, String)>, ttl: Option<Duration>) -> BoxFuture<'_, Result<()>>;
+    fn acquire_lock<'a>(&'a self, name: &'a str, owner: &'a str, ttl: Duration) -> BoxFuture<'a, Result<bool>>;
+    fn release_lock<'a>(&'a self, name: &'a str, owner: &'a str) -> BoxFuture<'a, Result<bool>>;
+    fn force_release_lock<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<()>>;
+    fn refresh_lock<'a>(&'a self, name: &'a str, owner: &'a str, ttl: Duration) -> BoxFuture<'a, Result<bool>>;
+    fn lock_owner<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Option<String>>>;
 }
 
 impl<S: Store> ErasedStore for S {
@@ -205,6 +355,34 @@ impl<S: Store> ErasedStore for S {
 
     fn flush(&self) -> BoxFuture<'_, Result<()>> {
         Box::pin(Store::flush(self))
+    }
+
+    fn many<'a>(&'a self, keys: &'a [String]) -> BoxFuture<'a, Result<Vec<Option<String>>>> {
+        Box::pin(Store::many(self, keys))
+    }
+
+    fn put_many(&self, values: Vec<(String, String)>, ttl: Option<Duration>) -> BoxFuture<'_, Result<()>> {
+        Box::pin(Store::put_many(self, values, ttl))
+    }
+
+    fn acquire_lock<'a>(&'a self, name: &'a str, owner: &'a str, ttl: Duration) -> BoxFuture<'a, Result<bool>> {
+        Box::pin(Store::acquire_lock(self, name, owner, ttl))
+    }
+
+    fn release_lock<'a>(&'a self, name: &'a str, owner: &'a str) -> BoxFuture<'a, Result<bool>> {
+        Box::pin(Store::release_lock(self, name, owner))
+    }
+
+    fn force_release_lock<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<()>> {
+        Box::pin(Store::force_release_lock(self, name))
+    }
+
+    fn refresh_lock<'a>(&'a self, name: &'a str, owner: &'a str, ttl: Duration) -> BoxFuture<'a, Result<bool>> {
+        Box::pin(Store::refresh_lock(self, name, owner, ttl))
+    }
+
+    fn lock_owner<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Option<String>>> {
+        Box::pin(Store::lock_owner(self, name))
     }
 }
 

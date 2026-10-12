@@ -29,6 +29,7 @@
     feature = "database-mysql"
 ))]
 mod database;
+mod lock;
 mod memory;
 mod repository;
 mod store;
@@ -42,7 +43,7 @@ use std::time::Duration;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::config::cache::{Cache as CacheConfig, StoreConfig};
+use crate::config::cache::{Cache as CacheConfig, DatabaseStore as DatabaseStoreConfig, StoreConfig};
 use crate::console::{Console, clap};
 use crate::container::{Inject, Registrar};
 use crate::foundation::ServiceProvider;
@@ -50,6 +51,7 @@ use crate::{Error, Result};
 
 use self::store::ErasedStore;
 
+pub use self::lock::{Block, Lock, LockTimeout};
 pub use self::memory::MemoryStore;
 pub use self::repository::Repository;
 pub use self::store::{NullStore, Store};
@@ -173,7 +175,7 @@ impl CacheManager {
         match config {
             StoreConfig::Memory => Ok(Arc::new(MemoryStore::default())),
             StoreConfig::Null => Ok(Arc::new(NullStore)),
-            StoreConfig::Database(store) => self.create_database_store(store.connection.clone(), &store.table),
+            StoreConfig::Database(store) => self.create_database_store(store),
         }
     }
 
@@ -182,16 +184,12 @@ impl CacheManager {
         feature = "database-postgres",
         feature = "database-mysql"
     ))]
-    fn create_database_store(&self, connection: Option<String>, table: &str) -> Result<Arc<dyn ErasedStore>> {
+    fn create_database_store(&self, config: &DatabaseStoreConfig) -> Result<Arc<dyn ErasedStore>> {
         let Some(database) = &self.database else {
             return Err(Error::msg(500, "The database cache store needs the database manager"));
         };
 
-        Ok(Arc::new(database::DatabaseStore::new(
-            Arc::clone(database),
-            connection,
-            table,
-        )?))
+        Ok(Arc::new(database::DatabaseStore::new(Arc::clone(database), config)?))
     }
 
     #[cfg(not(any(
@@ -199,7 +197,7 @@ impl CacheManager {
         feature = "database-postgres",
         feature = "database-mysql"
     )))]
-    fn create_database_store(&self, _connection: Option<String>, _table: &str) -> Result<Arc<dyn ErasedStore>> {
+    fn create_database_store(&self, _config: &DatabaseStoreConfig) -> Result<Arc<dyn ErasedStore>> {
         Err(Error::msg(
             500,
             "The database cache store needs a database driver feature: `database-sqlite`, `database-postgres` or `database-mysql`",
@@ -259,6 +257,15 @@ pub async fn has(key: &str) -> Result<bool> {
     default_store()?.has(key).await
 }
 
+/// The values of several keys in the default store. See [`Repository::many`].
+///
+/// # Errors
+///
+/// Fails when the store can't be read, or when a value can't be read as a `T`.
+pub async fn many<T: DeserializeOwned>(keys: impl IntoIterator<Item = impl AsRef<str>>) -> Result<Vec<Option<T>>> {
+    default_store()?.many(keys).await
+}
+
 /// The value of a key in the default store, removing it. See [`Repository::pull`].
 ///
 /// # Errors
@@ -275,6 +282,18 @@ pub async fn pull<T: DeserializeOwned>(key: &str) -> Result<Option<T>> {
 /// Fails when the value can't be serialized, or the store can't be written.
 pub async fn put(key: &str, value: impl Serialize, ttl: Duration) -> Result<()> {
     default_store()?.put(key, value, ttl).await
+}
+
+/// Store several values in the default store for `ttl`. See [`Repository::put_many`].
+///
+/// # Errors
+///
+/// Fails when a value can't be serialized, or the store can't be written.
+pub async fn put_many<K: AsRef<str>, V: Serialize>(
+    values: impl IntoIterator<Item = (K, V)>,
+    ttl: Duration,
+) -> Result<()> {
+    default_store()?.put_many(values, ttl).await
 }
 
 /// Store a value in the default store when the key has none. See [`Repository::add`].
@@ -351,6 +370,50 @@ where
     Fut: Future<Output = Result<T>>,
 {
     default_store()?.remember_forever(key, callback).await
+}
+
+/// The cached value of a key in the default store, served while it's stale and refreshed in
+/// the background. See [`Repository::flexible`].
+///
+/// # Errors
+///
+/// Fails when the store can't be read or written, when the cached value can't be read
+/// as a `T`, or with the callback's error when it runs before returning.
+pub async fn flexible<T, F, Fut>(key: &str, fresh: Duration, stale: Duration, callback: F) -> Result<T>
+where
+    T: Serialize + DeserializeOwned + Send + 'static,
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: Future<Output = Result<T>> + Send + 'static,
+{
+    default_store()?.flexible(key, fresh, stale, callback).await
+}
+
+/// A lock in the default store, held for `ttl` once it's taken. See [`Lock`].
+///
+/// # Errors
+///
+/// Fails when the default store isn't defined, or its configuration is invalid.
+///
+/// # Panics
+///
+/// Panics outside an application context.
+#[track_caller]
+pub fn lock(name: &str, ttl: Duration) -> Result<Lock> {
+    Ok(manager().default_store()?.lock(name, ttl))
+}
+
+/// A lock in the default store held by `owner`. See [`Repository::restore_lock`].
+///
+/// # Errors
+///
+/// Fails when the default store isn't defined, or its configuration is invalid.
+///
+/// # Panics
+///
+/// Panics outside an application context.
+#[track_caller]
+pub fn restore_lock(name: &str, owner: &str) -> Result<Lock> {
+    Ok(manager().default_store()?.restore_lock(name, owner))
 }
 
 /// Remove every value in the default store. See [`Repository::flush`].

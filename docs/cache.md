@@ -9,7 +9,13 @@
     - [Storing Items](#storing-items)
     - [Counters](#counters)
     - [Retrieve and Store](#retrieve-and-store)
+    - [Stale While Revalidate](#stale-while-revalidate)
     - [Removing Items](#removing-items)
+- [Atomic Locks](#atomic-locks)
+    - [Managing Locks](#managing-locks)
+    - [Managing Locks Across Processes](#managing-locks-across-processes)
+    - [Refreshing Locks](#refreshing-locks)
+    - [The Database Lock Table](#the-database-lock-table)
 - [Values and Expiration](#values-and-expiration)
 - [Stores of Your Own](#stores-of-your-own)
 - [Clearing the Cache](#clearing-the-cache)
@@ -43,6 +49,8 @@ cache::put("user:42", &user, Duration::from_secs(300)).await?;
 | `prefix` | `CACHE_PREFIX` | the app's name, as `my_app_cache_` |
 | `stores["database"]` connection | `DB_CACHE_CONNECTION` | the default database connection |
 | `stores["database"]` table | `DB_CACHE_TABLE` | `cache` |
+| `stores["database"]` lock connection | `DB_CACHE_LOCK_CONNECTION` | the store's connection |
+| `stores["database"]` lock table | `DB_CACHE_LOCK_TABLE` | `cache_locks` |
 
 The default configuration defines a `memory`, a `database` and a `null` store. Like [database connections](database.md#configuration), a store's name is yours to choose, and several stores can use the same driver with different settings. Define them in a config file, such as `src/config/cache.rs`:
 
@@ -63,7 +71,7 @@ pub fn config(env: &Env) -> Cache {
 }
 ```
 
-`DatabaseStore::new()` uses the default database connection and the `cache` table; `connection` and `table` change them. `DatabaseStore::from_env(env)` does the same with `DB_CACHE_CONNECTION` and `DB_CACHE_TABLE`, when they're set. `add_store` replaces any store with the same name.
+`DatabaseStore::new()` uses the default database connection, the `cache` table, and the `cache_locks` table for [locks](#atomic-locks); `connection`, `table`, `lock_connection` and `lock_table` change them. `DatabaseStore::from_env(env)` does the same with the `DB_CACHE_*` variables above, when they're set. `add_store` replaces any store with the same name.
 
 Assign it in `src/config/mod.rs` with `config.cache = cache::config(env)`. The prefix applies to every store; it keeps applications that share a store from reading each other's keys. A store's name is not part of its keys, so two stores sharing a table share their values.
 
@@ -149,7 +157,11 @@ if cache::has("user:42").await? {
 }
 ```
 
-`pull` gets a value and removes it.
+`pull` gets a value and removes it. `many` gets several values at once, in the order of their keys, with `None` for each one that's missing; the `database` driver reads them in one query:
+
+```rust
+let users: Vec<Option<User>> = cache::many(["user:1", "user:2"]).await?;
+```
 
 <a name="storing-items"></a>
 ### Storing Items
@@ -161,6 +173,12 @@ use std::time::Duration;
 
 cache::put("user:42", &user, Duration::from_secs(300)).await?;
 cache::forever("settings", &settings).await?;
+```
+
+`put_many` stores several values for the same `Duration`, in one query with the `database` driver:
+
+```rust
+cache::put_many([("user:1", &taylor), ("user:2", &abigail)], Duration::from_secs(300)).await?;
 ```
 
 `add` stores a value only when the key doesn't have one, and returns whether it did. Checking and storing are one atomic operation in every driver, so when several requests try at once, exactly one succeeds:
@@ -195,7 +213,22 @@ let users: Vec<User> = cache::remember("users", Duration::from_secs(60), || asyn
 }).await?;
 ```
 
-`remember_forever` caches the value until it's removed. When several requests miss at once, each runs the callback; use `add` as a claim when the work must happen once.
+`remember_forever` caches the value until it's removed. When several requests miss at once, each runs the callback; use a [lock](#atomic-locks) when the work must happen once.
+
+<a name="stale-while-revalidate"></a>
+### Stale While Revalidate
+
+When a value is slow to compute, the request that finds it expired waits for it. `flexible` avoids that by serving a stale value while it's recomputed. It takes how long the value is fresh, and how long it can be served stale:
+
+```rust
+let stats: Stats = cache::flexible("stats", Duration::from_secs(5), Duration::from_secs(10), || async {
+    compute_stats().await
+}).await?;
+```
+
+For the first five seconds after it's computed, the value is returned as is. Between five and ten seconds, the stale value is returned at once, and a [background task](tasks.md) recomputes and stores it, holding a [lock](#atomic-locks) so only one process does. After ten seconds the value has expired, and the callback runs before returning, as with `remember`.
+
+The callback may run after the response is sent, so it must own what it uses: move or clone values into it, as with `tokio::spawn`. Background failures are reported, not returned. The store needs to support locks; every built-in store does.
 
 <a name="removing-items"></a>
 ### Removing Items
@@ -211,6 +244,145 @@ cache::flush().await?;
 > [!WARNING]
 > Flushing isn't limited to the prefix: flushing a `database` store empties its whole table, including other applications' keys when they share it.
 
+<a name="atomic-locks"></a>
+## Atomic Locks
+
+Locks make sure only one process does something at a time, across every process and server sharing the store. The `database` store's locks are shared that way; the `memory` store's are shared within one application, and the `null` store's always succeed, so they exclude nothing.
+
+<a name="managing-locks"></a>
+### Managing Locks
+
+`cache::lock` takes a name and how long the lock is held once it's taken. Getting a lock does no I/O; `acquire` tries to take it, and says whether it did:
+
+```rust
+use std::time::Duration;
+
+use laravel::cache;
+
+let lock = cache::lock("reports", Duration::from_secs(10))?;
+
+if lock.acquire().await? {
+    // Lock acquired for 10 seconds...
+
+    lock.release().await?;
+}
+```
+
+`get` takes the lock, runs a callback, and releases the lock when the callback finishes, even when it fails. It returns `None`, without running the callback, when someone else holds the lock:
+
+```rust
+let sent = cache::lock("invoices", Duration::from_secs(120))?
+    .get(|| async { send_invoices().await })
+    .await?;
+```
+
+`block` waits for the lock, trying again every 250 milliseconds, or as often as `between_attempts` says. When the lock isn't free in time, it fails with a `LockTimeout` error:
+
+```rust
+use laravel::cache::LockTimeout;
+
+let lock = cache::lock("reports", Duration::from_secs(10))?;
+
+match lock.block(Duration::from_secs(5)).await {
+    Ok(()) => {
+        // Lock acquired after waiting a maximum of 5 seconds...
+        lock.release().await?;
+    }
+    Err(error) if error.is::<LockTimeout>() => {
+        // Unable to acquire the lock...
+    }
+    Err(error) => return Err(error),
+}
+```
+
+Call `get` on the wait to run a callback holding the lock, released when it finishes:
+
+```rust
+let report = cache::lock("reports", Duration::from_secs(10))?
+    .block(Duration::from_secs(5))
+    .get(|| async { generate_report().await })
+    .await?;
+```
+
+A lock isn't taken again by its own owner while it's held, and only its owner can `release` it. `is_locked` says whether anyone holds it, and `is_owned` whether this owner does. Named stores have locks too: `cache::store("database")?.lock("reports", ttl)`.
+
+> [!WARNING]
+> A lock isn't released when its `Lock` is dropped, or when the task holding it panics: only its duration frees it then. Choose a duration longer than the work it protects, or [refresh](#refreshing-locks) it as the work goes on. A duration of zero is an error rather than a lock held forever.
+
+<a name="managing-locks-across-processes"></a>
+### Managing Locks Across Processes
+
+Sometimes a lock is taken in one place and released in another, such as a request that starts work a background task finishes. Pass the lock's `owner` token along, and restore the lock with it:
+
+```rust
+let lock = cache::lock("processing", Duration::from_secs(120))?;
+
+if lock.acquire().await? {
+    let owner = lock.owner().to_owned();
+
+    laravel::task::background(async move {
+        process_podcast().await?;
+        cache::restore_lock("processing", &owner)?.release().await?;
+        Ok(())
+    })?;
+}
+```
+
+`force_release` releases a lock whoever holds it:
+
+```rust
+cache::lock("processing", Duration::from_secs(120))?.force_release().await?;
+```
+
+<a name="refreshing-locks"></a>
+### Refreshing Locks
+
+`refresh` extends a lock its owner still holds to its duration from now, and `refresh_for` to another duration. Both return `false` when the lock has expired or someone else holds it. Rather than one long lock, take a short one and refresh it as long-running work makes progress:
+
+```rust
+let lock = cache::lock("generate-reports", Duration::from_secs(60))?;
+
+if lock.acquire().await? {
+    for report in reports {
+        report.generate().await?;
+
+        // Extend the lock for another 60 seconds...
+        lock.refresh().await?;
+    }
+
+    lock.release().await?;
+}
+```
+
+A restored lock has no duration of its own, so refresh it with `refresh_for`.
+
+<a name="the-database-lock-table"></a>
+### The Database Lock Table
+
+The `database` store keeps locks in their own table, which flushing the cache leaves alone. Create it alongside the [cache table](#the-database-cache-table), using your table name if you changed `DB_CACHE_LOCK_TABLE`:
+
+```sql
+-- SQLite and PostgreSQL
+CREATE TABLE cache_locks (
+    "key" VARCHAR(255) NOT NULL PRIMARY KEY,
+    owner VARCHAR(255) NOT NULL,
+    expiration BIGINT NOT NULL
+);
+CREATE INDEX cache_locks_expiration_index ON cache_locks (expiration);
+```
+
+```sql
+-- MySQL and MariaDB
+CREATE TABLE cache_locks (
+    `key` VARCHAR(255) NOT NULL PRIMARY KEY,
+    owner VARCHAR(255) NOT NULL,
+    expiration BIGINT NOT NULL,
+    INDEX cache_locks_expiration_index (expiration)
+);
+```
+
+Lock names include the cache prefix. An expired lock's row stays until someone takes the lock again, or the store removes expired rows, which it does every 50 acquisitions. Locks never join a database transaction you have open.
+
 <a name="values-and-expiration"></a>
 ## Values and Expiration
 
@@ -221,7 +393,7 @@ Expiration follows the application's clock, so [time travel](testing.md#time-tra
 <a name="stores-of-your-own"></a>
 ## Stores of Your Own
 
-A store is any type implementing `laravel::cache::Store`: six async methods that keep encoded values by key. The `Repository` handles serialization, prefixes and zero TTLs, so a store only keeps strings. Register an instance under a name, from a provider's `boot` or a `booted` callback:
+A store is any type implementing `laravel::cache::Store`: six async methods that keep encoded values by key. The `Repository` handles serialization, prefixes and zero TTLs, so a store only keeps strings. `many` and `put_many` work key by key unless the store overrides them. Locks are optional: implement `acquire_lock`, `release_lock`, `force_release_lock`, `refresh_lock` and `lock_owner` to support them, or locks on the store fail with an error. Register an instance under a name, from a provider's `boot` or a `booted` callback:
 
 ```rust
 use laravel::Application;
@@ -264,4 +436,4 @@ async fn reports_are_cached(app: Application) -> laravel::Result<()> {
 }
 ```
 
-Locks, tags, `many` and `put_many`, `flexible`, cache events, and Redis, file and Memcached stores aren't available yet.
+Tags, cache events, `funnel`, `without_overlapping`, and Redis, file and Memcached stores aren't available yet.
