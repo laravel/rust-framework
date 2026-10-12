@@ -28,8 +28,10 @@
     feature = "database-mysql"
 ))]
 mod database;
+mod drivers;
 pub mod events;
 mod lock;
+mod memo;
 mod memory;
 mod repository;
 mod store;
@@ -37,6 +39,7 @@ mod store;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use jiff::ZonedArithmetic;
@@ -51,7 +54,9 @@ use crate::{Error, Result};
 
 use self::store::ErasedStore;
 
+pub use self::drivers::{Drivers, StoreDefinition};
 pub use self::lock::{Block, Lock, LockTimeout};
+pub(crate) use self::memo::Memos;
 pub use self::memory::MemoryStore;
 pub use self::repository::Repository;
 pub(crate) use self::repository::exact_duration;
@@ -75,7 +80,18 @@ pub struct CacheManager {
 /// A store as configured, until its first use creates it.
 enum Slot {
     Defined(StoreConfig),
-    Created(Arc<dyn ErasedStore>),
+    Created { id: u64, store: Arc<dyn ErasedStore> },
+}
+
+impl Slot {
+    fn created(store: Arc<dyn ErasedStore>) -> Self {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+        Self::Created {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            store,
+        }
+    }
 }
 
 impl CacheManager {
@@ -116,17 +132,16 @@ impl CacheManager {
             return Err(Error::msg(500, format!("Cache store `{name}` is not defined")));
         };
 
-        let store = match slot {
-            Slot::Created(store) => Arc::clone(store),
-            Slot::Defined(config) => {
-                let store = self.create(config)?;
-                *slot = Slot::Created(Arc::clone(&store));
-                store
-            }
+        if let Slot::Defined(config) = slot {
+            *slot = Slot::created(self.create(name, config)?);
+        }
+        let Slot::Created { id, store } = slot else {
+            unreachable!("the store was just created");
         };
+        let (id, store) = (*id, Arc::clone(store));
         drop(stores);
 
-        Ok(Repository::new(name, Arc::clone(&self.prefix), store))
+        Ok(Repository::new(name, Arc::clone(&self.prefix), store, id))
     }
 
     /// The default store, named by `config.cache.default`.
@@ -168,15 +183,27 @@ impl CacheManager {
             .stores
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(name.into(), Slot::Created(Arc::new(store)));
+            .insert(name.into(), Slot::created(Arc::new(store)));
         drop(old);
     }
 
-    fn create(&self, config: &StoreConfig) -> Result<Arc<dyn ErasedStore>> {
+    /// Keep a store a driver's factory created at boot.
+    fn created(&mut self, name: String, store: Arc<dyn ErasedStore>) {
+        self.stores
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(name, Slot::created(store));
+    }
+
+    fn create(&self, name: &str, config: &StoreConfig) -> Result<Arc<dyn ErasedStore>> {
         match config {
             StoreConfig::Memory => Ok(Arc::new(MemoryStore::default())),
             StoreConfig::Null => Ok(Arc::new(NullStore)),
             StoreConfig::Database(store) => self.create_database_store(store),
+            StoreConfig::Custom { driver, .. } => Err(Error::msg(
+                500,
+                format!("The cache store `{name}` uses the driver `{driver}`, which isn't registered"),
+            )),
         }
     }
 
@@ -238,6 +265,21 @@ pub fn manager() -> Inject<CacheManager> {
 #[track_caller]
 pub fn store(name: &str) -> Result<Repository> {
     manager().store(name)
+}
+
+/// The default store, remembering the values it reads for the rest of the request.
+/// See [`Repository::memo`].
+///
+/// # Errors
+///
+/// Fails when the default store isn't defined, or its configuration is invalid.
+///
+/// # Panics
+///
+/// Panics outside an application context.
+#[track_caller]
+pub fn memo() -> Result<Repository> {
+    Ok(manager().default_store()?.memo())
 }
 
 /// The value of a key in the default store. See [`Repository::get`].
@@ -433,20 +475,7 @@ pub(crate) struct CacheServiceProvider;
 
 impl ServiceProvider for CacheServiceProvider {
     fn register(&self, app: &mut Registrar) {
-        app.singleton(|app| async move {
-            let manager = CacheManager::new(&app.config().cache);
-            #[cfg(any(
-                feature = "database-sqlite",
-                feature = "database-postgres",
-                feature = "database-mysql"
-            ))]
-            let manager = CacheManager {
-                database: Some(app.resolve().await?),
-                ..manager
-            };
-
-            Ok(manager)
-        });
+        // The manager is registered with the drivers once every registration has run...
         app.commands().add::<Clear>().add::<Prune>();
     }
 }

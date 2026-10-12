@@ -1,6 +1,9 @@
 //! The `cache` configuration section: named stores and their key prefix.
 
+use std::any::{Any, type_name};
 use std::collections::BTreeMap;
+use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
 
 use jiff::ZonedArithmetic;
@@ -97,7 +100,90 @@ pub enum StoreConfig {
     Database(DatabaseStore),
     /// Nowhere: every read misses. Useful for turning caching off.
     Null,
+    /// With a driver an application or package registered by name, given the store's settings.
+    /// See [`StoreConfig::custom`].
+    Custom {
+        /// The driver's name, matched case-insensitively.
+        driver: String,
+        /// The settings the driver's factory reads.
+        settings: DriverSettings,
+    },
 }
+
+impl StoreConfig {
+    /// A store using a driver registered with [`Drivers::extend`](crate::cache::Drivers::extend),
+    /// with settings of the driver's own type, which its factory reads back.
+    ///
+    /// ```
+    /// use laravel::config::cache::{Cache, StoreConfig};
+    ///
+    /// #[derive(Debug)]
+    /// struct RedisSettings { connection: String }
+    ///
+    /// let mut cache = Cache::default();
+    /// cache.add_store("redis", StoreConfig::custom("redis", RedisSettings { connection: "cache".into() }));
+    /// ```
+    pub fn custom<T: fmt::Debug + Send + Sync + 'static>(driver: impl Into<String>, settings: T) -> Self {
+        Self::Custom {
+            driver: driver.into(),
+            settings: DriverSettings::new(settings),
+        }
+    }
+
+    /// The name of the driver that keeps the store's values.
+    pub fn driver(&self) -> &str {
+        match self {
+            Self::Memory => "memory",
+            Self::Database(_) => "database",
+            Self::Null => "null",
+            Self::Custom { driver, .. } => driver,
+        }
+    }
+}
+
+/// A custom driver's settings, of the driver's own type. Clones share them.
+#[derive(Clone)]
+pub struct DriverSettings {
+    value: Arc<dyn Any + Send + Sync>,
+    debug: Arc<dyn fmt::Debug + Send + Sync>,
+    type_name: &'static str,
+}
+
+impl DriverSettings {
+    fn new<T: fmt::Debug + Send + Sync + 'static>(settings: T) -> Self {
+        let settings = Arc::new(settings);
+
+        Self {
+            value: Arc::clone(&settings) as _,
+            debug: settings,
+            type_name: type_name::<T>(),
+        }
+    }
+
+    /// The settings as a `T`, or `None` when they're of another type.
+    pub fn get<T: 'static>(&self) -> Option<&T> {
+        self.value.downcast_ref()
+    }
+
+    /// The name of the settings' type, for error messages.
+    pub fn type_name(&self) -> &'static str {
+        self.type_name
+    }
+}
+
+impl fmt::Debug for DriverSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.debug.fmt(f)
+    }
+}
+
+impl PartialEq for DriverSettings {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.value, &other.value)
+    }
+}
+
+impl Eq for DriverSettings {}
 
 /// A store keeping values in a database table, and locks in another: the `database` driver.
 ///

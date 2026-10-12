@@ -1,0 +1,175 @@
+//! Named cache drivers supplied by applications and packages.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::sync::Arc;
+
+use futures_util::future::BoxFuture;
+
+use super::store::ErasedStore;
+use super::{CacheManager, Store};
+use crate::config::cache::StoreConfig;
+use crate::container::{Registrar, Resolver};
+use crate::error::{Error, Result};
+
+type Factory = Arc<dyn Fn(Resolver, StoreDefinition) -> BoxFuture<'static, Result<Arc<dyn ErasedStore>>> + Send + Sync>;
+
+/// Cache driver factories, configured before the application boots.
+///
+/// A store configured with [`StoreConfig::custom`] names its driver, and the driver's factory
+/// creates the store during asynchronous application boot. Each store using the driver gets a
+/// call, with its own [`StoreDefinition`]. Later registrations replace earlier ones, including
+/// the built-in `memory`, `database` and `null` drivers.
+///
+/// ```
+/// use laravel::Application;
+/// use laravel::cache::MemoryStore;
+/// use laravel::config::cache::StoreConfig;
+///
+/// #[derive(Debug)]
+/// struct SharedSettings { capacity: usize }
+///
+/// Application::configure()
+///     .with_config(|config, _| {
+///         config.cache.add_store("shared", StoreConfig::custom("shared", SharedSettings { capacity: 100 }));
+///     })
+///     .with_cache(|cache, _| {
+///         cache.extend("shared", |_app, store| async move {
+///             let _capacity = store.settings::<SharedSettings>()?.capacity;
+///             Ok(MemoryStore::default())
+///         });
+///     });
+/// ```
+#[derive(Default)]
+pub struct Drivers {
+    factories: HashMap<String, Factory>,
+}
+
+impl Drivers {
+    /// Register a store factory under a case-insensitive driver name.
+    ///
+    /// The factory receives the container resolver, with final configuration and asynchronous
+    /// service resolution, and the definition of the store it creates. A failure stops
+    /// application boot. Factories run at boot, so they shouldn't connect to their backend:
+    /// stores should connect when they're first used.
+    pub fn extend<S, F, Fut>(&mut self, name: &str, factory: F) -> &mut Self
+    where
+        S: Store,
+        F: Fn(Resolver, StoreDefinition) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<S>> + Send + 'static,
+    {
+        let factory = Arc::new(factory);
+        self.factories.insert(
+            name.to_ascii_lowercase(),
+            Arc::new(move |app, store| {
+                let factory = Arc::clone(&factory);
+                Box::pin(async move { Ok(Arc::new(factory(app, store).await?) as Arc<dyn ErasedStore>) })
+            }),
+        );
+        self
+    }
+
+    /// Check every configured store's driver, then register the cache manager unless a
+    /// provider or the application registered their own.
+    pub(crate) fn register(self, app: &mut Registrar) -> Result<()> {
+        for (name, store) in &app.config().cache.stores {
+            if let StoreConfig::Custom { driver, .. } = store
+                && !self.factories.contains_key(&driver.to_ascii_lowercase())
+            {
+                return Err(Error::msg(
+                    500,
+                    format!("The cache store `{name}` uses the driver `{driver}`, which isn't registered"),
+                ));
+            }
+        }
+
+        if app.is_bound::<CacheManager>() {
+            return Ok(());
+        }
+
+        let factories = self.factories;
+        app.singleton(move |app| async move { CacheManager::boot(&app, &factories).await });
+
+        Ok(())
+    }
+}
+
+impl CacheManager {
+    /// The manager, with every store whose driver has a factory created by it. The rest are
+    /// created on first use.
+    async fn boot(app: &Resolver, factories: &HashMap<String, Factory>) -> Result<Self> {
+        let config = &app.config().cache;
+        let mut manager = Self::new(config);
+        #[cfg(any(
+            feature = "database-sqlite",
+            feature = "database-postgres",
+            feature = "database-mysql"
+        ))]
+        {
+            manager.database = Some(app.resolve().await?);
+        }
+
+        for (name, store) in &config.stores {
+            let Some(factory) = factories.get(&store.driver().to_ascii_lowercase()) else {
+                continue;
+            };
+
+            let definition = StoreDefinition {
+                name: name.clone(),
+                config: store.clone(),
+            };
+            let created = factory(app.clone(), definition)
+                .await
+                .map_err(|error| Error::msg(500, format!("Failed to create the cache store `{name}`: {error}")))?;
+            manager.created(name.clone(), created);
+        }
+
+        Ok(manager)
+    }
+}
+
+/// The store a driver's factory creates: its name and configuration.
+#[derive(Debug, Clone)]
+pub struct StoreDefinition {
+    name: String,
+    config: StoreConfig,
+}
+
+impl StoreDefinition {
+    /// The store's name, as configured.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The store's configuration, such as a built-in driver's settings when its factory
+    /// was replaced.
+    pub fn config(&self) -> &StoreConfig {
+        &self.config
+    }
+
+    /// The settings given to [`StoreConfig::custom`], as the driver's own type.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the store isn't a custom store, or its settings are of another type.
+    pub fn settings<T: 'static>(&self) -> Result<&T> {
+        let StoreConfig::Custom { settings, .. } = &self.config else {
+            return Err(Error::msg(
+                500,
+                format!("The cache store `{}` has no custom driver settings", self.name),
+            ));
+        };
+
+        settings.get().ok_or_else(|| {
+            Error::msg(
+                500,
+                format!(
+                    "The cache store `{}` has settings of type `{}`, but its driver expects `{}`",
+                    self.name,
+                    settings.type_name(),
+                    std::any::type_name::<T>(),
+                ),
+            )
+        })
+    }
+}

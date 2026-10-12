@@ -66,7 +66,7 @@ The `config` method sets the defaults of the provider's own config sections, usu
 
 The `register` method declares [services](container.md) and configures the package's subsystems. By the time it runs, the configuration is final, so `app.config()` can decide which services to register, or which implementation to build. `ServiceProvider` has only three hooks: `config`, `register` and `boot`.
 
-Alongside `config()`, `instance` and `singleton`, `Registrar` exposes mutable builders through `events()`, `sessions()`, `routing()`, `middleware()`, `views()`, `logging()`, `exceptions()`, `commands()` and `schedule()`. Use these inside one `register` implementation; the examples below show separate contributions to that method, not additional trait hooks.
+Alongside `config()`, `instance` and `singleton`, `Registrar` exposes mutable builders through `events()`, `sessions()`, `cache()`, `routing()`, `middleware()`, `views()`, `logging()`, `exceptions()`, `commands()` and `schedule()`. Use these inside one `register` implementation; the examples below show separate contributions to that method, not additional trait hooks.
 
 Singleton factories haven't run during `register`, and the `Registrar` has no container resolution API. A service's factory resolves its dependencies when it runs during construction; handlers and listeners receive their injected services when they execute. You may construct a value directly and register it with `instance`, but registration cannot resolve other container services to construct it.
 
@@ -108,6 +108,8 @@ Your application's own `with_middleware` runs after every provider's `register`,
 ### Sessions
 
 Use `app.sessions()` in `register` to register named [session driver factories](session.md#session-stores-of-your-own). The application's `with_sessions` callbacks run after every provider, so they can replace package defaults. The selected name is checked during application creation; its async factory runs once during application boot using the container resolver, before provider `boot` hooks. Register stores as ordinary singletons in the same method, then resolve them in the named factory. An unregistered name stops application creation; factory failures stop boot.
+
+Use `app.cache()` in `register` to register named [cache drivers](cache.md#custom-drivers) the same way. Each configured store using a driver gets its own factory call during boot, with the store's definition and typed settings. A store whose driver isn't registered stops application creation; factory failures stop boot.
 
 <a name="the-views-method"></a>
 ### Views
@@ -221,6 +223,7 @@ PHP Laravel applications start with an `AppServiceProvider`. Laravel Omega appli
 | `app.schedule()` | `with_schedule` |
 | `app.events()` | `with_events` |
 | `app.sessions()` | `with_sessions` |
+| `app.cache()` | `with_cache` |
 
 ```rust
 Application::configure()
@@ -245,7 +248,7 @@ Creation and asynchronous boot are separate:
 
 1. Every provider's `config` sets its defaults, then the application's `with_config` runs.
 2. Every provider's `register` runs in provider order with final configuration, declaring services and configuring all subsystems together.
-3. Application registration callbacks (`with_services`, `with_events`, `with_sessions`, `with_middleware`, `with_routing`, `with_views`, `with_logging`, `with_exceptions`, `with_commands` and `with_schedule`) run after all providers. Automatic listener discovery in the `app` crate precedes `with_events`. `with_config` is the earlier configuration override phase, not a registration callback.
+3. Application registration callbacks (`with_services`, `with_events`, `with_sessions`, `with_cache`, `with_middleware`, `with_routing`, `with_views`, `with_logging`, `with_exceptions`, `with_commands` and `with_schedule`) run after all providers. Automatic listener discovery in the `app` crate precedes `with_events`. `with_config` is the earlier configuration override phase, not a registration callback.
 4. `try_create` validates and freezes definitions, including routes, commands, scheduled tasks and the selected session driver. No singleton factories or boot hooks run yet.
 5. Asynchronous boot builds every registered singleton in dependency order, including the selected session store, then runs every provider's `boot` in provider order, then application `booted` callbacks.
 

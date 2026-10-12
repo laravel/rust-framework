@@ -98,6 +98,7 @@ pub struct Registrar {
     provider: Option<&'static str>,
     pub(crate) events: Dispatcher,
     pub(crate) sessions: Drivers,
+    pub(crate) cache: crate::cache::Drivers,
     pub(crate) routing: Routing,
     pub(crate) middleware: MiddlewareConfig,
     pub(crate) views: ViewConfig,
@@ -116,6 +117,7 @@ impl Registrar {
             provider: None,
             events: Dispatcher::default(),
             sessions: Drivers::default(),
+            cache: crate::cache::Drivers::default(),
             routing: Routing::default(),
             middleware: MiddlewareConfig::default(),
             logging: LogLayers::default(),
@@ -129,6 +131,11 @@ impl Registrar {
     /// application with `None`, for error messages.
     pub(crate) fn provider(&mut self, provider: Option<&'static str>) {
         self.provider = provider;
+    }
+
+    /// Whether a service is registered under `T`.
+    pub(crate) fn is_bound<T: ?Sized + 'static>(&self) -> bool {
+        self.bindings.iter().any(|binding| binding.type_id == TypeId::of::<T>())
     }
 
     pub(crate) fn register_events(&mut self) {
@@ -155,6 +162,21 @@ impl Registrar {
     /// Register named session factories; only the selected factory runs during boot.
     pub fn sessions(&mut self) -> &mut Drivers {
         &mut self.sessions
+    }
+
+    /// Register named cache drivers; each store using one is created by its factory during boot.
+    ///
+    /// ```
+    /// use laravel::{cache::MemoryStore, container::Registrar, foundation::ServiceProvider};
+    /// struct Package;
+    /// impl ServiceProvider for Package {
+    ///     fn register(&self, app: &mut Registrar) {
+    ///         app.cache().extend("package", |_app, _store| async { Ok(MemoryStore::default()) });
+    ///     }
+    /// }
+    /// ```
+    pub fn cache(&mut self) -> &mut crate::cache::Drivers {
+        &mut self.cache
     }
 
     /// Register routes and package assets before application routing callbacks.

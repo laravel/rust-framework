@@ -12,6 +12,7 @@
     - [Retrieve and Store](#retrieve-and-store)
     - [Stale While Revalidate](#stale-while-revalidate)
     - [Removing Items](#removing-items)
+    - [Memoizing Reads](#memoizing-reads)
 - [Atomic Locks](#atomic-locks)
     - [Managing Locks](#managing-locks)
     - [Managing Locks Across Processes](#managing-locks-across-processes)
@@ -19,7 +20,7 @@
     - [The Database Lock Table](#the-database-lock-table)
 - [Values and Expiration](#values-and-expiration)
 - [Events](#events)
-- [Stores of Your Own](#stores-of-your-own)
+- [Custom Drivers](#custom-drivers)
 - [Clearing the Cache](#clearing-the-cache)
 - [Testing](#testing)
 
@@ -285,6 +286,22 @@ cache::flush().await?;
 > [!WARNING]
 > Flushing isn't limited to the prefix: flushing a `database` store empties its whole table, including other applications' keys when they share it.
 
+<a name="memoizing-reads"></a>
+### Memoizing Reads
+
+A request may read the same key several times, such as from a handler and a view. `cache::memo()` returns the default store, remembering the values it reads for the rest of the request, so only the first read goes to the store:
+
+```rust
+let cache = cache::memo()?;
+
+let settings: Option<Settings> = cache.get("settings").await?; // Reads the store...
+let settings: Option<Settings> = cache.get("settings").await?; // Doesn't...
+```
+
+For another store, use `cache::store("database")?.memo()`. Misses are remembered too. Writing a key, through any repository for the store, memoized or not, forgets what was remembered for it, and flushing forgets everything, so a request always reads its own writes. A value written by another process during the request isn't seen until the next request.
+
+Each request, command and `Application::scope` remembers its own values; work spawned with `laravel::task` shares its caller's. Outside the application, nothing is remembered. Values read from the store dispatch [events](#events) as usual; remembered values don't dispatch them again.
+
 <a name="atomic-locks"></a>
 ## Atomic Locks
 
@@ -461,21 +478,62 @@ For `many` and `put_many`, each key's event carries the whole batch's duration. 
 
 Events are built only when a listener or an [event fake](events.md#testing-events) would receive them, so the cache costs nothing extra without one. They're dispatched and awaited before the cache operation returns, so a listener's error becomes the operation's error, after the store has changed. Outside the application's context, such as a `Repository` used in a plain test, no events are dispatched.
 
-<a name="stores-of-your-own"></a>
-## Stores of Your Own
+<a name="custom-drivers"></a>
+## Custom Drivers
 
-A store is any type implementing `laravel::cache::Store`: six async methods that keep encoded values by key. The `Repository` handles serialization, prefixes and zero TTLs, so a store only keeps strings. `touch`, `many` and `put_many` work key by key unless the store overrides them. Locks are optional: implement `acquire_lock`, `release_lock`, `force_release_lock`, `refresh_lock` and `lock_owner` to support them, or locks on the store fail with an error. Register an instance under a name, from a provider's `boot` or a `booted` callback:
+A store is any type implementing `laravel::cache::Store`: six async methods that keep encoded values by key. The `Repository` handles serialization, prefixes, lifetimes, events and memoization, so a store only keeps strings. `increment_or_add`, `touch`, `many` and `put_many` combine the required methods unless the store overrides them with one step, and `prune` does nothing unless the store has expired entries to delete. Locks are optional: implement `acquire_lock`, `release_lock`, `force_release_lock`, `refresh_lock` and `lock_owner` to support them, or locks on the store fail with an error.
+
+Register a store under a driver name, as session drivers are registered. A package does it in its provider's `register`, and registers the store's settings as its own type:
 
 ```rust
-use laravel::Application;
-use laravel::cache::CacheManager;
+use laravel::cache::Store;
+use laravel::container::Registrar;
+use laravel::foundation::ServiceProvider;
 
-Application::configure().booted(|app| {
-    app.resolve::<CacheManager>().add_store("redis", RedisStore::new());
+#[derive(Debug)]
+pub struct RedisStoreSettings {
+    pub connection: String,
+}
+
+pub struct RedisCacheProvider;
+
+impl ServiceProvider for RedisCacheProvider {
+    fn register(&self, app: &mut Registrar) {
+        app.cache().extend("redis", |app, store| async move {
+            let settings = store.settings::<RedisStoreSettings>()?;
+            let connections = app.resolve::<RedisConnections>().await?;
+
+            Ok(RedisStore::new(connections, &settings.connection))
+        });
+    }
+}
+```
+
+The application names the driver and its settings in a store definition, and selects the store as usual:
+
+```rust
+use laravel::config::cache::{Cache, StoreConfig};
+
+cache.add_store("redis", StoreConfig::custom("redis", RedisStoreSettings { connection: "cache".into() }));
+```
+
+```dotenv
+CACHE_STORE=redis
+```
+
+The factory receives `laravel::container::Resolver`, with the final configuration and asynchronous service resolution, and the `StoreDefinition` it creates: its `name()`, `config()`, and `settings::<T>()`, which fails when the settings are of another type. Each store using the driver gets its own call, once during application boot, so several stores can use one driver with different settings. Factories run at boot, so they shouldn't connect to their backend: a store should connect when it's first used.
+
+Driver names are case-insensitive. Later registrations replace earlier ones, including the built-in `memory`, `database` and `null` drivers, and the application's `with_cache` callbacks run after every provider's `register`:
+
+```rust
+Application::configure().with_cache(|cache, _| {
+    cache.extend("redis", |_app, _store| async { Ok(MemoryStore::default()) });
 });
 ```
 
-`MemoryStore` and `NullStore` are public too, if you want another instance of either.
+A store whose driver isn't registered stops `.try_create()`; a factory error stops `.boot()`. Serving and test requests boot automatically.
+
+`MemoryStore` and `NullStore` are public too. To add one instance under a name without a driver, such as in a test, use `CacheManager::add_store` from a `booted` callback.
 
 <a name="clearing-the-cache"></a>
 ## Clearing the Cache

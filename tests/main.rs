@@ -11,6 +11,7 @@ mod cache;
 #[cfg(feature = "database-sqlite")]
 mod cache_database;
 mod cache_events;
+mod cache_extensions;
 mod cache_headers;
 mod concurrency;
 mod config;

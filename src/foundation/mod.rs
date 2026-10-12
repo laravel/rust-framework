@@ -90,6 +90,7 @@ impl Application {
             commands: Vec::new(),
             events: Vec::new(),
             sessions: Vec::new(),
+            cache: Vec::new(),
             schedule: Vec::new(),
         }
     }
@@ -237,6 +238,7 @@ type ExceptionsFile = Box<dyn FnOnce(&mut Exceptions, &Config)>;
 type ViewsFile = Box<dyn FnOnce(&mut ViewConfig, &Config)>;
 type EventsFile = Box<dyn FnOnce(&mut Dispatcher, &Config)>;
 type SessionsFile = Box<dyn FnOnce(&mut Drivers, &Config)>;
+type CacheFile = Box<dyn FnOnce(&mut crate::cache::Drivers, &Config)>;
 type CommandsFile = Box<dyn FnOnce(&mut Commands, &Config)>;
 type ScheduleFile = Box<dyn FnOnce(&mut Schedule, &Config)>;
 
@@ -257,6 +259,7 @@ pub struct ApplicationBuilder {
     commands: Vec<CommandsFile>,
     events: Vec<EventsFile>,
     sessions: Vec<SessionsFile>,
+    cache: Vec<CacheFile>,
     schedule: Vec<ScheduleFile>,
 }
 
@@ -331,6 +334,22 @@ impl ApplicationBuilder {
     /// ```
     pub fn with_sessions(mut self, configure: impl FnOnce(&mut Drivers, &Config) + 'static) -> Self {
         self.sessions.push(Box::new(configure));
+        self
+    }
+
+    /// Register cache drivers after every provider's registrations.
+    /// Application registrations replace package defaults of the same name.
+    ///
+    /// ```
+    /// use laravel::{Application, cache::MemoryStore, config::cache::StoreConfig};
+    /// Application::configure().with_config(|config, _| {
+    ///     config.cache.add_store("shared", StoreConfig::custom("shared", ()));
+    /// }).with_cache(|cache, _| {
+    ///     cache.extend("shared", |_app, _store| async { Ok(MemoryStore::default()) });
+    /// });
+    /// ```
+    pub fn with_cache(mut self, configure: impl FnOnce(&mut crate::cache::Drivers, &Config) + 'static) -> Self {
+        self.cache.push(Box::new(configure));
         self
     }
 
@@ -521,6 +540,12 @@ impl ApplicationBuilder {
         std::mem::take(&mut registrar.sessions)
             .register(&mut registrar)
             .map_err(|error| StartupError::Session(error.to_string()))?;
+        for configure in self.cache {
+            configure(&mut registrar.cache, &config);
+        }
+        std::mem::take(&mut registrar.cache)
+            .register(&mut registrar)
+            .map_err(|error| StartupError::Cache(error.to_string()))?;
         for configure in self.middleware {
             configure(&mut registrar.middleware, &config);
         }
@@ -622,6 +647,9 @@ pub enum StartupError {
     /// The selected session driver is not registered.
     #[error("The application's session driver is invalid: {0}")]
     Session(String),
+    /// A cache store uses a driver that is not registered.
+    #[error("The application's cache stores are invalid: {0}")]
+    Cache(String),
     /// Environment variables are set to values that are invalid for their settings.
     #[error(transparent)]
     Env(#[from] InvalidEnv),
