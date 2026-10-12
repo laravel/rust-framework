@@ -272,12 +272,8 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
         let result = match value {
             Value::Null => visitor.visit_unit(),
             Value::Bool(value) => visitor.visit_bool(*value),
-            Value::Number(number) => match (number.as_u64(), number.as_i64(), number.as_f64()) {
-                (Some(number), _, _) => visitor.visit_u64(number),
-                (None, Some(number), _) => visitor.visit_i64(number),
-                (None, None, Some(number)) => visitor.visit_f64(number),
-                (None, None, None) => visitor.visit_str(&number.to_string()),
-            },
+            // Preserve the JSON number representation for consumers that support exact decimals...
+            Value::Number(number) => de::Deserializer::deserialize_any(number, visitor).map_err(de::Error::custom),
             Value::String(text) => visitor.visit_borrowed_str(text),
             Value::Array(items) => {
                 let items = items.iter().enumerate().map(|(index, item)| (index.to_string(), item));

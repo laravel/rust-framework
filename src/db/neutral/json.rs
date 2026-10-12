@@ -23,11 +23,13 @@ elements!(
     u16,
     u32,
     u64,
+    usize,
     f32,
     f64,
     String,
     str,
     serde_json::Value,
+    super::super::Decimal,
     super::super::Uuid,
     super::super::Ulid
 );

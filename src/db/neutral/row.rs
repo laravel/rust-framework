@@ -151,6 +151,32 @@ macro_rules! integer {
 
 integer!(i8, i16, i32);
 
+impl private::Sealed for u64 {}
+impl Decode for u64 {
+    fn decode(row: &AnyRow, index: usize) -> Result<Self> {
+        match row {
+            #[cfg(feature = "database-mysql")]
+            AnyRow::MySql(native) if native.try_get_raw(index)?.type_info().name().contains("UNSIGNED") => {
+                native.try_get(index).map_err(Into::into)
+            }
+            _ => Self::try_from(i64::decode(row, index)?).map_err(|error| conversion_error(index, error)),
+        }
+    }
+}
+
+macro_rules! unsigned {
+    ($($type:ty),+) => { $(
+        impl private::Sealed for $type {}
+        impl Decode for $type {
+            fn decode(row: &AnyRow, index: usize) -> Result<Self> {
+                Self::try_from(u64::decode(row, index)?).map_err(|error| conversion_error(index, error))
+            }
+        }
+    )+ };
+}
+
+unsigned!(u8, u16, u32, usize);
+
 impl private::Sealed for f64 {}
 impl Decode for f64 {
     fn decode(row: &AnyRow, index: usize) -> Result<Self> {

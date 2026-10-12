@@ -57,6 +57,23 @@ const INDEX: (&str, &str) = (
 
 const NAV: (&str, &str) = ("resources/views/users/nav.html", "<nav>Users</nav>");
 
+#[tokio::test]
+async fn json_numbers_remain_numeric_in_templates() {
+    let root = root(
+        "json-numbers",
+        &[(
+            "resources/views/numbers.html",
+            "{{ count + 1 }}|{{ nested.amount * 2 }}|{{ values[0] + 1 }}|{{ enormous }}",
+        )],
+    );
+    let values: serde_json::Value =
+        serde_json::from_str(r#"{"count":404,"nested":{"amount":12.00},"values":[2.5],"enormous":1e400}"#).unwrap();
+
+    let markup = render(&root, view("numbers", values)).await.unwrap();
+
+    assert_eq!(markup, "405|24.0|3.5|1e+400");
+}
+
 #[test]
 fn js_accepts_owned_and_borrowed_values() {
     let values = vec!["Taylor".to_owned(), "<b>".to_owned()];

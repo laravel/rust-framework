@@ -165,7 +165,12 @@ async fn rules_inspect_submitted_places_before_float_decoding_and_json_number_no
         response.json()["errors"],
         json!({"price": ["The unit price field must be a string."]})
     );
-    for (body, valid) in [(r#"{"price":12.00}"#, false), (r#"{"price":"12.00"}"#, true)] {
+    for (body, valid) in [
+        (r#"{"price":12.00}"#, true),
+        (r#"{"price":"12.00"}"#, true),
+        (r#"{"price":12.0}"#, false),
+        (r#"{"price":12.000}"#, false),
+    ] {
         let mut request = Request::from_http(
             http::Request::post("/")
                 .header("content-type", "application/json")

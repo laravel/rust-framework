@@ -44,8 +44,8 @@ macro_rules! from_number {
 
 from_number!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize, f32, f64);
 
-#[derive(Clone, Debug)]
-struct Decimal {
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub(super) struct Decimal {
     negative: bool,
     digits: String,
     magnitude: i128,
@@ -60,7 +60,7 @@ impl Decimal {
         }
     }
 
-    fn parse(text: &str) -> Option<Self> {
+    pub(super) fn parse(text: &str) -> Option<Self> {
         let text = text.trim();
         if !text.parse::<f64>().ok()?.is_finite() {
             return None;
@@ -74,7 +74,11 @@ impl Decimal {
         let fractional = mantissa.split_once('.').map_or(0, |(_, fraction)| fraction.len());
         let digits = mantissa.replace('.', "");
         let digits = digits.trim_start_matches('0');
-        let magnitude = i128::from(exponent) - fractional as i128 + digits.len() as i128;
+        let magnitude = if digits.is_empty() {
+            0
+        } else {
+            i128::from(exponent) - fractional as i128 + digits.len() as i128
+        };
         Some(Self {
             negative: negative && !digits.is_empty(),
             digits: digits.trim_end_matches('0').to_owned(),
@@ -133,6 +137,16 @@ impl Decimal {
         // Modular exponentiation avoids allocating padding for large scientific exponents...
         let factor = BigUint::from(10u8).modpow(&BigUint::from(exponent as u128), &denominator);
         (numerator % &denominator * factor % denominator) == BigUint::default()
+    }
+}
+
+pub(super) fn same_number(left: &serde_json::Number, right: &serde_json::Number) -> bool {
+    if left.is_f64() != right.is_f64() {
+        return false;
+    }
+    match (Decimal::parse(&left.to_string()), Decimal::parse(&right.to_string())) {
+        (Some(left), Some(right)) => left == right,
+        _ => left == right,
     }
 }
 

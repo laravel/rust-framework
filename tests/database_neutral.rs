@@ -7,8 +7,14 @@ use laravel::Application;
 use laravel::config::Env;
 use laravel::config::database::{ConnectionConfig, Database};
 use laravel::db::{self, AnyConnection, DatabaseManager, Driver, sqlx::Sqlite};
+use laravel::http::{Json, StatusCode};
+use laravel::routing::Router;
+use laravel::testing::MakesHttpRequests;
 use laravel::time::Timestamp;
 use laravel::time::civil::{Date, DateTime, Time};
+use laravel::validation::{Valid, Validate};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 fn definition(url: impl Into<String>) -> ConnectionConfig {
     let mut config = ConnectionConfig::new(url);
@@ -19,6 +25,8 @@ fn definition(url: impl Into<String>) -> ConnectionConfig {
 async fn primitive_and_transaction_contract(connection: AnyConnection) -> laravel::Result<()> {
     temporal_and_decimal_contract(&connection).await?;
     json_and_identifier_contract(&connection).await?;
+    unsigned_contract(&connection).await?;
+    validated_payment_contract(connection.configuration().clone()).await?;
     let binary_type = match connection.driver() {
         Driver::Postgres => "BYTEA",
         _ => "BLOB",
@@ -264,6 +272,174 @@ async fn primitive_and_transaction_contract(connection: AnyConnection) -> larave
     assert!(native_error.is::<db::sqlx::Error>());
     connection.close().await;
 
+    Ok(())
+}
+
+async fn unsigned_contract(connection: &AnyConnection) -> laravel::Result<()> {
+    let byte = u8::MAX;
+    let short = u16::MAX;
+    let integer = u32::MAX;
+    let big = i64::MAX as u64;
+    let size = 123_usize;
+    let optional = Some(integer);
+    let null = None::<u64>;
+    let row = db::query!(
+        connection,
+        "SELECT {byte}, {short}, {integer}, {big}, {size}, {optional}, {null}"
+    )
+    .select_one()
+    .await?
+    .unwrap();
+    assert_eq!(row.try_get::<u8>(0_usize)?, 255);
+    assert_eq!(row.try_get::<u16>(1_usize)?, 65535);
+    assert_eq!(row.try_get::<u32>(2_usize)?, 4294967295);
+    assert_eq!(row.try_get::<u64>(3_usize)?, 9223372036854775807);
+    assert_eq!(row.try_get::<usize>(4_usize)?, 123);
+    assert_eq!(row.try_get::<Option<u32>>(5_usize)?, Some(4294967295));
+    assert_eq!(row.try_get::<Option<u64>>(6_usize)?, None);
+    assert!(row.try_get::<u8>(1_usize).is_err());
+    assert!(row.try_get::<u16>(2_usize).is_err());
+    assert!(row.try_get::<u32>(3_usize).is_err());
+    let negative = -1_i64;
+    assert!(
+        db::query!(connection, "SELECT {negative}")
+            .scalar::<u64>()
+            .await
+            .is_err()
+    );
+    let ids = [0_u32, u32::MAX];
+    assert_eq!(
+        db::query!(connection, "SELECT {integer} IN ({ids*})")
+            .scalar::<bool>()
+            .await?,
+        Some(true)
+    );
+    let maximum = u64::MAX;
+    let beyond_signed = big + 1;
+    if connection.driver() == Driver::MySql {
+        for value in [beyond_signed, maximum] {
+            assert_eq!(
+                db::query!(connection, "SELECT {value}").scalar::<u64>().await?,
+                Some(value)
+            );
+            assert!(db::query!(connection, "SELECT {value}").scalar::<i64>().await.is_err());
+        }
+    } else {
+        let tx = connection.begin().await?;
+        for value in [beyond_signed, maximum] {
+            let error = tokio::time::timeout(
+                Duration::from_secs(1),
+                db::query!(connection, "SELECT {value}").scalar::<u64>(),
+            )
+            .await?
+            .unwrap_err();
+            assert!(matches!(
+                error.downcast_ref::<db::sqlx::Error>(),
+                Some(db::sqlx::Error::Encode(_))
+            ));
+        }
+        tx.rollback().await?;
+    }
+    Ok(())
+}
+
+#[derive(Deserialize, Serialize, Validate)]
+struct NewPayment {
+    #[validate(required)]
+    id: u32,
+    #[validate(required, decimal(2), min_value = 0)]
+    amount: db::Decimal,
+    #[validate(decimal(2))]
+    optional_amount: Option<db::Decimal>,
+    #[validate(required, min_value = 1)]
+    quantity: u32,
+    optional_quantity: Option<u64>,
+}
+
+async fn validated_payment_contract(definition: ConnectionConfig) -> laravel::Result<()> {
+    let app = Application::configure().with_env(Env::default())
+        .with_config(move |config, _| {
+            config.database.default = "primary".into();
+            config.database.connections.insert("primary".into(), definition);
+        })
+        .with_routing(|routing, _| {
+            routing.api(|router: &mut Router| {
+                router.post("/payments", |Valid(input): Valid<NewPayment>| async {
+                    db::query!("INSERT INTO neutral_payments VALUES ({input.id}, {input.amount}, {input.optional_amount}, {input.quantity}, {input.optional_quantity})")
+                        .insert().await?;
+                    Ok::<_, laravel::Error>((StatusCode::CREATED, Json(input)))
+                });
+            });
+        }).create();
+    let connection = app.resolve::<DatabaseManager>().await.connection()?;
+    let decimal = match connection.driver() {
+        Driver::Postgres => "NUMERIC",
+        Driver::MySql => "DECIMAL(60,30)",
+        Driver::Sqlite => "TEXT",
+    };
+    connection.query(db::sqlx::AssertSqlSafe(format!(
+        "CREATE TEMPORARY TABLE neutral_payments (id BIGINT PRIMARY KEY, amount {decimal}, optional_amount {decimal}, quantity BIGINT, optional_quantity BIGINT)"
+    ))).statement().await?;
+    for (id, body) in [
+        (
+            1_u32,
+            r#"{"id":1,"amount":12345678901234567890.99,"optional_amount":7.10,"quantity":4294967295,"optional_quantity":null}"#,
+        ),
+        (
+            2,
+            r#"{"id":2,"amount":"12345678901234567890.99","optional_amount":null,"quantity":4294967295,"optional_quantity":4294967295}"#,
+        ),
+    ] {
+        let input: serde_json::Value = serde_json::from_str(body)?;
+        app.post("/api/payments")
+            .json(&input)
+            .await
+            .assert_created()
+            .assert_json(json!({
+                "id":id, "amount":"12345678901234567890.99", "quantity":4294967295_u32,
+                "optional_amount": if id == 1 { json!("7.10") } else { json!(null) },
+                "optional_quantity": if id == 1 { json!(null) } else { json!(4294967295_u32) },
+            }));
+        let row = db::query!(connection, "SELECT * FROM neutral_payments WHERE id = {id}")
+            .select_one()
+            .await?
+            .unwrap();
+        assert_eq!(
+            row.try_get::<db::Decimal>("amount")?,
+            "12345678901234567890.99".parse::<db::Decimal>()?
+        );
+        assert_eq!(row.try_get::<u32>("quantity")?, u32::MAX);
+        assert_eq!(
+            row.try_get::<Option<db::Decimal>>("optional_amount")?,
+            if id == 1 { Some("7.10".parse()?) } else { None }
+        );
+        assert_eq!(
+            row.try_get::<Option<u64>>("optional_quantity")?,
+            if id == 1 { None } else { Some(4294967295) }
+        );
+    }
+    app.post("/api/payments")
+        .form([("id", "3"), ("amount", "0.10"), ("quantity", "65536")])
+        .await
+        .assert_created()
+        .assert_json_path("amount", "0.10");
+    for body in [
+        r#"{"id":4,"amount":0.10000000000000001,"quantity":1}"#,
+        r#"{"id":4,"amount":"invalid","quantity":1}"#,
+        r#"{"id":4,"amount":"12.34","quantity":-1}"#,
+        r#"{"id":4,"amount":"12.34","quantity":4294967296}"#,
+    ] {
+        let input: serde_json::Value = serde_json::from_str(body)?;
+        app.post("/api/payments").json(input).await.assert_status(422);
+    }
+    assert_eq!(
+        connection
+            .query("SELECT COUNT(*) FROM neutral_payments")
+            .scalar::<u32>()
+            .await?,
+        Some(3)
+    );
+    connection.close().await;
     Ok(())
 }
 

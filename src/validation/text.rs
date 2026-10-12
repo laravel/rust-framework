@@ -253,6 +253,7 @@ fn mac_address(s: &str) -> bool {
 
 fn strict_equal(left: &Value, right: &Value) -> bool {
     match (left, right) {
+        (Value::Number(left), Value::Number(right)) => super::numeric::same_number(left, right),
         (Value::Object(left), Value::Object(right)) => {
             left.len() == right.len()
                 && left

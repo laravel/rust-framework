@@ -6,7 +6,7 @@ use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
 use laravel::validation::{Field, Rule, RuleError, Rules, Valid, Validate, ValidationRule};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 #[derive(Debug, Deserialize, Serialize, Validate)]
 struct Address {
@@ -399,6 +399,26 @@ async fn distinct_compares_original_json_values_strictly_and_ignores_object_key_
         );
     }
     for values in [json!([1, "1", 1.0]), json!(["a", "A"]), json!([])] {
+        rules
+            .validate(json!({"items":values}).as_object().unwrap())
+            .await
+            .unwrap();
+    }
+    for text in [r#"[1.0,1.00]"#, r#"[1.00,1e0]"#, r#"[{"n":0.00},{"n":-0.0}]"#] {
+        let values: Value = serde_json::from_str(text).unwrap();
+        assert!(
+            rules
+                .validate(json!({"items":values}).as_object().unwrap())
+                .await
+                .is_err()
+        );
+    }
+    for text in [
+        r#"[1,1.00]"#,
+        r#"[0.0,1e-1000]"#,
+        r#"[0.10000000000000001,0.10000000000000002]"#,
+    ] {
+        let values: Value = serde_json::from_str(text).unwrap();
         rules
             .validate(json!({"items":values}).as_object().unwrap())
             .await

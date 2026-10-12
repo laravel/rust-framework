@@ -973,10 +973,18 @@ impl ValidationRule for Rule {
                 })
                 .then(|| Message::new("required_keys").with("values", keys.join(", "))),
             Self::Contains(values) => collection(field.value)
-                .is_none_or(|items| !values.iter().all(|value| items.contains(&value)))
+                .is_none_or(|items| {
+                    !values
+                        .iter()
+                        .all(|value| items.iter().any(|item| JsonKey(item) == JsonKey(value)))
+                })
                 .then(|| Message::new("contains")),
             Self::DoesntContain(values) => collection(field.value)
-                .is_none_or(|items| values.iter().any(|value| items.contains(&value)))
+                .is_none_or(|items| {
+                    values
+                        .iter()
+                        .any(|value| items.iter().any(|item| JsonKey(item) == JsonKey(value)))
+                })
                 .then(|| {
                     Message::new("doesnt_contain").with(
                         "values",
@@ -1003,7 +1011,10 @@ impl ValidationRule for Rule {
             Self::Confirmed => {
                 let confirmation = crate::http::input::get(field.input, &format!("{}_confirmation", field.name))
                     .unwrap_or(&Value::Null);
-                (Some(confirmation) != field.value).then(|| Message::new("confirmed"))
+                field
+                    .value
+                    .is_none_or(|value| JsonKey(value) != JsonKey(confirmation))
+                    .then(|| Message::new("confirmed"))
             }
             Self::Required
             | Self::RequiredIf { .. }
@@ -1159,7 +1170,23 @@ struct JsonKey<'a>(&'a Value);
 
 impl PartialEq for JsonKey<'_> {
     fn eq(&self, other: &Self) -> bool {
-        self.0 == other.0
+        match (self.0, other.0) {
+            (Value::Number(left), Value::Number(right)) => super::numeric::same_number(left, right),
+            (Value::Array(left), Value::Array(right)) => {
+                left.len() == right.len()
+                    && left
+                        .iter()
+                        .zip(right)
+                        .all(|(left, right)| JsonKey(left) == JsonKey(right))
+            }
+            (Value::Object(left), Value::Object(right)) => {
+                left.len() == right.len()
+                    && left
+                        .iter()
+                        .all(|(key, value)| right.get(key).is_some_and(|right| JsonKey(value) == JsonKey(right)))
+            }
+            _ => self.0 == other.0,
+        }
     }
 }
 impl Eq for JsonKey<'_> {}
@@ -1173,10 +1200,10 @@ impl Hash for JsonKey<'_> {
             }
             Value::Number(value) => {
                 2_u8.hash(state);
-                if value.is_f64() && value.as_f64() == Some(0.0) {
-                    "0.0".hash(state);
-                } else {
-                    value.to_string().hash(state);
+                value.is_f64().hash(state);
+                match super::numeric::Decimal::parse(&value.to_string()) {
+                    Some(decimal) => decimal.hash(state),
+                    None => value.to_string().hash(state),
                 }
             }
             Value::String(value) => {

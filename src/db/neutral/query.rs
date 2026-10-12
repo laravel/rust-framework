@@ -7,6 +7,15 @@ use super::super::{Query, sqlx};
 use super::json::JsonArgument;
 use super::{AnyRow, Decode, Value, temporal};
 
+macro_rules! bind_unsigned {
+    ($query:expr, $method:ident, $value:expr, MySql $(, $sql:expr)?) => {
+        $query.$method($($sql,)? $value)
+    };
+    ($query:expr, $method:ident, $value:expr, $driver:ident $(, $sql:expr)?) => {
+        $query.$method($($sql,)? $value.map(super::value::SignedInteger))
+    };
+}
+
 macro_rules! bind_uuid {
     ($query:expr, $method:ident, $value:expr, Postgres $(, $sql:expr)?) => {
         $query.$method($($sql,)? $value)
@@ -32,6 +41,7 @@ macro_rules! bind_value {
             Value::SmallInteger(value) => $query.$method($($sql,)? value),
             Value::Integer(value) => $query.$method($($sql,)? value),
             Value::BigInteger(value) => $query.$method($($sql,)? value),
+            Value::UnsignedInteger(value) => bind_unsigned!($query, $method, value, $driver $(, $sql)?),
             Value::Real(value) => $query.$method($($sql,)? value),
             Value::Double(value) => $query.$method($($sql,)? value),
             Value::Text(value) => $query.$method($($sql,)? value.as_deref()),

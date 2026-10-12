@@ -103,7 +103,7 @@ impl MiniJinja {
         let prepare = || {
             Arc::new(Prepared {
                 environment: self.environment(template),
-                shared: Value::from_serialize(&**template.data_layers().shared),
+                shared: json_map(template.data_layers().shared),
             })
         };
 
@@ -228,14 +228,14 @@ impl MiniJinja {
                 })?;
             Ok(session
                 .get::<serde_json::Value>(name)
-                .map_or_else(|| Value::from(()), |value| Value::from_serialize(&value)))
+                .map_or_else(|| Value::from(()), |value| json_value(&value)))
         });
 
         environment.add_function("old", |name: &str, default: Option<Value>| {
             Context::current()
                 .and_then(|context| context.session())
                 .and_then(|session| crate::http::request::old(&session, name))
-                .map(|value| Value::from_serialize(&value))
+                .map(|value| json_value(&value))
                 .unwrap_or_else(|| default.unwrap_or_else(|| Value::from(())))
         });
 
@@ -277,8 +277,8 @@ impl Engine for MiniJinja {
             .collect();
         let context = merge_maps([
             prepared.shared.clone(),
-            Value::from_serialize(layers.request),
-            Value::from_serialize(layers.view),
+            json_map(layers.request),
+            json_map(layers.view),
             Value::from(markup),
         ]);
 
@@ -303,6 +303,34 @@ impl fmt::Debug for MiniJinja {
         f.debug_struct("MiniJinja")
             .field("configure", &self.configure.len())
             .finish_non_exhaustive()
+    }
+}
+
+fn json_map(map: &serde_json::Map<String, serde_json::Value>) -> Value {
+    map.iter()
+        .map(|(name, value)| (name.clone(), json_value(value)))
+        .collect()
+}
+
+fn json_value(value: &serde_json::Value) -> Value {
+    match value {
+        serde_json::Value::Null => Value::from(()),
+        serde_json::Value::Bool(value) => Value::from(*value),
+        serde_json::Value::String(value) => Value::from(value.clone()),
+        serde_json::Value::Array(values) => values.iter().map(json_value).collect(),
+        serde_json::Value::Object(map) => json_map(map),
+        // Convert numbers directly instead of exposing their private serialization representation...
+        serde_json::Value::Number(number) => {
+            if let Some(value) = number.as_i64() {
+                Value::from(value)
+            } else if let Some(value) = number.as_u64() {
+                Value::from(value)
+            } else if let Some(value) = number.as_f64().filter(|value| value.is_finite()) {
+                Value::from(value)
+            } else {
+                Value::from(number.to_string())
+            }
+        }
     }
 }
 

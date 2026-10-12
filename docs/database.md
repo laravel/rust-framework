@@ -169,12 +169,16 @@ Integrations should resolve at operation time to honor scoped defaults; a handle
 at startup deliberately retains its original connection. Use `connection.driver()` to
 choose dialect-specific SQL; the neutral interface does not translate SQL dialects.
 
-The first pass supports `bool`, `i8`/`i16`/`i32`/`i64`, `f32`/`f64`, `String`/`&str`,
+The first pass supports `bool`, `i8`/`i16`/`i32`/`i64`, `u8`/`u16`/`u32`/`u64`/`usize`, `f32`/`f64`, `String`/`&str`,
 `Vec<u8>`/byte slices, and nullable versions through `Option<T>`. Strings and bytes
 may be borrowed while binding; the native encoder owns the resulting query arguments,
 so callers may reuse, mutate or drop their originals before execution. SQL NULL retains
 its parameter type. Row decoding uses owned strings/bytes and checked integer conversions,
 not stringification or truncation. SQL NULL requires `Option<T>` on every driver.
+MySQL supports the full `u64` range through unsigned parameters and columns. PostgreSQL
+and SQLite bind unsigned values as signed 64-bit integers, rejecting values above
+`i64::MAX` before acquiring a connection. Decoding into an unsigned type rejects negative
+values or values exceeding that type's range. Byte collections still bind as binary, not JSON.
 Booleans and floats retain native decoding rules. Jiff dates/times and exact decimals
 are supported as described below, along with JSON, supported collections and UUIDs/ULIDs.
 `{values*}` expands collections into individual parameters for `IN` clauses.
@@ -302,6 +306,32 @@ Decimals never pass through a float. Parse them from text rather than constructi
 from approximate floating-point values. Database precision/scale limits still apply and
 the server can round to a column's declared scale. Decimal numeric value is preserved
 within those limits; PostgreSQL may normalize display scale/trailing zeroes.
+
+Validated request structs can use `db::Decimal` directly:
+
+```rust
+use laravel::{db, validation::Validate};
+use serde::{Deserialize, Serialize};
+
+#[derive(Deserialize, Serialize, Validate)]
+struct NewPayment {
+    #[validate(required, decimal(2), min_value = 0)]
+    amount: db::Decimal,
+    #[validate(required, min_value = 1)]
+    quantity: u32,
+    #[validate(decimal(2))]
+    discount: Option<db::Decimal>,
+}
+```
+
+`Valid<NewPayment>` accepts form strings, quoted JSON decimals, and JSON numbers without
+first rounding through `f64`. JSON preserves the written decimal digits, so both `12.00`
+and `"12.00"` pass `decimal(2)`. Bind fields directly with `{input.amount}` and
+`{input.quantity}`; `None` binds SQL NULL. Decimal responses serialize as strings to avoid
+losing precision in JavaScript clients. A client that constructs its amount with floating-point
+arithmetic can already have lost precision before sending it; quoted decimal strings remain
+the safest wire representation.
+
 SQLite has no native exact decimal arithmetic: **do not use NUMERIC/DECIMAL affinity**
 for this storage, since SQLite can convert bound text into a lossy REAL. Neutral decimal
 decoding requires TEXT and rejects REAL/INTEGER instead of pretending their precision

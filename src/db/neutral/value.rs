@@ -36,6 +36,8 @@ pub enum Value<'a> {
     Integer(Option<i32>),
     /// Signed 64-bit integer or SQL NULL.
     BigInteger(Option<i64>),
+    /// Unsigned integer or SQL NULL. PostgreSQL/SQLite reject values exceeding `i64::MAX`.
+    UnsignedInteger(Option<u64>),
     /// 32-bit floating-point value or SQL NULL.
     Real(Option<f32>),
     /// 64-bit floating-point value or SQL NULL.
@@ -107,6 +109,49 @@ primitive!(DateTime, DateTime);
 primitive!(Timestamp, Timestamp);
 primitive!(Uuid, Uuid);
 primitive!(Ulid, Ulid);
+
+macro_rules! unsigned {
+    ($($type:ty),+) => { $(
+        impl Nullable for $type {
+            fn null() -> Value<'static> { Value::UnsignedInteger(None) }
+        }
+        impl From<$type> for Value<'_> {
+            fn from(value: $type) -> Self { Self::UnsignedInteger(Some(value as u64)) }
+        }
+        impl From<&$type> for Value<'_> {
+            fn from(value: &$type) -> Self { (*value).into() }
+        }
+        impl From<&&$type> for Value<'_> {
+            fn from(value: &&$type) -> Self { (**value).into() }
+        }
+    )+ };
+}
+
+unsigned!(u8, u16, u32, u64, usize);
+
+#[cfg(any(feature = "database-postgres", feature = "database-sqlite"))]
+#[derive(Debug)]
+pub(super) struct SignedInteger(pub u64);
+
+#[cfg(any(feature = "database-postgres", feature = "database-sqlite"))]
+impl<DB: sqlx::Database> sqlx::Type<DB> for SignedInteger
+where
+    i64: sqlx::Type<DB>,
+{
+    fn type_info() -> DB::TypeInfo {
+        <i64 as sqlx::Type<DB>>::type_info()
+    }
+}
+
+#[cfg(any(feature = "database-postgres", feature = "database-sqlite"))]
+impl<'q, DB: sqlx::Database> sqlx::Encode<'q, DB> for SignedInteger
+where
+    i64: sqlx::Encode<'q, DB>,
+{
+    fn encode_by_ref(&self, buffer: &mut DB::ArgumentBuffer) -> Result<sqlx::encode::IsNull, sqlx::error::BoxDynError> {
+        <i64 as sqlx::Encode<'q, DB>>::encode(i64::try_from(self.0)?, buffer)
+    }
+}
 
 impl Nullable for Decimal {
     fn null() -> Value<'static> {
