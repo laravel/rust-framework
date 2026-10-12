@@ -1,0 +1,303 @@
+//! The database cache driver, on SQLite, and on PostgreSQL and MySQL when they're available.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use laravel::Application;
+use laravel::cache::{CacheManager, Repository};
+use laravel::config::Env;
+use laravel::config::cache::StoreConfig;
+use laravel::config::database::ConnectionConfig;
+use laravel::db::{self, AnyConnection, DatabaseManager, Driver};
+use laravel::testing::MakesConsoleRequests;
+
+use crate::support::TempDir;
+
+const MINUTE: Duration = Duration::from_secs(60);
+
+fn create_table(connection: &AnyConnection, table: &str) -> String {
+    let (key, value) = match connection.driver() {
+        Driver::MySql => ("`key` VARCHAR(255) NOT NULL PRIMARY KEY", "`value` MEDIUMTEXT NOT NULL"),
+        _ => ("\"key\" VARCHAR(255) NOT NULL PRIMARY KEY", "\"value\" TEXT NOT NULL"),
+    };
+
+    format!("CREATE TABLE {table} ({key}, {value}, expiration BIGINT NULL)")
+}
+
+async fn recreate_tables(connection: &AnyConnection, tables: &[&str]) -> laravel::Result<()> {
+    for table in tables {
+        connection
+            .query(db::sqlx::AssertSqlSafe(format!("DROP TABLE IF EXISTS {table}")))
+            .statement()
+            .await?;
+        connection
+            .query(db::sqlx::AssertSqlSafe(create_table(connection, table)))
+            .statement()
+            .await?;
+    }
+
+    Ok(())
+}
+
+/// An application whose `database` store and a `reports` store share one connection, in separate tables.
+async fn application(connection: ConnectionConfig) -> laravel::Result<Application> {
+    let app = Application::configure()
+        .with_env(Env::from_iter([("CACHE_STORE", "database")]))
+        .with_config(move |config, _| {
+            config.database.default = "cache".into();
+            config.database.connections.insert("cache".into(), connection);
+            config.cache.stores.insert(
+                "database".into(),
+                StoreConfig::Database {
+                    connection: Some("cache".into()),
+                    table: "omega_cache".into(),
+                },
+            );
+            config.cache.stores.insert(
+                "reports".into(),
+                StoreConfig::Database {
+                    connection: None,
+                    table: "omega_report_cache".into(),
+                },
+            );
+        })
+        .create();
+
+    let connection = app.resolve::<DatabaseManager>().await.connection()?;
+    recreate_tables(&connection, &["omega_cache", "omega_report_cache"]).await?;
+
+    Ok(app)
+}
+
+fn sqlite(directory: &TempDir) -> ConnectionConfig {
+    ConnectionConfig::new(format!(
+        "sqlite://{}?mode=rwc",
+        directory.join("cache.sqlite").display()
+    ))
+}
+
+async fn store(app: &Application, name: &str) -> laravel::Result<Repository> {
+    app.resolve::<CacheManager>().await.store(name)
+}
+
+/// The behavior every database the driver supports shares.
+async fn store_contract(app: &Application) -> laravel::Result<()> {
+    app.freeze_time();
+    let cache = store(app, "database").await?;
+    let reports = store(app, "reports").await?;
+
+    cache.put("user", vec!["Taylor", "Abigail"], MINUTE).await?;
+    cache.put("user", vec!["Taylor"], MINUTE).await?;
+    assert_eq!(cache.get::<Vec<String>>("user").await?, Some(vec!["Taylor".to_owned()]));
+    assert!(cache.get::<i64>("user").await.is_err());
+    assert_eq!(
+        reports.get::<Vec<String>>("user").await?,
+        None,
+        "stores sharing a connection keep their own tables"
+    );
+
+    assert!(cache.add("claim", "first", MINUTE).await?);
+    assert!(!cache.add("claim", "second", MINUTE).await?);
+
+    cache.add("visits", 0, MINUTE).await?;
+    assert_eq!(cache.increment("visits", 3).await?, Some(3));
+    assert_eq!(cache.decrement("visits", 1).await?, Some(2));
+    assert_eq!(cache.increment("visits", 0).await?, Some(2));
+    assert_eq!(cache.increment("missing", 1).await?, None);
+    assert!(cache.increment("user", 1).await.is_err());
+
+    cache.forever("forever", true).await?;
+    app.travel(MINUTE);
+    assert_eq!(cache.get::<Vec<String>>("user").await?, None);
+    assert_eq!(cache.increment("visits", 1).await?, None, "counters keep their expiry");
+    assert!(
+        cache.add("claim", "third", MINUTE).await?,
+        "an expired value can be replaced"
+    );
+    assert_eq!(cache.get::<String>("claim").await?.as_deref(), Some("third"));
+    assert_eq!(cache.get::<bool>("forever").await?, Some(true));
+
+    cache.put("expired", 1, Duration::from_secs(1)).await?;
+    app.travel(Duration::from_secs(1));
+    assert!(!cache.forget("expired").await?);
+    assert!(cache.forget("forever").await?);
+    assert!(!cache.has("forever").await?);
+
+    reports.forever("kept", 1).await?;
+    cache.flush().await?;
+    assert!(!cache.has("claim").await?);
+    assert!(reports.has("kept").await?, "flushing empties only the store's table");
+
+    app.travel_back();
+    Ok(())
+}
+
+async fn concurrency_contract(app: &Application) -> laravel::Result<()> {
+    let cache = Arc::new(store(app, "database").await?);
+    cache.forever("counter", 0).await?;
+
+    let tasks = (0..20).map(|_| {
+        let cache = Arc::clone(&cache);
+        tokio::spawn(async move {
+            cache.increment("counter", 1).await?;
+            cache.add("claim", "mine", MINUTE).await
+        })
+    });
+    let mut claimed = 0;
+    for task in tasks {
+        claimed += usize::from(task.await.expect("the task doesn't panic")?);
+    }
+
+    assert_eq!(cache.get::<i64>("counter").await?, Some(20));
+    assert_eq!(claimed, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_stores_values_in_their_tables() -> laravel::Result<()> {
+    let directory = TempDir::new("cache-sqlite");
+    let app = application(sqlite(&directory)).await?;
+
+    app.scope(store_contract(&app)).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sqlite_counters_and_claims_are_atomic() -> laravel::Result<()> {
+    let directory = TempDir::new("cache-sqlite-concurrency");
+    let app = application(sqlite(&directory)).await?;
+
+    concurrency_contract(&app).await
+}
+
+#[tokio::test]
+async fn rows_hold_prefixed_keys_json_values_and_unix_expirations() -> laravel::Result<()> {
+    let directory = TempDir::new("cache-sqlite-rows");
+    let app = application(sqlite(&directory)).await?;
+    app.travel_to("2026-10-12T12:00:00Z".parse::<laravel::time::Timestamp>()?);
+
+    let cache = store(&app, "database").await?;
+    app.scope(async {
+        cache
+            .put("user", serde_json::json!({ "name": "Taylor" }), MINUTE)
+            .await?;
+        cache.forever("forever", 1).await
+    })
+    .await?;
+
+    let rows = app
+        .resolve::<DatabaseManager>()
+        .await
+        .connection()?
+        .query("SELECT \"key\", \"value\", expiration FROM omega_cache ORDER BY \"key\"")
+        .select()
+        .await?;
+    let rows: Vec<(String, String, Option<i64>)> = rows
+        .iter()
+        .map(|row| Ok((row.try_get(0_usize)?, row.try_get(1_usize)?, row.try_get(2_usize)?)))
+        .collect::<laravel::Result<_>>()?;
+
+    assert_eq!(
+        rows,
+        [
+            ("laravel_cache_forever".to_owned(), "1".to_owned(), None),
+            (
+                "laravel_cache_user".to_owned(),
+                r#"{"name":"Taylor"}"#.to_owned(),
+                Some(1_791_806_400 + 60)
+            ),
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_connection_is_chosen_for_each_operation() -> laravel::Result<()> {
+    let directory = TempDir::new("cache-sqlite-scoped");
+    let app = application(sqlite(&directory)).await?;
+    let manager = app.resolve::<DatabaseManager>().await;
+    let tenant = TempDir::new("cache-sqlite-tenant");
+    manager.add_connection("tenant", sqlite(&tenant));
+    recreate_tables(&manager.named("tenant")?, &["omega_report_cache"]).await?;
+
+    let reports = store(&app, "reports").await?;
+    reports.forever("key", "default").await?;
+    manager
+        .using_connection("tenant", reports.forever("key", "tenant"))
+        .await?;
+
+    assert_eq!(reports.get::<String>("key").await?.as_deref(), Some("default"));
+    assert_eq!(
+        manager
+            .using_connection("tenant", reports.get::<String>("key"))
+            .await?
+            .as_deref(),
+        Some("tenant")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn database_stores_open_nothing_until_used() -> laravel::Result<()> {
+    let app = Application::configure()
+        .with_env(Env::from_iter([("CACHE_STORE", "database")]))
+        .with_config(|config, _| {
+            config.database.default = "unreachable".into();
+            let mut unreachable = ConnectionConfig::new("postgres://omega@127.0.0.1:1/omega");
+            unreachable.acquire_timeout = Duration::from_millis(100);
+            config.database.connections.insert("unreachable".into(), unreachable);
+        })
+        .create();
+
+    app.command("route:list --json").await.assert_successful();
+    let cache = store(&app, "database").await?;
+
+    assert!(cache.get::<i64>("key").await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn missing_tables_and_invalid_table_names_are_errors() -> laravel::Result<()> {
+    let directory = TempDir::new("cache-sqlite-invalid");
+    let connection = sqlite(&directory);
+    let app = Application::configure()
+        .with_env(Env::from_iter([("CACHE_STORE", "database")]))
+        .with_config(move |config, _| {
+            config.database.connections.insert("sqlite".into(), connection);
+            config.cache.stores.insert(
+                "invalid".into(),
+                StoreConfig::Database {
+                    connection: None,
+                    table: "cache; DROP TABLE users".into(),
+                },
+            );
+        })
+        .create();
+    let manager = app.resolve::<CacheManager>().await;
+
+    assert!(manager.default_store()?.get::<i64>("key").await.is_err());
+    let invalid = manager.store("invalid").unwrap_err();
+    assert!(invalid.to_string().contains("must be letters, digits and underscores"));
+    Ok(())
+}
+
+#[cfg(feature = "database-postgres")]
+#[tokio::test]
+#[ignore = "requires OMEGA_TEST_POSTGRES_URL pointing to a disposable database"]
+async fn postgres_stores_values_in_their_tables() -> laravel::Result<()> {
+    let url = std::env::var("OMEGA_TEST_POSTGRES_URL")?;
+    let app = application(ConnectionConfig::new(url)).await?;
+
+    app.scope(store_contract(&app)).await?;
+    concurrency_contract(&app).await
+}
+
+#[cfg(feature = "database-mysql")]
+#[tokio::test]
+#[ignore = "requires OMEGA_TEST_MYSQL_URL pointing to a disposable database"]
+async fn mysql_stores_values_in_their_tables() -> laravel::Result<()> {
+    let url = std::env::var("OMEGA_TEST_MYSQL_URL")?;
+    let app = application(ConnectionConfig::new(url)).await?;
+
+    app.scope(store_contract(&app)).await?;
+    concurrency_contract(&app).await
+}

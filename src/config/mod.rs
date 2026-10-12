@@ -25,6 +25,7 @@
 //! handler argument.
 
 pub mod app;
+pub mod cache;
 pub mod cors;
 #[cfg(feature = "database")]
 pub mod database;
@@ -39,6 +40,7 @@ pub mod session;
 mod unknown_value;
 
 pub use self::app::App;
+pub use self::cache::Cache;
 pub use self::cors::Cors;
 pub use self::env::{Env, InvalidEnv};
 #[cfg(feature = "inertia")]
@@ -78,6 +80,8 @@ pub struct Config {
     pub app: App,
     /// Sessions.
     pub session: Session,
+    /// Named cache stores.
+    pub cache: Cache,
     /// Named database connections.
     #[cfg(feature = "database")]
     pub database: database::Database,
@@ -103,6 +107,7 @@ impl Config {
         Self {
             app: App::from_env(env),
             session: Session::from_env(env),
+            cache: Cache::from_env(env),
             #[cfg(feature = "database")]
             database: database::Database::from_env(env),
             cors: Cors::default(),

@@ -55,6 +55,7 @@ The prelude brings in `Application`, `Request`, `Redirect`, `Router`, `Json`, `S
 
 ## Digging Deeper
 
+- [Cache](cache.md)
 - [Concurrency and Tasks](tasks.md)
 - [Events](events.md)
 - [Console](console.md)

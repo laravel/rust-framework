@@ -40,6 +40,7 @@
 
 extern crate self as laravel;
 
+pub mod cache;
 mod clock;
 pub mod config;
 pub mod console;

@@ -7,6 +7,9 @@
 mod support;
 
 mod base_path;
+mod cache;
+#[cfg(feature = "database-sqlite")]
+mod cache_database;
 mod cache_headers;
 mod concurrency;
 mod config;

@@ -210,7 +210,7 @@ impl FromStr for SameSite {
 }
 
 /// `My App` becomes `my_app`.
-fn snake(value: &str) -> String {
+pub(super) fn snake(value: &str) -> String {
     let snake: String = value
         .chars()
         .map(|c| {

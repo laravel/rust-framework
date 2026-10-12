@@ -294,6 +294,11 @@ See [HTTP Tests](testing.md).
 | `response()->stream(...)` | `Streamed::new(chunks)`, or `Streamed::channel(\|sender\| async { .. })` |
 | `response()->streamJson([...])` | `JsonStream::new(items).key("users")` |
 | `response()->eventStream(...)` | `laravel::http::sse::EventStream` |
+| `Cache::get('key')`, `cache('key')` | `cache::get::<T>("key").await?` |
+| `Cache::put('key', $value, 300)` | `cache::put("key", &value, Duration::from_secs(300)).await?` |
+| `Cache::remember('key', 300, fn () => ...)` | `cache::remember("key", ttl, \|\| async { .. }).await?` |
+| `Cache::store('redis')` | `cache::store("redis")?` |
+| `php artisan cache:clear` | `cargo run -- cache:clear` |
 | `->middleware('cache.headers:public;max_age=300;etag')` | `.middleware(CacheHeaders::new().public().max_age(..).etag())` |
 | `resources/views/errors/404.blade.php` | `resources/views/errors/404.html`, and `4xx.html`/`5xx.html` |
 | Controller classes | Modules of handler functions |
@@ -405,6 +410,22 @@ Read/write operation routing, sticky reads, zero-row update behavior and sticky 
 | Connector policy applies Laravel session defaults | Native SQLx builders and ordered `initialize` SQL expose session policy on every new physical connection; SQLx defaults remain unless explicitly configured |
 | Connections retain query logs and cumulative duration with threshold handlers | Listeners expose individual query metadata/timing; history and aggregation belong to application tooling. Bindings redact values unless explicitly disclosed with `bind_visible` |
 | Rollback callbacks run synchronously during rollback | Async `after_rollback` callbacks run on awaited rollback, including failed retry attempts; drop/cancellation/unknown commit outcomes discard them. Callback failures return `AfterRollbackError` |
+
+<a name="differs-cache"></a>
+### Cache
+
+The [cache](cache.md) keeps Laravel Classic's named stores, `CACHE_STORE`, `CACHE_PREFIX`, the `DB_CACHE_*` variables and the familiar repository methods. These differences follow from Rust's types and a long-running server:
+
+| PHP Laravel | Laravel Omega |
+| --- | --- |
+| The default store is `database` | `array`, which needs no table; the database cache table has no migration yet, so create it from the [schema](cache.md#the-database-cache-table) |
+| The `array` store lasts one request | It lasts as long as the application, so it caches across requests within one process |
+| Values are PHP-serialized | Values are JSON, with Serde; reading a value as another type is an error rather than a miss |
+| `null` means a miss, so `remember` runs again for a `null` result | `None` is cached like any other value |
+| TTLs are seconds, a `DateTime` or `null` for forever | TTLs are `Duration`s; `forever` is explicit, and `NULL` in the database's `expiration` column |
+| Incrementing a missing key creates it in some stores | Every store returns `None` and leaves the key missing; `add` a starting value first |
+| The database store's counters lock the row in a transaction | Counters compare-and-swap without a transaction, so they never hold a row lock |
+| Locks, tags, `flexible`, `many`, events, and file, Redis, Memcached and DynamoDB stores | Not yet implemented |
 
 <a name="differs-routing"></a>
 ### Routing and URLs

@@ -16,7 +16,7 @@
 <a name="introduction"></a>
 ## Introduction
 
-All of Laravel Omega's configuration lives in one typed value, `laravel::config::Config`. It has a section for each part of the framework (`app`, `server`, `session`, `cors`, `logging` and `inertia`), and room for sections of your own, such as your third-party credentials.
+All of Laravel Omega's configuration lives in one typed value, `laravel::config::Config`. It has a section for each part of the framework (`app`, `server`, `session`, `cache`, `database`, `cors`, `logging` and `inertia`), and room for sections of your own, such as your third-party credentials.
 
 Every setting is a field with a type, rather than a string key, so the compiler checks your configuration for you. Config files are plain Rust functions, so you can use the same types and tools as the rest of your application.
 
@@ -225,6 +225,18 @@ See [Serving Your Application](console.md#serving-your-application).
 | `secure` | `SESSION_SECURE_COOKIE` | when `APP_URL` is `https` |
 | `http_only` | `SESSION_HTTP_ONLY` | `true` |
 | `same_site` | `SESSION_SAME_SITE` | `lax` |
+
+**`config.cache`**
+
+| Field | Variable | Default |
+| --- | --- | --- |
+| `default` | `CACHE_STORE` | `array` |
+| `prefix` | `CACHE_PREFIX` | the app's name, as `my_app_cache_` |
+| `stores` | `DB_CACHE_CONNECTION` and `DB_CACHE_TABLE`, for the `database` store | `array`, `database` and `null` |
+
+See [Cache](cache.md#configuration).
+
+**`config.database`**: see [Database](database.md#configuration).
 
 **`config.logging`**: see [Logging](logging.md#configuration).
 
