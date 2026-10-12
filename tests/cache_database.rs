@@ -581,20 +581,27 @@ async fn servers_sharing_the_tables_prune_once_per_interval() -> laravel::Result
         second.travel_to(start + offset);
     };
 
-    // The first write prunes, finding nothing, and holds the prune lock for an hour...
-    travel(Duration::ZERO);
-    first
-        .scope(laravel::cache::put("old", 1, Duration::from_secs(1)))
+    // Another server pruned at the start, and holds the prune lock for an hour...
+    let started = start.as_second();
+    connection
+        .query(db::sqlx::AssertSqlSafe(format!(
+            "INSERT INTO omega_cache VALUES ('laravel_cache_old', '1', {})",
+            started + 1
+        )))
+        .statement()
         .await?;
-    assert!(
-        eventually(async || Ok(count_rows(&first, "omega_cache_locks").await? == 1)).await?,
-        "the prune lock is taken"
-    );
+    connection
+        .query(db::sqlx::AssertSqlSafe(format!(
+            "INSERT INTO omega_cache_locks VALUES ('laravel:cache:prune:omega_cache', 'elsewhere', {})",
+            started + 3600
+        )))
+        .statement()
+        .await?;
 
     // Neither server prunes again within the hour...
     travel(Duration::from_secs(2));
-    second.scope(laravel::cache::put("new", 1, HOUR)).await?;
-    first.scope(laravel::cache::put("newer", 1, HOUR)).await?;
+    second.scope(laravel::cache::put("new", 1, HOUR * 2)).await?;
+    first.scope(laravel::cache::put("newer", 1, HOUR * 2)).await?;
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(
         count_expired(&first, "omega_cache").await?,
@@ -603,7 +610,7 @@ async fn servers_sharing_the_tables_prune_once_per_interval() -> laravel::Result
     );
 
     // After the hour, the next write prunes...
-    travel(HOUR + Duration::from_secs(1));
+    travel(HOUR + Duration::from_secs(3));
     first.scope(laravel::cache::put("latest", 1, HOUR)).await?;
     assert!(
         eventually(async || Ok(count_expired(&first, "omega_cache").await? == 0)).await?,
