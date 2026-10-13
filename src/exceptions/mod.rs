@@ -332,9 +332,9 @@ impl ExceptionHandler {
 
             if self.debug && is_failure {
                 body["exception"] = Value::from(error.type_name());
-                if let Some(location) = error.location() {
-                    body["file"] = Value::from(location.file());
-                    body["line"] = Value::from(location.line());
+                if let Some((file, line)) = origin(error) {
+                    body["file"] = Value::from(file);
+                    body["line"] = Value::from(line);
                 }
                 body["causes"] = error
                     .chain()
@@ -391,6 +391,18 @@ pub fn report(error: impl Into<Error>) {
         // Without application reporters, log the error rather than losing it or panicking...
         None => log(&error),
     }
+}
+
+/// Where the error was made, or else where it panicked: its file, as the
+/// compiler recorded it, and line.
+fn origin(error: &Error) -> Option<(&str, u32)> {
+    if let Some(location) = error.location() {
+        return Some((location.file(), location.line()));
+    }
+
+    let location = error.downcast_ref::<panic::Panic>()?.location()?;
+
+    Some((&location.file, location.line))
 }
 
 /// Log a failure.

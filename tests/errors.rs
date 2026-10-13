@@ -464,6 +464,48 @@ async fn debug_pages_highlight_the_callers_source_from_the_app_base_path() {
         .assert_see("Source unavailable.");
 }
 
+/// A report the handler below expects to find, and doesn't.
+fn find_report() -> Option<&'static str> {
+    None
+}
+
+const PANIC_LINE: u32 = line!() + 2;
+async fn show_report() -> &'static str {
+    find_report().expect("the report exists")
+}
+
+#[tokio::test]
+async fn debug_pages_show_where_a_handler_panicked() {
+    let app = Application::configure()
+        .with_env(Env::from_iter([
+            ("APP_BASE_PATH", env!("CARGO_MANIFEST_DIR")),
+            ("APP_DEBUG", "true"),
+        ]))
+        .with_routing(|routing, _| {
+            routing.routes(|route: &mut Router| {
+                route.get("/report", show_report);
+            });
+        })
+        .create();
+
+    app.get("/report")
+        .await
+        .assert_server_error()
+        .assert_see("Panic location</h2>")
+        .assert_see(&format!("tests/errors.rs:{PANIC_LINE}"))
+        .assert_see(&format!(
+            r#"aria-current="true"><span class="line-number">{PANIC_LINE}</span>"#
+        ))
+        .assert_see("the report exists");
+
+    let json = app.get("/report").header("accept", "application/json").await.json();
+    assert_eq!(
+        (&json["file"], &json["line"]),
+        (&json!("tests/errors.rs"), &json!(PANIC_LINE)),
+        "{json}"
+    );
+}
+
 #[cfg(feature = "database-sqlite")]
 #[tokio::test]
 async fn debug_pages_select_the_application_frame_for_async_database_errors() {

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use http::StatusCode;
 
+use super::panic::Panic;
 use crate::error::Error;
 use crate::html::escape;
 use crate::http::Request;
@@ -37,13 +38,18 @@ pub(super) fn debug(error: &Error, status: StatusCode, request: &Request) -> Str
             Some(line as usize),
             "rust",
         ));
-    } else if let Some(location) = error.location() {
+    } else if let Some((file, line)) = super::origin(error) {
+        let title = if error.is::<Panic>() {
+            "Panic location"
+        } else {
+            "Caller location"
+        };
         // Resolve relative tracked-caller paths against the configured base path, not the working directory...
         diagnostics.push_str(&source_panel(
-            "Caller location",
-            &config.app.base_path.join(location.file()),
-            location.file(),
-            Some(location.line() as usize),
+            title,
+            &config.app.base_path.join(file),
+            file,
+            Some(line as usize),
             "rust",
         ));
     }
