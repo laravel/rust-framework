@@ -12,15 +12,20 @@ use axum::body::Body;
 use axum::extract::Request as HttpRequest;
 use axum::middleware::Next as HttpNext;
 use axum::response::{IntoResponse, Response as HttpResponse};
+use http::{HeaderMap, header};
 use http_body_util::Limited;
 
 use super::{Middleware, Next};
 use crate::error::{Error, Result};
 use crate::http::{Request, Response};
 
-/// How large a request's body may be: 16 MB unless a `BodyLimit` says
-/// otherwise. A larger body is a `413 Payload Too Large`, whether it's read
-/// as input or by an extractor such as `Json`.
+/// How large a request's body may be. A larger body is a `413 Payload Too
+/// Large`, whether it's read as input or by an extractor such as `Json`.
+///
+/// Unless a `BodyLimit` says otherwise, a body read into memory, such as
+/// JSON or a URL-encoded form, may be up to 2 MB, and a multipart form,
+/// whose files stream to disk, up to 16 MB. A `BodyLimit` sets the limit
+/// for every kind of body.
 ///
 /// ```
 /// # use laravel::routing::Router;
@@ -35,8 +40,13 @@ use crate::http::{Request, Response};
 pub struct BodyLimit(Option<usize>);
 
 impl BodyLimit {
-    /// The limit when nothing sets one.
-    pub(crate) const DEFAULT: Self = Self::megabytes(16);
+    /// The limit for a body read into memory when nothing sets one: parsed
+    /// JSON takes many times its size, so it's kept small.
+    pub(crate) const DEFAULT: Self = Self::megabytes(2);
+
+    /// The limit for a multipart body, whose files stream to disk, when
+    /// nothing sets one.
+    pub(crate) const DEFAULT_MULTIPART: Self = Self::megabytes(16);
 
     /// Bodies up to this many bytes.
     pub const fn bytes(bytes: usize) -> Self {
@@ -58,14 +68,29 @@ impl BodyLimit {
         self.0
     }
 
-    /// The limit for a request: the closest one set, or the default.
-    pub(crate) fn of(extensions: &http::Extensions) -> Self {
-        extensions
+    /// The limit for a request: the closest one set, or the default for
+    /// its body.
+    pub(crate) fn of(extensions: &http::Extensions, headers: &HeaderMap) -> Self {
+        let set = extensions
             .get::<RouteBodyLimit>()
             .map(|limit| limit.0)
-            .or_else(|| extensions.get().copied())
-            .unwrap_or(Self::DEFAULT)
+            .or_else(|| extensions.get().copied());
+
+        set.unwrap_or(if is_multipart(headers) {
+            Self::DEFAULT_MULTIPART
+        } else {
+            Self::DEFAULT
+        })
     }
+}
+
+/// Whether a request's body is a multipart form.
+fn is_multipart(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|media_type| media_type.trim().eq_ignore_ascii_case("multipart/form-data"))
 }
 
 /// The body limit closest to a request's route, known once it's routed.
@@ -150,7 +175,7 @@ impl fmt::Display for TimedOut {
 
 /// Enforce the request's limits around its route's handler.
 pub(crate) async fn enforce(request: HttpRequest, next: HttpNext) -> HttpResponse {
-    let request = match BodyLimit::of(request.extensions()).max() {
+    let request = match BodyLimit::of(request.extensions(), request.headers()).max() {
         Some(max) => request.map(|body| Body::new(Limited::new(body, max))),
         None => request,
     };

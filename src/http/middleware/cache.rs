@@ -32,8 +32,9 @@ use crate::http::{Request, Response};
 /// an error page is never cached, and a `Cache-Control` the handler set
 /// itself wins. With `etag`, a `200` response whose body is already in memory
 /// gets an `ETag` of its contents, and a request that already has them,
-/// by `If-None-Match`, gets a `304 Not Modified` without the body. Streamed
-/// responses and files are left alone.
+/// by `If-None-Match`, gets a `304 Not Modified` without the body. An
+/// Inertia page is tagged once it's rendered. Streamed responses and files
+/// are left alone.
 ///
 /// The `web` group sets cookies on its responses, such as the session's,
 /// and shared caches shouldn't keep a response that sets cookies, so use
@@ -125,36 +126,64 @@ impl Middleware for CacheHeaders {
             response.headers_mut().insert(header::CACHE_CONTROL, value);
         }
 
-        let in_memory = http_body::Body::size_hint(response.body())
-            .exact()
-            .is_some_and(|length| length <= ETAG_LIMIT);
-        if !self.etag
-            || response.status() != StatusCode::OK
-            || !in_memory
-            || response.headers().contains_key(header::ETAG)
-        {
+        if !self.etag {
             return Ok(response);
         }
 
-        let (mut parts, body) = response.into_http().into_parts();
-        let bytes = body.collect().await.map(http_body_util::Collected::to_bytes)?;
-        let etag = format!("\"{}\"", hex::encode(&Sha256::digest(&bytes)[..16]));
-
-        if if_none_match.as_deref().is_some_and(|tags| matches_etag(tags, &etag)) {
-            parts.status = StatusCode::NOT_MODIFIED;
-            for name in [header::CONTENT_LENGTH, header::CONTENT_TYPE, header::CONTENT_ENCODING] {
-                parts.headers.remove(name);
-            }
-            parts.headers.insert(header::ETAG, HeaderValue::try_from(etag)?);
-            return Ok(Response::from_http(http::Response::from_parts(parts, Body::empty())));
+        // An Inertia page is rendered after the route's middleware, so it's tagged once it is...
+        #[cfg(feature = "inertia")]
+        if ::inertia::axum::is_render(&response) {
+            response.extensions_mut().insert(PendingEtag(if_none_match));
+            return Ok(response);
         }
 
-        parts.headers.insert(header::ETAG, HeaderValue::try_from(etag)?);
-        Ok(Response::from_http(http::Response::from_parts(
-            parts,
-            Body::from(bytes),
-        )))
+        tag(response, if_none_match.as_deref()).await
     }
+}
+
+/// The `If-None-Match` of a request for a page to tag once it's rendered.
+#[cfg(feature = "inertia")]
+#[derive(Debug, Clone)]
+struct PendingEtag(Option<String>);
+
+/// Give a rendered page the `ETag` its route's [`CacheHeaders`] asked for.
+#[cfg(feature = "inertia")]
+pub(crate) async fn tag_rendered(mut response: Response) -> Result<Response> {
+    match response.extensions_mut().remove::<PendingEtag>() {
+        Some(PendingEtag(if_none_match)) => tag(response, if_none_match.as_deref()).await,
+        None => Ok(response),
+    }
+}
+
+/// Give a complete `200` response whose body is in memory an `ETag` of
+/// its contents, or answer a request that already has them with a `304`.
+async fn tag(response: Response, if_none_match: Option<&str>) -> Result<Response> {
+    let in_memory = http_body::Body::size_hint(response.body())
+        .exact()
+        .is_some_and(|length| length <= ETAG_LIMIT);
+    if response.status() != StatusCode::OK || !in_memory || response.headers().contains_key(header::ETAG) {
+        return Ok(response);
+    }
+
+    let (mut parts, body) = response.into_http().into_parts();
+    let bytes = body.collect().await.map(http_body_util::Collected::to_bytes)?;
+    let etag = format!("\"{}\"", hex::encode(&Sha256::digest(&bytes)[..16]));
+    parts
+        .headers
+        .insert(header::ETAG, HeaderValue::try_from(etag.as_str())?);
+
+    if if_none_match.is_some_and(|tags| matches_etag(tags, &etag)) {
+        parts.status = StatusCode::NOT_MODIFIED;
+        for name in [header::CONTENT_LENGTH, header::CONTENT_TYPE, header::CONTENT_ENCODING] {
+            parts.headers.remove(name);
+        }
+        return Ok(Response::from_http(http::Response::from_parts(parts, Body::empty())));
+    }
+
+    Ok(Response::from_http(http::Response::from_parts(
+        parts,
+        Body::from(bytes),
+    )))
 }
 
 /// Whether an `If-None-Match` list has the tag: `*`, or the tag itself,

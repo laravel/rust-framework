@@ -1,7 +1,7 @@
 //! Middleware: code that runs around the handling of a request, and the
 //! framework's own middleware.
 
-mod cache;
+pub(crate) mod cache;
 mod cors;
 mod forgery;
 pub(crate) mod hosts;
@@ -217,7 +217,17 @@ impl MiddlewareGroup {
         for entry in self.entries.iter().rev() {
             router = (entry.router)(router);
         }
-        router
+
+        // Publish the limit before any of the group's middleware can read the body, wherever it is...
+        match self.body_limit() {
+            Some(limit) => router.layer(axum::middleware::from_fn(
+                move |mut request: axum::extract::Request, next: axum::middleware::Next| async move {
+                    request.extensions_mut().insert(limit);
+                    next.run(request).await
+                },
+            )),
+            None => router,
+        }
     }
 }
 
@@ -343,8 +353,9 @@ tuple_middleware!(A, B, C, D, E, F);
 ///   [`TrustProxies`], which runs first of all;
 /// - `web`: [`EncryptCookies`], [`StartSession`] and [`PreventRequestForgery`].
 ///
-/// Every route also has a [`BodyLimit`] of 16 MB and a [`Timeout`] of 30
-/// seconds, unless middleware set others.
+/// Every route also has a [`BodyLimit`], 2 MB for a body read into memory
+/// and 16 MB for a multipart form, and a [`Timeout`] of 30 seconds, unless
+/// middleware set others.
 ///
 /// Customize a default with [`MiddlewareConfig::replace`], or drop it with
 /// [`MiddlewareConfig::remove`]:

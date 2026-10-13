@@ -282,7 +282,7 @@ In a [middleware](#input-in-middleware), load the input first.
 <a name="body-size"></a>
 ### Body Size
 
-Non-multipart bodies up to 16 MB are read into memory, unless the route has a [`BodyLimit`](middleware.md#body-size) of its own. A larger body is rejected with a `413 Payload Too Large` response, as is a form with more than 1,000 fields, which the `server` section's [`max_input_vars`](configuration.md) changes, and a body that isn't valid for its content type, such as malformed JSON, with a `400 Bad Request`.
+Non-multipart bodies up to 2 MB are read into memory, unless the route has a [`BodyLimit`](middleware.md#body-size) of its own. A larger body is rejected with a `413 Payload Too Large` response, as is a form with more than 1,000 fields, which the `server` section's [`max_input_vars`](configuration.md) changes, and a body that isn't valid for its content type, such as malformed JSON, with a `400 Bad Request`.
 
 <a name="files"></a>
 ## Files

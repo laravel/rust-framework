@@ -401,7 +401,7 @@ pub fn configure(config: &mut Config, env: &Env) {
 | `max_age` | How long browsers may cache a preflight's answer | none |
 | `credentials` | Whether requests may carry cookies | `false` |
 
-With `credentials` on, browsers refuse a wildcard, so "any" allows the requesting origin, method and headers instead.
+With `credentials` on, browsers refuse a wildcard, so "any" allows the requesting origin, method and headers instead. A list with `*` in it, as in PHP Laravel's `config/cors.php`, allows anything, too.
 
 An origin pattern must match the whole origin, as if it began with `^` and ended with `$`. PHP Laravel's match anywhere unless they say otherwise, so there, one written as `example\.com` also allows `https://example.com.attacker.dev`.
 

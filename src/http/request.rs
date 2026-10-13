@@ -158,12 +158,12 @@ impl Request {
     /// # Errors
     ///
     /// Fails with `413 Payload Too Large` when the body is over its
-    /// [`BodyLimit`](crate::http::middleware::BodyLimit), 16 MB unless one
-    /// says otherwise, or a form has more fields or files than the `server`
-    /// section allows, or `400 Bad Request` when it can't be read or isn't
-    /// valid for its content type.
+    /// [`BodyLimit`](crate::http::middleware::BodyLimit), 2 MB, or 16 MB for
+    /// a multipart form, unless one says otherwise, or a form has more fields
+    /// or files than the `server` section allows, or `400 Bad Request` when it
+    /// can't be read or isn't valid for its content type.
     pub async fn load_input(&mut self) -> Result<()> {
-        let limit = BodyLimit::of(&self.parts.extensions).max().unwrap_or(usize::MAX);
+        let limit = self.body_limit().max().unwrap_or(usize::MAX);
 
         if let Some(loaded) = &self.loaded {
             // Global middleware may have read the body under a larger limit than the route's...
@@ -678,6 +678,12 @@ impl Request {
     /// The request extensions.
     pub fn extensions_mut(&mut self) -> &mut http::Extensions {
         &mut self.parts.extensions
+    }
+
+    /// The limit on the size of the body: the closest [`BodyLimit`] set so
+    /// far, or the default for the body.
+    pub(crate) fn body_limit(&self) -> BodyLimit {
+        BodyLimit::of(&self.parts.extensions, &self.parts.headers)
     }
 
     /// The body exactly as sent, for checking signatures computed over the

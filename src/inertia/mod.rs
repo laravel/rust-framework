@@ -218,9 +218,9 @@ impl<M: Middleware> crate::http::Middleware for Handle<M> {
             return Err(error);
         }
 
-        Ok(crate::http::Response::from_http(
-            response.unwrap_or_else(|never| match never {}),
-        ))
+        let response = crate::http::Response::from_http(response.unwrap_or_else(|never| match never {}));
+
+        crate::http::middleware::cache::tag_rendered(response).await
     }
 }
 

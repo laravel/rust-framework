@@ -285,15 +285,16 @@ Every route has two limits: how large a request's body may be, and how long hand
 <a name="body-size"></a>
 ### Body Size
 
-Request bodies may be up to 16 MB. A larger body is rejected with a `413 Payload Too Large`, whether it's read as [input](requests.md#input) or by an extractor such as `Json`. To allow larger bodies, such as uploads, set a `BodyLimit`:
+A body read into memory, such as JSON or a URL-encoded form, may be up to 2 MB, since parsed JSON takes many times its size in memory. A multipart form, whose files stream to disk, may be up to 16 MB. A larger body is rejected with a `413 Payload Too Large`, whether it's read as [input](requests.md#input) or by an extractor such as `Json`. To allow larger bodies, such as uploads or a large JSON import, set a `BodyLimit`:
 
 ```rust
 use laravel::http::middleware::BodyLimit;
 
 route.post("/videos", videos::store).middleware(BodyLimit::megabytes(500));
+route.post("/imports", imports::store).middleware(BodyLimit::megabytes(10));
 ```
 
-`BodyLimit::bytes(..)` takes an exact size, and `BodyLimit::none()` removes the limit, for a route that streams a body itself. To change the limit for every route, append one to the global middleware.
+A `BodyLimit` sets the limit for every kind of body on the routes it's on, JSON included, so raise it only where it's needed. `BodyLimit::bytes(..)` takes an exact size, and `BodyLimit::none()` removes the limit, for a route that streams a body itself. To change the limit for every route, append one to the global middleware.
 
 A route's limit applies to everything that reads its body, including its group's middleware, such as `PreventRequestForgery` reading a form's `_token`. The global middleware run before the request is routed, so they can't know it: `SpoofMethods` leaves a form body over the global limit unread, for the route to read under its own.
 
@@ -327,7 +328,7 @@ route
     .middleware(CacheHeaders::new().public().max_age(Duration::from_secs(300)).etag());
 ```
 
-Only successful responses to `GET` and `HEAD` requests are changed, so an error page is never cached, and a `Cache-Control` header your handler sets itself wins. `ETag`s are made for complete `200` responses with a known body length of at most 1 MB, such as small views and JSON responses. Streams and files are left alone.
+Only successful responses to `GET` and `HEAD` requests are changed, so an error page is never cached, and a `Cache-Control` header your handler sets itself wins. `ETag`s are made for complete `200` responses with a known body length of at most 1 MB, such as small views, JSON responses and [Inertia](inertia.md) pages. Streams and files are left alone.
 
 > [!WARNING]
 > The `web` group sets cookies, such as the session's, on its responses, and shared caches shouldn't keep a response that sets cookies. Use `public` on routes outside it, such as your API's.
