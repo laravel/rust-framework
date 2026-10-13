@@ -471,9 +471,18 @@ impl Services {
         self.slot(TypeId::of::<T>())?.built()?.downcast_ref::<Arc<T>>().cloned()
     }
 
+    /// A resolver for code the framework builds outside a factory, such as cache stores.
+    pub(crate) fn resolver(&self) -> Resolver {
+        Resolver {
+            config: Arc::clone(&self.0.config),
+            services: Arc::downgrade(&self.0),
+            dependent: None,
+        }
+    }
+
     /// Register a service in place of what's registered under `T`. What's built already
     /// keeps the service it was given.
-    pub(crate) fn swap<T: ?Sized + Send + Sync + 'static>(&self, service: Arc<T>) {
+    pub(crate) fn insert<T: ?Sized + Send + Sync + 'static>(&self, service: Arc<T>) {
         let slot = Slot::new(Binding {
             type_id: TypeId::of::<T>(),
             name: type_name::<T>(),
@@ -631,6 +640,16 @@ impl Resolver {
             .ok_or_else(|| boot_error("The application was dropped before its services were built"))?;
 
         Services(services).resolve_for(self.dependent).await
+    }
+
+    /// A service that's already built, for code that can't wait for one to be built.
+    #[cfg(any(
+        feature = "database-sqlite",
+        feature = "database-postgres",
+        feature = "database-mysql"
+    ))]
+    pub(crate) fn built<T: ?Sized + Send + Sync + 'static>(&self) -> Option<Arc<T>> {
+        Services(self.services.upgrade()?).built()
     }
 }
 
@@ -866,18 +885,18 @@ pub(crate) async fn inject<T: ?Sized + Send + Sync + 'static>(services: &Service
     services.resolve().await.map(Inject)
 }
 
-/// A service the framework builds when the application boots, for helpers that can't wait
-/// for one to be built.
+/// A service the framework registers as an instance, for helpers that can't wait for one
+/// to be built.
 ///
 /// # Panics
 ///
-/// Panics outside of the application, or before the service is built.
+/// Panics outside of the application, or when the service isn't built.
 #[track_caller]
 pub(crate) fn built<T: ?Sized + Send + Sync + 'static>(helper: &str) -> Inject<T> {
     let context = Context::expect(helper);
     let Some(service) = context.services().built() else {
         panic!(
-            "`{helper}` can't be used before `{}` is built: it's built when the application boots",
+            "`{helper}` needs `{}` registered with `app.instance(..)`, since it can't wait for a factory",
             type_name::<T>()
         )
     };

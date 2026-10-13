@@ -108,7 +108,7 @@ Use `app.sessions()` to register named [session drivers](session.md#session-stor
 
 `app.cache()` registers named [cache drivers](cache.md#custom-drivers) the same way. Each configured store that uses a driver gets its own factory call, with the store's definition and settings.
 
-If a configured session or cache driver isn't registered, the application fails to start. The selected session driver's factory runs when a request first uses the session, and a failing factory fails that request, then runs again for the next. Cache driver factories run when the application boots, before any provider's `boot`, since the cache helpers can't wait for them, so a failing cache driver factory stops the boot.
+If a configured session or cache driver isn't registered, the application fails to start. The selected session driver's factory runs when a request first uses the session, and a failing factory fails that request, then runs again for the next. A cache driver's factory runs on its store's first cache operation, and a failing factory fails that operation, then runs again for the next.
 
 <a name="the-views-method"></a>
 ### Views
@@ -259,9 +259,8 @@ Creating the application and booting it are separate steps. Creating it runs the
 
 Then booting, on the first request or command:
 
-5. The cache manager is built, with its custom drivers' stores.
-6. Every provider's `boot` runs, then your application's `booted` callbacks.
+5. Every provider's `boot` runs, then your application's `booted` callbacks.
 
-Other services are built the first time they're resolved, whether by a boot hook, a request or a command, so a failing factory fails only what uses the service, and is tried again the next time. Every console command boots the application too; see [Console](console.md).
+Services are built the first time they're resolved, whether by a boot hook, a request or a command, so a failing factory fails only what uses the service, and is tried again the next time. Every console command boots the application too; see [Console](console.md).
 
 The [example package](../../omega-package/README.md) puts configuration, services, routes, middleware and embedded views to work, with tests. See [Package Development](packages.md) for more on building packages.

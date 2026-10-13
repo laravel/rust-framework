@@ -193,7 +193,7 @@ impl Application {
     /// its shared handle, for assertions: `let mailer = app.swap(FakeMailer::default())`.
     pub fn swap<T: Send + Sync + 'static>(&self, service: T) -> Arc<T> {
         let service = Arc::new(service);
-        self.services().swap(Arc::clone(&service));
+        self.services().insert(Arc::clone(&service));
 
         service
     }
@@ -201,7 +201,7 @@ impl Application {
     /// Register a shared service in place of the application's `T`, including a
     /// trait object: `app.swap_as(fake as Arc<dyn Billing>)`.
     pub fn swap_as<T: ?Sized + Send + Sync + 'static>(&self, service: Arc<T>) -> &Self {
-        self.services().swap(service);
+        self.services().insert(service);
 
         self
     }

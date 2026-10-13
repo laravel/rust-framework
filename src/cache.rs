@@ -31,6 +31,7 @@ mod database;
 mod drivers;
 pub mod events;
 mod failover;
+mod lazy;
 mod lock;
 mod memo;
 mod memory;
@@ -49,12 +50,13 @@ use serde::de::DeserializeOwned;
 
 use crate::config::cache::{Cache as CacheConfig, DatabaseStore as DatabaseStoreConfig, StoreConfig};
 use crate::console::{Console, clap};
-use crate::container::{Inject, Registrar};
+use crate::container::{Inject, Registrar, Resolver};
 use crate::foundation::ServiceProvider;
 use crate::{Error, Result};
 
 use self::store::ErasedStore;
 
+pub(crate) use self::drivers::Factories;
 pub use self::drivers::{Drivers, StoreDefinition};
 pub use self::lock::{Block, Lock, LockTimeout};
 pub(crate) use self::memo::Memos;
@@ -70,12 +72,9 @@ pub struct CacheManager {
     default: String,
     prefix: Arc<str>,
     stores: Mutex<BTreeMap<String, Slot>>,
-    #[cfg(any(
-        feature = "database-sqlite",
-        feature = "database-postgres",
-        feature = "database-mysql"
-    ))]
-    database: Option<Arc<crate::db::DatabaseManager>>,
+    drivers: Factories,
+    /// Gives drivers' factories, and the database store, the application's services.
+    services: Resolver,
 }
 
 /// A store as configured, until its first use creates it.
@@ -96,7 +95,7 @@ impl Slot {
 }
 
 impl CacheManager {
-    fn new(config: &CacheConfig) -> Self {
+    pub(crate) fn new(config: &CacheConfig, drivers: Factories, services: Resolver) -> Self {
         let stores = config
             .stores
             .iter()
@@ -107,12 +106,8 @@ impl CacheManager {
             default: config.default.clone(),
             prefix: config.prefix.as_str().into(),
             stores: Mutex::new(stores),
-            #[cfg(any(
-                feature = "database-sqlite",
-                feature = "database-postgres",
-                feature = "database-mysql"
-            ))]
-            database: None,
+            drivers,
+            services,
         }
     }
 
@@ -235,15 +230,17 @@ impl CacheManager {
         drop(replaced);
     }
 
-    /// Keep a store a driver's factory created at boot.
-    fn created(&mut self, name: String, store: Arc<dyn ErasedStore>) {
-        self.stores
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(name, Slot::created(store));
-    }
-
     fn create(&self, name: &str, config: &StoreConfig, creating: &mut Vec<String>) -> Result<Arc<dyn ErasedStore>> {
+        // A registered driver replaces a built-in one, and its factory runs on the store's first operation...
+        if let Some(factory) = self.drivers.0.get(&config.driver().to_ascii_lowercase()) {
+            let definition = StoreDefinition::new(name, config.clone());
+            return Ok(Arc::new(lazy::LazyStore::new(
+                definition,
+                Arc::clone(factory),
+                self.services.clone(),
+            )));
+        }
+
         match config {
             StoreConfig::Memory => Ok(Arc::new(MemoryStore::default())),
             StoreConfig::Null => Ok(Arc::new(NullStore)),
@@ -273,11 +270,11 @@ impl CacheManager {
         feature = "database-mysql"
     ))]
     fn create_database_store(&self, config: &DatabaseStoreConfig) -> Result<Arc<dyn ErasedStore>> {
-        let Some(database) = &self.database else {
+        let Some(database) = self.services.built::<crate::db::DatabaseManager>() else {
             return Err(Error::msg(500, "The database cache store needs the database manager"));
         };
 
-        Ok(database::DatabaseStore::new(Arc::clone(database), config)?)
+        Ok(database::DatabaseStore::new(database, config)?)
     }
 
     #[cfg(not(any(
@@ -303,8 +300,7 @@ impl fmt::Debug for CacheManager {
     }
 }
 
-/// Resolve the application's cache manager from its context. It's built when the
-/// application boots.
+/// Resolve the application's cache manager from its context.
 ///
 /// # Panics
 ///

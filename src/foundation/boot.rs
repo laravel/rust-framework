@@ -114,12 +114,6 @@ impl Pending {
 
     /// Boot the providers, then the application.
     async fn run_hooks(self, container: Container) -> Result<()> {
-        // Build the cache manager first, since cache helpers can't wait for it to be built...
-        let cache = container
-            .resolve::<CacheManager>()
-            .await
-            .map_err(|error| error.for_boot("Booting the application failed".to_owned()))?;
-
         for provider in self.providers.iter() {
             run_hook(|| provider.provider.boot(&container))
                 .await
@@ -133,8 +127,10 @@ impl Pending {
         }
 
         // Boot hooks may add the default cache store, so it's checked once they've all run...
-        cache
-            .check_default_store()
+        container
+            .resolve::<CacheManager>()
+            .await
+            .and_then(|cache| cache.check_default_store())
             .map_err(|error| error.for_boot("Booting the application failed".to_owned()))
     }
 }

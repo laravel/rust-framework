@@ -22,6 +22,7 @@ pub(crate) use self::kernel::RecordRoot;
 pub use self::logging::{LogGuard, LogLayers, LoggingError};
 pub use self::provider::{Providers, ServiceProvider};
 pub(crate) use self::shutdown::{Background, Shutdown};
+use crate::cache::CacheManager;
 use crate::clock::Clock;
 use crate::config::{Config, Env, InvalidEnv};
 use crate::console::Commands;
@@ -587,8 +588,8 @@ impl ApplicationBuilder {
         for configure in self.cache {
             configure(&mut registrar.cache, &config);
         }
-        std::mem::take(&mut registrar.cache)
-            .register(&mut registrar)
+        let cache_drivers = std::mem::take(&mut registrar.cache)
+            .register(&registrar)
             .map_err(|error| StartupError::Cache(error.to_string()))?;
         for configure in self.middleware {
             configure(&mut registrar.middleware, &config);
@@ -656,6 +657,10 @@ impl ApplicationBuilder {
             shutdown: Shutdown::new(),
             clock: Clock::default(),
         });
+        if let Some(drivers) = cache_drivers {
+            let manager = CacheManager::new(&shared.config.cache, drivers, shared.services.resolver());
+            shared.services.insert(Arc::new(manager));
+        }
         let router = middleware.global.apply_to_router(router);
         let kernel = Kernel {
             app: Arc::clone(&shared),

@@ -81,7 +81,7 @@ pub fn config(env: &Env) -> Cache {
 The prefix applies to every store, so applications sharing a store don't read each other's keys. A store's name isn't part of its keys, so two stores sharing a table share their values.
 
 > [!NOTE]
-> The default store must exist once the application boots. A `CACHE_STORE` that names no store, such as PHP Laravel's `array` or `file`, stops the application before it serves a request or runs a command. The built-in stores are created on first use, and stores using a [custom driver](#custom-drivers) are created as the application boots. Either way, no store connects to its backend until a value is read or written, so an unreachable cache database never stops the application from booting.
+> The default store must exist once the application boots. A `CACHE_STORE` that names no store, such as PHP Laravel's `array` or `file`, stops the application before it serves a request or runs a command. Stores are created on first use, and no store connects to its backend until a value is read or written, so an unreachable cache server never stops the application from booting.
 
 <a name="drivers"></a>
 ### Drivers
@@ -546,7 +546,7 @@ cache.add_store("redis", StoreConfig::custom("redis"));
 CACHE_STORE=redis
 ```
 
-The factory receives the same `laravel::container::Resolver` singleton factories do. `Arc<S>` implements `Store` whenever `S` does, so the factory can return the shared singleton. Unlike the built-in stores, a driver's stores are created while the application boots, with one factory call per store, so a store shouldn't connect to its backend until it's first used.
+The factory receives the same `laravel::container::Resolver` singleton factories do. `Arc<S>` implements `Store` whenever `S` does, so the factory can return the shared singleton. A driver's factory runs on its store's first cache operation, once per store. If it fails, that operation returns the error, and the next operation calls the factory again, so a store whose backend was briefly unreachable recovers on its own.
 
 Driver names are case-insensitive, and later registrations replace earlier ones, including the built-in drivers. The application's `with_cache` callbacks run after every provider's `register`:
 
@@ -583,7 +583,7 @@ app.cache().extend("redis", |app, definition| async move {
 });
 ```
 
-`settings` fails, stopping boot, if the store was given no settings or settings of another type.
+`settings` fails, failing the store's first operation, if the store was given no settings or settings of another type.
 
 `MemoryStore` and `NullStore` are public too. To add a single store instance under a name without registering a driver, such as in a test, call `CacheManager::add_store` from a `booted` callback.
 

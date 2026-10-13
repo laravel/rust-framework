@@ -39,7 +39,7 @@ The application boots before any console command runs, including `serve`, `help`
 
 Booting runs every provider's `boot` method, followed by your application's `booted` callbacks. If a boot hook fails, the application stops before it handles anything.
 
-Your services aren't built at boot. Each is built the first time something resolves it, such as a handler's `Inject<T>` argument or a boot hook, and then shared. If a service fails to build, only what resolved it fails, such as one request with a server error, and the next resolution tries again. The cache manager is the one exception: it's built as the application boots, so the cache helpers never have to wait for it.
+Your services aren't built at boot. Each is built the first time something resolves it, such as a handler's `Inject<T>` argument or a boot hook, and then shared. If a service fails to build, only what resolved it fails, such as one request with a server error, and the next resolution tries again.
 
 The application boots only once, and every request and command shares the same [services](container.md#services-are-shared), while each gets a fresh [context](context.md). Booting runs in a context of its own, so a task a boot hook starts with `laravel::task::spawn` doesn't hold on to whichever request happened to boot the application. Services' factories also run in a context of their own, whichever request first resolves them.
 
