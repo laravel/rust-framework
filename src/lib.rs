@@ -27,7 +27,6 @@
 //!         .with_routing(|routing, _| {
 //!             routing.web(web);
 //!         })
-//!         .create()
 //!         .run()
 //! }
 //! ```

@@ -23,7 +23,7 @@ This guide follows an application from startup through a request and back out wi
 
 Your application begins in `src/app.rs`, with `Application::configure()`. Like PHP Laravel's `bootstrap/app.php`, it describes your application: its config files, service providers, routes, middleware and error handling. The builder collects your choices; event listeners are registered during configuration, and services are built later, during boot.
 
-When the application is created, by `try_create()` in your `main` function or `create()` in your tests, Laravel Omega puts it together, in this order:
+When the application is created, by `run()` in your `main` function or `create()` in your tests, Laravel Omega puts it together, in this order:
 
 1. **Configuration.** The environment and the working directory's `.env` file are read into an `Env` value. Every service provider sets its config defaults, then your config files run, so your application has the last word. If any environment variable was invalid, the application stops here, listing them all.
 2. **Providers register.** Each provider's `register` runs in provider order with final configuration. Its `Registrar` declares services and exposes mutable builders for events, sessions, the cache, routing, middleware, views, logging, exceptions, commands and the schedule. Services are not built yet.

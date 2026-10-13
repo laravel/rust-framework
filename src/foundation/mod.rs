@@ -9,6 +9,7 @@ mod logging;
 mod provider;
 mod shutdown;
 
+use std::process::ExitCode;
 use std::sync::{Arc, Weak};
 
 pub(crate) use self::boot::Boot;
@@ -51,7 +52,6 @@ use crate::view::ViewConfig;
 ///         .with_routing(|routing, _| {
 ///             routing.web(web);
 ///         })
-///         .create()
 ///         .run()
 /// }
 /// ```
@@ -460,9 +460,33 @@ impl ApplicationBuilder {
         self
     }
 
+    /// Build the application, then run the console command given on the
+    /// command line, serving the application by default, as
+    /// [`Application::run`] does. This is a binary's `main`:
+    ///
+    /// ```no_run
+    /// use std::process::ExitCode;
+    ///
+    /// fn main() -> ExitCode {
+    ///     laravel::Application::configure().run()
+    /// }
+    /// ```
+    ///
+    /// When the application can't be built, the [`StartupError`] is printed
+    /// and the process exits with status `1`.
+    pub fn run(self) -> ExitCode {
+        match self.try_create() {
+            Ok(application) => application.run(),
+            Err(error) => {
+                eprintln!("{error}");
+                ExitCode::FAILURE
+            }
+        }
+    }
+
     /// Build the application, for tests and anywhere a startup failure
-    /// may panic. A binary's `main` uses [`ApplicationBuilder::try_create`],
-    /// to print the failure instead.
+    /// may panic. A binary's `main` uses [`ApplicationBuilder::run`], which
+    /// prints the failure instead.
     ///
     /// # Panics
     ///
@@ -476,20 +500,19 @@ impl ApplicationBuilder {
         }
     }
 
-    /// Build the application.
+    /// Build the application, or say why it can't be built, such as in a
+    /// test that a mistake stops it from starting:
     ///
-    /// ```no_run
-    /// use std::process::ExitCode;
+    /// ```
+    /// use laravel::config::Env;
+    /// use laravel::foundation::StartupError;
     ///
-    /// fn main() -> ExitCode {
-    ///     match laravel::Application::configure().try_create() {
-    ///         Ok(app) => app.run(),
-    ///         Err(error) => {
-    ///             eprintln!("{error}");
-    ///             ExitCode::FAILURE
-    ///         }
-    ///     }
-    /// }
+    /// let error = laravel::Application::configure()
+    ///     .with_env(Env::from_iter([("APP_DEBUG", "maybe")]))
+    ///     .try_create()
+    ///     .unwrap_err();
+    ///
+    /// assert!(matches!(error, StartupError::Env(_)));
     /// ```
     ///
     /// # Errors

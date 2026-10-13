@@ -517,6 +517,15 @@ mod tests {
     }
 
     #[test]
+    fn a_builder_whose_application_cant_start_exits_with_a_failure() {
+        let code = Application::configure()
+            .with_env(crate::config::Env::from_iter([("APP_DEBUG", "maybe")]))
+            .run();
+
+        assert_eq!(code, ExitCode::FAILURE);
+    }
+
+    #[test]
     fn the_process_stops_when_its_log_files_cant_be_written() {
         let file = std::env::temp_dir().join(format!("laravel-unwritable-logs-{}", std::process::id()));
         std::fs::write(&file, "").unwrap();
