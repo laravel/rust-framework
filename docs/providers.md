@@ -85,7 +85,7 @@ fn boot(&self, app: &Container) -> laravel::Result<()> {
 }
 ```
 
-Returning an error stops the application from booting, with your provider's name in the message. That makes `boot` a good place for checks that should prevent the application from starting at all.
+Returning an error stops the application from booting, with your provider's name in the message. A panic does too, such as resolving a service nobody registered, with the file and line it happened at. That makes `boot` a good place for checks that should prevent the application from starting at all.
 
 <a name="the-routes-and-middleware-methods"></a>
 ### Routes and Middleware

@@ -15,6 +15,7 @@ use crate::config::Config;
 use crate::container::{Binding, Container, Resolver, Services, boot_error};
 use crate::context::{self, Context};
 use crate::error::Result;
+use crate::exceptions::panic;
 
 /// What a [`booted`](super::ApplicationBuilder::booted) callback may
 /// return: nothing, or an [`laravel::Result`](crate::Result) when it can
@@ -131,14 +132,13 @@ impl Pending {
         let container = Resolver::new(config, self.bindings).build_all().await?;
 
         for provider in self.providers.iter() {
-            provider
-                .provider
-                .boot(&container)
+            run_hook(|| provider.provider.boot(&container))
                 .map_err(|error| error.for_boot(format!("Booting `{}` failed", provider.name)))?;
         }
 
         for booted in self.booted {
-            booted(&container).map_err(|error| error.for_boot("Booting the application failed".to_owned()))?;
+            run_hook(|| booted(&container))
+                .map_err(|error| error.for_boot("Booting the application failed".to_owned()))?;
         }
 
         // Boot hooks may add the default cache store, so it's checked once they've all run...
@@ -149,6 +149,11 @@ impl Pending {
 
         Ok(container.services)
     }
+}
+
+/// Run a boot hook, its panic becoming an error that says where it happened, as a failure would.
+fn run_hook(hook: impl FnOnce() -> Result<()>) -> Result<()> {
+    std::panic::catch_unwind(AssertUnwindSafe(hook)).unwrap_or_else(|panic| Err(panic::into_error(&*panic)))
 }
 
 impl fmt::Debug for Boot {

@@ -1,11 +1,13 @@
-//! Booting: the context boot hooks run in, whatever starts the boot.
+//! Booting: the context boot hooks run in, whatever starts the boot, and their panics.
 
 use std::sync::{Arc, Mutex};
 
 use laravel::Application;
 use laravel::axum::body::Body;
 use laravel::config::Env;
+use laravel::container::Container;
 use laravel::context::Context;
+use laravel::foundation::ServiceProvider;
 use laravel::testing::MakesHttpRequests;
 use tower::ServiceExt;
 
@@ -58,5 +60,49 @@ async fn boot_hooks_run_in_an_application_context_of_their_own_whatever_boots_fi
         }
 
         assert_eq!(*contexts.lock().unwrap(), [Some(false)], "booted by {trigger}");
+    }
+}
+
+pub struct Mailer;
+
+/// A provider whose boot uses a service nobody registered.
+struct NeedsMailer;
+
+impl ServiceProvider for NeedsMailer {
+    fn boot(&self, app: &Container) -> laravel::Result<()> {
+        app.resolve::<Mailer>();
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn boot_hooks_that_panic_are_named_with_where_they_panicked() {
+    let provider = Application::configure()
+        .with_env(Env::default())
+        .with_providers(|providers| {
+            providers.add(NeedsMailer);
+        })
+        .create();
+    let application = Application::configure()
+        .with_env(Env::default())
+        .booted(|app| {
+            app.resolve::<Mailer>();
+        })
+        .create();
+
+    for (app, hook) in [
+        (provider, "Booting `integration::boot::NeedsMailer` failed"),
+        (application, "Booting the application failed"),
+    ] {
+        let error = app.boot().await.unwrap_err().to_string();
+
+        assert!(
+            error.starts_with(&format!("{hook}: Panic at tests/boot.rs:")),
+            "{error}"
+        );
+        assert!(
+            error.contains("There's no `integration::boot::Mailer` service"),
+            "{error}"
+        );
     }
 }
