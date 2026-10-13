@@ -203,12 +203,20 @@ impl Encrypter {
         let key = app.key.as_deref().ok_or(KeyError::Missing)?;
         let mut encrypter = Self::new(&parse_key(key)?, app.cipher)?;
 
-        for previous in &app.previous_keys {
-            let previous = parse_key(previous)?;
-            app.cipher.validate_key(&previous)?;
-
-            encrypter.previous_keys.push(previous);
-        }
+        encrypter.previous_keys = app
+            .previous_keys
+            .iter()
+            .enumerate()
+            .map(|(index, previous)| {
+                parse_key(previous)
+                    .ok()
+                    .filter(|previous| previous.len() == app.cipher.key_size())
+                    .ok_or(KeyError::InvalidPreviousKey {
+                        cipher: app.cipher,
+                        position: index + 1,
+                    })
+            })
+            .collect::<Result<_, _>>()?;
 
         Ok(encrypter)
     }
@@ -534,6 +542,16 @@ pub enum KeyError {
         cipher: Cipher,
         /// The key's length, in bytes.
         length: usize,
+    },
+    /// A previous key isn't valid base64, or isn't the cipher's key size.
+    #[error(
+        "Key {position} of `APP_PREVIOUS_KEYS` isn't a valid {cipher} key. List previous keys as they were set in `APP_KEY`, with their `base64:` prefix."
+    )]
+    InvalidPreviousKey {
+        /// The cipher.
+        cipher: Cipher,
+        /// The key's position in the list, counting from 1.
+        position: usize,
     },
     /// The cipher isn't supported.
     #[error(

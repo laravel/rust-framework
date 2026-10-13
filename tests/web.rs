@@ -84,6 +84,14 @@ fn routes(route: &mut Router) {
         session.invalidate()?;
         session.invalidate()
     });
+    route.get("/id", |request: Request| async move {
+        Ok::<_, laravel::Error>(request.session()?.id())
+    });
+    route.post("/login", |request: Request| async move {
+        let session = request.session()?;
+        session.regenerate()?;
+        Ok::<_, laravel::Error>(session.id())
+    });
     route.post("/regenerate-then-logout", |request: Request| async move {
         let session = request.session()?;
         session.regenerate()?;
@@ -457,6 +465,22 @@ async fn flash_data_is_gone_the_request_after(#[case] driver: Driver) {
         .with_cookies_from(&second)
         .await
         .assert_json(json!({ "name": "Taylor", "status": null }));
+}
+
+#[rstest]
+#[case::memory(Driver::Memory)]
+#[case::file(Driver::File)]
+#[case::cookie(Driver::Cookie)]
+#[tokio::test]
+async fn session_ids_last_until_theyre_regenerated(#[case] driver: Driver) {
+    let app = app(driver);
+    let first = app.get("/id").await;
+    let second = app.get("/id").with_cookies_from(&first).await;
+    assert_eq!(second.text(), first.text());
+
+    let login = app.post("/login").with_cookies_from(&second).await;
+    assert_ne!(login.text(), first.text());
+    assert_eq!(app.get("/id").with_cookies_from(&login).await.text(), login.text());
 }
 
 #[rstest]

@@ -211,3 +211,24 @@ fn unknown_ciphers_are_unsupported() {
         Err(KeyError::UnsupportedCipher("aes-256-gcn".to_owned()))
     );
 }
+
+#[rstest]
+#[case::not_base64("base64:not-base64!")]
+#[case::without_its_prefix("2nLsGFGzyoae2ax3EF2Lyq/hH6QghBGLIq5uL+Gp8/w=")]
+fn invalid_previous_keys_are_named_without_blaming_the_current_key(#[case] previous: &str) {
+    let app = App {
+        previous_keys: vec![format!("base64:{}", BASE64.encode([9; 32])), previous.to_owned()],
+        ..rotated_app()
+    };
+    let error = Encrypter::from_config(&app).unwrap_err();
+
+    assert_eq!(
+        error,
+        KeyError::InvalidPreviousKey {
+            cipher: Cipher::Aes256Cbc,
+            position: 2
+        }
+    );
+    // Regenerating `APP_KEY`, as the current key's errors advise, would lose the valid current key...
+    assert!(!error.to_string().contains("key:generate"), "{error}");
+}

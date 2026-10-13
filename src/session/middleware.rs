@@ -16,9 +16,10 @@ use crate::error::Result;
 use crate::http::middleware::{Middleware, Next};
 use crate::http::{Request, Response};
 
-/// The size above which the cookie driver warns that its cookie is close to
-/// browsers' 4 KB limit.
-const COOKIE_SIZE_WARNING: usize = 3500;
+/// The size of session data above which the cookie driver warns that its
+/// cookie is close to browsers' 4 KB limit: encrypting the data makes the
+/// cookie almost twice as long.
+const COOKIE_SIZE_WARNING: usize = 1800;
 
 /// Starts the session before the request is handled, and saves it after,
 /// with the configured driver.
@@ -39,9 +40,12 @@ pub struct StartSession {
     store: Option<Backend>,
 }
 
-/// The cookie driver's cookie: the session data and when it expires.
+/// The cookie driver's cookie: the session's ID and data, and when it expires.
 #[derive(Serialize, Deserialize)]
 struct CookiePayload {
+    /// Empty in a cookie without one, which starts a new ID.
+    #[serde(default)]
+    id: String,
     data: Map<String, Value>,
     expires: u64,
 }
@@ -82,10 +86,7 @@ impl Middleware for StartSession {
 
         let session = match store {
             Some(store) => {
-                let id = match incoming.filter(|id| is_valid_id(id)) {
-                    Some(id) => id,
-                    None => random_string(ID_LENGTH)?,
-                };
+                let id = id_or_new(incoming)?;
                 let attributes = match store.read(&id, lifetime).await? {
                     Some(payload) => decode(&payload, config.encrypt.then(|| request.encrypter()).transpose()?),
                     None => Map::new(),
@@ -105,11 +106,12 @@ impl Middleware for StartSession {
                     crate::abort!(500, "The cookie session driver requires the EncryptCookies middleware");
                 }
 
-                let attributes = incoming
-                    .and_then(|cookie| unexpired(&cookie, now()))
-                    .unwrap_or_default();
+                let (id, attributes) = match incoming.and_then(|cookie| unexpired(&cookie, now())) {
+                    Some(payload) => (Some(payload.id), payload.data),
+                    None => (None, Map::new()),
+                };
 
-                Session::start(random_string(ID_LENGTH)?, attributes)?
+                Session::start(id_or_new(id)?, attributes)?
             }
         };
 
@@ -169,6 +171,7 @@ impl Middleware for StartSession {
             }
             None => {
                 let payload = CookiePayload {
+                    id,
                     data: attributes,
                     expires: now().saturating_add(lifetime.as_secs()),
                 };
@@ -221,12 +224,19 @@ fn encode(attributes: &Map<String, Value>, encrypter: Option<&Encrypter>) -> Res
     }
 }
 
-/// A cookie session's data, unless it has expired by the given time.
-fn unexpired(cookie: &str, now: u64) -> Option<Map<String, Value>> {
+/// A cookie session, unless it has expired by the given time.
+fn unexpired(cookie: &str, now: u64) -> Option<CookiePayload> {
     serde_json::from_str::<CookiePayload>(cookie)
         .ok()
         .filter(|payload| payload.expires > now)
-        .map(|payload| payload.data)
+}
+
+/// The session ID, or a new one when there's none or it isn't one this middleware makes.
+fn id_or_new(id: Option<String>) -> Result<String> {
+    match id.filter(|id| is_valid_id(id)) {
+        Some(id) => Ok(id),
+        None => Ok(random_string(ID_LENGTH)?),
+    }
 }
 
 fn is_valid_id(id: &str) -> bool {
@@ -242,16 +252,38 @@ fn now() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use rstest::rstest;
+
     use super::*;
+    use crate::crypt::Cipher;
+
+    #[rstest]
+    fn cookie_sessions_too_small_to_warn_fit_in_a_cookie(
+        #[values(Cipher::Aes128Cbc, Cipher::Aes256Cbc, Cipher::Aes128Gcm, Cipher::Aes256Gcm)] cipher: Cipher,
+    ) {
+        let encrypter = Encrypter::new(&[7; 32][..cipher.key_size()], cipher).unwrap();
+        let name = "laravel_session";
+
+        // Encrypt the largest session that doesn't warn as EncryptCookies does...
+        let plaintext = format!(
+            "{}{}",
+            crate::cookie::prefix(name, encrypter.key()),
+            "x".repeat(COOKIE_SIZE_WARNING)
+        );
+        let cookie = cookie::Cookie::new(name, encrypter.encrypt_string(&plaintext).unwrap());
+        let header = crate::cookie::to_header(&cookie).unwrap();
+
+        assert!(header.len() < 4096, "a {}-byte cookie", header.len());
+    }
 
     #[test]
     fn cookie_sessions_last_until_they_expire() {
         let cookie = r#"{"data":{"name":"Taylor"},"expires":1000}"#;
 
-        assert_eq!(unexpired(cookie, 999).unwrap()["name"], "Taylor");
-        assert_eq!(unexpired(cookie, 1000), None);
-        assert_eq!(unexpired(cookie, 1001), None);
-        assert_eq!(unexpired("not json", 0), None);
+        assert_eq!(unexpired(cookie, 999).unwrap().data["name"], "Taylor");
+        assert!(unexpired(cookie, 1000).is_none());
+        assert!(unexpired(cookie, 1001).is_none());
+        assert!(unexpired("not json", 0).is_none());
     }
 
     #[test]

@@ -28,6 +28,8 @@ Your application's session configuration is the `session` section of its [config
 
 Sessions last for `SESSION_LIFETIME` minutes of inactivity, 120 by default. Cookie sessions are always encrypted. `SESSION_ENCRYPT=true` also encrypts the data stored by other drivers.
 
+Browsers ignore cookies larger than 4 KB, and encryption makes a cookie session's cookie almost twice the size of its data, so the `cookie` driver suits small sessions. Laravel Omega logs a warning when a session's cookie gets close to the limit; when you see it, switch to another driver.
+
 > [!NOTE]
 > A database session driver will arrive with Laravel Omega's database layer. Until then, you may [write a store of your own](#session-stores-of-your-own).
 
@@ -143,6 +145,8 @@ session.invalidate()?;
 ```
 
 The session also holds the user's [CSRF token](csrf.md), available as `session.token()`. Both methods give the session a new token, and `regenerate_token` replaces just the token.
+
+Until it's regenerated or invalidated, a session keeps its ID, `session.id()`, from one request to the next, whichever driver keeps it.
 
 <a name="session-stores-of-your-own"></a>
 ## Session Stores of Your Own

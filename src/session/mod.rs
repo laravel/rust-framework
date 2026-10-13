@@ -107,7 +107,8 @@ impl Session {
         self.store.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The session ID.
+    /// The session ID, which lasts across requests until the session is
+    /// regenerated or invalidated, whatever the driver.
     pub fn id(&self) -> String {
         self.store().id.clone()
     }

@@ -42,6 +42,8 @@ APP_PREVIOUS_KEYS="base64:2nLsGFGzyoae2ax3EF2Lyq/hH6QghBGLIq5uL+Gp8/w="
 
 Laravel Omega always encrypts with the current key. When decrypting, it tries the current key first, then the previous keys, so existing data remains readable while new values use the new key. Retain previous keys for as long as you need to read data encrypted with them.
 
+List each previous key as it was set in `APP_KEY`, with its `base64:` prefix. Like an invalid `APP_KEY`, a previous key that isn't valid for the cipher fails anything that needs encryption, with an error naming its position in the list.
+
 <a name="using-the-encrypter"></a>
 ## Using the Encrypter
 
