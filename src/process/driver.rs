@@ -44,8 +44,9 @@ pub(super) async fn drive(
     command: String,
 ) -> Result<ProcessResult> {
     let started = Instant::now();
-    let deadline = limits.timeout.map(|timeout| started + timeout);
-    let mut idle_deadline = limits.idle_timeout.map(|timeout| started + timeout);
+    // A limit too far away to represent is no limit...
+    let deadline = limits.timeout.and_then(|timeout| started.checked_add(timeout));
+    let mut idle_deadline = limits.idle_timeout.and_then(|timeout| started.checked_add(timeout));
     let mut stdout = child.stdout.take();
     let mut stderr = child.stderr.take();
     let mut stdout_buffer = vec![0; 8192];
@@ -71,7 +72,7 @@ pub(super) async fn drive(
                     sink.finish(OutputKind::Stdout);
                 } else {
                     sink.push(OutputKind::Stdout, &stdout_buffer[..read]);
-                    idle_deadline = limits.idle_timeout.map(|timeout| Instant::now() + timeout);
+                    idle_deadline = limits.idle_timeout.and_then(|timeout| Instant::now().checked_add(timeout));
                 }
             }
             read = read(&mut stderr, &mut stderr_buffer), if stderr.is_some() => {
@@ -81,7 +82,7 @@ pub(super) async fn drive(
                     sink.finish(OutputKind::Stderr);
                 } else {
                     sink.push(OutputKind::Stderr, &stderr_buffer[..read]);
-                    idle_deadline = limits.idle_timeout.map(|timeout| Instant::now() + timeout);
+                    idle_deadline = limits.idle_timeout.and_then(|timeout| Instant::now().checked_add(timeout));
                 }
             }
             () = &mut write_input, if writing => writing = false,

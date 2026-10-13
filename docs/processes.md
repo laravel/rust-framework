@@ -74,11 +74,11 @@ To change how a command runs, build a `Process`, then call `run`:
 
 ```rust
 use laravel::process::Process;
-use std::time::Duration;
+use laravel::time::ToSpan;
 
 let result = Process::new(["bash", "import.sh"])
     .path("scripts")
-    .timeout(Duration::from_secs(120))
+    .timeout(2.minutes())
     .env("IMPORT_PATH", "storage/imports")
     .input(csv)
     .run()
@@ -97,10 +97,10 @@ Process::new(["npm", "run", "build"]).path("frontend").run().await?;
 <a name="timeouts"></a>
 ### Timeouts
 
-A process that runs for more than 60 seconds is stopped, and `run` returns a `ProcessTimedOut` error. Its `result()` holds whatever the process wrote before it was stopped. Change the limit with `timeout`, or remove it with `forever`:
+A process that runs for more than 60 seconds is stopped, and `run` returns a `ProcessTimedOut` error. Its `result()` holds whatever the process wrote before it was stopped. Change the limit with `timeout`, or remove it with `forever`. Like the cache's lifetimes, a limit can be a span such as `5.minutes()`, with `laravel::time::ToSpan` in scope, or a `std::time::Duration`:
 
 ```rust
-Process::new(["bash", "import.sh"]).timeout(Duration::from_secs(300)).run().await?;
+Process::new(["bash", "import.sh"]).timeout(5.minutes()).run().await?;
 
 Process::new(["bash", "import.sh"]).forever().run().await?;
 ```
@@ -109,8 +109,8 @@ Process::new(["bash", "import.sh"]).forever().run().await?;
 
 ```rust
 Process::new(["bash", "import.sh"])
-    .timeout(Duration::from_secs(600))
-    .idle_timeout(Duration::from_secs(30))
+    .timeout(10.minutes())
+    .idle_timeout(30.seconds())
     .run()
     .await?;
 ```

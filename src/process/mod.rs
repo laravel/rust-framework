@@ -8,7 +8,7 @@
 //!
 //! ```no_run
 //! use laravel::process::{self, Process};
-//! use std::time::Duration;
+//! use laravel::time::ToSpan;
 //!
 //! # async fn example() -> laravel::Result<()> {
 //! let status = process::run(["git", "status", "--porcelain"]).await?;
@@ -17,7 +17,7 @@
 //! }
 //!
 //! Process::new(["bash", "import.sh"])
-//!     .timeout(Duration::from_secs(120))
+//!     .timeout(2.minutes())
 //!     .env("IMPORT_PATH", "storage/imports")
 //!     .run()
 //!     .await?
@@ -47,6 +47,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::Context as _;
+use jiff::ZonedArithmetic;
 use tokio::sync::mpsc;
 
 use crate::Result;
@@ -93,12 +94,12 @@ where
 ///
 /// ```no_run
 /// use laravel::process::Process;
-/// use std::time::Duration;
+/// use laravel::time::ToSpan;
 ///
 /// # async fn example() -> laravel::Result<()> {
 /// let result = Process::new(["bash", "import.sh"])
 ///     .path("scripts")
-///     .timeout(Duration::from_secs(120))
+///     .timeout(2.minutes())
 ///     .input("first,second\n")
 ///     .run()
 ///     .await?;
@@ -174,9 +175,18 @@ impl Process {
         self
     }
 
-    /// Stop the process with [`ProcessTimedOut`] once it has run this long. Defaults to 60 seconds.
-    pub fn timeout(mut self, timeout: Duration) -> Self {
-        self.timeout = Some(timeout);
+    /// Stop the process with [`ProcessTimedOut`] once it has run this long, such as
+    /// `5.minutes()` with [`ToSpan`](crate::time::ToSpan) in scope, or a
+    /// `std::time::Duration`. Defaults to 60 seconds.
+    ///
+    /// ```
+    /// use laravel::process::Process;
+    /// use laravel::time::ToSpan;
+    ///
+    /// let process = Process::new(["bash", "import.sh"]).timeout(5.minutes());
+    /// ```
+    pub fn timeout(mut self, timeout: impl Into<ZonedArithmetic>) -> Self {
+        self.timeout = Some(crate::cache::exact_duration(timeout));
         self
     }
 
@@ -186,9 +196,10 @@ impl Process {
         self
     }
 
-    /// Stop the process with [`ProcessTimedOut`] once it has gone this long without any output.
-    pub fn idle_timeout(mut self, timeout: Duration) -> Self {
-        self.idle_timeout = Some(timeout);
+    /// Stop the process with [`ProcessTimedOut`] once it has gone this long without
+    /// any output, such as `30.seconds()` or a `std::time::Duration`.
+    pub fn idle_timeout(mut self, timeout: impl Into<ZonedArithmetic>) -> Self {
+        self.idle_timeout = Some(crate::cache::exact_duration(timeout));
         self
     }
 

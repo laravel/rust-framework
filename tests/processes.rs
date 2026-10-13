@@ -13,6 +13,7 @@ use laravel::console::Signal;
 use laravel::process::{self, Invocation, Output, OutputKind, Process, ProcessFailed, ProcessTimedOut};
 use laravel::stream::StreamExt;
 use laravel::testing::MakesHttpRequests;
+use laravel::time::ToSpan;
 
 use crate::support::TempDir;
 
@@ -161,13 +162,21 @@ async fn timeouts_kill_the_process_and_keep_its_output() {
         assert_eq!(timed_out.result().exit_code(), None);
 
         let error = Process::new(["sh", "-c", "echo tick; sleep 0.1; echo tick; sleep 5"])
-            .idle_timeout(Duration::from_millis(400))
+            .idle_timeout(400.milliseconds())
             .run()
             .await
             .unwrap_err();
         let timed_out = error.downcast_ref::<ProcessTimedOut>().unwrap();
         assert!(timed_out.is_idle());
+        assert_eq!(timed_out.timeout(), Duration::from_millis(400));
         assert_eq!(timed_out.result().output(), "tick\ntick\n");
+
+        for timeout in [
+            Process::new(["true"]).timeout(Duration::MAX),
+            Process::new(["true"]).timeout(1_000.years()),
+        ] {
+            assert!(timeout.run().await.unwrap().successful());
+        }
 
         let forever = Process::new(["sleep", "0.2"])
             .timeout(Duration::from_millis(50))
