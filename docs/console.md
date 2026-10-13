@@ -214,7 +214,7 @@ Multiline answers are strings and use the same defaults, validation and `expects
 
 ### Passwords and Validation
 
-Use `password` for masked input. Text and passwords accept empty answers unless you require input with `required(true)`. Required text also rejects whitespace-only answers. Add a synchronous `validate` callback to check submitted input:
+Use `password` for masked input. Text and passwords accept empty answers unless you require input with `required(true)`. Required text also rejects whitespace-only answers, and a required confirmation must be answered "Yes". Add a synchronous `validate` callback to check submitted input:
 
 ```rust
 let email = console.ask("Email?")
@@ -610,7 +610,7 @@ app.command("mail:send")
     .assert_error_output_contains("Sent.");
 ```
 
-Expectations match the question text, prompt type and invocation order. Unused expectations, unexpected prompts and answers outside a choice's options fail the test automatically, even if the command catches a prompt error. Without scripted answers, tests use noninteractive defaults. `questions()` returns every requested question in order. Prompt rendering is separate from captured stdout and stderr.
+Expectations match the question text, prompt type and invocation order. Unused expectations, unexpected prompts, answers outside a choice's options and other prompt errors, such as an invalid default, fail the test automatically, even if the command catches the error. The failure includes the command's exit status and both output streams, so an invalid argument or boot failure that kept the command from asking is visible. Without scripted answers, tests use noninteractive defaults. `questions()` returns every requested question in order. Prompt rendering is separate from captured stdout and stderr.
 
 Use `expects_password` and `expects_multiselect` for the additional input types:
 

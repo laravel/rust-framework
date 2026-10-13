@@ -114,6 +114,14 @@ impl Input {
                 let value = prompt.await?;
                 console.line(format!("Accepted {} characters.", value.len()))?;
             }
+            "confirm" => {
+                let mut prompt = console.confirm("Accept?").required(self.required);
+                if let Some(default) = self.default {
+                    prompt = prompt.default(default == "yes");
+                }
+                let accepted = prompt.await?;
+                console.line(format!("Accepted: {accepted}"))?;
+            }
             "multiple" => {
                 let mut prompt = console.multiselect("Values?", ["one", "two"]).required(self.required);
                 if let Some(default) = self.default {
@@ -251,6 +259,30 @@ async fn empty_input_and_selections_can_be_allowed_or_required() {
         .expects_multiselect("Values?", Vec::<String>::new())
         .await
         .assert_successful();
+}
+
+#[tokio::test]
+async fn required_confirmations_must_be_accepted() {
+    app()
+        .command("input confirm --default=no -n")
+        .await
+        .assert_successful()
+        .assert_output_contains("Accepted: false");
+    app()
+        .command("input confirm --default=no --required -n")
+        .await
+        .assert_failed()
+        .assert_error_output_contains("Input required");
+    app()
+        .command("input confirm --required")
+        .expects_confirmation("Accept?", true)
+        .await
+        .assert_successful()
+        .assert_output_contains("Accepted: true");
+    let declined = app()
+        .command("input confirm --required")
+        .expects_confirmation("Accept?", false);
+    assert!(AssertUnwindSafe(declined.into_future()).catch_unwind().await.is_err());
 }
 
 #[tokio::test]

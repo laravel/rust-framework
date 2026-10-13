@@ -328,7 +328,7 @@ impl<T: Clone + Eq + Send + 'static> Input<T> for Single<T> {
             .map(|choice| choice.value.clone())
             .unwrap_or(value)
     }
-    fn is_empty(&self, value: &T) -> bool {
+    fn is_missing(&self, value: &T) -> bool {
         string_value(value).is_some_and(|value| value.trim().is_empty())
     }
     fn interact(&self, question: &str, default: Option<&T>, options: &Options<T>) -> io::Result<T> {
@@ -387,7 +387,7 @@ impl<T: Clone + Eq + Send + 'static> Input<Vec<T>> for Multiple<T> {
     fn normalize(&self, values: Vec<T>) -> Vec<T> {
         self.0.normalize(&values)
     }
-    fn is_empty(&self, value: &Vec<T>) -> bool {
+    fn is_missing(&self, value: &Vec<T>) -> bool {
         value.is_empty()
     }
     fn interact(&self, question: &str, default: Option<&Vec<T>>, options: &Options<Vec<T>>) -> io::Result<Vec<T>> {

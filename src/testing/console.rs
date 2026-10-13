@@ -206,20 +206,27 @@ impl IntoFuture for TestCommand {
             let mut console = Console::captured();
             console.expect_prompts(self.prompts);
             console.signals.expect(self.signals);
+
             let exit_code = self
                 .application
                 .run_command(OsString::from("app"), self.arguments, &mut console)
                 .await;
-            console.verify_prompts();
-            console.signals.assert_used();
-            let questions = console.questions.clone();
+
+            let mut unmet = console.unmet_prompts();
+            unmet.extend(console.signals.unmet());
+            let questions = std::mem::take(&mut console.questions);
             let (output, error_output) = console.into_output();
-            TestCommandResult {
+            let result = TestCommandResult {
                 exit_code,
                 output,
                 error_output,
                 questions,
-            }
+            };
+
+            // Show why the command missed its expectations, such as an invalid argument or a failed boot...
+            assert!(unmet.is_empty(), "{}\n\n{}", unmet.join("\n"), result.diagnostics());
+
+            result
         })
     }
 }
@@ -276,11 +283,7 @@ impl TestCommandResult {
     /// Panics when the status differs, including both output streams in the message.
     #[track_caller]
     pub fn assert_exit_code(&self, expected: u8) -> &Self {
-        assert_eq!(
-            self.exit_code, expected,
-            "command output:\n{}\nstderr:\n{}",
-            self.output, self.error_output
-        );
+        assert_eq!(self.exit_code, expected, "{}", self.diagnostics());
         self
     }
 
@@ -298,10 +301,15 @@ impl TestCommandResult {
     ///
     /// # Panics
     ///
-    /// Panics when the command succeeded.
+    /// Panics when the command succeeded, including both output streams in the message.
     #[track_caller]
     pub fn assert_failed(&self) -> &Self {
-        assert_ne!(self.exit_code, 0, "expected the command to fail:\n{}", self.output);
+        assert_ne!(
+            self.exit_code,
+            0,
+            "expected the command to fail\n{}",
+            self.diagnostics()
+        );
         self
     }
 
@@ -333,5 +341,12 @@ impl TestCommandResult {
             self.error_output
         );
         self
+    }
+
+    fn diagnostics(&self) -> String {
+        format!(
+            "exit code: {}\nstdout:\n{}\nstderr:\n{}",
+            self.exit_code, self.output, self.error_output
+        )
     }
 }
