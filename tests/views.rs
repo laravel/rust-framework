@@ -736,6 +736,25 @@ async fn template_errors_name_the_file_and_line() {
 }
 
 #[tokio::test]
+async fn template_errors_keep_what_caused_them() {
+    let root = root(
+        "template-causes",
+        &[("resources/views/page.html", r#"{% include "notes" %}"#)],
+    );
+    // An editor saved the partial as Latin-1 rather than UTF-8...
+    std::fs::write(root.join("resources/views/notes.html"), b"Caf\xe9").unwrap();
+
+    let error = render(&root, view("page", ())).await.unwrap_err();
+
+    assert!(error.is::<laravel::view::TemplateError>(), "{error:?}");
+    assert!(error.to_string().contains("the view `notes` can't be read"), "{error}");
+    assert!(
+        error.chain().any(|cause| cause.to_string().contains("valid UTF-8")),
+        "{error:#}"
+    );
+}
+
+#[tokio::test]
 async fn the_debug_page_shows_the_templates_source() {
     let root = root(
         "debug-page",

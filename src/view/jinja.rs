@@ -282,7 +282,7 @@ impl Engine for MiniJinja {
             Value::from(markup),
         ]);
 
-        let failed = |error: minijinja::Error| template_error(&error, template, &hidden);
+        let failed = |error: minijinja::Error| template_error(error, template, &hidden);
         let compiled = prepared.environment.get_template(template.name()).map_err(failed)?;
         let markup = match template.block() {
             // eval_to_state runs extends and top-level assignments without rendering blocks...
@@ -375,11 +375,12 @@ fn escape_filter(value: &Value) -> Result<Value, minijinja::Error> {
     Ok(Value::from_safe_string(escaped))
 }
 
-/// A MiniJinja error, at the file and line of the template it's in.
+/// A MiniJinja error, at the file and line of the template it's in, caused
+/// by whatever caused it, such as a template that isn't UTF-8.
 ///
 /// Calling a helper that view data hides fails as calling a string does,
 /// which doesn't say why: then the message names the data.
-fn template_error(error: &minijinja::Error, template: &Template<'_>, hidden: &[&str]) -> crate::Error {
+fn template_error(error: minijinja::Error, template: &Template<'_>, hidden: &[&str]) -> crate::Error {
     let not_callable = error.kind() == ErrorKind::InvalidOperation
         && error.detail().is_some_and(|detail| detail.ends_with("is not callable"));
 
@@ -408,6 +409,10 @@ fn template_error(error: &minijinja::Error, template: &Template<'_>, hidden: &[&
     let mut located = TemplateError::new(message, path);
     if let Some(line) = error.line() {
         located = located.line(line);
+    }
+    // The MiniJinja error repeats the message, so it's kept only for the cause it carries...
+    if std::error::Error::source(&error).is_some() {
+        located = located.caused_by(error);
     }
     located.into()
 }
