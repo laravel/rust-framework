@@ -1079,6 +1079,25 @@ async fn definitions_and_listings_stay_in_utc_across_local_dst_transitions() {
     assert_eq!(list[1]["next_due_date"], "2026-03-09 02:30:00 +00:00");
 }
 
+async fn prune() {}
+
+#[tokio::test]
+async fn closures_are_listed_by_where_theyre_scheduled_and_functions_by_their_path() {
+    let line = line!() + 4;
+    let app = configure()
+        .with_schedule(|schedule, _| {
+            schedule.call(prune).daily();
+            schedule.call(|| async {}).hourly();
+        })
+        .create();
+
+    let listing = app.command("schedule:list --json").await;
+    let listing: serde_json::Value = serde_json::from_str(listing.output()).unwrap();
+
+    assert_eq!(listing[0]["command"], "integration::schedule::prune");
+    assert_eq!(listing[1]["command"], format!("Closure at tests/schedule.rs:{line}"));
+}
+
 #[tokio::test]
 async fn listing_respects_composed_frequencies_leap_days_and_empty_schedules() {
     let app = configure()
