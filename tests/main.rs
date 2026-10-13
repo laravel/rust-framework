@@ -56,6 +56,8 @@ mod root_views;
 mod routing;
 mod schedule;
 mod server;
+#[cfg(feature = "database-sqlite")]
+mod session_database;
 mod signed;
 mod sse;
 mod streamed;

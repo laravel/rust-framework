@@ -243,6 +243,8 @@ See [Serving Your Application](console.md#serving-your-application).
 | `expire_on_close` | `SESSION_EXPIRE_ON_CLOSE` | `false` |
 | `encrypt` | `SESSION_ENCRYPT` | `false` |
 | `files` | | `storage/framework/sessions` |
+| `connection` | `SESSION_CONNECTION` | the default database connection |
+| `table` | `SESSION_TABLE` | `sessions` |
 | `lottery` | | 2 in 100 |
 | `cookie` | `SESSION_COOKIE` | the app's name, as `my_app_session` |
 | `path` | `SESSION_PATH` | `/` |

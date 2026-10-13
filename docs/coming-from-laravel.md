@@ -389,7 +389,7 @@ Laravel Omega aims to feel like PHP Laravel, not to copy it. Some differences ar
 
 | PHP Laravel | Laravel Omega |
 | --- | --- |
-| The default session driver is `database` | `cookie`, since there's no database session driver yet |
+| The default session driver is `database` | `cookie`, which needs no table. The `database` driver is there when you [create its table](session.md#the-database-session-table) |
 | The in-memory session and cache drivers are named `array` | They're named `memory`: `SESSION_DRIVER=memory` and `CACHE_STORE=memory` |
 | Database connections use individual `DB_HOST`, `DB_DATABASE` and credential settings, or `DB_URL` | Each named connection has a SQLx URL or SQLx's typed options; `DB_CONNECTION` and `DATABASE_URL`, not `DB_URL`, configure the default |
 | Connection lookup and query results are dynamically typed | Lookup is driver-neutral and decodes primitive values by default; typed SQLx access is available through `connection_for` or `typed` |
@@ -513,6 +513,7 @@ The [cache](cache.md) keeps Laravel Classic's named stores, `CACHE_STORE`, `CACH
 | CSRF protection is off in tests | It's on: the test client sends requests as the same site, so they pass |
 | `invalidate()` leaves the session without a CSRF token until `regenerateToken()` | It generates a new one |
 | The `cookie` driver keeps the session ID in the session cookie and the data in a second cookie, named by the ID | The session cookie holds both, so cookie sessions can't be shared with a PHP Laravel application; other drivers' session cookies can |
+| The `sessions` table's `payload` is base64 and its `last_activity` an `INTEGER` | The `payload` is the JSON as it is, and `last_activity` is a `BIGINT`, so it lasts past 2038. Payloads are JSON rather than PHP's `serialize`, so a table can't be shared with a PHP Laravel application. `user_id` stays `NULL` until there's authentication |
 
 <a name="differs-middleware"></a>
 ### Middleware and Proxies
