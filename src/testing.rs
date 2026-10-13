@@ -709,7 +709,7 @@ impl TestResponse {
             .routes
             .destination(HandlerId::of(handler), parameters.into_params(), &self.root)
         {
-            Ok(expected) => format!("{}{}", expected.root, expected.path),
+            Ok(expected) => expected.url(),
             Err(error) => panic!("{error}"),
         };
 

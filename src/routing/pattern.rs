@@ -1,6 +1,13 @@
-//! Expand trailing optional segments while retaining the logical route's URI.
+//! Check a route's URI pattern, and expand trailing optional segments while
+//! retaining the logical route's URI.
 
 pub(super) fn paths(uri: &str) -> Result<Vec<String>, String> {
+    // Report other routers' parameter syntax, such as `:id`, which Axum refuses to register...
+    if let Some(segment) = uri.split('/').find(|segment| segment.starts_with([':', '*'])) {
+        return Err(format!(
+            "`{segment}` isn't a parameter: parameters are written in braces, such as `{{id}}` or `{{*path}}`"
+        ));
+    }
     if !uri.contains('?') {
         return Ok(vec![uri.to_owned()]);
     }

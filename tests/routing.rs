@@ -195,6 +195,34 @@ async fn root_route_urls_match_url_to() {
     .await;
 }
 
+#[tokio::test]
+async fn redirects_to_the_root_route_match_their_assertions() {
+    let app = configure(|route| {
+        route.get("/", home);
+        route.post("/logout", || async { Redirect::route(home, ()) });
+        route.get("/first", || async { Redirect::route(home, [("page", 1)]) });
+    })
+    .create();
+    app.post("/logout").await.assert_redirect_to_route(home, ());
+    app.get("/first").await.assert_redirect_to_route(home, [("page", 1)]);
+}
+
+#[tokio::test]
+async fn redirect_routes_fill_in_absolute_destinations() {
+    let app = configure(|route| {
+        route.permanent_redirect("/blog/{*slug}", "https://blog.example.com/{*slug}");
+        route.redirect("/away", "https://example.org/{nothing}");
+    })
+    .create();
+    app.get("/blog/2026/hello%20world")
+        .await
+        .assert_status(301)
+        .assert_header("location", "https://blog.example.com/2026/hello%20world");
+    app.get("/away")
+        .await
+        .assert_redirect_to("https://example.org/{nothing}");
+}
+
 #[derive(Deserialize)]
 struct TenantPage {
     account: String,
@@ -462,6 +490,8 @@ fn malformed_patterns_and_optional_route_conflicts_fail_at_startup() {
         ("/posts/{id?}/edit", "only trailing"),
         ("/posts/post-{id?}", "whole trailing"),
         ("/posts/{*path?}", "whole trailing"),
+        ("/users/:id", "in braces"),
+        ("/files/*", "in braces"),
     ] {
         let error = configure(move |route| {
             route.get(uri, || async {});
@@ -470,6 +500,14 @@ fn malformed_patterns_and_optional_route_conflicts_fail_at_startup() {
         .unwrap_err();
         assert!(error.to_string().contains(message), "{error}");
     }
+    let error = configure(|route| {
+        route.prefix("/:locale").group(|route| {
+            route.fallback(|| async {});
+        });
+    })
+    .try_create()
+    .unwrap_err();
+    assert!(error.to_string().contains("in braces"), "{error}");
     let error = configure(|route| {
         route.get("/posts", || async {});
         route.get("/posts/{page?}", || async {});
@@ -665,6 +703,45 @@ async fn domain_parameters_preserve_supported_path_types_and_programmer_errors()
         .header("host", "acme.example.com")
         .await
         .assert_json(json!([["account", "acme"], ["id", "42"]]));
+}
+
+#[tokio::test]
+async fn params_that_dont_fit_the_route_are_server_errors() {
+    #[derive(Deserialize)]
+    struct Member {
+        member: u64,
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Strict {
+        #[expect(dead_code, reason = "only deserialized")]
+        account: String,
+    }
+    let member = |Params(params): Params<Member>| async move { params.member.to_string() };
+    let app = configure(move |route| {
+        route.get("/members/{id}", member);
+        route.domain("{account}.example.com").group(|route| {
+            route.get("/members/{id}", member);
+            route.get("/strict/{id}", |Params(_): Params<Strict>| async { "strict" });
+        });
+    })
+    .with_config(|config, _| config.app.debug = true)
+    .create();
+    app.get("/members/1")
+        .header("accept", "application/json")
+        .await
+        .assert_server_error()
+        .assert_json(json!({
+            "message": "The route's parameters don't fit the handler's `Params`: missing field `member`"
+        }));
+    app.get("/members/1")
+        .header("host", "acme.example.com")
+        .await
+        .assert_server_error();
+    app.get("/strict/1")
+        .header("host", "acme.example.com")
+        .await
+        .assert_server_error();
 }
 
 #[tokio::test]

@@ -125,6 +125,7 @@ The destination may use the route's parameters, which are filled in from the req
 
 ```rust
 route.permanent_redirect("/posts/{post}", "/articles/{post}");
+route.permanent_redirect("/blog/{*slug}", "https://blog.example.com/{*slug}");
 ```
 
 <a name="route-parameters"></a>
@@ -151,7 +152,7 @@ pub async fn show_comment(Params((post, comment)): Params<(u64, u64)>) -> String
 }
 ```
 
-If a parameter doesn't parse into its type, such as `/users/taylor` for a `u64`, there's no such page, so the request is a `404` before your handler runs, as when a route's `where` constraint doesn't match in PHP Laravel. Laravel Omega's `Params` includes domain parameters and understands optional parameters. Axum's own `Path` reads only path parameters and rejects invalid values with a plain-text `400`.
+If a parameter doesn't parse into its type, such as `/users/taylor` for a `u64`, there's no such page, so the request is a `404` before your handler runs, as when a route's `where` constraint doesn't match in PHP Laravel. A type that doesn't fit the route at all, such as two values for one parameter, or a struct field the route has no parameter for, is a mistake in your code, so it's a `500` that names the problem. Laravel Omega's `Params` includes domain parameters and understands optional parameters. Axum's own `Path` reads only path parameters and rejects invalid values with a plain-text `400`.
 
 A wildcard parameter, written `{*path}`, captures the rest of the URI, slashes and all:
 

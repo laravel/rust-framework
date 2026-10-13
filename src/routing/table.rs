@@ -332,18 +332,26 @@ pub(crate) fn fill(uri: &str, params: Params) -> std::result::Result<String, &st
 }
 
 /// A redirect route's destination, with the request's route parameters
-/// filled in where it names them:
-/// `/old/{id}` to `/new/{id}`. Destinations with a scheme are left as they
-/// are.
+/// filled in where its path names them: `/old/{id}` to `/new/{id}`, or to
+/// `https://example.com/new/{id}`.
 pub(crate) fn redirect_destination(destination: &str, params: &[(String, String)]) -> String {
-    if destination.contains("://") || !destination.contains('{') {
+    if !destination.contains('{') {
         return destination.to_owned();
     }
+
+    // Keep an absolute destination's scheme and host as they are...
+    let path_start = destination.find("://").map_or(0, |scheme| {
+        let authority = scheme + "://".len();
+        destination[authority..]
+            .find('/')
+            .map_or(destination.len(), |slash| authority + slash)
+    });
+    let (origin, path) = destination.split_at(path_start);
 
     let named: Vec<(String, String)> = params
         .iter()
         .filter(|(name, _)| {
-            destination.split('/').any(|segment| {
+            path.split('/').any(|segment| {
                 Segment::parse(segment)
                     .parameter
                     .is_some_and(|parameter| parameter.trim_start_matches('*').trim_end_matches('?') == name)
@@ -352,14 +360,12 @@ pub(crate) fn redirect_destination(destination: &str, params: &[(String, String)
         .cloned()
         .collect();
 
-    fill(
-        destination,
-        Params {
-            positional: Vec::new(),
-            named,
-        },
-    )
-    .unwrap_or_else(|_| destination.to_owned())
+    let params = Params {
+        positional: Vec::new(),
+        named,
+    };
+
+    fill(path, params).map_or_else(|_| destination.to_owned(), |path| format!("{origin}{path}"))
 }
 
 /// A segment of a route's URI, in the router's syntax: static text, with
