@@ -268,6 +268,8 @@ The component receives the error's `status` and `message` as props, along with y
 
 If a handler panics, the panic is caught and rendered as a `500` like any other failure, where the handler's errors are, so your middleware, and the error pages they set up (such as [Inertia's](inertia.md#error-pages)), see it as a response. It's [logged](logging.md#errors-and-panics) with the file and line it happened at, and your application carries on serving other requests.
 
+A response that [streams](responses.md#streamed-responses) is read after its status has been sent, so a panic while it's read can't become an error page: it's reported the same way, and the response ends abruptly, so the client can tell it was cut short.
+
 <a name="customizing-the-error-handler"></a>
 ## Customizing the Error Handler
 

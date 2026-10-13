@@ -1,5 +1,6 @@
 //! Response bodies read in their request's context.
 
+use std::panic::{self, AssertUnwindSafe};
 use std::pin::Pin;
 use std::task::{self, Poll};
 
@@ -17,8 +18,10 @@ use super::Context;
 /// Reading it here keeps helpers such as `view()` and `url()` working while
 /// it streams, and tags what it logs with the request.
 ///
-/// It also stops when the server cuts off requests at the end of its grace
-/// period, failing the response so the connection closes.
+/// A body that panics is reported, and fails the response, as its status
+/// has already been sent. It also stops when the server cuts off requests
+/// at the end of its grace period, failing the response so the connection
+/// closes.
 pub(crate) struct InContext {
     body: Body,
     context: Context,
@@ -49,9 +52,17 @@ impl HttpBody for InContext {
 
         let frame = {
             let _entered = this.span.enter();
-            this.context
-                .clone()
-                .sync_scope(|| Pin::new(&mut this.body).poll_frame(cx))
+            this.context.clone().sync_scope(|| {
+                let polled = panic::catch_unwind(AssertUnwindSafe(|| Pin::new(&mut this.body).poll_frame(cx)));
+
+                polled.unwrap_or_else(|panicked| {
+                    // A body that panicked can't be read again, so the response ends here...
+                    this.body = Body::empty();
+                    this.context.report(crate::exceptions::panic::into_error(&*panicked));
+
+                    Poll::Ready(Some(Err(axum::Error::new("the response's body panicked"))))
+                })
+            })
         };
 
         // Cut off only pending bodies so ready responses, including shutdown errors, can still be sent...
@@ -124,6 +135,13 @@ mod tests {
                     route.get("/slow-body", || async {
                         Body::from_stream(futures_util::stream::pending::<Result<Bytes, std::io::Error>>())
                     });
+                    route.get("/panicking-body", || async {
+                        let chunks = futures_util::stream::iter([false, true]);
+                        crate::http::Streamed::new(futures_util::StreamExt::map(chunks, |fail| {
+                            assert!(!fail, "the stream broke");
+                            "partial"
+                        }))
+                    });
                 });
             })
             .create()
@@ -147,6 +165,27 @@ mod tests {
 
         let empty = tower::ServiceExt::oneshot(router, request("/api/empty")).await.unwrap();
         assert!(empty.body().is_end_stream());
+    }
+
+    #[tokio::test]
+    async fn a_body_that_panics_is_reported_and_fails() {
+        let reports = crate::exceptions::RecordReports::default();
+        let mut request = http::Request::get("/api/panicking-body")
+            .header("host", "localhost")
+            .body(Body::empty())
+            .unwrap();
+        request.extensions_mut().insert(reports.clone());
+
+        // Straight to the router: the test client fails on a broken body...
+        let response = tower::ServiceExt::oneshot(app().into_router(), request).await.unwrap();
+        let body = http_body_util::BodyExt::collect(response.into_body()).await;
+
+        assert!(body.is_err(), "the client can tell the response was cut short");
+        let reports = reports.0.lock().unwrap();
+        assert_eq!(reports.len(), 1, "{reports:?}");
+        let message = reports[0].to_string();
+        assert!(message.starts_with("Panic at src/context/body.rs:"), "{message}");
+        assert!(message.ends_with(": the stream broke"), "{message}");
     }
 
     #[tokio::test]

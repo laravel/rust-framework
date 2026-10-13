@@ -297,7 +297,7 @@ A stream is the async version of an iterator: its values arrive over time, and e
 
 Laravel Omega's built-in middleware pass streams through without buffering, including the `web` group's sessions, cookies and Inertia. Custom middleware and proxies may have their own buffering behavior.
 
-A stream is read after its handler has returned, still in the request's context, so helpers such as `view()` and `url()` work inside it, and what it logs is tagged with the request.
+A stream is read after its handler has returned, still in the request's context, so helpers such as `view()` and `url()` work inside it, and what it logs is tagged with the request. A stream that panics is [reported](errors.md#panics), and ends the response abruptly, like a failing producer.
 
 <a name="streamed-json-responses"></a>
 ### Streamed JSON Responses
