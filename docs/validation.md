@@ -675,7 +675,7 @@ struct NewArticle {
 }
 ```
 
-A custom rule is a Rust expression: a unit struct such as `Slug`, a package path such as `my_package::Slug`, or a configured value such as `my_package::Slug::new().max_length(50)`. There is no registration step or `custom =` prefix. Manual builders wrap a rule with `Rule::custom(Slug)`.
+A custom rule is a Rust expression: a unit struct such as `Slug`, a package path such as `my_package::Slug`, or a configured value such as `my_package::Slug::new().max_length(50)`. There is no registration step or `custom =` prefix. Manual builders wrap a rule with `Rule::custom(Slug)`. A bare lowercase name is never a custom rule: a misspelling such as `requird` fails to compile with a suggestion, and malformed built-in arguments name the expected syntax, such as `max_length = 10`.
 
 `Field` provides `name`, the full submitted path; `value`, the submitted value or `None` if absent; `input`, the complete normalized input; and `scope`, the current object's path. Use `field.get("other")` to look up another field within that object. In a typed list, `name` might be `items.7.slug`; `input` still contains the full request. Rules return `Ok(())` or `Err(RuleError::invalid(message))`, which adds a literal message for that field. Custom rules must implement `Send + Sync`, own their configuration, and return a `Send` future. Write `async fn validate` even for rules that return immediately.
 

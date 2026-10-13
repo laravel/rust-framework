@@ -95,6 +95,11 @@ pub use laravel_omega_macros::Validate;
 ///
 /// Implement this directly for dynamic rules or field paths, or derive it.
 /// The rules inspect submitted values, never deserializer placeholders.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` doesn't declare validation rules",
+    label = "`{Self}` doesn't implement `Validate`",
+    note = "derive it with `#[derive(Deserialize, Validate)]`; scalar fields and lists use rules such as `#[validate(required)]` or `#[validate(each(required))]` instead of a bare `#[validate]`"
+)]
 pub trait Validate {
     /// The input's rules, in declaration order.
     fn rules() -> Rules;
@@ -198,6 +203,11 @@ impl<'a> Field<'a> {
 ///     slug: String,
 /// }
 /// ```
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` isn't a validation rule",
+    label = "`{Self}` doesn't implement `ValidationRule`",
+    note = "custom rules implement `laravel::validation::ValidationRule`"
+)]
 pub trait ValidationRule: Send + Sync {
     /// Check a submitted value.
     ///
