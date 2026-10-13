@@ -81,7 +81,7 @@ async fn share(&self, request: &Request) -> laravel::Result<Props> {
 }
 ```
 
-When `share` fails, the request fails with it, and the error renders as the plain error page rather than your [error page](#error-pages), since that page would share the same props.
+When `share` fails, the request fails with it. The error renders as errors outside Inertia do, with your [error views](errors.md#error-pages) or the built-in page, rather than as your Inertia [error page](#error-pages), since that page would share the same props. JSON requests still get JSON, and failures still get the debug page in debug mode.
 
 <a name="rendering-pages"></a>
 ## Rendering Pages

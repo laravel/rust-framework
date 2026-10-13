@@ -143,9 +143,10 @@ pub trait Middleware: Send + Sync + 'static {
     ///
     /// # Errors
     ///
-    /// A failure fails the request, which renders the plain error page
-    /// rather than [`error_page`](Self::error_page), since that page would
-    /// share the same props.
+    /// A failure fails the request. It renders as errors outside Inertia do,
+    /// with the application's error views or the built-in page, rather than
+    /// as [`error_page`](Self::error_page), since that page would share the
+    /// same props.
     fn share(&self, request: &Request) -> impl Future<Output = Result<Props>> + Send {
         let _ = request;
         async { Ok(Props::new()) }
@@ -163,7 +164,8 @@ pub trait Middleware: Send + Sync + 'static {
 
     /// The page component that renders errors, such as `Error`, with
     /// `status` and `message` props and the shared props. `None`, the
-    /// default, renders a plain error page instead. Requests that expect
+    /// default, renders errors as outside Inertia: with the application's
+    /// error views, or the built-in page. Requests that expect
     /// JSON still get JSON, and server errors in debug mode still get the
     /// debug page.
     fn error_page(&self) -> Option<&str> {
