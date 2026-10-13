@@ -195,6 +195,17 @@ async fn queries_and_forms_encode_pairs_structs_and_maps() {
             matches!(&error, Error::Invalid(message) if message.contains("`filter` holds a list or an object")),
             "{error}"
         );
+
+        client::get(url)
+            .query([("name", "Taylor")])
+            .query([("page", 2)])
+            .await
+            .unwrap();
+        assert_eq!(
+            http.sent().last().map(|request| request.url().to_owned()).as_deref(),
+            Some("https://example.com/search?existing=1&name=Taylor&page=2"),
+            "each call adds to the parameters"
+        );
     })
     .await;
 }

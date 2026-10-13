@@ -192,7 +192,8 @@ impl PendingRequest {
     }
 
     /// Add query parameters, after any already in the URL: pairs, a struct or a map, whose
-    /// values are text, numbers or booleans. `None` values are left out.
+    /// values are text, numbers or booleans. `None` values are left out. Each call adds to the
+    /// parameters, so pairs of different value types can be given in separate calls.
     ///
     /// ```no_run
     /// # async fn example() -> laravel::Result<()> {
@@ -205,6 +206,7 @@ impl PendingRequest {
     ///
     /// laravel::http::client::get("https://example.com/users")
     ///     .query([("name", "Taylor"), ("role", "admin")])
+    ///     .query([("page", 2)])
     ///     .await?;
     ///
     /// laravel::http::client::get("https://example.com/search")

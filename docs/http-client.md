@@ -97,7 +97,16 @@ client::get("https://example.com/users")
     .await?;
 ```
 
-A list's values all share one type, so mixing text and numbers, such as `("page", 2)` next to `("name", "Taylor")`, won't compile. For parameters like these, or ones that are sometimes left out, derive `Serialize` on a struct. Its fields become the parameters, and `None` fields are skipped:
+Values may be text, numbers or booleans, but a Rust list's items all share one type, so `("page", 2)` can't sit next to `("name", "Taylor")`. Since each call adds to the parameters, the quickest fix is to call `query` again:
+
+```rust
+client::get("https://example.com/users")
+    .query([("name", "Taylor"), ("role", "admin")])
+    .query([("page", 2)])
+    .await?;
+```
+
+For parameters you build in several places, or ones that are sometimes left out, derive `Serialize` on a struct. Its fields become the parameters, and `None` fields are skipped:
 
 ```rust
 #[derive(Serialize)]
@@ -112,7 +121,7 @@ client::get("https://example.com/search")
     .await?;
 ```
 
-A map works too, for parameters only known at runtime. Values may be text, numbers or booleans. A list or object nested inside a value can't be encoded, so the request returns an `Error::Invalid` naming the key.
+A map works too, for parameters only known at runtime. A list or object nested inside a value can't be encoded, so the request returns an `Error::Invalid` naming the key.
 
 To send a form instead, use `form`, which takes the same pairs, structs and maps. For a raw body of any content type, use `body`:
 
