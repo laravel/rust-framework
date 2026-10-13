@@ -23,7 +23,10 @@ pub trait Backend: Database + Sync + private::Sealed {
         statements: &'c [sqlx::SqlStr],
     ) -> futures_util::future::BoxFuture<'c, sqlx::Result<()>>;
     #[doc(hidden)]
-    fn accepts(url: &str) -> bool;
+    fn accepts(url: &str) -> bool {
+        url.split_once(':')
+            .is_some_and(|(scheme, _)| Self::URL_SCHEMES.contains(&scheme))
+    }
     #[doc(hidden)]
     fn options(
         config: &ConnectionConfig,
@@ -79,9 +82,6 @@ impl private::Sealed for sqlx::Postgres {}
 impl Backend for sqlx::Postgres {
     connection_methods!();
 
-    fn accepts(url: &str) -> bool {
-        url.starts_with("postgres://") || url.starts_with("postgresql://")
-    }
     fn options(config: &ConnectionConfig, _: &Path, host: Option<&str>) -> Result<sqlx::postgres::PgConnectOptions> {
         let options = match &config.native_options {
             Some(NativeOptions::Postgres(options)) => options.clone(),
@@ -120,9 +120,6 @@ impl Backend for sqlx::MySql {
 
     connection_methods!();
 
-    fn accepts(url: &str) -> bool {
-        url.starts_with("mysql://")
-    }
     fn options(config: &ConnectionConfig, _: &Path, host: Option<&str>) -> Result<sqlx::mysql::MySqlConnectOptions> {
         let options = match &config.native_options {
             Some(NativeOptions::MySql(options)) => options.clone(),
@@ -166,9 +163,6 @@ impl private::Sealed for sqlx::Sqlite {}
 impl Backend for sqlx::Sqlite {
     connection_methods!();
 
-    fn accepts(url: &str) -> bool {
-        url.starts_with("sqlite:")
-    }
     fn options(
         config: &ConnectionConfig,
         base_path: &Path,

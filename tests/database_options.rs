@@ -125,3 +125,25 @@ fn mysql_native_options_inherit_everything_except_host() -> laravel::Result<()> 
     assert!(!format!("{config:?}").contains("secret"));
     Ok(())
 }
+
+#[cfg(feature = "database-mysql")]
+#[tokio::test]
+async fn every_sqlx_url_scheme_selects_its_driver() -> laravel::Result<()> {
+    use laravel::Application;
+    use laravel::config::Env;
+    use laravel::db::{self, Driver, sqlx::MySql};
+
+    let app = Application::configure()
+        .with_env(Env::from_iter([
+            ("DB_CONNECTION", "primary"),
+            ("DATABASE_URL", "mariadb://app:secret@127.0.0.1:1/app"),
+        ]))
+        .create();
+
+    app.scope(async {
+        assert_eq!(db::connection()?.driver(), Driver::MySql);
+        assert_eq!(db::connection_for::<MySql>()?.pool().await?.size(), 0);
+        Ok(())
+    })
+    .await
+}

@@ -12,6 +12,8 @@ laravel-omega = { path = "../omega-framework" }
 
 The database features require Rust 1.94 or later. Applications disabling default features can enable any of `database-sqlite`, `database-postgres`, or `database-mysql`. SQLx is re-exported as `laravel::db::sqlx`.
 
+A connection URL's scheme selects its driver, using the schemes SQLx accepts: `sqlite:`, `postgres://` or `postgresql://`, and `mysql://` or `mariadb://`.
+
 ## Configuration
 
 `config.database.default` is a connection **name**, not a driver. Define any number of names, including multiple connections using the same driver:
