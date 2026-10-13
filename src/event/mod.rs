@@ -37,7 +37,7 @@ use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 
 use crate::Result;
-use crate::container::{self, Inject};
+use crate::container::{self, Inject, Services};
 use crate::context::Context;
 
 /// Mark an async function as an event listener.
@@ -232,6 +232,11 @@ impl Dispatcher {
         self
     }
 
+    /// The application's dispatcher, which every application registers.
+    fn of(services: &Services) -> Inject<Self> {
+        container::inject(services).expect("the application registers its dispatcher")
+    }
+
     /// Whether dispatching `E` would reach a listener or an active fake.
     fn observes<E: 'static>(&self) -> bool {
         self.listeners.contains_key(&TypeId::of::<E>()) || self.fakes.records::<E>()
@@ -295,7 +300,7 @@ impl fmt::Debug for Dispatcher {
 /// # Panics
 ///
 /// Panics outside a request, command or [`Application::scope`](crate::Application::scope),
-/// naming this helper, or if the application's dispatcher was removed.
+/// or while the application boots, naming this helper.
 ///
 /// ```no_run
 /// async fn place_order() -> laravel::Result<()> {
@@ -315,10 +320,13 @@ pub fn dispatch<E: Send + Sync + 'static>(event: E) -> impl Future<Output = Resu
              or in `Application::scope` (called at {caller})"
             )
         });
-        let dispatcher = context
-            .services()
-            .and_then(container::inject::<Dispatcher>)
-            .unwrap_or_else(|| panic!("{} (called at {caller})", container::missing::<Dispatcher>()));
+        let Some(services) = context.services() else {
+            panic!(
+                "{} (called at {caller})",
+                container::booting("laravel::event::dispatch()")
+            )
+        };
+        let dispatcher = Dispatcher::of(services);
         #[cfg(feature = "database")]
         if waits_for_commit::<E>() {
             return crate::db::after_commit(move || async move { dispatcher.run(event).await }).await;
@@ -331,16 +339,14 @@ pub fn dispatch<E: Send + Sync + 'static>(event: E) -> impl Future<Output = Resu
 /// Whether dispatching `E` here would reach a listener or an active fake. False outside the application.
 pub(crate) fn observed<E: 'static>() -> bool {
     Context::current()
-        .and_then(|context| context.services().and_then(container::inject::<Dispatcher>))
+        .and_then(|context| context.services().map(Dispatcher::of))
         .is_some_and(|dispatcher| dispatcher.observes::<E>())
 }
 
 /// Dispatch an event built only when a listener or fake would receive it, for the framework's
 /// frequent events. Does nothing outside the application.
 pub(crate) async fn dispatch_observed<E: Send + Sync + 'static>(event: impl FnOnce() -> E) -> Result<()> {
-    let Some(dispatcher) =
-        Context::current().and_then(|context| context.services().and_then(container::inject::<Dispatcher>))
-    else {
+    let Some(dispatcher) = Context::current().and_then(|context| context.services().map(Dispatcher::of)) else {
         return Ok(());
     };
     if !dispatcher.observes::<E>() {
@@ -366,7 +372,8 @@ pub(crate) async fn dispatch_observed<E: Send + Sync + 'static>(event: impl FnOn
 ///
 /// # Panics
 ///
-/// Panics outside a request, command or [`Application::scope`](crate::Application::scope).
+/// Panics outside a request, command or [`Application::scope`](crate::Application::scope),
+/// or while the application boots.
 ///
 /// ```no_run
 /// async fn place_order() -> laravel::Result<()> {
@@ -377,25 +384,23 @@ pub(crate) async fn dispatch_observed<E: Send + Sync + 'static>(event: impl FnOn
 /// ```
 #[track_caller]
 pub fn dispatch_background<E: Send + Sync + 'static>(event: E) -> Result<()> {
-    let context = Context::expect("laravel::event::dispatch_background()");
+    const HELPER: &str = "laravel::event::dispatch_background()";
+    let context = Context::expect(HELPER);
+    let dispatcher = Dispatcher::of(container::booted(&context, HELPER));
     #[cfg(feature = "database")]
     if waits_for_commit::<E>()
         && let Some(frame) = crate::db::callbacks::current()
     {
         let context = context.without_database_transaction();
-        return crate::db::callbacks::defer_sync(frame, move || spawn(context, event));
+        return crate::db::callbacks::defer_sync(frame, move || spawn(context, dispatcher, event));
     }
 
-    spawn(context, event)
+    spawn(context, dispatcher, event)
 }
 
 /// Admit and spawn a background dispatch, or record it with the active fake.
-fn spawn<E: Send + Sync + 'static>(context: Context, event: E) -> Result<()> {
+fn spawn<E: Send + Sync + 'static>(context: Context, dispatcher: Inject<Dispatcher>, event: E) -> Result<()> {
     let (runtime, work) = admit(&context)?;
-    let dispatcher = context
-        .services()
-        .and_then(container::inject::<Dispatcher>)
-        .unwrap_or_else(|| panic!("{}", container::missing::<Dispatcher>()));
     let event: Payload = match dispatcher.fakes.intercept(event) {
         Ok(()) => return Ok(()),
         Err(event) => Arc::new(event),

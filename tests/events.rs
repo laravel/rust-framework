@@ -444,6 +444,30 @@ async fn missing_context_names_the_helper() {
 }
 
 #[tokio::test]
+async fn dispatching_while_booting_names_the_helper() {
+    struct Warmed;
+    let factory = configure()
+        .with_services(|services| {
+            services.singleton(|_| async {
+                event::dispatch(Empty).await?;
+                Ok(Warmed)
+            });
+        })
+        .create();
+    let hook = configure().booted(|_| event::dispatch_background(Empty)).create();
+
+    for (app, helper) in [(factory, "dispatch"), (hook, "dispatch_background")] {
+        let error = app.boot().await.unwrap_err().to_string();
+        assert!(
+            error.contains(&format!(
+                "`laravel::event::{helper}()` can't be used while the application boots"
+            )),
+            "{error}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn background_dispatch_returns_before_listeners_and_keeps_request_context() {
     struct Gate {
         entered: Notify,

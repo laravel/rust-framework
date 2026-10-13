@@ -17,7 +17,7 @@ use crate::context::Context;
 ///
 /// # Panics
 ///
-/// Panics outside an application context, or if its dispatcher was removed.
+/// Panics outside an application context, or while the application boots.
 ///
 /// ```
 /// use laravel::{Application, event};
@@ -34,11 +34,9 @@ use crate::context::Context;
 /// ```
 #[track_caller]
 pub fn fake() -> EventFake {
-    let context = Context::expect("laravel::event::fake()");
-    let dispatcher = context
-        .services()
-        .and_then(container::inject::<Dispatcher>)
-        .unwrap_or_else(|| panic!("{}", container::missing::<Dispatcher>()));
+    const HELPER: &str = "laravel::event::fake()";
+    let context = Context::expect(HELPER);
+    let dispatcher = Dispatcher::of(container::booted(&context, HELPER));
     let recording = Arc::new(Recording::default());
     dispatcher
         .fakes

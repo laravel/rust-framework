@@ -490,7 +490,7 @@ async fn trait_bindings_use_application_overrides_and_share_the_concrete_singlet
 }
 
 #[tokio::test]
-async fn shared_trait_instances_are_injected_into_commands_and_tagged_listeners() {
+async fn shared_trait_instances_are_injected_into_commands_listeners_and_scheduled_callbacks() {
     use laravel::console::{Console, clap};
     use laravel::event::{self, Event};
     use laravel::testing::MakesConsoleRequests;
@@ -528,6 +528,13 @@ async fn shared_trait_instances_are_injected_into_commands_and_tagged_listeners(
         .with_events(|events, _| {
             events.listen(advance);
         })
+        .with_schedule(|schedule, _| {
+            schedule
+                .call(|store: Inject<dyn SequenceStore>| async move {
+                    store.next();
+                })
+                .name("sequence:advance");
+        })
         .create();
 
     app.command("sequence:next")
@@ -535,11 +542,12 @@ async fn shared_trait_instances_are_injected_into_commands_and_tagged_listeners(
         .assert_successful()
         .assert_output_contains("0");
     app.scope(event::dispatch(Advanced)).await.unwrap();
+    app.command("schedule:run").await.assert_successful();
     app.command("sequence:next")
         .await
         .assert_successful()
-        .assert_output_contains("2");
-    assert_eq!(store.next(), 3);
+        .assert_output_contains("3");
+    assert_eq!(store.next(), 4);
     let resolved = app.resolve::<Arc<AtomicSequence>>().await;
     assert!(Arc::ptr_eq(&store, &resolved));
     assert_eq!(app.resolve::<Box<dyn SequenceStore>>().await.next(), 100);
@@ -875,7 +883,14 @@ async fn panicking_factories_fail_the_boot_every_time() {
 
     for _ in 0..2 {
         let error = app.boot().await.unwrap_err().to_string();
-        assert!(error.contains("Booting panicked: no connection"), "{error}");
+        assert!(
+            error.starts_with(
+                "Building `integration::container::Pool`, registered by `integration::container::Panics`, failed: \
+                 Panic at tests/container.rs:"
+            ),
+            "{error}"
+        );
+        assert!(error.ends_with(": no connection"), "{error}");
     }
 }
 
@@ -1045,6 +1060,95 @@ async fn dependent_factory_failures_keep_startup_and_anyhow_context() {
             "Connecting to the primary database",
         )
     );
+}
+
+#[tokio::test]
+async fn a_failed_service_gives_its_error_to_everything_that_resolves_it() {
+    use std::io;
+
+    // The pool treats the database as optional, so the database's failure surfaces when it's built itself...
+    let optional = Application::configure()
+        .with_env(Env::default())
+        .with_services(|services| {
+            services.singleton(|resolver| async move {
+                let _ = resolver.resolve::<Database>().await;
+                Ok(Pool)
+            });
+            services.singleton(|_| async { Err::<Database, _>(io::Error::other("connection refused").into()) });
+        })
+        .create();
+
+    // The notifier starts building the pool, so exports wait for it, then see it fail...
+    let started = Arc::new(tokio::sync::Notify::new());
+    let concurrent = Application::configure()
+        .with_env(Env::default())
+        .with_services(move |services| {
+            services.singleton(|resolver| async move {
+                let (exports, notifier) = tokio::join!(resolver.resolve::<Exports>(), resolver.resolve::<Notifier>());
+                exports?;
+                notifier?;
+                Ok(Dashboard)
+            });
+            services.singleton({
+                let started = Arc::clone(&started);
+                move |resolver| async move {
+                    started.notified().await;
+                    resolver.resolve::<Pool>().await?;
+                    Ok(Exports)
+                }
+            });
+            services.singleton(|resolver| async move {
+                resolver.resolve::<Pool>().await?;
+                Ok(Notifier)
+            });
+            services.singleton(move |_| async move {
+                started.notify_one();
+                tokio::task::yield_now().await;
+                Err::<Pool, _>(io::Error::other("connection refused").into())
+            });
+        })
+        .create();
+
+    for app in [optional, concurrent] {
+        let error = tokio::time::timeout(std::time::Duration::from_secs(5), app.boot())
+            .await
+            .expect("the boot finishes")
+            .unwrap_err();
+        assert!(error.is::<io::Error>(), "{error}");
+        assert!(error.to_string().ends_with("failed: connection refused"), "{error}");
+    }
+}
+
+#[tokio::test]
+async fn resolving_from_the_context_while_booting_points_to_the_boot_container() {
+    let factory = Application::configure()
+        .with_env(Env::default())
+        .with_services(|services| {
+            services.instance(Reports);
+            services.singleton(|_| async {
+                laravel::resolve::<Reports>();
+                Ok(Pool)
+            });
+        })
+        .create();
+    let hook = Application::configure()
+        .with_env(Env::default())
+        .with_services(|services| {
+            services.instance(Reports);
+        })
+        .booted(|_| {
+            laravel::resolve::<Reports>();
+        })
+        .create();
+
+    for app in [factory, hook] {
+        let error = app.boot().await.unwrap_err().to_string();
+        assert!(
+            error.contains("Panic at tests/container.rs:")
+                && error.contains(": `laravel::resolve()` can't be used while the application boots"),
+            "{error}"
+        );
+    }
 }
 
 #[tokio::test]

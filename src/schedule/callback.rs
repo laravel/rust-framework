@@ -60,7 +60,7 @@ pub trait Dependency: sealed::Dependency + Sized + Send + 'static {
     fn resolve(callback: &str) -> Result<Self>;
 }
 
-impl<T: Send + Sync + 'static> Dependency for Inject<T> {
+impl<T: ?Sized + Send + Sync + 'static> Dependency for Inject<T> {
     fn resolve(callback: &str) -> Result<Self> {
         Context::expect("scheduled callback injection")
             .services()
@@ -82,7 +82,7 @@ mod sealed {
     impl Filter for bool {}
     impl Filter for crate::Result<bool> {}
     pub trait Dependency {}
-    impl<T: Send + Sync + 'static> Dependency for crate::container::Inject<T> {}
+    impl<T: ?Sized + Send + Sync + 'static> Dependency for crate::container::Inject<T> {}
 }
 
 macro_rules! callback {

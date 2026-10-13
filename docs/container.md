@@ -80,7 +80,7 @@ app.singleton(|app| async move {
 });
 ```
 
-The factory returns a `laravel::Result`, so any error converts with `?`, and a failure stops the application from booting, with the service's name.
+The factory returns a `laravel::Result`, so any error converts with `?`, and a failure stops the application from booting, with the service's name. A panicking factory stops it the same way, with the file and line it panicked at.
 
 Booting builds every service, even for a request or command that never uses one. So for services that connect to something, prefer a client that connects on first use, such as sqlx's `PgPoolOptions::connect_lazy`, as PHP Laravel's database connections do. Then commands that never query never connect, and the application can start while the database is still coming up.
 
@@ -166,7 +166,7 @@ app.instance_as(Arc::new(MemoryCache::new()) as Arc<dyn CacheStore>);
 
 The existing value registrations keep their behavior: `instance(arc)` registers the value's type, `Arc<T>`. Use the `_as` methods when the handle's target `T` should be the key. Existing boxed-trait registrations remain valid, but their consumers must still request the matching boxed type.
 
-Trait contracts work throughout the container: factory and boot resolution, `Application::resolve`, `laravel::resolve`, HTTP handlers, console commands and event listeners. Cloning `Inject<dyn Trait>` shares the same service; the trait need not implement `Clone` or `Debug`.
+Trait contracts work throughout the container: factory and boot resolution, `Application::resolve`, `laravel::resolve`, HTTP handlers, console commands, event listeners and scheduled tasks. Cloning `Inject<dyn Trait>` shares the same service; the trait need not implement `Clone` or `Debug`.
 
 The trait must support dynamic dispatch and its object must be `Send + Sync + 'static`. Methods called through the trait object cannot have generic type parameters. Native `async fn` methods also need an adapter to support dynamic dispatch, as shown below. Trait bindings use the same eager construction, dependency-cycle detection and error handling as concrete services.
 
@@ -338,7 +338,7 @@ impl Middleware for SignResponses {
 }
 ```
 
-It works anywhere the application is running: while it handles a request, and in [`Application::scope`](context.md#working-outside-a-request).
+It works anywhere the application is running: while it handles a request, and in [`Application::scope`](context.md#working-outside-a-request). Factories and boot hooks run while the application boots, before it's ready, so they resolve services from the `Resolver` or `Container` they're given. There, `laravel::resolve` panics and says so, as do helpers built on it, such as `laravel::db::connection`.
 
 <a name="outside-the-application"></a>
 ### Outside the Application
@@ -441,7 +441,7 @@ The container tells you exactly what's wrong, and where. When the application bo
 
 - **A service is missing.** "There's no `Database` service, which `Mailer` needs: register it with `app.singleton(..)` or `app.instance(..)`."
 - **Services depend on each other in a cycle.** "`A` depends on itself: A → B → A."
-- **A factory fails**, naming the service and the provider that registered it, or your application.
+- **A factory fails or panics**, naming the service and the provider that registered it, or your application. A panic also says where it happened.
 - **A provider's `boot` or your application's `booted` fails**, naming the provider or your application.
 
-Boot failures retain the original error's type, causes and source location, alongside the service or provider context. Typed exception reporters still receive the underlying error, and repeated boot attempts return the same failure without rebuilding services. Startup failures remain server errors, even if the underlying error carries a client status.
+Boot failures retain the original error's type, causes and source location, alongside the service or provider context. Typed exception reporters still receive the underlying error. A service is built at most once: every factory that resolves a failed service receives its original error, and repeated boot attempts return the same failure without rebuilding services. Startup failures remain server errors, even if the underlying error carries a client status.

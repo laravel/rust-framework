@@ -21,10 +21,12 @@ use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
 use std::ops::Deref;
+use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::extract::FromRequestParts;
+use futures_util::FutureExt;
 use http::StatusCode;
 use http::request::Parts;
 use tokio::sync::OnceCell;
@@ -34,7 +36,7 @@ use crate::console::Commands;
 use crate::context::Context;
 use crate::error::{Error, Result};
 use crate::event::Dispatcher;
-use crate::exceptions::Exceptions;
+use crate::exceptions::{Exceptions, panic};
 use crate::foundation::{LogLayers, Routing};
 use crate::http::MiddlewareConfig;
 use crate::schedule::Schedule;
@@ -357,14 +359,15 @@ impl fmt::Debug for Registrar {
     }
 }
 
-/// A service being built: its value once built, and until then, how to build it.
+/// A service being built: how to build it, and then how building it went.
 struct Slot {
     type_id: TypeId,
     name: &'static str,
     provider: Option<&'static str>,
     source: Mutex<Option<Source>>,
-    /// Concurrent requests for the service wait for the one building it.
-    value: OnceCell<Shared>,
+    /// Concurrent requests for the service wait for the one building it, and
+    /// every request receives the same service, or the same failure.
+    built: OnceCell<Result<Shared>>,
 }
 
 struct Building {
@@ -404,7 +407,7 @@ impl Resolver {
                 name: binding.name,
                 provider: binding.provider,
                 source: Mutex::new(Some(binding.source)),
-                value: OnceCell::new(),
+                built: OnceCell::new(),
             })
             .collect();
 
@@ -436,12 +439,10 @@ impl Resolver {
             return Err(self.missing_service(type_name::<T>()));
         };
 
-        self.build(index).await?;
-
-        self.building.slots[index]
-            .value
-            .get()
-            .and_then(|value| value.downcast_ref::<Arc<T>>().cloned())
+        self.build(index)
+            .await?
+            .downcast_ref::<Arc<T>>()
+            .cloned()
             .ok_or_else(|| self.missing_service(type_name::<T>()))
     }
 
@@ -459,8 +460,8 @@ impl Resolver {
             .slots
             .into_iter()
             .map(|slot| {
-                let value = slot.value.into_inner().expect("every service was built");
-                (slot.type_id, slot.name, value)
+                let value = slot.built.into_inner().and_then(Result::ok);
+                (slot.type_id, slot.name, value.expect("every service was built"))
             })
             .collect();
 
@@ -470,11 +471,12 @@ impl Resolver {
         })
     }
 
-    async fn build(&self, index: usize) -> Result<()> {
+    /// Build a service once, or wait for it to be built, then share how it went.
+    async fn build(&self, index: usize) -> Result<&Shared> {
         let slot = &self.building.slots[index];
 
-        if slot.value.initialized() {
-            return Ok(());
+        if let Some(built) = slot.built.get() {
+            return built.as_ref().map_err(Clone::clone);
         }
 
         let _waiting = match self.dependent {
@@ -482,9 +484,9 @@ impl Resolver {
             None => None,
         };
 
-        slot.value.get_or_try_init(|| self.construct(index)).await?;
+        let built = slot.built.get_or_init(|| self.construct(index)).await;
 
-        Ok(())
+        built.as_ref().map_err(Clone::clone)
     }
 
     /// Note that a service's factory waits for another service, unless
@@ -514,40 +516,42 @@ impl Resolver {
         })
     }
 
-    fn construct(&self, index: usize) -> BoxFuture<'_, Result<Shared>> {
-        Box::pin(async move {
-            let slot = &self.building.slots[index];
-            let registered_by = match slot.provider {
-                Some(provider) => format!("`{provider}`"),
-                None => "the application".to_owned(),
-            };
+    async fn construct(&self, index: usize) -> Result<Shared> {
+        let slot = &self.building.slots[index];
+        let registered_by = match slot.provider {
+            Some(provider) => format!("`{provider}`"),
+            None => "the application".to_owned(),
+        };
 
-            // A missing source means an earlier construction attempt failed or was cancelled...
-            let source = slot.source.lock().unwrap_or_else(PoisonError::into_inner).take();
-            let Some(source) = source else {
+        // Only a construction that never finished leaves the source taken and the outcome unset...
+        let source = slot.source.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let factory = match source {
+            Some(Source::Instance(value)) => return Ok(value),
+            Some(Source::Factory(factory)) => factory,
+            None => {
                 return Err(boot_error(format!(
-                    "Building `{}`, registered by {registered_by}, failed earlier",
+                    "Building `{}`, registered by {registered_by}, was cancelled: a factory stopped waiting for it",
                     slot.name
                 )));
-            };
-
-            match source {
-                Source::Instance(value) => Ok(value),
-                Source::Factory(factory) => {
-                    let resolver = Self {
-                        building: Arc::clone(&self.building),
-                        dependent: Some(index),
-                    };
-
-                    factory(resolver).await.map_err(|error| {
-                        error.for_boot(format!(
-                            "Building `{}`, registered by {registered_by}, failed",
-                            slot.name
-                        ))
-                    })
-                }
             }
-        })
+        };
+
+        let resolver = Self {
+            building: Arc::clone(&self.building),
+            dependent: Some(index),
+        };
+
+        // A panicking factory fails like an erring one, naming the service and where it panicked...
+        let built = AssertUnwindSafe(factory(resolver)).catch_unwind().await;
+
+        built
+            .unwrap_or_else(|panic| Err(panic::into_error(&*panic)))
+            .map_err(|error| {
+                error.for_boot(format!(
+                    "Building `{}`, registered by {registered_by}, failed",
+                    slot.name
+                ))
+            })
     }
 
     fn missing_service(&self, name: &str) -> Error {
@@ -692,16 +696,39 @@ pub(crate) type Services = TypeMap;
 /// # Panics
 ///
 /// Panics outside of the application (see [`Context`](crate::context::Context)),
-/// or when no service provider registered it.
+/// while it boots, when factories and boot hooks resolve services from their
+/// [`Resolver`] or [`Container`] instead, or when no service provider registered it.
 #[track_caller]
 pub fn resolve<T: ?Sized + Send + Sync + 'static>() -> Inject<T> {
     let context = Context::expect("laravel::resolve()");
 
-    let Some(service) = context.services().and_then(Services::service) else {
+    let Some(service) = booted(&context, "laravel::resolve()").service() else {
         panic!("{}", missing::<T>())
     };
 
     Inject(service)
+}
+
+/// The services of the application a context runs in.
+///
+/// # Panics
+///
+/// Panics while the application boots, naming the helper that needs them.
+#[track_caller]
+pub(crate) fn booted<'a>(context: &'a Context, helper: &str) -> &'a Services {
+    let Some(services) = context.services() else {
+        panic!("{}", booting(helper))
+    };
+
+    services
+}
+
+/// Why a helper can't be used while the application boots, and what to use instead.
+pub(crate) fn booting(helper: &str) -> String {
+    format!(
+        "`{helper}` can't be used while the application boots: factories resolve services \
+         from their `Resolver`, and boot hooks from their `Container`"
+    )
 }
 
 /// A service from the container, as a handler argument.

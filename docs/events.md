@@ -117,6 +117,8 @@ Outside a request or command, run dispatch inside an application scope:
 app.scope(event::dispatch(order_placed)).await?;
 ```
 
+Service factories and boot hooks run before the application is ready, so dispatching from them panics, saying so.
+
 ## Failures and Cancellation
 
 The first listener error stops dispatch and returns unchanged to the caller. Later listeners do not run, and earlier side effects are not undone. Returning the error from an HTTP handler uses the normal exception reporting and rendering behavior.
