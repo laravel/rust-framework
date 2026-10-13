@@ -120,6 +120,22 @@ impl Session {
         T::deserialize(value).ok()
     }
 
+    /// Input flashed after a previous form submission, such as one that
+    /// failed validation, by dotted path, without consuming it. `None`
+    /// when the field wasn't submitted.
+    ///
+    /// ```
+    /// # fn form(session: &laravel::session::Session) {
+    /// let email = session.old("email");
+    /// let city = session.old("address.city");
+    /// # }
+    /// ```
+    pub fn old(&self, path: &str) -> Option<Value> {
+        let input = self.get::<Map<String, Value>>("_old_input")?;
+
+        crate::http::input::get(&input, path).cloned()
+    }
+
     /// Whether the session has a non-null value for the key.
     pub fn has(&self, key: &str) -> bool {
         self.store().get(key).is_some_and(|value| !value.is_null())
@@ -768,6 +784,19 @@ mod tests {
         assert_eq!(secure("http://localhost", None), Some(false));
         assert_eq!(secure("https://example.com", Some(false)), Some(false));
         assert_eq!(secure("http://localhost", Some(true)), Some(true));
+    }
+
+    #[test]
+    fn old_input_is_read_by_dotted_path_without_being_consumed() {
+        let session = session();
+        session.flash(
+            "_old_input",
+            serde_json::json!({ "address": { "city": "Little Rock" } }),
+        );
+
+        assert_eq!(session.old("address.city"), Some(Value::from("Little Rock")));
+        assert_eq!(session.old("address.city"), Some(Value::from("Little Rock")));
+        assert_eq!(session.old("email"), None);
     }
 
     #[test]

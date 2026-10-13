@@ -795,7 +795,7 @@ impl Request {
     /// # }
     /// ```
     pub fn old(&self, path: &str) -> Option<Value> {
-        old(self.extension::<Session>()?, path)
+        self.extension::<Session>()?.old(path)
     }
 
     /// An input value as a string.
@@ -1144,12 +1144,6 @@ fn wildcard_match(pattern: &str, value: &str) -> bool {
     }
 
     rest.ends_with(last)
-}
-
-// Shared with the template helper, which reaches the session through context...
-pub(crate) fn old(session: &Session, path: &str) -> Option<Value> {
-    let input = session.get::<Map<String, Value>>("_old_input")?;
-    input::get(&input, path).cloned()
 }
 
 #[cfg(test)]

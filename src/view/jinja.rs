@@ -234,7 +234,7 @@ impl MiniJinja {
         environment.add_function("old", |name: &str, default: Option<Value>| {
             Context::current()
                 .and_then(|context| context.session())
-                .and_then(|session| crate::http::request::old(&session, name))
+                .and_then(|session| session.old(name))
                 .map(|value| json_value(&value))
                 .unwrap_or_else(|| default.unwrap_or_else(|| Value::from(())))
         });

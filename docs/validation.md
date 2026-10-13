@@ -879,7 +879,7 @@ MiniJinja templates read old input with `old`, optionally supplying a default:
 {% if errors.name %}<p>{{ errors.name[0] }}</p>{% endif %}
 ```
 
-Rust handlers and alternate view engines can use `request.old("name")`, which returns `Option<serde_json::Value>` and understands dotted paths. It returns `None` when the field was absent or the request has no session. Reading old input does not consume it. Old input and errors last for the next request. The top-level `password`, `password_confirmation` and `current_password` fields are never flashed by validation or `Redirect::with_input`, following Laravel Classic's defaults. Uploaded files are not part of the flashed input.
+Rust handlers can use `request.old("name")`, and other view engines `template.session()` and `session.old("name")`, which return `Option<serde_json::Value>` and understand dotted paths. They return `None` when the field was absent or the request has no session. Reading old input does not consume it. Old input and errors last for the next request. The top-level `password`, `password_confirmation` and `current_password` fields are never flashed by validation or `Redirect::with_input`, following Laravel Classic's defaults. Uploaded files are not part of the flashed input.
 
 <a name="testing"></a>
 ## Testing
