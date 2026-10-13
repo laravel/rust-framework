@@ -20,7 +20,7 @@ use super::error::{DecodeError, redact, summarize};
 /// if response.status() == 404 {
 ///     return Ok(());
 /// }
-/// let user: User = response.throw()?.json()?;
+/// let user: User = response.ensure_successful()?.json()?;
 /// # Ok(()) }
 /// ```
 #[derive(Clone)]
@@ -96,8 +96,9 @@ impl Response {
         String::from_utf8_lossy(&self.body)
     }
 
-    /// The body decoded as JSON, whatever the status: [`throw`](Self::throw) first to treat
-    /// an error response as an error.
+    /// The body decoded as JSON, whatever the status: call
+    /// [`ensure_successful`](Self::ensure_successful) first to treat an error response as an
+    /// error.
     ///
     /// # Errors
     ///
@@ -115,13 +116,14 @@ impl Response {
         })
     }
 
-    /// This response, or [`Error::Status`] holding it when its status is `4xx` or `5xx`.
+    /// This response when it was [successful](Self::successful), or [`Error::Status`] holding it
+    /// when its status is outside `2xx`.
     ///
     /// # Errors
     ///
-    /// Fails when the response [failed](Self::failed).
-    pub fn throw(self) -> Result<Self, Error> {
-        if self.failed() {
+    /// Fails when the status isn't `2xx`.
+    pub fn ensure_successful(self) -> Result<Self, Error> {
+        if !self.successful() {
             return Err(Error::Status(Box::new(self)));
         }
 

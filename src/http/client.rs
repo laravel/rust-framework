@@ -3,28 +3,28 @@
 //! Start a request with a verb, chain its options, and await it:
 //!
 //! ```no_run
-//! use std::time::Duration;
-//!
 //! use laravel::http::client;
+//! use laravel::time::ToSpan;
 //! # #[derive(serde::Deserialize)] struct User { name: String }
 //!
 //! # async fn example(token: &str) -> laravel::Result<()> {
 //! let user: User = client::get("https://api.github.com/user")
 //!     .with_token(token)
 //!     .accept_json()
-//!     .throw()
+//!     .ensure_successful()
 //!     .await?
 //!     .json()?;
 //!
 //! client::post("https://example.com/users")
 //!     .json(serde_json::json!({ "name": "Steve" }))
-//!     .retry(3, Duration::from_millis(100))
+//!     .retry(3, 100.milliseconds())
 //!     .await?;
 //! # Ok(()) }
 //! ```
 //!
 //! Awaiting a request returns its [`Response`] with the body already read, whatever its status,
-//! unless the request asked to [`throw`](PendingRequest::throw). Errors are [`Error`]s, which
+//! unless the request asked to [`ensure_successful`](PendingRequest::ensure_successful). Errors
+//! are [`Error`]s, which
 //! convert into [`laravel::Error`](crate::Error) with `?`.
 //!
 //! Requests are sent by the application's [`Client`], which they find when they're sent, so
@@ -122,7 +122,7 @@ pub fn request(method: Method, url: impl Into<String>) -> PendingRequest {
 ///     client::base_url("https://api.github.com")
 ///         .with_token(token)
 ///         .accept_json()
-///         .throw()
+///         .ensure_successful()
 /// }
 ///
 /// # async fn example() -> laravel::Result<()> {

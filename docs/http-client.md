@@ -157,7 +157,7 @@ fn github(token: &str) -> PendingRequest {
     client::base_url("https://api.github.com")
         .with_token(token)
         .accept_json()
-        .throw()
+        .ensure_successful()
 }
 
 let github = github(&token);
@@ -177,7 +177,7 @@ pub struct GitHub {
 impl GitHub {
     pub fn new(token: &str) -> Self {
         Self {
-            http: client::base_url("https://api.github.com").with_token(token).throw(),
+            http: client::base_url("https://api.github.com").with_token(token).ensure_successful(),
         }
     }
 
@@ -192,12 +192,12 @@ Your handlers can then take an `Inject<GitHub>`, and your tests can [fake](#test
 <a name="timeouts"></a>
 ### Timeouts
 
-By default, a request waits up to 30 seconds for its whole response, body included, and up to 10 seconds to connect. To change a request's limit, use `timeout`:
+By default, a request waits up to 30 seconds for its whole response, body included, and up to 10 seconds to connect. To change a request's limit, give `timeout` a span such as `3.seconds()`, or a `std::time::Duration`. A zero timeout means no limit:
 
 ```rust
-use std::time::Duration;
+use laravel::time::ToSpan;
 
-client::get("https://example.com").timeout(Duration::from_secs(3)).await?;
+client::get("https://example.com").timeout(3.seconds()).await?;
 ```
 
 A request that times out returns an `Error::Connection`, and its `is_timeout()` method returns `true`. You may change the defaults on the [client](#configuring-the-client).
@@ -208,17 +208,16 @@ A request that times out returns an `Error::Connection`, and its `is_timeout()` 
 Sometimes a service fails for a moment and works again a second later. To try a request again when it can't connect, or when it gets a status outside `2xx`, use `retry`. Give it the number of attempts to make and how long to wait between them:
 
 ```rust
-use std::time::Duration;
-
 use laravel::http::client::{self, Backoff};
+use laravel::time::ToSpan;
 
 client::post("https://example.com/webhooks")
     .json(&payload)
-    .retry(3, Duration::from_millis(100))
+    .retry(3, 100.milliseconds())
     .await?;
 
 client::get("https://example.com")
-    .retry(5, Backoff::exponential(Duration::from_millis(100))) // 100ms, 200ms, 400ms, 800ms
+    .retry(5, Backoff::exponential(100.milliseconds())) // 100ms, 200ms, 400ms, 800ms
     .await?;
 ```
 
@@ -233,7 +232,7 @@ To choose which failures are retried, use `retry_when`. It receives the failed a
 use laravel::http::client::{self, Error};
 
 client::get("https://example.com")
-    .retry(3, Duration::from_millis(100))
+    .retry(3, 100.milliseconds())
     .retry_when(|error, _attempt| matches!(error, Error::Connection(_)))
     .await?;
 ```
@@ -245,12 +244,12 @@ An invalid request is never retried, and neither is a [prevented stray request](
 
 A `4xx` or `5xx` response isn't an error by itself. You can check for one with `successful`, `failed`, `client_error` or `server_error`.
 
-When you'd rather treat it as an error, call `throw`. On a response, it returns an `Error::Status` holding the response. On a request, it makes awaiting the request return that error:
+When you'd rather treat it as an error, call `ensure_successful`. On a response, it returns the response when its status is `2xx`, and an `Error::Status` holding it otherwise. On a request, it makes awaiting the request return that error:
 
 ```rust
-let user: User = client::get(url).await?.throw()?.json()?;
+let user: User = client::get(url).await?.ensure_successful()?.json()?;
 
-let user: User = client::get(url).throw().await?.json()?;
+let user: User = client::get(url).ensure_successful().await?.json()?;
 ```
 
 The client's `Error` tells you why a request failed:
@@ -258,7 +257,7 @@ The client's `Error` tells you why a request failed:
 | Variant | When |
 | --- | --- |
 | `Error::Connection` | No response arrived. The host couldn't be found or reached, TLS failed, the request timed out, or a fake failed the connection |
-| `Error::Status` | The response was `4xx` or `5xx`, with `throw` or after `retry`. `error.response()` returns it |
+| `Error::Status` | The response's status was outside `2xx`, with `ensure_successful` or after `retry`. `error.response()` returns it |
 | `Error::Decode` | `json` couldn't decode the body as the type you asked for |
 | `Error::Invalid` | The request couldn't be sent. Its URL, a header or its body is invalid, or no fake in a test answers it |
 
@@ -267,7 +266,7 @@ To handle particular failures, match on it:
 ```rust
 use laravel::http::client::{self, Error};
 
-match client::get(url).throw().await {
+match client::get(url).ensure_successful().await {
     Ok(response) => { /* ... */ }
     Err(Error::Connection(error)) if error.is_timeout() => { /* ... */ }
     Err(Error::Status(response)) if response.status() == 404 => { /* ... */ }
@@ -298,15 +297,14 @@ Every request is sent by your application's `Client` service. It holds the defau
 To change them, register your own client with `app.instance`, which replaces the framework's:
 
 ```rust
-use std::time::Duration;
-
 use laravel::http::client::Client;
+use laravel::time::ToSpan;
 
 Application::configure()
     .with_services(|app| {
         app.instance(
             Client::new()
-                .timeout(Duration::from_secs(10))
+                .timeout(10.seconds())
                 .user_agent("Acme/1.0")
                 .before_sending(|request| request.header("x-tenant", "acme"))
                 .after_response(|response| tracing::debug!(status = %response.status(), "API response")),
@@ -319,7 +317,7 @@ Application::configure()
 > [!NOTE]
 > Register the client with `instance`, not `singleton`. Requests reach it right away, without waiting for a factory, so they work in other services' factories too.
 
-In a test, you may [swap](testing.md#swapping-services) the client to change its settings, such as with `app.swap(Client::new().timeout(..))`. Fakes belong to the application, not the client, so they keep working after a swap.
+In a test, you may [swap](testing.md#swapping-services) the client to change its settings, such as with `app.swap(Client::new().timeout(5.seconds()))`. Fakes belong to the application, not the client, so they keep working after a swap.
 
 <a name="concurrent-requests"></a>
 ## Concurrent Requests
@@ -348,7 +346,7 @@ When the user doesn't need to wait for a request, such as a webhook notification
 
 ```rust
 laravel::task::background(async move {
-    client::post(webhook).json(&event).throw().await?;
+    client::post(webhook).json(&event).ensure_successful().await?;
     Ok(())
 })?;
 ```

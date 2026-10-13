@@ -4,12 +4,14 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use http::header::{self, HeaderValue};
+use jiff::ZonedArithmetic;
 use tracing::Instrument;
 use url::Url;
 
 use super::error::redact;
 use super::fake::{Answer, Fakes, Recording};
 use super::{ConnectionError, Error, PendingRequest, Request, Response};
+use crate::cache::exact_duration;
 use crate::container::{Inject, Registrar};
 use crate::context::Context;
 use crate::foundation::ServiceProvider;
@@ -30,18 +32,17 @@ type AfterResponse = Arc<dyn Fn(&Response) + Send + Sync>;
 /// them; [`fake`](super::fake) reaches it without waiting for a build:
 ///
 /// ```
-/// use std::time::Duration;
-///
 /// use laravel::Application;
 /// use laravel::config::Env;
 /// use laravel::http::client::Client;
+/// use laravel::time::ToSpan;
 ///
 /// let app = Application::configure()
 ///     .with_env(Env::default())
 ///     .with_services(|app| {
 ///         app.instance(
 ///             Client::new()
-///                 .timeout(Duration::from_secs(10))
+///                 .timeout(10.seconds())
 ///                 .user_agent("Acme/1.0")
 ///                 .before_sending(|request| request.header("x-tenant", "acme"))
 ///                 .after_response(|response| tracing::debug!(status = %response.status())),
@@ -73,17 +74,18 @@ impl Client {
     }
 
     /// Wait this long for each response, including its body, unless a request sets its own
-    /// [`timeout`](PendingRequest::timeout).
+    /// [`timeout`](PendingRequest::timeout): a span such as `10.seconds()`, or a
+    /// `std::time::Duration`. Zero means no limit.
     #[must_use]
-    pub fn timeout(mut self, timeout: Duration) -> Self {
-        self.timeout = timeout;
+    pub fn timeout(mut self, timeout: impl Into<ZonedArithmetic>) -> Self {
+        self.timeout = exact_duration(timeout);
         self
     }
 
-    /// Wait this long to connect to a server.
+    /// Wait this long to connect to a server. Zero means no limit.
     #[must_use]
-    pub fn connect_timeout(mut self, timeout: Duration) -> Self {
-        self.connect_timeout = timeout;
+    pub fn connect_timeout(mut self, timeout: impl Into<ZonedArithmetic>) -> Self {
+        self.connect_timeout = exact_duration(timeout);
         self
     }
 
@@ -198,7 +200,7 @@ impl Client {
             }
 
             return match outcome {
-                Ok(response) if pending.throw || times > 1 => response.throw(),
+                Ok(response) if pending.ensure_successful || times > 1 => response.ensure_successful(),
                 outcome => outcome,
             };
         }
@@ -238,8 +240,10 @@ impl Client {
 
         let mut builder = transport
             .request(request.method.clone(), request.url.clone())
-            .headers(request.headers.clone())
-            .timeout(timeout);
+            .headers(request.headers.clone());
+        if !timeout.is_zero() {
+            builder = builder.timeout(timeout);
+        }
         if !request.body.is_empty() {
             builder = builder.body(request.body.clone());
         }
@@ -256,8 +260,11 @@ impl Client {
     fn transport(&self) -> Result<&reqwest::Client, String> {
         self.transport
             .get_or_init(|| {
-                reqwest::Client::builder()
-                    .connect_timeout(self.connect_timeout)
+                let mut builder = reqwest::Client::builder();
+                if !self.connect_timeout.is_zero() {
+                    builder = builder.connect_timeout(self.connect_timeout);
+                }
+                builder
                     .build()
                     .map_err(|error| format!("the HTTP client couldn't be created: {error}"))
             })

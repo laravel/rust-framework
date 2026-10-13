@@ -1,18 +1,20 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::Error;
+use jiff::ZonedArithmetic;
 
-/// How long to wait between a request's attempts: the same delay each time, from a
-/// [`Duration`], or a growing one.
+use super::Error;
+use crate::cache::exact_duration;
+
+/// How long to wait between a request's attempts: the same delay each time, from a span such
+/// as `100.milliseconds()` or a `std::time::Duration`, or a growing one.
 ///
 /// ```
-/// use std::time::Duration;
-///
 /// use laravel::http::client::Backoff;
+/// use laravel::time::ToSpan;
 ///
-/// let fixed = Backoff::from(Duration::from_millis(100));
-/// let growing = Backoff::exponential(Duration::from_millis(100)); // 100ms, 200ms, 400ms...
+/// let fixed = Backoff::from(100.milliseconds());
+/// let growing = Backoff::exponential(100.milliseconds()); // 100ms, 200ms, 400ms...
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Backoff {
@@ -22,9 +24,9 @@ pub struct Backoff {
 
 impl Backoff {
     /// Wait `base` after the first attempt, then double the wait after each one.
-    pub fn exponential(base: Duration) -> Self {
+    pub fn exponential(base: impl Into<ZonedArithmetic>) -> Self {
         Self {
-            base,
+            base: exact_duration(base),
             exponential: true,
         }
     }
@@ -40,10 +42,11 @@ impl Backoff {
     }
 }
 
-impl From<Duration> for Backoff {
-    fn from(base: Duration) -> Self {
+/// The same wait after every attempt.
+impl<T: Into<ZonedArithmetic>> From<T> for Backoff {
+    fn from(base: T) -> Self {
         Self {
-            base,
+            base: exact_duration(base),
             exponential: false,
         }
     }
@@ -62,6 +65,7 @@ pub(super) type RetryWhen = Arc<dyn Fn(&Error, u32) -> bool + Send + Sync>;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::time::ToSpan;
 
     #[test]
     fn a_fixed_backoff_waits_the_same_each_time() {
@@ -69,6 +73,7 @@ mod tests {
 
         assert_eq!(backoff.delay(1), Duration::from_millis(100));
         assert_eq!(backoff.delay(5), Duration::from_millis(100));
+        assert_eq!(Backoff::from(2.seconds()).delay(3), Duration::from_secs(2));
     }
 
     #[test]

@@ -19,7 +19,7 @@ const SUMMARY_LENGTH: usize = 120;
 /// use laravel::http::client::{self, Error};
 ///
 /// # async fn example() -> laravel::Result<()> {
-/// match client::get("https://example.com").throw().await {
+/// match client::get("https://example.com").ensure_successful().await {
 ///     Ok(response) => {}
 ///     Err(Error::Connection(error)) if error.is_timeout() => {}
 ///     Err(Error::Status(response)) if response.status() == 404 => {}
@@ -34,9 +34,9 @@ pub enum Error {
     /// timed out, or a fake failed the connection.
     #[error(transparent)]
     Connection(ConnectionError),
-    /// The response's status was `4xx` or `5xx`, and the request was set to
-    /// [`throw`](super::PendingRequest::throw) or [`retry`](super::PendingRequest::retry),
-    /// or [`Response::throw`] was called.
+    /// The response's status was outside `2xx`, and the request was set to
+    /// [`ensure_successful`](super::PendingRequest::ensure_successful) or
+    /// [`retry`](super::PendingRequest::retry), or [`Response::ensure_successful`] was called.
     #[error("{}", status_message(.0))]
     Status(Box<Response>),
     /// The response's body isn't JSON of the expected type.

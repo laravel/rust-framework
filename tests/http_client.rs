@@ -10,6 +10,7 @@ use laravel::config::Env;
 use laravel::http::Json;
 use laravel::http::client::{self, Backoff, Client, Error, Request};
 use laravel::testing::MakesHttpRequests;
+use laravel::time::ToSpan;
 use serde_json::{Value, json};
 
 /// Serve a router on a free local port, returning its URL.
@@ -30,6 +31,11 @@ async fn server() -> (String, Arc<AtomicUsize>) {
         .route(
             "/slow",
             get(|| async { tokio::time::sleep(Duration::from_secs(5)).await }),
+        )
+        .route("/not-modified", get(|| async { StatusCode::NOT_MODIFIED }))
+        .route(
+            "/sleepy",
+            get(|| async { tokio::time::sleep(Duration::from_millis(300)).await }),
         )
         .route(
             "/flaky",
@@ -133,7 +139,7 @@ async fn requests_send_forms_raw_bodies_and_basic_credentials() {
 }
 
 #[tokio::test]
-async fn error_statuses_are_responses_unless_the_request_throws() {
+async fn error_statuses_are_responses_unless_the_request_ensures_success() {
     let (url, _) = server().await;
     let app = application();
     app.scope(async {
@@ -142,7 +148,7 @@ async fn error_statuses_are_responses_unless_the_request_throws() {
         assert!(response.failed() && response.client_error() && !response.server_error());
 
         let error = client::get(format!("{url}/missing?token=secret"))
-            .throw()
+            .ensure_successful()
             .await
             .unwrap_err();
         let Error::Status(response) = &error else {
@@ -157,11 +163,20 @@ async fn error_statuses_are_responses_unless_the_request_throws() {
         let error = client::get(format!("{url}/missing"))
             .await
             .unwrap()
-            .throw()
+            .ensure_successful()
             .unwrap_err();
         assert_eq!(
             error.response().map(|response| response.status()),
             Some(StatusCode::NOT_FOUND)
+        );
+
+        let not_modified = client::get(format!("{url}/not-modified")).await.unwrap();
+        assert!(not_modified.redirect() && !not_modified.failed());
+        let error = not_modified.ensure_successful().unwrap_err();
+        assert_eq!(
+            error.response().map(|response| response.status()),
+            Some(StatusCode::NOT_MODIFIED),
+            "anything outside 2xx fails"
         );
     })
     .await;
@@ -197,7 +212,7 @@ async fn timeouts_and_refused_connections_are_connection_errors() {
     let app = application();
     app.scope(async {
         let error = client::get(format!("{url}/slow"))
-            .timeout(Duration::from_millis(100))
+            .timeout(100.milliseconds())
             .await
             .unwrap_err();
         assert!(error.is_timeout(), "{error:?}");
@@ -225,7 +240,7 @@ async fn retries_wait_between_attempts_until_one_succeeds() {
     let app = application();
     app.scope(async {
         let response = client::get(format!("{url}/flaky"))
-            .retry(3, Duration::from_millis(10))
+            .retry(3, 10.milliseconds())
             .await
             .unwrap();
 
@@ -241,7 +256,7 @@ async fn exhausted_retries_return_the_last_error() {
     let app = application();
     app.scope(async {
         let error = client::get(format!("{url}/flaky"))
-            .retry(2, Backoff::exponential(Duration::from_millis(1)))
+            .retry(2, Backoff::exponential(1.millisecond()))
             .await
             .unwrap_err();
 
@@ -289,7 +304,7 @@ async fn the_applications_client_sets_defaults_and_hooks() {
             app.instance(
                 Client::new()
                     .user_agent("Acme/1.0")
-                    .timeout(Duration::from_millis(100))
+                    .timeout(100.milliseconds())
                     .before_sending(|request| request.header("x-tenant", "acme"))
                     .after_response(move |_| {
                         counted.fetch_add(1, Ordering::SeqCst);
@@ -305,11 +320,14 @@ async fn the_applications_client_sets_defaults_and_hooks() {
         let error = client::get(format!("{url}/slow")).await.unwrap_err();
         assert!(error.is_timeout(), "the client's timeout applies: {error:?}");
 
+        let response = client::get(format!("{url}/sleepy")).timeout(0.seconds()).await;
+        assert!(response.is_ok(), "a zero timeout means no limit: {response:?}");
+
         client::get(format!("{url}/flaky"))
             .retry(3, Duration::ZERO)
             .await
             .unwrap();
-        assert_eq!(responses.load(Ordering::SeqCst), 4, "every attempt's response is seen");
+        assert_eq!(responses.load(Ordering::SeqCst), 5, "every attempt's response is seen");
     })
     .await;
 }
@@ -374,13 +392,13 @@ async fn factories_and_boot_hooks_send_requests() {
         .with_services(move |services| {
             services.singleton(move |_| {
                 let url = settings_url.clone();
-                async move { Ok(Settings(client::get(url).throw().await?.json()?)) }
+                async move { Ok(Settings(client::get(url).ensure_successful().await?.json()?)) }
             });
         })
         .booted(move |_| {
             let (url, counted) = (hook_url.clone(), Arc::clone(&counted));
             async move {
-                client::get(url).throw().await?;
+                client::get(url).ensure_successful().await?;
                 counted.fetch_add(1, Ordering::SeqCst);
                 laravel::Result::Ok(())
             }
@@ -435,7 +453,7 @@ async fn a_client_built_by_a_factory_names_the_registration_to_use() {
 async fn profile() -> laravel::Result<String> {
     let user: Value = client::base_url("https://api.github.com")
         .with_token("github-token")
-        .throw()
+        .ensure_successful()
         .get("/users/taylor")
         .await?
         .json()?;

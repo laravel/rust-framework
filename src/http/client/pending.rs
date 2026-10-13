@@ -9,10 +9,12 @@ use base64::Engine;
 use bytes::Bytes;
 use http::header::{self, HeaderName, HeaderValue};
 use http::{HeaderMap, Method};
+use jiff::ZonedArithmetic;
 use serde::Serialize;
 
 use super::retry::{Backoff, Retry, RetryWhen};
 use super::{Client, Error, Response};
+use crate::cache::exact_duration;
 
 /// An outgoing request, as it's configured. Await it, or call [`send`](Self::send), to send it.
 ///
@@ -34,7 +36,7 @@ pub struct PendingRequest {
     pub(super) timeout: Option<Duration>,
     pub(super) retry: Option<Retry>,
     pub(super) retry_when: Option<RetryWhen>,
-    pub(super) throw: bool,
+    pub(super) ensure_successful: bool,
     /// The first invalid option, returned when the request is sent.
     pub(super) invalid: Option<String>,
 }
@@ -52,7 +54,7 @@ impl PendingRequest {
             timeout: None,
             retry: None,
             retry_when: None,
-            throw: false,
+            ensure_successful: false,
             invalid: None,
         }
     }
@@ -237,9 +239,18 @@ impl PendingRequest {
     }
 
     /// Wait this long for the whole response, including its body, instead of the
-    /// [client's](Client::timeout) default of 30 seconds.
-    pub fn timeout(mut self, timeout: Duration) -> Self {
-        self.timeout = Some(timeout);
+    /// [client's](Client::timeout) default of 30 seconds: a span such as `3.seconds()`, or a
+    /// `std::time::Duration`. Zero means no limit.
+    ///
+    /// ```no_run
+    /// use laravel::time::ToSpan;
+    ///
+    /// # async fn example() -> laravel::Result<()> {
+    /// laravel::http::client::get("https://example.com").timeout(3.seconds()).await?;
+    /// # Ok(()) }
+    /// ```
+    pub fn timeout(mut self, timeout: impl Into<ZonedArithmetic>) -> Self {
+        self.timeout = Some(exact_duration(timeout));
         self
     }
 
@@ -247,17 +258,16 @@ impl PendingRequest {
     /// or responds with a status outside `2xx`.
     ///
     /// When every attempt fails, sending returns the last attempt's [`Error`], as though the
-    /// request was set to [`throw`](Self::throw).
+    /// request was set to [`ensure_successful`](Self::ensure_successful).
     ///
     /// ```no_run
-    /// use std::time::Duration;
-    ///
     /// use laravel::http::client::{self, Backoff};
+    /// use laravel::time::ToSpan;
     ///
     /// # async fn example() -> laravel::Result<()> {
-    /// client::get("https://example.com").retry(3, Duration::from_millis(100)).await?;
+    /// client::get("https://example.com").retry(3, 100.milliseconds()).await?;
     /// client::get("https://example.com")
-    ///     .retry(5, Backoff::exponential(Duration::from_millis(100)))
+    ///     .retry(5, Backoff::exponential(100.milliseconds()))
     ///     .await?;
     /// # Ok(()) }
     /// ```
@@ -273,13 +283,12 @@ impl PendingRequest {
     /// starting at 1.
     ///
     /// ```no_run
-    /// use std::time::Duration;
-    ///
     /// use laravel::http::client::{self, Error};
+    /// use laravel::time::ToSpan;
     ///
     /// # async fn example() -> laravel::Result<()> {
     /// client::get("https://example.com")
-    ///     .retry(3, Duration::from_millis(100))
+    ///     .retry(3, 100.milliseconds())
     ///     .retry_when(|error, _attempt| matches!(error, Error::Connection(_)))
     ///     .await?;
     /// # Ok(()) }
@@ -289,9 +298,9 @@ impl PendingRequest {
         self
     }
 
-    /// Return [`Error::Status`] for a `4xx` or `5xx` response, rather than the response.
-    pub fn throw(mut self) -> Self {
-        self.throw = true;
+    /// Return [`Error::Status`] for a response outside `2xx`, rather than the response.
+    pub fn ensure_successful(mut self) -> Self {
+        self.ensure_successful = true;
         self
     }
 
@@ -300,7 +309,8 @@ impl PendingRequest {
     /// # Errors
     ///
     /// Fails when the request is invalid or gets no response, after any retries; with
-    /// [`throw`](Self::throw) or [`retry`](Self::retry), also for a `4xx` or `5xx` response.
+    /// [`ensure_successful`](Self::ensure_successful) or [`retry`](Self::retry), also for a
+    /// response outside `2xx`.
     ///
     /// # Panics
     ///
@@ -353,7 +363,7 @@ impl fmt::Debug for PendingRequest {
             .field("body", &format_args!("{} bytes", self.body.len()))
             .field("timeout", &self.timeout)
             .field("retry", &self.retry)
-            .field("throw", &self.throw)
+            .field("ensure_successful", &self.ensure_successful)
             .finish_non_exhaustive()
     }
 }
