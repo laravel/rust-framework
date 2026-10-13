@@ -379,6 +379,7 @@ Laravel Omega isn't a copy of PHP Laravel: it aims to feel like it, with the sam
 | Connection lookup and query results are dynamically typed | Driver-neutral lookup and primitive decoding by default; typed SQLx access remains available through `connection_for` or `typed` |
 | Logs go to `storage/logs/laravel.log` at `debug` | Logs go to standard error at `info`; `LOG_CHANNEL` lists channels, such as `daily,stderr`, rather than naming a `stack` |
 | Daily files are named `laravel-2026-10-05.log` | `laravel.2026-10-05.log` |
+| A log file that can't be written fails the request that logs | It stops every command, including `serve`, from starting |
 | `yes`, `on`, `no` and `off` are just strings | They're booleans, as are `1` and `0` |
 | `.env` replaces only `${NAME}`; a `$` is otherwise kept | `.env` also replaces `$NAME`, in unquoted and double-quoted values: single-quote a value with a `$`, such as a password |
 | `APP_NAME=` is an empty string | An empty value is no value, so the default applies |

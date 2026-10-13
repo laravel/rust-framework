@@ -282,7 +282,7 @@ impl ServiceProvider for TelemetryServiceProvider {
 <a name="installing-the-logger-yourself"></a>
 ## Installing the Logger Yourself
 
-Your application's binary installs the logger for every [console command](console.md), including `serve`. If you serve your application from code of your own, install it yourself, and hold on to the guard it returns: dropping it flushes the lines still waiting to be written.
+Your application's binary installs the logger for every [console command](console.md), including `serve`, and won't run a command when a channel can't be written, such as a `daily` channel whose directory isn't writable. If you serve your application from code of your own, install it yourself, and hold on to the guard it returns: dropping it flushes the lines still waiting to be written.
 
 ```rust
 let app = app::create();

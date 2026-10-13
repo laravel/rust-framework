@@ -686,12 +686,12 @@ INFO laravel::server: Stopped
 
 Initialized [database pools](database.md#laziness-and-dynamic-connections) close after requests and admitted background work finish, using the same grace period. At the deadline, pool admission closes and remaining work gets up to one additional second to release connections. A native lease held by application code cannot prevent the server from returning indefinitely. Unused database definitions are never opened for cleanup.
 
-`Application::run` also closes pools before its runtime exits after a console command, once the command's [background work](#background-work) finishes or is cut off. Nested commands and captured command tests leave the application usable. When serving an extracted Axum router yourself, drain your work and call `DatabaseManager::shutdown()` with your own deadline.
+`Application::run` also closes pools before its runtime exits after a console command, once the command's [background work](#background-work) finishes or is cut off. Blocking work, such as a `task::spawn_blocking` closure, can't be cut off; the process waits up to one more second for it, then exits without it. Nested commands and captured command tests leave the application usable. When serving an extracted Axum router yourself, drain your work and call `DatabaseManager::shutdown()` with your own deadline.
 
 <a name="logging"></a>
 ## Logging
 
-Every command installs your application's [logger](logging.md) first, from its `logging` configuration. While serving, your application logs a line for every request, with its status and duration, along with any failures. `LOG_LEVEL`, or `RUST_LOG`, controls what's shown, `info` by default:
+Every command installs your application's [logger](logging.md) first, from its `logging` configuration. If a channel can't be written, such as a `daily` channel whose `storage/logs` directory isn't writable, the command stops with exit status `1` and says why, rather than running without logs. While serving, your application logs a line for every request, with its status and duration, along with any failures. `LOG_LEVEL`, or `RUST_LOG`, controls what's shown, `info` by default:
 
 ```shell
 LOG_LEVEL=debug cargo run
