@@ -3,6 +3,7 @@
 - [Introduction](#introduction)
 - [Configuration](#configuration)
     - [Drivers](#drivers)
+    - [Failing Over](#failing-over)
     - [The Database Cache Table](#the-database-cache-table)
     - [Pruning Expired Entries](#pruning-expired-entries)
 - [Using the Cache](#using-the-cache)

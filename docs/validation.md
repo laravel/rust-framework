@@ -4,14 +4,30 @@
 - [Typed Input](#typed-input)
 - [Validation Responses](#validation-responses)
 - [Validating in a Handler](#validating-in-a-handler)
+    - [Writing Rules by Hand](#writing-rules-by-hand)
 - [Rules](#rules)
+    - [Text and Choices](#text-and-choices)
+    - [Numeric Bounds](#numeric-bounds)
+    - [Decimal Places and Multiples](#decimal-places-and-multiples)
+    - [Comparing Numeric Fields](#comparing-numeric-fields)
+    - [Calendar Dates](#calendar-dates)
+    - [Date-Times](#date-times)
+    - [Date Formats](#date-formats)
+    - [Timezones](#timezones)
+    - [Formats](#formats)
+    - [Regular Expressions](#regular-expressions)
+    - [Presence and Acceptance](#presence-and-acceptance)
 - [Conditional Rules](#conditional-rules)
 - [Custom Messages and Labels](#custom-messages-and-labels)
+    - [Type Errors](#type-errors)
+    - [Manual Rules](#manual-rules)
 - [Custom Rules](#custom-rules)
 - [Asynchronous Checks](#async-rules)
 - [Stopping on a Field's First Failure](#bail)
 - [Nested Objects](#nested-objects)
 - [Validating Lists](#validating-lists)
+    - [Contains and Distinct](#contains-and-distinct)
+    - [Requiring a Sequential List](#requiring-a-sequential-list)
 - [Collection Keys](#collection-keys)
 - [Errors and Old Input](#errors-and-old-input)
 - [Testing](#testing)
@@ -115,6 +131,7 @@ The template can then use the submitted `name` and `errors.name[0]`.
 
 `ValidationError::Invalid` holds the field errors. `ValidationError::Failed` holds an operational error, such as a database outage inside an [async rule](#async-rules). Returned with `?`, field errors produce the normal JSON or redirect response and operational errors reach the exception handler unchanged. To handle one particular operational failure, match `Failed(error)` with an `error.is::<YourError>()` guard.
 
+<a name="writing-rules-by-hand"></a>
 ### Writing Rules by Hand
 
 When rules need to be dynamic, or you're validating a type the derive can't handle, implement `Validate` yourself instead of deriving it:
@@ -160,6 +177,7 @@ Every rule has a derive attribute and a matching builder for manual `Rules`. Unl
 
 String lengths count characters (`chars().count()`), like Laravel Classic's `mb_strlen`, so accented letters and emoji aren't counted by their bytes. Combining characters and multi-code-point emoji may count as several. Limits are inclusive. `min_length` and `max_length` are the string forms of Classic's `min` and `max`: they report a string error for other types instead of measuring numbers, collections or files.
 
+<a name="text-and-choices"></a>
 ### Text and Choices
 
 | Attribute | Builder rule | Behavior |
@@ -193,6 +211,7 @@ A few details to keep in mind:
 - Digit rules count ASCII digits without signs, decimal points or whitespace. `String` fields keep leading zeroes.
 - `same` and `different` never coerce: strings differ from numbers, and integers from floats. Object comparisons include key order, as in Classic.
 
+<a name="numeric-bounds"></a>
 ### Numeric Bounds
 
 | Attribute | Builder rule | Behavior |
@@ -261,6 +280,7 @@ For exact amounts, use `laravel::numeric::Decimal` (a `BigDecimal`) directly in 
 
 Default messages follow Laravel Classic, such as "The price field must have 2 decimal places." and "The quantity field must be a multiple of 12." In custom messages, `:decimal` is the count or range (`2-4`) and `:value` is the divisor. Nonnumeric input keeps the `decimal` and `multiple_of` message keys.
 
+<a name="comparing-numeric-fields"></a>
 ### Comparing Numeric Fields
 
 | Attribute | Builder rule | Behavior |
@@ -393,6 +413,7 @@ This rule only validates text; it doesn't change how Serde decodes the field. Ke
 
 The default message is "The birthday field must match the format %d/%m/%Y, %Y-%m-%d.", with `:format` listing every accepted format.
 
+<a name="timezones"></a>
 ### Timezones
 
 `timezone`, or `Rule::Timezone`, requires a name from the IANA timezone database, such as `America/Chicago`, `Europe/Paris` or `UTC`. Jiff reads the system's copy of the database, falling back to its bundled copy. Aliases like `US/Central` and any letter case are accepted; numeric offsets and POSIX expressions are not. The submitted name isn't rewritten.
@@ -407,6 +428,7 @@ struct Preferences {
 
 Pass the name to `laravel::time::tz::TimeZone::get(&preferences.timezone)` when you need the time zone itself.
 
+<a name="formats"></a>
 ### Formats
 
 | Attribute | Builder rule | Behavior |
@@ -469,6 +491,7 @@ struct Contact {
 }
 ```
 
+<a name="regular-expressions"></a>
 ### Regular Expressions
 
 | Attribute | Builder rule | Behavior |
@@ -495,6 +518,7 @@ Patterns use [Rust regex syntax](https://docs.rs/regex/latest/regex/#syntax) wit
 
 The derive compiles patterns at build time and reuses them across requests. Builders return `Result<Rule, regex::Error>`, so a bad pattern is a configuration error, not a validation failure. Keep the built rule around to reuse its compiled pattern, or pass a `regex::Regex` to `Rule::Regex` or `Rule::NotRegex` directly.
 
+<a name="presence-and-acceptance"></a>
 ### Presence and Acceptance
 
 | Attribute | Builder rule | Behavior |
@@ -642,6 +666,7 @@ Messages may use these placeholders:
 
 `:index` and `:position` use the first numeric segment, so in `orders.7.tags.2` they are `7` and `8`, as in Classic. Sparse lists keep their original keys. Unknown placeholders, and placeholder-like text in labels or submitted values, stay as literal text.
 
+<a name="type-errors"></a>
 ### Type Errors
 
 You may also customize errors inferred from the field's type: `messages(string = "Send text.")` works without an explicit `string` rule. Decoding failures use these keys:
@@ -653,6 +678,7 @@ You may also customize errors inferred from the field's type: `messages(string =
 
 Explicit rule errors take precedence over decoding errors for the same field. The derive rejects unknown message keys and duplicate labels or keys. These settings apply to `Valid<T>` and `request.validate::<T>()`; `request.parse::<T>()` uses the default decoding messages.
 
+<a name="manual-rules"></a>
 ### Manual Rules
 
 Manual `Rules` use matching builders:
@@ -820,6 +846,7 @@ Errors use paths like `items.2.name` and `tags.3`. Lists accept JSON arrays, obj
 > [!NOTE]
 > `each` only traverses `Vec` fields, recognized by their written type. Type aliases need a manual implementation, and typed maps support collection rules like `max_items` but not per-entry rules.
 
+<a name="contains-and-distinct"></a>
 ### Contains and Distinct
 
 Use `contains(...)` to require values and `doesnt_contain(...)` to forbid them:
@@ -849,6 +876,7 @@ Parameters can be any value that converts into `serde_json::Value`, such as `con
 
 `distinct` reports on the collection field, such as `tags`, and treats repeated nulls as duplicates. On a list of objects it compares whole objects, not a single property; `ignore_case` isn't supported.
 
+<a name="requiring-a-sequential-list"></a>
 ### Requiring a Sequential List
 
 Add `list` when the submitted keys must be `0`, `1`, `2` and so on, in order:

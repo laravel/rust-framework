@@ -9,6 +9,7 @@
     - [Deleting Data](#deleting-data)
     - [Regenerating the Session ID](#regenerating-the-session-id)
 - [Session Stores of Your Own](#session-stores-of-your-own)
+    - [Example: Cloudflare Workers KV](#example-cloudflare-workers-kv)
 
 <a name="introduction"></a>
 ## Introduction
@@ -163,6 +164,7 @@ If none of the built-in drivers fit your needs, such as when you'd like to keep 
 
 The first three methods are required, and all of them are asynchronous. Stores are shared across requests, so they must be `Send + Sync + 'static`. Laravel Omega takes care of serialization, encryption, cookies, IDs and flash data, so your store only saves and returns payloads unchanged. Session IDs are 40 ASCII letters and digits, so they're safe to use in keys and file names.
 
+<a name="example-cloudflare-workers-kv"></a>
 ### Example: Cloudflare Workers KV
 
 Let's sketch a package that stores sessions with a **hypothetical** `cloudflare_kv::Client`, which supports async `get`, `put` with a TTL, and `delete`, and returns errors that convert into `laravel::Error`. A real package would adapt this to its SDK.

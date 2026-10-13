@@ -16,6 +16,20 @@
     - [A Test](#a-test)
 - [The Translation Table](#the-translation-table)
 - [Behavior That Differs](#behavior-that-differs)
+    - [Configuration and the Environment](#differs-configuration)
+    - [Database Connections](#differs-database)
+    - [Cache](#differs-cache)
+    - [Routing and URLs](#differs-routing)
+    - [Requests and Input](#differs-requests)
+    - [Responses and Errors](#differs-responses)
+    - [Sessions, Cookies and CSRF](#differs-sessions)
+    - [Middleware and Proxies](#differs-middleware)
+    - [Validation](#differs-validation)
+    - [Views and Templates](#differs-views)
+    - [Vite and Inertia](#differs-vite-inertia)
+    - [The Console](#differs-console)
+    - [Task Scheduling](#differs-scheduling)
+    - [Services, `once` and Testing](#differs-services)
 - [What Isn't Here Yet](#what-isnt-here-yet)
 
 <a name="introduction"></a>
@@ -259,7 +273,7 @@ See [HTTP Tests](testing.md).
 | `config/*.php` | `.env`, and `src/config/*.rs` when you need code: functions returning typed sections |
 | `config('app.name')` | `laravel::config().app.name` |
 | `env('KEY', $default)` | `env.get("KEY").unwrap_or(default)`, in a config file |
-| `Env::getOrFail('KEY')` | `env.require("KEY")`, which stops startup when it's missing |
+| `Env::getOrFail('KEY')` | [`env.require("KEY")`](configuration.md#required-variables), which stops startup when it's missing |
 | `Str::snake($value)`, `Str::slug($value)` | `value.snake()`, `value.slug()`, from the [`Str`](strings.md) trait in the prelude |
 | `App\` namespace | the `app` crate |
 | `base_path()`, `storage_path(..)` | `config.app.base_path`, `config.app.storage_path(..)` |

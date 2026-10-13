@@ -3,6 +3,7 @@
 - [Introduction](#introduction)
 - [Environment Configuration](#environment-configuration)
     - [Reading Environment Variables](#reading-environment-variables)
+    - [Required Variables](#required-variables)
     - [Invalid Values](#invalid-values)
     - [Determining the Current Environment](#determining-the-current-environment)
 - [Config Files](#config-files)
@@ -51,6 +52,17 @@ In `.env`, unquoted and double-quoted values may refer to other variables as `$N
 ```ini
 DATABASE_URL='postgres://app:s3cr$t@127.0.0.1/app'
 ```
+
+<a name="required-variables"></a>
+### Required Variables
+
+Some variables your application simply can't run without, such as an API key. Read those with `require` instead of `get`:
+
+```rust
+let stripe_key: String = env.require("STRIPE_KEY");
+```
+
+When the variable is missing or empty, Laravel Omega records the problem and the application refuses to start, listing it along with any [invalid values](#invalid-values). That way, you find out when you deploy rather than on the first request that needs the key. Until then, the type's default stands in for the value, so the rest of your configuration can still load.
 
 <a name="invalid-values"></a>
 ### Invalid Values
@@ -188,7 +200,7 @@ config.section_mut::<InspireConfig>().header = false;
 
 Like `get`, `get_mut` returns an `Option` instead of panicking.
 
-The `env.require` call in the `Services` example reads a variable your application can't run without. When it's missing, the application refuses to start and lists it along with any [invalid values](#invalid-values), rather than failing on the first request that needs it.
+The `env.require` call in the `Services` example makes `STRIPE_KEY` a [required variable](#required-variables), so the application won't start without it.
 
 <a name="the-built-in-sections"></a>
 ## The Built-In Sections

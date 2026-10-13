@@ -6,8 +6,10 @@
     - [Typed Options and Session Policy](#typed-options-and-session-policy)
 - [Read and Write Connections](#read-and-write-connections)
 - [Running Queries](#raw-queries)
-    - [Driver-Neutral Connections](#driver-neutral-connections)
-    - [Captured Bindings](#captured-bindings)
+    - [Running a Select Query](#running-a-select-query)
+    - [Running Insert, Update and Delete Statements](#running-insert-update-and-delete-statements)
+    - [Binding Values](#captured-bindings)
+    - [Choosing a Connection](#driver-neutral-connections)
     - [Mapping Rows to Structs](#mapping-rows-to-structs)
     - [Inserts and Returning Writes](#typed-and-bulk-returning-writes)
     - [JSON, Collections and Identifiers](#json-collections-and-identifiers)
@@ -30,7 +32,7 @@
 <a name="introduction"></a>
 ## Introduction
 
-Almost every web application talks to a database. Laravel Omega gives you named connections built on [SQLx](https://github.com/launchbadge/sqlx), so you can run raw SQL with safely bound parameters, split reads and writes across replicas, wrap work in transactions, retry deadlocks and defer work until a transaction commits.
+Almost every web application talks to a database. Laravel Omega gives you named connections built on [SQLx](https://github.com/launchbadge/sqlx), so you can write plain SQL with the `db::query!` macro and have your variables bound safely, split reads and writes across replicas, wrap work in transactions, retry deadlocks and defer work until a transaction commits.
 
 There's no query builder, ORM or migration runner yet. For now, you write SQL yourself and map rows into plain Rust structs.
 
@@ -173,72 +175,88 @@ Sticky bookkeeping doesn't prove that a failed write had no effect. If you catch
 <a name="raw-queries"></a>
 ## Running Queries
 
-<a name="driver-neutral-connections"></a>
-### Driver-Neutral Connections
-
-Most of the time, you'll resolve a connection without caring which driver it uses. `db::connection()` returns the default connection, and `db::named` returns one by name:
+Once your database connection is configured, you may run queries with the `db::query!` macro. Write your SQL as you normally would, and wrap any Rust variable you'd like to use in braces. The macro binds each one as a query parameter, so your SQL is always safe from injection:
 
 ```rust
 use laravel::db;
 
-let connection = db::connection()?; // Effective default, including scoped overrides.
-let reporting = db::named("reporting")?;
-let email = String::from("taylor@example.com");
-let user = db::query!(connection,
-    "SELECT id, email FROM users WHERE email = {email}"
-).select_one().await?;
-if let Some(user) = user {
-    let id: i64 = user.try_get("id")?;
-    let email: String = user.try_get("email")?;
-}
+let email = "taylor@example.com";
 
-// Omit the connection to resolve the effective default when constructing the query.
-let user = db::query!("SELECT id, email FROM users WHERE email = {email}")
-    .select_one().await?;
+let user = db::query!("SELECT id, name FROM users WHERE email = {email}")
+    .select_one()
+    .await?;
 ```
 
-These return Omega's `AnyConnection`, `AnyQuery`, `AnyRow` and `AnyQueryResult` types, not SQLx's `Any` backend. They dispatch to the concrete driver, and looking up a connection never opens one. Use `connection.driver()` when you need dialect-specific SQL, since SQL isn't translated between databases.
+That's the same as writing `?` placeholders and passing the bindings separately, as you might with Laravel Classic's `DB::select`, but you can't get the order wrong.
 
-Handlers and services may also inject `Inject<laravel::db::DatabaseManager>` and call `database.connection()`, `database.named("reporting")` or `database.connect(config)`. Outside application context, use `app.resolve::<DatabaseManager>().await`. Resolve connections when you run a query rather than at startup, so scoped defaults apply.
+<a name="running-a-select-query"></a>
+### Running a Select Query
 
-Driver-neutral queries bind and decode these types:
-
-- `bool`, signed and unsigned integers, `f32`/`f64`, strings and byte slices, plus `Option<T>` of any of them.
-- JSON, collections, UUIDs and ULIDs, enums, IP addresses, dates and decimals, described in the sections below.
-
-SQL NULL always decodes into `Option<T>`. Integer decoding is checked rather than truncated. MySQL supports the full `u64` range, while PostgreSQL and SQLite reject unsigned values above `i64::MAX` before acquiring a connection. Native PostgreSQL arrays aren't supported through this interface.
-
-Rows decode only the columns you ask for. `try_get` accepts a column name or zero-based index, and `len` and `column_names` inspect the row's metadata.
-
-<a name="captured-bindings"></a>
-### Captured Bindings
-
-`db::query!` accepts a connection or transaction and a SQL literal, or just the literal to use the default connection. The connection-free form uses `?` on lookup errors, so it needs a fallible surrounding function. Captured variables are bound as parameters, never pasted into the SQL:
+`select` returns every matching row, and `select_one` returns the first, if there is one. Read a row's columns with `try_get`, by name or by zero-based index:
 
 ```rust
-let connection = db::named("reporting")?;
-let email = String::from("taylor@example.com");
-let roles = vec!["admin", "editor"];
-
-let users = db::query!(connection,
-    "SELECT * FROM users WHERE email = {email} AND role IN ({...roles})"
-).select().await?;
-
-let mut transaction = connection.begin().await?;
 let active = true;
-db::query!(transaction,
-    "UPDATE users SET active = {active} WHERE email = {email}"
-).update().await?;
-transaction.commit().await?;
+
+let users = db::query!("SELECT id, name FROM users WHERE active = {active}")
+    .select()
+    .await?;
+
+for user in users {
+    let name: String = user.try_get("name")?;
+}
 ```
 
-Captures are borrowed, so your variables, collections and connection stay usable afterward. `{...roles}` expands a vector, array or slice into one parameter per item for an `IN` clause. An empty list returns an error without running the query, including for `NOT IN`.
+Usually, you'll want rows as structs instead. Derive `db::FromRow` and call `select_as` or `select_one_as`, described in [Mapping Rows to Structs](#mapping-rows-to-structs). To get a single value, such as a count, use [`scalar`](#scalars-streaming-and-multiple-results).
 
-You may capture variables and field paths such as `{email}`, `{user.id}`, `{user.profile.email}`, `{pair.0}` and `{...user.roles}`. Method calls, indexing, arithmetic, identifiers and SQL fragments aren't accepted. A few more rules:
+<a name="running-insert-update-and-delete-statements"></a>
+### Running Insert, Update and Delete Statements
+
+The `insert`, `update` and `delete` methods run a write. `update` and `delete` return the number of rows affected:
+
+```rust
+let (name, email) = ("Taylor", "taylor@example.com");
+
+db::query!("INSERT INTO users (name, email) VALUES ({name}, {email})")
+    .insert()
+    .await?;
+
+let updated = db::query!("UPDATE users SET votes = 100 WHERE name = {name}")
+    .update()
+    .await?;
+
+let deleted = db::query!("DELETE FROM users WHERE votes < 10").delete().await?;
+```
+
+To get the new row's ID, or any other column, back from an insert, see [Inserts and Returning Writes](#typed-and-bulk-returning-writes). Writes always run on the writer connection.
+
+Some statements don't return anything, such as creating a table. For those, use `statement`:
+
+```rust
+db::query!("DROP TABLE users").statement().await?;
+```
+
+<a name="captured-bindings"></a>
+### Binding Values
+
+You may capture variables and field paths, such as `{email}`, `{user.id}`, `{user.profile.email}` and `{pair.0}`. Captures are borrowed, so your variables are still yours to use afterward.
+
+To match against a list, spread a vector, array or slice with `{...name}`. It expands to one parameter per item, so it's perfect for an `IN` clause:
+
+```rust
+let roles = vec!["admin", "editor"];
+
+let users = db::query!("SELECT * FROM users WHERE role IN ({...roles})")
+    .select()
+    .await?;
+```
+
+An empty list returns an error without running the query, including for `NOT IN`.
+
+The macro only accepts plain variables and field paths. Method calls, indexing, arithmetic and SQL fragments won't compile, so compute a value into a variable first. A few more rules:
 
 - Place captures outside SQL quotes and comments, and escape literal braces as `{{` and `}}`.
 - Don't mix captures with manual `?` or `$1` parameters.
-- For dialect-specific syntax the macro can't safely scan, such as PostgreSQL's `?` and `#` operators, use `query().bind()` instead.
+- For dialect-specific syntax the macro can't safely scan, such as PostgreSQL's `?` and `#` operators, use [explicit bindings](#explicit-bindings) instead.
 
 <a name="bulk-row-expansion"></a>
 #### Bulk Row Expansion
@@ -261,6 +279,37 @@ let count = inserted.rows_affected();
 This builds a single `INSERT`. Keep the column list explicit and put the expansion directly after `VALUES`, without extra parentheses. Nested fields (`{...users(profile.email, status)}`), tuple fields (`{...pairs(0, 1)}`) and collections on a field (`{...batch.users(name, email)}`) all work. An empty collection fails before acquiring a connection.
 
 Nothing is chunked for you, so split large collections yourself to stay within your database's parameter limits, wrapping the chunks in a transaction when they must commit together.
+
+<a name="driver-neutral-connections"></a>
+### Choosing a Connection
+
+Without a connection, `db::query!` runs on your default connection. To use another, pass it first. `db::connection()` returns the default connection, and `db::named` returns one by name. A transaction works here too:
+
+```rust
+use laravel::db;
+
+let reporting = db::named("reporting")?;
+let email = "taylor@example.com";
+
+let user = db::query!(reporting, "SELECT id, email FROM users WHERE email = {email}")
+    .select_one()
+    .await?;
+
+let mut transaction = db::connection()?.begin().await?;
+db::query!(transaction, "UPDATE users SET active = true WHERE email = {email}").update().await?;
+transaction.commit().await?;
+```
+
+Looking up a connection never opens one, so resolve connections when you run a query rather than at startup, so [scoped defaults](#scoped-default-connections) apply. The connection-free form uses `?` on lookup errors, so it needs a function that returns a `Result`. Handlers and services may also inject `Inject<laravel::db::DatabaseManager>` and call `database.connection()`, `database.named("reporting")` or `database.connect(config)`. Outside application context, use `app.resolve::<DatabaseManager>().await`.
+
+Connections are driver-neutral: they return Laravel Omega's `AnyConnection`, `AnyQuery`, `AnyRow` and `AnyQueryResult` types, which dispatch to the concrete driver. SQL isn't translated between databases, so use `connection.driver()` when you need dialect-specific SQL.
+
+Driver-neutral queries bind and decode these types:
+
+- `bool`, signed and unsigned integers, `f32`/`f64`, strings and byte slices, plus `Option<T>` of any of them.
+- JSON, collections, UUIDs and ULIDs, enums, IP addresses, dates and decimals, described in the sections below.
+
+SQL NULL always decodes into `Option<T>`. Integer decoding is checked rather than truncated. MySQL supports the full `u64` range, while PostgreSQL and SQLite reject unsigned values above `i64::MAX` before acquiring a connection. Native PostgreSQL arrays aren't supported through this interface. Rows decode only the columns you ask for, and `len` and `column_names` inspect a row's metadata.
 
 <a name="mapping-rows-to-structs"></a>
 ### Mapping Rows to Structs
