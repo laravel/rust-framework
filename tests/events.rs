@@ -74,8 +74,8 @@ async fn handlers_dispatch_to_functions_with_injected_services() {
 
 #[tokio::test]
 async fn providers_and_builder_hooks_see_final_config_and_preserve_order() {
-    struct OrdersProvider(&'static str);
-    impl ServiceProvider for OrdersProvider {
+    struct OrdersProvider<const ID: usize>(&'static str);
+    impl<const ID: usize> ServiceProvider for OrdersProvider<ID> {
         fn register(&self, app: &mut Registrar) {
             assert!(app.config().app.debug);
             let name = self.0;
@@ -87,8 +87,8 @@ async fn providers_and_builder_hooks_see_final_config_and_preserve_order() {
     }
     let app = configure()
         .with_providers(|providers| {
-            providers.add(OrdersProvider("first provider"));
-            providers.add(OrdersProvider("second provider"));
+            providers.add(OrdersProvider::<0>("first provider"));
+            providers.add(OrdersProvider::<1>("second provider"));
         })
         .with_events(|events, _| {
             events.listen(|_: Event<Empty>, records: Inject<Records>| async move {

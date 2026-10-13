@@ -78,10 +78,10 @@ The good news is that `.await` reads like ordinary sequential code, and it marks
 <a name="nothing-is-discovered-everything-is-declared"></a>
 ### Modules and Dependencies Are Explicit
 
-PHP Laravel finds things for you: package discovery, reflection-based dependency injection, controllers resolved from strings. Rust has no runtime reflection, so in Laravel Omega things are declared instead:
+Laravel Classic uses reflection for dependency injection and can resolve controllers from strings. In Laravel Omega, modules and service arguments are explicit:
 
 - Your **modules** are declared, with `mod users;`, much like Composer's autoloader needing to know where a namespace lives.
-- Your **packages' service providers** are listed in `src/app.rs`.
+- **Package providers** are discovered at build time from direct dependencies that enable discovery. Other providers are listed in `src/app.rs`. See [Package Discovery](packages.md#package-discovery).
 - **Dependencies** are asked for explicitly: a handler names the services it needs as its arguments, rather than having them injected into a constructor.
 
 It's a little more typing, and it makes dependencies visible where they are used.

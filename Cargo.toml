@@ -6,7 +6,7 @@ rust-version = "1.94"
 description = "Laravel Omega: a full-stack Rust web framework, inspired by PHP Laravel"
 license = "MIT"
 repository = "https://github.com/laravel/omega-framework"
-exclude = ["macros"]
+exclude = ["build", "macros"]
 # Integration tests share one binary, so a run links once: see `tests/main.rs`.
 autotests = false
 

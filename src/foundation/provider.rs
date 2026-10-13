@@ -1,7 +1,7 @@
 //! Service providers: how packages, and the application itself, add
 //! services, config, routes and middleware.
 
-use std::any::type_name;
+use std::any::{TypeId, type_name};
 use std::fmt;
 use std::sync::Arc;
 
@@ -17,7 +17,8 @@ use crate::error::Result;
 /// provider's.
 ///
 /// Every method is optional, and each runs for every provider in the
-/// order the providers were added, after the framework's internal providers.
+/// order of internal, discovered, then explicit providers. Each provider type
+/// runs once per application; its first instance wins.
 /// When the application is created:
 ///
 /// 1. `config` sets the provider's config defaults;
@@ -95,6 +96,7 @@ pub trait ServiceProvider: Send + Sync + 'static {
 /// A provider, with its name for error messages.
 #[derive(Clone)]
 pub(crate) struct Provider {
+    id: TypeId,
     pub(crate) name: &'static str,
     pub(crate) provider: Arc<dyn ServiceProvider>,
 }
@@ -116,9 +118,14 @@ pub(super) fn framework() -> Providers {
 }
 
 impl Providers {
-    /// Add a provider, after those already added.
+    /// Add a provider after those already added. The first instance of each type wins.
     pub fn add<P: ServiceProvider>(&mut self, provider: P) -> &mut Self {
+        if self.0.iter().any(|entry| entry.id == TypeId::of::<P>()) {
+            return self;
+        }
+
         self.0.push(Provider {
+            id: TypeId::of::<P>(),
             name: type_name::<P>(),
             provider: Arc::new(provider),
         });
@@ -135,7 +142,16 @@ impl Providers {
     }
 
     pub(super) fn extend(&mut self, providers: Self) {
-        self.0.extend(providers.0);
+        for provider in providers.0 {
+            if !self.0.iter().any(|entry| entry.id == provider.id) {
+                self.0.push(provider);
+            }
+        }
+    }
+
+    pub(super) fn without(&mut self, providers: &Self) {
+        self.0
+            .retain(|provider| !providers.0.iter().any(|entry| entry.id == provider.id));
     }
 }
 
@@ -157,12 +173,12 @@ mod tests {
 
     struct Origin(Mutex<Vec<&'static str>>);
 
-    struct RecordingProvider {
+    struct RecordingProvider<const ID: usize> {
         name: &'static str,
         events: Arc<Mutex<Vec<String>>>,
     }
 
-    impl RecordingProvider {
+    impl<const ID: usize> RecordingProvider<ID> {
         fn record(&self, phase: &str) {
             self.events.lock().unwrap().push(format!("{}:{phase}", self.name));
         }
@@ -173,7 +189,7 @@ mod tests {
         }
     }
 
-    impl ServiceProvider for RecordingProvider {
+    impl<const ID: usize> ServiceProvider for RecordingProvider<ID> {
         fn config(&self, config: &mut Config, _: &Env) {
             self.record("config");
             config.app.name = self.name.to_owned();
@@ -217,19 +233,21 @@ mod tests {
     async fn multiple_framework_providers_share_every_phase_and_boot_before_application_callbacks() {
         let events = Arc::new(Mutex::new(Vec::new()));
         let mut builder = Application::configure().with_env(Env::default());
-        for name in ["first", "second"] {
-            builder.framework_providers.add(RecordingProvider {
-                name,
-                events: Arc::clone(&events),
-            });
-        }
+        builder.framework_providers.add(RecordingProvider::<0> {
+            name: "first",
+            events: Arc::clone(&events),
+        });
+        builder.framework_providers.add(RecordingProvider::<1> {
+            name: "second",
+            events: Arc::clone(&events),
+        });
         let configuring = Arc::clone(&events);
         let registering_listeners = Arc::clone(&events);
         let registering = Arc::clone(&events);
         let booting = Arc::clone(&events);
         let app = builder
-            .with_providers(|providers| {
-                providers.add(RecordingProvider {
+            .with_discovered_providers(|providers| {
+                providers.add(RecordingProvider::<2> {
                     name: "package",
                     events: Arc::clone(&events),
                 });
@@ -273,6 +291,77 @@ mod tests {
                     .map(move |provider| format!("{provider}:{phase}"))
             })
             .collect::<Vec<_>>();
+        assert_eq!(*events.lock().unwrap(), expected);
+    }
+
+    #[tokio::test]
+    async fn discovered_providers_run_before_explicit_providers_and_types_run_once_per_application() {
+        struct Recorded<const ID: usize> {
+            name: &'static str,
+            events: Arc<Mutex<Vec<String>>>,
+            boots: Mutex<usize>,
+        }
+
+        impl<const ID: usize> ServiceProvider for Recorded<ID> {
+            fn config(&self, _: &mut Config, _: &Env) {
+                self.events.lock().unwrap().push(format!("{}:config", self.name));
+            }
+
+            fn register(&self, _: &mut Registrar) {
+                self.events.lock().unwrap().push(format!("{}:register", self.name));
+            }
+
+            fn boot(&self, _: &Container) -> Result<()> {
+                let mut boots = self.boots.lock().unwrap();
+                *boots += 1;
+                assert_eq!(*boots, 1);
+                self.events.lock().unwrap().push(format!("{}:boot", self.name));
+                Ok(())
+            }
+        }
+
+        let events = Arc::new(Mutex::new(Vec::new()));
+        for _ in 0..2 {
+            let app = Application::configure()
+                .with_env(Env::default())
+                .with_providers(|providers| {
+                    providers.add(Recorded::<0> {
+                        name: "duplicate",
+                        events: Arc::clone(&events),
+                        boots: Mutex::new(0),
+                    });
+                    providers.add(Recorded::<1> {
+                        name: "explicit",
+                        events: Arc::clone(&events),
+                        boots: Mutex::new(0),
+                    });
+                })
+                .with_discovered_providers(|providers| {
+                    providers.add(Recorded::<0> {
+                        name: "discovered",
+                        events: Arc::clone(&events),
+                        boots: Mutex::new(0),
+                    });
+                    providers.add(Recorded::<0> {
+                        name: "duplicate",
+                        events: Arc::clone(&events),
+                        boots: Mutex::new(0),
+                    });
+                })
+                .create();
+
+            assert_eq!(app.providers().names().count(), 2);
+            app.boot().await.unwrap();
+            app.boot().await.unwrap();
+        }
+
+        let expected: Vec<_> = (0..2)
+            .flat_map(|_| {
+                ["config", "register", "boot"]
+                    .into_iter()
+                    .flat_map(|phase| ["discovered", "explicit"].map(|name| format!("{name}:{phase}")))
+            })
+            .collect();
         assert_eq!(*events.lock().unwrap(), expected);
     }
 

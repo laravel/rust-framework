@@ -21,7 +21,7 @@
 
 Service providers are how packages plug into a Laravel Omega application. A provider can add services, configuration, routes, middleware, views, events and console commands.
 
-The framework also has internal service providers for its console commands and view defaults. The view provider shares an empty `errors` map and registers MiniJinja for `.html` templates when the `minijinja` feature is enabled. They use the same hooks and run before package and application providers in every phase, including boot. The application's builder callbacks run last in each phase. `app.providers()` lists only providers explicitly registered by the application; internal providers are managed by the framework.
+The framework also has internal service providers for its console commands and view defaults. The view provider shares an empty `errors` map and registers MiniJinja for `.html` templates when the `minijinja` feature is enabled. They use the same hooks and run before package and application providers in every phase, including boot. The application's builder callbacks run last in each phase. `app.providers()` lists discovered and explicit providers in their effective order. It excludes internal framework providers.
 
 Your application doesn't need one. `src/app.rs` has builder callbacks for the same setup responsibilities, running after providers in each phase, so a fresh application has no providers of its own. As your application grows, you may still group parts of it into providers, such as a `BillingServiceProvider`. See [Your Application Doesn't Need One](#your-application-doesnt-need-one).
 
@@ -192,17 +192,16 @@ Provider tasks append in registration order, followed by the application's `with
 <a name="registering-providers"></a>
 ## Registering Providers
 
-Providers are registered in `src/app.rs`, with `with_providers`, which plays the part of PHP Laravel's `bootstrap/providers.php`:
+The skeleton discovers providers from direct dependencies that enable [package discovery](packages.md#package-discovery). Use `with_providers` in `src/app.rs` for other providers:
 
 ```rust
 Application::configure()
     .with_providers(|providers| {
-        providers.add(laravel_omega_package::InspireServiceProvider);
         providers.add(BillingServiceProvider);
     })
 ```
 
-Providers run in the order they're added, so add packages' first and your own after them. Your application itself runs last, wherever `with_providers` is in the builder.
+Internal providers run first, followed by discovered providers sorted by package name, then explicit providers in registration order. The first instance of each provider type wins; later instances are ignored. To replace a discovered instance, exclude its package with `dont-discover` and register it explicitly. Application callbacks run last in each phase, regardless of the order of builder methods.
 
 <a name="your-application-doesnt-need-one"></a>
 ## Your Application Doesn't Need One

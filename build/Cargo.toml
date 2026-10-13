@@ -1,0 +1,21 @@
+[package]
+name = "laravel-omega-build"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+description = "Build support for Laravel Omega package discovery"
+license = "MIT"
+repository = "https://github.com/laravel/omega-framework"
+
+[dependencies]
+anyhow = "1"
+cargo-platform = "0.3"
+cargo_metadata = "0.23"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

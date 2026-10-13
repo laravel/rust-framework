@@ -6,6 +6,7 @@ mod console;
 pub(crate) use console::shutdown_signal;
 mod kernel;
 mod logging;
+mod packages;
 mod provider;
 mod shutdown;
 
@@ -15,6 +16,7 @@ pub(crate) use self::boot::Boot;
 pub use self::boot::BootResult;
 use self::kernel::Kernel;
 pub use self::logging::{LogGuard, LogLayers, LoggingError};
+pub use self::packages::{package, register_packages};
 pub use self::provider::{Providers, ServiceProvider};
 pub(crate) use self::shutdown::{Background, Shutdown};
 use crate::clock::Clock;
@@ -84,6 +86,7 @@ impl Application {
             services: Vec::new(),
             booted: Vec::new(),
             providers: Providers::default(),
+            discovered_providers: Providers::default(),
             framework_providers: provider::framework(),
             routing: Vec::new(),
             exceptions: Vec::new(),
@@ -173,7 +176,7 @@ impl Application {
         container::inject(&services).unwrap_or_else(|| panic!("{}", container::missing::<T>()))
     }
 
-    /// The explicitly registered service providers, in order, excluding internal providers.
+    /// The discovered and explicitly registered providers, in order, excluding internal providers.
     pub fn providers(&self) -> &Providers {
         &self.providers
     }
@@ -253,6 +256,7 @@ pub struct ApplicationBuilder {
     services: Vec<ServicesFile>,
     booted: Vec<boot::Booted>,
     providers: Providers,
+    discovered_providers: Providers,
     framework_providers: Providers,
     routing: Vec<RoutingFile>,
     exceptions: Vec<ExceptionsFile>,
@@ -280,9 +284,29 @@ impl ApplicationBuilder {
     }
 
     /// Add service providers: packages' and the application's own, which
-    /// run in the order they're added, after the framework's internal providers.
+    /// run in the order they are added, after internal and discovered providers.
+    /// The first instance of each provider type wins.
     pub fn with_providers(mut self, configure: impl FnOnce(&mut Providers)) -> Self {
         configure(&mut self.providers);
+        self
+    }
+
+    /// Add discovered package providers before explicitly registered providers.
+    ///
+    /// Pass [`register_packages!`] here to use the code from the application's
+    /// build script. The position of this method in the builder chain does not
+    /// change the provider order. Each application gets its own provider instances.
+    ///
+    /// ```
+    /// use laravel::{Application, foundation::ServiceProvider};
+    /// struct PackageProvider;
+    /// impl ServiceProvider for PackageProvider {}
+    /// Application::configure().with_discovered_providers(|providers| {
+    ///     providers.add(PackageProvider);
+    /// });
+    /// ```
+    pub fn with_discovered_providers(mut self, configure: impl FnOnce(&mut Providers)) -> Self {
+        configure(&mut self.discovered_providers);
         self
     }
 
@@ -499,8 +523,11 @@ impl ApplicationBuilder {
     pub fn try_create(self) -> Result<Application, StartupError> {
         crate::exceptions::panic::capture_locations();
 
+        let mut application_providers = self.discovered_providers;
+        application_providers.extend(self.providers);
+        application_providers.without(&self.framework_providers);
         let mut providers = self.framework_providers;
-        providers.extend(self.providers.clone());
+        providers.extend(application_providers.clone());
 
         // Apply provider defaults before application overrides; registration hooks receive the final config...
         let mut env = self.env.unwrap_or_else(Env::from_process);
@@ -628,7 +655,7 @@ impl ApplicationBuilder {
         Ok(Application {
             router,
             shared,
-            providers: self.providers,
+            providers: application_providers,
             log_layers: Arc::new(logging::PendingLayers::new(log_layers)),
             dotenv,
         })

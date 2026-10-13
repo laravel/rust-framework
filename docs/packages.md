@@ -13,6 +13,7 @@
 - [Logging](#logging)
 - [Errors](#errors)
 - [Checks at Boot](#checks-at-boot)
+- [Package Discovery](#package-discovery)
 - [Installing a Package](#installing-a-package)
 - [Testing Packages](#testing-packages)
 
@@ -335,19 +336,110 @@ fn boot(&self, app: &Container) -> laravel::Result<()> {
 
 The error message names your provider, so it's clear where the problem came from.
 
+<a name="package-discovery"></a>
+## Package Discovery
+
+A package can register one provider automatically. Add a unique `links` value and the discovery flag to its `Cargo.toml`:
+
+```toml
+[package]
+name = "my-package"
+version = "0.1.0"
+edition = "2024"
+links = "laravel_my_package"
+
+[package.metadata.laravel]
+package = true
+
+[build-dependencies]
+laravel-omega-build = { path = "../omega-framework/build" }
+```
+
+These paths apply to this workspace. Published packages use a version for the build dependency. Keep an existing `links` value if the package already has one. Cargo permits only one package with a given `links` value in a dependency graph. A fixed value thus prevents two versions of the same package from being used together.
+
+Call the build helper from the package's `build.rs`:
+
+```rust
+fn main() {
+    laravel_omega_build::package().expect("package discovery metadata could not be published");
+}
+```
+
+At the library root, pass the provider to the macro:
+
+```rust
+use laravel::foundation::{ServiceProvider, package};
+
+package!(MyServiceProvider);
+
+struct MyServiceProvider;
+impl ServiceProvider for MyServiceProvider {}
+```
+
+The provider type can be private. The macro generates the hidden constant factory used by registration code. No separate factory function is needed. A provider with fields can use a constant struct expression, such as `package!(MyServiceProvider { enabled: true })`. The value must implement `ServiceProvider`. Create runtime services in `register`, and perform startup checks in `boot`.
+
+The build helper publishes a versioned descriptor through [Cargo's `links` metadata](https://doc.rust-lang.org/cargo/reference/build-scripts.html#the-links-manifest-key). The application reads the descriptors from active direct dependencies and generates Rust code in its `OUT_DIR`. It does not search a shared target directory. The deployed application needs neither Cargo nor package source files.
+
+Discovery includes only normal dependencies with `package = true`. It excludes dependencies of dependencies, build dependencies, dev dependencies, disabled optional dependencies, and dependencies for other targets. Renamed dependencies, custom library names, and workspace dependencies are supported. An application can make a transitive package discoverable by adding it as a direct dependency.
+
+Providers run in this order in each phase:
+
+1. Internal framework providers.
+2. Discovered providers, sorted by Cargo package name.
+3. Explicit providers, in registration order.
+4. Application builder callbacks for that phase.
+
+Duplicate provider types run once per application. The first instance wins. Each new application gets new provider instances. All provider config defaults run before the application's config callbacks.
+
 <a name="installing-a-package"></a>
 ## Installing a Package
 
-To install a package, add it to your application's dependencies, then add its provider in `src/app.rs`:
+The application skeleton already enables discovery. Add a discoverable package to `[dependencies]`; its provider needs no entry in `src/app.rs`.
+
+For an application that does not yet use discovery, add the build helper:
+
+```toml
+[build-dependencies]
+laravel-omega-build = { path = "../omega-framework/build" }
+```
+
+Call it from the application's `build.rs`:
+
+```rust
+fn main() {
+    laravel_omega_build::discover().expect("package providers could not be discovered");
+}
+```
+
+Connect the generated callback in `src/app.rs`:
+
+```rust
+use laravel::foundation::register_packages;
+
+Application::configure()
+    .with_discovered_providers(register_packages!())
+```
+
+No generated module declaration is needed. The macro reads the application's `OUT_DIR`. The position of `with_discovered_providers` in the builder chain does not change the provider order. Plain `Application::configure()` does not discover packages; focused package tests can still select their own providers.
+
+To exclude packages, list their Cargo package names in the application's `Cargo.toml`. Use the original names, even when dependencies have aliases:
+
+```toml
+[package.metadata.laravel]
+dont-discover = ["laravel-omega-package"]
+```
+
+Use `dont-discover = ["*"]` to disable all discovery. To supply a configured provider instance yourself, exclude its package and use `with_providers`:
 
 ```rust
 Application::configure()
+    .with_discovered_providers(register_packages!())
     .with_providers(|providers| {
         providers.add(laravel_omega_package::InspireServiceProvider);
     })
 ```
 
-Your application runs after every provider, so it can replace anything the package configures or registers.
+Application callbacks run after every provider, so they can replace the package's configuration, services and other registrations.
 
 <a name="testing-packages"></a>
 ## Testing Packages
