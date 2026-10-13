@@ -234,7 +234,11 @@ impl Dispatcher {
 
     /// The application's dispatcher, which every application registers.
     fn of(services: &Services) -> Inject<Self> {
-        container::inject(services).expect("the application registers its dispatcher")
+        Inject::new(
+            services
+                .built()
+                .expect("the application registers its dispatcher as an instance"),
+        )
     }
 
     /// Whether dispatching `E` would reach a listener or an active fake.
@@ -320,13 +324,7 @@ pub fn dispatch<E: Send + Sync + 'static>(event: E) -> impl Future<Output = Resu
              or in `Application::scope` (called at {caller})"
             )
         });
-        let Some(services) = context.services() else {
-            panic!(
-                "{} (called at {caller})",
-                container::booting("laravel::event::dispatch()")
-            )
-        };
-        let dispatcher = Dispatcher::of(services);
+        let dispatcher = Dispatcher::of(context.services());
         #[cfg(feature = "database")]
         if waits_for_commit::<E>() {
             return crate::db::after_commit(move || async move { dispatcher.run(event).await }).await;
@@ -339,14 +337,14 @@ pub fn dispatch<E: Send + Sync + 'static>(event: E) -> impl Future<Output = Resu
 /// Whether dispatching `E` here would reach a listener or an active fake. False outside the application.
 pub(crate) fn observed<E: 'static>() -> bool {
     Context::current()
-        .and_then(|context| context.services().map(Dispatcher::of))
+        .map(|context| Dispatcher::of(context.services()))
         .is_some_and(|dispatcher| dispatcher.observes::<E>())
 }
 
 /// Dispatch an event built only when a listener or fake would receive it, for the framework's
 /// frequent events. Does nothing outside the application.
 pub(crate) async fn dispatch_observed<E: Send + Sync + 'static>(event: impl FnOnce() -> E) -> Result<()> {
-    let Some(dispatcher) = Context::current().and_then(|context| context.services().map(Dispatcher::of)) else {
+    let Some(dispatcher) = Context::current().map(|context| Dispatcher::of(context.services())) else {
         return Ok(());
     };
     if !dispatcher.observes::<E>() {
@@ -386,7 +384,7 @@ pub(crate) async fn dispatch_observed<E: Send + Sync + 'static>(event: impl FnOn
 pub fn dispatch_background<E: Send + Sync + 'static>(event: E) -> Result<()> {
     const HELPER: &str = "laravel::event::dispatch_background()";
     let context = Context::expect(HELPER);
-    let dispatcher = Dispatcher::of(container::booted(&context, HELPER));
+    let dispatcher = Dispatcher::of(context.services());
     #[cfg(feature = "database")]
     if waits_for_commit::<E>()
         && let Some(frame) = crate::db::callbacks::current()
@@ -489,19 +487,17 @@ impl ListenerResult for Result<()> {
 
 #[doc(hidden)]
 pub trait __Dependency: sealed::Dependency + Sized + Send + 'static {
-    fn resolve(listener: &str) -> Result<Self>;
+    fn resolve(listener: &'static str) -> impl Future<Output = Result<Self>> + Send;
 }
 impl<T: ?Sized + Send + Sync + 'static> __Dependency for Inject<T> {
-    fn resolve(listener: &str) -> Result<Self> {
-        Context::expect("event listener injection")
-            .services()
-            .and_then(container::inject)
-            .ok_or_else(|| {
-                container::boot_error(format!(
-                    "Injecting event listener `{listener}` failed: {}",
-                    container::missing::<T>()
-                ))
-            })
+    fn resolve(listener: &'static str) -> impl Future<Output = Result<Self>> + Send {
+        let context = Context::expect("event listener injection");
+
+        async move {
+            container::inject(context.services())
+                .await
+                .map_err(|error| error.for_boot(format!("Injecting event listener `{listener}` failed")))
+        }
     }
 }
 mod sealed {
@@ -521,7 +517,7 @@ macro_rules! listener {
               $($arg: __Dependency,)*
         {
             async fn call(&self, event: Event<E>) -> Result<()> {
-                self(event, $($arg::resolve(type_name::<H>())?),*).await.into_result()
+                self(event, $($arg::resolve(type_name::<H>()).await?),*).await.into_result()
             }
         }
     }

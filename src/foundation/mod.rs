@@ -9,8 +9,11 @@ mod logging;
 mod provider;
 mod shutdown;
 
+use std::future::Future;
 use std::process::ExitCode;
 use std::sync::{Arc, Weak};
+
+use futures_util::FutureExt;
 
 pub(crate) use self::boot::Boot;
 pub use self::boot::BootResult;
@@ -22,7 +25,7 @@ pub(crate) use self::shutdown::{Background, Shutdown};
 use crate::clock::Clock;
 use crate::config::{Config, Env, InvalidEnv};
 use crate::console::Commands;
-use crate::container::{self, Container, Inject, Registrar};
+use crate::container::{self, Container, Inject, Registrar, Services};
 use crate::context::{Context, Shared};
 use crate::crypt::{AppEncrypter, Encrypter, KeyError};
 use crate::embed::Embedded;
@@ -96,19 +99,21 @@ impl Application {
         }
     }
 
-    /// Boot the application: build every service, then boot every provider.
-    /// Serving boots first, and so does the first test request; call this
-    /// to serve the application yourself, from [`Application::into_router`].
+    /// Boot the application: run every provider's `boot` hook, then the
+    /// application's `booted` callbacks. Services are built the first time
+    /// they're resolved, not here. Serving boots first, and so does the
+    /// first test request; call this to serve the application yourself,
+    /// from [`Application::into_router`].
     ///
     /// Booting happens once: later calls return the first result.
     ///
     /// # Errors
     ///
-    /// Fails when a service is missing, depends on itself or fails to
-    /// build, a provider fails to boot, or the default cache store isn't
-    /// defined once every provider and `booted` callback has run.
+    /// Fails when a boot hook fails, or a service it resolves fails to
+    /// build, or the default cache store isn't defined once every provider
+    /// and `booted` callback has run.
     pub async fn boot(&self) -> Result<()> {
-        self.shared.boot.services().await.map(|_| ())
+        self.shared.boot.run().await
     }
 
     /// Run work inside the application, the way it runs a request:
@@ -121,8 +126,8 @@ impl Application {
     /// ```no_run
     /// # pub struct Teams;
     /// # impl Teams { async fn current(&self) -> Option<String> { None } }
-    /// pub async fn current_team() -> Option<String> {
-    ///     laravel::once(|| async { laravel::resolve::<Teams>().current().await }).await
+    /// pub async fn current_team() -> laravel::Result<Option<String>> {
+    ///     laravel::once(|| async { Ok(laravel::resolve::<Teams>().await?.current().await) }).await
     /// }
     ///
     /// # async fn test(app: laravel::Application) {
@@ -157,22 +162,25 @@ impl Application {
     /// # }
     /// ```
     ///
-    /// Boots the application first, if it hasn't yet. Calling the service
-    /// happens outside the application, so a service whose methods use
-    /// helpers such as [`url::route`](crate::url::route) or [`once`](crate::once)
-    /// should be called inside [`scope`](Self::scope) instead.
+    /// Boots the application first, if it hasn't yet, then builds the
+    /// service, if it isn't yet. Calling the service happens outside the
+    /// application, so a service whose methods use helpers such as
+    /// [`url::route`](crate::url::route) or [`once`](crate::once) should be
+    /// called inside [`scope`](Self::scope) instead.
     ///
     /// # Panics
     ///
-    /// Panics when the application fails to boot, or when no service provider
-    /// registered the service.
+    /// Panics when the application fails to boot, when no service provider
+    /// registered the service, or when building it fails.
     pub async fn resolve<T: ?Sized + Send + Sync + 'static>(&self) -> Inject<T> {
-        let services = match self.shared.boot.services().await {
-            Ok(services) => services,
-            Err(error) => panic!("The application failed to boot: {error}"),
-        };
+        if let Err(error) = self.boot().await {
+            panic!("The application failed to boot: {error}");
+        }
 
-        container::inject(&services).unwrap_or_else(|| panic!("{}", container::missing::<T>()))
+        match container::inject(&self.shared.services).await {
+            Ok(service) => service,
+            Err(error) => panic!("{error}"),
+        }
     }
 
     /// The explicitly registered service providers, in order, excluding internal providers.
@@ -188,6 +196,11 @@ impl Application {
     /// The application's configuration.
     pub fn config(&self) -> &Config {
         &self.shared.config
+    }
+
+    /// The application's services, which tests may swap.
+    pub(crate) fn services(&self) -> &Services {
+        &self.shared.services
     }
 
     /// The application's clock, which tests may stop.
@@ -351,11 +364,12 @@ impl ApplicationBuilder {
         self
     }
 
-    /// Validate shared services and initialize integrations after all
-    /// services are built and providers have booted. Configure services in
-    /// their factories. Callbacks run once, in registration order.
+    /// Validate shared services and initialize integrations when the
+    /// application boots, after every provider's `boot`. Resolving a service
+    /// builds it, if it isn't yet. Configure services in their factories.
+    /// Callbacks run once, in registration order.
     ///
-    /// A callback returns nothing, or an [`laravel::Result`](crate::Result)
+    /// A callback's future returns nothing, or an [`laravel::Result`](crate::Result)
     /// when it can fail. An error stops the application from booting.
     ///
     /// ```
@@ -364,14 +378,20 @@ impl ApplicationBuilder {
     /// # impl Mailer { fn validate(&self) -> laravel::Result<()> { Ok(()) } }
     ///
     /// Application::configure()
-    ///     .booted(|app| {
-    ///         app.resolve::<Mailer>().validate()?;
+    ///     .booted(|app| async move {
+    ///         app.resolve::<Mailer>().await?.validate()?;
     ///         Ok(())
     ///     })
     ///     # ;
     /// ```
-    pub fn booted<R: BootResult>(mut self, booted: impl FnOnce(&Container) -> R + Send + 'static) -> Self {
-        self.booted.push(Box::new(|app| booted(app).into_result()));
+    pub fn booted<F, Fut, R>(mut self, booted: F) -> Self
+    where
+        F: FnOnce(Container) -> Fut + Send + 'static,
+        Fut: Future<Output = R> + Send + 'static,
+        R: BootResult + 'static,
+    {
+        self.booted
+            .push(Box::new(|app| Box::pin(booted(app).map(BootResult::into_result))));
         self
     }
 
@@ -626,7 +646,8 @@ impl ApplicationBuilder {
         let shared = Arc::new_cyclic(|shared| Shared {
             commands,
             routes: Arc::new(table),
-            boot: Arc::new(Boot::new(Weak::clone(shared), bindings, providers, self.booted)),
+            services: Services::new(Weak::clone(shared), Arc::clone(&config), bindings),
+            boot: Arc::new(Boot::new(Weak::clone(shared), providers, self.booted)),
             encrypter: AppEncrypter::new(encrypter),
             config,
             views,

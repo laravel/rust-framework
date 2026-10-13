@@ -52,7 +52,8 @@ impl SendEmails {
             mailer.from,
             laravel::config().app.name,
         ))?;
-        assert!(std::ptr::eq(&*sequence, &*laravel::resolve::<Sequence>()));
+        let resolved = laravel::resolve::<Sequence>().await?;
+        assert!(std::ptr::eq(&*sequence, &*resolved));
         let resolved = app.resolve::<Mailer>().await;
         assert!(std::ptr::eq(&*mailer, &*resolved));
         assert!(std::ptr::eq(app.config(), &*laravel::config()));
@@ -179,7 +180,15 @@ fn command_introspection_requires_application_context() {
 }
 
 async fn next_number() -> usize {
-    laravel::once(|| async { laravel::resolve::<Sequence>().0.fetch_add(1, Ordering::SeqCst) + 1 }).await
+    laravel::once(|| async {
+        laravel::resolve::<Sequence>()
+            .await
+            .unwrap()
+            .0
+            .fetch_add(1, Ordering::SeqCst)
+            + 1
+    })
+    .await
 }
 
 fn configure() -> laravel::foundation::ApplicationBuilder {
@@ -191,8 +200,8 @@ fn configure() -> laravel::foundation::ApplicationBuilder {
             });
             services.instance(Sequence(AtomicUsize::new(0)));
         })
-        .booted(|services| {
-            assert!(!services.resolve::<Mailer>().from.is_empty());
+        .booted(|services| async move {
+            assert!(!services.resolve::<Mailer>().await.unwrap().from.is_empty());
         })
         .with_commands(|commands, _| {
             commands.add::<SendEmails>();
@@ -232,7 +241,7 @@ async fn help_uses_descriptions_and_argument_docs_and_boots_without_resolving_ha
     let counter = Arc::clone(&boots);
     let app = Application::configure()
         .with_env(Env::default())
-        .booted(move |_| {
+        .booted(move |_| async move {
             counter.fetch_add(1, Ordering::SeqCst);
         })
         .with_commands(|commands, _| {
@@ -273,15 +282,13 @@ async fn missing_services_are_errors_and_are_reported() {
 
 #[tokio::test]
 async fn boot_failures_prevent_execution_and_help() {
-    let builds = Arc::new(AtomicUsize::new(0));
-    let counter = Arc::clone(&builds);
+    let boots = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&boots);
     let app = Application::configure()
         .with_env(Env::default())
-        .with_services(move |services| {
-            services.singleton(move |_| async move {
-                counter.fetch_add(1, Ordering::SeqCst);
-                Err::<Mailer, _>(std::io::Error::other("database unavailable").into())
-            });
+        .booted(move |_| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            async { Err(std::io::Error::other("database unavailable").into()) }
         })
         .with_commands(|commands, _| {
             commands.add::<SendEmails>();
@@ -308,7 +315,35 @@ async fn boot_failures_prevent_execution_and_help() {
             .assert_error_output_contains("database unavailable");
         assert!(result.output().is_empty());
     }
-    assert_eq!(builds.load(Ordering::SeqCst), 1);
+    assert_eq!(boots.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn failing_factories_fail_only_the_commands_that_use_them() {
+    let builds = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&builds);
+    let app = Application::configure()
+        .with_env(Env::default())
+        .with_services(move |services| {
+            services.singleton(move |_| {
+                counter.fetch_add(1, Ordering::SeqCst);
+                async { Err::<Mailer, _>(std::io::Error::other("database unavailable").into()) }
+            });
+            services.instance(Sequence(AtomicUsize::new(0)));
+        })
+        .with_commands(|commands, _| {
+            commands.add::<SendEmails>();
+        })
+        .create();
+
+    for _ in 0..2 {
+        app.command("mail:send 42")
+            .await
+            .assert_exit_code(1)
+            .assert_error_output_contains("database unavailable");
+    }
+    app.command("list").await.assert_successful();
+    assert_eq!(builds.load(Ordering::SeqCst), 2, "a failed build is tried again");
 }
 
 #[tokio::test]
@@ -581,12 +616,15 @@ async fn concurrent_commands_share_boot_and_have_separate_contexts() {
     let counter = Arc::clone(&builds);
     let app = configure()
         .with_services(move |services| {
-            services.singleton(move |_| async move {
-                tokio::task::yield_now().await;
-                counter.fetch_add(1, Ordering::SeqCst);
-                Ok(Mailer {
-                    from: "factory@example.com".to_owned(),
-                })
+            services.singleton(move |_| {
+                let counter = Arc::clone(&counter);
+                async move {
+                    tokio::task::yield_now().await;
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    Ok(Mailer {
+                        from: "factory@example.com".to_owned(),
+                    })
+                }
             });
         })
         .create();

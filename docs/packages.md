@@ -57,7 +57,7 @@ impl ServiceProvider for InspireServiceProvider {
         });
         app.views().namespace("inspire", laravel::embed!("resources/views"));
     }
-    fn boot(&self, app: &Container) -> laravel::Result<()> { /* ... */ Ok(()) }
+    async fn boot(&self, app: &Container) -> laravel::Result<()> { /* ... */ Ok(()) }
 }
 ```
 
@@ -127,7 +127,7 @@ Or it may replace the whole section with `config.set(InspireConfig { .. })`. You
 <a name="services"></a>
 ## Services
 
-Register your package's services in `register`. A singleton's factory runs when the application boots, so it sees the final configuration, including the application's changes:
+Register your package's services in `register`. A singleton's factory runs the first time the service is resolved, and sees the final configuration, including the application's changes:
 
 ```rust
 fn register(&self, app: &mut Registrar) {
@@ -328,15 +328,15 @@ Your package may also render its errors with a [renderer](errors.md#rendering-er
 <a name="checks-at-boot"></a>
 ## Checks at Boot
 
-A provider's `boot` method runs once every service is built, and returning an error stops the application from starting. That makes it the right place to catch misconfiguration early. For example, when its header is on, the quotes package refuses to start if a quote can't be sent in a header:
+A provider's `boot` method runs when the application boots, and returning an error stops the application from starting. That makes it the right place to catch misconfiguration early. For example, when its header is on, the quotes package refuses to start if a quote can't be sent in a header:
 
 ```rust
-fn boot(&self, app: &Container) -> laravel::Result<()> {
+async fn boot(&self, app: &Container) -> laravel::Result<()> {
     if !app.config().section::<InspireConfig>().header {
         return Ok(());
     }
 
-    if let Some(quote) = app.resolve::<Quotes>().all().iter().find(|quote| !fits_in_a_header(quote)) {
+    if let Some(quote) = app.resolve::<Quotes>().await?.all().iter().find(|quote| !fits_in_a_header(quote)) {
         return Err(laravel::abort_with(500, format!("The quote `{quote}` can't be sent in a header")));
     }
 

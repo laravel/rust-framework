@@ -45,7 +45,7 @@ On failure, the unfinished branches are dropped. Their side effects so far are n
 
 ```rust
 let handle = task::spawn(async move {
-    laravel::resolve::<Billing>().balance(user_id).await
+    laravel::resolve::<Billing>().await?.balance(user_id).await
 });
 
 let balance = handle.await??;
@@ -78,7 +78,7 @@ For best-effort work whose result you don't need, use `background`:
 
 ```rust
 task::background(async move {
-    laravel::resolve::<Metrics>().record_order(order_id).await?;
+    laravel::resolve::<Metrics>().await?.record_order(order_id).await?;
     Ok(())
 })?;
 ```

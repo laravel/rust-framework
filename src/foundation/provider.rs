@@ -3,7 +3,10 @@
 
 use std::any::type_name;
 use std::fmt;
+use std::future::Future;
 use std::sync::Arc;
+
+use futures_util::future::BoxFuture;
 
 use crate::config::{Config, Env};
 use crate::container::{Container, Registrar};
@@ -25,7 +28,8 @@ use crate::error::Result;
 /// 3. `register` declares services, routes, views and other definitions with
 ///    the final config, before the application's registration callbacks.
 ///
-/// When the application boots, services are built, then `boot` runs.
+/// When the application boots, `boot` runs. Services are built the first time
+/// they're resolved.
 ///
 /// ```
 /// use laravel::config::{Config, Env};
@@ -78,17 +82,56 @@ pub trait ServiceProvider: Send + Sync + 'static {
         let _ = app;
     }
 
-    /// Validate services and initialize integrations once every provider
-    /// has registered and every service is built. Services are shared;
-    /// configure them in their factories, not by mutating them here.
-    /// The application's `booted` callbacks run after every provider's.
+    /// Validate services and initialize integrations when the application
+    /// boots, once every provider has registered. Resolving a service builds
+    /// it, if it isn't yet. Services are shared; configure them in their
+    /// factories, not by mutating them here. The application's `booted`
+    /// callbacks run after every provider's.
+    ///
+    /// ```
+    /// use laravel::container::Container;
+    /// use laravel::foundation::ServiceProvider;
+    /// # pub struct Mailer;
+    /// # impl Mailer { fn validate(&self) -> laravel::Result<()> { Ok(()) } }
+    ///
+    /// pub struct MailServiceProvider;
+    ///
+    /// impl ServiceProvider for MailServiceProvider {
+    ///     async fn boot(&self, app: &Container) -> laravel::Result<()> {
+    ///         app.resolve::<Mailer>().await?.validate()
+    ///     }
+    /// }
+    /// ```
     ///
     /// # Errors
     ///
     /// An error stops the application from booting.
-    fn boot(&self, app: &Container) -> Result<()> {
+    fn boot(&self, app: &Container) -> impl Future<Output = Result<()>> + Send {
         let _ = app;
-        Ok(())
+        async { Ok(()) }
+    }
+}
+
+/// A provider, as the application keeps it.
+pub(crate) trait AnyProvider: Send + Sync + 'static {
+    fn config(&self, config: &mut Config, env: &Env);
+
+    fn register(&self, app: &mut Registrar);
+
+    fn boot<'a>(&'a self, app: &'a Container) -> BoxFuture<'a, Result<()>>;
+}
+
+impl<P: ServiceProvider> AnyProvider for P {
+    fn config(&self, config: &mut Config, env: &Env) {
+        ServiceProvider::config(self, config, env);
+    }
+
+    fn register(&self, app: &mut Registrar) {
+        ServiceProvider::register(self, app);
+    }
+
+    fn boot<'a>(&'a self, app: &'a Container) -> BoxFuture<'a, Result<()>> {
+        Box::pin(ServiceProvider::boot(self, app))
     }
 }
 
@@ -96,7 +139,7 @@ pub trait ServiceProvider: Send + Sync + 'static {
 #[derive(Clone)]
 pub(crate) struct Provider {
     pub(crate) name: &'static str,
-    pub(crate) provider: Arc<dyn ServiceProvider>,
+    pub(crate) provider: Arc<dyn AnyProvider>,
 }
 
 /// The application's service providers, in the order they run: usually
@@ -189,9 +232,9 @@ mod tests {
             services.commands().add::<Inspect>();
         }
 
-        fn boot(&self, services: &Container) -> Result<()> {
+        async fn boot(&self, services: &Container) -> Result<()> {
             self.configured("boot", services.config());
-            services.resolve::<Origin>().0.lock().unwrap().push(self.name);
+            services.resolve::<Origin>().await?.0.lock().unwrap().push(self.name);
             Ok(())
         }
     }
@@ -249,9 +292,10 @@ mod tests {
                 registering.lock().unwrap().push("application:register".to_owned());
                 services.instance(Origin(Mutex::new(vec!["application"])));
             })
-            .booted(move |services| {
+            .booted(move |services| async move {
                 booting.lock().unwrap().push("application:boot".to_owned());
-                services.resolve::<Origin>().0.lock().unwrap().push("booted");
+                services.resolve::<Origin>().await?.0.lock().unwrap().push("booted");
+                Ok(())
             })
             .create();
         assert_eq!(app.providers().names().count(), 1);
@@ -321,7 +365,7 @@ mod tests {
         struct FailingProvider;
 
         impl ServiceProvider for FailingProvider {
-            fn boot(&self, _: &Container) -> Result<()> {
+            async fn boot(&self, _: &Container) -> Result<()> {
                 Err(anyhow::anyhow!("internal boot failed").into())
             }
         }

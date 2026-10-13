@@ -46,8 +46,8 @@ Different helpers need different things from the context. Most only need the app
 The `once` function computes a value once per context, and later calls from the same place in your code get a copy of the first result. It's handy for values you need in several places while handling a request, such as the current team:
 
 ```rust
-pub async fn current_team() -> Option<Team> {
-    laravel::once(|| async { laravel::resolve::<Teams>().current().await }).await
+pub async fn current_team() -> laravel::Result<Option<Team>> {
+    laravel::once(|| async { Ok(laravel::resolve::<Teams>().await?.current().await) }).await
 }
 ```
 
@@ -59,8 +59,8 @@ Call `current_team()` from a middleware, a handler and three Inertia props, and 
 When the value depends on an argument, use `once_for`, passing the argument as the key:
 
 ```rust
-pub async fn find_user(id: u64) -> Option<User> {
-    laravel::once_for(id, |id| async move { laravel::resolve::<Users>().find(id).await }).await
+pub async fn find_user(id: u64) -> laravel::Result<Option<User>> {
+    laravel::once_for(id, |id| async move { Ok(laravel::resolve::<Users>().await?.find(id).await) }).await
 }
 ```
 
@@ -87,10 +87,11 @@ See [Adding Context](logging.md#adding-context) in the logging docs for more, in
 
 ```rust
 #[laravel::test]
-async fn the_current_team_is_found(_app: laravel::Application) {
-    let team = current_team().await;
+async fn the_current_team_is_found(_app: laravel::Application) -> laravel::Result<()> {
+    let team = current_team().await?;
 
     assert!(team.is_some());
+    Ok(())
 }
 ```
 

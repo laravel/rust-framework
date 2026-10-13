@@ -295,16 +295,22 @@ impl laravel::foundation::ServiceProvider for SessionProvider {
     fn register(&self, services: &mut laravel::container::Registrar) {
         let store = self.0.clone();
         let sessions = store.sessions.clone();
-        services.singleton(move |_| async move {
-            tokio::task::yield_now().await;
-            Ok(sessions)
+        services.singleton(move |_| {
+            let sessions = sessions.clone();
+            async move {
+                tokio::task::yield_now().await;
+                Ok(sessions)
+            }
         });
-        services.singleton(move |app| async move {
-            assert_eq!(app.config().session.lifetime, Duration::from_secs(90));
-            Ok(CountingStore {
-                sessions: app.resolve::<MemoryStore>().await?.as_ref().clone(),
-                writes: store.writes,
-            })
+        services.singleton(move |app| {
+            let writes = Arc::clone(&store.writes);
+            async move {
+                assert_eq!(app.config().session.lifetime, Duration::from_secs(90));
+                Ok(CountingStore {
+                    sessions: app.resolve::<MemoryStore>().await?.as_ref().clone(),
+                    writes,
+                })
+            }
         });
 
         let sessions = services.sessions();
@@ -339,7 +345,7 @@ async fn named_session_drivers_can_be_registered_by_packages(#[case] override_pa
         let store = application.clone();
         builder = builder
             .with_services(move |services| {
-                services.singleton(move |_| async move { Ok(store) });
+                services.instance(store);
             })
             .with_sessions(|sessions, _| {
                 sessions.extend("package", |app| async move {
@@ -391,26 +397,53 @@ async fn session_driver_errors_stop_startup() {
             .to_string()
             .contains("The session driver `missing` is not registered")
     );
+}
 
+#[tokio::test]
+async fn session_driver_factory_errors_fail_the_requests_that_use_sessions() {
+    let attempts = Arc::new(AtomicUsize::new(0));
     let app = Application::configure()
-        .with_env(Env::from_iter([("SESSION_DRIVER", "broken")]))
-        .with_sessions(|sessions, _| {
-            sessions.extend("broken", |_| async {
-                Err::<MemoryStore, _>(anyhow::anyhow!("session connection failed").into())
-            });
+        .with_env(Env::from_iter([("SESSION_DRIVER", "broken"), ("APP_DEBUG", "true")]))
+        .with_config(|config, _| config.app.key = Some(key()))
+        .with_sessions({
+            let attempts = Arc::clone(&attempts);
+            move |sessions, _| {
+                sessions.extend("broken", move |_| {
+                    attempts.fetch_add(1, Ordering::SeqCst);
+                    async { Err::<MemoryStore, _>(anyhow::anyhow!("session connection failed").into()) }
+                });
+            }
+        })
+        .with_routing(|routing, _| {
+            routing.web(routes);
         })
         .create();
-    let error = app.boot().await.unwrap_err();
-    assert!(error.to_string().contains("session connection failed"));
-    assert_eq!(app.boot().await.unwrap_err().to_string(), error.to_string());
+
+    app.boot().await.unwrap();
+    for _ in 0..2 {
+        app.get("/show")
+            .header("accept", "application/json")
+            .await
+            .assert_server_error()
+            .assert_see("session connection failed");
+    }
+    assert_eq!(attempts.load(Ordering::SeqCst), 2, "a failed build is tried again");
 
     let app = Application::configure()
-        .with_env(Env::from_iter([("SESSION_DRIVER", "unbound")]))
+        .with_env(Env::from_iter([("SESSION_DRIVER", "unbound"), ("APP_DEBUG", "true")]))
+        .with_config(|config, _| config.app.key = Some(key()))
         .with_sessions(|sessions, _| {
             sessions.extend("unbound", |app| async move { app.resolve::<CountingStore>().await });
         })
+        .with_routing(|routing, _| {
+            routing.web(routes);
+        })
         .create();
-    assert!(app.boot().await.unwrap_err().to_string().contains("CountingStore"));
+    app.get("/show")
+        .header("accept", "application/json")
+        .await
+        .assert_server_error()
+        .assert_see("CountingStore");
 }
 
 #[tokio::test]
@@ -422,7 +455,10 @@ async fn named_factories_can_replace_builtin_session_drivers() {
         .with_sessions({
             let store = store.clone();
             move |sessions, _| {
-                sessions.extend("MEMORY", |_| async move { Ok(store) });
+                sessions.extend("MEMORY", move |_| {
+                    let store = store.clone();
+                    async move { Ok(store) }
+                });
             }
         })
         .with_routing(|routing, _| {

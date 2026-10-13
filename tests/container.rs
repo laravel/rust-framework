@@ -7,7 +7,7 @@ use laravel::container::{Container, Inject, Registrar};
 use laravel::crypt::{Cipher, Encrypter};
 use laravel::foundation::ServiceProvider;
 use laravel::http::{HeaderValue, Middleware, Next, Response};
-use laravel::testing::MakesHttpRequests;
+use laravel::testing::{MakesConsoleRequests, MakesHttpRequests};
 use laravel::{Application, Request};
 
 #[derive(Debug, PartialEq)]
@@ -108,7 +108,7 @@ async fn services_are_built_in_dependency_order() {
         providers.add(DatabaseProvider);
     });
 
-    assert!(app.boot().await.is_ok());
+    assert_eq!(app.resolve::<Mailer>().await.database.url, "sqlite://default.sqlite");
 }
 
 #[tokio::test]
@@ -206,9 +206,9 @@ struct Counter;
 impl ServiceProvider for Counted {
     fn register(&self, app: &mut Registrar) {
         let builds = Arc::clone(&self.0);
-        app.singleton(move |_| async move {
+        app.singleton(move |_| {
             builds.fetch_add(1, Ordering::SeqCst);
-            Ok(Counter)
+            async { Ok(Counter) }
         });
 
         app.routing().routes(|route| {
@@ -229,6 +229,175 @@ async fn singletons_are_built_once() {
     app.clone().get("/counter").await.assert_ok();
 
     assert_eq!(builds.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn services_are_built_when_first_resolved_not_at_boot() {
+    let builds = Arc::new(AtomicUsize::new(0));
+    let app = app(|providers| {
+        providers.add(Counted(Arc::clone(&builds)));
+    });
+
+    app.boot().await.unwrap();
+    app.command("route:list").await.assert_successful();
+    assert_eq!(builds.load(Ordering::SeqCst), 0);
+
+    app.get("/counter").await.assert_ok();
+    assert_eq!(builds.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn failed_builds_are_reported_and_tried_again() {
+    use std::io;
+
+    let (attempts, reports) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let app = Application::configure()
+        .with_env(Env::default())
+        .with_config(testing)
+        .with_services({
+            let attempts = Arc::clone(&attempts);
+            move |services| {
+                services.singleton(move |_| {
+                    let first = attempts.fetch_add(1, Ordering::SeqCst) == 0;
+                    async move {
+                        if first {
+                            return Err(io::Error::new(io::ErrorKind::ConnectionRefused, "database refused").into());
+                        }
+                        Ok(Database {
+                            url: "sqlite://retried.sqlite".to_owned(),
+                        })
+                    }
+                });
+            }
+        })
+        .with_exceptions({
+            let reports = Arc::clone(&reports);
+            move |exceptions, _| {
+                exceptions.report::<io::Error>(move |_| {
+                    reports.fetch_add(1, Ordering::SeqCst);
+                });
+            }
+        })
+        .with_routing(|routing, _| {
+            routing.routes(|route| {
+                route.get(
+                    "/database",
+                    |database: Inject<Database>| async move { database.url.clone() },
+                );
+            });
+        })
+        .create();
+
+    app.get("/database")
+        .header("accept", "application/json")
+        .await
+        .assert_server_error()
+        .assert_see("Building `integration::container::Database`, registered by the application, failed")
+        .assert_see("database refused");
+    assert_eq!(reports.load(Ordering::SeqCst), 1);
+
+    app.get("/database")
+        .await
+        .assert_ok()
+        .assert_see("sqlite://retried.sqlite");
+    app.get("/database").await.assert_ok();
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn swapped_services_replace_registered_ones_from_then_on() {
+    let app = app(|providers| {
+        providers.add(DatabaseProvider);
+    });
+
+    let fake = app.swap(Database {
+        url: "sqlite://fake.sqlite".to_owned(),
+    });
+
+    app.get("/mailer")
+        .await
+        .assert_see("hello@example.com via sqlite://fake.sqlite");
+    let resolved = app.resolve::<Database>().await;
+    assert!(std::ptr::eq(&*fake, &*resolved));
+    assert!(Arc::ptr_eq(&fake, &app.resolve::<Mailer>().await.database));
+}
+
+#[tokio::test]
+async fn services_built_before_a_swap_keep_what_they_were_built_with() {
+    let app = app(|providers| {
+        providers.add(DatabaseProvider);
+    });
+    app.get("/mailer").await.assert_see("via sqlite://default.sqlite");
+
+    app.swap(Database {
+        url: "sqlite://fake.sqlite".to_owned(),
+    });
+
+    app.get("/mailer").await.assert_see("via sqlite://default.sqlite");
+    assert_eq!(app.resolve::<Database>().await.url, "sqlite://fake.sqlite");
+}
+
+#[tokio::test]
+async fn trait_contracts_and_unregistered_services_can_be_swapped() {
+    let app = Application::configure()
+        .with_env(Env::default())
+        .with_config(testing)
+        .with_services(|services| {
+            services.singleton_as(|_| async {
+                Err::<Arc<dyn SequenceStore>, _>(anyhow::anyhow!("the real store must not be built").into())
+            });
+        })
+        .with_routing(|routing, _| {
+            routing.routes(|route| {
+                route.get(
+                    "/next",
+                    |store: Inject<dyn SequenceStore>, reports: Inject<Reports>| async move {
+                        let _ = reports;
+                        store.next().to_string()
+                    },
+                );
+            });
+        })
+        .create();
+
+    let fake = Arc::new(AtomicSequence(AtomicUsize::new(41)));
+    app.swap_as(Arc::clone(&fake) as Arc<dyn SequenceStore>)
+        .swap_as(Arc::new(Reports));
+
+    app.get("/next").await.assert_ok().assert_see("41");
+    assert_eq!(fake.0.load(Ordering::SeqCst), 42);
+}
+
+#[tokio::test]
+async fn services_that_keep_their_resolver_let_go_of_the_other_services() {
+    use std::sync::atomic::AtomicBool;
+
+    struct KeepsResolver(
+        #[expect(dead_code, reason = "kept, as a careless service might")] laravel::container::Resolver,
+    );
+    struct Tracked(Arc<AtomicBool>);
+    impl Drop for Tracked {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    let dropped = Arc::new(AtomicBool::new(false));
+    let app = Application::configure()
+        .with_env(Env::default())
+        .with_services({
+            let dropped = Arc::clone(&dropped);
+            move |services| {
+                services.instance(Tracked(dropped));
+                services.singleton(|resolver| async move { Ok(KeepsResolver(resolver)) });
+            }
+        })
+        .create();
+    app.resolve::<KeepsResolver>().await;
+
+    drop(app);
+
+    assert!(dropped.load(Ordering::SeqCst));
 }
 
 #[tokio::test]
@@ -272,13 +441,14 @@ async fn every_resolution_path_shares_the_same_service() {
             });
             app.instance(Visits(AtomicUsize::new(0)));
         })
-        .booted(|app| {
-            assert!(app.try_resolve::<Database>().is_none());
-            let visits = app.resolve::<Visits>();
-            assert!(Arc::ptr_eq(&visits, &app.try_resolve::<Visits>().unwrap()));
-            assert!(Arc::ptr_eq(&visits, &app.resolve::<DashboardVisits>().0));
-            app.resolve::<Visits>().0.store(10, Ordering::SeqCst);
-            assert_eq!(app.resolve::<Visits>().0.load(Ordering::SeqCst), 10);
+        .booted(|app| async move {
+            assert!(app.resolve::<Database>().await.is_err());
+            let visits = app.resolve::<Visits>().await?;
+            assert!(Arc::ptr_eq(&visits, &app.resolve::<Visits>().await?));
+            assert!(Arc::ptr_eq(&visits, &app.resolve::<DashboardVisits>().await?.0));
+            visits.0.store(10, Ordering::SeqCst);
+            assert_eq!(app.resolve::<Visits>().await?.0.load(Ordering::SeqCst), 10);
+            Ok(())
         })
         .with_routing(|routing, _| {
             routing.routes(|route| {
@@ -286,9 +456,15 @@ async fn every_resolution_path_shares_the_same_service() {
                     "/visits",
                     |visits: Inject<Visits>, dashboard: Inject<DashboardVisits>| async move {
                         assert!(std::ptr::eq(&*visits, dashboard.0.as_ref()));
-                        assert!(std::ptr::eq(&*visits, &*laravel::resolve::<Visits>()));
+                        let resolved = laravel::resolve::<Visits>().await.unwrap();
+                        assert!(std::ptr::eq(&*visits, &*resolved));
                         visits.0.fetch_add(1, Ordering::SeqCst);
-                        laravel::resolve::<Visits>().0.load(Ordering::SeqCst).to_string()
+                        laravel::resolve::<Visits>()
+                            .await
+                            .unwrap()
+                            .0
+                            .load(Ordering::SeqCst)
+                            .to_string()
                     },
                 );
             });
@@ -304,7 +480,7 @@ async fn every_resolution_path_shares_the_same_service() {
         .await
         .unwrap();
 
-    let scoped = app.scope(async { laravel::resolve::<Visits>() }).await;
+    let scoped = app.scope(async { laravel::resolve::<Visits>().await.unwrap() }).await;
     assert_eq!(scoped.0.fetch_add(1, Ordering::SeqCst), 12);
 
     app.get("/visits").await.assert_ok().assert_see("14");
@@ -329,10 +505,11 @@ async fn factories_keep_the_same_non_clone_service_with_final_configuration() {
         .with_services(|services| {
             services.singleton(|resolver| async move { Ok(Checkout(resolver.resolve::<Mailer>().await?)) });
         })
-        .booted(|services| {
-            let mailer = services.resolve::<Mailer>();
-            assert!(Arc::ptr_eq(&mailer, &services.resolve::<Checkout>().0));
+        .booted(|services| async move {
+            let mailer = services.resolve::<Mailer>().await?;
+            assert!(Arc::ptr_eq(&mailer, &services.resolve::<Checkout>().await?.0));
             assert_eq!(mailer.from, "receipts@example.com");
+            Ok(())
         })
         .create();
 
@@ -343,7 +520,7 @@ async fn factories_keep_the_same_non_clone_service_with_final_configuration() {
         mailer.database.as_ref(),
         &*app.resolve::<Database>().await
     ));
-    let scoped = app.scope(async { laravel::resolve::<Checkout>() }).await;
+    let scoped = app.scope(async { laravel::resolve::<Checkout>().await.unwrap() }).await;
     assert!(Arc::ptr_eq(&checkout.0, &scoped.0));
     app.get("/mailer")
         .await
@@ -368,8 +545,8 @@ impl ServiceProvider for AppProvider {
         app.instance(BootOrder::default());
     }
 
-    fn boot(&self, app: &Container) -> laravel::Result<()> {
-        app.resolve::<BootOrder>().0.lock().unwrap().push("provider");
+    async fn boot(&self, app: &Container) -> laravel::Result<()> {
+        app.resolve::<BootOrder>().await?.0.lock().unwrap().push("provider");
         Ok(())
     }
 }
@@ -448,20 +625,21 @@ async fn trait_bindings_use_application_overrides_and_share_the_concrete_singlet
         .with_config(testing)
         .with_services(move |app| {
             app.singleton_as(|app| async move { Ok(app.resolve::<AtomicSequence>().await? as Arc<dyn SequenceStore>) });
-            app.singleton(move |_| async move {
+            app.singleton(move |_| {
                 counter.fetch_add(1, Ordering::SeqCst);
-                Ok(AtomicSequence::default())
+                async { Ok(AtomicSequence::default()) }
             });
         })
         .with_providers(|providers| {
             providers.add(SequenceProvider);
         })
-        .booted(|app| {
-            let store = app.resolve::<dyn SequenceStore>();
-            let concrete = app.resolve::<AtomicSequence>() as Arc<dyn SequenceStore>;
+        .booted(|app| async move {
+            let store = app.resolve::<dyn SequenceStore>().await?;
+            let concrete = app.resolve::<AtomicSequence>().await? as Arc<dyn SequenceStore>;
             assert!(Arc::ptr_eq(&store, &concrete));
-            assert!(app.try_resolve::<Arc<dyn SequenceStore>>().is_none());
-            assert!(app.try_resolve::<Box<dyn SequenceStore>>().is_none());
+            assert!(app.resolve::<Arc<dyn SequenceStore>>().await.is_err());
+            assert!(app.resolve::<Box<dyn SequenceStore>>().await.is_err());
+            Ok(())
         })
         .with_routing(|routing, _| {
             routing.routes(|route| {
@@ -475,7 +653,7 @@ async fn trait_bindings_use_application_overrides_and_share_the_concrete_singlet
                             "{}/{}/{}",
                             store.next(),
                             reader.0.next(),
-                            laravel::resolve::<dyn SequenceStore>().next()
+                            laravel::resolve::<dyn SequenceStore>().await.unwrap().next()
                         )
                     },
                 );
@@ -493,7 +671,6 @@ async fn trait_bindings_use_application_overrides_and_share_the_concrete_singlet
 async fn shared_trait_instances_are_injected_into_commands_listeners_and_scheduled_callbacks() {
     use laravel::console::{Console, clap};
     use laravel::event::{self, Event};
-    use laravel::testing::MakesConsoleRequests;
 
     #[derive(clap::Parser)]
     #[command(name = "sequence:next")]
@@ -565,7 +742,7 @@ async fn trait_factory_failures_preserve_their_error_type_and_contract_name() {
         .create();
 
     for _ in 0..2 {
-        let error = app.boot().await.unwrap_err();
+        let error = resolve_error::<dyn SequenceStore>(&app).await;
         assert!(error.is::<std::io::Error>());
         assert!(error.to_string().contains(std::any::type_name::<dyn SequenceStore>()));
         assert!(error.to_string().contains("store unavailable"));
@@ -620,14 +797,16 @@ async fn the_application_boots_after_every_provider_in_order() {
     let app = Application::configure()
         .with_env(Env::default())
         .with_config(testing)
-        .booted(|app| {
-            app.resolve::<BootOrder>().0.lock().unwrap().push("first");
+        .booted(|app| async move {
+            app.resolve::<BootOrder>().await?.0.lock().unwrap().push("first");
+            Ok(())
         })
         .with_providers(|providers| {
             providers.add(DatabaseProvider).add(AppProvider);
         })
-        .booted(|app| {
-            app.resolve::<BootOrder>().0.lock().unwrap().push("second");
+        .booted(|app| async move {
+            app.resolve::<BootOrder>().await?.0.lock().unwrap().push("second");
+            Ok(())
         })
         .create();
     app.get("/mailer").await.assert_see("taylor@laravel.com via");
@@ -642,7 +821,7 @@ async fn the_applications_failing_boot_fails_the_boot() {
     let app = Application::configure()
         .with_env(Env::default())
         .with_config(testing)
-        .booted(|_| {
+        .booted(|_| async move {
             let seats: u32 = "unlimited".parse()?;
             assert!(seats > 0);
 
@@ -667,7 +846,7 @@ async fn the_applications_failing_factories_name_the_application() {
         })
         .create();
 
-    let error = app.boot().await.expect_err("booting should fail").to_string();
+    let error = resolve_error::<Database>(&app).await.to_string();
     assert!(
         error.contains(
             "Building `integration::container::Database`, registered by the application, failed: connection refused"
@@ -691,20 +870,21 @@ impl ServiceProvider for NeedsDatabase {
     }
 }
 
-async fn boot_error(providers: impl FnOnce(&mut laravel::foundation::Providers)) -> String {
-    app(providers)
-        .boot()
+/// Why resolving `T` fails, from inside the application.
+async fn resolve_error<T: ?Sized + Send + Sync + 'static>(app: &Application) -> laravel::Error {
+    app.scope(async { laravel::resolve::<T>().await.map(drop) })
         .await
-        .expect_err("booting should fail")
-        .to_string()
+        .expect_err("resolving should fail")
 }
 
 #[tokio::test]
-async fn missing_dependencies_fail_the_boot() {
-    let error = boot_error(|providers| {
+async fn missing_dependencies_fail_their_resolution() {
+    let app = app(|providers| {
         providers.add(NeedsDatabase);
-    })
-    .await;
+    });
+
+    app.boot().await.unwrap();
+    let error = resolve_error::<Mailer>(&app).await.to_string();
 
     assert!(
         error.contains(
@@ -738,11 +918,12 @@ impl ServiceProvider for Cycle {
 }
 
 #[tokio::test]
-async fn cycles_fail_the_boot() {
-    let error = boot_error(|providers| {
+async fn cycles_fail_their_resolution() {
+    let app = app(|providers| {
         providers.add(Cycle);
-    })
-    .await;
+    });
+
+    let error = resolve_error::<A>(&app).await.to_string();
 
     assert!(
         error.contains("`integration::container::A` depends on itself: integration::container::A → integration::container::B → integration::container::A"),
@@ -776,10 +957,12 @@ impl ServiceProvider for Diamond {
             app.resolve::<Pool>().await?;
             Ok(Notifier)
         });
-        app.singleton(|_| async move {
-            tokio::task::yield_now().await;
+        app.singleton(move |_| {
             built.fetch_add(1, Ordering::SeqCst);
-            Ok(Pool)
+            async {
+                tokio::task::yield_now().await;
+                Ok(Pool)
+            }
         });
     }
 }
@@ -792,9 +975,8 @@ async fn services_resolved_at_once_share_their_dependencies() {
     app(|providers| {
         providers.add(provider);
     })
-    .boot()
-    .await
-    .unwrap();
+    .resolve::<Dashboard>()
+    .await;
 
     assert_eq!(built.load(Ordering::SeqCst), 1);
 }
@@ -824,21 +1006,21 @@ impl ServiceProvider for ConcurrentCycle {
 }
 
 #[tokio::test]
-async fn cycles_through_services_resolved_at_once_fail_the_boot() {
-    let error = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        boot_error(|providers| {
-            providers.add(ConcurrentCycle);
-        }),
-    )
-    .await
-    .expect("the cycle is found, rather than waited on forever");
+async fn cycles_through_services_resolved_at_once_fail_their_resolution() {
+    let app = app(|providers| {
+        providers.add(ConcurrentCycle);
+    });
+
+    let error = tokio::time::timeout(std::time::Duration::from_secs(5), resolve_error::<Dashboard>(&app))
+        .await
+        .expect("the cycle is found, rather than waited on forever")
+        .to_string();
 
     assert!(error.contains("depends on itself"), "{error}");
 }
 
 #[tokio::test]
-async fn a_boot_that_stops_being_awaited_is_resumed() {
+async fn a_build_that_stops_being_awaited_is_resumed() {
     use tokio::sync::Notify;
 
     let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
@@ -848,23 +1030,26 @@ async fn a_boot_that_stops_being_awaited_is_resumed() {
         .with_services({
             let (entered, release, builds) = (Arc::clone(&entered), Arc::clone(&release), Arc::clone(&builds));
             move |services| {
-                services.singleton(move |_| async move {
+                services.singleton(move |_| {
                     builds.fetch_add(1, Ordering::SeqCst);
-                    entered.notify_one();
-                    release.notified().await;
-                    Ok(Pool)
+                    let (entered, release) = (Arc::clone(&entered), Arc::clone(&release));
+                    async move {
+                        entered.notify_one();
+                        release.notified().await;
+                        Ok(Pool)
+                    }
                 });
             }
         })
         .create();
 
     tokio::select! {
-        _ = app.boot() => panic!("the factory is still waiting"),
+        _ = app.resolve::<Pool>() => panic!("the factory is still waiting"),
         () = entered.notified() => {}
     }
     release.notify_one();
 
-    app.boot().await.unwrap();
+    app.resolve::<Pool>().await;
     assert_eq!(builds.load(Ordering::SeqCst), 1);
 }
 
@@ -879,17 +1064,24 @@ impl ServiceProvider for Panics {
             }
             Ok(Pool)
         });
+        // Panics before its future is created...
+        app.singleton(|_| {
+            if true {
+                panic!("no exports");
+            }
+            async { Ok(Exports) }
+        });
     }
 }
 
 #[tokio::test]
-async fn panicking_factories_fail_the_boot_every_time() {
+async fn panicking_factories_fail_every_resolution() {
     let app = app(|providers| {
         providers.add(Panics);
     });
 
     for _ in 0..2 {
-        let error = app.boot().await.unwrap_err().to_string();
+        let error = resolve_error::<Pool>(&app).await.to_string();
         assert!(
             error.starts_with(
                 "Building `integration::container::Pool`, registered by `integration::container::Panics`, failed: \
@@ -898,6 +1090,10 @@ async fn panicking_factories_fail_the_boot_every_time() {
             "{error}"
         );
         assert!(error.ends_with(": no connection"), "{error}");
+
+        let error = resolve_error::<Exports>(&app).await.to_string();
+        assert!(error.contains("Panic at tests/container.rs:"), "{error}");
+        assert!(error.ends_with(": no exports"), "{error}");
     }
 }
 
@@ -911,11 +1107,13 @@ impl ServiceProvider for Unreachable {
 }
 
 #[tokio::test]
-async fn failing_factories_fail_the_boot() {
-    let error = boot_error(|providers| {
+async fn failing_factories_fail_their_resolution_but_not_the_boot() {
+    let app = app(|providers| {
         providers.add(Unreachable);
-    })
-    .await;
+    });
+
+    app.boot().await.unwrap();
+    let error = resolve_error::<Database>(&app).await.to_string();
 
     assert!(
         error.contains(
@@ -929,7 +1127,7 @@ async fn failing_factories_fail_the_boot() {
 struct FailsToBoot;
 
 impl ServiceProvider for FailsToBoot {
-    fn boot(&self, _app: &Container) -> laravel::Result<()> {
+    async fn boot(&self, _app: &Container) -> laravel::Result<()> {
         Err(laravel::abort_with(500, "the license expired"))
     }
 }
@@ -951,17 +1149,16 @@ async fn failing_boots_fail_every_time() {
 
 #[tokio::test]
 async fn boot_failures_keep_their_causes_and_reach_typed_reporters() {
-    use laravel::testing::MakesConsoleRequests;
     use std::io;
 
     struct FailingProvider;
     impl ServiceProvider for FailingProvider {
-        fn boot(&self, _: &Container) -> laravel::Result<()> {
+        async fn boot(&self, _: &Container) -> laravel::Result<()> {
             Err(io::Error::new(io::ErrorKind::PermissionDenied, "provider denied").into())
         }
     }
 
-    for phase in ["factory", "provider", "application"] {
+    for phase in ["provider", "application"] {
         let reports = Arc::new(AtomicUsize::new(0));
         let reporter = Arc::clone(&reports);
         let mut builder = Application::configure()
@@ -972,14 +1169,6 @@ async fn boot_failures_keep_their_causes_and_reach_typed_reporters() {
                 });
             });
         let (kind, message, context) = match phase {
-            "factory" => {
-                builder = builder.with_services(|services| {
-                    services.singleton(|_| async {
-                        Err::<Database, _>(io::Error::new(io::ErrorKind::ConnectionRefused, "database refused").into())
-                    });
-                });
-                (io::ErrorKind::ConnectionRefused, "database refused", "Building `")
-            }
             "provider" => {
                 builder = builder.with_providers(|providers| {
                     providers.add(FailingProvider);
@@ -987,7 +1176,7 @@ async fn boot_failures_keep_their_causes_and_reach_typed_reporters() {
                 (io::ErrorKind::PermissionDenied, "provider denied", "Booting `")
             }
             _ => {
-                builder = builder.booted(|_| {
+                builder = builder.booted(|_| async move {
                     Err(laravel::Error::new(
                         403,
                         io::Error::new(io::ErrorKind::InvalidData, "application invalid"),
@@ -1043,12 +1232,7 @@ async fn dependent_factory_failures_keep_startup_and_anyhow_context() {
         })
         .create();
 
-    let first = app.boot().await.unwrap_err();
-    let second = app.boot().await.unwrap_err();
-    assert!(std::ptr::eq(
-        first.downcast_ref::<io::Error>().unwrap(),
-        second.downcast_ref::<io::Error>().unwrap(),
-    ));
+    let first = resolve_error::<Pool>(&app).await;
     let chain = first.chain().map(ToString::to_string).collect::<Vec<_>>();
     assert_eq!(
         chain,
@@ -1073,18 +1257,6 @@ async fn dependent_factory_failures_keep_startup_and_anyhow_context() {
 async fn a_failed_service_gives_its_error_to_everything_that_resolves_it() {
     use std::io;
 
-    // The pool treats the database as optional, so the database's failure surfaces when it's built itself...
-    let optional = Application::configure()
-        .with_env(Env::default())
-        .with_services(|services| {
-            services.singleton(|resolver| async move {
-                let _ = resolver.resolve::<Database>().await;
-                Ok(Pool)
-            });
-            services.singleton(|_| async { Err::<Database, _>(io::Error::other("connection refused").into()) });
-        })
-        .create();
-
     // The notifier starts building the pool, so exports wait for it, then see it fail...
     let started = Arc::new(tokio::sync::Notify::new());
     let concurrent = Application::configure()
@@ -1098,64 +1270,70 @@ async fn a_failed_service_gives_its_error_to_everything_that_resolves_it() {
             });
             services.singleton({
                 let started = Arc::clone(&started);
-                move |resolver| async move {
-                    started.notified().await;
-                    resolver.resolve::<Pool>().await?;
-                    Ok(Exports)
+                move |resolver| {
+                    let started = Arc::clone(&started);
+                    async move {
+                        started.notified().await;
+                        resolver.resolve::<Pool>().await?;
+                        Ok(Exports)
+                    }
                 }
             });
             services.singleton(|resolver| async move {
                 resolver.resolve::<Pool>().await?;
                 Ok(Notifier)
             });
-            services.singleton(move |_| async move {
+            services.singleton(move |_| {
                 started.notify_one();
-                tokio::task::yield_now().await;
-                Err::<Pool, _>(io::Error::other("connection refused").into())
+                async {
+                    tokio::task::yield_now().await;
+                    Err::<Pool, _>(io::Error::other("connection refused").into())
+                }
             });
         })
         .create();
 
-    for app in [optional, concurrent] {
-        let error = tokio::time::timeout(std::time::Duration::from_secs(5), app.boot())
-            .await
-            .expect("the boot finishes")
-            .unwrap_err();
-        assert!(error.is::<io::Error>(), "{error}");
-        assert!(error.to_string().ends_with("failed: connection refused"), "{error}");
-    }
+    let error = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        resolve_error::<Dashboard>(&concurrent),
+    )
+    .await
+    .expect("the build finishes");
+    assert!(error.is::<io::Error>(), "{error}");
+    assert!(error.to_string().ends_with("failed: connection refused"), "{error}");
 }
 
 #[tokio::test]
-async fn resolving_from_the_context_while_booting_points_to_the_boot_container() {
-    let factory = Application::configure()
+async fn resolving_from_the_context_in_a_factory_points_to_its_resolver() {
+    let app = Application::configure()
         .with_env(Env::default())
         .with_services(|services| {
             services.instance(Reports);
             services.singleton(|_| async {
-                laravel::resolve::<Reports>();
+                laravel::resolve::<Reports>().await?;
                 Ok(Pool)
             });
         })
         .create();
-    let hook = Application::configure()
+
+    let error = resolve_error::<Pool>(&app).await.to_string();
+    assert!(
+        error.contains("`laravel::resolve()` can't be used while a service is built"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn boot_hooks_may_resolve_from_the_context() {
+    let app = Application::configure()
         .with_env(Env::default())
         .with_services(|services| {
             services.instance(Reports);
         })
-        .booted(|_| {
-            laravel::resolve::<Reports>();
-        })
+        .booted(|_| async move { laravel::resolve::<Reports>().await.map(drop) })
         .create();
 
-    for app in [factory, hook] {
-        let error = app.boot().await.unwrap_err().to_string();
-        assert!(
-            error.contains("Panic at tests/container.rs:")
-                && error.contains(": `laravel::resolve()` can't be used while the application boots"),
-            "{error}"
-        );
-    }
+    app.boot().await.unwrap();
 }
 
 #[tokio::test]
@@ -1191,7 +1369,7 @@ struct Signed;
 
 impl Middleware for Signed {
     async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
-        let mailer = laravel::resolve::<Mailer>();
+        let mailer = laravel::resolve::<Mailer>().await.unwrap();
         let mut response = next.run(request).await;
         response.headers_mut().insert(
             "x-signed-by",

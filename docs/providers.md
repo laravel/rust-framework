@@ -67,22 +67,22 @@ The `register` method is where a provider does almost everything. It declares [s
 
 `ServiceProvider` has just three hooks: `config`, `register` and `boot`. Besides `instance` and `singleton`, the `Registrar` gives you a builder for each part of the application: `events()`, `sessions()`, `cache()`, `routing()`, `middleware()`, `views()`, `logging()`, `exceptions()`, `commands()` and `schedule()`. The sections below show each one inside `register`.
 
-Nothing is built yet during `register`, so you can't use services here. In fact, the `Registrar` has no way to resolve one, so there's no risk of using a service too early. A service's factory resolves its dependencies when it's built, and handlers and listeners receive theirs when they run.
+Nothing is built during `register`, so you can't use services here. In fact, the `Registrar` has no way to resolve one, so there's no risk of using a service too early. A service is built the first time something resolves it: its factory resolves its dependencies then, and handlers and listeners receive theirs when they run.
 
-Routes, views and other definitions belong in `register` rather than `boot`, since the application validates them before any service is built. Once the application is running, they don't change.
+Routes, views and other definitions belong in `register` rather than `boot`, since the application validates them when it's created. Once the application is running, they don't change.
 
 <a name="the-boot-method"></a>
 ### The Boot Method
 
-The `boot` method runs once every service is built. It receives a `&Container` with shared access to your services, so it's the place to validate them and initialize integrations. Configure a service's settings in its factory instead:
+The async `boot` method runs when the application boots, once every provider has registered. It receives a `&Container` with shared access to your services, so it's the place to validate them and initialize integrations. Resolving a service builds it, if nothing has yet. Configure a service's settings in its factory instead:
 
 ```rust
-fn boot(&self, app: &Container) -> laravel::Result<()> {
-    app.resolve::<Mailer>().validate()
+async fn boot(&self, app: &Container) -> laravel::Result<()> {
+    app.resolve::<Mailer>().await?.validate()
 }
 ```
 
-Returning an error stops the application from booting, with your provider's name in the message. A panic does too, such as resolving a service nobody registered, along with the file and line it happened at. That makes `boot` a good place for checks that should keep the application from starting at all.
+Returning an error stops the application from booting, with your provider's name in the message, such as when a service it resolves isn't registered or fails to build. A panic does too, along with the file and line it happened at. That makes `boot` a good place for checks that should keep the application from starting at all. Services `boot` doesn't resolve aren't built until they're used, so they can't stop the application from starting.
 
 <a name="the-routes-and-middleware-methods"></a>
 ### Routes and Middleware
@@ -108,7 +108,7 @@ Use `app.sessions()` to register named [session drivers](session.md#session-stor
 
 `app.cache()` registers named [cache drivers](cache.md#custom-drivers) the same way. Each configured store that uses a driver gets its own factory call, with the store's definition and settings.
 
-If a configured session or cache driver isn't registered, the application fails to start. The selected session driver's factory runs when the application boots, before any provider's `boot`, and cache driver factories run during boot too. A failing factory stops the boot.
+If a configured session or cache driver isn't registered, the application fails to start. The selected session driver's factory runs when a request first uses the session, and a failing factory fails that request, then runs again for the next. Cache driver factories run when the application boots, before any provider's `boot`, since the cache helpers can't wait for them, so a failing cache driver factory stops the boot.
 
 <a name="the-views-method"></a>
 ### Views
@@ -237,9 +237,15 @@ Application::configure()
     })
 ```
 
-Your application runs after every provider, in every phase, so it always has the last word. Its config replaces packages' defaults, its services replace theirs, and its `booted` callbacks run once every provider has booted. A `booted` callback returns nothing, or a `laravel::Result` when it can fail.
+Your application runs after every provider, in every phase, so it always has the last word. Its config replaces packages' defaults, its services replace theirs, and its `booted` callbacks run once every provider has booted. A `booted` callback receives the `Container` and returns a future, which returns nothing, or a `laravel::Result` when it can fail:
 
-When a closure grows past a few lines, give it a name, as the route files do: `.booted(boot)`, with `fn boot(app: &Container)` below. When a whole area of your application grows, move its setup into a provider's `register`, using the matching `Registrar` builders and `app.config()` in place of the callbacks' arguments.
+```rust
+.booted(|app| async move {
+    app.resolve::<Mailer>().await?.validate()
+})
+```
+
+When a closure grows past a few lines, give it a name, as the route files do: `.booted(boot)`, with `async fn boot(app: Container) -> laravel::Result<()>` below. When a whole area of your application grows, move its setup into a provider's `register`, using the matching `Registrar` builders and `app.config()` in place of the callbacks' arguments.
 
 <a name="the-order-of-things"></a>
 ## The Order of Things
@@ -249,13 +255,13 @@ Creating the application and booting it are separate steps. Creating it runs the
 1. Every provider's `config` sets its defaults, then your application's `with_config` runs.
 2. Every provider's `register` runs, in the order the providers were added.
 3. Your application's registration callbacks run: `with_services`, `with_events`, `with_sessions`, `with_cache`, `with_middleware`, `with_routing`, `with_views`, `with_logging`, `with_exceptions`, `with_commands` and `with_schedule`. The `app` crate's listeners are discovered just before `with_events`.
-4. The application checks what was registered, such as routes, commands, scheduled tasks, log channels and the configured session and cache drivers. No service is built yet.
+4. The application checks what was registered, such as routes, commands, scheduled tasks, log channels and the configured session and cache drivers. No service is built.
 
-Then booting:
+Then booting, on the first request or command:
 
-5. Every service is built, in the order their dependencies need.
+5. The cache manager is built, with its custom drivers' stores.
 6. Every provider's `boot` runs, then your application's `booted` callbacks.
 
-Every service is built at boot, so once the application is running, services are ready and a failing factory has already stopped startup. A service can still wait to open its connections until it's first used. Every console command boots the application too; see [Console](console.md).
+Other services are built the first time they're resolved, whether by a boot hook, a request or a command, so a failing factory fails only what uses the service, and is tried again the next time. Every console command boots the application too; see [Console](console.md).
 
 The [example package](../../omega-package/README.md) puts configuration, services, routes, middleware and embedded views to work, with tests. See [Package Development](packages.md) for more on building packages.

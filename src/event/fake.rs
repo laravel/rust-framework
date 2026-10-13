@@ -4,7 +4,6 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::{Dispatcher, Event, Payload};
-use crate::container;
 use crate::context::Context;
 
 /// Record this application's events without running their listeners.
@@ -36,7 +35,7 @@ use crate::context::Context;
 pub fn fake() -> EventFake {
     const HELPER: &str = "laravel::event::fake()";
     let context = Context::expect(HELPER);
-    let dispatcher = Dispatcher::of(container::booted(&context, HELPER));
+    let dispatcher = Dispatcher::of(context.services());
     let recording = Arc::new(Recording::default());
     dispatcher
         .fakes

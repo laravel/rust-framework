@@ -40,26 +40,33 @@ impl ServiceProvider for TeamsProvider {
 
 /// The current team: in a real app, read from the session.
 async fn current_team() -> String {
-    laravel::once(|| async { laravel::resolve::<Teams>().name(1).await }).await
+    laravel::once(|| async { laravel::resolve::<Teams>().await.unwrap().name(1).await }).await
 }
 
 async fn team(id: u64) -> String {
-    laravel::once_for(id, |id| async move { laravel::resolve::<Teams>().name(id).await }).await
+    laravel::once_for(id, |id| async move {
+        laravel::resolve::<Teams>().await.unwrap().name(id).await
+    })
+    .await
 }
 
-fn lookups() -> usize {
-    laravel::resolve::<Teams>().lookups.load(Ordering::SeqCst)
+async fn lookups() -> usize {
+    laravel::resolve::<Teams>()
+        .await
+        .unwrap()
+        .lookups
+        .load(Ordering::SeqCst)
 }
 
 async fn teams() -> Json<Value> {
-    let before = lookups();
+    let before = lookups().await;
     let (first, second) = tokio::join!(current_team(), current_team());
     let others = [team(2).await, team(3).await, team(2).await];
 
     Json(json!({
         "teams": [first, second, current_team().await],
         "others": others,
-        "lookups": lookups() - before,
+        "lookups": lookups().await - before,
     }))
 }
 
@@ -154,15 +161,15 @@ async fn once_computes_a_value_once_per_scope() {
 
     let saved = app
         .scope(async {
-            let before = lookups();
+            let before = lookups().await;
             let (first, second) = tokio::join!(current_team(), current_team());
             assert_eq!((first.as_str(), second.as_str()), ("Team 1", "Team 1"));
             current_team().await;
 
-            lookups() - before
+            lookups().await - before
         })
         .await;
-    let next = app.scope(async { (current_team().await, lookups()) }).await;
+    let next = app.scope(async { (current_team().await, lookups().await) }).await;
 
     // One lookup in the first scope, and a fresh one in the next.
     assert_eq!(saved, 1);

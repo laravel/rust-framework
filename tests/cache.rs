@@ -249,7 +249,10 @@ async fn the_default_store_may_be_added_while_booting() -> laravel::Result<()> {
         .with_env(Env::from_iter([("CACHE_STORE", "shared")]))
         .booted({
             let shared = shared.clone();
-            move |app| app.resolve::<CacheManager>().add_store("shared", shared)
+            move |app| async move {
+                app.resolve::<CacheManager>().await?.add_store("shared", shared);
+                Ok(())
+            }
         })
         .create();
 
@@ -299,7 +302,10 @@ async fn keys_carry_the_prefix_and_stores_can_be_added_at_runtime() -> laravel::
         .with_env(Env::from_iter([("APP_NAME", "My App")]))
         .booted({
             let shared = shared.clone();
-            move |app| app.resolve::<CacheManager>().add_store("shared", shared)
+            move |app| async move {
+                app.resolve::<CacheManager>().await?.add_store("shared", shared);
+                Ok(())
+            }
         })
         .create();
     let store = app.resolve::<CacheManager>().await.store("shared")?;

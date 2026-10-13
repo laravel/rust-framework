@@ -237,7 +237,7 @@ Application::configure()
     })
 ```
 
-Instead of an `AppServiceProvider`, `src/app.rs` registers and boots your services directly, after every package's provider. The types keep the phases straight: `with_services` can't resolve services, since nothing has been built yet, while `booted` gets shared handles to every service for validation and initialization. Configure services in their factories. Packages, and larger applications that want to group things, still write [service providers](providers.md), with `register` and `boot` hooks.
+Instead of an `AppServiceProvider`, `src/app.rs` registers and boots your services directly, after every package's provider. The types keep the phases straight: `with_services` can't resolve services, since nothing can be built yet, while `booted` gets the container, building the services it resolves, for validation and initialization. Configure services in their factories. Packages, and larger applications that want to group things, still write [service providers](providers.md), with `register` and `boot` hooks.
 
 <a name="a-test"></a>
 ### A Test
@@ -317,8 +317,9 @@ See [HTTP Tests](testing.md).
 | `resources/views/errors/404.blade.php` | `resources/views/errors/404.html`, and `4xx.html`/`5xx.html` |
 | Controller classes | Modules of handler functions |
 | Constructor injection | `Inject<T>` handler arguments |
-| `app(Stripe::class)`, `resolve(Stripe::class)` | `laravel::resolve::<Stripe>()` |
+| `app(Stripe::class)`, `resolve(Stripe::class)` | `laravel::resolve::<Stripe>().await?` |
 | `app(Stripe::class)` in a test | `app.resolve::<Stripe>().await` |
+| `$this->swap(Stripe::class, $fake)` in a test | `app.swap(fake)`, or `app.swap_as(fake as Arc<dyn Billing>)` for a contract |
 | `$this->app->singleton(...)` | `app.singleton(\|app\| async { .. })` |
 | `$request->input('user.name')` | `request.input("user.name")` |
 | `$request->boolean('subscribe')` | `request.boolean("subscribe")` |
@@ -453,7 +454,7 @@ The [cache](cache.md) keeps Laravel Classic's named stores, `CACHE_STORE`, `CACH
 | `Cache::flexible` defers its refresh until after the response | The refresh starts on a background task right away, without delaying the response; outside the application, it finishes before returning |
 | `Cache::many(['a', 'b'])` returns values keyed by key | `cache::many(["a", "b"])` returns them in the keys' order |
 | Events come in pairs, `RetrievingKey` before `CacheHit` and `WritingKey` before `KeyWritten`, with `KeyWriteFailed` and `KeyForgetFailed` for failures | `CacheHit`, `CacheMissed`, `KeyWritten`, `KeyForgotten` and `CacheFlushed` carry the operation's `duration` instead; a failed operation returns its error |
-| `Cache::extend('mongo', fn ($app, $config) => ...)` with an array of settings | `app.cache().extend("mongo", \|app, definition\| async { .. })`, registered like session drivers. A store's own settings are the driver's type, read with `definition.settings::<T>()`, and factories run at boot |
+| `Cache::extend('mongo', fn ($app, $config) => ...)` with an array of settings | `app.cache().extend("mongo", \|app, definition\| async { .. })`, registered like session drivers. A store's own settings are the driver's type, read with `definition.settings::<T>()`, and factories run when the application boots |
 | `Cache::memo()` forgets a value written through the memoized repository, but not one written through `Cache::put` | Any write to the store forgets the memoized value, so a request always reads its own writes |
 | A `failover` store whose stores aren't defined fails on first use | Unknown stores, and failover stores that lead back to themselves, stop the application from starting |
 | Tags, `funnel`, `withoutOverlapping`, and file, Redis, Memcached and DynamoDB stores | Not yet implemented |
@@ -632,7 +633,8 @@ The [scheduler](scheduling.md) keeps the one-minute `schedule:run` cron entry, r
 | Events implementing `ShouldDispatchAfterCommit` wait for the transaction; listeners implementing `ShouldHandleEventsAfterCommit` wait individually | Event types marked [`#[after_commit]`](events.md#database-transactions) hold their whole dispatch until commit; listeners marked `#[listener(after_commit)]` or registered with `listen_after_commit` wait individually |
 | Event facade fakes stay active until replaced or a scoped callback ends | [Event fakes](events.md#testing-events) belong to one application and last while their handle is alive; assertions inspect typed payloads |
 | `Event::fake([OrderPlaced::class])` and `Event::fakeExcept([OrderShipped::class])` | `event::fake().only::<OrderPlaced>()` and `event::fake().except::<OrderShipped>()`, chained once per type |
-| The container autowires classes, resolves interfaces, and has `bind`, `scoped`, `extend` and tags | Services are registered instances and singletons, found by type and built at boot |
+| The container autowires classes, resolves interfaces, and has `bind`, `scoped`, `extend` and tags | Services are registered instances and singletons, found by type and built on first resolution. A factory that throws is called again on the next resolution, as in PHP Laravel |
+| `app()` and `resolve()` are synchronous, and throw when a service can't be built | `laravel::resolve::<T>()` is awaited, since it may build the service, and returns a `laravel::Result` |
 | Singleton services can be configured by changing their fields during boot | Services are shared as `Arc<T>` from construction onward, and boot hooks get a read-only container. Configure services in their factories, and keep per-user or per-tenant request state out of them |
 | `once` is keyed by its call site and captured variables, per object | By call site, per request, and a closure can't capture: use `once_for` with a key. An error result is kept too |
 | `assertSee` escapes its text, and `assertViewHas` sees shared data | `assert_see` matches the raw text, and `assert_view_has` sees the view's own data |

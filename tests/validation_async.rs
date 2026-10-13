@@ -40,7 +40,7 @@ impl Directory {
 struct Available;
 impl ValidationRule for Available {
     async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
-        if laravel::resolve::<Directory>().available(field).await? {
+        if laravel::resolve::<Directory>().await.unwrap().available(field).await? {
             Ok(())
         } else {
             Err(RuleError::invalid(format!("The {} is unavailable.", field.label())))

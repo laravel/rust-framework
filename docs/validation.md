@@ -739,7 +739,7 @@ Return `Ok(())` or `Err(RuleError::invalid(message))`. Rules must be `Send + Syn
 
 Like ordinary rules, custom rules skip missing fields, blank strings and null on nullable fields. To see those values, override `fn implicit(&self) -> bool { true }`. That only controls whether the rule runs; it doesn't make the field required or stop later rules.
 
-Rules are awaited one at a time in declaration order, inside the request's application context, so they can resolve services with `laravel::resolve::<Service>()`.
+Rules are awaited one at a time in declaration order, inside the request's application context, so they can resolve services with `laravel::resolve::<Service>().await?`.
 
 <a name="async-rules"></a>
 ## Asynchronous Checks
@@ -756,7 +756,7 @@ impl ValidationRule for UniqueEmail {
         let Some(email) = field.value.and_then(|value| value.as_str()) else {
             return Ok(()); // The inferred string rule handles invalid types.
         };
-        if laravel::resolve::<Users>().email_exists(email).await? {
+        if laravel::resolve::<Users>().await?.email_exists(email).await? {
             return Err(RuleError::invalid(format!("The {} has already been taken.", field.label())));
         }
         Ok(())

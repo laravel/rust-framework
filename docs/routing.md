@@ -326,14 +326,15 @@ Load balancers, container orchestrators and uptime monitors request a health rou
 
 It responds with a `200` once your application has booted, and a `503` if it couldn't, such as when a provider's `boot` failed. It doesn't check your database or other dependencies on each request; monitor those separately.
 
-If a database connection must succeed before the application serves requests, check it while booting, such as in its [singleton factory](container.md#singletons). A failed factory stops the process from serving:
+Services are built the first time they're used, so a database that's down fails the requests that need it, not the health check. If a connection must succeed before the application serves requests, resolve its service while booting. A failed build then stops the process from serving:
 
 ```rust
-app.singleton(|app| async move {
-    let url = &app.config().section::<DatabaseConfig>().url;
+Application::configure()
+    .booted(|app| async move {
+        app.resolve::<Database>().await?;
 
-    Ok(Database::connect(url).await?)
-});
+        Ok(())
+    })
 ```
 
 Health checks are answered before any middleware, since load balancers often probe by IP address, which [trusted hosts](middleware.md#trusting-hosts) would reject. They're logged at the `debug` level, so frequent probes don't drown out your requests.

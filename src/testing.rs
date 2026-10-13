@@ -164,6 +164,49 @@ impl Application {
     }
 }
 
+/// Swapping services, for testing with a fake in place of a real one, such as a
+/// payment client.
+///
+/// ```no_run
+/// use std::sync::Arc;
+/// use laravel::testing::MakesHttpRequests;
+/// # trait Billing: Send + Sync {}
+/// # #[derive(Default)] struct FakeBilling;
+/// # impl FakeBilling { fn assert_charged(&self, cents: u64) {} }
+/// # impl Billing for FakeBilling {}
+///
+/// # async fn test(app: laravel::Application) {
+/// let billing = Arc::new(FakeBilling::default());
+/// app.swap_as(Arc::clone(&billing) as Arc<dyn Billing>);
+///
+/// app.post("/checkout").await.assert_redirect();
+/// billing.assert_charged(2_000);
+/// # }
+/// ```
+///
+/// Everything that resolves the service from then on receives the
+/// replacement: handlers, middleware, commands and factories. Services that
+/// already hold the original, because they were built with it, keep it, so
+/// swap a service before making the requests that use it.
+impl Application {
+    /// Register `service` in place of the application's `T`, and return
+    /// its shared handle, for assertions: `let mailer = app.swap(FakeMailer::default())`.
+    pub fn swap<T: Send + Sync + 'static>(&self, service: T) -> Arc<T> {
+        let service = Arc::new(service);
+        self.services().swap(Arc::clone(&service));
+
+        service
+    }
+
+    /// Register a shared service in place of the application's `T`, including a
+    /// trait object: `app.swap_as(fake as Arc<dyn Billing>)`.
+    pub fn swap_as<T: ?Sized + Send + Sync + 'static>(&self, service: Arc<T>) -> &Self {
+        self.services().swap(service);
+
+        self
+    }
+}
+
 impl MakesHttpRequests for Application {
     fn request(&self, method: Method, uri: &str) -> TestRequest {
         let mut headers = HeaderMap::new();

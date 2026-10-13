@@ -246,9 +246,8 @@ impl Application {
 fn close_database(shared: &Shared) -> impl Future<Output = ()> + Send + use<> {
     #[cfg(feature = "database")]
     let closing = shared
-        .boot
-        .get()
-        .and_then(|services| services.service::<crate::db::DatabaseManager>())
+        .services
+        .built::<crate::db::DatabaseManager>()
         .map(|manager| manager.shutdown());
     #[cfg(not(feature = "database"))]
     let _ = shared;
@@ -746,7 +745,7 @@ mod tests {
             let release = Arc::clone(&release);
             let finished = Arc::clone(&finished);
             async move {
-                let connection = crate::resolve::<DatabaseManager>().connection_for::<Sqlite>()?;
+                let connection = crate::resolve::<DatabaseManager>().await?.connection_for::<Sqlite>()?;
                 let mut tx = connection.begin().await?;
                 entered.notify_one();
                 release.notified().await;

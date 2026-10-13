@@ -51,9 +51,9 @@ pub(super) fn wrap(router: axum::Router, kernel: Kernel, boundary: ResponseBound
 
 /// Give the request the application's services, booting it first if needed.
 async fn with_services(mut request: axum::extract::Request, next: Next, app: Arc<Shared>) -> Response {
-    match app.boot.services().await {
-        Ok(services) => {
-            request.extensions_mut().insert(services);
+    match app.boot.run().await {
+        Ok(()) => {
+            request.extensions_mut().insert(app.services.clone());
             next.run(request).await
         }
         Err(error) => error.into_response(),
@@ -196,8 +196,8 @@ async fn trim_trailing_slashes(request: &mut axum::extract::Request, config: &cr
 
 /// A health check's answer: up once the application has booted.
 async fn health(app: &Shared) -> Response {
-    match app.boot.services().await {
-        Ok(_) => Html(HEALTHY).into_response(),
+    match app.boot.run().await {
+        Ok(()) => Html(HEALTHY).into_response(),
         Err(error) => {
             tracing::error!(target: "laravel::request", %error, "the health check failed: the application can't boot");
             (StatusCode::SERVICE_UNAVAILABLE, Html(UNHEALTHY)).into_response()

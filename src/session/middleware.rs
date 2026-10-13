@@ -83,7 +83,7 @@ impl Middleware for StartSession {
         let backend = match &self.store {
             Some(backend) => backend,
             None => {
-                resolved = crate::resolve::<Backend>();
+                resolved = crate::resolve::<Backend>().await?;
                 &resolved
             }
         };

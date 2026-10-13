@@ -55,7 +55,7 @@ async fn helpers_panic_at_the_callers_line() {
         *LOCATION.lock().unwrap() = Some(format!("{}:{}", location.file(), location.line()));
     }));
     let locations = [
-        ("laravel::resolve", panics_at(|| _ = laravel::resolve::<Missing>())),
+        ("laravel::resolve", panics_at(|| drop(laravel::resolve::<Missing>()))),
         (
             "Config::section",
             panics_at(|| _ = Config::default().section::<Missing>()),

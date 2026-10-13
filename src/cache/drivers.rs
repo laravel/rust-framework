@@ -92,8 +92,11 @@ impl Drivers {
             return Ok(());
         }
 
-        let factories = self.factories;
-        app.singleton(move |app| async move { CacheManager::boot(&app, &factories).await });
+        let factories = Arc::new(self.factories);
+        app.singleton(move |app| {
+            let factories = Arc::clone(&factories);
+            async move { CacheManager::boot(&app, &factories).await }
+        });
 
         Ok(())
     }

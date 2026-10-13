@@ -44,7 +44,7 @@ cargo run -- --help                # show console help
 
 The `--` tells Cargo that the rest of the arguments are for your application rather than for Cargo.
 
-Because commands run inside your application's binary, they see its routes, configuration and providers. Every invocation boots the application first, even for help and listings, and gives the command a fresh [application context](context.md), so `config`, `resolve`, URLs and `once` all work. There's no HTTP request, so request-only helpers aren't available. If the application fails to boot, the command exits with status `1`.
+Because commands run inside your application's binary, they see its routes, configuration and providers. Every invocation boots the application first, even for help and listings, and gives the command a fresh [application context](context.md), so `config`, `resolve`, URLs and `once` all work. Booting runs providers' boot hooks, but doesn't build services nothing resolves, so a command that never uses the database never connects to it. There's no HTTP request, so request-only helpers aren't available. If the application fails to boot, the command exits with status `1`.
 
 <a name="writing-commands"></a>
 ## Writing Commands
@@ -134,7 +134,7 @@ A command may start [background work](tasks.md#managed-background-work) with `ta
 
 ```rust
 async fn handle(self, console: &mut Console) -> laravel::Result<()> {
-    task::background(async { laravel::resolve::<Metrics>().flush().await })?;
+    task::background(async { laravel::resolve::<Metrics>().await?.flush().await })?;
     console.success("Imported.")?;
     Ok(())
 }
@@ -246,7 +246,7 @@ let password = console.password("Password?")
     .await?;
 ```
 
-On a terminal, the user can correct an invalid answer. Defaults and scripted test answers must pass the same validation. Validation callbacks are synchronous, must be `Send + Sync + 'static`, and run in the command's application context, so `config` and `resolve` work.
+On a terminal, the user can correct an invalid answer. Defaults and scripted test answers must pass the same validation. Validation callbacks are synchronous, must be `Send + Sync + 'static`, and run in the command's application context, so `config` works. Resolve any services they need before asking.
 
 Password defaults stay hidden and answers are redacted from debug output. Keep passwords out of your own output and validation messages.
 
@@ -569,7 +569,7 @@ fn register(&self, app: &mut Registrar) {
 }
 ```
 
-Framework commands register first, then providers' commands, then your application's `with_commands` callbacks. Configuration is final at this point, but services haven't booted. Registering a name again replaces the earlier command, including in listings and help.
+Framework commands register first, then providers' commands, then your application's `with_commands` callbacks. Configuration is final at this point, but no service can be resolved yet. Registering a name again replaces the earlier command, including in listings and help.
 
 To run commands on a recurring schedule, register them with `with_schedule` or `Registrar::schedule()`. [Task Scheduling](scheduling.md) covers this and the built-in `schedule:run`, `schedule:list` and `schedule:work` commands.
 
@@ -678,7 +678,7 @@ cargo run
 cargo run -- serve --host=0.0.0.0 --port=8080
 ```
 
-The host and port come from the `server` section of your [configuration](configuration.md#the-built-in-sections), set by `SERVER_HOST` and `SERVER_PORT`, and the options override them. In a container, listen on every interface with `SERVER_HOST=0.0.0.0`. If your application can't boot, such as when a service fails to build, the command explains why and exits rather than serving a broken application.
+The host and port come from the `server` section of your [configuration](configuration.md#the-built-in-sections), set by `SERVER_HOST` and `SERVER_PORT`, and the options override them. In a container, listen on every interface with `SERVER_HOST=0.0.0.0`. If your application can't boot, such as when a provider's `boot` fails, the command explains why and exits rather than serving a broken application.
 
 <a name="stopping-gracefully"></a>
 ### Stopping Gracefully

@@ -241,17 +241,14 @@ impl CommandResult for Result<u8> {
     note = "`handle` takes at most one `&mut Console`, at most one `&Application`, and any number of `Inject<T>` services"
 )]
 pub trait __Dependency: sealed::Dependency + Sized {
-    fn resolve() -> Result<Self>;
+    fn resolve() -> impl Future<Output = Result<Self>> + Send;
 }
 
 impl<T: ?Sized + Send + Sync + 'static> __Dependency for Inject<T> {
-    fn resolve() -> Result<Self> {
+    fn resolve() -> impl Future<Output = Result<Self>> + Send {
         let context = Context::expect("console command injection");
 
-        context
-            .services()
-            .and_then(container::inject)
-            .ok_or_else(|| container::boot_error(container::missing::<T>()))
+        async move { container::inject(context.services()).await }
     }
 }
 

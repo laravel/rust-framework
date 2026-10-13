@@ -19,8 +19,8 @@ use super::Context;
 /// # pub struct Billing;
 /// # impl Billing { async fn plan(&self) -> Option<Plan> { None } }
 /// /// The team's plan, fetched at most once per request.
-/// pub async fn plan() -> Option<Plan> {
-///     laravel::once(|| async { laravel::resolve::<Billing>().plan().await }).await
+/// pub async fn plan() -> laravel::Result<Option<Plan>> {
+///     laravel::once(|| async { Ok(laravel::resolve::<Billing>().await?.plan().await) }).await
 /// }
 /// ```
 ///
@@ -53,8 +53,8 @@ where
 /// # #[derive(Clone)] pub struct User;
 /// # pub struct Users;
 /// # impl Users { async fn find(&self, id: u64) -> Option<User> { None } }
-/// pub async fn find_user(id: u64) -> Option<User> {
-///     laravel::once_for(id, |id| async move { laravel::resolve::<Users>().find(id).await }).await
+/// pub async fn find_user(id: u64) -> laravel::Result<Option<User>> {
+///     laravel::once_for(id, |id| async move { Ok(laravel::resolve::<Users>().await?.find(id).await) }).await
 /// }
 /// ```
 ///
@@ -65,9 +65,9 @@ where
 /// # #[derive(Clone)] pub struct User;
 /// # pub struct Users;
 /// # impl Users { async fn find(&self, id: u64) -> Option<User> { None } }
-/// pub async fn find_user(id: u64) -> Option<User> {
+/// pub async fn find_user(id: u64) -> laravel::Result<Option<User>> {
 ///     // Doesn't build: every `id` would get the first one's user...
-///     laravel::once(move || async move { laravel::resolve::<Users>().find(id).await }).await
+///     laravel::once(move || async move { Ok(laravel::resolve::<Users>().await?.find(id).await) }).await
 /// }
 /// # fn main() { let _ = find_user(1); }
 /// ```

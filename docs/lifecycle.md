@@ -35,14 +35,13 @@ Because all of this happens when the application is created, it happens in every
 <a name="booting"></a>
 ### Booting
 
-Your services are built when the application boots. That happens before any console command runs, including `serve`, `help` and `list`, or on the first request a test sends. Entering `Application::scope` or resolving a service through the application boots it too.
+The application boots before any console command runs, including `serve`, `help` and `list`, or on the first request a test sends. Entering `Application::scope` or resolving a service through the application boots it too.
 
-Each service is built once, in the order its dependencies need. Then every provider's `boot` method runs, followed by your application's `booted` callbacks. If a service fails to build or a boot hook fails, the application stops before it handles anything, rather than failing on a later request.
+Booting runs every provider's `boot` method, followed by your application's `booted` callbacks. If a boot hook fails, the application stops before it handles anything.
 
-The application boots only once, and every request and command shares the same [services](container.md#services-are-shared), while each gets a fresh [context](context.md). Booting runs in a context of its own, so a task a boot hook starts with `laravel::task::spawn` doesn't hold on to whichever request happened to boot the application.
+Your services aren't built at boot. Each is built the first time something resolves it, such as a handler's `Inject<T>` argument or a boot hook, and then shared. If a service fails to build, only what resolved it fails, such as one request with a server error, and the next resolution tries again. The cache manager is the one exception: it's built as the application boots, so the cache helpers never have to wait for it.
 
-> [!NOTE]
-> Every registered singleton is built during boot, so it's ready to use synchronously afterwards. A service that connects to something can still wait to open the connection until it's first needed.
+The application boots only once, and every request and command shares the same [services](container.md#services-are-shared), while each gets a fresh [context](context.md). Booting runs in a context of its own, so a task a boot hook starts with `laravel::task::spawn` doesn't hold on to whichever request happened to boot the application. Services' factories also run in a context of their own, whichever request first resolves them.
 
 <a name="handling-a-request"></a>
 ## Handling a Request

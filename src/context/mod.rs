@@ -95,6 +95,8 @@ struct State {
     /// without copying.
     values: Mutex<Arc<Values>>,
     request: Option<RequestState>,
+    /// Whether a service's factory runs in this context.
+    building: bool,
 }
 
 /// What every context of an application shares.
@@ -104,6 +106,7 @@ pub(crate) struct Shared {
     pub(crate) routes: Arc<RouteTable>,
     pub(crate) config: Arc<Config>,
     pub(crate) encrypter: AppEncrypter,
+    pub(crate) services: Services,
     pub(crate) boot: Arc<Boot>,
     pub(crate) views: Views,
     pub(crate) assets: Arc<crate::routing::assets::Assets>,
@@ -145,6 +148,15 @@ impl RequestState {
 impl Context {
     /// A fresh context in the application: a request's, or with no request.
     pub(crate) fn new(app: Arc<Shared>, request: Option<RequestState>) -> Self {
+        Self::fresh(app, request, false)
+    }
+
+    /// A fresh context for a service's factory.
+    pub(crate) fn building(app: Arc<Shared>) -> Self {
+        Self::fresh(app, None, true)
+    }
+
+    fn fresh(app: Arc<Shared>, request: Option<RequestState>, building: bool) -> Self {
         Self {
             state: Arc::new(State {
                 app,
@@ -157,12 +169,18 @@ impl Context {
                 view_data: Mutex::default(),
                 values: Mutex::default(),
                 request,
+                building,
             }),
             #[cfg(feature = "database")]
             transaction: None,
             #[cfg(feature = "database")]
             database_defaults: crate::db::defaults::Defaults::default(),
         }
+    }
+
+    /// Whether a service's factory runs in this context.
+    pub(crate) fn is_building(&self) -> bool {
+        self.state.building
     }
 
     /// The context of the work this task is doing, if any.
@@ -362,9 +380,9 @@ impl Context {
         Ok(self.state.app.encrypter.get()?)
     }
 
-    /// The application's services, once booted.
-    pub(crate) fn services(&self) -> Option<&Services> {
-        self.state.app.boot.get().map(AsRef::as_ref)
+    /// The application's services.
+    pub(crate) fn services(&self) -> &Services {
+        &self.state.app.services
     }
 
     pub(crate) fn memos(&self) -> &Memos {
@@ -397,9 +415,9 @@ impl Shared {
             commands: Commands::default(),
             routes: Arc::default(),
             encrypter: AppEncrypter::new(Err(crate::crypt::KeyError::Missing)),
+            services: Services::new(std::sync::Weak::clone(shared), Arc::clone(&config), Vec::new()),
             boot: Arc::new(Boot::new(
                 std::sync::Weak::clone(shared),
-                Vec::new(),
                 crate::foundation::Providers::default(),
                 Vec::new(),
             )),

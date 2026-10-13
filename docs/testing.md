@@ -14,6 +14,7 @@
 - [Available Assertions](#available-assertions)
 - [Testing Errors](#testing-errors)
 - [Testing Events](#testing-events)
+- [Swapping Services](#swapping-services)
 - [Time Travel](#time-travel)
 - [Testing Without Requests](#testing-without-requests)
 - [Configuring Your Tests](#configuring-your-tests)
@@ -80,9 +81,10 @@ An `Application` argument asks for a fresh application, booted before your test 
 use laravel::Application;
 
 #[laravel::test]
-async fn the_current_team_is_found(_app: Application) {
-    let team = current_team().await;
+async fn the_current_team_is_found(_app: Application) -> laravel::Result<()> {
+    let team = current_team().await?;
     assert_eq!(team.map(|team| team.name), Some("Laravel".to_owned()));
+    Ok(())
 }
 ```
 
@@ -378,6 +380,34 @@ async fn placing_an_order_dispatches_an_event(app: laravel::Application) {
 
 The fake covers the application's requests, commands and scopes for as long as you hold on to it. Dropping it restores normal dispatch. Use `.only::<T>()` to fake only some event types, and `dispatched::<T>()` to inspect the events themselves. See [Testing Events](events.md#testing-events) for more.
 
+<a name="swapping-services"></a>
+## Swapping Services
+
+To test code that talks to the outside world, such as a payment provider, swap the real [service](container.md) for a fake. `swap` registers a value in place of the application's service and returns its shared handle, for your assertions:
+
+```rust
+use laravel::Application;
+use laravel::testing::MakesHttpRequests;
+
+#[laravel::test]
+async fn checkout_charges_the_customer(app: Application) {
+    let stripe = app.swap(Stripe::fake());
+
+    app.post("/checkout").await.assert_redirect();
+
+    stripe.assert_charged(2_000);
+}
+```
+
+When handlers take a [trait contract](container.md#trait-contracts), such as `Inject<dyn Billing>`, keep your own handle to the fake and swap it in with `swap_as`:
+
+```rust
+let billing = Arc::new(FakeBilling::default());
+app.swap_as(Arc::clone(&billing) as Arc<dyn Billing>);
+```
+
+Services are built the first time they're used, so the real service's factory never runs. Everything that resolves the service after the swap receives the fake, including other services' factories. A service that was already built with the original keeps it, so swap before making the requests that use it.
+
 <a name="time-travel"></a>
 ## Time Travel
 
@@ -411,9 +441,10 @@ Not everything worth testing is a request. Give your test an `Application` argum
 
 ```rust
 #[laravel::test]
-async fn the_posts_are_available(_app: laravel::Application) {
-    let posts = laravel::resolve::<Posts>();
+async fn the_posts_are_available(_app: laravel::Application) -> laravel::Result<()> {
+    let posts = laravel::resolve::<Posts>().await?;
     assert!(posts.find(1).await.is_some());
+    Ok(())
 }
 ```
 

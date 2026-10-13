@@ -811,11 +811,13 @@ You may register connections at runtime, such as from a `booted` callback:
 use laravel::{Application, db::DatabaseManager};
 use laravel::config::database::ConnectionConfig;
 
-Application::configure().booted(|app| {
-    app.resolve::<DatabaseManager>().add_connection(
+Application::configure().booted(|app| async move {
+    app.resolve::<DatabaseManager>().await?.add_connection(
         "reporting",
         ConnectionConfig::new("sqlite://storage/app/reporting.sqlite?mode=rwc"),
     );
+
+    Ok(())
 });
 ```
 

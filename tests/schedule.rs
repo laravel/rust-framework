@@ -670,7 +670,13 @@ async fn restricted_day_fields_use_union_even_with_wildcard_steps() {
 #[tokio::test]
 async fn tasks_have_fresh_contexts_and_once_memos() {
     async fn number() -> usize {
-        laravel::once(|| async { laravel::resolve::<AtomicUsize>().fetch_add(1, Ordering::SeqCst) }).await
+        laravel::once(|| async {
+            laravel::resolve::<AtomicUsize>()
+                .await
+                .unwrap()
+                .fetch_add(1, Ordering::SeqCst)
+        })
+        .await
     }
     let app = configure()
         .with_services(|services| {

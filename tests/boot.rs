@@ -24,7 +24,7 @@ fn app(contexts: &Contexts) -> Application {
                 route.get("/", || async { "Home" });
             });
         })
-        .booted(move |_| {
+        .booted(move |_| async move {
             contexts
                 .lock()
                 .unwrap()
@@ -69,40 +69,47 @@ pub struct Mailer;
 struct NeedsMailer;
 
 impl ServiceProvider for NeedsMailer {
-    fn boot(&self, app: &Container) -> laravel::Result<()> {
-        app.resolve::<Mailer>();
+    async fn boot(&self, app: &Container) -> laravel::Result<()> {
+        app.resolve::<Mailer>().await?;
         Ok(())
     }
 }
 
 #[tokio::test]
-async fn boot_hooks_that_panic_are_named_with_where_they_panicked() {
-    let provider = Application::configure()
+async fn failing_boot_hooks_are_named() {
+    let app = Application::configure()
         .with_env(Env::default())
         .with_providers(|providers| {
             providers.add(NeedsMailer);
         })
         .create();
-    let application = Application::configure()
+
+    let error = app.boot().await.unwrap_err().to_string();
+
+    assert!(
+        error.starts_with(
+            "Booting `integration::boot::NeedsMailer` failed: There's no `integration::boot::Mailer` service"
+        ),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn boot_hooks_that_panic_are_named_with_where_they_panicked() {
+    let app = Application::configure()
         .with_env(Env::default())
-        .booted(|app| {
-            app.resolve::<Mailer>();
+        .booted(|_| async {
+            if true {
+                panic!("the mailer is missing");
+            }
         })
         .create();
 
-    for (app, hook) in [
-        (provider, "Booting `integration::boot::NeedsMailer` failed"),
-        (application, "Booting the application failed"),
-    ] {
-        let error = app.boot().await.unwrap_err().to_string();
+    let error = app.boot().await.unwrap_err().to_string();
 
-        assert!(
-            error.starts_with(&format!("{hook}: Panic at tests/boot.rs:")),
-            "{error}"
-        );
-        assert!(
-            error.contains("There's no `integration::boot::Mailer` service"),
-            "{error}"
-        );
-    }
+    assert!(
+        error.starts_with("Booting the application failed: Panic at tests/boot.rs:"),
+        "{error}"
+    );
+    assert!(error.contains("the mailer is missing"), "{error}");
 }

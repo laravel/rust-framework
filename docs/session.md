@@ -267,7 +267,7 @@ SESSION_DRIVER=cloudflare-kv
 KV_SESSION_NAMESPACE=sessions
 ```
 
-The driver factory receives the same resolver as singleton factories, so it can read the final configuration with `app.config()` and resolve services. `Arc<S>` implements `SessionStore` whenever `S` does, so returning the resolved singleton is all it takes. Only the selected driver's factory runs, once while the application boots. An unregistered driver name fails `.try_create()`, and a failing factory fails `.boot()`.
+The driver factory receives the same resolver as singleton factories, so it can read the final configuration with `app.config()` and resolve services. `Arc<S>` implements `SessionStore` whenever `S` does, so returning the resolved singleton is all it takes. Only the selected driver's factory runs, the first time a request uses the session. An unregistered driver name fails `.try_create()`. A failing factory fails that request with a server error, and runs again for the next one.
 
 Driver names are case-insensitive, and a later registration replaces an earlier one, including the built-in drivers. Your application's `with_sessions` callbacks run after every provider's `register`. To select a custom driver in Rust rather than the environment, use `Driver::Custom("cloudflare-kv".to_owned())` or `"cloudflare-kv".parse::<Driver>()?`.
 
@@ -281,4 +281,4 @@ use laravel::session::StartSession;
 })
 ```
 
-The selected driver is still built at boot. Laravel Omega's own `FileStore` and `MemoryStore` implement the same trait.
+The selected driver is then never built. Laravel Omega's own `FileStore` and `MemoryStore` implement the same trait.

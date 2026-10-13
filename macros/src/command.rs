@@ -73,7 +73,7 @@ pub(crate) fn expand(implementation: ItemImpl) -> syn::Result<TokenStream> {
         } else {
             let name = format_ident!("__laravel_dependency_{index}");
             resolve.push(quote! {
-                let #name: #ty = <#ty as ::laravel::console::__Dependency>::resolve()?;
+                let #name: #ty = <#ty as ::laravel::console::__Dependency>::resolve().await?;
             });
             arguments.push(quote! { #name });
         }

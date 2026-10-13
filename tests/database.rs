@@ -176,8 +176,9 @@ async fn transactions_commit_rollback_and_release_the_connection_on_drop() -> la
 async fn definitions_can_be_added_at_boot_and_runtime_without_reconfiguring_the_container() -> laravel::Result<()> {
     let app = Application::configure()
         .with_env(Env::default())
-        .booted(|app| {
-            app.resolve::<DatabaseManager>().add_connection("boot", memory());
+        .booted(|app| async move {
+            app.resolve::<DatabaseManager>().await?.add_connection("boot", memory());
+            Ok(())
         })
         .with_routing(|routing, _| {
             routing.routes(|route| {
