@@ -10,7 +10,7 @@ use laravel::config::{Config, Env};
 use laravel::exceptions::Exceptions;
 use laravel::foundation::ServiceProvider;
 use laravel::http::{StatusCode, header};
-use laravel::routing::Router;
+use laravel::routing::{Params, Router};
 use laravel::testing::MakesHttpRequests;
 use laravel::validation::InvalidInput;
 use laravel::{Application, Request};
@@ -107,6 +107,9 @@ fn app(debug: bool, reported: &Arc<Mutex<Vec<String>>>) -> Application {
                         Vec::new()
                     });
                     "no recommendations today"
+                });
+                route.get("/names/{name}", |Params(name): Params<String>| async move {
+                    Err::<(), _>(laravel::abort_with(409, format!("The name {name} is taken.")))
                 });
                 route.get("/report-missing", || async {
                     laravel::report(laravel::abort(404));
@@ -371,6 +374,16 @@ fn reporting_outside_the_application_logs_the_error() {
 }
 
 #[tokio::test]
+async fn messages_on_the_built_in_error_page_are_escaped() {
+    quiet_app()
+        .get("/names/%3Cscript%3Ealert(1)%3C%2Fscript%3E")
+        .await
+        .assert_status(StatusCode::CONFLICT)
+        .assert_see("The name &lt;script&gt;alert(1)&lt;/script&gt; is taken.")
+        .assert_dont_see("<script>alert(1)");
+}
+
+#[tokio::test]
 async fn errors_with_a_redirect_status_arent_failures() {
     let reported = Arc::default();
 
@@ -459,6 +472,7 @@ async fn debug_pages_highlight_the_callers_source_from_the_app_base_path() {
     app.get("/broken")
         .header("authorization", "Bearer hidden-token")
         .header("cookie", "secret=hidden-cookie")
+        .header("x-note", "<b>header</b>")
         .await
         .assert_server_error()
         .assert_see("Caller location</h2>")
@@ -470,6 +484,7 @@ async fn debug_pages_highlight_the_callers_source_from_the_app_base_path() {
         .assert_see("// after the failure")
         .assert_see("Cannot render &lt;script&gt; markup")
         .assert_dont_see("<script>alert('source')</script>")
+        .assert_see("&lt;b&gt;header&lt;/b&gt;")
         .assert_dont_see("hidden-token")
         .assert_dont_see("hidden-cookie");
 
