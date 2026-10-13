@@ -12,10 +12,8 @@ use tokio::process::Command as Process;
 use tokio::sync::{Notify, OnceCell, mpsc};
 use tokio::time::Instant;
 
-use super::{
-    Schedule, ScheduledTaskFailed, ScheduledTaskFinished, ScheduledTaskSkipped, ScheduledTaskStarting, Task, TaskInfo,
-    TaskResult,
-};
+use super::events::{ScheduledTaskFailed, ScheduledTaskFinished, ScheduledTaskSkipped, ScheduledTaskStarting};
+use super::{Schedule, Task, TaskInfo, TaskResult};
 use crate::console::{Command, Commands, Console, Signal, clap};
 use crate::container::Inject;
 use crate::context::Context;

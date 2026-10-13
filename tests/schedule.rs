@@ -7,8 +7,9 @@ use laravel::console::{Console, clap};
 use laravel::container::{Inject, Registrar};
 use laravel::event::Event;
 use laravel::foundation::{ApplicationBuilder, ServiceProvider, StartupError};
-use laravel::schedule::{
-    ScheduledTaskFailed, ScheduledTaskFinished, ScheduledTaskSkipped, ScheduledTaskStarting, TaskResult,
+use laravel::schedule::TaskResult;
+use laravel::schedule::events::{
+    ScheduledTaskFailed, ScheduledTaskFinished, ScheduledTaskSkipped, ScheduledTaskStarting,
 };
 use laravel::testing::MakesConsoleRequests;
 use laravel::time::Timestamp;

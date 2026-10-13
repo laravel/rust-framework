@@ -17,6 +17,7 @@
 
 mod callback;
 pub(crate) mod commands;
+pub mod events;
 mod expression;
 mod frequencies;
 mod task;
@@ -195,32 +196,4 @@ impl TaskResult {
     pub fn succeeded(&self) -> bool {
         self.error.is_none() && self.exit_code == Some(0)
     }
-}
-
-/// Dispatched immediately before a task's before hooks and execution.
-#[derive(Clone, Debug)]
-pub struct ScheduledTaskStarting {
-    /// The task about to execute.
-    pub task: TaskInfo,
-}
-
-/// Dispatched after task execution and completion hooks, including unsuccessful tasks.
-#[derive(Clone, Debug)]
-pub struct ScheduledTaskFinished {
-    /// The task's completion information.
-    pub result: TaskResult,
-}
-
-/// Dispatched when an otherwise due task is filtered, loses an election or has an occupied overlap lock.
-#[derive(Clone, Debug)]
-pub struct ScheduledTaskSkipped {
-    /// The task that was skipped.
-    pub task: TaskInfo,
-}
-
-/// Dispatched when task execution, a filter, a cache lock operation or a hook fails.
-#[derive(Clone, Debug)]
-pub struct ScheduledTaskFailed {
-    /// The task's completion information, including the failure.
-    pub result: TaskResult,
 }

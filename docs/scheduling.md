@@ -293,12 +293,14 @@ A before-hook failure prevents execution. Completion hooks still run after that 
 
 ## Lifecycle Events
 
-Listen with the existing event APIs to types in `laravel::schedule`:
+Listen with the existing event APIs to types in `laravel::schedule::events`:
 
 - `ScheduledTaskStarting`, with `task: TaskInfo`.
 - `ScheduledTaskFinished`, with `result: TaskResult`, after completion hooks.
 - `ScheduledTaskSkipped`, for due tasks excluded by runtime filters, a lost election or an occupied overlap lock.
 - `ScheduledTaskFailed`, for execution, filter, cache lock or hook failures.
+
+`TaskInfo` and `TaskResult` remain in `laravel::schedule`.
 
 Execution failures emit finished and then failed; filter and election failures emit failed without starting or finished. Environment or calendar exclusions are not selected and emit no events. Listener errors are reported, make the invocation unsuccessful and do not prevent task execution or later tasks. Scheduled scopes include a `scheduled_task` logging context value.
 
