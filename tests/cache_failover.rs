@@ -1,7 +1,7 @@
 //! The failover driver: other stores, in order, using the first that works.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use laravel::Application;
@@ -9,8 +9,8 @@ use laravel::cache::events::{CacheFailedOver, CacheHit};
 use laravel::cache::{self, MemoryStore, Store};
 use laravel::config::Env;
 use laravel::config::cache::StoreConfig;
-use laravel::event;
-use laravel::foundation::StartupError;
+use laravel::event::{self, Event};
+use laravel::foundation::{ApplicationBuilder, StartupError};
 
 const MINUTE: Duration = Duration::from_secs(60);
 
@@ -83,6 +83,12 @@ impl Store for FlakyStore {
 
 /// An application whose default `failover` store uses a flaky `primary`, then a flaky `backup`.
 fn app() -> (Application, FlakyStore, FlakyStore) {
+    let (app, primary, backup) = configure();
+
+    (app.create(), primary, backup)
+}
+
+fn configure() -> (ApplicationBuilder, FlakyStore, FlakyStore) {
     let (primary, backup) = (FlakyStore::default(), FlakyStore::default());
     let app = Application::configure()
         .with_env(Env::from_iter([("CACHE_STORE", "failover")]))
@@ -106,8 +112,7 @@ fn app() -> (Application, FlakyStore, FlakyStore) {
                         async move { Ok(backup) }
                     });
             }
-        })
-        .create();
+        });
 
     (app, primary, backup)
 }
@@ -168,6 +173,43 @@ async fn a_store_that_starts_failing_is_announced_once() -> laravel::Result<()> 
         Ok(())
     })
     .await
+}
+
+#[tokio::test]
+async fn listeners_can_use_the_cache_that_failed_over() -> laravel::Result<()> {
+    let announced = Arc::new(AtomicUsize::new(0));
+    let (app, primary, backup) = configure();
+    let app = app
+        .with_events({
+            let announced = Arc::clone(&announced);
+            move |events, _| {
+                events.listen(move |_failed: Event<CacheFailedOver>| {
+                    let announced = Arc::clone(&announced);
+                    async move {
+                        // Stopping after a few nested announcements makes a regression fail, not overflow...
+                        if announced.fetch_add(1, Ordering::SeqCst) < 3 {
+                            cache::add("alerted", true, MINUTE).await?;
+                        }
+                        Ok(())
+                    }
+                });
+            }
+        })
+        .create();
+    primary.set_down(true);
+
+    app.scope(cache::put("user", "Taylor", MINUTE)).await?;
+
+    assert_eq!(
+        announced.load(Ordering::SeqCst),
+        1,
+        "the failing store is announced once"
+    );
+    assert_eq!(
+        Store::get(&backup, "laravel_cache_alerted").await?.as_deref(),
+        Some("true")
+    );
+    Ok(())
 }
 
 #[tokio::test]

@@ -17,7 +17,7 @@ use crate::error::{Error, Result};
 pub(super) struct FailoverStore {
     name: String,
     stores: Vec<(String, Arc<dyn ErasedStore>)>,
-    /// The stores that failed during the latest operation.
+    /// The stores that failed during the latest operation, or in one under way.
     failing: Mutex<HashSet<String>>,
 }
 
@@ -58,14 +58,15 @@ impl FailoverStore {
             .unwrap_or_else(|| Error::msg(500, format!("The failover cache store `{}` has no stores", self.name))))
     }
 
-    /// Announce a store that wasn't failing during the previous operation...
+    /// Announce a store that wasn't already failing.
     async fn announce(&self, failed_store: &str, error: &Error) {
-        let was_failing = self
+        // Marked before listeners run, so a listener using this store doesn't announce it again...
+        let started_failing = self
             .failing
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .contains(failed_store);
-        if was_failing {
+            .insert(failed_store.to_owned());
+        if !started_failing {
             return;
         }
 
