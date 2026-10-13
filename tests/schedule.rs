@@ -708,7 +708,7 @@ async fn tasks_have_fresh_contexts_and_once_memos() {
 }
 
 #[tokio::test]
-async fn due_selection_is_frozen_even_if_a_task_crosses_the_minute_boundary() {
+async fn due_selection_and_time_windows_keep_the_starting_minute_after_a_task_crosses_it() {
     struct Advance(Mutex<Option<Application>>);
     let app = configure()
         .with_services(|services| {
@@ -720,13 +720,15 @@ async fn due_selection_is_frozen_even_if_a_task_crosses_the_minute_boundary() {
                     let app = clock.0.lock().unwrap().take().unwrap();
                     at(&app, "2026-10-05T09:01:00Z");
                 })
-                .name("advance");
+                .name("advance")
+                .sequential();
             schedule
                 .call(|records: Inject<Records>| async move {
                     records.add("snapshot");
                 })
                 .name("snapshot")
-                .daily_at("09:00");
+                .daily_at("09:00")
+                .between("09:00", "09:00");
             schedule
                 .call(|records: Inject<Records>| async move {
                     records.add("not-due-at-start");
@@ -780,13 +782,15 @@ async fn filters_use_utc_inclusive_overnight_windows_and_injected_services() {
         ("2026-10-05T22:59:59Z", "day"),
         ("2026-10-05T23:00:00Z", "night"),
         ("2026-10-06T04:00:00Z", "night"),
-        ("2026-10-06T04:00:01Z", "day"),
+        ("2026-10-06T04:00:00.250Z", "night"),
+        ("2026-10-06T04:00:59Z", "night"),
+        ("2026-10-06T04:01:00Z", "day"),
     ] {
         at(&app, time);
         app.command("schedule:run").await.assert_successful();
-        assert_eq!(records(&app).await.last().unwrap(), expected);
+        assert_eq!(records(&app).await.last().unwrap(), expected, "{time}");
     }
-    assert_eq!(records(&app).await, ["day", "night", "night", "day"]);
+    assert_eq!(records(&app).await, ["day", "night", "night", "night", "night", "day"]);
 }
 
 #[tokio::test]
@@ -1070,6 +1074,11 @@ async fn listing_respects_composed_frequencies_leap_days_and_empty_schedules() {
             schedule.call(|| async {}).name("weekly").weekly().mondays().at("13:17");
             schedule.call(|| async {}).name("month-end").last_day_of_month("15:00");
             schedule.call(|| async {}).name("leap").yearly_on(2, 29, "09:00");
+            schedule
+                .call(|| async {})
+                .name("month-days")
+                .hourly()
+                .days_of_month([1, 15]);
         })
         .create();
     at(&app, "2027-02-01T00:00:00Z");
@@ -1080,6 +1089,8 @@ async fn listing_respects_composed_frequencies_leap_days_and_empty_schedules() {
     assert_eq!(listing[0]["next_due_date"], "2027-02-01 13:17:00 +00:00");
     assert_eq!(listing[1]["next_due_date"], "2027-02-28 15:00:00 +00:00");
     assert_eq!(listing[2]["next_due_date"], "2028-02-29 09:00:00 +00:00");
+    assert_eq!(listing[3]["expression"], "0 0 1,15 * *");
+    assert_eq!(listing[3]["next_due_date"], "2027-02-15 00:00:00 +00:00");
     let empty = configure().create();
     empty
         .command("schedule:list --json")
@@ -1452,6 +1463,40 @@ async fn slow_sequential_repeats_admit_later_due_definitions_before_starting_aga
         records(&app).await,
         ["slow:0", "fast:2", "slow:2", "fast:4", "slow:4", "fast:6", "slow:6"]
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn interrupts_stop_admitting_repeats_and_drain_active_attempts_through_hooks() {
+    use laravel::console::Signal;
+    use std::time::Duration;
+
+    let started = tokio::time::Instant::now();
+    let app = configure()
+        .with_schedule(move |schedule, _| {
+            schedule
+                .call(move |records: Inject<Records>| async move {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    records.add(format!("slow:{}", started.elapsed().as_secs()));
+                })
+                .every_second()
+                .after(move |_: Event<TaskResult>, records: Inject<Records>| async move {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    records.add(format!("hook:{}", started.elapsed().as_secs()));
+                });
+            schedule
+                .call(move |records: Inject<Records>| async move {
+                    records.add(format!("fast:{}", started.elapsed().as_secs()));
+                })
+                .every_second();
+        })
+        .create();
+    at(&app, "2026-10-05T12:00:10Z");
+    app.command("schedule:run")
+        .sends_signal(Signal::Interrupt)
+        .await
+        .assert_successful();
+    assert_eq!(records(&app).await, ["fast:0", "slow:3", "hook:4"]);
+    assert_eq!(started.elapsed(), Duration::from_secs(4));
 }
 
 #[tokio::test]

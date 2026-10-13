@@ -589,6 +589,7 @@ The [scheduler](scheduling.md) retains the one-minute `schedule:run` cron entry,
 | Scheduled closures are synchronous; command strings can include arguments | Callbacks are async with `Inject<T>` services; command names and exact process arguments are separate |
 | Tasks block subsequent tasks by default | Tasks run concurrently by default, owned and awaited by the invocation. `sequential()` waits through completion hooks before admitting later tasks, without waiting for earlier concurrent tasks |
 | Schedules use the app timezone with per-task overrides; listings can convert expressions into a display timezone | Schedules and listings always use UTC, with no timezone override or expression conversion |
+| `between` compares the moment the schedule was defined, so a run starting just after its end time is excluded | `between` and `unless_between` compare the invocation's minute, including both boundary minutes |
 | `schedule:list --json` describes PHP commands and callback locations | Same 13.x JSON fields and UTC date formatting; commands use an `app` prefix and callbacks use Rust names. Human next-due labels are English |
 | `runInBackground` starts commands independently | No task-background API; dispatch durable jobs from callbacks once queues are available |
 | `thenPing`, ping hooks and `emailOutputTo` integrate external notifications | No ping or email-output API; use typed hooks and application services |

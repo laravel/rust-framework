@@ -4,7 +4,8 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use jiff::civil::Time;
+use jiff::civil::{self, Time};
+use jiff::tz::TimeZone;
 use jiff::{Timestamp, Zoned, ZonedArithmetic};
 use sha2::{Digest, Sha256};
 use tokio::process::Command;
@@ -35,7 +36,7 @@ pub struct Task {
     arguments: Vec<OsString>,
     expression: Option<Expression>,
     pub(super) environments: Vec<String>,
-    windows: Vec<(String, String, bool)>,
+    windows: Vec<Window>,
     filters: Vec<Filter>,
     skips: Vec<Filter>,
     before: Vec<Call>,
@@ -151,16 +152,29 @@ impl Task {
         self
     }
 
-    /// Run only within an inclusive UTC time window, including overnight windows.
-    /// Times use `HH:MM` in UTC.
-    pub fn between(&mut self, start: impl Into<String>, end: impl Into<String>) -> &mut Self {
-        self.windows.push((start.into(), end.into(), true));
-        self
+    /// Run only within an inclusive UTC `HH:MM` window, including overnight windows.
+    /// Windows compare the invocation's minute, so `between("08:00", "17:00")` includes
+    /// the `17:00` run and its sub-minute repeats.
+    ///
+    /// ```
+    /// laravel::Application::configure().with_schedule(|schedule, _| {
+    ///     schedule.command("inspire").hourly().between("08:00", "17:00");
+    /// });
+    /// ```
+    pub fn between(&mut self, start: impl AsRef<str>, end: impl AsRef<str>) -> &mut Self {
+        self.window(start.as_ref(), end.as_ref(), true)
     }
 
-    /// Skip an inclusive UTC time window, including overnight windows.
-    pub fn unless_between(&mut self, start: impl Into<String>, end: impl Into<String>) -> &mut Self {
-        self.windows.push((start.into(), end.into(), false));
+    /// Skip an inclusive UTC `HH:MM` window, including overnight windows.
+    pub fn unless_between(&mut self, start: impl AsRef<str>, end: impl AsRef<str>) -> &mut Self {
+        self.window(start.as_ref(), end.as_ref(), false)
+    }
+
+    fn window(&mut self, start: &str, end: &str, inside: bool) -> &mut Self {
+        match (parse_time(start), parse_time(end)) {
+            (Ok(start), Ok(end)) => self.windows.push(Window { start, end, inside }),
+            (Err(error), _) | (_, Err(error)) => self.invalid = Some(error),
+        }
         self
     }
 
@@ -306,10 +320,6 @@ impl Task {
                 return Err("scheduler commands cannot schedule themselves".to_owned());
             }
         }
-        for (start, end, _) in &self.windows {
-            parse_time(start)?;
-            parse_time(end)?;
-        }
         self.expression = Some(Expression::parse(&self.fields)?);
         Ok(())
     }
@@ -369,7 +379,7 @@ impl Task {
             let next = (timestamp.as_second().div_euclid(seconds) + 1) * seconds;
             return Timestamp::from_second(next)
                 .ok()
-                .map(|time| time.to_zoned(jiff::tz::TimeZone::UTC));
+                .map(|time| time.to_zoned(TimeZone::UTC));
         }
         self.expression
             .as_ref()
@@ -423,19 +433,9 @@ impl Task {
         format!("framework/schedule-{}", hex::encode(hash.finalize()))
     }
 
-    pub(super) async fn filters_pass(&self) -> Result<bool> {
-        let time = crate::now().time();
-        for (start, end, include) in &self.windows {
-            let start = parse_time(start).expect("validated start time");
-            let end = parse_time(end).expect("validated end time");
-            let within = if start <= end {
-                time >= start && time <= end
-            } else {
-                time >= start || time <= end
-            };
-            if within != *include {
-                return Ok(false);
-            }
+    pub(super) async fn filters_pass(&self, minute: Timestamp) -> Result<bool> {
+        if !self.windows.iter().all(|window| window.admits(minute)) {
+            return Ok(false);
         }
         for filter in &self.filters {
             if !filter().await? {
@@ -563,6 +563,27 @@ impl Task {
             command.stdout(Stdio::null()).stderr(Stdio::null());
         }
         Ok(command.status().await?.code())
+    }
+}
+
+/// An inclusive UTC time-of-day window that a task runs within, or outside of.
+struct Window {
+    start: Time,
+    end: Time,
+    inside: bool,
+}
+
+impl Window {
+    fn admits(&self, minute: Timestamp) -> bool {
+        // Compare whole minutes so a run starting just after a boundary minute still matches it...
+        let time = minute.to_zoned(TimeZone::UTC).time();
+        let time = civil::time(time.hour(), time.minute(), 0, 0);
+        let within = if self.start <= self.end {
+            self.start <= time && time <= self.end
+        } else {
+            time >= self.start || time <= self.end
+        };
+        within == self.inside
     }
 }
 

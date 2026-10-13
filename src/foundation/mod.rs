@@ -448,7 +448,8 @@ impl ApplicationBuilder {
     }
 
     /// Append scheduled tasks after every provider's registrations, with final configuration.
-    /// Tasks execute sequentially in the application's `schedule:run` command.
+    /// The application's `schedule:run` command runs due tasks concurrently, unless they're
+    /// marked [`sequential`](crate::schedule::Task::sequential).
     ///
     /// ```
     /// laravel::Application::configure().with_schedule(|schedule, _| {

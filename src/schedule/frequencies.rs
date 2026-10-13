@@ -216,13 +216,7 @@ impl Task {
 
     /// Replace the day-of-week field. Days are 0–6; 7 also represents Sunday.
     pub fn days(&mut self, days: impl IntoIterator<Item = u8>) -> &mut Self {
-        self.field(
-            4,
-            days.into_iter()
-                .map(|day| day.to_string())
-                .collect::<Vec<_>>()
-                .join(","),
-        )
+        self.field(4, list(days))
     }
 
     /// Run on the first day of each month at midnight.
@@ -235,15 +229,15 @@ impl Task {
         self.field(2, day.to_string()).at(time)
     }
 
-    /// Run on specific days of each month, retaining the current hour and minute.
+    /// Run at midnight on specific days of each month (1–31). Chain [`at`](Self::at) for another time.
+    ///
+    /// ```
+    /// laravel::Application::configure().with_schedule(|schedule, _| {
+    ///     schedule.command("inspire").days_of_month([1, 15]).at("09:30");
+    /// });
+    /// ```
     pub fn days_of_month(&mut self, days: impl IntoIterator<Item = u8>) -> &mut Self {
-        self.field(
-            2,
-            days.into_iter()
-                .map(|day| day.to_string())
-                .collect::<Vec<_>>()
-                .join(","),
-        )
+        self.daily().field(2, list(days))
     }
 
     /// Run on two days of each month, at a UTC `HH:MM` time.
@@ -280,4 +274,12 @@ impl Task {
         self.fields[field] = value.into();
         self
     }
+}
+
+fn list(values: impl IntoIterator<Item = u8>) -> String {
+    values
+        .into_iter()
+        .map(|value| value.to_string())
+        .collect::<Vec<_>>()
+        .join(",")
 }

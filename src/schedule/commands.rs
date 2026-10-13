@@ -186,7 +186,7 @@ async fn run_task(
         crate::context::add("scheduled_task", &task.description);
         let mut overlap = None;
         match catch(async {
-            if !task.filters_pass().await? {
+            if !task.filters_pass(minute).await? {
                 return Ok(false);
             }
             let lock = task.overlap_lock(cache_store)?;
