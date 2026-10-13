@@ -273,11 +273,11 @@ impl ExceptionHandler {
             .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
     }
 
-    /// Report a failure: log it, and pass it to the reporters. Errors with
-    /// a client status, like a `404` or invalid input, are expected
-    /// outcomes rather than failures, so they aren't reported.
+    /// Report a failure: log it, and pass it to the reporters. Only errors
+    /// with a server status are failures: others, such as a `404` or
+    /// invalid input, are expected outcomes, so they aren't reported.
     fn report_with(&self, error: &Error, status: StatusCode) -> bool {
-        if status.is_client_error() || self.exceptions.ignored.iter().any(|ignored| ignored(error)) {
+        if !status.is_server_error() || self.exceptions.ignored.iter().any(|ignored| ignored(error)) {
             return false;
         }
 

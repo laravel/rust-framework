@@ -78,6 +78,9 @@ fn app(debug: bool, reported: &Arc<Mutex<Vec<String>>>) -> Application {
                 route.get("/gzipped-failure", || async {
                     ([(header::CONTENT_ENCODING, "gzip")], laravel::abort(404))
                 });
+                route.get("/moved", || async {
+                    Err::<(), _>(laravel::abort(303).with_header(header::LOCATION, "/login"))
+                });
                 route.get("/limited-by-handler", || async {
                     ([(header::RETRY_AFTER, "60")], laravel::abort(429))
                 });
@@ -365,6 +368,20 @@ async fn reporting_an_expected_outcome_reports_nothing() {
 #[test]
 fn reporting_outside_the_application_logs_the_error() {
     laravel::report(std::io::Error::other("no application here"));
+}
+
+#[tokio::test]
+async fn errors_with_a_redirect_status_arent_failures() {
+    let reported = Arc::default();
+
+    app(false, &reported)
+        .get("/moved")
+        .await
+        .assert_status(StatusCode::SEE_OTHER)
+        .assert_header("location", "/login")
+        .assert_nothing_reported();
+
+    assert!(reported.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

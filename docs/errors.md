@@ -185,7 +185,7 @@ return Err(InvalidInput::new()
 Laravel Omega treats errors differently depending on what their status says about them:
 
 - **Failures**, errors with a server status such as a `500` or a `503`, mean something went wrong in your application. They're reported, which means logged and passed to your [reporters](#reporting-errors), and their details are hidden from users.
-- **Expected outcomes**, errors with a client status such as a `404`, a `403` or invalid input's `422`, mean the request couldn't be fulfilled, through no fault of your application. They aren't reported, and their message is shown, since you wrote it for the user.
+- **Expected outcomes**, errors with a client status such as a `404`, a `403` or invalid input's `422`, mean the request couldn't be fulfilled, through no fault of your application. They aren't reported, and their message is shown, since you wrote it for the user. Errors with any other status that isn't a server's, such as an `abort(304)`, are expected outcomes too.
 
 PHP Laravel draws a similar line by type rather than status: it never reports its HTTP exceptions, not even an `abort(500)`, which Laravel Omega does report, since it's a failure.
 

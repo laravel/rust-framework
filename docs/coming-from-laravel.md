@@ -479,7 +479,7 @@ The [cache](cache.md) keeps Laravel Classic's named stores, `CACHE_STORE`, `CACH
 | --- | --- |
 | A returned string is `text/html` | It's `text/plain`; return `Html` for markup |
 | Time and body size are limited by `php.ini` | Every route has a 30 second timeout (`503`) and a body limit (`413`) of 2 MB, or 16 MB for multipart forms, each configurable per route |
-| HTTP exceptions are never reported, even `abort(500)`; other exceptions always are | Server statuses are reported and client statuses aren't, whatever the error's type |
+| HTTP exceptions are never reported, even `abort(500)`; other exceptions always are | Server statuses are reported and others, such as client statuses, aren't, whatever the error's type |
 | `Context` values are a log record's `extra` | They're a JSON line's `context`, and follow the message's fields in text |
 | `Context` has stacks, counters, `remember` and `scope`, and travels with queued jobs | It has `add`, `get`, `has`, `forget`, `all` and hidden twins, for the request or scope; there are no queues yet |
 | An error page's message is the status's ("Not Found"), and `abort(404)` JSON has an empty message | A client error's message is shown on its page, and is "Not Found" in JSON; a server error's is hidden, in JSON too |
