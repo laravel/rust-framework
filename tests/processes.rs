@@ -15,6 +15,7 @@ use laravel::stream::StreamExt;
 use laravel::testing::MakesHttpRequests;
 use laravel::time::ToSpan;
 
+use crate::logging::Lines;
 use crate::support::TempDir;
 
 fn app(base_path: &Path) -> Application {
@@ -242,7 +243,7 @@ async fn stopping_terminates_gracefully_then_kills() {
         assert!(result.successful());
         assert!(result.see_in_output("stopping"));
 
-        let mut stubborn = Process::shell("trap '' TERM; echo ready; while true; do sleep 0.05; done")
+        let mut stubborn = Process::shell("trap '' TERM; echo ready; while true; do sleep 5; done")
             .start()
             .unwrap();
         assert!(stubborn.wait_until(|output| output.text().contains("ready")).await);
@@ -606,4 +607,77 @@ async fn boot_hooks_can_run_processes_in_the_base_path() {
     app.boot().await.unwrap();
 
     assert_eq!(*version.lock().unwrap(), "1.2.3");
+}
+
+#[tokio::test]
+async fn background_programs_are_not_waited_for() {
+    let root = TempDir::new("process-background");
+    let app = app(&root);
+
+    app.scope(async {
+        let started = Instant::now();
+        let result = Process::shell("sleep 5 & echo started").run().await.unwrap();
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(result.successful());
+        assert_eq!(result.output(), "started\n");
+
+        let result = Process::shell("(sleep 0.5; echo late) & echo early")
+            .run()
+            .await
+            .unwrap();
+        assert_eq!(result.output(), "early\n");
+
+        let mut started = Process::shell("sleep 5 & echo started").start().unwrap();
+        let chunks: Vec<Output> = started.chunks().collect().await;
+        assert_eq!(written(&chunks, OutputKind::Stdout), "started\n");
+        assert!(started.wait().await.unwrap().successful());
+
+        let large = Process::shell("head -c 1000000 /dev/zero | tr '\\0' a; echo; echo done >&2")
+            .run()
+            .await
+            .unwrap();
+        assert_eq!(large.output().len(), 1_000_001);
+        assert_eq!(large.error_output(), "done\n");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn invocations_expose_the_program_and_its_exact_arguments() {
+    let root = TempDir::new("process-arguments");
+    let app = app(&root);
+
+    app.scope(async {
+        let processes = process::fake();
+
+        process::run(["convert", "my photo.png", "out.png"]).await.unwrap();
+        Process::shell("cat *.log | wc -l").run().await.unwrap();
+
+        processes
+            .assert_ran("convert 'my photo.png' out.png")
+            .assert_ran_where(|process| {
+                process.program() == "convert" && process.arguments() == ["my photo.png", "out.png"]
+            })
+            .assert_ran_where(|process| {
+                process.program() == "sh" && process.arguments() == ["-c", "cat *.log | wc -l"]
+            });
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn debug_logs_name_the_program_but_not_its_arguments() {
+    let root = TempDir::new("process-logs");
+    let app = app(&root);
+    let (lines, _guard) = Lines::capture();
+
+    app.scope(async {
+        process::run(["sh", "-c", "exit 3", "--token=hunter2"]).await.unwrap();
+    })
+    .await;
+
+    let line = lines.find("Process finished");
+    assert_eq!(line["fields"]["program"], "sh");
+    assert_eq!(line["fields"]["exit_code"], 3);
+    assert!(!line.to_string().contains("hunter2"), "{line}");
 }

@@ -67,6 +67,10 @@ The error's message names the command and exit code, followed by the end of its 
 
 `run` itself fails when the program can't be started, such as when it isn't installed, when the process [times out](#timeouts), or when its output can't be read.
 
+`run` returns as soon as the process exits, with everything it wrote. It doesn't wait for programs the process started in the background, such as a server launched with `&` from a deploy script, and anything they write after the process exits isn't collected.
+
+At the `debug` log level, each finished process is logged with its program, exit code and how long it took. Its arguments aren't logged, since they may hold secrets such as tokens.
+
 <a name="process-options"></a>
 ## Process Options
 
@@ -288,7 +292,7 @@ let result = server.stop(10.seconds()).await?;
 Dropping a `RunningProcess` kills the process immediately. So does dropping a `run` that hasn't finished, which happens when a client disconnects mid-request or the server's shutdown deadline cuts a handler off.
 
 > [!WARNING]
-> Only the process itself is stopped. Programs that a shell command started may keep running, so prefer `Process::new` for long-running work.
+> Only the process itself is stopped. Programs it started in the background, such as those a shell command started, may keep running, so prefer `Process::new` for long-running work.
 
 <a name="concurrent-processes"></a>
 ## Concurrent Processes
@@ -400,7 +404,15 @@ processes
 processes.assert_nothing_ran();
 ```
 
-The `Invocation` that `assert_ran_where` receives has the process's `command`, `path`, `timeout`, `idle_timeout`, `env` variables, `inherits_env` and `input`. `ran()` returns every invocation, in order.
+The `Invocation` that `assert_ran_where` receives has the process's `command`, `program`, `arguments`, `path`, `timeout`, `idle_timeout`, `env` variables, `inherits_env` and `input`. `ran()` returns every invocation, in order.
+
+`assert_ran` compares the command line, where an argument containing spaces is quoted, as in `convert 'my photo.png' out.png`. To check the arguments exactly as your code passed them, compare `program` and `arguments` instead:
+
+```rust
+processes.assert_ran_where(|process| {
+    process.program() == "convert" && process.arguments() == ["my photo.png", "out.png"]
+});
+```
 
 <a name="fake-lifetime"></a>
 ### Fake Lifetime

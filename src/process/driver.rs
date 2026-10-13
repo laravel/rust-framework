@@ -43,7 +43,10 @@ impl Limits {
     }
 }
 
-/// Run the process to completion, or until it times out.
+/// How long to keep reading after a process exits, for output still in its pipes...
+const DRAIN: Duration = Duration::from_millis(100);
+
+/// Run the process until it exits, or until it times out.
 pub(super) async fn drive(
     mut child: Child,
     input: Option<Vec<u8>>,
@@ -51,6 +54,7 @@ pub(super) async fn drive(
     limits: Limits,
     mut controls: Option<mpsc::UnboundedReceiver<Control>>,
     command: String,
+    program: String,
 ) -> Result<ProcessResult> {
     let started = Instant::now();
     // A limit too far away to represent is no limit...
@@ -72,30 +76,22 @@ pub(super) async fn drive(
     let mut writing = true;
     let mut status = None;
 
-    while status.is_none() || stdout.is_some() || stderr.is_some() {
+    while status.is_none() {
         tokio::select! {
             read = read(&mut stdout, &mut stdout_buffer), if stdout.is_some() => {
                 let read = read.with_context(|| format!("Failed to read the output of `{command}`"))?;
-                if read == 0 {
-                    stdout = None;
-                    sink.finish(OutputKind::Stdout);
-                } else {
-                    sink.push(OutputKind::Stdout, &stdout_buffer[..read]);
+                if received(&mut sink, OutputKind::Stdout, &mut stdout, &stdout_buffer[..read]) {
                     idle_deadline = limits.idle_timeout.and_then(|timeout| Instant::now().checked_add(timeout));
                 }
             }
             read = read(&mut stderr, &mut stderr_buffer), if stderr.is_some() => {
                 let read = read.with_context(|| format!("Failed to read the error output of `{command}`"))?;
-                if read == 0 {
-                    stderr = None;
-                    sink.finish(OutputKind::Stderr);
-                } else {
-                    sink.push(OutputKind::Stderr, &stderr_buffer[..read]);
+                if received(&mut sink, OutputKind::Stderr, &mut stderr, &stderr_buffer[..read]) {
                     idle_deadline = limits.idle_timeout.and_then(|timeout| Instant::now().checked_add(timeout));
                 }
             }
             () = &mut write_input, if writing => writing = false,
-            exited = child.wait(), if status.is_none() => {
+            exited = child.wait() => {
                 status = Some(exited.with_context(|| format!("Failed to wait for `{command}`"))?);
             }
             control = receive(&mut controls), if controls.is_some() => match control {
@@ -115,10 +111,44 @@ pub(super) async fn drive(
         }
     }
 
+    // Read what the process left in its pipes, without waiting for programs it
+    // left in the background, which may hold them open...
+    let drained = Instant::now() + DRAIN;
+    while (stdout.is_some() || stderr.is_some()) && Instant::now() < drained {
+        tokio::select! {
+            // Read first, so output already waiting is read before giving up...
+            biased;
+            read = read(&mut stdout, &mut stdout_buffer), if stdout.is_some() => {
+                let read = read.with_context(|| format!("Failed to read the output of `{command}`"))?;
+                received(&mut sink, OutputKind::Stdout, &mut stdout, &stdout_buffer[..read]);
+            }
+            read = read(&mut stderr, &mut stderr_buffer), if stderr.is_some() => {
+                let read = read.with_context(|| format!("Failed to read the error output of `{command}`"))?;
+                received(&mut sink, OutputKind::Stderr, &mut stderr, &stderr_buffer[..read]);
+            }
+            () = sleep_until(drained) => {}
+        }
+    }
+    sink.finish(OutputKind::Stdout);
+    sink.finish(OutputKind::Stderr);
+
+    // Arguments may hold secrets, so only the program is logged...
     let exit_code = status.and_then(|status| status.code());
-    tracing::debug!(command, exit_code, elapsed = ?started.elapsed(), "Process finished");
+    tracing::debug!(program, exit_code, elapsed = ?started.elapsed(), "Process finished");
 
     Ok(sink.into_result(command, exit_code))
+}
+
+/// Pass on what a read returned, closing the pipe at its end. Returns whether there was output.
+fn received<T>(sink: &mut Sink, kind: OutputKind, pipe: &mut Option<T>, bytes: &[u8]) -> bool {
+    if bytes.is_empty() {
+        *pipe = None;
+        sink.finish(kind);
+        return false;
+    }
+
+    sink.push(kind, bytes);
+    true
 }
 
 /// Kill a process that ran too long, keeping what it wrote.

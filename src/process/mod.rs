@@ -334,7 +334,9 @@ impl Process {
             let child = spawn(&invocation)?;
             let limits = Limits::of(&invocation);
 
-            driver::drive(child, invocation.input, sink, limits, None, invocation.command).await
+            let program = invocation.program.to_string_lossy().into_owned();
+
+            driver::drive(child, invocation.input, sink, limits, None, invocation.command, program).await
         }
     }
 
@@ -385,6 +387,7 @@ impl Process {
         let limits = Limits::of(&invocation);
         let (controls, control_receiver) = mpsc::unbounded_channel();
         let command = invocation.command.clone();
+        let program = invocation.program.to_string_lossy().into_owned();
         let task = crate::task::spawn(driver::drive(
             child,
             invocation.input,
@@ -392,6 +395,7 @@ impl Process {
             limits,
             Some(control_receiver),
             invocation.command,
+            program,
         ));
 
         Ok(RunningProcess::started(command, id, task, controls, receiver))
@@ -462,6 +466,26 @@ impl Invocation {
     /// `ls -la 'my files'`, or a [shell](Process::shell) script as written.
     pub fn command(&self) -> &str {
         &self.command
+    }
+
+    /// The program, such as `git`. For a [shell](Process::shell) command, the
+    /// shell: `sh` on Unix, `cmd` on Windows.
+    pub fn program(&self) -> &OsStr {
+        &self.program
+    }
+
+    /// The arguments after the program, exactly as given, without quoting. For a
+    /// [shell](Process::shell) command, the shell's flag and the script.
+    ///
+    /// ```
+    /// use laravel::process::Invocation;
+    ///
+    /// fn converts_my_photo(process: &Invocation) -> bool {
+    ///     process.program() == "convert" && process.arguments() == ["my photo.png", "out.png"]
+    /// }
+    /// ```
+    pub fn arguments(&self) -> &[OsString] {
+        &self.arguments
     }
 
     /// The working directory, resolved against the application's base path.
