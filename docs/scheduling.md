@@ -1,5 +1,6 @@
 # Task Scheduling
 
+- [Introduction](#introduction)
 - [Defining Schedules](#defining-schedules)
 - [Frequencies and Constraints](#frequencies-and-constraints)
 - [Running the Scheduler](#running-the-scheduler)
@@ -12,11 +13,17 @@
 - [Testing](#testing)
 - [Current Scope](#current-scope)
 
-Laravel Omega keeps your schedule in application code. One cron entry invokes the application's `schedule:run` command every minute, which executes the tasks due in that minute.
+<a name="introduction"></a>
+## Introduction
 
+In the past, you may have written a cron entry for every task you needed to run on your server. That quickly becomes a pain, since your schedule is no longer in source control and you have to SSH in to change it.
+
+Laravel Omega's scheduler lets you define your schedule fluently in your application's code. You only need a single cron entry on your server, which runs the `schedule:run` command every minute and executes whichever tasks are due.
+
+<a name="defining-schedules"></a>
 ## Defining Schedules
 
-The skeleton connects `src/console/mod.rs` to `src/app.rs` with:
+The skeleton defines its schedule in the `schedule` function of `src/console/mod.rs`, which `src/app.rs` registers alongside your commands:
 
 ```rust
 Application::configure()
@@ -24,7 +31,7 @@ Application::configure()
     .with_schedule(console::schedule)
 ```
 
-Define tasks in the `schedule` function:
+You may schedule application commands, async callbacks, and external programs:
 
 ```rust
 use laravel::{config::Config, schedule::Schedule};
@@ -36,7 +43,7 @@ pub(crate) fn schedule(schedule: &mut Schedule, _: &Config) {
 }
 ```
 
-Callbacks are reusable async functions or closures returning `()` or `laravel::Result<()>`. They can receive `Inject<T>` services, resolved when the callback executes:
+Callbacks are async functions or closures returning `()` or `laravel::Result<()>`. They may receive `Inject<T>` services, resolved when the task runs:
 
 ```rust
 async fn prune_recent_users(users: Inject<UserRepository>) -> laravel::Result<()> {
@@ -44,13 +51,20 @@ async fn prune_recent_users(users: Inject<UserRepository>) -> laravel::Result<()
 }
 ```
 
-Each task receives a fresh application context, with fresh `once` memos and context values. Configuration, services, URLs and reporting work normally. There is no HTTP request or session. The application boots before any task runs.
+Each task runs in its own fresh application context, so configuration, services, URLs and error reporting all work as usual. There's no HTTP request or session, of course.
 
-`command("name")` launches the current application executable in a fresh process, with noninteractive input. Register the command normally; unknown command names fail application creation. Arguments are exact OS strings, separate from the name: spaces, quotes and `$` are not interpreted. `exec("program")` likewise invokes a program directly, without a shell. For trusted shell scripts, use `shell("node scripts/report.js | gzip > storage/report.gz")`; shell commands do not accept `args`.
+`command` runs one of your registered commands in a new process of your application, with noninteractive input. Scheduling a command that isn't registered stops the application from starting. `exec` runs another program directly. In both cases, `args` are passed exactly as given, without a shell interpreting spaces, quotes or `$`. For trusted shell scripts, use `shell`, which doesn't accept `args`:
 
-Processes run in `config.app.base_path`. Relative program and output paths use that base path. Do not rely on the scheduler process's working directory in callbacks; resolve application paths through configuration.
+```rust
+schedule.shell("node scripts/report.js | gzip > storage/report.gz").daily();
+```
 
-Packages define tasks through the existing registration lifecycle:
+Processes run in `config.app.base_path`, and relative program and output paths resolve against it. Callbacks shouldn't rely on the scheduler's working directory, so resolve application paths through configuration.
+
+<a name="scheduling-from-packages"></a>
+#### Scheduling From Packages
+
+Packages may schedule tasks from a service provider's `register` method:
 
 ```rust
 impl ServiceProvider for ReportsProvider {
@@ -61,43 +75,50 @@ impl ServiceProvider for ReportsProvider {
 }
 ```
 
-Provider tasks register first, followed by application registrations and `with_schedule` callbacks. Every callback receives final configuration. Tasks append in registration order; scheduling the same command more than once does not replace an earlier task. Definition hooks register work; they must not perform the work themselves.
+Provider tasks are registered before the application's, and every schedule callback receives the final configuration. Scheduling the same command twice adds a second task rather than replacing the first.
 
+<a name="frequencies-and-constraints"></a>
 ## Frequencies and Constraints
 
-Every task defaults to every minute. All cron expressions, frequency helpers, time windows and next-run dates use UTC. There is no application or per-task timezone option.
+Tasks run every minute unless you say otherwise. There are plenty of frequencies to choose from:
 
-| Methods | Schedule |
+| Method | Schedule |
 | --- | --- |
-| `cron("*/5 8-17 * * MON-FRI")` | Custom five-field minute cron |
+| `cron("*/5 8-17 * * MON-FRI")` | A custom five-field cron expression |
 | `every_second()`, `every_two_seconds()`, `every_five_seconds()` | Repeat within each eligible minute |
 | `every_ten_seconds()`, `every_fifteen_seconds()`, `every_twenty_seconds()`, `every_thirty_seconds()` | Repeat within each eligible minute |
 | `every_minute()` | Every minute |
-| `every_two_minutes()`, `every_three_minutes()`, `every_four_minutes()` | Minute steps from zero |
-| `every_five_minutes()`, `every_ten_minutes()`, `every_fifteen_minutes()`, `every_thirty_minutes()` | Minute steps from zero |
+| `every_two_minutes()`, `every_three_minutes()`, `every_four_minutes()` | Every few minutes, counting from zero |
+| `every_five_minutes()`, `every_ten_minutes()`, `every_fifteen_minutes()`, `every_thirty_minutes()` | Every few minutes, counting from zero |
 | `hourly()`, `hourly_at(17)` | Every hour, at minute zero or the given minute |
-| `every_two_hours()`, `every_three_hours()`, `every_four_hours()`, `every_six_hours()` | Hour steps from midnight, at minute zero |
+| `every_two_hours()`, `every_three_hours()`, `every_four_hours()`, `every_six_hours()` | Every few hours from midnight, at minute zero |
 | `daily()`, `daily_at("13:00")` | Every day, at midnight or the given time |
-| `twice_daily(1, 13)`, `twice_daily_at(1, 13, 15)` | Two hours, at minute zero or the given minute |
-| `weekly()`, `weekly_on(1, "08:00")` | Sunday midnight, or the given weekday and time |
-| `monthly()`, `monthly_on(4, "15:00")` | First day at midnight, or the given day and time |
-| `days_of_month([1, 10, 20])` | Given month days at midnight |
-| `twice_monthly(1, 16, "13:00")` | Two month days at the given time |
-| `last_day_of_month("15:00")` | Calendar month's final day, including leap years |
+| `twice_daily(1, 13)`, `twice_daily_at(1, 13, 15)` | At two hours, at minute zero or the given minute |
+| `weekly()`, `weekly_on(1, "08:00")` | Sunday at midnight, or the given weekday and time |
+| `monthly()`, `monthly_on(4, "15:00")` | The first day at midnight, or the given day and time |
+| `days_of_month([1, 10, 20])` | The given days of the month, at midnight |
+| `twice_monthly(1, 16, "13:00")` | Two days of the month, at the given time |
+| `last_day_of_month("15:00")` | The month's last day, at the given time |
 | `quarterly()`, `quarterly_on(4, "14:00")` | January, April, July and October |
-| `yearly()`, `yearly_on(6, 1, "17:00")` | January 1st midnight, or given month, day and time |
+| `yearly()`, `yearly_on(6, 1, "17:00")` | January 1st at midnight, or the given month, day and time |
 
-`at("13:00")` replaces the hour and minute without changing the day or month fields. `days([0, 3])` replaces the day-of-week field; Sunday is 0 (or 7). `weekdays`, `weekends`, and `sundays` through `saturdays` are shortcuts. Frequencies modify cron fields, so later methods replacing the same field win:
+You may refine a frequency with `at("13:00")`, which sets the hour and minute, and `days([0, 3])`, which sets the days of the week, counting Sunday as 0. `weekdays`, `weekends`, and `sundays` through `saturdays` are handy shortcuts. Each method sets cron fields, so a later method setting the same field wins:
 
 ```rust
 schedule.command("reports:generate").weekly().mondays().at("13:00");
 ```
 
-Cron supports lists, ranges, steps, named months/weekdays and `L`, `W`, and `#` calendar expressions. It accepts exactly five fields, not seconds, years, aliases or a timezone appended to the expression. When both day-of-month and day-of-week are restricted, either may match: `0 0 1 * MON` runs on the first of the month **or** Mondays. That also applies to wildcard steps such as `*/2` in the day-of-month field.
+Cron expressions support lists, ranges, steps, month and weekday names, and the `L`, `W` and `#` calendar expressions. They have exactly five fields, without seconds, years, aliases like `@daily`, or a timezone. As in standard cron, when both the day of the month and the day of the week are restricted, either may match: `0 0 1 * MON` runs on the first of the month **and** every Monday.
 
-UTC schedules have no daylight saving gaps or repeated hours. A local business time such as midnight Chicago is not one fixed UTC hour year-round. If needed, register the possible UTC execution times and use a callback or predicate with explicit local-time conversion to choose the correct occurrence. The listing keeps the original UTC expression; there is no display-timezone override or expression conversion.
+<a name="timezones"></a>
+#### Timezones
 
-Additional restrictions:
+Every schedule runs in UTC, and there's no application or per-task timezone option. That spares you daylight saving gaps and repeated hours, but a local time like midnight in Chicago isn't one fixed UTC hour all year. If you need one, schedule each possible UTC time and use a [`when` constraint](#additional-constraints) that converts to local time to pick the right one.
+
+<a name="additional-constraints"></a>
+#### Additional Constraints
+
+You may further limit when a task runs:
 
 ```rust
 schedule.command("reports:generate")
@@ -109,11 +130,16 @@ schedule.command("reports:generate")
     .skip(|| async { false });
 ```
 
-`between` and `unless_between` use inclusive UTC boundaries and support overnight windows such as `23:00` to `04:00`. They compare whole minutes, using the minute the invocation started: a window ending at `04:00` includes the `04:00` run and its sub-minute repeats, though `schedule:run` starts a moment into that minute, and excludes `04:01`. Admissions delayed by a sequential task keep that minute. `when` and `skip` are async predicates returning `bool` or `laravel::Result<bool>`, with optional injected services. All `when` predicates must pass, then all `skip` predicates must be false; evaluation short-circuits.
+`between` and `unless_between` take inclusive UTC times, and may span midnight, such as `23:00` to `04:00`. They compare the minute the scheduler started in, so a window ending at `04:00` includes the `04:00` run.
 
-Malformed expressions, times and unsupported option combinations fail application creation with a task-specific error.
+`when` and `skip` take async predicates returning `bool` or `laravel::Result<bool>`, which may inject services. The task runs only if every `when` predicate passes and no `skip` predicate does.
 
+Malformed expressions, times and unsupported option combinations stop the application from starting, with an error naming the task.
+
+<a name="running-the-scheduler"></a>
 ## Running the Scheduler
+
+The scheduler comes with a few commands:
 
 ```shell
 cargo run -- schedule:list
@@ -122,35 +148,45 @@ cargo run -- schedule:run
 cargo run -- schedule:work
 ```
 
-`schedule:list` includes all definitions and the next calendar occurrence, regardless of runtime predicates or environment restrictions. Listing never evaluates callbacks or filters. `--json` emits a compact array using Laravel Classic 13.x's field names and types:
-
-```json
-[{"expression":"* * * * *","command":"probe","description":"probe","next_due_date":"2026-10-05 08:01:00 +00:00","next_due_date_human":"1 minute from now","timezone":"UTC","has_mutex":false,"repeat_seconds":null,"environments":[],"on_one_server":false}]
-```
-
-`description` is the explicit `name(...)`, or `null` for unnamed tasks. Application commands use a portable `app` prefix, such as `app emails:send 'Taylor' '--force'`; arguments are quoted for display only. External programs and shell scripts retain their command text. Callbacks show a function's path, such as `app::console::prune`, or for a closure where it was scheduled, such as `Closure at: src/console/mod.rs:12`.
-
-`next_due_date` uses `YYYY-MM-DD HH:MM:SS +00:00`, and `next_due_date_human` uses English calendar-relative text like Classic's default Carbon output. For minute-only definitions, the next occurrence is strictly after the current minute; [sub-minute definitions](#sub-minute-tasks) also predict repeat boundaries. Every row uses the original UTC expression. `on_one_server` reflects the definition's election setting. `has_mutex` reports whether its overlap lock currently exists, not whether overlap prevention is configured. Listing reads the cache only for overlap-protected definitions, never acquires a lock or election, and fails if those lock reads fail. The human table's Mutex column shows `Locked` for occupied locks. `repeat_seconds` is an integer for repeating definitions, otherwise `null`. `environments` contains the configured environment names, with an empty array meaning unrestricted. Execution concurrency does not add fields to the compatible JSON format.
-
-An empty schedule emits `[]`. If any definition has no occurrence within the next four years, JSON listing fails with a nonzero exit code instead of emitting a nullable next-due date. The human-readable table still describes that definition as having no occurrence.
-
-In production, invoke the deployed application's binary every minute:
+On your server, add a single cron entry that runs your deployed application's `schedule:run` command every minute:
 
 ```cron
 * * * * * cd /path/to/app && ./app schedule:run >> /dev/null 2>&1
 ```
 
-`schedule:run` captures one current timestamp, selects tasks due in that minute, and admits them in definition order. Tasks run concurrently by default. Seconds do not affect cron matching: invoking at `12:00:47` still runs a task due at `12:00`. Missed minutes are not replayed, and repeated invocations in the same minute are not deduplicated unless the definition uses `on_one_runner`.
+`schedule:run` starts every task due in the current minute, in the order you defined them. Seconds don't matter, so running it at `12:00:47` still runs a task due at `12:00`. Missed minutes aren't caught up, and running the command twice in one minute runs its tasks twice, unless they use [`on_one_runner`](#running-on-one-runner).
 
-An error, nonzero process exit, or unwind panic is reported without preventing later tasks from running. Task, filter, hook or lifecycle-listener failures produce scheduler exit status `1`; otherwise it returns `0`. `--quiet` suppresses ordinary progress, not errors. SIGINT/SIGTERM stop admitting new tasks and drain every active attempt and its hooks; they do not impose an execution timeout.
+A failing task, whether it returns an error, exits with a nonzero status or panics, is reported without stopping the others. If any task, constraint, hook or event listener fails, `schedule:run` exits with status `1`. On SIGINT or SIGTERM, it stops starting new tasks and waits for running ones to finish. `--quiet` hides progress messages but not errors.
 
-`schedule:work` waits for the next minute boundary, launches a fresh `schedule:run` process each minute and forwards its output. It does not wait for one invocation before starting the next. On SIGINT/SIGTERM it stops launching and waits for existing runs. Use it locally instead of configuring cron. It requires the application's binary and cannot run through the in-process console test client.
+<a name="running-the-scheduler-locally"></a>
+#### Running the Scheduler Locally
 
+You typically won't add a cron entry on your local machine. Instead, run `schedule:work`, which starts a fresh `schedule:run` process at the top of every minute and shows its output until you stop it.
+
+<a name="listing-tasks"></a>
+#### Listing Tasks
+
+`schedule:list` shows every task with its next run time, without evaluating constraints or environment restrictions. `--json` emits the same format as Laravel Classic's `schedule:list --json`:
+
+```json
+[{"expression":"* * * * *","command":"probe","description":"probe","next_due_date":"2026-10-05 08:01:00 +00:00","next_due_date_human":"1 minute from now","timezone":"UTC","has_mutex":false,"repeat_seconds":null,"environments":[],"on_one_server":false}]
+```
+
+A few fields to know:
+
+- `command` shows application commands with an `app` prefix, like `app emails:send 'Taylor' '--force'`, and callbacks by their function path, such as `app::console::prune`, or by where a closure was scheduled.
+- `description` is the task's `name`, or `null`.
+- `has_mutex` says whether the task's [overlap lock](#preventing-overlap) is currently held, and `on_one_server` whether it uses [`on_one_runner`](#running-on-one-runner).
+- `repeat_seconds` is the interval of a [sub-minute task](#sub-minute-tasks), or `null`.
+
+A task with no occurrence in the next four years makes `--json` fail rather than emit an empty date.
+
+<a name="concurrent-tasks"></a>
 ## Concurrent Tasks
 
-Callbacks, application commands and external processes run concurrently by default. The scheduler owns each execution and waits for its filters, action, lifecycle listeners and completion hooks before exiting. Concurrency does not detach work or require a `schedule:finish` command. Admission follows definition order; actual execution, console messages and completion order can differ.
+Due tasks start in the order you defined them, but run concurrently, so they may finish in any order. `schedule:run` waits for every task and its hooks before it exits.
 
-To make subsequent definitions wait, mark a task `sequential`:
+When the tasks after one should wait for it to finish, mark it `sequential`:
 
 ```rust
 schedule.command("reports:generate").hourly();
@@ -158,15 +194,16 @@ schedule.command("accounts:reconcile").hourly().sequential();
 schedule.call(check_status).hourly();
 ```
 
-Here, `check_status` waits for reconciliation and its hooks, but reconciliation does not wait for the earlier report. `sequential` is not a barrier for previous concurrent tasks. Put dependent operations together in one callback or command if they must execute as a unit.
+Here, `check_status` waits for reconciliation to finish, but reconciliation doesn't wait for the report that started before it. If several steps must always run together, put them in one callback or command.
 
-Each definition has at most one active execution per scheduler invocation, including its filters and hooks. Sub-minute ticks occurring while it is active are skipped, not queued; other definitions continue normally. This does not prevent overlap with another invocation or server. Separate definitions of the same callback or command remain independent.
+A task never runs twice at once within one `schedule:run`. A sub-minute repeat that comes due while the previous one is still running is skipped rather than queued. To prevent overlap across invocations and servers, use [`without_overlapping`](#preventing-overlap).
 
-Tasks spawn through `laravel::task::spawn`, inside fresh application scopes. Application singleton services remain shared. There is no global concurrency limit: Tokio handles async waiting efficiently, but does not manage database capacity, command-process memory or external rate limits. Move blocking or CPU-heavy callback work off the async runtime using the task APIs, and dispatch durable queued jobs for substantial work when queues are available.
+There's no limit on how many tasks run at once, so keep your database connections, memory and external rate limits in mind. Move blocking or CPU-heavy callback work off the async runtime with the [task](tasks.md) APIs.
 
+<a name="running-on-one-runner"></a>
 ## Running on One Runner
 
-When multiple hosts invoke `schedule:run`, elect one invocation to execute a definition for each UTC minute:
+When `schedule:run` runs on several servers, every server would normally run every task. `on_one_runner` makes sure only one of them runs a task in each minute:
 
 ```rust
 pub(crate) fn schedule(schedule: &mut Schedule, _: &Config) {
@@ -177,21 +214,26 @@ pub(crate) fn schedule(schedule: &mut Schedule, _: &Config) {
 }
 ```
 
-`on_one_runner` works with callbacks, application commands, external programs and shell scripts. A runner is one `schedule:run` invocation, whether competing invocations run on the same host or different hosts. The first eligible invocation acquires an atomic cache lock for that definition and starting minute. Its sub-minute repeats reuse the winning decision; losing invocations reuse their losing decision. Runtime predicates are checked before attempting election and again on each repeat. A skipped predicate does not claim the minute. Losing an election emits `ScheduledTaskSkipped` without running before or completion hooks. The Classic-compatible JSON field remains `on_one_server`.
+A runner is one `schedule:run` invocation, whether competing invocations run on one server or several. The first to reach a task takes an atomic [cache lock](cache.md#atomic-locks) for that task and minute, and runs it. The others skip it, dispatching `ScheduledTaskSkipped`. A sub-minute task's repeats stay with the invocation that won the minute. A task skipped by its constraints doesn't claim the minute.
 
-The claim expires one hour after acquisition and is deliberately not released when the task completes, fails or is interrupted. This prevents a late invocation from executing the same definition again for that minute. If the winner crashes, another host does not take over its remaining repeats. A subsequent minute has a different claim and can elect another host. **This is not overlap prevention:** use `without_overlapping` to prevent a previous minute's task from overlapping the next minute's winner. Cache loss, manual lock removal or expiration can permit another election; this is not an exactly-once delivery guarantee.
+The claim lasts an hour and isn't released when the task finishes, so a late invocation can't run the task again for that minute. If the winner crashes, no one takes over its remaining repeats, but the next minute is a fresh election.
 
-### Shared cache requirements
+> [!WARNING]
+> `on_one_runner` doesn't stop a long task from overlapping the next minute's run. Use [`without_overlapping`](#preventing-overlap) for that. Neither is an exactly-once guarantee: losing the cache, or a lock expiring, can allow another run.
 
-By default, elections use `config.cache.default`. `schedule.use_cache("name")` selects a named store for the whole schedule, including provider definitions, without changing the application's default cache.
+<a name="shared-cache-requirements"></a>
+### Shared Cache Requirements
 
-Every scheduler host must use the same shared backend, lock table and cache prefix, with synchronized UTC clocks and matching definitions. Configure the [database cache lock table](cache.md#atomic-locks), or use a custom shared driver implementing atomic locks. The default `memory` store coordinates only invocations within one application instance; `null` does not coordinate at all. Neither is suitable for production elections. Do not use failover between independent backends: hosts choosing different backends can both win.
+Elections use the default cache store, or the store you select with `schedule.use_cache`, which applies to the whole schedule, including packages' tasks.
 
-A missing store, unsupported lock operation or backend error fails the attempt closed: it emits `ScheduledTaskFailed`, runs no execution hooks, and makes `schedule:run` exit with status `1`. Other definitions still run. Errors are not cached as winning or losing decisions, so a later repeat can retry. Unprotected definitions do not access the coordination store; discovery only reads existing overlap locks.
+Every server must use the same shared store and cache prefix, with synchronized clocks and the same schedule. The `database` store works well once you've created its [lock table](cache.md#the-database-lock-table). The `memory` store only coordinates within one application, and `null` doesn't coordinate at all. Avoid a `failover` store over independent backends too, since servers that fail over differently can both win.
 
-### Stable definition identities
+If the store is missing, doesn't support locks, or fails, the task fails safely: it doesn't run, `ScheduledTaskFailed` is dispatched, and `schedule:run` exits with status `1`. Other tasks still run, and a later repeat may try again.
 
-Callbacks require a nonempty explicit `name`, validated at application creation. Do not rely on a Rust function or closure type name as a cross-build identity. Give differently parameterized callbacks different names:
+<a name="stable-definition-identities"></a>
+### Stable Task Identities
+
+Servers recognize a task by its name, cron expression, repeat interval, kind, and the exact command and arguments it runs. Callbacks using `on_one_runner` or `without_overlapping` must have a `name`, since a Rust function's type name isn't stable across builds. Give differently parameterized callbacks different names:
 
 ```rust
 for account in [42, 84] {
@@ -201,11 +243,12 @@ for account in [42, 84] {
 }
 ```
 
-Election identity includes the explicit name (if any), cron expression, repeat interval, action kind, and exact process command/arguments. Callback implementation type, executable location, definition order, filters, hooks and output paths are not included. Names can also distinguish otherwise identical process definitions. Identical definitions share a claim; changing identity during deployment permits a separate election. Keep names and schedules consistent between hosts. These internal keys are not shared with a Classic scheduler.
+Identical tasks share their claims, so a `name` also tells otherwise identical commands apart. Keep names and schedules consistent across servers. Changing a task's identity during a deployment lets it be elected separately.
 
+<a name="preventing-overlap"></a>
 ## Preventing Overlap
 
-Use `without_overlapping()` to skip an occurrence while an earlier execution of the same definition is still running, including across minutes and scheduler hosts:
+By default, a task runs even if its previous run is still going. `without_overlapping` skips a run while an earlier one is still in progress, across minutes and servers:
 
 ```rust
 schedule.command("reports:generate").every_minute().without_overlapping();
@@ -217,11 +260,11 @@ schedule.call(sync_accounts)
     .without_overlapping_for(10.minutes());
 ```
 
-The default lock lease is **24 hours**, matching Classic. `without_overlapping_for` accepts a duration or fixed span instead of Classic's integer minutes; zero or negative durations fail application creation. Callbacks require a nonempty explicit name. Locks use the same definition identity and selected cache store as runner elections, but a separate overlap key without a minute suffix. Expiration is not part of the identity, so changing the lease does not bypass an existing lock.
+The lock expires after **24 hours** unless you choose another duration with `without_overlapping_for`, and it's never renewed automatically. Choose a duration longer than the task's longest run, including its hooks. If it expires mid-run, another run may start, and a crash leaves the lock in place until it expires.
 
-Runtime filters run first. An occupied overlap lock skips the attempt before election and emits `ScheduledTaskSkipped`, without running execution hooks. After election, atomic acquisition closes the race with other invocations. The acquired lock covers before hooks, execution and completion hooks. It is released before finished/failed lifecycle events, including after ordinary errors and caught panics. SIGINT/SIGTERM drain admitted work and hooks before release. Cache errors fail closed; a release error is reported and makes the invocation unsuccessful. Release checks the owner token, so an expired or manually cleared execution cannot remove another execution's replacement lock.
+The lock uses the same store and [task identity](#stable-definition-identities) as `on_one_runner`, and is held through the task's hooks. A run skipped because of it dispatches `ScheduledTaskSkipped` and runs no hooks. If the cache fails, the task fails rather than running unprotected.
 
-Combine the policies when needed:
+The two work well together. `on_one_runner` picks one invocation per minute, and `without_overlapping` makes sure that run doesn't overlap a previous one:
 
 ```rust
 schedule.command("reports:generate")
@@ -230,47 +273,44 @@ schedule.command("reports:generate")
     .without_overlapping();
 ```
 
-`on_one_runner` elects an invocation for the minute; `without_overlapping` guards each actual execution. Sub-minute attempts reacquire and release the overlap lock independently. Occupied attempts are skipped, not queued, and do not claim an election. Identical definitions share an overlap key; use different names for independent work. All processes must use the same shared backend and cache prefix. Memory coordinates only one application instance; null and failover across independent backends cannot provide cross-process exclusion.
+<a name="clearing-stale-locks"></a>
+### Clearing Stale Locks
 
-There is **no automatic renewal**. Choose a lease longer than the longest expected execution including hooks. If it expires while the task is still running, another invocation can run concurrently. Crashes, process aborts and hard cancellation can leave a lock until its lease expires. This is coordination, not an exactly-once guarantee.
-
-### Clearing stale locks
+If a crash leaves a task's overlap lock behind, the `schedule:clear-cache` command releases the locks of every task using `without_overlapping`, in the schedule's cache store. It leaves other cached values, other locks and `on_one_runner` claims alone:
 
 ```sh
 cargo run -- schedule:clear-cache
 ```
 
-This command force-releases overlap keys for the **currently registered overlap-protected definitions**, using the schedule's configured cache store. It neither scans nor flushes the cache. Ordinary cached values, unrelated locks and per-minute runner-election claims remain untouched. Environment restrictions, cron due times and callbacks are not evaluated. Locks for removed or renamed definitions expire naturally.
+> [!WARNING]
+> Use this for recovery, not as a routine deployment step. It may release a lock that a running task still holds, allowing overlap, and it doesn't stop running tasks.
 
-**Use this for recovery, not routine deployment cleanup.** It can clear a lock belonging to a live execution and permit overlap. It does not stop running tasks. Backend errors return a nonzero exit status; any locks already cleared stay cleared.
-
+<a name="sub-minute-tasks"></a>
 ## Sub-Minute Tasks
+
+Cron's smallest unit is a minute, but you may run a task as often as every second:
 
 ```rust
 schedule.call(check_status).name("check-status").every_ten_seconds().weekdays();
 ```
 
-Sub-minute methods set the cron minute field to `*`, preserving other fields. Cron still has five fields: it chooses eligible minutes, while the repeat interval controls attempts within them. Later calendar methods can further restrict those minutes, such as `every_ten_seconds().hourly()` to repeat during minute zero of each hour. Calendar methods do not clear the repeat interval.
+The cron expression still chooses the eligible minutes, and the interval repeats the task within them. Calendar methods may narrow those minutes further, so `every_ten_seconds().hourly()` repeats during the first minute of every hour.
 
-`schedule:run` first admits all due tasks in definition order, including sub-minute tasks. If any due task repeats, the invocation then stays alive until the next minute boundary. Starting at `12:00:23` admits an `every_ten_seconds` task immediately, then roughly at `:33`, `:43` and `:53` if it has finished; it does not align execution to `:30` or replay earlier ticks.
+When any due task repeats, `schedule:run` stays alive until the end of the minute. Intervals count from when it started, so starting at `12:00:23` runs an `every_ten_seconds` task right away, then around `:33`, `:43` and `:53`. Each repeat checks the task's `when` and `skip` constraints again.
 
-Intervals are measured from admission of each eligibility check, not task completion. Every admitted repeat rechecks `when` and `skip` with injected services and a fresh application context; time windows keep comparing the invocation's minute. Skipped and failed checks advance the interval too, as do ticks skipped because the definition is active. Failures remain reported and contribute to exit status `1`, but later attempts continue.
+Repeats are best-effort. A repeat that comes due while the previous run is still going is skipped, and missed repeats are never caught up. No new repeats start after the minute ends, though running ones finish normally. On SIGINT or SIGTERM, the scheduler stops starting repeats right away.
 
-Execution is best-effort. A slow concurrent attempt skips its own occupied ticks without delaying other definitions. A `sequential` attempt delays later admissions until its hooks finish. Missed ticks are skipped, never replayed in a catch-up burst. No new repeat is admitted at or after the minute cutoff; all admitted attempts and their hooks finish normally, even beyond the cutoff. The initial pass still admits every due task unless shutdown is requested.
+Keep sub-minute tasks short, and use [`on_one_runner`](#running-on-one-runner) when several servers run the scheduler.
 
-UTC selects the minute; monotonic timers measure intervals and the captured remaining duration of that minute. Changing the system clock during an invocation does not change its repeat cadence or extend its lifetime. SIGINT/SIGTERM wake an idle runner immediately and stop admitting work; an active attempt drains normally.
+> [!NOTE]
+> There's no `schedule:interrupt` command yet. When you deploy, signal old scheduler processes directly, or let their minute run out.
 
-Keep sub-minute work short. Dispatch durable queued jobs for substantial work once a queue integration is available; there is no background-execution option. Use `on_one_runner` with a shared cache for elections across hosts and `without_overlapping` to guard execution across minutes.
-
-`schedule:list --json` retains Laravel Classic's format and reports `repeat_seconds` as an integer. Within an eligible minute, `next_due_date` predicts the next whole repeat boundary, including rollover into the next minute; outside it, the next cron occurrence is reported. This prediction matches Classic's discovery output, not the invocation's elapsed-time execution history. The human table also shows each repeat interval.
-
-There is no shared `schedule:interrupt` command yet. During deployment, signal old scheduler processes directly or allow their remaining minute to expire. `schedule:work` stops launching on shutdown and waits for its existing children to finish.
-
+<a name="output-and-hooks"></a>
 ## Output and Hooks
 
-Process stdout and stderr are discarded by default. Save them with `send_output_to("storage/logs/reports.log")` or append with `append_output_to(...)`. Both streams use the same file. Create parent directories first. Callback output is not captured; use application logging.
+A process's output is discarded by default. `send_output_to` writes its stdout and stderr to a file, and `append_output_to` appends to one. Create the file's directory first, and give concurrent tasks separate files so their output doesn't interleave. Callback output isn't captured, so use logging in callbacks instead.
 
-The scheduler writes progress and failure messages through one console owner, receiving bounded notifications from concurrent executions. Command output still writes directly to its configured file, not through that channel. Concurrent definitions writing the same file can interleave or truncate one another's output; use separate files or explicitly sequence dependent writes.
+You may run code before a task with `before`, and after it with `after`, `on_success` and `on_failure`:
 
 ```rust
 use laravel::{event::Event, schedule::TaskResult};
@@ -287,26 +327,30 @@ schedule.command("reports:generate")
     });
 ```
 
-Before hooks use the callback signature. Completion hooks take `Event<TaskResult>` and may inject services. They receive the task definition, numeric exit code (absent for errors/signals), execution error, duration and resolved output path. Read output asynchronously from that path if needed; output is not accumulated in memory.
+`before` hooks take the same arguments as callbacks. The others take an `Event<TaskResult>`, with the `task`, its `exit_code` (absent for errors and signals), `error`, `duration` and `output` path, and may inject services too. Read the output file if you need it; it isn't kept in memory.
 
-A before-hook failure prevents execution. Completion hooks still run after that failed attempt, as they do after task errors or panics. `on_success` and `on_failure` select according to execution, including before hooks, not according to earlier completion-hook failures. Completion hooks run in their registration order; an error or panic is reported and later hooks still run. Their inputs are an immutable execution result. Finished/failed events additionally reflect completion-hook failures. Skipped tasks and failed eligibility checks do not run execution hooks.
+A failing `before` hook stops the task from running, and counts as a failure. Completion hooks run in order even after failures, and one hook's error is reported without stopping the next. Skipped tasks don't run hooks.
 
+<a name="lifecycle-events"></a>
 ## Lifecycle Events
 
-Listen with the existing event APIs to types in `laravel::schedule::events`:
+The scheduler dispatches [events](events.md) from `laravel::schedule::events` as tasks run:
 
-- `ScheduledTaskStarting`, with `task: TaskInfo`.
-- `ScheduledTaskFinished`, with `result: TaskResult`, after completion hooks.
-- `ScheduledTaskSkipped`, for due tasks excluded by runtime filters, a lost election or an occupied overlap lock.
-- `ScheduledTaskFailed`, for execution, filter, cache lock or hook failures.
+| Event | Dispatched when |
+| --- | --- |
+| `ScheduledTaskStarting` | A task starts, with its `task: TaskInfo` |
+| `ScheduledTaskFinished` | A task and its hooks finish, with its `result: TaskResult` |
+| `ScheduledTaskSkipped` | A due task is skipped by a constraint, a lost election or an overlap lock |
+| `ScheduledTaskFailed` | A task, constraint, cache lock or hook fails |
 
-`TaskInfo` and `TaskResult` remain in `laravel::schedule`.
+A failed task dispatches `ScheduledTaskFinished` and then `ScheduledTaskFailed`. A constraint or election failure dispatches only `ScheduledTaskFailed`. Tasks excluded by their environment or calendar dispatch nothing. A listener's error is reported and makes `schedule:run` fail, but doesn't stop any task.
 
-Execution failures emit finished and then failed; filter and election failures emit failed without starting or finished. Environment or calendar exclusions are not selected and emit no events. Listener errors are reported, make the invocation unsuccessful and do not prevent task execution or later tasks. Scheduled scopes include a `scheduled_task` logging context value.
+While a task runs, its description is available to your logs as the `scheduled_task` [context](context.md) value.
 
+<a name="testing"></a>
 ## Testing
 
-Use the application's existing time travel and console client:
+You may test your schedule with [time travel](testing.md#time-travel) and the console test client:
 
 ```rust
 use laravel::{testing::MakesConsoleRequests, time::Timestamp};
@@ -316,12 +360,13 @@ app.command("schedule:run").await.assert_successful();
 app.command("schedule:list --json").await.assert_successful();
 ```
 
-Time travel selects the starting calendar minute; it does not advance monotonic repeat timers. To test a repeating schedule without waiting in real time, enable Tokio's `test-util` dev feature and use `#[tokio::test(start_paused = true)]`. Tokio advances idle timers automatically. Travel the application's clock explicitly when testing predicates that depend on changing calendar time.
+Callbacks and external programs run normally. Scheduled application commands run in the test's own process rather than launching a new one, and their output is still written to any output file.
 
-Callbacks and external programs execute normally. In captured console tests, scheduled application commands dispatch in-process through the same command registry, with fresh context and noninteractive input, rather than launching the test executable. Their output is captured for file writing; stdout precedes stderr in this test-only mode. Test production process isolation and worker behavior against the actual binary.
+Time travel picks the minute `schedule:run` starts in, but doesn't move sub-minute repeats along. To test those without waiting, enable Tokio's `test-util` feature in your dev dependencies and use `#[tokio::test(start_paused = true)]`, which skips idle timers automatically.
 
+<a name="current-scope"></a>
 ## Current Scope
 
-The scheduler provides single-runner elections and overlap prevention. Shared pause/interrupt controls, maintenance integration and a queue API remain deferred.
+There's no `run_in_background`, URL pinging or emailing output yet, nor a pause or interrupt command or maintenance mode integration. For long-running work, dispatch a queued job from a scheduled callback once a queue integration is available.
 
-There is deliberately no `run_in_background`, URL-ping or email-output API. For long-running work, dispatch a durable queued job from a scheduled callback once a queue integration is available. `task::background` and `event::dispatch_background` are best-effort in-process work, not durable queues: `schedule:run` [waits for them](console.md#background-work) after its tasks finish, up to `SERVER_SHUTDOWN_TIMEOUT`, then cuts them off.
+`task::background` and `event::dispatch_background` are best-effort, in-process work rather than durable queues. `schedule:run` [waits for them](console.md#background-work) after its tasks finish, for up to `SERVER_SHUTDOWN_TIMEOUT`, then cuts them off.

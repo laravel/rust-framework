@@ -26,7 +26,7 @@
 <a name="strings-and-json"></a>
 ### Strings and JSON
 
-All handlers return a response to be sent back to the user's browser. The most basic response is a string, which is sent as plain text:
+Every handler returns a response to send back to the user's browser. The most basic response is a string, which is sent as plain text:
 
 ```rust
 route.get("/", || async { "Hello World" });
@@ -61,7 +61,7 @@ pub async fn feed() -> impl IntoResponse {
 }
 ```
 
-Or send headers with `with_header`, like PHP Laravel's `header` method, and `with_headers` for several at once. Every response Laravel Omega makes has them, alongside its own methods, in any order:
+You may also add headers with `with_header`, or several at once with `with_headers`. Every Laravel Omega response has them, and you may chain them with its other methods in any order:
 
 ```rust
 view("reports.show", data! { report }).with_header("cache-control", "no-store")
@@ -73,9 +73,9 @@ Redirect::route(reports::index, ())?
 inertia.render("Reports/Show", props! { report }).with_headers([("x-report-id", "1"), ("x-report-version", "2")])
 ```
 
-A header replaces any of the same name, including one the response would have had, such as a file's `Content-Type`. Other responses, such as `Json`, strings and tuples, get the same methods from `ResponseExt`, which is in `laravel::prelude`. They become a `laravel::Response`, described next.
+A header replaces any existing header of the same name, including defaults such as a file's `Content-Type`. Other responses, such as `Json`, strings and tuples, get the same methods from `ResponseExt` in `laravel::prelude`, which turns them into a `laravel::Response`.
 
-When a handler's branches respond in different ways, make each a `laravel::Response`, Laravel Omega's own, from anything that can be a response. It has `with_header`, `with_headers`, `with_cookie`, `without_cookie`, `with_status`, and `with` to flash data to the session, as a redirect does:
+When a handler's branches return different kinds of responses, wrap each in a `laravel::Response`. It has `with_header`, `with_headers`, `with_cookie`, `without_cookie`, `with_status`, and `with` to flash data to the session:
 
 ```rust
 use laravel::Response;
@@ -89,12 +89,12 @@ pub async fn show(request: Request) -> laravel::Result<Response> {
 }
 ```
 
-It dereferences to the `http` crate's response, for `headers_mut()`, `status()` and the rest. `into_http()` gives that response itself, which [`IntoResponse`](#responses-of-your-own) returns as `HttpResponse`.
+`Response` dereferences to the `http` crate's response, so `headers_mut()`, `status()` and friends work too. `into_http()` returns that underlying response, the `HttpResponse` that [`IntoResponse`](#responses-of-your-own) produces.
 
 <a name="cookies"></a>
 ### Cookies
 
-Attach browser cookies to the response with `with_cookie`, and delete them with `without_cookie`. These methods are available on Laravel Omega's response types and through `ResponseExt`:
+Attach cookies to a response with `with_cookie`, and delete them with `without_cookie`:
 
 ```rust
 use laravel::{Redirect, Response};
@@ -117,7 +117,7 @@ use laravel::view::{data, view};
 route.get("/about", || async { view("about", data! { company => "Laravel" }) });
 ```
 
-To send markup you already have, such as HTML rendered from Markdown you trust, wrap it with `Html::raw`, which doesn't escape it:
+To send markup you already have and trust, such as HTML rendered from Markdown, wrap it with `Html::raw`. It isn't escaped:
 
 ```rust
 use laravel::http::Html;
@@ -125,7 +125,7 @@ use laravel::http::Html;
 route.get("/terms", || async { Html::raw(terms_html()) });
 ```
 
-Applications built with the default skeleton render most pages with [Inertia](inertia.md) instead.
+Applications built on the default skeleton render most pages with [Inertia](inertia.md) instead.
 
 <a name="redirects"></a>
 ## Redirects
@@ -141,7 +141,7 @@ route.get("/dashboard", || async { Redirect::to("/home/dashboard") });
 <a name="redirecting-to-routes"></a>
 ### Redirecting to Routes
 
-More often, you'll redirect to one of your application's routes, identified by [its handler](routing.md#routes-are-identified-by-their-handlers):
+More often, you'll redirect to one of your application's routes, which are identified by [their handlers](routing.md#routes-are-identified-by-their-handlers):
 
 ```rust
 pub async fn store(request: Request) -> laravel::Result<Redirect> {
@@ -151,7 +151,7 @@ pub async fn store(request: Request) -> laravel::Result<Redirect> {
 }
 ```
 
-Generating a route's URL can fail, if a parameter is missing for example, so `Redirect::route` returns a `laravel::Result`, just like [`laravel::url::route`](urls.md). Return it from a handler that returns `laravel::Result<Redirect>`, as above, or use `?`.
+Generating a route's URL can fail, such as when a parameter is missing, so `Redirect::route` returns a `laravel::Result`, just like [`laravel::url::route`](urls.md). Return it directly, as above, or use `?`.
 
 <a name="redirecting-back"></a>
 ### Redirecting Back
@@ -164,7 +164,7 @@ session.flash("status", "Profile updated!");
 Ok(Redirect::back())
 ```
 
-`back` uses the request's `Referer` header. Without one, it uses the last page the user's [session](session.md) saw, as PHP Laravel does, and otherwise your application's home page.
+`back` uses the request's `Referer` header. Without one, it falls back to the last page in the user's [session](session.md), then to your application's home page.
 
 <a name="redirecting-with-flashed-session-data"></a>
 ### Redirecting With Flashed Session Data
@@ -179,12 +179,12 @@ pub async fn update(request: Request) -> laravel::Result<Redirect> {
 }
 ```
 
-After the user is redirected, the next page can read the message from the [session](session.md). Since flash data lives in the session, `with` works for routes in the `web` middleware group; anywhere else, the data is dropped, and a warning is logged.
+The next page can then read the message from the [session](session.md). Flash data needs a session, so `with` only works for routes in the `web` middleware group. Elsewhere, the data is dropped and a warning is logged.
 
 <a name="redirect-status-codes"></a>
 ### Redirect Status Codes
 
-Redirects respond with `302 Found` by default. To use another status, pass a number or a `StatusCode`:
+Redirects use `302 Found` by default. To use another status, pass a number or a `StatusCode`:
 
 ```rust
 Redirect::to("/login").status(303);
@@ -192,7 +192,7 @@ Redirect::to("/new-home").permanent();       // 301
 ```
 
 > [!NOTE]
-> With [Inertia](inertia.md), you don't need to choose `303` yourself: a `302` redirect after a `PUT`, `PATCH` or `DELETE` request is turned into a `303` automatically, so the browser follows it with a `GET`.
+> With [Inertia](inertia.md), you don't need to choose `303` yourself. A `302` redirect after a `PUT`, `PATCH` or `DELETE` request becomes a `303` automatically, so the browser follows it with a `GET`.
 
 <a name="files"></a>
 ## Files
@@ -200,7 +200,7 @@ Redirect::to("/new-home").permanent();       // 301
 <a name="file-downloads"></a>
 ### File Downloads
 
-To make the user's browser download a file, return `File::download` with the file's path. By default, the browser names the file after the file on disk; to give it another name, use `name`:
+To make the user's browser download a file, return `File::download` with the file's path. The download is named after the file on disk unless you give it another name with `name`:
 
 ```rust
 use laravel::http::File;
@@ -210,7 +210,7 @@ pub async fn report() -> File {
 }
 ```
 
-Names that aren't plain ASCII, such as `Résumé.pdf`, are sent exactly, with a fallback for older browsers that's transliterated as PHP Laravel's is: `Resume.pdf`.
+Non-ASCII names such as `Résumé.pdf` are sent as they are, with a transliterated fallback (`Resume.pdf`) for older browsers.
 
 <a name="file-responses"></a>
 ### File Responses
@@ -223,9 +223,9 @@ pub async fn invoice(Params(id): Params<u64>) -> File {
 }
 ```
 
-Either way, the file's content type is determined from its extension, and Laravel Omega handles conditional and range requests for you, so browsers can cache files and resume interrupted downloads. A file that doesn't exist responds with a `404`.
+Either way, the content type comes from the file's extension, and Laravel Omega handles conditional and range requests for you, so browsers can cache files and resume interrupted downloads. A missing file responds with a `404`.
 
-A file stored without an extension, or under a random name, can say its content type itself. And a file made just for this response, such as an export written to a temporary file, can be deleted once it's been sent, or the client has gone, like PHP Laravel's `deleteFileAfterSend`:
+If a file has no extension, give it a content type yourself. And a file made just for this response, such as a temporary export, can be deleted once it's sent or the client disconnects:
 
 ```rust
 File::new(path).content_type("image/png");
@@ -233,9 +233,9 @@ File::new(path).content_type("image/png");
 File::download(export_path).name("users.csv").delete_after_send();
 ```
 
-Header-only (`HEAD`), not-modified (`304`) and error responses leave the file available for a later download.
+`HEAD`, `304` and error responses don't delete the file, so it's still there for a later download.
 
-Relative paths, like `storage/invoices/1234.pdf`, are in your application's [base path](configuration.md#the-base-path), its root directory, so they work however your application is started. Absolute paths are used as they are.
+Relative paths, like `storage/invoices/1234.pdf`, are resolved against your application's [base path](configuration.md#the-base-path), so they work however your application is started.
 
 > [!NOTE]
 > Files in your `public` directory are served automatically, with no route needed. `File` is for files your routes decide to serve, such as those behind authentication.
@@ -243,7 +243,7 @@ Relative paths, like `storage/invoices/1234.pdf`, are in your application's [bas
 <a name="downloads-of-generated-content"></a>
 ### Downloads of Generated Content
 
-For content your application makes rather than a file on disk, such as a PDF it generates or an export, return a `Download`, PHP Laravel's `streamDownload`. Give it the content, as bytes, a string or any body, or a stream of chunks, which are sent as they're made, so a large export needn't fit in memory:
+For content your application generates, such as a PDF or an export, return a `Download`, like PHP Laravel's `streamDownload`. Give it bytes, a string or any body, or a stream of chunks, which are sent as they're made so a large export needn't fit in memory:
 
 ```rust
 use laravel::http::Download;
@@ -260,14 +260,14 @@ pub async fn export(users: Inject<Users>) -> Download {
 }
 ```
 
-The download's content type comes from its name, unless you give it one with `content_type`, and names that aren't plain ASCII are sent exactly, as with `File::download`.
+The content type comes from the download's name unless you set one with `content_type`. Non-ASCII names are handled as with `File::download`.
 
 <a name="streamed-responses"></a>
 ## Streamed Responses
 
-Streaming sends chunks as they're generated, so the client can begin reading before the whole response is ready. It's useful for large exports and incremental answers without keeping the complete response in memory.
+Streaming sends a response in chunks as they're generated, so the client can start reading before the whole response is ready, and you never hold all of it in memory. It's great for large exports and AI answers that arrive token by token.
 
-Return a `Streamed`, PHP Laravel's `response()->stream()`, with a stream of chunks:
+Return a `Streamed`, like PHP Laravel's `response()->stream()`, with a stream of chunks:
 
 ```rust
 use laravel::http::Streamed;
@@ -277,7 +277,7 @@ pub async fn tokens(model: Inject<Model>) -> Streamed {
 }
 ```
 
-When it's easier to produce chunks in a loop, as with an AI model's answer arriving token by token, use `channel`. Its producer sends each chunk as it's ready, and `send` fails once the client has gone, so `?` stops the producer then:
+When it's easier to produce chunks in a loop, use `channel`. Its producer sends each chunk as it's ready. `send` fails once the client disconnects, so `?` stops the producer:
 
 ```rust
 pub async fn answer(model: Inject<Model>) -> Streamed {
@@ -291,18 +291,16 @@ pub async fn answer(model: Inject<Model>) -> Streamed {
 }
 ```
 
-A producer's other errors, and its panics, are [reported](errors.md#reporting-errors), and end the response abruptly, so the client can tell it was cut short. A streamed response is `text/plain` unless you give it a `content_type`, and it sends `X-Accel-Buffering: no` to request unbuffered delivery from proxies that support it. The `useStream` hook of `@laravel/stream-react` and `@laravel/stream-vue` reads it.
+Other producer errors, and panics, are [reported](errors.md#reporting-errors) and end the response abruptly, so the client can tell it was cut short. Streamed responses are `text/plain` unless you set a `content_type`, and send `X-Accel-Buffering: no` to ask proxies not to buffer them. On the frontend, the `useStream` hook of `@laravel/stream-react` and `@laravel/stream-vue` reads them.
 
-A stream is the async version of an iterator: its values arrive over time, and each may make you wait for it. Laravel Omega re-exports what you need to work with them as `laravel::stream`: `StreamExt` gives every stream its methods, such as `map`, `filter`, `then` and `chain`, once it's imported, and `stream::iter(..)` makes a stream of values you already have.
+A stream is the async version of an iterator. Laravel Omega re-exports the tools for working with them as `laravel::stream`: import `StreamExt` for methods such as `map`, `filter`, `then` and `chain`, and use `stream::iter(..)` to make a stream from values you already have.
 
-Laravel Omega's built-in middleware pass streams through without buffering, including the `web` group's sessions, cookies and Inertia. Custom middleware and proxies may have their own buffering behavior.
-
-A stream is read after its handler has returned, still in the request's context, so helpers such as `view()` and `url()` work inside it, and what it logs is tagged with the request. A stream that panics is [reported](errors.md#panics), and ends the response abruptly, like a failing producer.
+The built-in middleware, including the `web` group's sessions, cookies and Inertia, pass streams through without buffering. Streams run in the request's context, so helpers such as `view()` and `url()` work inside them, and their logs are tagged with the request. A stream that [panics](errors.md#panics) is reported and ends the response abruptly, like a failing producer.
 
 <a name="streamed-json-responses"></a>
 ### Streamed JSON Responses
 
-To send a large list as JSON without holding it all in memory, return a `JsonStream`, PHP Laravel's `response()->streamJson()`, with a stream of items. Each is serialized as it's sent. `key` wraps the list in an object, as APIs often do:
+To send a large list as JSON without holding it all in memory, return a `JsonStream`, like PHP Laravel's `response()->streamJson()`, with a stream of items. Each item is serialized as it's sent, and `key` wraps the list in an object:
 
 ```rust
 use laravel::http::JsonStream;
@@ -312,12 +310,12 @@ pub async fn users(users: Inject<Users>) -> JsonStream {
 }
 ```
 
-An item that can't be serialized is reported, and the response ends abruptly, so the client sees broken JSON rather than a list that looks complete.
+If an item can't be serialized, the error is reported and the response ends abruptly, so the client sees broken JSON rather than a list that looks complete.
 
 <a name="event-streams"></a>
 ### Event Streams
 
-Server-sent events push updates to the browser over one long-lived connection, which the browser's `EventSource` API consumes. Return an `EventStream`, PHP Laravel's `response()->eventStream()`, with a stream of events:
+Server-sent events push updates to the browser over a single long-lived connection, read by the browser's `EventSource` API. Return an `EventStream`, like PHP Laravel's `response()->eventStream()`, with a stream of events:
 
 ```rust
 use laravel::http::sse::{Event, EventStream};
@@ -332,32 +330,35 @@ pub async fn notifications(notifications: Inject<Notifications>) -> EventStream 
 }
 ```
 
-An event has a name, which the page listens for, and data: text, `Html`, a view, rendered as the event is sent, or JSON, with `Json`:
+Each event has a name, which the page listens for, and data. The data may be text, `Html`, `Json`, or a view, which is rendered as the event is sent:
 
 ```rust
 Event::new("task-added", view("tasks.index", data! { task }).fragment("row"))
 ```
 
-As in PHP Laravel, data sent on its own, rather than as an `Event`, is an `update` event, which is what the `useEventStream` hook of `@laravel/stream-react` and `@laravel/stream-vue` listens for:
+Data sent on its own, rather than as an `Event`, becomes an `update` event, which is what the `useEventStream` hook of `@laravel/stream-react` and `@laravel/stream-vue` listens for:
 
 ```rust
 EventStream::new(stream::iter(1..=3).map(|done| Json(json!({ "done": done }))))
 ```
 
-`Event::message(..)` makes an event without a name, which browsers call `message`. `id(..)` gives an event an ID, which a browser that reconnects sends back in the `Last-Event-ID` header, so the stream can resume after it.
+`Event::message(..)` makes an unnamed event, which browsers call `message`. `id(..)` gives an event an ID, which a reconnecting browser sends back in the `Last-Event-ID` header so you can resume from there.
 
-By the time an event is sent, the response has begun, so a view that fails to render can't become an error page: it's [reported](errors.md) like any failure, and the stream carries on without it.
+If a view fails to render, the response has already begun, so the error is [reported](errors.md) and the stream carries on without that event.
 
-An event stream sends a comment every 15 seconds while it's quiet, so proxies don't close the connection (`keep_alive(..)` changes how often), and sends `X-Accel-Buffering: no` to request unbuffered delivery. It ends when the server [begins to stop](console.md#stopping-gracefully), rather than holding up the deploy, and browsers reconnect by themselves, to the new server.
+While quiet, an event stream sends a comment every 15 seconds so proxies don't close the connection, and `keep_alive(..)` changes the interval. When the server [begins to stop](console.md#stopping-gracefully), the stream ends rather than holding up the deploy, and browsers reconnect to the new server by themselves.
 
-When its events run out, a stream ends with an `update` event of `</stream>`, as PHP Laravel's do, which tells the `@laravel/stream` hooks it's finished. `end_with(..)` sends another event instead, and `without_end_event()` none. With a plain `EventSource`, close it when the end event arrives: browsers reconnect to a stream that ends by itself, as they would after a dropped connection. A stream the server stops sends no end event, so browsers do reconnect, to the new server.
+When its events run out, a stream sends an `update` event of `</stream>`, which tells the `@laravel/stream` hooks it's finished. Use `end_with(..)` to send a different event, or `without_end_event()` to send none.
+
+> [!NOTE]
+> If you use a plain `EventSource`, close it when the end event arrives. Otherwise the browser reconnects, as it would after a dropped connection.
 
 Axum's own `Sse` works as well, but doesn't end when the server stops.
 
 <a name="errors-as-responses"></a>
 ## Errors as Responses
 
-A handler that can fail returns `laravel::Result`. An error becomes a response too, rendered by your application's [error handler](errors.md):
+A handler that can fail returns `laravel::Result`. Errors become responses too, rendered by your application's [error handler](errors.md):
 
 ```rust
 pub async fn show(users: Inject<Users>, Params(id): Params<u64>) -> laravel::Result<Json<User>> {
@@ -370,7 +371,7 @@ pub async fn show(users: Inject<Users>, Params(id): Params<u64>) -> laravel::Res
 <a name="responses-of-your-own"></a>
 ## Responses of Your Own
 
-Any type can become a response by implementing `IntoResponse`. This is a nice way to keep handlers short when several of them build similar responses:
+Any type can become a response by implementing `IntoResponse`. It's a nice way to keep handlers short when several build similar responses:
 
 ```rust
 use laravel::http::{HttpResponse, IntoResponse, Json, StatusCode};

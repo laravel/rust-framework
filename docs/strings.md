@@ -7,7 +7,7 @@
 <a name="introduction"></a>
 ## Introduction
 
-Like PHP Laravel's `Str` class, Laravel Omega has helpers for the strings applications work with every day, such as URL slugs and identifiers in another case. They're methods on every string, from the `Str` trait, which the [prelude](README.md#the-prelude) imports:
+Applications are full of small string chores, like turning a post's title into a URL slug or a field name into a database column. Like PHP Laravel's `Str` class, Laravel Omega has helpers for these. They're methods on every string, provided by the `Str` trait, which the [prelude](README.md#the-prelude) imports for you:
 
 ```rust
 use laravel::str::Str;
@@ -17,7 +17,7 @@ let column = "createdAt".snake();             // created_at
 let component = "user-profile".studly();      // UserProfile
 ```
 
-They work on a `String` too, and can be called as `Str::snake("createdAt")`, the way PHP Laravel's are.
+They work on a `String` too. You may also call them as functions, such as `Str::snake("createdAt")`, the way you would in PHP Laravel.
 
 <a name="available-methods"></a>
 ## Available Methods
@@ -31,9 +31,9 @@ They work on a `String` too, and can be called as `Str::snake("createdAt")`, the
 | `"Hello World!".slug()` | `hello-world` |
 | `"Hello World!".slug_with("_")` | `hello_world` |
 
-`snake` and `kebab` split words before each capital letter and at whitespace, so `"Laravel Php Framework".snake()` is `laravel_php_framework` too, and a string of lowercase letters stays as it is. `studly` and `camel` split words at whitespace, `-` and `_`.
+`snake` and `kebab` start a new word at each capital letter and at whitespace, so `"Laravel Php Framework".snake()` is also `laravel_php_framework`. A string that's already all lowercase letters is returned unchanged. `studly` and `camel` split words at whitespace, `-` and `_`.
 
-A slug keeps letters and digits in lowercase, joined by the separator, and drops everything else: `"user@host".slug()` is `user-at-host`.
+A slug keeps letters and digits in lowercase, joins words with the separator, and drops everything else. An `@` becomes `at`, so `"user@host".slug()` is `user-at-host`.
 
 <a name="coming-from-str"></a>
 ## Coming From `Str`
@@ -47,4 +47,5 @@ A slug keeps letters and digits in lowercase, joined by the separator, and drops
 | `Str::slug($value)` | `value.slug()` |
 | `Str::slug($value, '_')` | `value.slug_with("_")` |
 
-`Str::slug` transliterates letters to ASCII first, so `Café` is `cafe`. Laravel Omega keeps letters as they are: `"Café".slug()` is `café`.
+> [!NOTE]
+> PHP Laravel's `Str::slug` transliterates letters to ASCII, so `Café` becomes `cafe`. Laravel Omega keeps accented letters, so `"Café".slug()` is `café`.

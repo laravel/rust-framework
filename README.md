@@ -49,3 +49,9 @@ cargo test
 cargo test --no-default-features
 cargo clippy --all-targets -- -D warnings
 ```
+
+Some database tests run against real PostgreSQL and MySQL/MariaDB servers and are skipped by default. To run them, point `OMEGA_TEST_POSTGRES_URL` and `OMEGA_TEST_MYSQL_URL` at **dedicated, disposable databases**. The tests create and replace `omega_*` tables, functions and procedures, and the PostgreSQL cancellation tests need an endpoint that accepts non-TLS TCP connections:
+
+```bash
+cargo test --all-features --test integration database -- --include-ignored
+```

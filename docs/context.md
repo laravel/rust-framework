@@ -12,7 +12,7 @@
 <a name="introduction"></a>
 ## Introduction
 
-Some of Laravel Omega's most convenient helpers, such as `laravel::url::route`, `laravel::resolve` and `laravel::once`, work without being passed anything. During a request, they read a task-local **context**: the application's routes, services and configuration, plus values for the current work. You can also create a context for work outside HTTP.
+Some of Laravel Omega's most convenient helpers, such as `laravel::url::route`, `laravel::resolve` and `laravel::once`, work without being passed anything. That's because they read the current **context**, which holds the application's routes, services and configuration, plus values for the work at hand. So a helper like this one needs no extra arguments:
 
 ```rust
 pub fn team_url(team: &Team) -> laravel::Result<String> {
@@ -20,12 +20,12 @@ pub fn team_url(team: &Team) -> laravel::Result<String> {
 }
 ```
 
-Each request runs in a context of its own. Work outside of HTTP, such as a test, can run in one too, with `app.scope(..)`.
+Each request and console command runs in a context of its own. Other work, such as a test, can run in one too, with `app.scope(..)`.
 
 <a name="what-the-context-holds"></a>
 ## What the Context Holds
 
-The context has three layers, and each helper needs only some of them:
+Different helpers need different things from the context. Most only need the application, while a few need an actual request:
 
 | Helper | Needs | Works in |
 | --- | --- | --- |
@@ -36,13 +36,14 @@ The context has three layers, and each helper needs only some of them:
 | `laravel::view::share` | A context | Any context, for the views it renders |
 | `laravel::context::add`, `get` and friends | A context | Any context, until it ends |
 | `laravel::report` | The application | Any context; outside the application, it only logs |
-| `laravel::cookie`'s functions, `Redirect::back` | A request | Requests only (without one, `back` goes to the home page) |
+| `laravel::cookie`'s functions | A request | Requests only |
+| `Redirect::back` | A context | Any context; without a request, it goes to the home page |
 | `laravel::session::csrf_token`, `laravel::session::csrf_field` | A request with a session | The `web` group's routes |
 
 <a name="memoizing-with-once"></a>
 ## Memoizing With Once
 
-The `once` function computes a value once per context, so later calls from the same place in your code get a copy of the first result. It's useful for values you need in several places while handling a request, such as the current team:
+The `once` function computes a value once per context, and later calls from the same place in your code get a copy of the first result. It's handy for values you need in several places while handling a request, such as the current team:
 
 ```rust
 pub async fn current_team() -> Option<Team> {
@@ -50,9 +51,7 @@ pub async fn current_team() -> Option<Team> {
 }
 ```
 
-Call `current_team()` from a middleware, a handler and three Inertia props, and the team is looked up just once. Calls that run at the same time, such as Inertia props resolving concurrently, share that one lookup instead of racing each other. The next request starts fresh.
-
-The value is cloned for every caller, so return an `Arc` if it's large.
+Call `current_team()` from a middleware, a handler and three Inertia props, and the team is looked up just once, even when those calls run at the same time. The next request starts fresh. Since every caller gets a clone of the value, return an `Arc` if it's large.
 
 <a name="keyed-values"></a>
 ### Keyed Values
@@ -66,12 +65,12 @@ pub async fn find_user(id: u64) -> Option<User> {
 ```
 
 > [!NOTE]
-> The closures given to `once` and `once_for` can't capture variables. If `find_user` captured `id` instead of receiving it as the key, `find_user(2)` would get user 1's result, so a closure that captures anything fails to compile. Pass what the value depends on as the key.
+> The closures given to `once` and `once_for` can't capture variables, and fail to compile if they try. Otherwise, a `find_user` that captured `id` would hand user 1's result to `find_user(2)`. Pass whatever the value depends on as the key instead.
 
 <a name="adding-values"></a>
 ## Adding Values
 
-Like PHP Laravel's `Context` facade, the context holds values of your own, such as the user or tenant a request is for, and every log message written in the context carries them:
+Like PHP Laravel's `Context` facade, the context can hold values of your own, such as the tenant a request is for. Every log message written in the context carries them:
 
 ```rust
 laravel::context::add("tenant", "acme");
@@ -79,12 +78,12 @@ laravel::context::add("tenant", "acme");
 let tenant: Option<String> = laravel::context::get("tenant");
 ```
 
-See [Adding Context](logging.md#adding-context) in the logging docs for what's logged, and for hidden values that aren't.
+See [Adding Context](logging.md#adding-context) in the logging docs for more, including hidden values that stay out of your logs.
 
 <a name="working-outside-a-request"></a>
 ## Working Outside a Request
 
-`app.scope(..)` runs a future inside the application without a request, booting it first if needed. [Application tests](testing.md#unit-and-application-tests) create this scope for you:
+`app.scope(..)` runs a future inside the application without a request, booting the application first if needed. [Application tests](testing.md#unit-and-application-tests) create this scope for you:
 
 ```rust
 #[laravel::test]
@@ -95,12 +94,12 @@ async fn the_current_team_is_found(_app: laravel::Application) {
 }
 ```
 
-Inside a scope, `resolve`, the `url` helpers, the `crypt` helpers and `once` all work. There's no request, so URLs start with your `APP_URL`. Each scope memoizes separately, just like each request. Queued jobs and console commands will run in scopes too, once Laravel Omega has them.
+Inside a scope, `resolve`, the `url` and `crypt` helpers and `once` all work. There's no request, so URLs start with your `APP_URL`. Each scope memoizes separately, just like each request.
 
 <a name="spawned-tasks"></a>
 ## Spawned Tasks
 
-Use [`laravel::task::spawn`](tasks.md#spawned-tasks) to take the current context and tracing span into a new task automatically:
+The context belongs to the task doing the work, so a task you spawn with `tokio::spawn` doesn't have one. Use [`laravel::task::spawn`](tasks.md#spawned-tasks) instead, which carries the current context and tracing span into the new task:
 
 ```rust
 let handle = laravel::task::spawn(async {
@@ -109,7 +108,7 @@ let handle = laravel::task::spawn(async {
 let url = handle.await??;
 ```
 
-The context belongs to the task doing the work, so a task you spawn with raw `tokio::spawn` doesn't have one. For explicit propagation, run the task's future in it with `Context::scope` (and instrument its tracing span separately):
+If you need to use `tokio::spawn` directly, run the task's future in the context with `Context::scope`, and instrument its tracing span yourself:
 
 ```rust
 use laravel::context::Context;
@@ -122,14 +121,14 @@ tokio::spawn(context.scope(async {
 }));
 ```
 
-The spawned task shares the context, including its memoized values, so `once` still computes each value just once, and the values you've [added](#adding-values), so its log messages carry them too.
+Either way, the spawned task shares the context. `once` still computes each value just once, and its log messages carry the values you've [added](#adding-values).
 
 See [Concurrency and Tasks](tasks.md) for concurrent operations, blocking work and managed background tasks.
 
 <a name="outside-the-application"></a>
 ## Outside the Application
 
-Calling one of these helpers outside the application entirely, such as in a task you spawned without its context, is a mistake in the code rather than something that can go wrong at runtime, so the helper panics and names itself:
+Calling one of these helpers outside the application entirely, such as in a task you spawned without its context, is a bug in your code rather than something that can go wrong at runtime. So the helper panics and names itself:
 
 ```text
 `laravel::url::to()` can only be used inside the application: while it handles a request, or in `Application::scope`

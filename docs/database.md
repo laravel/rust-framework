@@ -1,22 +1,57 @@
 # Database
 
-Laravel Omega provides named, lazy [SQLx](https://github.com/launchbadge/sqlx) connections for raw SQL, read/write routing, writer-pinned transactions, concurrency retries and after-commit callbacks. It does not include a relational query builder, models or migrations.
+- [Introduction](#introduction)
+    - [Drivers](#drivers)
+- [Configuration](#configuration)
+    - [Typed Options and Session Policy](#typed-options-and-session-policy)
+- [Read and Write Connections](#read-and-write-connections)
+- [Running Queries](#raw-queries)
+    - [Driver-Neutral Connections](#driver-neutral-connections)
+    - [Captured Bindings](#captured-bindings)
+    - [Mapping Rows to Structs](#mapping-rows-to-structs)
+    - [Inserts and Returning Writes](#typed-and-bulk-returning-writes)
+    - [JSON, Collections and Identifiers](#json-collections-and-identifiers)
+    - [Enums and IP Addresses](#enums-and-ip-addresses)
+    - [Dates, Timestamps and Decimals](#dates-timestamps-and-decimals)
+    - [Typed Access](#typed-access)
+    - [Explicit Bindings](#explicit-bindings)
+    - [Scalars, Streaming and Multiple Results](#scalars-streaming-and-multiple-results)
+    - [Metadata, Errors and Escaping](#metadata-errors-and-escaping)
+- [Query Diagnostics](#query-diagnostics)
+- [Lost-Connection Recovery](#lost-connection-recovery)
+- [Transactions](#transactions)
+    - [Retrying Concurrency Failures](#retrying-concurrency-failures)
+    - [After-Commit Work](#after-commit-work-from-business-logic)
+    - [After-Rollback Work](#after-rollback-work)
+- [Laziness and Dynamic Connections](#laziness-and-dynamic-connections)
+    - [Scoped Default Connections](#scoped-default-connections)
+- [Native SQLx Access](#native-sqlx-access)
 
-## Drivers
+<a name="introduction"></a>
+## Introduction
 
-SQLite, PostgreSQL and MySQL/MariaDB are enabled by default. Applications do not need driver feature flags:
+Almost every web application talks to a database. Laravel Omega gives you named connections built on [SQLx](https://github.com/launchbadge/sqlx), so you can run raw SQL with safely bound parameters, split reads and writes across replicas, wrap work in transactions, retry deadlocks and defer work until a transaction commits.
 
-```toml
-laravel-omega = { path = "../omega-framework" }
-```
+There's no query builder, ORM or migration runner yet. For now, you write SQL yourself and map rows into plain Rust structs.
 
-The database features require Rust 1.94 or later. Applications disabling default features can enable any of `database-sqlite`, `database-postgres`, or `database-mysql`. SQLx is re-exported as `laravel::db::sqlx`.
+<a name="drivers"></a>
+### Drivers
 
-A connection URL's scheme selects its driver, using the schemes SQLx accepts: `sqlite:`, `postgres://` or `postgresql://`, and `mysql://` or `mariadb://`.
+SQLite, PostgreSQL and MySQL/MariaDB are all enabled by default, so you don't need any feature flags. If you disable the framework's default features, enable whichever of `database-sqlite`, `database-postgres` or `database-mysql` you need. SQLx itself is re-exported as `laravel::db::sqlx`.
 
+A connection URL's scheme picks its driver, using the schemes SQLx accepts: `sqlite:`, `postgres://` or `postgresql://`, and `mysql://` or `mariadb://`.
+
+<a name="configuration"></a>
 ## Configuration
 
-`config.database.default` is a connection **name**, not a driver. `DB_CONNECTION` sets it (initially `sqlite`), and `DATABASE_URL` defines that connection; with no URL, no connection is configured implicitly. Define any number of other names, including several using the same driver:
+Your application's database settings live in `src/config/database.rs`. The skeleton defines three connections, named `sqlite`, `mysql` and `postgres`. The `DB_CONNECTION` environment variable chooses the default connection (`sqlite` out of the box), and `DATABASE_URL` replaces that connection's URL while keeping its other settings:
+
+```ini
+DB_CONNECTION=sqlite
+DATABASE_URL=sqlite://storage/app/database.sqlite?mode=rwc
+```
+
+Note that `config.database.default` is a connection **name**, not a driver. You can define as many connections as you like, including several that use the same driver. Unlike Laravel Classic, each connection is described by a URL rather than separate `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME` and `DB_PASSWORD` settings:
 
 ```rust
 use laravel::config::Env;
@@ -31,28 +66,25 @@ pub fn config(env: &Env) -> Database {
 }
 ```
 
-`add_connection` replaces any connection with the same name, including the one `DATABASE_URL` defined; `database.connections` is an ordinary map when you need more control. To give the default connection settings of its own while `DATABASE_URL` still says where it connects, replace only its `source`:
+`add_connection` replaces any existing connection with the same name. When you need more control, `database.connections` is an ordinary map.
 
-```rust
-use laravel::config::database::{ConnectionConfig, Source};
+SQLite paths are resolved against the application's base path, not the current working directory. The `mode=rwc` option creates a missing database file on first use, though its parent directory must already exist. For an isolated in-memory database, use `sqlite::memory:` with `max_connections = 1`. In-memory data only lives as long as its physical connection, so long-running tests may also want `idle_timeout` and `max_lifetime` set to `None`.
 
-let mut primary = ConnectionConfig::new("sqlite://storage/app/database.sqlite?mode=rwc");
-primary.max_connections = 20;
-if let Some(url) = env.get::<String>("DATABASE_URL") {
-    primary.source = Source::Url(url);
-}
-database.add_connection("primary", primary);
-```
+Each connection has a few pool settings:
 
-This can live in the application's `src/config/database.rs`. Declare `mod database;` in `src/config/mod.rs` and assign `config.database = database::config(env)` in its `configure(config: &mut Config, env: &Env)` hook, alongside `config.cors = cors::config()`. Rust modules are explicit: files are not discovered automatically. Unlike Laravel Classic, connections use URLs rather than separate `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME` and `DB_PASSWORD` settings.
+| Setting | Default |
+| --- | --- |
+| `max_connections` | 5 |
+| `acquire_timeout` | 30 seconds |
+| `idle_timeout` | 10 minutes |
+| `max_lifetime` | 30 minutes |
 
-SQLite paths are resolved against `config.app.base_path`, not the current working directory. `mode=rwc` creates a missing file on first use; its parent directory must already exist. For an isolated in-memory database, use `sqlite::memory:` and set `max_connections = 1`. In-memory data lasts only while its physical connection exists; consider setting `idle_timeout` and `max_lifetime` to `None` for long-lived tests.
+Debug output redacts each connection's source, which may contain credentials, along with its initialization SQL.
 
-Pool settings include `max_connections`, `acquire_timeout`, `idle_timeout` and `max_lifetime`. Debug output redacts each connection's source, which may contain credentials, and its initialization SQL.
+<a name="typed-options-and-session-policy"></a>
+### Typed Options and Session Policy
 
-### Typed options and session policy
-
-Use SQLx's typed builders instead of a URL for credentials, TLS, sockets, timeouts or driver-specific settings:
+For credentials, TLS, sockets, timeouts or other driver-specific settings, you may use SQLx's typed builders instead of a URL:
 
 ```rust
 use laravel::config::database::ConnectionConfig;
@@ -72,15 +104,17 @@ let sqlite = ConnectionConfig::new("sqlite://storage/app/database.sqlite?mode=rw
     .initialize("PRAGMA foreign_keys = ON");
 ```
 
-`ConnectionConfig::sqlite(SqliteConnectOptions)` also exposes journal mode, busy timeout and other SQLite settings. A connection's `source` is either a URL or typed options: `Source::Url`, `Source::Sqlite`, `Source::Postgres` or `Source::MySql`. SQLite filenames in typed options still resolve against the application base path.
+`ConnectionConfig::sqlite(SqliteConnectOptions)` works the same way for journal mode, busy timeout and other SQLite settings. A connection's `source` is either a URL or typed options (`Source::Url`, `Source::Sqlite`, `Source::Postgres` or `Source::MySql`), so you may also swap just the source of an existing definition.
 
-`initialize` executes trusted SQL in order on **every newly opened physical connection**, including replacements after reconnect. It does not run on ordinary checkout or reset application-made session changes. Initialization failure prevents that connection from being leased; SQLx retries opening within the acquisition timeout. Use bound queries for application data; dynamic trusted initialization SQL requires `AssertSqlSafe` just like dynamic queries.
+`initialize` runs trusted SQL, in order, on every newly opened physical connection, including replacements after a reconnect. It doesn't run on ordinary checkouts. If it fails, that connection is never handed out. Like queries, dynamically built initialization SQL must be wrapped in `AssertSqlSafe`.
 
-Omega retains SQLx's defaults rather than silently imposing Laravel Classic's SQL modes, isolation, timezone or SQLite pragma policy. Configure those explicitly through typed options and initialization SQL. These are built-in driver options, not custom connector/pool registration.
+> [!NOTE]
+> Laravel Omega keeps SQLx's defaults rather than applying Laravel Classic's SQL modes, isolation level, timezone or SQLite pragmas. For example, SQLite foreign keys stay off unless you enable them as shown above.
 
-## Read and write connections
+<a name="read-and-write-connections"></a>
+## Read and Write Connections
 
-One connection name can have a writer and one or more reader hosts:
+Sometimes you may wish to send `SELECT` statements to read replicas while writes go to your primary database. A single connection name can have a writer and any number of reader hosts:
 
 ```rust
 use laravel::config::database::{ConnectionConfig, Endpoint};
@@ -92,30 +126,26 @@ primary.sticky = true;
 config.database.add_connection("primary", primary);
 ```
 
-Host overrides keep the connection source's port, database, credentials and options. `Endpoint::new(url)` replaces the source instead, for a different port, database or credentials. With both a `url` and `hosts`, the hosts replace the URL's host. SQLite supports separate URL endpoints but not host overrides. Pool settings and initialization SQL are shared, applied independently to each endpoint's pool. `write: None` uses the connection's source; `read: None` uses the writer for everything. `sticky` defaults to `false`.
+Host overrides keep the source's port, database, credentials and options. To change any of those, use `Endpoint::new(url)` instead. SQLite supports separate URL endpoints but not host overrides. With `read: None`, everything uses the writer. Pool settings and initialization SQL apply to each endpoint's pool independently.
 
-Routing follows the **operation**, never SQL parsing:
+Routing follows the query **method** you call. Omega never parses your SQL:
 
-| Operation | Destination | Modification state |
+| Operation | Destination | Marks records modified |
 | --- | --- | --- |
-| `select`, `select_one`, `scalar`, `cursor`, result-set reads | Reader, subject to overrides below | Unchanged |
-| `statement`, `insert` | Writer | Marked before execution, even for zero rows or execution failure |
-| `update`, `delete` | Writer | Marked after success only if rows affected > 0; zero rows never clear an existing mark |
-| `unprepared` | Writer | Marked after success, including zero rows; no bindings accepted |
-| Queries through a transaction | Its pinned writer | Same operation-specific rules |
+| `select`, `select_one`, `scalar`, `cursor`, result-set reads | Reader | Never |
+| `statement`, `insert` | Writer | Before execution, even if it fails or affects no rows |
+| `update`, `delete` | Writer | After success, when rows were affected |
+| `unprepared` | Writer | After success |
+| Queries through a transaction | Its writer | Same as above |
 
-Reads use the writer while this scope has an active transaction for the logical connection, when explicitly forced, or when `sticky` is enabled and records have been marked modified. Rollback does **not** clear modification state. Each HTTP request, console invocation and `Application::scope` starts fresh state. Connection clones and repeated lookups share state within that scope; different names and replaced/purged definitions do not. Inherited tasks share their parent's scope. Routing is chosen at execution, not when a handle or query is created.
+Reads use the writer instead while a transaction is active on that connection in the current scope, when you force it, or when the connection is `sticky` and the current scope has modified records. Each HTTP request, console command and `Application::scope` starts with fresh state. Rolling back a transaction does **not** clear the modified state. Outside application context, reads always use the writer.
 
-Outside application context, reads conservatively use the writer. Enter `app.scope(...)` for replica routing. Shared pools never retain another request's sticky or forced-write flags.
+Multiple hosts are chosen at random, and acquisition tries another host if one fails. A configured reader that's unavailable returns an error rather than quietly falling back to the writer. `max_connections` and `acquire_timeout` apply to each host's pool separately.
 
-Sticky bookkeeping is not proof that a failed or canceled write had no effect. An
-`unprepared` batch outside a transaction can persist earlier statements before a later
-statement fails, without reaching its success-only modification mark. If you catch a
-write error and read to reconcile the outcome, explicitly force the writer with
-`connection.use_write_connection_when_reading(true)`. Use a transaction for atomic
-multi-statement work where the database supports it.
+> [!WARNING]
+> A read running concurrently with a write has no read-after-write guarantee. Await the write first so sticky routing can take effect.
 
-Force a single read onto the writer, including a locking read or a write that returns rows:
+To force a single read onto the writer, such as a locking read or a write that returns rows, call `use_write_connection`:
 
 ```rust
 let row = connection.query("SELECT * FROM users WHERE id = $1 FOR UPDATE")
@@ -126,9 +156,9 @@ let row = connection.query("INSERT INTO users (name) VALUES ($1) RETURNING id")
 connection.set_record_modification_state(true);
 ```
 
-Use locking reads through a transaction for a lock that survives the query. A `select` terminal never marks modified, even for `RETURNING`; prefer the managed returning-write methods below, or explicitly set state when using native or select-based writes.
+A `select` never marks records modified, even with `RETURNING`, which is why the example sets the state itself. The [returning-write methods](#typed-and-bulk-returning-writes) handle this for you. For a lock that outlives the query, run the locking read through a transaction.
 
-For a scope-wide override on that logical connection:
+To send every read in the current scope to the writer:
 
 ```rust
 connection.use_write_connection_when_reading(true);
@@ -136,19 +166,17 @@ let users = connection.query("SELECT * FROM users").select().await?;
 connection.use_write_connection_when_reading(false);
 ```
 
-Passing `false` removes only the explicit override, not sticky state or an active transaction. `has_modified_records()` inspects the current state; `set_record_modification_state(false)` explicitly clears it. Setters require application context.
+Passing `false` only removes your override. `has_modified_records()` inspects the current state and `set_record_modification_state(false)` clears it. These setters require application context.
 
-Multiple hosts are randomized lazily. The writer remembers its working host until reconnect; the reader remembers its host per scope. Acquisition can try another host on failure. SQL is not replayed after execution begins unless a non-streaming, non-transaction query explicitly opts into [lost-connection retry](#lost-connection-recovery). A configured but unavailable reader returns an error; it does not silently fall back to the writer. Getting a native pool does no physical acquisition and therefore performs no host failover.
+Sticky bookkeeping doesn't prove that a failed write had no effect. If you catch a write error and then read to check what happened, force the writer explicitly. For a closer look at how this compares to Laravel Classic, see [Coming From PHP Laravel](coming-from-laravel.md#differs-database).
 
-`max_connections` is per host pool, per application process; capacity can reach that limit on each configured host. `acquire_timeout` bounds each host acquisition, not query execution or the complete failover loop. Concurrent `join!` reads can run on separate pooled connections. A read concurrent with a write has no read-after-write guarantee: await the write first for sticky routing.
+<a name="raw-queries"></a>
+## Running Queries
 
-These rules follow Laravel Classic's [read PDO selection](https://github.com/laravel/framework/blob/13.x/src/Illuminate/Database/Connection.php#L1309-L1337), [modification tracking](https://github.com/laravel/framework/blob/13.x/src/Illuminate/Database/Connection.php#L545-L655) and [host resolution](https://github.com/laravel/framework/blob/13.x/src/Illuminate/Database/Connectors/ConnectionFactory.php#L196-L260). Deliberate Rust and pooling differences are listed in [Coming From PHP Laravel](coming-from-laravel.md#differs-database).
+<a name="driver-neutral-connections"></a>
+### Driver-Neutral Connections
 
-## Raw queries
-
-### Driver-neutral connections
-
-Resolve a connection without knowing its configured driver:
+Most of the time, you'll resolve a connection without caring which driver it uses. `db::connection()` returns the default connection, and `db::named` returns one by name:
 
 ```rust
 use laravel::db;
@@ -169,42 +197,75 @@ let user = db::query!("SELECT id, email FROM users WHERE email = {email}")
     .select_one().await?;
 ```
 
-These return `AnyConnection`, `AnyQuery`, `AnyRow`, and `AnyQueryResult` from Omega,
-not SQLx's `Any` backend. They dispatch to the existing concrete driver implementations:
-there is no second registry, pool set or transaction state machine. Lookup selects the
-driver from one captured definition and opens no physical connection. Queries retain
-that identity even if the default or definition changes afterward. Routing remains
-execution-time and scope-local.
+These return Omega's `AnyConnection`, `AnyQuery`, `AnyRow` and `AnyQueryResult` types, not SQLx's `Any` backend. They dispatch to the concrete driver, and looking up a connection never opens one. Use `connection.driver()` when you need dialect-specific SQL, since SQL isn't translated between databases.
 
-Handlers and services can request `Inject<laravel::db::DatabaseManager>` and use
-`database.connection()`, `database.named("reporting")` or `database.connect(config)`.
-This also works outside application context through `app.resolve::<DatabaseManager>().await`.
-Integrations should resolve at operation time to honor scoped defaults; a handle retained
-at startup deliberately retains its original connection. Use `connection.driver()` to
-choose dialect-specific SQL; the neutral interface does not translate SQL dialects.
+Handlers and services may also inject `Inject<laravel::db::DatabaseManager>` and call `database.connection()`, `database.named("reporting")` or `database.connect(config)`. Outside application context, use `app.resolve::<DatabaseManager>().await`. Resolve connections when you run a query rather than at startup, so scoped defaults apply.
 
-Neutral bindings support `bool`, `i8`/`i16`/`i32`/`i64`, `u8`/`u16`/`u32`/`u64`/`usize`, `f32`/`f64`, `String`/`&str`,
-`Vec<u8>`/byte slices, and nullable versions through `Option<T>`. Strings and bytes
-may be borrowed while binding; the native encoder owns the resulting query arguments,
-so callers may reuse, mutate or drop their originals before execution. SQL NULL retains
-its parameter type. Row decoding uses owned strings/bytes and checked integer conversions,
-not stringification or truncation. SQL NULL requires `Option<T>` on every driver.
-MySQL supports the full `u64` range through unsigned parameters and columns. PostgreSQL
-and SQLite bind unsigned values as signed 64-bit integers, rejecting values above
-`i64::MAX` before acquiring a connection. Decoding into an unsigned type rejects negative
-values or values exceeding that type's range. Byte collections still bind as binary, not JSON.
-Booleans and floats retain native decoding rules. Jiff dates/times and exact decimals
-are supported as described below, along with JSON, supported collections and UUIDs/ULIDs.
-`{...values}` expands collections into individual parameters for `IN` clauses.
-Native PostgreSQL arrays and custom neutral codecs remain outside this interface.
+Driver-neutral queries bind and decode these types:
 
-Rows retain the native row and decode only the requested column, so an unsupported sibling
-column does not make the fetch fail. `try_get` accepts a name or zero-based `usize`; `len`
-and `column_names` inspect metadata. `scalar` preserves the distinction between no row
-(`None`) and SQL NULL (`Some(None)` with an optional decoding type).
+- `bool`, signed and unsigned integers, `f32`/`f64`, strings and byte slices, plus `Option<T>` of any of them.
+- JSON, collections, UUIDs and ULIDs, enums, IP addresses, dates and decimals, described in the sections below.
 
-To map rows directly into structs, derive `db::FromRow` and use `select_as` or
-`select_one_as` on a driver-neutral query:
+SQL NULL always decodes into `Option<T>`. Integer decoding is checked rather than truncated. MySQL supports the full `u64` range, while PostgreSQL and SQLite reject unsigned values above `i64::MAX` before acquiring a connection. Native PostgreSQL arrays aren't supported through this interface.
+
+Rows decode only the columns you ask for. `try_get` accepts a column name or zero-based index, and `len` and `column_names` inspect the row's metadata.
+
+<a name="captured-bindings"></a>
+### Captured Bindings
+
+`db::query!` accepts a connection or transaction and a SQL literal, or just the literal to use the default connection. The connection-free form uses `?` on lookup errors, so it needs a fallible surrounding function. Captured variables are bound as parameters, never pasted into the SQL:
+
+```rust
+let connection = db::named("reporting")?;
+let email = String::from("taylor@example.com");
+let roles = vec!["admin", "editor"];
+
+let users = db::query!(connection,
+    "SELECT * FROM users WHERE email = {email} AND role IN ({...roles})"
+).select().await?;
+
+let mut transaction = connection.begin().await?;
+let active = true;
+db::query!(transaction,
+    "UPDATE users SET active = {active} WHERE email = {email}"
+).update().await?;
+transaction.commit().await?;
+```
+
+Captures are borrowed, so your variables, collections and connection stay usable afterward. `{...roles}` expands a vector, array or slice into one parameter per item for an `IN` clause. An empty list returns an error without running the query, including for `NOT IN`.
+
+You may capture variables and field paths such as `{email}`, `{user.id}`, `{user.profile.email}`, `{pair.0}` and `{...user.roles}`. Method calls, indexing, arithmetic, identifiers and SQL fragments aren't accepted. A few more rules:
+
+- Place captures outside SQL quotes and comments, and escape literal braces as `{{` and `}}`.
+- Don't mix captures with manual `?` or `$1` parameters.
+- For dialect-specific syntax the macro can't safely scan, such as PostgreSQL's `?` and `#` operators, use `query().bind()` instead.
+
+<a name="bulk-row-expansion"></a>
+#### Bulk Row Expansion
+
+`{...users(name, email)}` expands a collection into comma-separated, parenthesized rows, binding each field as its own parameter:
+
+```rust
+struct NewUser {
+    name: String,
+    email: String,
+}
+
+let users: Vec<NewUser> = validated_users;
+let inserted = db::query!(
+    "INSERT INTO users (name, email) VALUES {...users(name, email)}"
+).insert().await?;
+let count = inserted.rows_affected();
+```
+
+This builds a single `INSERT`. Keep the column list explicit and put the expansion directly after `VALUES`, without extra parentheses. Nested fields (`{...users(profile.email, status)}`), tuple fields (`{...pairs(0, 1)}`) and collections on a field (`{...batch.users(name, email)}`) all work. An empty collection fails before acquiring a connection.
+
+Nothing is chunked for you, so split large collections yourself to stay within your database's parameter limits, wrapping the chunks in a transaction when they must commit together.
+
+<a name="mapping-rows-to-structs"></a>
+### Mapping Rows to Structs
+
+To map rows directly into structs, derive `db::FromRow` and call `select_as` or `select_one_as`:
 
 ```rust
 use laravel::db;
@@ -226,14 +287,9 @@ let users = db::query!("SELECT id, email_address, nickname FROM users")
     .select_as::<User>().await?;
 ```
 
-Fields map by column name, not position; SQL aliases work too. Extra columns are
-ignored. Missing columns, incompatible values and integer overflow return errors.
-`Option<T>` accepts SQL NULL, not a missing column. Fields use the same codecs as
-`try_get`, including exact decimals, Jiff types, JSON and enums. No Serde derives are
-required for the row struct.
+Fields map by column name, so SQL aliases work too. Extra columns are ignored, while missing columns and incompatible values return errors. `Option<T>` accepts SQL NULL, not a missing column. No Serde derives are needed on the row struct.
 
-Use `#[db(json)]` to deserialize a JSON column directly into a field without a
-`db::Json` wrapper:
+Use `#[db(json)]` to decode a JSON column straight into a field:
 
 ```rust
 #[derive(db::FromRow)]
@@ -246,12 +302,7 @@ struct User {
 let users = db::query!("SELECT id, roles FROM users").select_as::<User>().await?;
 ```
 
-The field type must implement `serde::de::DeserializeOwned`; nested structs derive
-`serde::Deserialize`. Renaming composes with JSON decoding:
-`#[db(rename = "permissions", json)]`. Invalid JSON or a mismatched shape returns a
-decoding error. Like SQLx's `#[sqlx(json)]`, this expects a non-NULL SQL column:
-an `Option<T>` field accepts the JSON value `null`, not SQL NULL. For a nullable SQL
-column, use `#[db(json(nullable))]` on an `Option<T>` field:
+The field type must implement `serde::de::DeserializeOwned`, and `rename` combines with it: `#[db(rename = "permissions", json)]`. A `#[db(json)]` column must not be SQL NULL; an `Option<T>` field there only accepts the JSON value `null`. For a nullable column, use `#[db(json(nullable))]`:
 
 ```rust
 #[derive(serde::Deserialize)]
@@ -265,24 +316,16 @@ struct User {
 }
 ```
 
-SQL NULL becomes `None`; non-NULL JSON is decoded as `T` and wrapped in `Some`.
-For `Preferences` above, JSON `null` or an invalid object returns an error. Missing
-columns still fail. This also composes with `rename`; use an explicit `Option<T>`
-field rather than a type alias for the option.
+SQL NULL becomes `None`, and any other value is decoded as JSON and wrapped in `Some`. Write the `Option<T>` out explicitly rather than through a type alias.
 
-These methods preserve managed read routing, bindings and transaction behavior.
-`cursor_as::<User>()` streams mapped rows and ends on the first query or mapping error.
-For custom mapping, implement `db::FromRow::from_row(&db::AnyRow)` yourself; it also
-works for a single row returned by `insert_returning()`. This is an owned row mapping
-interface, not an ORM. Native SQLx `query_as` uses SQLx's separate `FromRow` trait.
+`cursor_as::<User>()` streams mapped rows, stopping at the first error. For custom mapping, implement `db::FromRow::from_row(&db::AnyRow)` yourself. Native SQLx `query_as` uses SQLx's own, separate `FromRow` trait.
 
-`statement`/`insert` return native-backed completion metadata. `rows_affected()` returns
-the native count; `last_insert_id()?` returns `Option<i64>`. PostgreSQL returns `None`
-(use `RETURNING`); MySQL returns `None` for its zero/no-generated-ID sentinel and rejects
-IDs exceeding `i64::MAX`; SQLite preserves native last-insert-rowid semantics, so only
-rely on it for insert results. Matching the result enum gives full native metadata.
+<a name="typed-and-bulk-returning-writes"></a>
+### Inserts and Returning Writes
 
-For inserts that return values, both typed and neutral connection/transaction queries offer:
+`statement` and `insert` return completion metadata. `rows_affected()` gives the native count and `last_insert_id()?` returns an `Option<i64>`. PostgreSQL always returns `None` there, so use `RETURNING` instead. On SQLite, only rely on it for insert results.
+
+When an insert returns values, use `insert_returning_id` or `insert_returning`:
 
 ```rust
 let name = "Taylor";
@@ -292,28 +335,9 @@ let user = db::query!("INSERT INTO users (name) VALUES ({name}) RETURNING id, na
     .insert_returning().await?;
 ```
 
-Both operations use the writer and mark modification state before execution, exactly like
-`insert()`, including failed and zero-row inserts. No manual writer forcing or sticky-read
-bookkeeping is needed. `insert_returning()` returns the first row as `Option<Row>`;
-decode UUIDs, timestamps or other returned columns normally. `insert_returning_id()` returns
-the first integer ID as `Option<i64>`, widening PostgreSQL SMALLINT/INTEGER/BIGINT without
-truncation. It rejects NULL, noninteger and multiple-column results. Decode errors occur
-**after** the insert executes; use a transaction if the insert must roll back on decoding failure.
+`insert_returning_id` returns the first integer ID and rejects NULL, non-integer and multi-column results. `insert_returning` returns the first row, so you can decode UUIDs, timestamps or any other columns. Write the `RETURNING` clause yourself on PostgreSQL and SQLite. On MySQL, `insert_returning_id` reads the auto-increment ID from an ordinary `INSERT` **without** `RETURNING`.
 
-Supply `RETURNING` explicitly on PostgreSQL and SQLite. MySQL's `insert_returning_id()`
-instead uses native auto-increment metadata with ordinary INSERT SQL **without `RETURNING`**;
-it returns `None` for the no-generated-ID sentinel and rejects IDs above `i64::MAX`.
-`insert_returning()` requires backend support for returning rows (standard MySQL has none;
-MariaDB supports INSERT RETURNING). SQL is never rewritten or schema-inferred.
-These two helpers return only the first row/ID; use the all-row methods below for bulk inserts. MySQL upserts,
-ignored inserts and explicit IDs retain native metadata semantics; they are not portable
-primary-key lookup mechanisms. SQLite uses returned rows here, not potentially stale rowid
-metadata. `ON CONFLICT DO NOTHING RETURNING id` therefore returns `None` when no row is inserted.
-
-### Typed and bulk returning writes
-
-Driver-neutral queries map returned rows through the same `db::FromRow` derive as
-`select_as`, including renamed, JSON and nullable fields:
+Driver-neutral queries can also map returned rows with `db::FromRow`, and every write has first-row and all-rows variants:
 
 ```rust
 #[derive(db::FromRow)]
@@ -343,39 +367,17 @@ let inserted = db::query!("INSERT INTO users (name) VALUES {...users(0)} RETURNI
 | Update | `update_returning_as::<T>()` | `update_returning_all_as::<T>()` |
 | Delete | `delete_returning_as::<T>()` | `delete_returning_all_as::<T>()` |
 
-The first-row methods return `Option<T>`; the all-row methods return `Vec<T>`.
-Without `_as`, the same methods return native/neutral rows and work on both typed
-and neutral connections and transactions. No rows means `None` or an empty vector.
-First-row methods consume the complete execution but retain only one returned row;
-they do not limit how many records the SQL changes. Returned order is database-defined.
+The first-row methods return `Option<T>` and the all-row methods return `Vec<T>`. Without `_as`, they return rows instead. First-row methods don't limit how many records your SQL changes, and the order of returned rows is up to the database.
 
-Every operation uses the writer. Insert bookkeeping marks before execution; updates
-and deletes mark after success when native affected-row metadata is positive, even
-if the SQL returns no rows. Mapping happens after execution and bookkeeping; a mapping
-error does **not** undo the write. Use a transaction helper and propagate the error
-when decoding failure must roll back the operation.
+These methods always use the writer and track modifications like `insert`, `update` and `delete`, so you don't need to force the writer yourself. Support for `RETURNING` varies: PostgreSQL and SQLite support it on all three, MariaDB on `INSERT` and `DELETE`, and standard MySQL not at all. Omega never rewrites your SQL or emulates `RETURNING` with a follow-up query.
 
-Supply the SQL explicitly: PostgreSQL and SQLite support INSERT/UPDATE/DELETE
-RETURNING. MariaDB supports INSERT/DELETE RETURNING on suitable versions, but not
-UPDATE RETURNING; standard MySQL does not support these RETURNING clauses. Unsupported
-syntax produces a database error—there is no emulated follow-up SELECT or SQL rewriting.
-Without a returning clause, the write still executes but there may be no rows to map.
-These methods do not change `insert_returning_id()`'s MySQL auto-increment behavior.
+> [!WARNING]
+> Rows are decoded after the write executes, so a decoding error doesn't undo the write. Use a transaction when a mapping failure must roll it back.
 
-Neutral queries support the same writer overrides, explicit lost-connection replay,
-result sets, `cursor` and sequential `each`. Neutral transactions support `begin`,
-savepoints, `scope`, commit/rollback callbacks and the existing transaction helpers/retries.
-Pass the transaction explicitly to the macro: **a connection-free query never implicitly
-joins an active transaction**, and may wait for a pool lease if the transaction holds the only one.
+<a name="json-collections-and-identifiers"></a>
+### JSON, Collections and Identifiers
 
-### JSON, collections and identifiers
-
-On neutral queries, `{roles}` binds a supported vector, slice or serializable array as
-one JSON parameter; `{...roles}` expands individual bound parameters for an `IN` clause.
-Neither form interpolates values into SQL. Byte vectors/slices/arrays remain binary;
-use `db::Json(bytes)` to explicitly store them as JSON instead.
-
-Custom serializable types opt into direct binding with `#[derive(db::Json)]`:
+On driver-neutral queries, `{roles}` binds a collection as a single JSON parameter, while `{...roles}` expands it into individual parameters. Byte vectors and slices stay binary; wrap them in `db::Json(bytes)` to store them as JSON instead. Your own types opt into direct JSON binding with `#[derive(db::Json)]`:
 
 ```rust
 use laravel::db;
@@ -398,36 +400,16 @@ let preferences: db::Json<Preferences> = row.try_get("preferences")?;
 let roles: serde_json::Value = row.try_get("roles")?;
 ```
 
-The derive supports generic types and borrowed fields. Ordinary JSON collection elements
-include strings, numbers, booleans, JSON values, UUIDs/ULIDs and JSON-derived types;
-nested serializable collections and optional elements work too. `JsonElement` marks
-elements for automatic collection conversion, excluding `u8` to preserve binary buffers.
-For any other serializable value, use `db::Json(value)` or `db::Value::json(&value)`;
-the wrapper also works with typed SQLx queries. Automatic conversions belong to the
-neutral API; typed connections retain SQLx's native codec requirements.
+For any other serializable value, use `db::Json(value)` or `db::Value::json(&value)`. JSON is stored as native JSON on PostgreSQL and MySQL, and as text on SQLite. Serialization errors are returned before acquiring a connection.
 
-JSON uses native PostgreSQL JSON/JSONB and MySQL JSON encoding, and JSON text on SQLite;
-text columns can also store JSON where accepted by the backend. This does not add native
-PostgreSQL array support. `serde_json::Value::Null` or `db::Json(None::<i64>)` is JSON null;
-`None::<db::Json<i64>>` is SQL NULL. Decode SQL NULL as `Option<T>`; JSON null remains a
-present JSON value. Invalid JSON and incompatible column types return decoding errors.
-Serialization occurs at binding, so originals remain reusable. Serialization errors are
-retained and returned on execution before acquiring a database connection.
+Be careful to distinguish JSON `null` from SQL NULL: `serde_json::Value::Null` and `db::Json(None::<i64>)` are JSON `null`, while `None::<db::Json<i64>>` is SQL NULL.
 
-Use the types directly from their crates; add `uuid = "1"` and/or `ulid = "1"`
-to your application's dependencies. Enable their `serde` features if your DTOs
-serialize or deserialize identifiers, and UUID generation features such as `v4`
-if needed. There are no identifier re-exports in `db`.
+UUIDs and ULIDs come straight from their own crates, so add `uuid = "1"` or `ulid = "1"` to your dependencies, along with their `serde` or generation features (such as `v4`) if you need them. `uuid::Uuid` binds as a native UUID on PostgreSQL and as text elsewhere; `ulid::Ulid` always binds as text. Both work in captures and list expansions, and decode with `row.try_get::<uuid::Uuid>("id")`. Binary UUID columns need [typed access](#typed-access).
 
-`uuid::Uuid` binds as native UUID on PostgreSQL and canonical text on MySQL/SQLite.
-`ulid::Ulid` binds as canonical text everywhere. Both support borrowing, `Option`,
-field captures and list expansion, and `row.try_get::<uuid::Uuid>("id")` /
-`row.try_get::<ulid::Ulid>("id")` decode them. UUID decoding accepts native PostgreSQL
-UUID or textual UUID columns; binary UUID layouts require typed/native access.
+<a name="enums-and-ip-addresses"></a>
+### Enums and IP Addresses
 
-### Enums and IP addresses
-
-Fieldless enums opt into scalar text binding and decoding with `#[derive(db::Enum)]`:
+Fieldless enums can be stored as text by deriving `db::Enum`:
 
 ```rust
 use laravel::db;
@@ -450,28 +432,16 @@ let status: Status = row.try_get("status")?;
 let ip: std::net::IpAddr = row.try_get("ip")?;
 ```
 
-This stores `enabled`, not JSON `"enabled"`. Serde owns the mapping in both directions,
-including renames, aliases and any deliberately configured deserialization fallback.
-Unknown strings otherwise fail decoding. The derive requires `Serialize` and owned
-`Deserialize`; numeric discriminants are not implicitly stored. Associated-data variants
-are rejected at compilation. Tagged, untagged or custom serialization must produce a
-string, otherwise execution returns an encoding error before acquiring a connection.
-Use `db::Json` for structured enum representations instead; do not derive both on one type.
+This stores `enabled`, not the JSON string `"enabled"`. Serde owns the mapping in both directions, including renames and aliases, and unknown strings fail to decode. Variants with data are rejected at compile time. For structured enum representations, use `db::Json` instead.
 
-`std::net::IpAddr`, `Ipv4Addr` and `Ipv6Addr` bind as canonical address text and decode
-from text. Invalid addresses and address-family mismatches return decoding errors.
-Use TEXT/VARCHAR columns; native PostgreSQL `inet`/`cidr` codecs are not included.
-An explicit `CAST({ip} AS inet)` can write an `inet` column; select `ip::text` to decode
-a host address, removing any subnet suffix explicitly if your schema stores networks.
+`IpAddr`, `Ipv4Addr` and `Ipv6Addr` bind and decode as text, so store them in `TEXT` or `VARCHAR` columns. Native PostgreSQL `inet` and `cidr` codecs aren't included, though you may write `CAST({ip} AS inet)` and select `ip::text`.
 
-Both enums and IPs work directly in validated DTO fields, borrowed bindings, nullable
-`Option<T>` values and scalar `{...values}` expansions. Collections without `...` use JSON,
-as with other supported collection elements. These conversions belong to driver-neutral
-connections and transactions; typed SQLx queries retain their native codec requirements.
+Enums and IP addresses also work in validated request structs, `Option<T>` values and `{...values}` expansions.
 
-### Dates, timestamps and decimals
+<a name="dates-timestamps-and-decimals"></a>
+### Dates, Timestamps and Decimals
 
-Use the framework's existing `laravel::time` (Jiff) types and `laravel::numeric::Decimal`:
+Dates and times use the framework's [`laravel::time`](time.md) (Jiff) types, and exact decimals use `laravel::numeric::Decimal`:
 
 ```rust
 use laravel::{db, numeric::Decimal, time::{Timestamp, civil::Date}};
@@ -490,12 +460,6 @@ let created_at: Timestamp = user.try_get("created_at")?;
 let balance: Decimal = user.try_get("balance")?;
 ```
 
-Binding encodes Rust values into database parameters; **row decoding** does the reverse:
-`try_get::<Date>("birthday")` converts that returned column to a Rust date. Incompatible,
-invalid or out-of-range values return errors; SQL NULL requires `Option<T>`.
-Owned, borrowed and optional values work with ordinary bindings and captured macros,
-including transaction queries and list expansion.
-
 | Rust value | Meaning | PostgreSQL | MySQL | SQLite |
 | --- | --- | --- | --- | --- |
 | `time::civil::Date` | Calendar date | `DATE` | `DATE` | Date text |
@@ -504,27 +468,17 @@ including transaction queries and list expansion.
 | `time::Timestamp` | An instant, normalized to UTC | `TIMESTAMPTZ` | `TIMESTAMP`, or UTC-valued `DATETIME` | RFC 3339 text |
 | `numeric::Decimal` | Arbitrary-precision decimal (`BigDecimal`) | `NUMERIC` / `DECIMAL` | `DECIMAL` | **TEXT-affinity column** |
 
-Jiff remains the public temporal interface; SQLx's chrono codecs are an internal bridge.
-Timestamps preserve the instant, not its original display timezone. MySQL instant encoding
-and decoding require a UTC session: SQLx sets `time_zone = '+00:00'` by default. Do not
-override that with typed options or session SQL when using `Timestamp`; interpreting a
-`DATETIME` as a timestamp explicitly assumes its fields are UTC. Native server ranges
-still apply, including MySQL's restricted TIMESTAMP range and pre-epoch parameter rejection.
+Invalid or out-of-range values return errors rather than wrapping. A few things to keep in mind:
 
-PostgreSQL and MySQL codecs truncate sub-microsecond precision; choose fractional column
-precision explicitly (for example, `DATETIME(6)`). PostgreSQL truncates signed durations
-relative to its 2000 epoch, including before that epoch. SQLite's text codec preserves
-nanoseconds; its native decoder also accepts integer Unix seconds and real Julian days,
-though REAL representations are approximate. Unsupported infinity, out-of-range dates,
-leap-second times and PostgreSQL `24:00:00` return decoding errors rather than wrapping.
+- Timestamps preserve the instant, not the timezone it was displayed in.
+- On MySQL, timestamps need a UTC session. SQLx sets `time_zone = '+00:00'` by default, so don't override it when using `Timestamp`.
+- PostgreSQL and MySQL truncate below microseconds, so choose fractional column precision explicitly, such as `DATETIME(6)`. SQLite's text format keeps nanoseconds.
+- Decimals never pass through a float. Parse them from strings, and remember the database still rounds to a column's declared scale.
 
-Decimals never pass through a float. Parse them from text rather than constructing them
-from approximate floating-point values. Database precision/scale limits still apply and
-the server can round to a column's declared scale. Decimal numeric value is preserved
-within those limits; PostgreSQL may normalize display scale/trailing zeroes.
+> [!WARNING]
+> SQLite has no exact decimal type. Store decimals in a `TEXT` column, **not** `NUMERIC` or `DECIMAL`, which can silently convert them to a lossy `REAL`. Decimal decoding rejects `REAL` and `INTEGER` values. Text sorts lexically, so do arithmetic in Rust or use a database with native decimals. Native SQLx access on SQLite uses `sqlx::types::Text<Decimal>`.
 
-Validated request structs can use `numeric::Decimal` directly. It is a re-export of
-BigDecimal available even without database features, not a persistence-specific wrapper:
+`Decimal` works without database features too, so validated request structs can use it directly:
 
 ```rust
 use laravel::{numeric::Decimal, validation::Validate};
@@ -541,31 +495,12 @@ struct NewPayment {
 }
 ```
 
-`Valid<NewPayment>` accepts form strings, quoted JSON decimals, and JSON numbers without
-first rounding through `f64`. JSON preserves the written decimal digits, so both `12.00`
-and `"12.00"` pass `decimal(2)`. Bind fields directly with `{input.amount}` and
-`{input.quantity}`; `None` binds SQL NULL. Decimal responses serialize as strings to avoid
-losing precision in JavaScript clients. A client that constructs its amount with floating-point
-arithmetic can already have lost precision before sending it; quoted decimal strings remain
-the safest wire representation.
+`Valid<NewPayment>` accepts form strings and JSON numbers or strings without rounding through `f64`, then you may bind `{input.amount}` directly. Decimals serialize back to JSON as strings, protecting their precision in JavaScript clients. See [validation](validation.md) for the cases where quoted decimal strings are required.
 
-Exact numeric input is supported by Omega's request decoder for ordinary Decimal fields,
-including optional fields, collections and nested structs. Serde's `untagged` enums and
-`flatten` can buffer numbers before the Decimal decoder sees them; use quoted decimal
-strings in those structures. Direct `serde_json` deserialization uses BigDecimal's own
-decoder, which can convert JSON numbers through floating point; use strings there too.
+<a name="typed-access"></a>
+### Typed Access
 
-SQLite has no native exact decimal arithmetic: **do not use NUMERIC/DECIMAL affinity**
-for this storage, since SQLite can convert bound text into a lossy REAL. Neutral decimal
-decoding requires TEXT and rejects REAL/INTEGER instead of pretending their precision
-can be recovered. TEXT ordering is lexical, not numeric; do arithmetic in Rust or use a
-database with native decimals. Native SQLx SQLite access uses `sqlx::types::Text<Decimal>`.
-
-### Typed access
-
-Typed lookups use `db::connection_for::<Postgres>()` and
-`db::named_for::<Postgres>("reporting")`; the manager equivalents are `connection_for`,
-`named_for` and `connect_for`. Recover a typed handle without allocating new pools:
+When you need SQLx's native types, ask for a typed connection with `db::connection_for::<Postgres>()` or `db::named_for::<Postgres>("reporting")`. The manager has matching `connection_for`, `named_for` and `connect_for` methods. You can also convert a neutral handle without creating new pools:
 
 ```rust
 let connection = db::connection()?;
@@ -573,92 +508,12 @@ let postgres = connection.typed::<Postgres>()?; // Errors on a driver mismatch.
 let pool = postgres.pool().await?; // Native SQLx escape hatch.
 ```
 
-Both handles share identity, lifecycle, diagnostics and scoped routing state. Matching
-the public connection/query/row/result/transaction enums also exposes their native typed
-variants. Native SQLx operations still bypass Omega's managed bookkeeping.
+Both handles share the same pools and routing state.
 
-### Captured bindings
+<a name="explicit-bindings"></a>
+### Explicit Bindings
 
-`db::query!` accepts a typed or neutral connection/transaction and a SQL literal, or
-just a literal to resolve the effective default. The connection-free form uses `?`
-for lookup errors and therefore requires a fallible surrounding context. Captured variables
-are borrowed, encoded as parameters, and never inserted into the SQL text:
-
-```rust
-let connection = db::named("reporting")?;
-let email = String::from("taylor@example.com");
-let roles = vec!["admin", "editor"];
-
-let users = db::query!(connection,
-    "SELECT * FROM users WHERE email = {email} AND role IN ({...roles})"
-).select().await?;
-
-let mut transaction = connection.begin().await?;
-let active = true;
-db::query!(transaction,
-    "UPDATE users SET active = {active} WHERE email = {email}"
-).update().await?;
-transaction.commit().await?;
-```
-
-The connection expression is evaluated once without consuming an existing handle.
-Transactions are mutably borrowed until the query is consumed or dropped, then can
-be used again. Values and collections remain usable afterward. Lists use `.iter()`,
-supporting vectors, arrays and slices; each item gets its own parameter. Repeated
-captures are bound separately. Placeholder numbering spans both scalar and list
-captures: PostgreSQL uses `$1`, `$2`, etc.; MySQL and SQLite use `?`.
-
-#### Bulk row expansion
-
-`{...users(name, email)}` expands a collection into comma-separated, parenthesized rows.
-Each field gets its own bound parameter; no values become SQL text:
-
-```rust
-struct NewUser {
-    name: String,
-    email: String,
-}
-
-let users: Vec<NewUser> = validated_users;
-let inserted = db::query!(
-    "INSERT INTO users (name, email) VALUES {...users(name, email)}"
-).insert().await?;
-let count = inserted.rows_affected();
-```
-
-This creates one INSERT statement for any nonempty collection length. Keep the SQL column
-list explicit and put the row expansion directly after `VALUES`, without another pair of
-parentheses. Rows use `.iter()`, so vectors, slices and arrays remain usable afterward.
-Nested fields work (`{...users(profile.email, status)}`), as do tuple fields
-(`{...pairs(0, 1)}`) and collections on a field (`{...batch.users(name, email)}`).
-Scalar captures and multiple expansions share one parameter sequence. Fields use the
-receiver's usual codecs, including neutral enum/IP/JSON/temporal/decimal/nullable support;
-typed receivers still require SQLx-native codecs. Pass a transaction explicitly to keep
-the insert in that transaction. No schema inference, generated-ID collection or automatic
-chunking is performed; affected-row counts and metadata retain normal `insert()` behavior.
-Chunk large collections explicitly to respect backend parameter and statement-size limits,
-using a transaction when all chunks must commit together.
-
-An empty list returns a binding error on execution, including for `NOT IN`, without
-executing the statement. Empty row expansions also fail before acquiring a connection.
-Database parameter limits still apply. The returned query
-supports the same writer overrides, diagnostics, retries, cursors and `each` as
-ordinary queries; binding values remain redacted.
-
-Variables and field paths are accepted: `{email}`, `{user.id}`, `{user.profile.email}`
-and `{...user.roles}` (tuple fields such as `{pair.0}` also work). Fields are borrowed,
-not moved, so `user` remains usable. Method calls, indexing, arithmetic, SQL identifiers
-and SQL fragments are not accepted. Place captures outside SQL quotes and comments. Escape
-literal braces as `{{` and `}}`, including in JSON literals and comments. There is no
-compile-time schema validation. Manual `?` and `$1` parameters cannot be mixed with
-captures. The lexer conservatively recognizes backslash escapes, bracket-quoted
-identifiers and `#` comments across drivers; use ordinary `query().bind()` for
-dialect-specific constructs such as PostgreSQL `?`/`#` operators or array subscripts
-containing captures.
-
-### Explicit bindings
-
-Select the backend explicitly so SQLx's native value and row types remain available:
+Typed connections bind values with `bind`, keeping SQLx's native value and row types available:
 
 ```rust
 use laravel::db::{self, sqlx::{Row, Sqlite}};
@@ -674,18 +529,9 @@ async fn active_users() -> laravel::Result<Vec<String>> {
 }
 ```
 
-Use `db::named_for::<Sqlite>("reporting")` for a specific connection, or `Postgres` / `MySql` for other drivers. These helpers work inside requests, console commands and `Application::scope`. Outside application context, use `app.resolve::<DatabaseManager>().await` and call `connection_for` or `named_for` on the manager for a typed handle.
+SQLite and MySQL use `?` placeholders, while PostgreSQL uses `$1`, `$2` and so on. Identifiers can't be bound as values. SQLx accepts SQL literals directly, but dynamically built SQL must be wrapped in `sqlx::AssertSqlSafe(...)` once you've checked it for injection.
 
-Handlers and other injectable callbacks can request `Inject<laravel::db::DatabaseManager>` and call `database.named_for::<Postgres>("reporting")` or `database.connection_for::<Postgres>()`. The manager is registered automatically with database support. These typed lookups return driver-specific connection handles.
-
-Values are parameter bindings, not SQL interpolation. SQLite and MySQL use `?`; PostgreSQL uses `$1`, `$2`, etc. SQL is not translated between dialects, and identifiers cannot be bound as values.
-
-SQLx 0.9 accepts SQL literals directly. Dynamically constructed SQL must be explicitly wrapped in `sqlx::AssertSqlSafe(...)` after auditing it for injection vulnerabilities; Omega preserves that boundary rather than automatically bypassing it.
-
-Prepared queries retain SQLx's native statement caching. Keep parameter types stable
-for the same SQL text on a connection, particularly on PostgreSQL: reusing a cached
-statement with different parameter encoding types can produce a server error. Nullable
-bindings preserve their type rather than substituting an untyped NULL.
+Each operation has its own method:
 
 ```rust
 let inserted = connection.query("INSERT INTO users (name) VALUES (?)")
@@ -705,9 +551,13 @@ connection.query("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)")
     .statement().await?;
 ```
 
-`select` returns native rows; `select_one` returns an optional row. `update` and `delete` return affected row counts. `insert`, `statement` and `unprepared` return the native SQLx query result. For PostgreSQL generated IDs, use `INSERT ... RETURNING id` with `insert_returning_id()`, or `insert_returning()` for multiple returned columns.
+`select` returns rows and `select_one` an optional row. `update` and `delete` return the number of affected rows, and `insert`, `statement` and `unprepared` return SQLx's query result.
 
-### Scalars, streaming and multiple results
+> [!NOTE]
+> Prepared statements are cached per connection. On PostgreSQL in particular, keep parameter types stable for the same SQL text, or the server may reject the cached statement.
+
+<a name="scalars-streaming-and-multiple-results"></a>
+### Scalars, Streaming and Multiple Results
 
 ```rust
 let count = connection.query("SELECT COUNT(*) FROM users").scalar::<i64>().await?;
@@ -734,19 +584,26 @@ for result in results {
 }
 ```
 
-`scalar` reads the first row and requires exactly one column. No row returns `None`; SQL NULL requires an optional decoding type and returns `Some(None)`. A cursor begins on first poll, pins its lease until completion/drop, and restores its creating application context and tracing span while polled. Transaction cursors borrow their transaction. Cursors never replay after a lost connection, including before the first row.
+`scalar` reads the first column of the first row, which must be the only column. No row returns `None`, and SQL NULL needs an optional type and returns `Some(None)`.
 
-`each` consumes that same row stream and awaits a callback for each row, sequentially, without collecting the complete result. The callback returns `laravel::Result<()>`, so ordinary `Ok(())` suffices. An empty result invokes no callbacks; the first query or callback error stops iteration. Completion, error and cancellation release the cursor's lease. The connection remains checked out while callbacks await, so avoid slow external work when pool capacity matters. Transaction queries support `each` too; they keep using the transaction's owned connection. Use `cursor` directly when you need an early `break` or stream transformations. No `futures_util` import is needed for `each`; row decoding still uses `laravel::db::sqlx::Row`.
+A cursor streams rows without collecting them, holding its connection until it finishes or is dropped. `each` awaits a callback for each row in turn, stopping at the first error. Since the connection stays checked out while your callback runs, avoid slow external work there when pool capacity matters. Use `cursor` directly when you need to `break` early or transform the stream.
 
-Result sets retain every native completion group, including empty sets, affected-only groups and MySQL procedure trailing OK metadata. Use `unprepared_result_sets` for unbound batches where the driver supports them. Both are **read** operations: force the writer and explicitly mark modification state for side-effecting calls. SQLx and each server determine which statements permit multiple result sets.
+`select_result_sets` returns every result set a statement produces, such as from a stored procedure, and `unprepared_result_sets` does the same for unbound batches. Both are treated as **reads**, so force the writer and mark records modified yourself for calls with side effects.
 
-### Metadata, errors and escaping
+<a name="metadata-errors-and-escaping"></a>
+### Metadata, Errors and Escaping
 
-`connection.driver_name()` and `configuration()` inspect the handle without connecting; `server_version().await` acquires the writer. Errors carry `QueryInfo` context with connection, SQL template and binding metadata while remaining matchable with `error.is::<sqlx::Error>()`. `db::is_unique_violation(&error)` and `db::is_lost_connection(&error)` inspect native codes, not message substrings.
+`connection.driver_name()` and `configuration()` inspect a handle without connecting, while `server_version().await` asks the writer. Query errors carry the connection name, SQL and binding metadata, and stay matchable with `error.is::<sqlx::Error>()`. `db::is_unique_violation(&error)` and `db::is_lost_connection(&error)` check native error codes.
 
-Prefer bindings. When SQL cannot accept a parameter, `connection.escape(value)` returns a driver-specific `SqlStr` without acquisition. It supports null, booleans, numbers, Unicode text and binary bytes; rejects text NUL and nonfinite floats; and escapes values, **not identifiers**. MySQL text uses a UTF-8 hex expression independent of SQL modes; PostgreSQL explicitly escapes backslashes independent of `standard_conforming_strings`.
+Always prefer bindings. When SQL can't accept a parameter, `connection.escape(value)` returns a driver-specific quoted literal for nulls, booleans, numbers, text and bytes.
 
-## Query diagnostics
+> [!WARNING]
+> `escape` quotes **values**, not identifiers. Never use it for table or column names.
+
+<a name="query-diagnostics"></a>
+## Query Diagnostics
+
+You may listen for executed queries, or inspect them before they run, on the manager or on a single connection:
 
 ```rust
 manager.listen(|query| {
@@ -758,87 +615,26 @@ manager.before_executing(|query| {
 });
 ```
 
-Hooks can be installed on the manager or a logical connection. They are synchronous, execute outside framework locks, and can reenter framework APIs. Listeners observe successful managed queries with per-query execution time excluding acquisition; cursor timing ends at its first row or empty completion. Omega does not retain query history or accumulate query durations. Applications and developer tooling can collect observations through listeners or forward them to `tracing`.
+Hooks are synchronous and may call back into the framework. Listeners see each successful query with its execution time, excluding the wait for a connection. Omega doesn't keep a query log or total query time, but you can collect both from a listener.
 
-Bindings disclose their Rust type but redact values by default. `.bind_visible(value)` explicitly opts into a Debug representation. SQL templates are never automatically interpolated with binding values. Literal SQL and backend error messages can independently contain secrets; account for this in application logging/reporting.
+Bindings show their Rust type but redact their values. `.bind_visible(value)` opts a binding into its `Debug` representation. Literal SQL and database error messages can still contain secrets, so keep that in mind when logging them.
 
-## Lost-connection recovery
+<a name="lost-connection-recovery"></a>
+## Lost-Connection Recovery
+
+Queries aren't replayed after a lost connection unless you opt in:
 
 ```rust
 let count = connection.query("SELECT COUNT(*) FROM users")
     .retry_on_lost_connection().scalar::<i64>().await?;
 ```
 
-The opt-in replays a complete query **once** after a classified connection loss, retiring its logical connection's pools and reacquiring lazily. Only use this for idempotent operations: even a SELECT can invoke side-effecting functions. Arguments are cloned only when requested. Transactions and cursors never replay queries; ambiguous commit outcomes are never retried. Root `BEGIN` may reconnect and retry once before the body executes. This deliberately differs from Laravel Classic's unrestricted lost-connection query replay, which can duplicate writes whose result was lost.
+This replays the query **once** after reconnecting. Only use it for idempotent queries, since even a `SELECT` can call a function with side effects. Transactions, cursors and commits are never replayed. Unlike Laravel Classic, which may replay a lost write, this is always opt-in.
 
-## Laziness and dynamic connections
-
-Application creation, boot, connection registration and connection lookup do not open databases. Pools are constructed only when needed, with a minimum of zero physical connections. Even getting the native pool does not open a physical connection. Acquisition, queries and transactions do; configuration and connectivity failures are reported then. An unused database cannot prevent `route:list` or another non-database command from running, unless application boot code explicitly performs database work.
-
-The manager is a shared service, so registration works with the container's immutable boot callbacks:
-
-```rust
-use laravel::{Application, db::DatabaseManager};
-use laravel::config::database::ConnectionConfig;
-
-Application::configure().booted(|app| {
-    app.resolve::<DatabaseManager>().add_connection(
-        "reporting",
-        ConnectionConfig::new("sqlite://storage/app/reporting.sqlite?mode=rwc"),
-    );
-});
-```
-
-Providers can do the same in `boot`; their `register` hooks can supply defaults through configuration or replace the manager service. Requests and commands can use `db::manager().add_connection(...)`, or inject `DatabaseManager`.
-
-For an ad-hoc definition without registering a name, use `manager.connect_for::<Sqlite>(ConnectionConfig::new(...))`. Retain that handle to reuse its pools.
-
-| Lifecycle operation | Contract |
-| --- | --- |
-| `add_connection(name, config)` | Replace the definition for future lookups. Old handles keep their identity, config and pools. |
-| `manager.disconnect(name)` / `connection.disconnect()` | Retire both pools immediately. All clones of that logical handle acquire fresh pools lazily next time. Existing checked-out transactions may finish; native pool clones are closed. |
-| `manager.reconnect(name)` | Refresh both pools lazily on the existing identity; errors for an undefined name. |
-| `manager.purge(name)` | Retain the definition but give future lookups a new identity and fresh pools. Old handles and transactions stay valid. |
-| `manager.remove_connection(name)` | Remove the definition from future lookups. Old handles and transactions stay valid. |
-| `connection.close().await` | Retire both pools without initializing them and wait for checked-out connections. All clones remain closed until disconnect/reconnect refreshes them. |
-| `manager.shutdown().await` | Permanently close all initialized pools owned by this manager and wait for checked-out connections. No handle can reopen them, including after disconnect/reconnect. Unused definitions stay unopened. |
-
-Disconnect/reconnect preserve scope-local modification and forced-read state; replacement/purge start a new identity with fresh state. These lifecycle methods affect shared application pools, so do not use them as per-request cleanup. Do not await `close` while holding a transaction or lease from the same connection: it waits for you to release it.
-
-Application serving closes database pools after requests and admitted background work
-finish, within the existing shutdown grace period. At the deadline, unfinished work is
-cut off and pools stop accepting acquisitions, with up to one additional second to
-finish closing. `Application::run` also closes initialized pools when a console command
-ends, after its background work finishes or is cut off at the same deadline; nested and
-test command invocations do not shut down the reusable application.
-
-Shutdown includes reader and writer pools, ad-hoc connections, removed or replaced
-definitions and native pool clones. Initialized pools remain tracked until retired and
-drained or the manager's lifecycle ends, even if their logical handles are dropped.
-There is no automatic tenant-pool eviction. Use disconnect/close to retire pools you
-no longer need rather than generating unbounded one-off connection definitions.
-
-If you own the server/runtime, call `manager.shutdown()` after draining your work and
-bound the wait with your deadline. Closure begins when called, even if the returned
-future is dropped; checked-out transactions can still finish. SQLx cannot revoke a
-native lease held by your code, so release leases before awaiting shutdown. A raw
-connection detached from a pool is caller-owned and must be closed separately.
-
-`manager.set_default_connection(name)` changes the application-wide default. For request-specific tenancy, select an explicit name or use a scoped override instead; do not change the global default per request:
-
-```rust
-db::using_connection("tenant_42", async {
-    let tenant = db::connection_for::<Sqlite>()?;
-    tenant.query("SELECT 1").select().await?;
-    Ok::<_, laravel::Error>(())
-}).await?;
-```
-
-`manager.using_connection(name, future)` works without global application context too. Nested, canceled, panicked and concurrently joined overrides restore/isolate automatically. Captured contexts and framework-spawned tasks inherit; raw Tokio tasks do not. `default_connection`, sorted `connection_names`, `configuration(name)`, `supported_drivers` and `available_drivers` provide management/introspection without acquisition. Supported drivers are the framework's built-ins; available drivers reflect Cargo features.
-
+<a name="transactions"></a>
 ## Transactions
 
-Transactions pin one physical **writer** connection. A closure commits on success and rolls back on an error:
+A transaction pins one **writer** connection. The `transaction` method commits when your closure succeeds and rolls back when it returns an error:
 
 ```rust
 connection.transaction(|tx| Box::pin(async move {
@@ -850,9 +646,12 @@ connection.transaction(|tx| Box::pin(async move {
 })).await?;
 ```
 
-The boxed future allows the closure to borrow the transaction across awaits and works in `Send` HTTP handlers. The closure can return a value. `transaction` makes one attempt; use `transaction_with_attempts` to opt into retries.
+The `Box::pin` lets the closure borrow the transaction across awaits and keeps the future `Send` for HTTP handlers. The closure may also return a value.
 
-Manual transactions and nested savepoints use the same query API:
+> [!WARNING]
+> Queries only join the transaction when they run through it, using `tx.query(...)` or `db::query!(tx, ...)`. A query through the connection, or a connection-free `db::query!`, runs on a separate pooled connection, and with a pool size of one it will wait for the transaction's connection and may time out.
+
+You may also manage transactions yourself. Calling `begin` on a transaction creates a savepoint:
 
 ```rust
 let mut transaction = connection.begin().await?;
@@ -867,15 +666,14 @@ savepoint.rollback().await?;
 transaction.commit().await?;
 ```
 
-Explicit `rollback().await` awaits rollback on a usable connection; dropping an unfinished transaction or canceling a closure queues rollback through SQLx. If a prior lifecycle interruption or lost connection has made the outcome uncertain, explicit rollback instead discards the transaction without dispatching callbacks or confirming server-side rollback. A confirmed server rollback, such as an InnoDB deadlock, still permits rollback callbacks. Inner commit releases a savepoint; only outer commit makes data durable. Rolling back a transaction or savepoint does not clear the scope's sticky modification state.
+Dropping an unfinished transaction rolls it back. Committing a savepoint releases it, and only the outermost commit makes data durable. `transaction.level()` returns the nesting level, and `before_starting_transaction` on the manager or a connection installs a guard that runs before each `BEGIN` or savepoint.
 
-`transaction.level()` returns its physical nesting level. `manager.before_starting_transaction` and the connection equivalent install synchronous guards receiving the connection name and current level before each begin/savepoint.
+Once a transaction fails in a way that leaves its state uncertain, such as a timed-out savepoint or a PostgreSQL statement error, Omega rejects further queries and commits on it, even if you caught the original error. Roll back and start again. Run schema changes outside transactions, since statements like MySQL DDL commit implicitly.
 
-If `BEGIN`, savepoint creation, commit or rollback is interrupted, the server may have accepted it before the driver recorded its depth. Omega discards a canceled root lifecycle command's physical connection. A canceled or failed savepoint lifecycle command invalidates the whole parent transaction: further managed queries, savepoints and commit fail, callbacks are discarded, and the root lease is closed rather than reused. Discard that transaction and start a new operation instead of continuing after a timeout.
+<a name="retrying-concurrency-failures"></a>
+### Retrying Concurrency Failures
 
-**Participating queries must use `transaction.query(...)`.** Queries through `connection.query(...)` run on a separate pooled connection, not the active transaction; reads still route to the writer while a transaction is active in their scope. With a pool limit of one, those separate queries wait for the transaction's lease and can time out. There are no ambient or cross-connection transactions, and unrelated concurrent tasks cannot accidentally join a transaction.
-
-### Retrying concurrency failures
+`transaction_with_attempts` retries the closure when the database reports a deadlock or similar conflict:
 
 ```rust
 connection.transaction_with_attempts(3, |tx| Box::pin(async move {
@@ -885,19 +683,16 @@ connection.transaction_with_attempts(3, |tx| Box::pin(async move {
 })).await?;
 ```
 
-The number counts **total attempts**, including the first, and must be positive. The closure is `FnMut`: each attempt produces a new future. Owned captured values used by every attempt must be cloned inside that factory, before `Box::pin`. Only the outermost callback context may opt into more than one attempt; retry the whole operation rather than an inner savepoint. Independent concurrent root transactions may each retry.
+The number counts **total attempts**, including the first. Each attempt creates a new future, so clone any owned values the body needs inside the closure, before `Box::pin`. Only the outermost transaction can retry. There's no backoff between attempts.
 
-Retries cover PostgreSQL serialization failures/deadlocks (`40001`, `40P01`), MySQL/MariaDB deadlocks and lock wait timeouts (`1213`, `1205`), and SQLite's `BUSY` and `LOCKED` families, including extended codes surfaced by the driver. SQLx can wait internally on SQLite unlock-notify instead of surfacing a lock error. Constraint failures, ordinary application errors and lost connections are not concurrency retries. Root begin may reconnect once on connection loss; other begin failures return directly. There is no retry backoff.
+Retries cover PostgreSQL serialization failures and deadlocks (`40001`, `40P01`), MySQL and MariaDB deadlocks and lock wait timeouts (`1213`, `1205`), and SQLite's `BUSY` and `LOCKED` errors. Constraint violations, lost connections and your own errors aren't retried. Each failed attempt rolls back and discards its after-commit callbacks.
 
-Each failed attempt rolls back or discards an invalidated lease, discards its callbacks, and begins a new transaction. Commit-time concurrency failures may also retry the closure; a confirmed commit with a callback failure never does. InnoDB deadlocks invalidate the entire physical transaction, including its savepoints: Omega preserves the original deadlock, skips stale savepoint rollback commands and discards that lease. Further Omega queries and commit reject an invalidated transaction, even if application code caught the original query error.
+Keep other side effects out of a retryable body, or make them idempotent, and register follow-up work with `after_commit`.
 
-PostgreSQL statement errors abort the current transaction scope. Even if application code catches the error, Omega rejects further queries, savepoints and commit instead of treating PostgreSQL's implicit rollback at `COMMIT` as success. Roll back the failed scope; rolling back a failed savepoint leaves the outer transaction usable.
+<a name="after-commit-work-from-business-logic"></a>
+### After-Commit Work
 
-Keep non-database side effects out of a retryable body, or make them idempotent. Register follow-up work with `after_commit`. Do not catch a database deadlock and continue the body. Database-managed implicit commits, such as MySQL DDL, break transaction guarantees; run schema changes outside these transactions.
-
-### After-commit work from business logic
-
-`db::after_commit` uses the task's active **callback context**, not a process-wide transaction stack. Deep business logic can register work without receiving a transaction:
+Sometimes you only want to send an email or notify another service once your data is safely committed. `db::after_commit` registers that work from anywhere inside a transaction, without passing the transaction around:
 
 ```rust
 async fn announce_order(order_id: i64) -> laravel::Result<()> {
@@ -914,7 +709,7 @@ connection.transaction(|tx| Box::pin(async move {
 })).await?;
 ```
 
-With no active callback context, the closure executes immediately and is awaited. Transaction helpers install the context automatically. Manual transactions do not silently become ambient: use `tx.after_commit(...)` directly, or `tx.scope` around business logic that calls the global helper:
+With no transaction in progress, the callback runs immediately. The transaction helpers set this up automatically. With a manual transaction, register directly with `tx.after_commit(...)`, or wrap business logic in `tx.scope` so `db::after_commit` can find it:
 
 ```rust
 let mut tx = connection.begin().await?;
@@ -927,17 +722,21 @@ tx.after_commit(|| async { Ok(()) }).await?;
 tx.commit().await?;
 ```
 
-Use `savepoint.scope(...)` similarly for global registrations belonging to a savepoint. Callbacks registered directly on a savepoint belong to it without a scope. Successful children wait for their outermost callback ancestor; rollback of any ancestor discards that branch, including already-released grandchildren. Successful sibling branches remain intact. Child callbacks run before their parent's, with FIFO order within each frame, matching Laravel Classic's sequential nesting behavior.
+Savepoints work the same way. Work registered in a savepoint waits for the outermost commit, and is discarded if that savepoint, or any transaction around it, rolls back. Callbacks run in the order they were registered, with a savepoint's callbacks before its parent's.
 
-Callbacks run after confirmed SQL commit and after releasing the writer lease and active routing guard. They keep the registering application context, but not its transaction context: a callback can reenter `db::after_commit`, start a new transaction or resolve services. Callbacks are owned, `Send` and `'static`; capture values rather than borrowing request or transaction state. The first callback error stops the drain and returns `AfterCommitError`; committed data remains committed. A callback panic also unwinds after commit. Cancellation after commit can skip remaining callbacks. Do not retry database work to recover deferred work.
+Callbacks run after the commit, once the connection has been released, so they may query the committed data or start new transactions. They must be `Send + 'static`, so capture owned values. The first callback error stops the rest and returns an `AfterCommitError`, but the data stays committed.
 
-`task::spawn`, `task::spawn_blocking` and explicitly captured `Context` scopes inherit the callback frame. Raw `tokio::spawn` does not. **Await transaction-dependent spawned work before returning from the transaction.** A released inherited frame forwards new registrations to its pending parent. After final commit, registrations run immediately; an aborted frame rejects them. A child transaction still pending when its parent finishes loses its callbacks; committing that child later reports `AfterCommitError` after its own SQL commit. An independent connection inside a callback scope is not a distributed transaction: its data may commit before the parent and cannot be undone by the parent's rollback.
+Work spawned with `task::spawn` or `task::spawn_blocking` belongs to the same transaction, but raw `tokio::spawn` tasks don't. Await any spawned work that registers callbacks before the transaction finishes.
 
-To hold an event's listeners until commit, mark the event type with [`#[after_commit]`](events.md#dispatching-events-after-commit), or individual listeners with `#[listener(after_commit)]`, instead of wrapping each dispatch in `after_commit`.
+To hold an event's listeners until commit, mark the event with [`#[after_commit]`](events.md#dispatching-events-after-commit), or individual listeners with `#[listener(after_commit)]`.
 
-After-commit callbacks are in-memory coordination, not durable delivery. Use a future transactional outbox/queue for reliable delivery across process failure.
+> [!NOTE]
+> After-commit callbacks live in memory. If the process exits before they run, they're lost.
 
-### After-rollback work
+<a name="after-rollback-work"></a>
+### After-Rollback Work
+
+Likewise, `db::after_rollback` registers work to run if the transaction rolls back:
 
 ```rust
 connection.transaction(|tx| Box::pin(async move {
@@ -950,26 +749,65 @@ connection.transaction(|tx| Box::pin(async move {
 })).await?;
 ```
 
-Global registration uses the same owned callback context as `after_commit`, and is a no-op without an active transaction. Direct `tx.after_rollback(callback)?` registration is synchronous. Awaited rollback drains deepest children first and FIFO within each frame. Savepoint release retains rollback callbacks until the callback ancestor finishes; partial rollback runs only that branch. Successful root commit discards them. Failed retry attempts await rollback callbacks; failed-attempt commit callbacks are discarded.
+Outside a transaction, it does nothing. You may also register synchronously with `tx.after_rollback(callback)?`. Callbacks run when a rollback is awaited, including for failed retry attempts, and a successful commit discards them. A failing callback returns an `AfterRollbackError`. Dropped or cancelled transactions, and commits whose outcome is unknown, discard rollback callbacks without running them.
 
-Known commit SQL failures roll back and drain rollback work before returning the error. Attempting to commit a known-aborted PostgreSQL scope also awaits rollback and its callbacks. A deferred rollback failure returns `AfterRollbackError`, distinct from the original SQL failure and never a reason to retry database work. Lost/unknown commit outcomes, dropped transactions and cancellation discard callbacks: async work cannot safely be awaited from Rust Drop. After-rollback is not a durable compensation mechanism or proof that a separately committed connection was undone.
+<a name="laziness-and-dynamic-connections"></a>
+## Laziness and Dynamic Connections
 
-### Live-driver regression tests
+Connections are lazy. Booting the application, registering connections and looking them up never open a database. The first query, acquisition or transaction does, and that's when configuration and connectivity errors surface. An unused database never stops `route:list` or other commands from running, unless your own boot code queries it.
 
-Opt-in tests exercise PostgreSQL commit failures, savepoint recovery and interrupted lifecycle acknowledgment, lost-connection policies, driver/session/literal behavior, MariaDB stored-procedure result groups and a real InnoDB deadlock. Set `OMEGA_TEST_POSTGRES_URL` and `OMEGA_TEST_MYSQL_URL` to **dedicated disposable databases**, then run:
+You may register connections at runtime, such as from a `booted` callback:
 
-```sh
-cargo test --all-features --test integration database -- --include-ignored
+```rust
+use laravel::{Application, db::DatabaseManager};
+use laravel::config::database::ConnectionConfig;
+
+Application::configure().booted(|app| {
+    app.resolve::<DatabaseManager>().add_connection(
+        "reporting",
+        ConnectionConfig::new("sqlite://storage/app/reporting.sqlite?mode=rwc"),
+    );
+});
 ```
 
-These tests create and replace `omega_*` tables, functions and procedures. Cancellation tests use a local protocol proxy and require a PostgreSQL endpoint accepting non-TLS TCP connections. Never point these tests at application or production databases. Ordinary database tests require no external server.
+Providers can do the same in `boot`, and requests and commands can use `db::manager().add_connection(...)` or inject `DatabaseManager`. For a one-off connection that doesn't need a name, use `manager.connect_for::<Sqlite>(ConnectionConfig::new(...))` and keep the handle to reuse its pools.
 
-## Native SQLx access
+The manager also manages connection lifecycles:
 
-`connection.pool().await?` returns a cheap clone of the writer `Pool<DB>`; `read_pool().await?` returns the pool selected by the current scope's read policy. Both remain physically lazy. Native queries use `&pool`, and `connection.acquire().await?` checks out a writer connection. Transactions expose their native physical connection through `&mut *transaction`.
+| Method | Effect |
+| --- | --- |
+| `add_connection(name, config)` | Replaces the definition for future lookups. Existing handles keep their old config and pools. |
+| `manager.disconnect(name)` / `connection.disconnect()` | Retires the pools. They reopen lazily on next use. |
+| `manager.reconnect(name)` | Refreshes the pools lazily, keeping the connection's identity. |
+| `manager.purge(name)` | Gives future lookups a fresh identity and pools. Existing handles stay valid. |
+| `manager.remove_connection(name)` | Removes the definition. Existing handles stay valid. |
+| `connection.close().await` | Closes the pools and waits for checked-out connections. |
+| `manager.shutdown().await` | Permanently closes every pool the manager opened. |
 
-Native access supports SQLx's `query_as`, streaming, `raw_sql` and backend-specific operations, but bypasses Omega's modification tracking, diagnostics, replay policy and acquisition failover. Call `set_record_modification_state(true)` after a native write when sticky routing is needed.
+These affect pools shared by the whole application, so don't use them for per-request cleanup. Don't await `close` while holding a transaction from the same connection, since it waits for you to release it. Pools are never evicted automatically, so retire pools you no longer need rather than creating unbounded one-off connections.
 
-Native queries also bypass transaction failure tracking. Propagate their errors out of the transaction helper; do not swallow native database errors and continue. SQL transaction-control statements, including through `query`, and native `Connection::begin` on `&mut *tx` bypass Omega's callback ownership: use Omega transactions/savepoints whenever after-commit behavior is required.
+The server closes database pools during [graceful shutdown](console.md#stopping-gracefully), after requests and background work finish, and console commands close them when they end. If you run your own server or runtime, call `manager.shutdown()` after draining your work.
 
-Compile-time query macros are not required; applications choosing them must enable SQLx's macros feature and manage their schema/offline metadata themselves. Migration execution is not yet integrated. Application-owned pools participate in framework shutdown as described above; independently created SQLx pools remain your responsibility.
+<a name="scoped-default-connections"></a>
+### Scoped Default Connections
+
+`manager.set_default_connection(name)` changes the default for the whole application. For per-request choices such as tenancy, use a named connection or a scoped override instead:
+
+```rust
+db::using_connection("tenant_42", async {
+    let tenant = db::connection_for::<Sqlite>()?;
+    tenant.query("SELECT 1").select().await?;
+    Ok::<_, laravel::Error>(())
+}).await?;
+```
+
+Overrides nest and are restored automatically, even on cancellation or panic. Tasks spawned through the framework inherit them, but raw Tokio tasks don't. `manager.using_connection(name, future)` works outside application context too. For introspection, the manager offers `default_connection`, `connection_names`, `configuration(name)`, `supported_drivers` and `available_drivers`.
+
+<a name="native-sqlx-access"></a>
+## Native SQLx Access
+
+When you need something Omega doesn't wrap, such as `query_as`, `raw_sql` or backend-specific features, drop down to SQLx. `connection.pool().await?` returns the writer pool, `read_pool().await?` returns the pool the current scope would read from, and `connection.acquire().await?` checks out a writer connection. A transaction exposes its connection through `&mut *transaction`.
+
+Native queries bypass Omega's modification tracking, diagnostics, retries and host failover. Call `set_record_modification_state(true)` after a native write if you rely on sticky reads. Inside a transaction, propagate native errors rather than catching them and continuing, and use Omega's transactions and savepoints rather than SQL `BEGIN` statements when you need after-commit callbacks.
+
+SQLx's compile-time query macros aren't required. If you choose them, enable SQLx's `macros` feature and manage your schema and offline metadata yourself. Migrations aren't integrated yet.

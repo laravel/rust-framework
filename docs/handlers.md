@@ -10,7 +10,7 @@
 <a name="introduction"></a>
 ## Introduction
 
-A handler is an async function that handles a request. Keep short handlers in your route files, or group related ones in a module such as `users`. The skeleton puts these modules in `src/http/handlers`.
+Instead of defining all of your request handling logic as closures in your route files, you may wish to organize it into handlers. A handler is simply an async function that handles a request, and related handlers group naturally into a module, such as `users`. The application skeleton keeps these modules in `src/http/handlers`.
 
 <a name="writing-handlers"></a>
 ## Writing Handlers
@@ -18,7 +18,7 @@ A handler is an async function that handles a request. Keep short handlers in yo
 <a name="basic-handlers"></a>
 ### Basic Handlers
 
-Here is a module with handlers for listing, showing and creating users:
+Let's take a look at a module with handlers for listing, showing and creating users:
 
 ```rust
 // src/http/handlers/users.rs
@@ -52,7 +52,7 @@ pub mod welcome;
 <a name="handlers-and-routes"></a>
 ### Handlers and Routes
 
-Point a route at a handler by its path:
+Once you've written a handler, point a route at it by its path:
 
 ```rust
 use crate::http::handlers::users;
@@ -64,27 +64,28 @@ pub fn routes(route: &mut Router) {
 }
 ```
 
-When an incoming request matches the route's URI, the handler is called with the arguments it asks for. And since [routes are identified by their handlers](routing.md#routes-are-identified-by-their-handlers), `users::show` is also how you link to that route: `laravel::url::route(users::show, user.id)`.
+When an incoming request matches the route's URI, the handler is called with the arguments it asks for. Since [routes are identified by their handlers](routing.md#routes-are-identified-by-their-handlers), `users::show` is also how you link to that route: `laravel::url::route(users::show, user.id)`.
 
 <a name="handler-arguments"></a>
 ## Handler Arguments
 
-A handler asks for what it needs through its arguments, which are extractors. Laravel Omega's most common ones are:
+A handler asks for what it needs through its arguments, which are extractors. These are the ones you'll use most:
 
 | Argument | What it is |
 | --- | --- |
 | `Request` | The [request](requests.md), with its input and its [session](session.md). It reads the body, so it must be the last argument. |
+| `Valid<T>` | Input [validated](validation.md) into `T`. It reads the body too, so it must be the last argument. |
 | `Inject<T>` | A [service](container.md) from the container. |
 | `Section<T>` | A [config section](configuration.md#your-own-config-sections) of your own. |
 | `Inertia` | [Inertia](inertia.md), to render pages. |
 | `Params<T>` | The [route parameters](routing.md#route-parameters). |
 | `Json<T>` | A JSON body, deserialized into `T`. |
 
-Any Axum extractor works, too, and so does any type of your own that implements Axum's `FromRequestParts` or `FromRequest`.
+Any Axum extractor works too, as does any type of your own that implements Axum's `FromRequestParts` or `FromRequest`.
 
 <a name="coming-from-controllers"></a>
 ## Coming From Controllers
 
-If you're coming from PHP Laravel, a module of handlers is your controller, and each handler is one of its actions. Rust doesn't need a class for them: a module groups handlers just as well, and a handler asks for its dependencies directly, rather than through a constructor. That's why Laravel Omega calls them by what they are: handlers, as Axum, Laravel Omega's foundation, does too.
+If you're coming from PHP Laravel, a module of handlers is your controller, and each handler is one of its actions. Rust doesn't need a class for this. A module groups handlers just as well, and each handler asks for its dependencies directly instead of through a constructor. Laravel Omega calls them handlers, as Axum does.
 
-A module is only for grouping. If you'd like a single handler in a file of its own, as with PHP Laravel's invokable controllers, that's a module with one function, and nothing more is needed.
+Need the equivalent of an invokable controller? Just put a single handler in a module of its own.

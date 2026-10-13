@@ -21,9 +21,9 @@
 <a name="introduction"></a>
 ## Introduction
 
-If you've built applications with PHP Laravel, you already know most of Laravel Omega. Service providers, the service container, middleware, sessions, flash data, `abort(404)`, `once`, HTTP tests that read like sentences: they're all here, under names you'll recognize, in the places you'd look for them.
+If you've built applications with PHP Laravel, you already know most of Laravel Omega. Service providers, the service container, middleware, sessions, flash data, `abort(404)`, `once` and HTTP tests that read like sentences are all here, under names you'll recognize.
 
-What's different is the language, and Rust changes a few things about how a framework feels. This page walks you through those differences, translates the PHP Laravel you know into Laravel Omega, and shows a few familiar pieces of code side by side. It isn't a Rust tutorial (for that, [The Rust Programming Language](https://doc.rust-lang.org/book/) is wonderful), but it covers the Rust you'll meet on your first day.
+What's different is the language, and Rust changes how a few things feel. This page walks you through those changes, translates the PHP Laravel you know, and shows some familiar code side by side. It isn't a Rust tutorial ([The Rust Programming Language](https://doc.rust-lang.org/book/) is wonderful for that), but it covers the Rust you'll meet on your first day.
 
 <a name="the-big-ideas"></a>
 ## The Big Ideas
@@ -31,10 +31,10 @@ What's different is the language, and Rust changes a few things about how a fram
 <a name="the-compiler-is-your-first-test"></a>
 ### The Compiler Is Your First Test
 
-In PHP, many mistakes wait for the line of code to run: a typo in a config key, a route name that no longer exists, a service you forgot to bind. Rust checks your program before it runs, and Laravel Omega leans into that by replacing strings with types wherever it can:
+In PHP, many mistakes wait until a line of code runs: a typo in a config key, a route name that no longer exists, a service you forgot to bind. Rust checks your program before it runs, and Laravel Omega makes the most of that by using types instead of strings wherever it can:
 
 - **Config values are fields**, not dot-notation strings. `config('app.nmae')` quietly returns `null`; `config.app.nmae` doesn't compile.
-- **Routes are identified by their handlers**, not names. `route('users.show', $user)` becomes `laravel::url::route(users::show, user.id)`, and if you rename `users::show`, every link to it fails to compile instead of failing in production. Templates name the handler's path: `{{ route("users::show", user) }}`.
+- **Routes are identified by their handlers**, not names. `route('users.show', $user)` becomes `laravel::url::route(users::show, user.id)`, so renaming `users::show` breaks the build instead of your links. Templates use the handler's path: `{{ route("users::show", user) }}`.
 - **Services are found by type.** `Inject<Stripe>` gives you exactly a `Stripe`, never "whatever was bound to that key".
 - **Middleware parameters are fields.** `'role:editor'` becomes `EnsureUserHasRole::new(Role::Editor)`, and a typo in the role is a compile error.
 
@@ -43,7 +43,7 @@ You'll spend a little more time getting your code to compile, and a lot less tim
 <a name="errors-are-values"></a>
 ### Errors Are Values
 
-PHP throws exceptions; Rust returns errors. A function that can fail returns a `Result`, which is either `Ok(value)` or `Err(error)`, and the `?` operator returns the error to the caller for you, much like letting an exception bubble up:
+PHP throws exceptions, while Rust returns errors. A function that can fail returns a `Result`, which is either `Ok(value)` or `Err(error)`. The `?` operator passes an error up to the caller, much like letting an exception bubble up:
 
 ```php
 public function show(int $id)
@@ -62,52 +62,50 @@ pub async fn show(inertia: Inertia, users: Inject<Users>, Params(id): Params<u64
 }
 ```
 
-The `?` marks places where an error is returned to the caller. You can also handle errors locally with `match` or other `Result` methods. And there's no `null` either. A value that might be missing is an `Option`, either `Some(value)` or `None`, and Rust makes you decide what to do about `None` before you can use the value.
+You can also handle errors on the spot with `match` or `Result`'s methods. There's no `null` either. A value that might be missing is an `Option`, either `Some(value)` or `None`, and Rust makes you decide what to do about `None` before you use the value.
 
 <a name="everything-is-async"></a>
 ### Everything Is Async
 
-A PHP request runs from top to bottom, blocking while it waits on the database. A Laravel Omega application serves many requests at once on a handful of threads, so anything that waits (a query, an HTTP call, reading a request's body) is `async`, and you `.await` it:
+A PHP request runs from top to bottom, blocking while it waits on the database. A Laravel Omega application serves many requests at once on a handful of threads, so anything that waits, such as a query, an HTTP call or reading a request's body, is `async`, and you `.await` it:
 
 ```rust
 let user = users.find(id).await?;
 ```
 
-The good news is that `.await` reads like ordinary sequential code, and it marks exactly where your code might wait. Your handlers are `async fn`s, and that's most of what you need to know to begin.
+The good news is that `.await` reads like ordinary sequential code. Your handlers are `async fn`s, and that's most of what you need to know to begin.
 
 <a name="nothing-is-discovered-everything-is-declared"></a>
 ### Modules and Dependencies Are Explicit
 
-PHP Laravel finds things for you: package discovery, reflection-based dependency injection, controllers resolved from strings. Rust has no runtime reflection, so in Laravel Omega things are declared instead:
+PHP Laravel finds things for you through package discovery, reflection-based dependency injection and controllers resolved from strings. Rust has no runtime reflection, so in Laravel Omega you declare things instead:
 
-- Your **modules** are declared, with `mod users;`, much like Composer's autoloader needing to know where a namespace lives.
+- Your **modules** are declared with `mod users;`, much like telling Composer's autoloader where a namespace lives.
 - Your **packages' service providers** are listed in `src/app.rs`.
-- **Dependencies** are asked for explicitly: a handler names the services it needs as its arguments, rather than having them injected into a constructor.
+- **Dependencies** are handler arguments, rather than being injected into a constructor.
 
-It's a little more typing, and it makes dependencies visible where they are used.
-
-Event listeners are discovered automatically when a compiled function in the `app` crate has `#[listener]`. Package listeners and applications with other library names opt into discovery explicitly. See [Events](events.md#discovering-tagged-listeners).
+It's a little more typing, and it keeps dependencies visible where they're used. The exception is event listeners: functions marked `#[listener]` in your `app` crate are [discovered automatically](events.md#discovering-tagged-listeners), while packages opt in explicitly.
 
 <a name="your-application-has-no-service-providers"></a>
 ### Your Application Has No Service Providers
 
-Laravel 11 moved most of an application's setup into `bootstrap/app.php`, but kept `AppServiceProvider` for services. Laravel Omega uses `src/app.rs` for its services too, so a new application needs no providers of its own.
+Laravel 11 moved most of an application's setup into `bootstrap/app.php`, but kept `AppServiceProvider` for services. Laravel Omega registers services in `src/app.rs` too, so a new application needs no providers of its own.
 
-Providers have three hooks: `config`, `register` and `boot`. In `register`, the registrar exposes services and mutable subsystem builders such as `app.routing()` and `app.views()`. Applications use `with_services`, `with_routing`, `with_views` and the other builder callbacks instead. Provider config defaults precede application config overrides; all provider registrations precede application registration callbacks. Application `booted` callbacks run once every provider has booted, just like PHP Laravel's. See [Your Application's Services](#your-applications-services) for both side by side.
+Providers have three hooks: `config`, `register` and `boot`. In `register`, the registrar gives a provider services and builders such as `app.routing()` and `app.views()`. Your application uses `with_services`, `with_routing`, `with_views` and the other builder callbacks instead. These always run after every package's provider, so your config overrides the packages' defaults, and your `booted` callbacks run once every provider has booted, just like PHP Laravel's. See [Your Application's Services](#your-applications-services) for an example.
 
-Service providers are still how packages plug in. When a part of your application grows large, you may give it a provider of its own, such as a `BillingServiceProvider`, by grouping its setup in `register` and using the registrar's builders. See [Service Providers](providers.md#your-application-doesnt-need-one).
+Service providers are still how packages plug in. When part of your application grows large, you may give it a provider of its own, such as a `BillingServiceProvider`, by moving its setup into `register` and using the registrar's builders. See [Service Providers](providers.md#your-application-doesnt-need-one).
 
 <a name="mistakes-stop-the-application-from-starting"></a>
 ### Mistakes Stop the Application From Starting
 
-PHP Laravel checks most things lazily, on the request that needs them. Laravel Omega checks as much as it can when the application starts, and refuses to start if something's wrong, listing every problem at once:
+PHP Laravel checks most things lazily, on the request that needs them. Laravel Omega checks as much as it can at startup, and refuses to start if something's wrong:
 
 - an invalid environment variable, such as `APP_DEBUG=maybe`;
 - two routes for the same method and URI;
-- a service that depends on a service nobody registered, or on itself;
-- an encryption key of the wrong length.
+- a session driver or cache store that isn't registered;
+- a service that depends on a service nobody registered, or on itself.
 
-Since your tests create the application too, your test suite catches all of these before your users ever could.
+Since your tests create the application too, your test suite catches these before your users ever could.
 
 <a name="a-little-rust-for-php-developers"></a>
 ## A Little Rust for PHP Developers
@@ -126,7 +124,7 @@ Since your tests create the application too, your test suite catches all of thes
 | Composer | Cargo | `composer require` is `cargo add`, and `composer.json` is `Cargo.toml`. |
 | `php artisan` | `cargo run --` | Your application's binary is its [console](console.md). |
 
-A word on **ownership**, the concept that's newest to most PHP developers: every value in Rust has one owner, and other code can *borrow* it (`&value`) without taking it. You'll mostly see this as `&` in function arguments, and as the occasional `.clone()` when two places each need their own copy. The compiler will tell you when you need either, and its suggestions are usually right.
+A word on **ownership**, the concept that's newest to most PHP developers. Every value in Rust has one owner, and other code can *borrow* it (`&value`) without taking it. You'll mostly see this as `&` in function arguments, and the occasional `.clone()` when two places each need their own copy. The compiler will tell you when you need either, and its suggestions are usually right.
 
 <a name="side-by-side"></a>
 ## Side by Side
@@ -163,7 +161,7 @@ pub async fn store(users: Inject<Users>, request: Request) -> laravel::Result<Re
 }
 ```
 
-A controller becomes a module of [handlers](handlers.md), functions rather than a class, and each handler asks for what it needs as arguments. Input that doesn't match `NewUser` is rejected with a `422`. This checks the input's shape, not business rules: the Rust example doesn't yet check whether `email` is a valid address. Use [`Valid<T>`](validation.md) to add declared rules and automatic form redirects; declare `#[validate(required, email)]` on the email field.
+A controller becomes a module of [handlers](handlers.md), plain functions that ask for what they need as arguments. Input that doesn't match `NewUser` is rejected with a `422`, but `parse` only checks the input's shape, not whether `email` is a valid address. For rules like that, and PHP Laravel's automatic form redirects, extract [`Valid<T>`](validation.md) and declare `#[validate(required, email)]` on the field.
 
 <a name="a-middleware"></a>
 ### A Middleware
@@ -225,7 +223,7 @@ Application::configure()
     })
 ```
 
-Laravel Omega applications have no `AppServiceProvider`: `src/app.rs` registers and boots its services directly, after every package's provider. The phases are enforced by types: `with_services` can't use services, because nothing has been built yet, and `booted` gets shared handles to every service for validation and initialization. Configure services in their factories. Packages, and larger applications that want to group things, still write [service providers](providers.md), with the same two hooks as `register` and `boot`.
+Instead of an `AppServiceProvider`, `src/app.rs` registers and boots your services directly, after every package's provider. The types keep the phases straight: `with_services` can't resolve services, since nothing has been built yet, while `booted` gets shared handles to every service for validation and initialization. Configure services in their factories. Packages, and larger applications that want to group things, still write [service providers](providers.md), with `register` and `boot` hooks.
 
 <a name="a-test"></a>
 ### A Test
@@ -369,26 +367,26 @@ See [HTTP Tests](testing.md).
 <a name="behavior-that-differs"></a>
 ## Behavior That Differs
 
-Laravel Omega isn't a copy of PHP Laravel: it aims to feel like it, with the same ideas and the behavior you rely on, while making the most of Rust. The differences below help you decide what to adjust when moving an application. Some differences are improvements Rust makes possible, some are Rust's own way of doing things, and some are things that haven't been built yet.
+Laravel Omega aims to feel like PHP Laravel, not to copy it. Some differences are improvements Rust makes possible, some are Rust's way of doing things, and some are features that haven't been built yet. Here's what to watch for when moving an application over.
 
 <a name="differs-configuration"></a>
 ### Configuration and the Environment
 
 | PHP Laravel | Laravel Omega |
 | --- | --- |
-| The default session driver is `database` | `cookie`; a database session driver is not yet implemented |
+| The default session driver is `database` | `cookie`, since there's no database session driver yet |
 | The in-memory session and cache drivers are named `array` | They're named `memory`: `SESSION_DRIVER=memory` and `CACHE_STORE=memory` |
 | Database connections use individual `DB_HOST`, `DB_DATABASE` and credential settings, or `DB_URL` | Each named connection has a SQLx URL or SQLx's typed options; `DB_CONNECTION` and `DATABASE_URL`, not `DB_URL`, configure the default |
-| Connection lookup and query results are dynamically typed | Driver-neutral lookup and primitive decoding by default; typed SQLx access remains available through `connection_for` or `typed` |
+| Connection lookup and query results are dynamically typed | Lookup is driver-neutral and decodes primitive values by default; typed SQLx access is available through `connection_for` or `typed` |
 | Logs go to `storage/logs/laravel.log` at `debug` | Logs go to standard error at `info`; `LOG_CHANNEL` lists channels, such as `daily,stderr`, rather than naming a `stack` |
 | Daily files are named `laravel-2026-10-05.log` | `laravel.2026-10-05.log` |
 | A log file that can't be written fails the request that logs | It stops every command, including `serve`, from starting |
 | `yes`, `on`, `no` and `off` are just strings | They're booleans, as are `1` and `0` |
-| `.env` replaces only `${NAME}`; a `$` is otherwise kept | `.env` also replaces `$NAME`, in unquoted and double-quoted values: single-quote a value with a `$`, such as a password |
+| `.env` replaces only `${NAME}`; a `$` is otherwise kept | `.env` also replaces `$NAME` in unquoted and double-quoted values, so single-quote a value containing `$`, such as a password |
 | `APP_NAME=` is an empty string | An empty value is no value, so the default applies |
-| `.env.testing` is read when `APP_ENV=testing`, and `--env` picks another | Startup reads `.env` in the working directory; the skeleton's test factory supplies an independent environment |
-| A broken setting fails when it's used | A broken setting or route stops the application, and every command, from starting, including `key:generate`; a missing or invalid `APP_KEY` only fails what needs encryption |
-| The session cookie is named `Str::slug(APP_NAME)` and `-session`, as `laravel-session` | The app's name as `slug_with("_")`, without letters outside ASCII, and `_session`, as `laravel_session` |
+| `.env.testing` is read when `APP_ENV=testing`, and `--env` picks another | Only `.env` in the working directory is read at startup; the skeleton's tests build their own environment |
+| A broken setting fails when it's used | A broken setting or route stops the application, and every command, from starting, including `key:generate`. A missing or invalid `APP_KEY` only fails what needs encryption |
+| The session cookie is named `Str::slug(APP_NAME)` and `-session`, as `laravel-session` | It's the app's name as `slug_with("_")`, without letters outside ASCII, and `_session`, as `laravel_session` |
 | Cookies are `Secure` when the request is HTTPS, unless `SESSION_SECURE_COOKIE` says | When `APP_URL` is `https://`, unless `SESSION_SECURE_COOKIE` says |
 | CORS also covers `sanctum/csrf-cookie`, sends `Max-Age: 0`, and answers preflights with `204` | `api/*` only, no `Max-Age`, and `200` |
 | CORS origin patterns match anywhere in the origin, unless they say otherwise | They match the whole origin |
@@ -397,26 +395,26 @@ Laravel Omega isn't a copy of PHP Laravel: it aims to feel like it, with the sam
 <a name="differs-database"></a>
 ### Database Connections
 
-Read/write operation routing, sticky reads, zero-row update behavior and sticky state after rollback follow Laravel Classic. The [database guide](database.md) explains the API. These differences adapt connection ownership to an async, pooled server:
+Read/write routing, sticky reads, zero-row updates and sticky state after a rollback work as they do in Laravel Classic, and the [database guide](database.md) explains the API. These differences adapt connections to an async, pooled server:
 
 | PHP Laravel | Laravel Omega |
 | --- | --- |
-| Sticky and forced-write flags live on a mutable connection object | Flags are scoped to one request, command or application scope, keyed by logical connection identity; shared pools never leak them between requests |
-| Queries through a connection automatically join its active transaction | Participating queries explicitly borrow `Transaction`; independent pool queries never join it, though reads route to the writer while a transaction is active in their scope |
-| `statement` marks modified after PDO preparation/binding, before execution | SQLx combines server preparation and execution; Omega marks after acquisition/value encoding, before that combined operation, so a server preparation failure can conservatively enable sticky reads too |
-| Lost-connection handling may replay a query, including a write | Acquisition can fail over; `.retry_on_lost_connection()` explicitly permits one replay of an idempotent non-streaming query outside transactions. Root begin can reconnect once; ambiguous commits never replay |
-| `purge` disconnects the cached connection object | Purge gives future lookups a new identity; already held handles and transactions stay usable. Disconnect/reconnect retire pools on the existing identity without canceling checked-out transactions |
-| A cached PDO holds one successful read/write host | A writer pool group caches its working host; reader host selection is cached per scope. Capacity and acquisition timeout apply per host pool |
-| `name::read` aliases can also send writes and transactions to a replica | Names are literal; use explicit query writer overrides or native pool access. Omega's normal writes and transactions always use the writer |
-| Inner commit only decrements logical transaction depth | Inner commit releases the SQLx savepoint; only outer commit makes data durable |
-| The transaction helper accepts an ordinary synchronous callback | The async callback returns `Box::pin(async move { ... })`, pinning its future while borrowing the transaction across awaits |
-| `DB::transaction($callback, attempts: 3)` retries the synchronous callback | `transaction_with_attempts(3, callback)` creates a new async future per attempt; concurrency errors use driver codes rather than message matching, with retries only at the outermost callback scope |
-| After-commit registration targets the manager's last pending transaction | `db::after_commit` targets a task-local, transaction-owned callback frame; concurrent branches never borrow another branch's ownership. Manual transactions use `tx.scope` or direct `tx.after_commit` registration |
-| Callback exceptions propagate after commit | Deferred failures return a distinct `AfterCommitError`; data is already committed and the database transaction is never retried |
-| PDO connection state follows transaction depth | Omega retains the physical pool lease and uses SQLx's transaction manager; an InnoDB deadlock invalidates all savepoints and discards that lease instead of masking the deadlock with stale savepoint cleanup errors |
-| Connector policy applies Laravel session defaults | Native SQLx builders and ordered `initialize` SQL expose session policy on every new physical connection; SQLx defaults remain unless explicitly configured |
-| Connections retain query logs and cumulative duration with threshold handlers | Listeners expose individual query metadata/timing; history and aggregation belong to application tooling. Bindings redact values unless explicitly disclosed with `bind_visible` |
-| Rollback callbacks run synchronously during rollback | Async `after_rollback` callbacks run on awaited rollback, including failed retry attempts; drop/cancellation/unknown commit outcomes discard them. Callback failures return `AfterRollbackError` |
+| Sticky and forced-write flags live on a mutable connection object | They're scoped to one request, command or application scope, per logical connection, so shared pools never leak them between requests |
+| Queries through a connection join its active transaction automatically | A query joins a transaction by borrowing its `Transaction`; other pool queries never do, though their reads go to the writer while a transaction is active in their scope |
+| `statement` marks the connection modified after PDO prepares and binds, before execution | SQLx prepares and executes in one step, so Omega marks it after acquiring the connection and encoding values; a server preparation failure can enable sticky reads too |
+| Lost-connection handling may replay a query, including a write | Acquiring a connection can fail over, and `.retry_on_lost_connection()` allows one replay of an idempotent, non-streaming query outside transactions. Beginning a root transaction can reconnect once; an ambiguous commit is never replayed |
+| `purge` disconnects the cached connection object | `purge` gives future lookups a new identity, while handles and transactions already held stay usable. Disconnecting and reconnecting retire the identity's pools without canceling checked-out transactions |
+| A cached PDO holds one successful read/write host | A writer pool group caches its working host, and the reader host is chosen once per scope. Capacity and acquisition timeout apply to each host's pool |
+| `name::read` aliases can also send writes and transactions to a replica | Names are literal: use a query's explicit writer override or native pool access. Normal writes and transactions always use the writer |
+| An inner commit only decrements the transaction depth | An inner commit releases its SQLx savepoint; only the outer commit makes data durable |
+| The transaction helper takes an ordinary synchronous callback | The async callback returns `Box::pin(async move { ... })`, so it can borrow the transaction across awaits |
+| `DB::transaction($callback, attempts: 3)` retries the synchronous callback | `transaction_with_attempts(3, callback)` builds a new future for each attempt, retrying only the outermost callback, and recognizes concurrency errors by driver code rather than by message |
+| After-commit callbacks attach to the manager's last pending transaction | `db::after_commit` attaches to the current task's transaction, so concurrent branches never take each other's callbacks. Manual transactions use `tx.scope` or `tx.after_commit` |
+| Callback exceptions propagate after commit | A failing callback returns an `AfterCommitError`; the data is already committed and the transaction is never retried |
+| PDO connection state follows transaction depth | Omega holds the physical connection and uses SQLx's transaction manager. An InnoDB deadlock invalidates every savepoint, so the connection is discarded and the deadlock is returned, rather than masked by savepoint cleanup errors |
+| Connectors apply Laravel's session defaults | SQLx's defaults stand unless you configure them, with native SQLx builders and ordered `initialize` SQL run on each new physical connection |
+| Connections keep query logs and a cumulative duration, with threshold handlers | Listeners see each query's metadata and timing; history and totals are up to your tooling. Bindings are redacted unless disclosed with `bind_visible` |
+| Rollback callbacks run synchronously during rollback | Async `after_rollback` callbacks run when a rollback is awaited, including for failed retry attempts; dropping or canceling a transaction, or an unknown commit outcome, discards them. A failure returns an `AfterRollbackError` |
 
 <a name="differs-cache"></a>
 ### Cache
@@ -427,21 +425,21 @@ The [cache](cache.md) keeps Laravel Classic's named stores, `CACHE_STORE`, `CACH
 | --- | --- |
 | The default store is `database` | `memory`, which needs no table; the database cache table has no migration yet, so create it from the [schema](cache.md#the-database-cache-table) |
 | The `array` driver keeps values in a PHP array for one request, unserialized by default | The `memory` driver keeps them as JSON for as long as the application runs, so it caches across requests within one process |
-| Values are PHP-serialized | Values are JSON, with Serde; reading a value as another type is an error rather than a miss |
+| Values are PHP-serialized | Values are JSON, with Serde; reading a value as another type is an error, not a miss |
 | `null` means a miss, so `remember` runs again for a `null` result | `None` is cached like any other value |
 | TTLs are seconds, a `DateTime` or `null` for forever, and `forever` and `rememberForever` store values without one | Every value has a lifetime, a span like `5.minutes()` or a `Duration`; there's no `forever` or `remember_forever`, so give long-lived values a long lifetime |
 | Incrementing a missing key creates it, without an expiry, in some stores, and fails in others | `increment` never creates a key, in any store; `increment_or_add(key, by, lifetime)` creates it with a lifetime |
 | Expired database cache rows that are never read again stay in the table; only expired locks are cleaned up, by a lottery | The `database` store prunes expired values and locks in the background, once an hour across all servers; `cache:prune` does it on demand |
 | The database store's counters lock the row in a transaction | Counters compare-and-swap without a transaction, so they never hold a row lock |
-| `Cache::lock('foo')` with no seconds holds the lock until it's released | A lock's `Duration` is required, and zero is an error |
+| `Cache::lock('foo')` with no seconds holds the lock until it's released | A lock's lifetime is required, and zero is an error |
 | `$lock->get()`, and `$lock->get($callback)` | `lock.acquire()`, and `lock.get(callback)`, which returns `None` when the lock is held |
 | `$lock->block(5, $callback)` | `lock.block(wait).get(callback)`; await `lock.block(wait)` alone to take the lock |
 | An uncaught `LockTimeoutException` is a reported `500` | An uncaught `LockTimeout` is an unreported `423 Locked`, with a message for the user |
-| The database store lets a lock's owner acquire it again | No store does: a held lock is extended with `refresh` |
-| `Cache::flexible` defers its refresh until after the response | It runs on a background task right away, without delaying the response; outside the application it runs before returning |
+| The database store lets a lock's owner acquire it again | No store does; extend a held lock with `refresh` |
+| `Cache::flexible` defers its refresh until after the response | The refresh starts on a background task right away, without delaying the response; outside the application, it finishes before returning |
 | `Cache::many(['a', 'b'])` returns values keyed by key | `cache::many(["a", "b"])` returns them in the keys' order |
 | Events come in pairs, `RetrievingKey` before `CacheHit` and `WritingKey` before `KeyWritten`, with `KeyWriteFailed` and `KeyForgetFailed` for failures | `CacheHit`, `CacheMissed`, `KeyWritten`, `KeyForgotten` and `CacheFlushed` carry the operation's `duration` instead; a failed operation returns its error |
-| `Cache::extend('mongo', fn ($app, $config) => ...)` with an array of settings | `app.cache().extend("mongo", \|app, definition\| async { .. })`, registered like session drivers; a store's own settings are the driver's type, read with `definition.settings::<T>()`; factories run at boot |
+| `Cache::extend('mongo', fn ($app, $config) => ...)` with an array of settings | `app.cache().extend("mongo", \|app, definition\| async { .. })`, registered like session drivers. A store's own settings are the driver's type, read with `definition.settings::<T>()`, and factories run at boot |
 | `Cache::memo()` forgets a value written through the memoized repository, but not one written through `Cache::put` | Any write to the store forgets the memoized value, so a request always reads its own writes |
 | A `failover` store whose stores aren't defined fails on first use | Unknown stores, and failover stores that lead back to themselves, stop the application from starting |
 | Tags, `funnel`, `withoutOverlapping`, and file, Redis, Memcached and DynamoDB stores | Not yet implemented |
@@ -453,14 +451,14 @@ The [cache](cache.md) keeps Laravel Classic's named stores, `CACHE_STORE`, `CACH
 | --- | --- |
 | The fallback route answers `GET` requests only | It answers every method |
 | Routes match in registration order, so an earlier `/users/{user}` hides `/users/create` | The most specific route matches, whatever the order: static segments beat parameters, and domain routes beat routes on any host |
-| `where` constraints restrict route matching | Not yet; a parameter that does not parse into its `Params` type is a `404` |
+| `where` constraints restrict route matching | Not yet; a parameter that doesn't parse into its `Params` type is a `404` |
 | `route()` can be relative | URLs from `route()` are always absolute |
-| Positional parameters without a placeholder are added to the query string | They're an error, since the link would be wrong; query parameters are passed by name |
+| Positional parameters without a placeholder are added to the query string | They're an error, since the link would be wrong; pass query parameters by name |
 | Query strings encode spaces as `%20`; parameters keep `/` and `@` | Spaces are `+`; `/` and `@` in a parameter are encoded |
 | Signed URLs can be relative, and their parameters are sorted | They're absolute, in the order given; links PHP Laravel signs absolutely validate here, and the other way around |
 | Optional route parameters can have defaults on handler arguments | Trailing whole segments are optional; handlers use `Option` fields or `Params<Option<T>>` and choose defaults in Rust |
 | Domain placeholders can appear within a host label | Domain parameters capture whole labels; the host pattern has no scheme or port |
-| URL parameter defaults can be set for the request | Domain parameters must be supplied explicitly when generating a URL |
+| URL parameter defaults can be set for the request | Domain parameters must be given explicitly when generating a URL |
 | Every signature failure says "Invalid signature." | An expired link says "This link has expired." |
 
 <a name="differs-requests"></a>
@@ -481,7 +479,7 @@ The [cache](cache.md) keeps Laravel Classic's named stores, `CACHE_STORE`, `CACH
 | PHP Laravel | Laravel Omega |
 | --- | --- |
 | A returned string is `text/html` | It's `text/plain`; return `Html` for markup |
-| Time and body size are limited by `php.ini`, as `post_max_size` and `upload_max_filesize` | Every route has a 30 second timeout (`503`), and a `413` for a body over its `LimitBody`, 2 MB, or a multipart form over its `LimitUploads`, 16 MB, each configurable per route |
+| Time and body size are limited by `php.ini`, as `post_max_size` and `upload_max_filesize` | Every route has a 30 second timeout (`503`). A body over its `LimitBody`, 2 MB, or a multipart form over its `LimitUploads`, 16 MB, is a `413`. Each is configurable per route |
 | HTTP exceptions are never reported, even `abort(500)`; other exceptions always are | Server statuses are reported and others, such as client statuses, aren't, whatever the error's type |
 | `Context` values are a log record's `extra` | They're a JSON line's `context`, and follow the message's fields in text |
 | `Context` has stacks, counters, `remember` and `scope`, and travels with queued jobs | It has `add`, `get`, `has`, `forget`, `all` and hidden twins, for the request or scope; there are no queues yet |
@@ -496,7 +494,7 @@ The [cache](cache.md) keeps Laravel Classic's named stores, `CACHE_STORE`, `CACH
 
 | PHP Laravel | Laravel Omega |
 | --- | --- |
-| Cookies can be queued independently of the returned response | Attach cookies directly with `with_cookie` or `without_cookie`; discarded responses do not send cookies. Outside `web`, cookies are unencrypted |
+| Cookies can be queued independently of the returned response | Attach cookies to the response with `with_cookie` or `without_cookie`; a discarded response sends none. Outside `web`, cookies are unencrypted |
 | CSRF protection is off in tests | It's on: the test client sends requests as the same site, so they pass |
 | `invalidate()` leaves the session without a CSRF token until `regenerateToken()` | It generates a new one |
 | The `cookie` driver keeps the session ID in the session cookie and the data in a second cookie, named by the ID | The session cookie holds both, so cookie sessions can't be shared with a PHP Laravel application; other drivers' session cookies can |
@@ -517,32 +515,32 @@ The [cache](cache.md) keeps Laravel Classic's named stores, `CACHE_STORE`, `CACH
 
 | Laravel Classic | Laravel Omega |
 | --- | --- |
-| `nullable` is declared in the rules | The derive infers nullable input from `Option<T>`; manual rules use `.nullable("field")` |
-| `min` and `max` measure strings, numbers, arrays and files | `min_length` and `max_length` measure string characters; `min_items` and `max_items` count collection entries; `min_value`, `max_value` and `between` compare numeric values |
-| `decimal` counts places after converting numeric input to PHP text | `decimal` counts the submitted numeric string or the original JSON number representation, including trailing zeroes. JSON `12.00` passes `decimal(2)` here. `multiple_of` uses exact decimal digits within Omega's finite numeric domain; zero or nonfinite divisors fail |
-| `gt`, `gte`, `lt` and `lte` compare numbers, string lengths, collection counts or file sizes, and can accept literal numeric bounds | These rules compare submitted numeric values against another input field, relative to the declaring object. Missing, null or nonnumeric references fail; messages use the reference's label when it is invalid or absent. Literal bounds use `min_value`, `max_value` or `between` |
-| `date` accepts multiple formats; before/after rules also accept date-time values, literal bounds and relative expressions | `date` requires a real `YYYY-MM-DD` calendar date with a year from `0001` through `9999`. `datetime` requires an RFC 3339 timestamp with an explicit offset, rejecting leap seconds and fractions longer than nine digits. Before/after rules compare scoped field references of the same kind; timestamps compare instants with nanosecond precision. Missing, null or malformed references fail. Typed values use `laravel::time::civil::Date` and `laravel::time::Timestamp` |
-| `date_equals` can compare parsed dates against literal dates or field references | `date_equals` compares scoped field references using the same canonical formats as before/after rules, including nanosecond precision for timestamps |
-| `date_format` uses PHP date-format characters and its default message names the first format | `date_format` uses Jiff strftime directives, checks real components and exact text round-tripping, and lists all accepted formats in the message. Alternate-format input stays `String`; handlers parse it explicitly |
-| `timezone` can filter timezone identifiers by region or country | `timezone` uses the IANA database Jiff reads, including aliases and case-insensitive names, without region or country filters |
-| Custom rules execute synchronously | Custom rules use `async fn validate`, can await services, and separate invalid input from operational errors |
-| RFC email validation with selectable modes, including DNS checks | Single mailbox syntax with Unicode and IDNA domains; display names, comments, domain literals and controls are rejected, with 64/254-byte limits. DNS checks belong in async custom rules |
-| `url` accepts a broad default protocol list | `url` defaults to HTTP and HTTPS; `url("https", "wss")` selects schemes. An explicit `scheme://` and host are required, and malformed syntax is rejected |
-| A versioned `uuid` rule can accept additional parser formats | UUID rules always require hyphenated text. `uuid = 1` through `uuid = 8` restrict the version and RFC variant; `uuid = 0` requires nil. Fields can decode into `uuid::Uuid`, `ulid::Ulid` or standard library IP types |
-| `regex` and `not_regex` use PCRE patterns with delimiters | Rust regex syntax without delimiters; inline flags and Unicode classes are supported, but look-around and backreferences are not. Derive patterns are checked at compile time and compiled once for reuse. Use `\A` and `\z` for whole-value checks; Rust's default `$` rejects a terminal newline |
-| `in` and `not_in` compare against configured choices | `one_of` and `not_one_of` preserve that behavior with names that avoid Rust keywords |
-| `bail` stops rules on an attribute | `bail` stops that field; a failed parent also skips typed child validation and decoding messages |
-| Nested wildcard paths such as `items.*.name` | Bare `#[validate]` on a typed list uses the item type's rules; `each(...)` applies rules to scalar entries. Typed lists require numeric keys |
-| Nested object rules use dotted paths | Bare `#[validate]` runs the child type's rules; object and list traversal build child rules lazily. Explicit `nested` and `each` remain supported |
-| `validated()` selects fields from the rule set | `Valid<T>` returns the struct's declared fields; serde ignores extra keys by default. Maps and `serde_json::Value` keep their contents |
-| `distinct` uses loose comparisons by default and applies to item paths | `distinct` checks the whole collection with strict JSON equality and reports on the collection field; object key order is ignored |
-| `contains` compares loosely; membership builders turn configured values into strings | `contains` and `doesnt_contain` use strict submitted JSON equality and preserve parameter types. Both check collection values, ignoring object key order; integers, floats and strings differ |
-| `array_keys` and `required_array_keys` constrain PHP array keys | `allowed_keys` and `required_keys` check literal JSON object keys or decimal array indices. Dots and asterisks are ordinary key characters, with no escaping or wildcard expansion |
-| `list` requires consecutive keys starting at zero | The optional `list` rule preserves that behavior, checking original keys and their order before decoding. Without it, typed `Vec` fields continue to accept sparse numeric keys |
-| `same` and `different` compare PHP arrays strictly | Strict submitted JSON comparisons, including object key order; JSON arrays and objects retain distinct shapes |
-| Conditional rule parameters use PHP's loose comparisons | String expectations match exactly; boolean and numeric expectations use the typed request decoder's scalar conversions. References are relative to the current input object |
-| Custom messages and attribute names | Field `messages(...)` and `label` declarations, with separate settings inside scalar `each(...)`; typed children own their settings. Error keys preserve submitted names and indices |
-| A large rule catalog and translations | Built-in shape, text, format, collection, presence and conditional rules plus application and package `ValidationRule` implementations; translation catalogs and application-wide message overrides are not yet available |
+| `nullable` is declared in the rules | The derive infers it from `Option<T>`; manual rules use `.nullable("field")` |
+| `min` and `max` measure strings, numbers, arrays and files | `min_length` and `max_length` count a string's characters, `min_items` and `max_items` count a collection's entries, and `min_value`, `max_value` and `between` compare numbers |
+| `decimal` counts places after converting numeric input to PHP text | `decimal` counts places in the submitted numeric string or the original JSON number, including trailing zeroes, so JSON `12.00` passes `decimal(2)`. `multiple_of` uses exact decimal digits within Omega's finite numeric range; a zero or nonfinite divisor fails |
+| `gt`, `gte`, `lt` and `lte` compare numbers, string lengths, collection counts or file sizes, and accept literal numeric bounds | They compare numbers against another field, relative to the declaring object. A missing, null or nonnumeric field fails, and the message uses its label. For literal bounds, use `min_value`, `max_value` or `between` |
+| `date` accepts many formats, and before/after rules also accept date-times, literal bounds and relative expressions | `date` requires a real `YYYY-MM-DD` date, with a year from `0001` to `9999`. `datetime` requires an RFC 3339 timestamp with an explicit offset, without leap seconds or fractions longer than nine digits. Before/after rules compare another field of the same kind, timestamps to the nanosecond, and a missing, null or malformed field fails. Typed values use `laravel::time::civil::Date` and `laravel::time::Timestamp` |
+| `date_equals` compares against literal dates or other fields | `date_equals` compares another field, in the same formats as before/after rules, timestamps to the nanosecond |
+| `date_format` uses PHP's format characters, and its message names the first format | `date_format` uses Jiff's strftime directives, checks that the date is real and round-trips exactly, and lists every accepted format in its message. Input in an alternate format stays a `String` for the handler to parse |
+| `timezone` can filter identifiers by region or country | `timezone` uses the IANA database Jiff reads, accepting aliases and any case, without region or country filters |
+| Custom rules run synchronously | Custom rules use `async fn validate`, can await services, and separate invalid input from operational errors |
+| RFC email validation with selectable modes, including DNS checks | One mailbox syntax, with Unicode and IDNA domains and 64/254-byte limits; display names, comments, domain literals and control characters are rejected. Do DNS checks in an async custom rule |
+| `url` accepts a long default list of protocols | HTTP and HTTPS by default, and `url("https", "wss")` picks others. An explicit `scheme://` and host are required, and malformed URLs are rejected |
+| A versioned `uuid` rule can accept other parser formats | UUIDs must be hyphenated. `uuid = 1` through `uuid = 8` restrict the version and RFC variant, and `uuid = 0` requires the nil UUID. Fields can decode into `uuid::Uuid`, `ulid::Ulid` or the standard library's IP types |
+| `regex` and `not_regex` use PCRE patterns with delimiters | Rust regex syntax without delimiters, with inline flags and Unicode classes but no look-around or backreferences. Derive patterns are checked at compile time and compiled once. Use `\A` and `\z` to match the whole value, since Rust's `$` doesn't match before a trailing newline |
+| `in` and `not_in` compare against a list of choices | `one_of` and `not_one_of` do the same, since `in` is a Rust keyword |
+| `bail` stops rules on an attribute | `bail` stops that field; a failed parent also skips its typed children's validation and decoding messages |
+| Nested wildcard paths such as `items.*.name` | Bare `#[validate]` on a typed list uses the item type's rules, and `each(...)` applies rules to scalar entries. Typed lists require numeric keys |
+| Nested object rules use dotted paths | Bare `#[validate]` runs the child type's rules, built lazily as objects and lists are traversed. Explicit `nested` and `each` still work |
+| `validated()` returns the fields that have rules | `Valid<T>` returns the struct's declared fields, since Serde ignores extra keys by default. Maps and `serde_json::Value` keep everything |
+| `distinct` compares loosely by default and applies to item paths | `distinct` checks the whole collection with strict JSON equality, ignoring object key order, and reports on the collection field |
+| `contains` compares loosely, and membership builders turn values into strings | `contains` and `doesnt_contain` use strict JSON equality and keep parameter types, ignoring object key order; integers, floats and strings differ |
+| `array_keys` and `required_array_keys` constrain PHP array keys | `allowed_keys` and `required_keys` check literal JSON object keys or decimal array indices. Dots and asterisks are ordinary characters, with no escaping or wildcards |
+| `list` requires consecutive keys starting at zero | The optional `list` rule does the same, checking the original keys and their order before decoding. Without it, typed `Vec` fields accept sparse numeric keys |
+| `same` and `different` compare PHP arrays strictly | They compare submitted JSON strictly, including object key order, and arrays never equal objects |
+| Conditional rule parameters compare loosely | Strings match exactly; booleans and numbers use the request decoder's conversions. Field references are relative to the current object |
+| Custom messages and attribute names | `messages(...)` and `label` on each field, with their own settings inside scalar `each(...)`; typed children keep their own. Error keys keep the submitted names and indices |
+| A large rule catalog and translations | Built-in shape, text, format, collection, presence and conditional rules, plus your own and packages' `ValidationRule`s; no translation catalogs or application-wide message overrides yet |
 
 <a name="differs-views"></a>
 ### Views and Templates
@@ -580,53 +578,54 @@ The [cache](cache.md) keeps Laravel Classic's named stores, `CACHE_STORE`, `CACH
 | `serve` tries the next port when one is taken | It fails |
 | `confirm` defaults to declining | Every prompt needs an explicit default when interaction is disabled, including confirmations |
 | `info`, `warn` and `error` write to stdout, and `expectsOutput` checks them | Messages, notes and progress write to stderr, keeping stdout for `line` and tables; test them with `assert_error_output_contains` |
-| A `trap` callback can change fields on the command directly | `self.trap(signals, callback)?` uses an owned synchronous callback; share a service or stop flag with the handler, and await cleanup there |
-| `untrap` restores previous signal handlers | Traps end with the invocation; Omega retains its OS hooks and applies the default signal action when no Omega listener remains |
+| A `trap` callback can change fields on the command directly | `self.trap(signals, callback)?` takes an owned, synchronous callback; share a service or stop flag with the handler, and await cleanup there |
+| `untrap` restores previous signal handlers | Traps end with the invocation. Omega keeps its OS hooks, and applies the default signal action when no Omega listener remains |
 
+<a name="differs-scheduling"></a>
 ### Task Scheduling
 
-The [scheduler](scheduling.md) retains the one-minute `schedule:run` cron entry, definition-order admission, familiar frequency helpers and runtime constraints. Configure it with `with_schedule` or `Registrar::schedule()`.
+The [scheduler](scheduling.md) keeps the one-minute `schedule:run` cron entry, runs due tasks in the order they're defined, and has the familiar frequency helpers and constraints. Configure it with `with_schedule`, or `Registrar::schedule()` in a provider.
 
 | PHP Laravel | Laravel Omega |
 | --- | --- |
-| Scheduled closures are synchronous; command strings can include arguments | Callbacks are async with `Inject<T>` services; command names and exact process arguments are separate |
+| Scheduled closures are synchronous, and command strings can include arguments | Callbacks are async, with `Inject<T>` services; command names and exact process arguments are given separately |
 | `exec('node script.js')` runs a shell command line | `exec("node").args(["script.js"])` runs a program directly, without a shell; `shell("...")` runs a trusted command line |
-| Tasks block subsequent tasks by default | Tasks run concurrently by default, owned and awaited by the invocation. `sequential()` waits through completion hooks before admitting later tasks, without waiting for earlier concurrent tasks |
-| Schedules use the app timezone with per-task overrides; listings can convert expressions into a display timezone | Schedules and listings always use UTC, with no timezone override or expression conversion |
+| Tasks block later tasks by default | Tasks run concurrently by default, and the invocation owns and awaits them. A `sequential()` task holds back later tasks until it and its completion hooks finish, without waiting for earlier concurrent tasks |
+| Schedules use the app timezone, with per-task overrides, and listings can convert expressions into a display timezone | Schedules and listings always use UTC, without timezone overrides or conversion |
 | `between` compares the moment the schedule was defined, so a run starting just after its end time is excluded | `between` and `unless_between` compare the invocation's minute, including both boundary minutes |
-| `schedule:list --json` describes PHP commands and callback locations | Same 13.x JSON fields and UTC date formatting; commands use an `app` prefix, functions their Rust path, and closures their location, as in `Closure at: src/console/mod.rs:12`. Human next-due labels are English |
-| `runInBackground` starts commands independently | No task-background API; dispatch durable jobs from callbacks once queues are available |
-| `thenPing`, ping hooks and `emailOutputTo` integrate external notifications | No ping or email-output API; use typed hooks and application services |
-| `onOneServer` elects one invocation for a minute and reuses the result for sub-minute repeats | `on_one_runner()` uses [cache locks](cache.md#atomic-locks) with the same election lifetime; `Schedule::use_cache` selects a store. Callbacks require explicit names. JSON retains the `on_one_server` field |
-| Callback election identities use their names; process identities use the cron expression and command | Omega identities include name, cron, repeat interval, action kind and exact process arguments; keys include the full UTC minute and are not shared with Classic. Names can distinguish identical process definitions |
-| `withoutOverlapping` defaults to a 24-hour expiration, with an override in minutes | `without_overlapping()` uses the same default; `without_overlapping_for(10.minutes())` accepts a positive duration. Locks cover completion hooks and release with an owner token; no automatic renewal |
-| `schedule:clear-cache` removes registered overlap mutexes | Clears only registered overlap keys in the selected store, not cached values or runner-election claims; force-clearing live work can permit overlap |
-| Shared scheduler pause/interrupt controls | Deferred |
-| Sub-minute tasks repeat within the invocation minute | Familiar second-frequency helpers with monotonic deadlines; active executions skip their own ticks through completion hooks, without catch-up bursts |
-| Maintenance-mode controls | Deferred |
-| Callback failures may stop the rest of `schedule:run`; command failures do not determine its exit status | Task, filter, hook and event failures are reported; later tasks still run, and the invocation exits with status `1` |
-| Command completion hooks receive captured output | Hooks receive `Event<TaskResult>` with status, duration and an optional output-file path; output is not loaded into memory |
+| `schedule:list --json` describes PHP commands and callback locations | The same 13.x JSON fields and UTC date formatting; commands have an `app` prefix, functions their Rust path, and closures their location, as in `Closure at: src/console/mod.rs:12`. Human-readable next-due labels are in English |
+| `runInBackground` starts commands independently | There's no background option for tasks; dispatch durable jobs from callbacks once queues are available |
+| `thenPing`, ping hooks and `emailOutputTo` send external notifications | No ping or email-output API; use typed hooks and your own services |
+| `onOneServer` elects one invocation for a minute and reuses the result for sub-minute repeats | `on_one_runner()` uses [cache locks](cache.md#atomic-locks) with the same election lifetime, in the store `Schedule::use_cache` selects. Callbacks need explicit names, and the JSON keeps the `on_one_server` field |
+| Callback election identities use their names; process identities use the cron expression and command | Identities include the name, cron expression, repeat interval, action kind and exact process arguments, and keys include the full UTC minute, so they aren't shared with Laravel Classic. Names can tell identical process definitions apart |
+| `withoutOverlapping` defaults to a 24-hour expiration, with an override in minutes | `without_overlapping()` has the same default, and `without_overlapping_for(10.minutes())` takes any positive duration. Locks cover completion hooks, are released with an owner token, and aren't renewed automatically |
+| `schedule:clear-cache` removes registered overlap mutexes | It clears only registered overlap keys in the selected store, not cached values or runner elections; clearing live work can allow overlap |
+| Shared scheduler pause and interrupt controls | Not yet |
+| Sub-minute tasks repeat within the invocation minute | The familiar second-frequency helpers, on monotonic deadlines. A run that's still going, including its completion hooks, skips its own ticks, without catch-up bursts |
+| Maintenance-mode controls | Not yet |
+| Callback failures may stop the rest of `schedule:run`, and command failures don't set its exit status | Failing tasks, filters, hooks and events are reported, later tasks still run, and the invocation exits with status `1` |
+| Command completion hooks receive the captured output | Hooks receive `Event<TaskResult>`, with the status, duration and an optional output file path; output isn't loaded into memory |
 
 <a name="differs-services"></a>
 ### Services, `once` and Testing
 
 | PHP Laravel | Laravel Omega |
 | --- | --- |
-| `now()` and date defaults use `config('app.timezone')` | Framework time, calendar time travel and default view date formatting use UTC; no app timezone setting. Convert explicitly for local display or calendar input |
-| `Concurrency::run` runs serialized closures in child processes; `defer` starts after the response | [`task::join!` and `try_join!`](tasks.md) poll futures in the calling task; `spawn` schedules independently and `background` starts immediately in-process, with server shutdown tracking |
-| `defer` callbacks run when an Artisan command finishes successfully, or always with `always()`, without a time limit | [`task::background`](tasks.md#managed-background-work) work starts immediately and runs alongside the command. [When the binary's command finishes](console.md#background-work), whatever its exit status, it waits for that work up to `SERVER_SHUTDOWN_TIMEOUT`, then cuts it off; Ctrl+C or `SIGTERM` during the wait cuts it off immediately. Nested invocations don't wait |
-| Events can use string names, wildcards and propagation controls | [Events](events.md) are typed structs with async listeners; tagged listeners in `app` are discovered automatically, other crates opt in, and errors stop dispatch |
+| `now()` and date defaults use `config('app.timezone')` | Framework time, calendar time travel and default view date formatting use UTC, with no app timezone setting. Convert explicitly for local display or calendar input |
+| `Concurrency::run` runs serialized closures in child processes; `defer` starts after the response | [`task::join!` and `try_join!`](tasks.md) poll futures in the calling task; `spawn` schedules work independently, and `background` starts it right away, in-process, tracked for server shutdown |
+| `defer` callbacks run when an Artisan command finishes successfully, or always with `always()`, without a time limit | [`task::background`](tasks.md#managed-background-work) work starts immediately and runs alongside the command. [When the command finishes](console.md#background-work), whatever its exit status, the binary waits for that work up to `SERVER_SHUTDOWN_TIMEOUT`, then cuts it off; Ctrl+C or `SIGTERM` during the wait cuts it off immediately. Nested invocations don't wait |
+| Events can use string names, wildcards and propagation controls | [Events](events.md) are typed structs with async listeners. Tagged listeners in `app` are discovered automatically, other crates opt in, and an error stops dispatch |
 | Events implementing `ShouldDispatchAfterCommit` wait for the transaction; listeners implementing `ShouldHandleEventsAfterCommit` wait individually | Event types marked [`#[after_commit]`](events.md#database-transactions) hold their whole dispatch until commit; listeners marked `#[listener(after_commit)]` or registered with `listen_after_commit` wait individually |
-| Event facade fakes remain active until replaced or a scoped callback ends | [Event fakes](events.md#testing-events) belong to an application and remain active while their handle is alive; assertions inspect typed payloads |
+| Event facade fakes stay active until replaced or a scoped callback ends | [Event fakes](events.md#testing-events) belong to one application and last while their handle is alive; assertions inspect typed payloads |
 | `Event::fake([OrderPlaced::class])` and `Event::fakeExcept([OrderShipped::class])` | `event::fake().only::<OrderPlaced>()` and `event::fake().except::<OrderShipped>()`, chained once per type |
 | The container autowires classes, resolves interfaces, and has `bind`, `scoped`, `extend` and tags | Services are registered instances and singletons, found by type and built at boot |
-| Singleton services can be configured by changing their fields during boot | Services are shared from construction onward; factories and boot hooks resolve `Arc<T>`, and boot hooks receive a read-only container. Configure settings in factories, and keep per-user or per-tenant request state out of singleton fields |
-| `once` is keyed by its call site and captured variables, per object | By call site, per request, and a closure can't capture: use `once_for` with a key. A result that's an error is kept too |
+| Singleton services can be configured by changing their fields during boot | Services are shared as `Arc<T>` from construction onward, and boot hooks get a read-only container. Configure services in their factories, and keep per-user or per-tenant request state out of them |
+| `once` is keyed by its call site and captured variables, per object | By call site, per request, and a closure can't capture: use `once_for` with a key. An error result is kept too |
 | `assertSee` escapes its text, and `assertViewHas` sees shared data | `assert_see` matches the raw text, and `assert_view_has` sees the view's own data |
-| `assertJson` compares values loosely, so `'1'` matches `1` | [`assert_json`](testing.md#testing-json-apis) matches keys and lists the same way, but compares values exactly, as `assert_exact_json` and `assert_similar_json` do: a string never matches a number |
+| `assertJson` compares values loosely, so `'1'` matches `1` | [`assert_json`](testing.md#testing-json-apis) matches keys and lists the same way, but compares values exactly, as `assert_exact_json` and `assert_similar_json` do, so a string never matches a number |
 | `followingRedirects` follows every redirect with a `GET` | `follow_redirects` repeats the method and body for a `307` or `308`, and stops at a redirect to another scheme or host |
 
 <a name="what-isnt-here-yet"></a>
 ## What Isn't Here Yet
 
-Laravel Omega is young, and a few things you'll reach for aren't here yet: Eloquent and a database query builder, the rest of the validation rule catalog, queues, shared scheduler controls, authentication and more. [Database support](database.md) provides named, lazy SQLx connections for raw SQL. The [documentation index](README.md#whats-next) keeps the list. You can use Rust crates for the remaining areas in the meantime, integrating them through services and middleware.
+Laravel Omega is young, and some things you'll reach for aren't here yet: Eloquent and a query builder, the rest of the validation rule catalog, queues, shared scheduler controls, authentication and more. In the meantime, [database support](database.md) gives you named SQLx connections, opened on first use, for raw SQL, and you can use Rust crates for the rest, integrating them through services and middleware. The [documentation index](README.md#whats-next) keeps the full list.

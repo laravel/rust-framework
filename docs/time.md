@@ -16,20 +16,20 @@
 <a name="introduction"></a>
 ## Introduction
 
-PHP Laravel's dates are [Carbon](https://carbon.nesbot.com) objects. Laravel Omega's are [Jiff](https://docs.rs/jiff)'s, re-exported as `laravel::time`, so your application uses the same version Laravel Omega does without depending on it. Like Carbon, Jiff knows timezones, including daylight saving time, and does calendar math: a month after January 31 is the end of February.
+Working with dates is part of nearly every application, whether you're showing when a post was published or checking whether an invitation has expired. PHP Laravel uses [Carbon](https://carbon.nesbot.com) for this. Laravel Omega uses [Jiff](https://docs.rs/jiff), re-exported as `laravel::time`, so you don't need a separate dependency. Like Carbon, Jiff understands timezones and daylight saving time, and does real calendar math. For example, a month after January 31 is the end of February.
 
 You'll mostly use three of its types:
 
 | Type | | Like |
 | --- | --- | --- |
-| `Zoned` | A moment in a timezone: what `laravel::now()` returns, for showing and calculating dates. | A Carbon instance |
-| `Timestamp` | A moment, without a timezone: for storing and comparing. | A Unix timestamp |
+| `Zoned` | A moment in a timezone, for showing and calculating dates. `laravel::now()` returns one. | A Carbon instance |
+| `Timestamp` | A moment without a timezone, for storing and comparing. | A Unix timestamp |
 | `civil::Date` | A date on the calendar, without a time, such as a birthday. | `Carbon::parse('2026-10-05')->startOfDay()` |
 
 <a name="the-current-time"></a>
 ## The Current Time
 
-`laravel::now()` returns the current time as a `Zoned` in UTC. Framework clocks, calendar time travel and scheduled tasks always use UTC; there is no application timezone setting:
+`laravel::now()` returns the current time as a `Zoned` in UTC. The framework's clock, time travel in tests and scheduled tasks always use UTC, and there's no application timezone setting:
 
 ```rust
 let now = laravel::now();
@@ -39,12 +39,12 @@ now.date();          // 2026-10-05
 now.weekday();       // Monday
 ```
 
-Read the time with `laravel::now()` rather than Jiff's `Zoned::now()` or the standard library's `SystemTime::now()`, so your [tests](#testing) can move it. Laravel Omega reads it this way too, for signed URLs and sessions.
+Always read the time with `laravel::now()` rather than Jiff's `Zoned::now()` or the standard library's `SystemTime::now()`, so your [tests](#testing) can move it. Laravel Omega's own signed URLs and sessions do the same.
 
 <a name="formatting-dates"></a>
 ## Formatting Dates
 
-`strftime` formats a date with the `%` directives most languages share:
+To format a date, use `strftime` with the familiar `%` directives:
 
 ```rust
 let now = laravel::now();
@@ -55,12 +55,12 @@ now.strftime("%A, %-I:%M %p").to_string();   // Monday, 2:30 PM
 now.strftime("%Y-%m-%d").to_string();        // 2026-10-05
 ```
 
-Its `Display` is RFC 9557, ISO 8601 with the timezone's name, as `2026-10-05T14:30:00-05:00[America/Chicago]`, and a `Timestamp`'s is RFC 3339, as `2026-10-05T19:30:00Z`. Jiff's documentation lists [every directive](https://docs.rs/jiff/latest/jiff/fmt/strtime/).
+Jiff's documentation lists [every directive](https://docs.rs/jiff/latest/jiff/fmt/strtime/). Printed with `Display`, a `Zoned` uses RFC 9557, which is ISO 8601 plus the timezone's name, such as `2026-10-05T14:30:00-05:00[America/Chicago]`. A `Timestamp` uses RFC 3339, such as `2026-10-05T19:30:00Z`.
 
 <a name="date-arithmetic"></a>
 ## Date Arithmetic
 
-Add and subtract amounts of time with `checked_add` and `checked_sub`. With `ToSpan` in scope, integers make them, in any unit, and combine:
+Add and subtract time with `checked_add` and `checked_sub`. With `ToSpan` in scope, you can build spans from integers in any unit:
 
 ```rust
 use laravel::time::ToSpan;
@@ -73,9 +73,9 @@ now.checked_add(2.hours().minutes(30))?;
 now.checked_add(1.month())?;                  // January 31 → February 28
 ```
 
-They're "checked" because a date can leave the range Jiff supports, which is an error rather than a panic, so `?` handles it. Calendar units count in the date's timezone, so a day is a day across a change of daylight saving time, even when it's 23 or 25 hours long.
+They're "checked" because a result outside the range Jiff supports is an error rather than a panic, so `?` handles it. Calendar units follow the date's timezone, so adding a day across a daylight saving change still lands at the same time of day, even when that day is 23 or 25 hours long.
 
-To move to the edge of a period, like Carbon's `startOfDay`:
+To jump to the start or end of a period, like Carbon's `startOfDay`:
 
 ```rust
 now.start_of_day()?;
@@ -99,7 +99,7 @@ if invitation.expires_at < laravel::now().timestamp() {
 <a name="the-time-between-dates"></a>
 ### The Time Between Dates
 
-`until` and `since` give the time between two dates as a span, in the largest unit you ask for:
+`until` and `since` return the time between two dates as a span, using the largest unit you ask for:
 
 ```rust
 use laravel::time::Unit;
@@ -112,7 +112,7 @@ In a view, the [`ago` filter](#dates-in-views) puts it in words, like Carbon's `
 <a name="timezones"></a>
 ## Timezones
 
-Laravel Omega uses UTC, not an application-wide timezone. `APP_TIMEZONE` is not read. Convert dates explicitly when displaying local times or interpreting a user's calendar input. Jiff's bundled IANA database supports names such as `America/Chicago`, including daylight saving rules, even without a system timezone database:
+Laravel Omega works in UTC rather than an application-wide timezone, and doesn't read `APP_TIMEZONE`. When you show local times or interpret a user's calendar input, convert explicitly. Jiff bundles the IANA database, so names such as `America/Chicago`, with their daylight saving rules, work even on a system without one:
 
 ```rust
 let tokyo = laravel::now().in_tz("Asia/Tokyo")?;
@@ -121,7 +121,7 @@ let tokyo = laravel::now().in_tz("Asia/Tokyo")?;
 <a name="parsing-dates"></a>
 ## Parsing Dates
 
-Parse dates from strings with `parse`, into the type the string describes:
+To parse a string, call `parse` and name the type you expect:
 
 ```rust
 use laravel::time::{Timestamp, Zoned, civil};
@@ -133,18 +133,18 @@ let date: civil::Date = "2026-10-05".parse()?;
 let meeting = civil::date(2026, 10, 5).at(14, 30, 0, 0).in_tz("America/Chicago")?;
 ```
 
-From [input](requests.md#typed-input-values), deserialize them like any other value: `let since: Option<civil::Date> = request.get("since")?;`.
+Request [input](requests.md#typed-input-values) deserializes into these types like any other value: `let since: Option<civil::Date> = request.get("since")?;`.
 
-For validated input, declare [`date`](validation.md#calendar-dates) on a `civil::Date` field or [`datetime`](validation.md#date-times) on a `Timestamp` field. These rules check the submitted format before Serde builds the typed value; before/after rules can compare two dates or two timestamp instants.
+For validated input, declare [`date`](validation.md#calendar-dates) on a `civil::Date` field or [`datetime`](validation.md#date-times) on a `Timestamp` field. These rules check the submitted format before Serde builds the typed value, and the before and after rules can compare two dates or two timestamps.
 
-For alternate formats, use [`date_format`](validation.md#date-formats) on a `String` field, then parse it with `civil::Date::strptime("%d/%m/%Y", &input.birthday)?`. The validation rule does not change the type's Serde decoder.
+For other formats, use [`date_format`](validation.md#date-formats) on a `String` field, then parse it yourself with `civil::Date::strptime("%d/%m/%Y", &input.birthday)?`.
 
 <a name="storing-and-serializing-dates"></a>
 ## Storing and Serializing Dates
 
-Store moments as `Timestamp`s, such as a post's `created_at`, and convert them to `Zoned`s to show them. A timestamp means the same moment wherever it's read, while a timezone is a matter of who's looking.
+Store moments, such as a post's `created_at`, as `Timestamp`s, and convert them to `Zoned` values when you show them. A timestamp means the same moment wherever it's read, while the timezone depends on who's looking.
 
-With serde, a `Timestamp` serializes as RFC 3339 text, `"2026-10-05T19:30:00Z"`, and a `Zoned` as RFC 9557, with its timezone's name, so either goes into JSON, a file or a database column as text, and comes back out. Jiff's types implement serde's traits without anything to enable.
+Jiff's types support serde out of the box. A `Timestamp` serializes as RFC 3339 text, such as `"2026-10-05T19:30:00Z"`, and a `Zoned` as RFC 9557 with its timezone's name, so either round-trips through JSON, files or database columns:
 
 ```rust
 #[derive(Serialize, Deserialize)]
@@ -154,12 +154,12 @@ struct Post {
 }
 ```
 
-If your application or a library you use has dates from `chrono` or `time`, they serialize the same way, so the views' filters read them too.
+Dates from `chrono` or `time` serialize the same way, so the view filters work with them too.
 
 <a name="dates-in-views"></a>
 ## Dates in Views
 
-Templates format dates with the `date` filter, in strftime's format, and say how long ago one was with `ago`, both in UTC by default. Use `date(tz="America/Chicago")` for explicit local display:
+In templates, the `date` filter formats a date with strftime directives, and `ago` says how long ago it was. Dates display in UTC unless you pass a timezone, as in `date(tz="America/Chicago")`:
 
 ```html
 <time datetime="{{ post.created_at }}">{{ post.created_at|date }}</time>   {# October 5, 2026 #}
@@ -167,12 +167,12 @@ Templates format dates with the `date` filter, in strftime's format, and say how
 {{ post.created_at|ago }}                                                  {# 3 minutes ago #}
 ```
 
-See [the filters](templates.md#available-filters) for the rest.
+See [the available filters](templates.md#available-filters) for the rest.
 
 <a name="testing"></a>
 ## Testing
 
-Tests move the application's time rather than wait, with `travel`, which takes a span, or `travel_to`, which takes a date:
+Rather than waiting in tests, move the application's clock with `travel`, which takes a span, or `travel_to`, which takes a date:
 
 ```rust
 use laravel::time::{ToSpan, civil};
@@ -184,7 +184,7 @@ app.freeze_time();
 app.travel_back();
 ```
 
-See [Time Travel](testing.md#time-travel).
+See [Time Travel](testing.md#time-travel) for details.
 
 <a name="coming-from-carbon"></a>
 ## Coming From Carbon
@@ -202,7 +202,7 @@ See [Time Travel](testing.md#time-travel).
 | `->setTimezone('Asia/Tokyo')` | `.in_tz("Asia/Tokyo")?` |
 | `Carbon::parse('2026-10-05')` | `"2026-10-05".parse::<civil::Date>()?` |
 | `->timestamp` | `.timestamp().as_second()` |
-| `config('app.timezone')` | No equivalent: framework time is UTC; convert explicitly with `.in_tz(...)` |
+| `config('app.timezone')` | None: Laravel Omega uses UTC, so convert with `.in_tz(...)` |
 | `$this->travel(5)->minutes()` | `app.travel(5.minutes())` |
 
-Carbon's dates are mutable unless you use `CarbonImmutable`. Jiff's are always immutable: each method returns a new date.
+Carbon's dates are mutable unless you use `CarbonImmutable`. Jiff's are always immutable, so each method returns a new date.

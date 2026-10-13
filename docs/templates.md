@@ -36,7 +36,7 @@
 <a name="introduction"></a>
 ## Introduction
 
-Laravel Omega's [views](views.md) are templates, rendered by [MiniJinja](https://docs.rs/minijinja): a Rust implementation of the [Jinja](https://jinja.palletsprojects.com) template language. If you know Blade, you'll find most of what you use every day: `{{ }}` displays data, `{% %}` holds control structures, layouts are extended and their blocks filled, and every value is escaped.
+Laravel Omega's [views](views.md) are templates rendered by [MiniJinja](https://docs.rs/minijinja), a Rust implementation of the [Jinja](https://jinja.palletsprojects.com) template language. If you know Blade, you'll find most of what you use every day. `{{ }}` displays data, `{% %}` holds control structures, layouts are extended and their blocks filled, and every value is escaped:
 
 ```html
 <!-- resources/views/users/index.html -->
@@ -56,12 +56,12 @@ Laravel Omega's [views](views.md) are templates, rendered by [MiniJinja](https:/
 {% endblock %}
 ```
 
-This page covers what you'll need to write templates for a Laravel Omega application. For everything MiniJinja can do, see its [syntax documentation](https://docs.rs/minijinja/latest/minijinja/syntax/index.html), and the lists of its [filters](https://docs.rs/minijinja/latest/minijinja/filters/index.html), [tests](https://docs.rs/minijinja/latest/minijinja/tests/index.html) and [functions](https://docs.rs/minijinja/latest/minijinja/functions/index.html). Jinja's own [template designer documentation](https://jinja.palletsprojects.com/en/stable/templates/) is a friendly tour of the language, though MiniJinja doesn't do [everything it describes](#what-isnt-supported).
+This page covers what you'll need day to day. For the full details, see MiniJinja's [syntax documentation](https://docs.rs/minijinja/latest/minijinja/syntax/index.html) and its lists of [filters](https://docs.rs/minijinja/latest/minijinja/filters/index.html), [tests](https://docs.rs/minijinja/latest/minijinja/tests/index.html) and [functions](https://docs.rs/minijinja/latest/minijinja/functions/index.html). Jinja's [template designer documentation](https://jinja.palletsprojects.com/en/stable/templates/) is also a friendly tour, though MiniJinja doesn't support [everything it describes](#what-isnt-supported).
 
 <a name="displaying-data"></a>
 ## Displaying Data
 
-Display the data a view is given by wrapping it in curly braces:
+You may display the data given to a view by wrapping it in curly braces:
 
 ```html
 <h1>Hello, {{ name }}</h1>
@@ -76,7 +76,7 @@ Hello, {{ name|upper }}. You have {{ orders|length }} orders.
 <a name="escaping"></a>
 ### Escaping
 
-Everything you display is escaped for HTML, as with Blade's `{{ }}` and PHP Laravel's `e()`, so data can't inject markup into your page. A value given as `None` displays nothing, and booleans display as `true` and `false` (where Blade displays `1` and nothing), so they're useful in attributes such as `aria-expanded="{{ open }}"`.
+Everything you display is escaped for HTML, just like Blade's `{{ }}`, so data can't inject markup into your page. A value of `None` displays nothing. Booleans display as `true` and `false` (Blade displays `1` and nothing), which is handy for attributes such as `aria-expanded="{{ open }}"`.
 
 To display a value without escaping it, like Blade's `{!! !!}`, use the `safe` filter:
 
@@ -85,14 +85,14 @@ To display a value without escaping it, like Blade's `{!! !!}`, use the `safe` f
 ```
 
 > [!WARNING]
-> Only display data you trust this way. Anything a user typed could inject scripts into your page. For markup your handler builds, such as HTML rendered from Markdown, prefer passing it with [`with_html`](views.md#passing-markup), which keeps the decision in Rust.
+> Only display data you trust this way, since anything a user typed could inject scripts into your page. For markup your handler builds, such as HTML rendered from Markdown, prefer passing it with [`with_html`](views.md#passing-markup), which keeps the decision in Rust.
 
-Lists and maps display as their contents, in a debugging form such as `["a", "b"]`. To display one the way you want, join it: `{{ tags|join(", ") }}`.
+Lists and maps display in a debugging form, such as `["a", "b"]`. To display one nicely, join it: `{{ tags|join(", ") }}`.
 
 <a name="missing-data"></a>
 ### Missing Data
 
-Displaying or looping over a variable the view wasn't given is an error, rather than nothing, so a misspelled name shows up the first time the view renders, with its file and line on the [debug page](errors.md#debug-mode). Check for data that may be missing with `is defined`, like Blade's `@isset`, except that a value given as `None` is defined; add `and user is not none` to rule it out too:
+Displaying or looping over a variable the view wasn't given is an error, not an empty string. That way a misspelled name shows up the first time the view renders, with its file and line on the [debug page](errors.md#debug-mode). To check for data that may be missing, use `is defined`, like Blade's `@isset`. Unlike `@isset`, a value of `None` counts as defined, so add `and user is not none` to rule it out too:
 
 ```html
 {% if user is defined %}
@@ -102,7 +102,7 @@ Displaying or looping over a variable the view wasn't given is an error, rather 
 {% endif %}
 ```
 
-A bare `{% if user %}` works too, though it's also false for an empty string, zero, or an empty list or map. Reaching into a missing variable, as in `{% if user.name %}`, is an error, like displaying it. The `default` filter gives a fallback instead:
+A bare `{% if user %}` works too, though it's also false for an empty string, zero, or an empty list or map. Reaching into a missing variable, as in `{% if user.name %}`, is an error. To fall back to a value instead, use the `default` filter:
 
 ```html
 <title>{{ title|default("Laravel") }}</title>
@@ -111,7 +111,7 @@ A bare `{% if user %}` works too, though it's also false for an empty string, ze
 <a name="comments"></a>
 ### Comments
 
-Comments are left out of the rendered HTML, like Blade's `{{-- --}}`:
+Comments are left out of the rendered HTML:
 
 ```html
 {# This comment won't be in the page. #}
@@ -123,7 +123,7 @@ Comments are left out of the rendered HTML, like Blade's `{{-- --}}`:
 <a name="values-attributes-and-items"></a>
 ### Values, Attributes and Items
 
-Expressions are written much as in Rust or JavaScript. Strings are quoted with either kind of quote, and lists and maps are written as in JSON:
+Expressions look much like Rust or JavaScript. Strings take either kind of quote, and lists and maps are written as in JSON:
 
 ```html
 {{ "Hello" }} {{ 'world' }} {{ 42 }} {{ 3.14 }} {{ true }} {{ none }}
@@ -132,7 +132,7 @@ Expressions are written much as in Rust or JavaScript. Strings are quoted with e
 {% set sizes = {"small": 12, "large": 18} %}
 ```
 
-The fields of a struct or map are reached with a dot, or with brackets when the name isn't a valid identifier. Items of a list are reached by index, counting back from the end with negative ones, and slices of a list by a range:
+Reach a field with a dot, or with brackets when its name isn't a valid identifier. List items are reached by index, with negative indexes counting from the end, and slices by a range:
 
 ```html
 {{ user.name }}
@@ -163,7 +163,7 @@ The fields of a struct or map are reached with a dot, or with brackets when the 
 <a name="if-statements"></a>
 ### If Statements
 
-`if`, `elif` and `else` work as Blade's `@if`, `@elseif` and `@else` do:
+`if`, `elif` and `else` work just like Blade's `@if`, `@elseif` and `@else`:
 
 ```html
 {% if orders|length == 1 %}
@@ -180,7 +180,7 @@ For Blade's `@unless`, use `not`: `{% if not user.verified %}`.
 <a name="loops"></a>
 ### Loops
 
-`for` loops over a list, like Blade's `@foreach`. Its `else` renders when there's nothing to loop over, like `@forelse`:
+`for` loops over a list, like Blade's `@foreach`. Its `else` branch renders when there's nothing to loop over, like `@forelse`:
 
 ```html
 <ul>
@@ -209,7 +209,7 @@ A loop may skip items with a condition, and `{% continue %}` and `{% break %}` w
 {% endfor %}
 ```
 
-For nested data, such as a tree of categories, a `recursive` loop calls itself with `loop(..)`:
+For nested data, such as a tree of categories, a `recursive` loop may call itself with `loop(..)`:
 
 ```html
 <ul>
@@ -225,7 +225,7 @@ For nested data, such as a tree of categories, a `recursive` loop calls itself w
 <a name="the-loop-variable"></a>
 ### The Loop Variable
 
-Inside a loop, `loop` holds information about it, like Blade's `$loop`:
+Inside a loop, the `loop` variable holds useful information about it, like Blade's `$loop`:
 
 | Property | |
 | --- | --- |
@@ -242,7 +242,7 @@ Inside a loop, `loop` holds information about it, like Blade's `$loop`:
 <a name="setting-variables"></a>
 ### Setting Variables
 
-`set` assigns a variable, like Blade's `@php` blocks:
+`set` assigns a variable:
 
 ```html
 {% set total = orders|map(attribute="total")|sum %}
@@ -262,7 +262,7 @@ A block form captures rendered markup:
 {% endwith %}
 ```
 
-A variable set inside a loop is forgotten when the iteration ends. To keep a running value, set it on a `namespace`:
+A variable set inside a loop is forgotten when the iteration ends. To keep a running total, set it on a `namespace`:
 
 ```html
 {% set totals = namespace(paid=0) %}
@@ -275,7 +275,7 @@ Paid: {{ totals.paid }}
 <a name="filters"></a>
 ## Filters
 
-A filter transforms a value, written after it with `|`. Filters may take arguments, and chain from left to right:
+Filters transform a value and are written after it with `|`. They may take arguments, and chain from left to right:
 
 ```html
 {{ name|title }}
@@ -329,10 +329,10 @@ A `filter` block applies a filter to a whole block of markup:
 
 | Dates | |
 | --- | --- |
-| `date(format)` | A date in [strftime's format](https://docs.rs/jiff/latest/jiff/fmt/strtime/), in UTC: `created_at\|date` is `October 5, 2026`, and `created_at\|date("%b %-d, %H:%M")` is `Oct 5, 14:30`. `tz="America/Chicago"` explicitly converts it for local display. Laravel Omega's own. |
+| `date(format)` | A date in [strftime's format](https://docs.rs/jiff/latest/jiff/fmt/strtime/), in UTC: `created_at\|date` is `October 5, 2026`, and `created_at\|date("%b %-d, %H:%M")` is `Oct 5, 14:30`. Pass `tz="America/Chicago"` to convert it for local display. Laravel Omega's own. |
 | `ago` | How long ago, or until: `created_at\|ago` is `3 minutes ago`, or `in 2 hours`, from [`laravel::now()`](time.md#the-current-time), so tests can move it. Laravel Omega's own. |
 
-Both take a date as your data serializes it, whichever library made it: a timestamp such as `2026-10-05T14:30:00Z`, a date and time without a zone, a date such as `2026-10-05`, or a Unix timestamp. Values without an offset are interpreted in UTC, or the explicit `date(tz=...)` timezone. A missing date displays nothing.
+Both accept dates as any date library serializes them: a timestamp such as `2026-10-05T14:30:00Z`, a date and time without a zone, a date such as `2026-10-05`, or a Unix timestamp. Values without an offset are read as UTC, or in the timezone given to `date(tz=...)`. A missing date displays nothing.
 
 | Maps | |
 | --- | --- |
@@ -353,7 +353,7 @@ Both take a date as your data serializes it, whichever library made it: a timest
 <a name="custom-filters-and-functions"></a>
 ### Custom Filters and Functions
 
-To add filters and functions of your own, configure MiniJinja with `minijinja`, in `with_views` or through `app.views().minijinja(...)` in a service provider's `register`. Each is a Rust function or closure, whose arguments are converted from the template's values:
+To add your own filters and functions, configure MiniJinja with `minijinja` in `with_views`, or through `app.views().minijinja(...)` in a service provider's `register`. Each is a plain Rust function or closure:
 
 ```rust
 Application::configure()
@@ -369,14 +369,14 @@ Application::configure()
 {{ order.total|money }} &copy; {{ year() }}
 ```
 
-Each call adds to the engine, so packages and your application add filters without replacing each other's. Your application's `with_views` runs after every provider's `register`, so its filters win when names collide.
+Packages and your application can each add filters without replacing each other's. Your application's `with_views` runs after every provider's `register`, so its filters win when names collide.
 
-Laravel Omega re-exports MiniJinja as `laravel::view::minijinja`, for its types, such as `Value`. The [`minijinja-contrib`](https://docs.rs/minijinja-contrib) crate has many more filters ready to add, such as `truncate` and `wordcount`.
+MiniJinja is re-exported as `laravel::view::minijinja` for types such as `Value`. The [`minijinja-contrib`](https://docs.rs/minijinja-contrib) crate has many more filters ready to add, such as `truncate` and `wordcount`.
 
 <a name="tests"></a>
 ## Tests
 
-A test checks a value, written after it with `is`, and negated with `is not`:
+Tests check a value. Write them after it with `is`, or negate them with `is not`:
 
 ```html
 {% if user is defined %} ... {% endif %}
@@ -410,12 +410,12 @@ MiniJinja's own functions:
 | `namespace(..)` | An object that keeps values set inside loops. See [Setting Variables](#setting-variables). |
 | `debug()` | Everything the template can see. See [Debugging Templates](#debugging-templates). |
 
-Laravel Omega adds its [helpers](#laravels-helpers): `vite(..)`, `vite_react_refresh()`, `url(..)`, `route(..)`, `vendor_asset(..)`, `csrf_token()`, `csrf_field()`, `old(..)` and `session(..)`, and `attributes(..)`, for [components](#component-attributes).
+Laravel Omega adds its [helpers](#laravels-helpers): `vite(..)`, `vite_react_refresh()`, `url(..)`, `route(..)`, `vendor_asset(..)`, `csrf_token()`, `csrf_field()`, `old(..)`, `session(..)`, and `attributes(..)` for [components](#component-attributes).
 
 <a name="layouts"></a>
 ## Layouts
 
-Most pages share a layout. Define it once, with `block` tags marking the parts each page fills:
+Most pages share a layout. Define it once, with `block` tags marking the parts each page fills in:
 
 ```html
 <!-- resources/views/layouts/app.html -->
@@ -450,18 +450,18 @@ A page extends the layout and fills its blocks, like Blade's `@extends` and `@se
 {% endblock %}
 ```
 
-A block may keep the layout's own content and add to it with `{{ super() }}`, like Blade's `@parent`. Layouts may extend layouts of their own, and a page's blocks are what Laravel Omega renders on its own as a [fragment](views.md#rendering-fragments).
+A block may keep the layout's content and add to it with `{{ super() }}`, like Blade's `@parent`. Layouts may extend other layouts, and any block can be rendered on its own as a [fragment](views.md#rendering-fragments).
 
 <a name="including-views"></a>
 ### Including Views
 
-To include one view in another, like Blade's `@include`, use `include`. The included view sees the same data:
+To include one view in another, use `include`. The included view sees the same data:
 
 ```html
 {% include "partials.nav" %}
 ```
 
-To give it data of its own, like `@include('partials.header', ['heading' => 'Users'])`, wrap it in `with`:
+To give it data of its own, wrap it in `with`:
 
 ```html
 {% with heading = "Users" %}
@@ -469,12 +469,12 @@ To give it data of its own, like `@include('partials.header', ['heading' => 'Use
 {% endwith %}
 ```
 
-To include a view that may not exist, like `@includeIf`, add `ignore missing`: `{% include "partials.promo" ignore missing %}`.
+To include a view that may not exist, add `ignore missing`: `{% include "partials.promo" ignore missing %}`.
 
 <a name="components-with-macros"></a>
 ## Components With Macros
 
-A macro is a reusable piece of markup that takes arguments, like a Blade component. Arguments may have defaults, and are given by position or by name. Define macros in their own view, and import them where you use them:
+Macros are reusable pieces of markup that take arguments, much like Blade components. Arguments may have defaults and are given by position or by name. Define your macros in their own view and import them where you need them:
 
 ```html
 <!-- resources/views/components.html -->
@@ -501,12 +501,12 @@ A macro is a reusable piece of markup that takes arguments, like a Blade compone
 {% endcall %}
 ```
 
-`call` passes markup to a macro, which displays it with `caller()`, like a Blade component's `$slot`. To import macros by name instead, use `from`: `{% from "components" import button, card %}`.
+`call` passes markup to a macro, which displays it with `caller()`, like a Blade component's `$slot`. To import macros by name, use `from`: `{% from "components" import button, card %}`.
 
 <a name="component-attributes"></a>
 ### Component Attributes
 
-A component usually takes HTML attributes too, such as a class or a data attribute, to put on its element. Take them as a map, and display them with `attributes(..)`, like Blade's `$attributes`. Its `merge` method sets the component's defaults: a `class` or `style` it's given is added to its own, and any other attribute takes the place of its default:
+Components usually accept extra HTML attributes, such as a class or a data attribute, for their element. Take them as a map and display them with `attributes(..)`, like Blade's `$attributes`. Its `merge` method sets the component's defaults. A given `class` or `style` is added to the defaults, while any other attribute replaces its default:
 
 ```html
 <!-- resources/views/components/button.html -->
@@ -538,15 +538,13 @@ A component usually takes HTML attributes too, such as a class or a data attribu
 </button>
 ```
 
-Attributes are a map, rather than arguments of the macro, because a macro can't take arguments it doesn't name, and most attributes, such as `data-order` or `aria-label`, aren't names an argument could have.
+Attributes are passed as a map because a macro only accepts arguments it names, and names like `data-order` or `aria-label` couldn't be arguments anyway. Each value displays as follows:
 
-Each value is displayed as it would be on its own:
+- Text and numbers are escaped. A value marked `safe` isn't, except for `"`, which would end the attribute.
+- `true` displays the bare name, as in `disabled`, while `false`, `none` or a missing value leave the attribute out.
+- `class` may be a list of classes and maps of classes to conditions, like Blade's `@class`: `["btn", {"active": is_active}]`. Any other list or map value is an error.
 
-- Text and numbers are escaped. A value marked `safe` isn't, except for any `"`, which would end the attribute.
-- `true` displays the attribute's bare name, as `disabled`, and `false`, `none` or a missing value leave it out.
-- `class` may be a list of classes, and maps of classes to conditions, like Blade's `@class`: `["btn", {"active": is_active}]`. Any other attribute that's a list or map is an error.
-
-To display a value without escaping it, such as text that already holds entities, mark that value `safe`, in the map. A filter applies before `~` does, so mark a value you build in parentheses, or only its last part is safe:
+To skip escaping, such as for text that already holds entities, mark individual values `safe` in the map. Filters apply before `~`, so wrap a value you build in parentheses, or only its last part is safe:
 
 ```html
 {% call button(attrs={
@@ -557,9 +555,9 @@ To display a value without escaping it, such as text that already holds entities
 {% endcall %}
 ```
 
-Each value is marked on its own: marking the whole map `safe` turns it into a string, which `attributes(..)` doesn't take. What `attributes(..)` displays is already markup, so it never needs `safe` itself. Markup passed with [`with_html`](views.md#passing-markup) is already safe, and so is markup from Laravel Omega's helpers. Most attributes are better as plain text, escaped: `"Tom & Jerry"` displays the same as the `safe` value above.
+Don't mark the whole map `safe`, since that turns it into a string, which `attributes(..)` doesn't accept. The output of `attributes(..)`, markup from [`with_html`](views.md#passing-markup) and markup from Laravel Omega's helpers are already safe. Most of the time, plain escaped text is simpler: `"Tom & Jerry"` displays the same as the `safe` value above.
 
-`merge` takes defaults whose names aren't valid arguments as a map, before the others: `.merge({"aria-label": label}, class="icon")`. Classes it adds leave out any that are already there, and styles are each ended with `;`. The component's defaults come first, then the other attributes, in the order they were given.
+For defaults whose names aren't valid arguments, pass `merge` a map first: `.merge({"aria-label": label}, class="icon")`. Duplicate classes are skipped, and each style ends with `;`. The component's defaults come first, followed by the other attributes in the order given.
 
 | Method | |
 | --- | --- |
@@ -568,7 +566,7 @@ Each value is marked on its own: marking the whole map `safe` turns it into a st
 | `has(name)` | Whether there's an attribute with the name. |
 | `get(name)` | An attribute's value, or `none`. |
 
-Attributes are a value you can pass on, so a component built on another can add to its attributes and hand them over. `attributes(..)` gives attributes back as they are:
+Attributes can be passed along, so a component built on another may add to its attributes and hand them over:
 
 ```html
 {% macro icon_button(icon, attrs={}) -%}
@@ -578,7 +576,7 @@ Attributes are a value you can pass on, so a component built on another can add 
 {%- endmacro %}
 ```
 
-Attribute names that aren't valid in HTML, such as one with a space or a quote, are errors, since they could add attributes of their own. In Rust, attributes are `laravel::view::Attributes`, for engines of your own.
+Attribute names that aren't valid HTML, such as one with a space or a quote, are errors. In Rust, attributes are `laravel::view::Attributes`.
 
 <a name="laravels-helpers"></a>
 ## Laravel Omega's Helpers
@@ -586,7 +584,7 @@ Attribute names that aren't valid in HTML, such as one with a space or a quote, 
 <a name="assets-with-vite"></a>
 ### Assets With Vite
 
-The `vite` function renders the tags for your [Vite](https://vite.dev) entry points, like Blade's `@vite` directive. While the dev server runs (`npm run dev`), they point at it, with hot reloading. Otherwise, they come from your build (`npm run build`):
+The `vite` function renders the tags for your [Vite](https://vite.dev) entry points, like Blade's `@vite` directive. While the dev server runs (`npm run dev`), they point at it for hot reloading. Otherwise, they come from your build (`npm run build`):
 
 ```html
 <head>
@@ -594,31 +592,31 @@ The `vite` function renders the tags for your [Vite](https://vite.dev) entry poi
 </head>
 ```
 
-It also takes a list, as in `{{ vite(["resources/css/app.css", "resources/js/app.ts"]) }}`. For React, put `{{ vite_react_refresh() }}` before it, like Blade's `@viteReactRefresh`.
+It also accepts a list, as in `{{ vite(["resources/css/app.css", "resources/js/app.ts"]) }}`. For React, put `{{ vite_react_refresh() }}` before it.
 
 <a name="urls"></a>
 ### URLs
 
-The `url` function makes a full URL to a path of your application, like PHP Laravel's `url()` helper:
+The `url` function generates a full URL to a path in your application:
 
 ```html
 <a href="{{ url("/about") }}">About us</a>
 ```
 
-`vendor_asset` makes the URL of an asset a [package](packages.md#assets) serves, versioned with a hash of the file:
+`vendor_asset` generates the URL of an asset a [package](packages.md#assets) serves, versioned with a hash of the file:
 
 ```html
 <link rel="stylesheet" href="{{ vendor_asset("inspire", "inspire.css") }}">
 ```
 
-`route` makes the URL of one of your routes. Rust code names a route's handler itself, which a template can't, so a template names the handler's path instead, as `route:list` prints it. Its last segments are enough, as long as only one handler's path ends with them:
+`route` generates the URL of one of your routes. Since a template can't refer to a Rust handler directly, it names the handler's path as `route:list` prints it. The last segments are enough, as long as only one handler's path ends with them:
 
 ```html
 {# route.get("/posts/{post}", posts::show), with app::http::handlers::posts::show #}
 <a href="{{ route("posts::show", post) }}">{{ post.title }}</a>
 ```
 
-Its arguments fill the route's `{placeholders}` in order, as with [`laravel::url::route`](urls.md#route-parameters). A string or number is used as it is, and a map, such as a post, uses its `id`; pass another value yourself, such as `post.slug`. Keyword arguments fill placeholders by name, or are added to the query string:
+Arguments fill the route's `{placeholders}` in order, as with [`laravel::url::route`](urls.md#route-parameters). Strings and numbers are used as is, and a map such as a post uses its `id`. To use another field, pass it yourself, such as `post.slug`. Keyword arguments fill placeholders by name, or are added to the query string:
 
 ```html
 {{ route("posts::index") }}                       {# http://localhost/posts #}
@@ -627,16 +625,17 @@ Its arguments fill the route's `{placeholders}` in order, as with [`laravel::url
 {{ route("posts::index", page=2) }}               {# http://localhost/posts?page=2 #}
 ```
 
-A package's handlers are named by their own paths, such as `route("inspire::show")`. When more than one handler's path ends with the segments you name, such as yours and a package's `posts::show`, or none does, rendering the view fails with an error listing the handlers you might mean, so name more of the path.
+A package's handlers are named by their own paths, such as `route("inspire::show")`. If no handler matches, or more than one does, such as yours and a package's `posts::show`, rendering fails with an error listing the candidates, so name more of the path.
 
-The compiler can't check these names as it checks `laravel::url::route`. So renaming a handler or its module breaks the templates that name it when they render, as a renamed route breaks Blade's `route(..)`. Tests that render your views catch it.
+> [!WARNING]
+> The compiler can't check these names the way it checks `laravel::url::route`, so renaming a handler or its module breaks templates that name it. Tests that render your views will catch it.
 
-View data may have the same name as one of Laravel Omega's helpers, such as a `url` you display. In that view, the data takes the function's place, so calling `url(..)` there fails with an error that says so.
+View data with the same name as a helper, such as a `url` you display, takes the helper's place in that view, so calling `url(..)` there fails with an error saying so.
 
 <a name="forms-and-csrf"></a>
 ### Forms and CSRF
 
-Forms in the `web` group need the session's [CSRF token](csrf.md). `csrf_field()` renders the hidden field for it, like Blade's `@csrf`:
+Forms posting to routes in the `web` group need the session's [CSRF token](csrf.md). `csrf_field()` renders a hidden field for it, like Blade's `@csrf`:
 
 ```html
 <form method="POST" action="/profile">
@@ -645,9 +644,9 @@ Forms in the `web` group need the session's [CSRF token](csrf.md). `csrf_field()
 </form>
 ```
 
-`csrf_token()` gives the token itself. JavaScript clients can send it in an `X-CSRF-TOKEN` header. Read the current token when sending each request, since a login regenerates it. See [CSRF Protection](csrf.md#javascript-and-inertia).
+`csrf_token()` returns the token itself, which JavaScript clients may send in an `X-CSRF-TOKEN` header. Read the current token for each request, since logging in regenerates it. See [CSRF Protection](csrf.md#javascript-and-inertia).
 
-A form re-rendered after failing validation is given its `errors`, each field's messages, as PHP Laravel's are. Every view has an `errors`, empty unless it's given one, so checking a field's needs no guard:
+When a form fails validation, the re-rendered view receives `errors` with each field's messages. Every view has an `errors` variable, empty by default, so you can check a field without a guard:
 
 ```html
 <input name="email" value="{{ email }}">
@@ -656,7 +655,7 @@ A form re-rendered after failing validation is given its `errors`, each field's 
 {% endif %}
 ```
 
-A form that failed validation and was redirected back keeps what was typed with `old(..)`, like PHP Laravel's `old()` helper: the value the field was submitted with, or else its second argument. Name a nested field with dots, as in `old("address.city")`. Password fields are never kept:
+To keep what the user typed, use `old(..)`, like PHP Laravel's `old()` helper. After a failed validation redirects back, it returns the value the field was submitted with, or else its second argument. Name a nested field with dots, as in `old("address.city")`. Password fields are never kept:
 
 ```html
 <input name="email" value="{{ old("email", user.email) }}">
@@ -667,7 +666,7 @@ See [Validation](validation.md#validating-in-a-handler) for handing a form its e
 <a name="session-data"></a>
 ### Session Data
 
-The `session` function reads a value from the [session](session.md), such as a flashed status message. A missing value is nothing:
+The `session` function reads a value from the [session](session.md), such as a flashed status message. A missing value is `none`:
 
 ```html
 {% if session("status") %}
@@ -675,12 +674,12 @@ The `session` function reads a value from the [session](session.md), such as a f
 {% endif %}
 ```
 
-`csrf_token()`, `csrf_field()` and `session(..)` need a session, so they work in views rendered for the `web` group's routes.
+`csrf_token()`, `csrf_field()` and `session(..)` need a session, so they only work in views rendered for routes in the `web` group.
 
 <a name="passing-data-to-scripts"></a>
 ### Passing Data to Scripts
 
-To hand data to JavaScript, convert it with the `js` filter, like Blade's `Js::from`, though always as a `` JSON.parse(`…`) `` expression, where `Js::from` writes strings and numbers as they are. It's a JavaScript expression that's safe anywhere in the page: in a script, and in any attribute, such as Alpine's `x-data`:
+To hand data to JavaScript, use the `js` filter, like Blade's `Js::from`. It always produces a `` JSON.parse(`…`) `` expression, which is safe anywhere in the page, both in scripts and in attributes such as Alpine's `x-data`:
 
 ```html
 <div x-data="{ points: {{ points|js }} }"></div>
@@ -690,19 +689,19 @@ To hand data to JavaScript, convert it with the `js` filter, like Blade's `Js::f
 </script>
 ```
 
-To put JSON itself in an attribute, for a script to read and parse, use the `tojson` filter, in a single-quoted attribute only:
+To put raw JSON in an attribute for a script to parse, use the `tojson` filter, in a single-quoted attribute only:
 
 ```html
 <div id="chart" data-points='{{ points|tojson }}'></div>
 ```
 
 > [!WARNING]
-> `tojson` doesn't escape double quotes, so in a double-quoted attribute, data could end the attribute and add attributes of its own. Use `js`, or single quotes.
+> `tojson` doesn't escape double quotes, so in a double-quoted attribute your data could break out and add attributes of its own. Use `js` or single quotes.
 
 <a name="whitespace-and-raw-blocks"></a>
 ## Whitespace and Raw Blocks
 
-A `-` inside a tag's delimiter removes the whitespace on that side of it, including newlines, to keep the rendered HTML tidy:
+A `-` inside a tag's delimiter removes the whitespace on that side, including newlines, to keep the rendered HTML tidy:
 
 ```html
 <ul>
@@ -712,7 +711,7 @@ A `-` inside a tag's delimiter removes the whitespace on that side of it, includ
 </ul>
 ```
 
-To show template syntax as it is, such as in documentation or for a JavaScript framework that uses the same braces, wrap it in a `raw` block, like Blade's `@verbatim`:
+To output template syntax as is, such as for a JavaScript framework that uses the same braces, wrap it in a `raw` block, like Blade's `@verbatim`:
 
 ```html
 {% raw %}
@@ -723,9 +722,9 @@ To show template syntax as it is, such as in documentation or for a JavaScript f
 <a name="what-isnt-supported"></a>
 ## What Isn't Supported
 
-MiniJinja implements Jinja's template language, but not everything around it. Coming from Jinja or Blade, these differ:
+Coming from Jinja or Blade, a few things work differently:
 
-- **Methods of values.** Templates can't call methods, such as `name.upper()`, or PHP functions, as Blade can. Use [filters](#filters), and add your own for anything missing.
+- **Methods of values.** Templates can't call methods such as `name.upper()`. Use [filters](#filters), and add your own for anything missing.
 - **Filters beyond the built-in ones,** such as Jinja's `truncate`, `wordcount` or `striptags`. Add them from [`minijinja-contrib`](https://docs.rs/minijinja-contrib), or write your own.
 - **Arbitrary code.** There's no equivalent of Blade's `@php`: templates display data, and logic belongs in your handler.
 - **Blade-style components,** such as `<x-button>`. Use [macros](#components-with-macros).
@@ -735,9 +734,9 @@ MiniJinja implements Jinja's template language, but not everything around it. Co
 <a name="debugging-templates"></a>
 ## Debugging Templates
 
-A template that fails to render, such as one that displays a misspelled variable, is a server error. In [debug mode](errors.md#debug-mode), its page shows the template's file and line, with the source around it.
+A template that fails to render, such as one that displays a misspelled variable, is a server error. In [debug mode](errors.md#debug-mode), the error page shows the template's file and line, with the source around it.
 
-To see everything a template can see, display `debug()`, like PHP Laravel's `@dump`:
+To see everything a template can see, display `debug()`:
 
 ```html
 <pre>{{ debug() }}</pre>

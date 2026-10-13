@@ -12,6 +12,7 @@
     - [Events](#the-events-method)
     - [Sessions](#the-sessions-method)
     - [Commands](#the-commands-method)
+    - [Scheduled Tasks](#the-schedule-method)
 - [Registering Providers](#registering-providers)
 - [Your Application Doesn't Need One](#your-application-doesnt-need-one)
 - [The Order of Things](#the-order-of-things)
@@ -19,11 +20,9 @@
 <a name="introduction"></a>
 ## Introduction
 
-Service providers are how packages plug into a Laravel Omega application. A provider can add services, configuration, routes, middleware, views, events and console commands.
+Service providers are how packages plug into a Laravel Omega application. A provider can add configuration, services, routes, middleware, views, events, console commands and more. Laravel Omega sets up its own console commands, views, cache commands and, with the `database` feature, database connections the same way, with internal providers that always run before yours. `app.providers()` lists only the providers your application added.
 
-The framework also has internal service providers for its console commands, views, cache commands and, with the `database` feature, database connections. The view provider shares an empty `errors` map and registers MiniJinja for `.html` templates when the `minijinja` feature is enabled. They use the same hooks and run before package and application providers in every phase, including boot. The application's builder callbacks run last in each phase. `app.providers()` lists only providers explicitly registered by the application; internal providers are managed by the framework.
-
-Your application doesn't need one. `src/app.rs` has builder callbacks for the same setup responsibilities, running after providers in each phase, so a fresh application has no providers of its own. As your application grows, you may still group parts of it into providers, such as a `BillingServiceProvider`. See [Your Application Doesn't Need One](#your-application-doesnt-need-one).
+Your application doesn't need a provider of its own. `src/app.rs` has builder callbacks for everything a provider can do, and they always run after every provider, so a fresh application has none. As your application grows, you're free to group parts of it into providers, such as a `BillingServiceProvider`. See [Your Application Doesn't Need One](#your-application-doesnt-need-one).
 
 <a name="writing-service-providers"></a>
 ## Writing Service Providers
@@ -59,25 +58,23 @@ impl ServiceProvider for StripeServiceProvider {
 <a name="the-config-method"></a>
 ### The Config Method
 
-The `config` method sets the defaults of the provider's own config sections, usually read from the environment. The application's config files run after every provider's `config`, so they can replace anything a provider set here.
+The `config` method sets the defaults for the provider's own config sections, usually read from the environment. Your application's config files run after every provider's `config`, so they can replace anything a provider sets here.
 
 <a name="the-register-method"></a>
 ### The Register Method
 
-The `register` method declares [services](container.md) and configures the package's subsystems. By the time it runs, the configuration is final, so `app.config()` can decide which services to register, or which implementation to build. `ServiceProvider` has only three hooks: `config`, `register` and `boot`.
+The `register` method is where a provider does almost everything. It declares [services](container.md) and adds the package's routes, middleware, views, listeners and commands. The configuration is already final, so `app.config()` can decide what to register, or which implementation to build.
 
-Alongside `config()`, `instance` and `singleton`, `Registrar` exposes mutable builders through `events()`, `sessions()`, `cache()`, `routing()`, `middleware()`, `views()`, `logging()`, `exceptions()`, `commands()` and `schedule()`. Use these inside one `register` implementation; the examples below show separate contributions to that method, not additional trait hooks.
+`ServiceProvider` has just three hooks: `config`, `register` and `boot`. Besides `instance` and `singleton`, the `Registrar` gives you a builder for each part of the application: `events()`, `sessions()`, `cache()`, `routing()`, `middleware()`, `views()`, `logging()`, `exceptions()`, `commands()` and `schedule()`. The sections below show each one inside `register`.
 
-Singleton factories haven't run during `register`, and the `Registrar` has no container resolution API. A service's factory resolves its dependencies when it runs during construction; handlers and listeners receive their injected services when they execute. You may construct a value directly and register it with `instance`, but registration cannot resolve other container services to construct it.
+Nothing is built yet during `register`, so you can't use services here. In fact, the `Registrar` has no way to resolve one, so there's no risk of using a service too early. A service's factory resolves its dependencies when it's built, and handlers and listeners receive theirs when they run.
 
-Routes, views and the other definitions belong here rather than in `boot`: they must be available for synchronous application validation and logging setup before services are built. Registration keeps those definitions fixed while requests are running. `boot` validates and initializes services rather than changing application definitions.
-
-The separate `config` hook lets every package establish defaults before application overrides, so every `register` sees the same final configuration. It is the one setup phase that cannot be folded into registration without losing that guarantee.
+Routes, views and other definitions belong in `register` rather than `boot`, since the application validates them before any service is built. Once the application is running, they don't change.
 
 <a name="the-boot-method"></a>
 ### The Boot Method
 
-The `boot` method runs once every provider has registered and every service is built. It receives `&Container`, with shared access to services, so it's where you validate them and initialize integrations through their public APIs. Configure service settings in factories instead:
+The `boot` method runs once every service is built. It receives a `&Container` with shared access to your services, so it's the place to validate them and initialize integrations. Configure a service's settings in its factory instead:
 
 ```rust
 fn boot(&self, app: &Container) -> laravel::Result<()> {
@@ -85,12 +82,12 @@ fn boot(&self, app: &Container) -> laravel::Result<()> {
 }
 ```
 
-Returning an error stops the application from booting, with your provider's name in the message. A panic does too, such as resolving a service nobody registered, with the file and line it happened at. That makes `boot` a good place for checks that should prevent the application from starting at all.
+Returning an error stops the application from booting, with your provider's name in the message. A panic does too, such as resolving a service nobody registered, along with the file and line it happened at. That makes `boot` a good place for checks that should keep the application from starting at all.
 
 <a name="the-routes-and-middleware-methods"></a>
 ### Routes and Middleware
 
-Inside `register`, `app.routing()` adds routes to the `web` or `api` group or neither, just as your route files do. `app.middleware()` adds global or group middleware. Read final configuration before borrowing a mutable builder:
+Inside `register`, `app.routing()` adds routes to the `web` or `api` group, or neither, just as your route files do. `app.middleware()` adds global middleware, or middleware for the `web` and `api` groups. Read the configuration first, so a provider adds only what's enabled:
 
 ```rust
 fn register(&self, app: &mut Registrar) {
@@ -107,14 +104,16 @@ Your application's own `with_middleware` runs after every provider's `register`,
 <a name="the-sessions-method"></a>
 ### Sessions
 
-Use `app.sessions()` in `register` to register named [session driver factories](session.md#session-stores-of-your-own). The application's `with_sessions` callbacks run after every provider, so they can replace package defaults. The selected name is checked during application creation; its async factory runs once during application boot using the container resolver, before provider `boot` hooks. Register stores as ordinary singletons in the same method, then resolve them in the named factory. An unregistered name stops application creation; factory failures stop boot.
+Use `app.sessions()` to register named [session drivers](session.md#session-stores-of-your-own). Register the store itself as an ordinary singleton, then resolve it in the driver's factory. Your application's `with_sessions` callbacks run after every provider, so they can replace a package's drivers.
 
-Use `app.cache()` in `register` to register named [cache drivers](cache.md#custom-drivers) the same way. Each configured store using a driver gets its own factory call during boot, with the store's definition and any settings it was given. A store whose driver isn't registered stops application creation; factory failures stop boot.
+`app.cache()` registers named [cache drivers](cache.md#custom-drivers) the same way. Each configured store that uses a driver gets its own factory call, with the store's definition and settings.
+
+If a configured session or cache driver isn't registered, the application fails to start. The selected session driver's factory runs when the application boots, before any provider's `boot`, and cache driver factories run during boot too. A failing factory stops the boot.
 
 <a name="the-views-method"></a>
 ### Views
 
-Use `app.views()` in `register` for view namespaces, engines and shared data. Packages should [embed their views](packages.md#views), so a deployed application doesn't need the package's source files:
+Use `app.views()` for view namespaces, engines and shared data. Packages should [embed their views](packages.md#views), so a deployed application doesn't need the package's source files:
 
 ```rust
 fn register(&self, app: &mut Registrar) {
@@ -127,7 +126,7 @@ See [Views](views.md) for engine registration and shared data.
 <a name="the-logging-method"></a>
 ### Logging
 
-Use `app.logging()` in `register` to add `tracing` layers alongside your application's log channels, such as an error tracker. See [Sending Logs Elsewhere](logging.md#sending-logs-elsewhere):
+Use `app.logging()` to add `tracing` layers alongside your application's log channels, so a package can send logs somewhere of its own, such as an error tracker. See [Sending Logs Elsewhere](logging.md#sending-logs-elsewhere) for details:
 
 ```rust
 fn register(&self, app: &mut Registrar) {
@@ -140,7 +139,7 @@ fn register(&self, app: &mut Registrar) {
 <a name="the-exceptions-method"></a>
 ### Exceptions
 
-Use `app.exceptions()` in `register` to configure how errors are [reported and rendered](errors.md#customizing-the-error-handler): their status, a renderer, or a reporter:
+Use `app.exceptions()` to configure how the package's errors are [reported and rendered](errors.md#customizing-the-error-handler), such as their status, a renderer or a reporter:
 
 ```rust
 fn register(&self, app: &mut Registrar) {
@@ -148,12 +147,12 @@ fn register(&self, app: &mut Registrar) {
 }
 ```
 
-Your application's own `with_exceptions` runs after every provider's `register`, so its status mappings and renderers take precedence over the package's. A renderer can return `None` to let an earlier one handle the error.
+Your application's `with_exceptions` runs after every provider's `register`, so its status mappings and renderers win over the package's. A renderer can return `None` to let an earlier one handle the error.
 
 <a name="the-events-method"></a>
 ### Events
 
-Use `app.events()` in `register` for [event listeners](events.md), before services are built:
+Use `app.events()` to register [event listeners](events.md):
 
 ```rust
 fn register(&self, app: &mut Registrar) {
@@ -161,12 +160,12 @@ fn register(&self, app: &mut Registrar) {
 }
 ```
 
-Listeners resolve their `Inject<T>` arguments when an event is dispatched. Providers run first, then tagged listeners in the `app` crate are discovered automatically, then the application's `with_events` callbacks run. Packages may discover their own `#[listener]` functions by calling `app.events().discover(env!("CARGO_CRATE_NAME"))` here.
+Listeners resolve their `Inject<T>` arguments when an event is dispatched. Only the `app` crate's `#[listener]` functions are discovered automatically. A package can discover its own by calling `app.events().discover(env!("CARGO_CRATE_NAME"))` here.
 
 <a name="the-commands-method"></a>
 ### Commands
 
-Use `app.commands()` in `register` for [console commands](console.md#writing-commands):
+Use `app.commands()` to register the package's [console commands](console.md#writing-commands):
 
 ```rust
 fn register(&self, app: &mut Registrar) {
@@ -174,11 +173,12 @@ fn register(&self, app: &mut Registrar) {
 }
 ```
 
-Register definitions here; services are built when the application boots. Framework commands register first, followed by providers, then the application's `with_commands` callbacks. Registering the same name replaces a command in dispatch, listings and help.
+Framework commands register first, then providers' commands, then your application's `with_commands` callbacks. Registering a command with the same name replaces the earlier one.
 
+<a name="the-schedule-method"></a>
 ### Scheduled Tasks
 
-Use `app.schedule()` in `register` for [scheduled tasks](scheduling.md):
+Use `app.schedule()` to add [scheduled tasks](scheduling.md):
 
 ```rust
 fn register(&self, app: &mut Registrar) {
@@ -187,7 +187,7 @@ fn register(&self, app: &mut Registrar) {
 }
 ```
 
-Provider tasks append in registration order, followed by the application's `with_schedule` callbacks. Task callbacks resolve services at execution, after application boot, not during registration.
+Providers' tasks are added in order, followed by your application's `with_schedule` callbacks. A task resolves its services when it runs, not when it's registered.
 
 <a name="registering-providers"></a>
 ## Registering Providers
@@ -202,12 +202,12 @@ Application::configure()
     })
 ```
 
-Providers run in the order they're added, so add packages' first and your own after them. Your application itself runs last, wherever `with_providers` is in the builder.
+Providers run in the order they're added, so add packages first and your own providers after them. Your application's own callbacks always run last, wherever `with_providers` appears in the builder.
 
 <a name="your-application-doesnt-need-one"></a>
 ## Your Application Doesn't Need One
 
-PHP Laravel applications start with an `AppServiceProvider`. Laravel Omega applications don't: the application builder covers the same setup responsibilities, so `src/app.rs` can do anything a provider can:
+PHP Laravel applications start with an `AppServiceProvider`. Laravel Omega applications don't need one, because the application builder can do anything a provider can:
 
 | Provider hook or builder used in `register` | In `src/app.rs` |
 | --- | --- |
@@ -237,21 +237,25 @@ Application::configure()
     })
 ```
 
-Your application runs after every provider, in every phase, so it has the last word: its config replaces packages' defaults, its services replace theirs, and its `booted` callbacks run once every provider has booted, like PHP Laravel's `booted` callbacks. A `booted` callback returns nothing, or a `laravel::Result` when it can fail.
+Your application runs after every provider, in every phase, so it always has the last word. Its config replaces packages' defaults, its services replace theirs, and its `booted` callbacks run once every provider has booted. A `booted` callback returns nothing, or a `laravel::Result` when it can fail.
 
-When a closure grows past a few lines, give it a name, as the route files do: `.booted(boot)`, with `fn boot(app: &Container)` below. When a whole area grows, group its setup in a provider's `register`, using the corresponding registrar builders and `app.config()` rather than separate callback arguments.
+When a closure grows past a few lines, give it a name, as the route files do: `.booted(boot)`, with `fn boot(app: &Container)` below. When a whole area of your application grows, move its setup into a provider's `register`, using the matching `Registrar` builders and `app.config()` in place of the callbacks' arguments.
 
 <a name="the-order-of-things"></a>
 ## The Order of Things
 
-Creation and asynchronous boot are separate:
+Creating the application and booting it are separate steps. Creating it runs these in order:
 
-1. Every provider's `config` sets its defaults, then the application's `with_config` runs.
-2. Every provider's `register` runs in provider order with final configuration, declaring services and configuring all subsystems together.
-3. Application registration callbacks (`with_services`, `with_events`, `with_sessions`, `with_cache`, `with_middleware`, `with_routing`, `with_views`, `with_logging`, `with_exceptions`, `with_commands` and `with_schedule`) run after all providers. Automatic listener discovery in the `app` crate precedes `with_events`. `with_config` is the earlier configuration override phase, not a registration callback.
-4. `try_create` validates and freezes definitions, including routes, commands, scheduled tasks, log channels, the selected session driver and the cache stores' drivers. No singleton factories or boot hooks run yet.
-5. Asynchronous boot builds every registered singleton in dependency order, including the selected session store, then runs every provider's `boot` in provider order, then application `booted` callbacks.
+1. Every provider's `config` sets its defaults, then your application's `with_config` runs.
+2. Every provider's `register` runs, in the order the providers were added.
+3. Your application's registration callbacks run: `with_services`, `with_events`, `with_sessions`, `with_cache`, `with_middleware`, `with_routing`, `with_views`, `with_logging`, `with_exceptions`, `with_commands` and `with_schedule`. The `app` crate's listeners are discovered just before `with_events`.
+4. The application checks what was registered, such as routes, commands, scheduled tasks, log channels and the configured session and cache drivers. No service is built yet.
 
-The eager container is intentional: after boot, synchronous service access is ready, and factory failures stop startup instead of appearing on an arbitrary request. A service may defer opening its connections until first use without deferring its own construction. Every console invocation boots the application; see [Console](console.md).
+Then booting:
 
-The [example package](../../omega-package/README.md) shows configuration, services, routes, middleware and embedded views in use, with tests from outside the framework. See [Package Development](packages.md) for the complete registration API.
+5. Every service is built, in the order their dependencies need.
+6. Every provider's `boot` runs, then your application's `booted` callbacks.
+
+Every service is built at boot, so once the application is running, services are ready and a failing factory has already stopped startup. A service can still wait to open its connections until it's first used. Every console command boots the application too; see [Console](console.md).
+
+The [example package](../../omega-package/README.md) puts configuration, services, routes, middleware and embedded views to work, with tests. See [Package Development](packages.md) for more on building packages.

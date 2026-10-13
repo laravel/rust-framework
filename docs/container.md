@@ -35,20 +35,18 @@ async fn checkout(stripe: Inject<Stripe>) -> laravel::Result<Redirect> {
 }
 ```
 
-Services are identified by their type, so there are no string keys to keep in sync, and asking for a service gives you exactly that type.
+Services are identified by their type, so there are no string keys to keep in sync.
 
 <a name="the-three-phases"></a>
 ## The Three Phases
 
-PHP Laravel's container lets you resolve anything at any time. Laravel Omega's works in three phases instead, and each phase gives you a different type, so a step that's wrong for its phase simply doesn't compile:
+PHP Laravel's container lets you resolve anything at any time. Laravel Omega's works in three phases instead. Each phase hands you a different type, so a step that's wrong for its phase simply doesn't compile:
 
-1. **Register.** Providers declare services on a `Registrar` with final configuration, then the application's `with_services` callbacks run. `try_create` validates and freezes definitions. Nothing is built yet, so nothing can be used yet.
+1. **Register.** Providers declare services on a `Registrar`, then your application's `with_services` callbacks run. Configuration is already final. Nothing is built yet, so nothing can be used yet.
 2. **Build.** When the application boots, every service is built once, in the order their dependencies need. A service's factory resolves what it needs from its `Resolver`.
 3. **Boot.** Providers, then your application, receive a read-only `Container` of built services to validate them and initialize integrations.
 
-Services are shared from construction onward. Factories and boot hooks resolve `Arc<T>` handles to the same instances handlers receive through `Inject<T>`. Services that need mutable state manage their own synchronization.
-
-The eager container is intentional: every registered singleton builds during asynchronous boot, making synchronous service access ready and catching factory failures at startup. Services may defer opening connections internally, but their factories still run at boot. Every console invocation boots the application, including help, route listing and key generation.
+Building every service up front is deliberate. Once the application has booted, every service is ready to use without waiting, and a factory that fails stops startup instead of failing some later request. Every console command boots the application too, even `help` and `route:list`.
 
 <a name="registering-services"></a>
 ## Registering Services
@@ -70,7 +68,7 @@ Application::configure()
 <a name="singletons"></a>
 ### Singletons
 
-Most services take some work to build, such as connecting to a database. Register those with `singleton`, giving it an async factory. The factory runs once, when the application boots, and can read the application's final configuration:
+Most services take some work to build, such as connecting to a database. Register those with `singleton` and an async factory. The factory runs once, when the application boots, and can read the application's final configuration:
 
 ```rust
 app.singleton(|app| async move {
@@ -80,14 +78,15 @@ app.singleton(|app| async move {
 });
 ```
 
-The factory returns a `laravel::Result`, so any error converts with `?`, and a failure stops the application from booting, with the service's name. A panicking factory stops it the same way, with the file and line it panicked at.
+The factory returns a `laravel::Result`, so you can use `?`. If it fails, or panics, the application stops booting and the error names the service.
 
-Booting builds every service, even for a request or command that never uses one. So for services that connect to something, prefer a client that connects on first use, such as sqlx's `PgPoolOptions::connect_lazy`, as PHP Laravel's database connections do. Then commands that never query never connect, and the application can start while the database is still coming up.
+> [!NOTE]
+> Booting builds every service, even for a request or command that never uses it. For services that connect to something, prefer a client that connects on first use, such as sqlx's `PgPoolOptions::connect_lazy`. Then commands that never query never connect, and the application can start while the database is still coming up.
 
 <a name="depending-on-other-services"></a>
 ### Depending on Other Services
 
-A factory resolves the services it depends on with `resolve`, as everything does. It receives an `Arc<T>`: a shared handle it can store without copying the service, even when the service isn't `Clone`. Services may be registered in any order: resolving one that isn't built yet builds it first.
+A factory resolves the services it depends on with `resolve`. It receives an `Arc<T>`, a shared handle it can store without copying the service, even when the service isn't `Clone`. Services may be registered in any order, since resolving one that isn't built yet builds it first.
 
 ```rust
 app.singleton(|app| async move {
@@ -111,7 +110,7 @@ Registering the same type again replaces it. Your application's `with_services` 
 <a name="trait-contracts"></a>
 ### Trait Contracts
 
-When packages or applications need to replace a service with a different implementation, register a trait contract rather than only a concrete struct. Consumers take `Inject<dyn Trait>` without specifying a box or another shared handle:
+When a service should be swappable for a different implementation, register it as a trait contract rather than a concrete struct. Consumers then ask for `Inject<dyn Trait>`:
 
 ```rust
 use std::sync::Arc;
@@ -134,9 +133,9 @@ async fn greeting(cache: Inject<dyn CacheStore>) -> String {
 }
 ```
 
-`singleton_as` runs once during boot, just like `singleton`. Its factory returns `Arc<T>` and registers under `T`, so the example's container key is `dyn CacheStore`, not `Arc<dyn CacheStore>`.
+`singleton_as` runs once during boot, just like `singleton`. Its factory returns an `Arc<T>` and registers it under `T`, so the service above is `dyn CacheStore`, not `Arc<dyn CacheStore>`.
 
-The application's `with_services` can replace that binding with another implementation. If the concrete implementation is already a singleton, return its shared handle as the contract rather than constructing it again:
+Your application's `with_services` can then replace the binding with another implementation. If that implementation is a singleton of its own, return its shared handle rather than building it twice:
 
 ```rust
 .with_services(|app| {
@@ -149,9 +148,9 @@ The application's `with_services` can replace that binding with another implemen
 })
 ```
 
-The original contract factory is replaced before construction starts and never runs. Resolving `RedisCache` and `dyn CacheStore` now gives handles to the same instance. Registering `RedisCache` alone does **not** replace a contract binding: Omega does not automatically discover or bind the traits a struct implements.
+The package's original factory never runs, and `RedisCache` and `dyn CacheStore` now resolve to the same instance. Registering `RedisCache` alone would **not** replace the contract, since the container never binds the traits a struct implements on its own.
 
-For a ready shared instance, use `instance_as`:
+For a value that's ready right away, use `instance_as`:
 
 ```rust
 app.instance_as(Arc::new(MemoryCache::new()) as Arc<dyn CacheStore>);
@@ -164,24 +163,22 @@ app.instance_as(Arc::new(MemoryCache::new()) as Arc<dyn CacheStore>);
 | `instance_as` | `Arc<T>` | `T` |
 | `singleton_as` | `Result<Arc<T>>` | `T` |
 
-The existing value registrations keep their behavior: `instance(arc)` registers the value's type, `Arc<T>`. Use the `_as` methods when the handle's target `T` should be the key. Existing boxed-trait registrations remain valid, but their consumers must still request the matching boxed type.
+Note that `instance(arc)` registers the value's own type, `Arc<T>`. Use the `_as` methods when `T` itself should be the key.
 
-Trait contracts work throughout the container: factory and boot resolution, `Application::resolve`, `laravel::resolve`, HTTP handlers, console commands, event listeners and scheduled tasks. Cloning `Inject<dyn Trait>` shares the same service; the trait need not implement `Clone` or `Debug`.
+Contracts work everywhere services do: factories, boot hooks, `Application::resolve`, `laravel::resolve`, handlers, console commands, event listeners and scheduled tasks. Cloning an `Inject<dyn Trait>` shares the same service, so the trait doesn't need `Clone`.
 
-The trait must support dynamic dispatch and its object must be `Send + Sync + 'static`. Methods called through the trait object cannot have generic type parameters. Native `async fn` methods also need an adapter to support dynamic dispatch, as shown below. Trait bindings use the same eager construction, dependency-cycle detection and error handling as concrete services.
+The trait must be usable as a trait object, `Send + Sync + 'static`, so the methods you call through it can't have generic type parameters. Async methods need a little help, described next.
 
 #### Async Contracts
 
-Contracts for Redis, databases or HTTP clients often need async methods. Rust supports native async trait methods, but they cannot currently be called through `dyn Trait`. The third-party `async-trait` crate lets you write those methods naturally while making the contract compatible with `Inject<dyn Trait>`.
-
-Add it to your application's or package's dependencies; Omega does not require or re-export it:
+Contracts for Redis, databases or HTTP clients often need async methods, but Rust can't yet call native `async fn` trait methods through `dyn Trait`. The `async-trait` crate fills the gap. Laravel Omega doesn't re-export it, so add it to your own dependencies:
 
 ```toml
 [dependencies]
 async-trait = "0.1"
 ```
 
-Apply `#[async_trait]` to both the trait and each implementation. This complete example uses an in-memory implementation of a contract that a network-backed cache could also implement:
+Then apply `#[async_trait]` to both the trait and each implementation:
 
 ```rust
 use std::{collections::HashMap, sync::Arc};
@@ -222,7 +219,7 @@ let app = Application::configure()
     .create();
 ```
 
-`async_trait` rewrites each async method to return a boxed future, adding a heap allocation per call. It is a convenience, not container machinery. Without the dependency, write that return type explicitly instead:
+`async_trait` rewrites each async method to return a boxed future. If you'd rather not add the dependency, write that return type yourself:
 
 ```rust
 use std::{future::Future, pin::Pin};
@@ -233,7 +230,7 @@ trait CacheStore: Send + Sync {
 }
 ```
 
-Both forms support `cache.get("greeting").await` through `Inject<dyn CacheStore>`.
+Either way, handlers call `cache.get("greeting").await` as usual.
 
 <a name="choosing-an-implementation"></a>
 ### Choosing an Implementation
@@ -248,7 +245,7 @@ fn register(&self, app: &mut Registrar) {
 }
 ```
 
-To choose between implementations of the same service, choose inside the factory. An enum works when the implementations form a closed set; a [trait contract](#trait-contracts) lets packages and applications supply additional implementations:
+To choose between implementations of the same service, choose inside the factory. An enum works well when you know every implementation up front. When others should be able to add their own, use a [trait contract](#trait-contracts):
 
 ```rust
 pub enum Cache {
@@ -267,7 +264,7 @@ app.singleton(|app| async move {
 <a name="wiring-services-together"></a>
 ## Configuring and Booting Services
 
-Configure a service completely before returning it from its factory. The application's configuration is already final, so a factory sees every provider's defaults and the application's overrides:
+Configure a service completely in its factory, before returning it. The configuration is already final, so the factory sees every provider's defaults and your application's overrides:
 
 ```rust
 app.singleton(|app| async move {
@@ -279,7 +276,7 @@ app.singleton(|app| async move {
 });
 ```
 
-Once every service is built, each provider's `boot` method receives `&Container`, then your application's `booted` callbacks do. Use these hooks for validation and initialization through the services' public APIs, not for changing their fields:
+Once every service is built, each provider's `boot` method receives a `&Container`, followed by your application's `booted` callbacks. Use these hooks to validate services and initialize integrations through their public APIs, not to change their fields:
 
 ```rust
 Application::configure()
@@ -290,13 +287,9 @@ Application::configure()
     })
 ```
 
-Register event listeners through [`with_events`](events.md#registering-listeners).
+A `booted` callback returns nothing, or a `laravel::Result` when it can fail. An error stops the application from booting.
 
-A `booted` callback returns nothing, or a `laravel::Result` when it can fail, so it can use `?`. An error stops the application from booting.
-
-The boot container's `resolve` returns `Arc<T>` and panics with a helpful message when the service isn't registered; `try_resolve` returns `None` instead. There is no mutable resolution API: a dependency already held by another service is the same shared instance.
-
-To migrate a mutable boot hook, move settings into configuration or the service's factory, change the hook's argument from `&mut Container` to `&Container`, and keep only validation or explicit integration initialization in the hook. Factories that previously cloned a borrowed service can now store the returned `Arc<T>` directly.
+The container's `resolve` returns an `Arc<T>` and panics with a helpful message when the service isn't registered. Use `try_resolve` to get an `Option` instead. Event listeners aren't registered here, but through [`with_events`](events.md#registering-listeners).
 
 <a name="using-services"></a>
 ## Using Services
@@ -315,7 +308,7 @@ async fn index(users: Inject<UserRepository>) -> Json<Vec<User>> {
 <a name="anywhere-else"></a>
 ### Anywhere Else
 
-Code that has no handler arguments, such as [middleware](middleware.md) or the closures given to [`once`](context.md#memoizing-with-once), uses `laravel::resolve`, PHP Laravel's `app()`:
+Code without handler arguments, such as [middleware](middleware.md) or the closures given to [`once`](context.md#memoizing-with-once), can use `laravel::resolve`, Laravel Omega's version of PHP Laravel's `app()`:
 
 ```rust
 pub async fn current_plan() -> Option<Plan> {
@@ -323,7 +316,7 @@ pub async fn current_plan() -> Option<Plan> {
 }
 ```
 
-It returns an `Inject<T>`, like a handler's argument, which you may keep for as long as you need it. In middleware, that's before and after the request is handled:
+It returns an `Inject<T>`, just like a handler's argument, which you may keep for as long as you need it. In middleware, that can span the whole request:
 
 ```rust
 impl Middleware for SignResponses {
@@ -338,12 +331,12 @@ impl Middleware for SignResponses {
 }
 ```
 
-It works anywhere the application is running: while it handles a request, and in [`Application::scope`](context.md#working-outside-a-request). Factories and boot hooks run while the application boots, before it's ready, so they resolve services from the `Resolver` or `Container` they're given. There, `laravel::resolve` panics and says so, as do helpers built on it, such as `laravel::db::connection`.
+It works anywhere the application is running: while it handles a request, and inside [`Application::scope`](context.md#working-outside-a-request). Factories and boot hooks run before the application is ready, so they use the `Resolver` or `Container` they're given. Calling `laravel::resolve` there panics with a message saying so, as do helpers built on it, such as `laravel::db::connection`.
 
 <a name="outside-the-application"></a>
 ### Outside the Application
 
-Code that holds the application itself, rather than running inside it, asks it for a service with `resolve`, PHP Laravel's `app(..)` in a test. It's the same instance your handlers get, so a test can seed data through it:
+Code that holds the application itself, rather than running inside it, can ask the application for a service with `resolve`. It's the same instance your handlers get, so a test can seed data through it:
 
 ```rust
 #[laravel::test]
@@ -355,16 +348,16 @@ async fn the_index_lists_posts() {
 }
 ```
 
-It boots the application first, if it hasn't yet, and panics if it can't, or if no provider registered the service. Calling the service still happens outside the application, so a service whose methods use Laravel Omega's helpers, such as `laravel::url::route` or `laravel::once`, should be called inside [`scope`](context.md#working-outside-a-request) instead.
+This boots the application if it hasn't booted yet, and panics if it can't or if the service isn't registered. The call itself still happens outside the application, so if the service's methods use helpers such as `laravel::url::route` or `laravel::once`, call it inside [`scope`](context.md#working-outside-a-request) instead.
 
-[Application tests](testing.md#unit-and-application-tests) run in a scope automatically: give the test an `Application` argument and call `laravel::resolve::<Posts>()` directly.
+[Application tests](testing.md#unit-and-application-tests) run in a scope automatically. Give the test an `Application` argument and call `laravel::resolve::<Posts>()` directly.
 
 <a name="services-are-shared"></a>
 ## Services Are Shared
 
-A service is built once per application instance, and every request shares it, on many threads at once. `Arc<T>` and `Inject<T>` let you read a service, but not change its fields. In PHP Laravel, a service can change its own properties, since each request has the process to itself. In Laravel Omega, a service that changes as requests use it manages that itself.
+A service is built once per application, and every request shares it, on many threads at once. `Arc<T>` and `Inject<T>` let you read a service, but not change its fields. In PHP Laravel, a service can change its own properties, since each request has the process to itself. In Laravel Omega, a service that changes as requests use it has to manage that itself.
 
-Keep application-wide infrastructure and settings in services. Pass the current user, tenant and other per-operation state into methods instead of storing them as "current" fields on a singleton. A deliberately synchronized cache keyed by tenant is different: its entries are shared data, not the identity of the request using the service.
+So keep application-wide infrastructure and settings in services, and pass the current user, tenant and other per-request state into their methods. Don't store them as "current" fields on a shared service.
 
 <a name="changing-a-services-state"></a>
 ### Changing a Service's State
@@ -388,14 +381,12 @@ impl Visits {
 }
 ```
 
-`record` takes `&self`, not `&mut self`, so any request can call it. Services that talk to something else, such as a database pool or an HTTP client, usually need none of this: the pool or client does it for you.
-
-For settings that don't change during requests, configure the service in its factory instead of adding synchronization. See [Configuring and Booting Services](#wiring-services-together).
+`record` takes `&self`, not `&mut self`, so any request can call it. Services that wrap a database pool or an HTTP client usually need none of this, since the pool or client handles it for you. And for settings that never change during requests, simply [configure the service in its factory](#wiring-services-together).
 
 <a name="locks-and-await"></a>
 ### Locks and `.await`
 
-Lock a `Mutex` only while you change what's behind it, and let go before you `.await`. A handler can't hold the standard library's lock across an `.await`, because the request could resume on another thread, which a lock doesn't allow. Rust refuses to compile it, but the error is about the handler rather than the lock: Axum's `Handler` trait "is not satisfied". If you see it, look for a lock held across an `.await`. Keep the lock in a block of its own:
+Lock a `Mutex` only while you change what's behind it, and release it before you `.await`. A handler can't hold the standard library's lock across an `.await`, because the request could resume on another thread. Rust refuses to compile it, but the error is confusingly about the handler: Axum's `Handler` trait "is not satisfied". If you see that error, look for a lock held across an `.await`. The fix is to keep the lock in a block of its own:
 
 ```rust
 pub async fn track(visits: Inject<Visits>, request: Request) -> laravel::Result<View> {
@@ -409,12 +400,12 @@ pub async fn track(visits: Inject<Visits>, request: Request) -> laravel::Result<
 }
 ```
 
-When the work itself has to `.await` while holding the lock, use an async lock, such as Tokio's `tokio::sync::Mutex`, whose `lock().await` waits without blocking the thread.
+If you really need to `.await` while holding the lock, use an async lock such as `tokio::sync::Mutex` instead.
 
 <a name="services-that-hold-other-services"></a>
 ### Services That Hold Other Services
 
-A factory [resolves](#depending-on-other-services) shared handles. Use ordinary Rust `Arc<T>` fields for dependencies stored in services, and `Inject<T>` for handler arguments:
+When one service holds another, store the `Arc<T>` its factory [resolves](#depending-on-other-services) in an ordinary field. `Inject<T>` is for handler arguments:
 
 ```rust
 use std::sync::Arc;
@@ -430,18 +421,18 @@ app.singleton(|app| async move {
 });
 ```
 
-Cloning an `Arc<T>` creates another handle to the same service, not a copy of its fields. A handler can store its `Inject<T>` argument the same way: `.into()` converts it to the `Arc<T>` it holds. Register the service itself with `app.instance(Rules::default())`, not an extra `Arc`, and resolve `Rules` directly.
+Cloning an `Arc<T>` gives you another handle to the same service, not a copy. A handler can keep its `Inject<T>` argument the same way, since `.into()` converts it to the `Arc<T>` it holds. There's no need to wrap services in an `Arc` yourself: register `app.instance(Rules::default())`, not `Arc<Rules>`, and resolve `Rules` directly.
 
-Service structs still need explicit registration. An `Arc<Mailer>` field describes ownership; it doesn't instruct the container to construct `Checkout` automatically.
+The container never builds a struct on its own, so `Checkout` still needs its own registration, even though its fields are services.
 
 <a name="when-something-goes-wrong"></a>
 ## When Something Goes Wrong
 
-The container tells you exactly what's wrong, and where. When the application boots, it stops with a clear message if:
+When the application boots, it stops with a clear message if:
 
 - **A service is missing.** "There's no `Database` service, which `Mailer` needs: register it with `app.singleton(..)` or `app.instance(..)`."
 - **Services depend on each other in a cycle.** "`A` depends on itself: A → B → A."
 - **A factory fails or panics**, naming the service and the provider that registered it, or your application. A panic also says where it happened.
 - **A provider's `boot` or your application's `booted` fails**, naming the provider or your application.
 
-Boot failures retain the original error's type, causes and source location, alongside the service or provider context. Typed exception reporters still receive the underlying error. A service is built at most once: every factory that resolves a failed service receives its original error, and repeated boot attempts return the same failure without rebuilding services. Startup failures remain server errors, even if the underlying error carries a client status.
+The error keeps the original error's type, causes and source location, so typed exception reporters still receive it. A failed service isn't built again: every factory that depends on it receives the original error, and booting again returns the same failure.
