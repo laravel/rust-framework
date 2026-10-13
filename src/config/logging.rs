@@ -45,7 +45,7 @@ pub struct Logging {
     /// Where the `daily` channel keeps its files, in the application's
     /// [base path](super::App::base_path) unless absolute.
     pub path: PathBuf,
-    /// How many days of files the `daily` channel keeps.
+    /// How many days of files the `daily` channel keeps, or `0` to keep every day's.
     pub days: usize,
 }
 
@@ -298,7 +298,12 @@ impl FromStr for Channels {
     type Err = UnknownValue;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        value.split(',').map(str::parse).collect::<Result<_, _>>().map(Self)
+        value
+            .split(',')
+            .filter(|channel| !channel.trim().is_empty())
+            .map(str::parse)
+            .collect::<Result<_, _>>()
+            .map(Self)
     }
 }
 
@@ -358,7 +363,7 @@ mod tests {
 
     #[test]
     fn channels_are_listed() {
-        let env = Env::from_iter([("LOG_CHANNEL", "daily, stderr")]);
+        let env = Env::from_iter([("LOG_CHANNEL", "daily, stderr,")]);
 
         assert_eq!(
             Logging::from_env(&env).channels,

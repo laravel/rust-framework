@@ -152,7 +152,7 @@ pub struct Services {
 
 pub fn configure(config: &mut Config, env: &Env) {
     config.set(Services {
-        stripe_key: env.get("STRIPE_KEY").expect("STRIPE_KEY is required"),
+        stripe_key: env.require("STRIPE_KEY"),
     });
 }
 ```
@@ -181,7 +181,7 @@ config.section_mut::<InspireConfig>().header = false;
 
 `get_mut` is its twin returning an `Option`, like `get`.
 
-Since config files run when the application starts, a required variable that's missing stops the application right away, not on the first request that happens to need it.
+`require` reads a variable the application can't run without. When it's missing, the application refuses to start, listing it with any [invalid values](#invalid-values), rather than failing on the first request that happens to need it.
 
 <a name="the-built-in-sections"></a>
 ## The Built-In Sections

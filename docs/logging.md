@@ -69,7 +69,7 @@ Channels decide where log lines are written:
 | --- | --- |
 | `stderr` | Standard error, where process managers and containers collect logs. The default. |
 | `stdout` | Standard output. |
-| `daily` | A file per day in `storage/logs`, such as `laravel.2026-10-04.log`, keeping the last `LOG_DAILY_DAYS` days. |
+| `daily` | A file per day in `storage/logs`, such as `laravel.2026-10-04.log`, keeping the last `LOG_DAILY_DAYS` days, or every day with `LOG_DAILY_DAYS=0`. |
 
 To write to more than one, list them. Every line goes to every channel, like PHP Laravel's `stack` channel. A new application writes to both your terminal and a daily file:
 

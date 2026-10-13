@@ -113,6 +113,33 @@ impl Env {
         }
     }
 
+    /// A variable the application can't run without, parsed into a type.
+    ///
+    /// ```
+    /// use laravel::config::Env;
+    ///
+    /// let env = Env::default();
+    /// let stripe_key: String = env.require("STRIPE_KEY");
+    ///
+    /// let error = env.validate().unwrap_err();
+    /// assert!(error.to_string().contains("`STRIPE_KEY` is required, but isn't set"));
+    /// ```
+    ///
+    /// A missing value is recorded for [`Env::validate`], as an invalid one
+    /// is, so the application refuses to start and lists it with every other
+    /// problem. Until then, the type's default stands in for it.
+    pub fn require<T>(&self, key: &str) -> T
+    where
+        T: FromStr + Default,
+        T::Err: fmt::Display,
+    {
+        if self.value(key).is_none() {
+            self.record(key, format!("`{key}` is required, but isn't set"));
+        }
+
+        self.get(key).unwrap_or_default()
+    }
+
     /// Check that every variable read so far was valid.
     ///
     /// # Errors
@@ -326,6 +353,40 @@ mod tests {
             env.validate().unwrap_err().to_string(),
             "The environment is invalid:\n  \
              - `APP_DEBUG` is set to `maybe`, which is invalid: provided string was not `true` or `false`\n  \
+             - `SESSION_LIFETIME` is set to `forever`, which is invalid: invalid digit found in string"
+        );
+    }
+
+    #[test]
+    fn required_variables_are_read_like_any_other() {
+        let env = Env::from_iter([("STRIPE_KEY", "sk_test")]);
+
+        assert_eq!(env.require::<String>("STRIPE_KEY"), "sk_test");
+        assert!(env.validate().is_ok());
+    }
+
+    #[test]
+    fn missing_required_variables_are_listed_with_invalid_ones() {
+        let env = Env::from_iter([("STRIPE_KEY", "null"), ("APP_DEBUG", "maybe")]);
+
+        assert_eq!(env.require::<String>("STRIPE_KEY"), "");
+        assert_eq!(env.get::<bool>("APP_DEBUG"), None);
+        assert_eq!(
+            env.validate().unwrap_err().to_string(),
+            "The environment is invalid:\n  \
+             - `STRIPE_KEY` is required, but isn't set\n  \
+             - `APP_DEBUG` is set to `maybe`, which is invalid: provided string was not `true` or `false`"
+        );
+    }
+
+    #[test]
+    fn invalid_required_variables_are_listed_once() {
+        let env = Env::from_iter([("SESSION_LIFETIME", "forever")]);
+
+        assert_eq!(env.require::<u64>("SESSION_LIFETIME"), 0);
+        assert_eq!(
+            env.validate().unwrap_err().to_string(),
+            "The environment is invalid:\n  \
              - `SESSION_LIFETIME` is set to `forever`, which is invalid: invalid digit found in string"
         );
     }

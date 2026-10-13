@@ -132,7 +132,7 @@ impl Config {
     ///
     /// pub fn configure(config: &mut Config, env: &Env) {
     ///     config.set(Services {
-    ///         stripe_key: env.get("STRIPE_KEY").unwrap_or_default(),
+    ///         stripe_key: env.require("STRIPE_KEY"),
     ///         mailgun_domain: env.get("MAILGUN_DOMAIN"),
     ///     });
     /// }

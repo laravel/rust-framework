@@ -261,6 +261,7 @@ See [HTTP Tests](testing.md).
 | `config/*.php` | `.env`, and `src/config/*.rs` when you need code: functions returning typed sections |
 | `config('app.name')` | `laravel::config().app.name` |
 | `env('KEY', $default)` | `env.get("KEY").unwrap_or(default)`, in a config file |
+| `Env::getOrFail('KEY')` | `env.require("KEY")`, which stops startup when it's missing |
 | `App\` namespace | the `app` crate |
 | `base_path()`, `storage_path(..)` | `config.app.base_path`, `config.app.storage_path(..)` |
 | `php artisan serve` | `cargo run`, which stops gracefully on `SIGTERM` |

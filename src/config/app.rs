@@ -187,6 +187,22 @@ impl fmt::Display for Environment {
     }
 }
 
+/// A name in snake case, for names derived from the app's: `My App!` is `my_app`.
+pub(super) fn snake(name: &str) -> String {
+    let snake: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+
+    snake.trim_matches('_').to_owned()
+}
+
 /// A comma-separated list: `a, b,c` is `["a", "b", "c"]`.
 fn comma_separated(value: &str) -> Vec<String> {
     value
@@ -209,6 +225,7 @@ impl fmt::Debug for App {
             .field("cipher", &self.cipher)
             .field("signed_url_ignore", &self.signed_url_ignore)
             .field("base_path", &self.base_path)
+            .field("laravel_cloud", &self.laravel_cloud)
             .finish()
     }
 }
