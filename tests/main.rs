@@ -61,6 +61,7 @@ mod sse;
 mod streamed;
 mod streaming;
 mod tasks;
+mod testing;
 mod time;
 mod uploads;
 mod validation;

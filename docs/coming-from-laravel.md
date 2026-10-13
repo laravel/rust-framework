@@ -619,6 +619,7 @@ The [scheduler](scheduling.md) retains the one-minute `schedule:run` cron entry,
 | Singleton services can be configured by changing their fields during boot | Services are shared from construction onward; factories and boot hooks resolve `Arc<T>`, and boot hooks receive a read-only container. Configure settings in factories, and keep per-user or per-tenant request state out of singleton fields |
 | `once` is keyed by its call site and captured variables, per object | By call site, per request, and a closure can't capture: use `once_for` with a key. A result that's an error is kept too |
 | `assertSee` escapes its text, and `assertViewHas` sees shared data | `assert_see` matches the raw text, and `assert_view_has` sees the view's own data |
+| `assertJson` matches lists item by item, allowing more items after those given | [`assert_json`](testing.md#testing-json-apis) lists must have the items given, in order, and no others |
 
 <a name="what-isnt-here-yet"></a>
 ## What Isn't Here Yet

@@ -29,6 +29,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
 
+use ::url::Url;
 use axum::body::Body;
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
@@ -39,9 +40,9 @@ use tower::ServiceExt;
 
 use crate::error::Error;
 use crate::exceptions::{Handled, RecordReports};
-use crate::foundation::Application;
+use crate::foundation::{Application, RecordRoot};
 use crate::http::IntoStatusCode;
-use crate::routing::{HandlerId, RouteHandler, RouteTable};
+use crate::routing::{HandlerId, RouteHandler};
 use crate::session::{RecordSession, SavedSession, SessionSeed};
 use crate::url::RouteParams;
 use crate::view::RenderedView;
@@ -164,30 +165,17 @@ impl Application {
 
 impl MakesHttpRequests for Application {
     fn request(&self, method: Method, uri: &str) -> TestRequest {
-        // Use the application's host as a browser would send it...
-        let url = &self.config().app.url;
-        let host = url.split_once("://").map_or(url.as_str(), |(_, rest)| rest);
-        let host = host
-            .split('/')
-            .next()
-            .filter(|host| !host.is_empty())
-            .unwrap_or("localhost");
-
         let mut headers = HeaderMap::new();
-        headers.insert(
-            header::HOST,
-            HeaderValue::try_from(host).unwrap_or_else(|_| HeaderValue::from_static("localhost")),
-        );
+        headers.insert(header::HOST, host(uri, &self.config().app.url));
         // Simulate a browser on the application's own pages for forgery protection...
         headers.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
 
         TestRequest {
             application: self.clone(),
-            router: self.router().clone(),
-            routes: self.route_table(),
             method,
             uri: uri.to_owned(),
             headers,
+            cookies: Vec::new(),
             body: Bytes::new(),
             attachments: Vec::new(),
             session: None,
@@ -197,16 +185,34 @@ impl MakesHttpRequests for Application {
     }
 }
 
+/// The `Host` a request to the URI goes to, as a browser would send it: a
+/// URL's own host, or else the application's.
+fn host(uri: &str, app_url: &str) -> HeaderValue {
+    let absolute = uri.parse::<http::Uri>().ok().filter(|uri| uri.scheme().is_some());
+    let host = match absolute.as_ref().and_then(http::Uri::authority) {
+        Some(authority) => authority.as_str(),
+        None => app_url
+            .split_once("://")
+            .map_or(app_url, |(_, rest)| rest)
+            .split('/')
+            .next()
+            .filter(|host| !host.is_empty())
+            .unwrap_or("localhost"),
+    };
+
+    HeaderValue::try_from(host).unwrap_or_else(|_| HeaderValue::from_static("localhost"))
+}
+
 /// A request to send to the application. Await it to get the response.
 #[derive(Debug)]
 #[must_use = "a test request does nothing unless awaited"]
 pub struct TestRequest {
     application: Application,
-    router: axum::Router,
-    routes: Arc<RouteTable>,
     method: Method,
     uri: String,
     headers: HeaderMap,
+    /// The cookies to send, by name, as the browser would: already encrypted, if they should be.
+    cookies: Vec<(String, String)>,
     body: Bytes,
     /// Files to upload: the field's name, the file's name and its contents.
     attachments: Vec<(String, String, Bytes)>,
@@ -231,37 +237,35 @@ impl TestRequest {
     }
 
     /// Send a cookie, as the browser would: already encrypted, if it should be.
-    ///
-    /// # Panics
-    ///
-    /// Panics when the cookie isn't a valid header.
-    #[track_caller]
+    /// It replaces a cookie of the same name.
     pub fn cookie(mut self, name: &str, value: &str) -> Self {
-        let pair = cookie::Cookie::new(name, value).encoded().to_string();
-        let cookie = match self
-            .headers
-            .get(header::COOKIE)
-            .and_then(|existing| existing.to_str().ok())
-        {
-            Some(existing) => format!("{existing}; {pair}"),
-            None => pair,
-        };
-        self.headers
-            .insert(header::COOKIE, HeaderValue::try_from(cookie).expect("a valid cookie"));
+        self.put_cookie(name, value);
         self
     }
 
-    /// Send the cookies a previous response set, as a browser would.
-    ///
-    /// # Panics
-    ///
-    /// Panics when a cookie isn't a valid header.
-    #[track_caller]
-    pub fn with_cookies_from(mut self, response: &TestResponse) -> Self {
-        for (name, value) in response.cookies() {
-            self = self.cookie(&name, &value);
+    fn put_cookie(&mut self, name: &str, value: &str) {
+        match self.cookies.iter_mut().find(|(existing, _)| existing == name) {
+            Some((_, existing)) => value.clone_into(existing),
+            None => self.cookies.push((name.to_owned(), value.to_owned())),
         }
+    }
+
+    /// Send the cookies a previous response set, as a browser would: the
+    /// cookies it removed, such as with
+    /// [`Response::without_cookie`](crate::Response::without_cookie), aren't sent.
+    pub fn with_cookies_from(mut self, response: &TestResponse) -> Self {
+        self.keep_cookies_from(response);
         self
+    }
+
+    fn keep_cookies_from(&mut self, response: &TestResponse) {
+        for cookie in response.set_cookies() {
+            if is_removal(&cookie) {
+                self.cookies.retain(|(name, _)| name != cookie.name());
+            } else {
+                self.put_cookie(cookie.name(), cookie.value());
+            }
+        }
     }
 
     /// Send a JSON body, asking for a JSON response.
@@ -421,18 +425,32 @@ impl TestRequest {
             self.multipart();
         }
 
-        let mut headers = self.headers;
+        self.dispatch().await
+    }
+
+    /// Send the request as it stands, once.
+    async fn dispatch(&mut self) -> TestResponse {
+        let mut headers = self.headers.clone();
+        if !self.cookies.is_empty() {
+            headers.insert(header::COOKIE, self.cookie_header());
+        }
         // Send the body length as an HTTP client would...
         if !self.body.is_empty() && !headers.contains_key(header::CONTENT_LENGTH) {
             headers.insert(header::CONTENT_LENGTH, HeaderValue::from(self.body.len()));
         }
 
         let mut request = http::Request::builder()
-            .method(self.method)
+            .method(self.method.clone())
             .uri(&self.uri)
-            .body(Body::from(self.body))
+            .body(Body::from(self.body.clone()))
             .expect("a valid request URI");
         *request.headers_mut() = headers;
+        let path = request
+            .uri()
+            .path_and_query()
+            .map_or("/", http::uri::PathAndQuery::as_str)
+            .to_owned();
+
         // Supply the peer address in the server's extension; the unused client port is zero...
         request
             .extensions_mut()
@@ -440,15 +458,17 @@ impl TestRequest {
         request.extensions_mut().insert(RecordSession);
         let reports = RecordReports::default();
         request.extensions_mut().insert(reports.clone());
+        let root = RecordRoot::default();
+        request.extensions_mut().insert(root.clone());
 
-        if let Some(values) = self.session {
+        if let Some(values) = self.session.take() {
             request.extensions_mut().insert(SessionSeed(values));
         }
 
-        let root = crate::http::request::root(request.headers(), request.uri());
-
         let response = self
-            .router
+            .application
+            .router()
+            .clone()
             .oneshot(request)
             .await
             .unwrap_or_else(|never| match never {});
@@ -459,7 +479,12 @@ impl TestRequest {
         };
 
         TestResponse {
-            root,
+            root: root
+                .0
+                .get()
+                .cloned()
+                .expect("the kernel records each test request's root"),
+            path,
             handled: parts.extensions.get::<Handled>().cloned(),
             // Read reports after collecting the body because streaming may report errors...
             reports: std::mem::take(&mut *reports.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)),
@@ -468,8 +493,31 @@ impl TestRequest {
             status: parts.status,
             headers: parts.headers,
             body,
-            routes: self.routes,
+            application: self.application.clone(),
         }
+    }
+
+    /// The `Cookie` header: the request's own, if it set one, with its cookies.
+    fn cookie_header(&self) -> HeaderValue {
+        let own = self.headers.get(header::COOKIE).and_then(|value| value.to_str().ok());
+        let cookies = self
+            .cookies
+            .iter()
+            .map(|(name, value)| cookie::Cookie::new(name.as_str(), value.as_str()).encoded().to_string());
+        let header = own.map(str::to_owned).into_iter().chain(cookies).collect::<Vec<_>>();
+
+        // Encoded cookies are visible ASCII, which is always a valid header...
+        HeaderValue::try_from(header.join("; ")).expect("encoded cookies are a valid header")
+    }
+}
+
+/// Whether a cookie a response sets removes it from the browser.
+fn is_removal(cookie: &cookie::Cookie<'_>) -> bool {
+    match cookie.max_age() {
+        Some(age) => !age.is_positive(),
+        None => cookie
+            .expires_datetime()
+            .is_some_and(|expires| expires <= cookie::time::OffsetDateTime::now_utc()),
     }
 }
 
@@ -486,13 +534,15 @@ impl IntoFuture for TestRequest {
 /// panic with a descriptive message when they fail.
 #[derive(Debug)]
 pub struct TestResponse {
-    /// The scheme and host the request was sent to, which relative URLs
-    /// are relative to.
+    application: Application,
+    /// The scheme and host the application saw the request at, behind any
+    /// trusted proxies, which a redirect's path is at.
     root: String,
+    /// The request's path and query, which a redirect's relative path is relative to.
+    path: String,
     status: StatusCode,
     headers: HeaderMap,
     body: Bytes,
-    routes: Arc<RouteTable>,
     handled: Option<Handled>,
     /// The errors reported with `laravel::report`, or by a failing stream.
     reports: Vec<Arc<Error>>,
@@ -520,10 +570,7 @@ impl TestResponse {
     /// The cookies the response sets, with their values as the browser
     /// receives them (encrypted, by default), percent-decoded.
     pub fn cookies(&self) -> Vec<(String, String)> {
-        self.headers
-            .get_all(header::SET_COOKIE)
-            .iter()
-            .filter_map(crate::cookie::parse_set_cookie)
+        self.set_cookies()
             .map(|cookie| (cookie.name().to_owned(), cookie.value().to_owned()))
             .collect()
     }
@@ -534,6 +581,13 @@ impl TestResponse {
             .into_iter()
             .find(|(cookie, _)| cookie == name)
             .map(|(_, value)| value)
+    }
+
+    fn set_cookies(&self) -> impl Iterator<Item = cookie::Cookie<'static>> {
+        self.headers
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .filter_map(crate::cookie::parse_set_cookie)
     }
 
     /// The body, as text.
@@ -550,7 +604,7 @@ impl TestResponse {
     pub fn json(&self) -> Value {
         match serde_json::from_slice(&self.body) {
             Ok(json) => json,
-            Err(error) => panic!("the response isn't JSON ({error}):\n\n{}", self.text()),
+            Err(error) => panic!("expected a JSON response ({error}).\n\n{}", self.summary()),
         }
     }
 
@@ -563,9 +617,8 @@ impl TestResponse {
     pub fn assert_status(&self, expected: impl IntoStatusCode) -> &Self {
         let expected = expected.into_status_code();
 
-        assert_eq!(
-            self.status,
-            expected,
+        assert!(
+            self.status == expected,
             "expected status {expected}, got {}.\n\n{}",
             self.status,
             self.summary()
@@ -680,7 +733,9 @@ impl TestResponse {
     }
 
     /// Assert a redirect to the given path or URL. A path is at the
-    /// request's own scheme and host, so a redirect elsewhere doesn't match it.
+    /// request's own scheme and host, as the application saw them, so a
+    /// redirect elsewhere doesn't match it. URLs match however they're
+    /// written: a redirect to `http://localhost` is a redirect to `/`.
     ///
     /// # Panics
     ///
@@ -689,8 +744,17 @@ impl TestResponse {
     pub fn assert_redirect_to(&self, expected: &str) -> &Self {
         self.assert_redirect();
 
-        let location = self.header("location").unwrap_or_default();
-        assert_eq!(self.url(location), self.url(expected), "unexpected redirect location");
+        let expected_url = self.root_url().and_then(|root| root.join(expected).ok());
+        let location = self.location();
+        assert!(
+            expected_url.is_some() && location == expected_url,
+            "expected a redirect to {}, but it redirects to {}.\n\n{}",
+            expected_url.as_ref().map_or(expected, Url::as_str),
+            location
+                .as_ref()
+                .map_or_else(|| self.header("location").unwrap_or_default(), Url::as_str),
+            self.summary()
+        );
         self
     }
 
@@ -705,15 +769,29 @@ impl TestResponse {
     where
         H: RouteHandler<T>,
     {
-        let expected = match self
-            .routes
-            .destination(HandlerId::of(handler), parameters.into_params(), &self.root)
-        {
-            Ok(expected) => expected.url(),
-            Err(error) => panic!("{error}"),
-        };
+        let expected =
+            match self
+                .application
+                .routes()
+                .destination(HandlerId::of(handler), parameters.into_params(), &self.root)
+            {
+                Ok(expected) => expected.url(),
+                Err(error) => panic!("{error}"),
+            };
 
         self.assert_redirect_to(&expected)
+    }
+
+    /// The scheme and host the request was at, as a URL.
+    fn root_url(&self) -> Option<Url> {
+        Url::parse(&self.root).ok()
+    }
+
+    /// Where the response redirects, as a browser follows it from the request's page.
+    fn location(&self) -> Option<Url> {
+        let page = self.root_url()?.join(&self.path).ok()?;
+
+        page.join(self.header("location")?).ok()
     }
 
     /// Assert a header's value.
@@ -723,7 +801,13 @@ impl TestResponse {
     /// Panics when the assertion fails.
     #[track_caller]
     pub fn assert_header(&self, name: &str, expected: &str) -> &Self {
-        assert_eq!(self.header(name), Some(expected), "unexpected value of header `{name}`");
+        let actual = self.header(name);
+        assert!(
+            actual == Some(expected),
+            "expected the `{name}` header to be `{expected}`, but it's {}.\n\n{}",
+            actual.map_or_else(|| "missing".to_owned(), |actual| format!("`{actual}`")),
+            self.summary()
+        );
         self
     }
 
@@ -734,11 +818,12 @@ impl TestResponse {
     /// Panics when the assertion fails.
     #[track_caller]
     pub fn assert_header_missing(&self, name: &str) -> &Self {
-        assert!(
-            self.header(name).is_none(),
-            "expected no `{name}` header, got {:?}",
-            self.header(name)
-        );
+        if let Some(actual) = self.header(name) {
+            panic!(
+                "expected no `{name}` header, but it's `{actual}`.\n\n{}",
+                self.summary()
+            );
+        }
         self
     }
 
@@ -794,7 +879,19 @@ impl TestResponse {
         self
     }
 
-    /// Assert that the JSON body contains the given JSON, which may be a subset.
+    /// Assert that the JSON body contains the given JSON. Objects may have
+    /// keys it doesn't mention, while lists must have its items, in order,
+    /// and no others.
+    ///
+    /// ```no_run
+    /// # use laravel::testing::MakesHttpRequests;
+    /// # async fn test(app: laravel::Application) {
+    /// // The users are Taylor and Abigail, in that order, with any other fields...
+    /// app.get("/api/users")
+    ///     .await
+    ///     .assert_json(serde_json::json!({ "data": [{ "name": "Taylor" }, { "name": "Abigail" }] }));
+    /// # }
+    /// ```
     ///
     /// # Panics
     ///
@@ -804,12 +901,14 @@ impl TestResponse {
         let expected = serde_json::to_value(expected).expect("the expected JSON should serialize");
         let actual = self.json();
 
-        assert!(
-            contains(&actual, &expected),
-            "expected the JSON response to contain:\n{}\n\nbut it was:\n{}",
-            pretty(&expected),
-            pretty(&actual)
-        );
+        if let Some(difference) = difference(&actual, &expected, "") {
+            panic!(
+                "expected the JSON response to contain:\n{}\n\nbut {difference}, in:\n{}\n\n{}",
+                pretty(&expected),
+                pretty(&actual),
+                self.outline()
+            );
+        }
         self
     }
 
@@ -828,11 +927,12 @@ impl TestResponse {
             _ => None,
         });
 
-        assert_eq!(
-            value,
-            Some(&expected),
-            "unexpected value at JSON path `{path}` of:\n{}",
-            pretty(&actual)
+        assert!(
+            value == Some(&expected),
+            "expected `{path}` of the JSON response to be {expected}, but it's {}:\n{}\n\n{}",
+            value.map_or_else(|| "missing".to_owned(), ToString::to_string),
+            pretty(&actual),
+            self.outline()
         );
         self
     }
@@ -853,7 +953,12 @@ impl TestResponse {
     #[cfg(feature = "inertia")]
     #[track_caller]
     pub fn assert_inertia(&self) -> crate::inertia::AssertablePage {
-        crate::inertia::AssertablePage::from_body(&self.text())
+        let body = self.text();
+        // A visit's page is JSON marked by its header; a first visit's is the document's page script...
+        let has_page = self.header("x-inertia").is_some() || body.contains(r#"type="application/json">"#);
+        assert!(has_page, "expected an Inertia page.\n\n{}", self.summary());
+
+        crate::inertia::AssertablePage::from_body(&body)
     }
 
     /// Assert that the response is the view with this name.
@@ -944,7 +1049,8 @@ impl TestResponse {
         for field in fields {
             assert!(
                 errors.contains_key(*field),
-                "expected validation errors for `{field}`.\n\n{}",
+                "expected validation errors for `{field}`, but the errors are:\n{}\n\n{}",
+                pretty(&errors),
                 self.summary()
             );
         }
@@ -959,20 +1065,17 @@ impl TestResponse {
     #[track_caller]
     pub fn assert_valid(&self, fields: &[&str]) -> &Self {
         let errors = self.validation_errors();
-        if fields.is_empty() {
-            assert!(
-                errors.is_empty(),
-                "unexpected validation errors: {errors:?}.\n\n{}",
+        let failed = if fields.is_empty() {
+            errors.keys().next().map(String::as_str)
+        } else {
+            fields.iter().find(|field| errors.contains_key(**field)).copied()
+        };
+        if let Some(field) = failed {
+            panic!(
+                "unexpected validation errors for `{field}`:\n{}\n\n{}",
+                pretty(&errors),
                 self.summary()
             );
-        } else {
-            for field in fields {
-                assert!(
-                    !errors.contains_key(*field),
-                    "unexpected validation errors for `{field}`.\n\n{}",
-                    self.summary()
-                );
-            }
         }
         self
     }
@@ -994,7 +1097,8 @@ impl TestResponse {
         for field in fields {
             assert!(
                 errors.is_some_and(|errors| errors.contains_key(*field)),
-                "expected session errors for `{field}`.\n\n{}",
+                "expected session errors for `{field}`, but the errors are:\n{}\n\n{}",
+                errors.map(pretty).unwrap_or_default(),
                 self.summary()
             );
         }
@@ -1082,31 +1186,58 @@ impl TestResponse {
         self.view.as_ref()?.data.get(name)
     }
 
-    /// A URL, with a path resolved against the request's scheme and host.
-    fn url(&self, url: &str) -> String {
-        if url.contains("://") {
-            url.to_owned()
-        } else {
-            format!("{}/{}", self.root, url.trim_start_matches('/'))
+    /// The response, for a failed assertion: its status, the start of its
+    /// body, and what went wrong while responding.
+    fn summary(&self) -> String {
+        let mut summary = self.status_line();
+
+        let body = self.excerpt();
+        if !body.is_empty() {
+            summary.push('\n');
+            summary.push_str(&body);
+        }
+
+        self.diagnose(&mut summary);
+        summary
+    }
+
+    /// The response's summary without its body, for an assertion that shows the body itself.
+    fn outline(&self) -> String {
+        let mut outline = self.status_line();
+        self.diagnose(&mut outline);
+        outline
+    }
+
+    fn status_line(&self) -> String {
+        match self.header("location").filter(|_| self.status.is_redirection()) {
+            Some(location) => format!("{}, redirecting to {location}", self.status),
+            None => self.status.to_string(),
         }
     }
 
-    fn summary(&self) -> String {
-        let mut body = self.text();
+    /// The start of the body: an HTML page's from its `<body>`, past the
+    /// styles and scripts of its head.
+    fn excerpt(&self) -> String {
+        let body = String::from_utf8_lossy(&self.body);
+        let is_html = self
+            .header("content-type")
+            .is_some_and(|content_type| content_type.starts_with("text/html"));
+        let body = match body.find("<body") {
+            Some(start) if is_html => &body[start..],
+            _ => &body,
+        };
 
-        if body.len() > SUMMARY_LENGTH {
-            // Truncate at a character boundary so a slicing panic doesn't hide the assertion failure...
-            let end = (0..=SUMMARY_LENGTH)
-                .rev()
-                .find(|&index| body.is_char_boundary(index))
-                .unwrap_or_default();
-            body.truncate(end);
-            body.push('…');
+        if body.len() <= SUMMARY_LENGTH {
+            return body.to_owned();
         }
 
-        let mut summary = format!("{}\n{body}", self.status);
+        // Truncate at a character boundary so a slicing panic doesn't hide the assertion failure...
+        format!("{}…", &body[..body.floor_char_boundary(SUMMARY_LENGTH)])
+    }
 
-        // The error explains a failure better than the page rendered for it...
+    /// Add what went wrong while responding, which explains a failure
+    /// better than the page rendered for it.
+    fn diagnose(&self, summary: &mut String) {
         if let Some(Handled { error, .. }) = &self.handled {
             let _ = write!(summary, "\n\nThe error: {error} ({})", error.type_name());
             for cause in error.chain().skip(1) {
@@ -1117,8 +1248,6 @@ impl TestResponse {
         for error in &self.reports {
             let _ = write!(summary, "\n\nReported: {error} ({})", error.type_name());
         }
-
-        summary
     }
 
     /// The error the application handled while responding, if any: the
@@ -1187,20 +1316,50 @@ impl TestResponse {
     }
 }
 
-/// Whether `actual` contains everything in `expected`.
-fn contains(actual: &Value, expected: &Value) -> bool {
+/// Where `actual` first differs from `expected`, as the end of a sentence:
+/// objects may have keys `expected` doesn't mention, but lists must have
+/// the same items, in order.
+fn difference(actual: &Value, expected: &Value, path: &str) -> Option<String> {
+    let at = |key: &dyn std::fmt::Display| {
+        if path.is_empty() {
+            key.to_string()
+        } else {
+            format!("{path}.{key}")
+        }
+    };
+    let subject = || {
+        if path.is_empty() {
+            "the JSON".to_owned()
+        } else {
+            format!("`{path}`")
+        }
+    };
+
     match (actual, expected) {
-        (Value::Object(actual), Value::Object(expected)) => expected
+        (Value::Object(actual), Value::Object(expected)) => {
+            expected.iter().find_map(|(key, expected)| match actual.get(key) {
+                Some(actual) => difference(actual, expected, &at(key)),
+                None => Some(format!("`{}` is missing", at(key))),
+            })
+        }
+        (Value::Array(items), Value::Array(expected)) if items.len() != expected.len() => Some(format!(
+            "{} has {} item{}, not {}",
+            subject(),
+            items.len(),
+            if items.len() == 1 { "" } else { "s" },
+            expected.len()
+        )),
+        (Value::Array(items), Value::Array(expected)) => items
             .iter()
-            .all(|(key, expected)| actual.get(key).is_some_and(|actual| contains(actual, expected))),
-        (Value::Array(actual), Value::Array(expected)) => expected
-            .iter()
-            .all(|expected| actual.iter().any(|actual| contains(actual, expected))),
-        (actual, expected) => actual == expected,
+            .zip(expected)
+            .enumerate()
+            .find_map(|(index, (actual, expected))| difference(actual, expected, &at(&index))),
+        _ if actual == expected => None,
+        _ => Some(format!("{} is {actual}", subject())),
     }
 }
 
-fn pretty(value: &Value) -> String {
+fn pretty(value: &impl Serialize) -> String {
     serde_json::to_string_pretty(value).unwrap_or_default()
 }
 
@@ -1237,11 +1396,14 @@ mod tests {
 
     fn response(body: String) -> TestResponse {
         TestResponse {
+            application: Application::configure()
+                .with_env(crate::config::Env::default())
+                .create(),
             root: "http://localhost".to_owned(),
+            path: "/".to_owned(),
             status: StatusCode::OK,
             headers: HeaderMap::new(),
             body: body.into(),
-            routes: Arc::default(),
             handled: None,
             reports: Vec::new(),
             view: None,
@@ -1275,33 +1437,6 @@ mod tests {
             .create();
 
         app.get("/broken").await;
-    }
-
-    #[test]
-    fn redirects_match_paths_and_urls_at_the_requests_origin() {
-        let mut redirect = response(String::new());
-        redirect.status = StatusCode::FOUND;
-        redirect
-            .headers
-            .insert(header::LOCATION, HeaderValue::from_static("http://localhost/home"));
-
-        redirect.assert_redirect_to("/home");
-        redirect.assert_redirect_to("http://localhost/home");
-    }
-
-    #[rstest::rstest]
-    #[case::another_host("https://example.com/home", "http://localhost/home")]
-    #[case::another_scheme("https://localhost/home", "http://localhost/home")]
-    #[case::another_port("http://localhost:8080/home", "/home")]
-    #[should_panic(expected = "unexpected redirect location")]
-    fn redirects_elsewhere_dont_match(#[case] location: &'static str, #[case] expected: &str) {
-        let mut redirect = response(String::new());
-        redirect.status = StatusCode::FOUND;
-        redirect
-            .headers
-            .insert(header::LOCATION, HeaderValue::from_static(location));
-
-        redirect.assert_redirect_to(expected);
     }
 
     #[test]

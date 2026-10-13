@@ -15,6 +15,7 @@ use std::sync::{Arc, Weak};
 pub(crate) use self::boot::Boot;
 pub use self::boot::BootResult;
 use self::kernel::Kernel;
+pub(crate) use self::kernel::RecordRoot;
 pub use self::logging::{LogGuard, LogLayers, LoggingError};
 pub use self::provider::{Providers, ServiceProvider};
 pub(crate) use self::shutdown::{Background, Shutdown};
@@ -223,10 +224,6 @@ impl Application {
 
     pub(crate) fn router(&self) -> &axum::Router {
         &self.router
-    }
-
-    pub(crate) fn route_table(&self) -> Arc<RouteTable> {
-        Arc::clone(&self.shared.routes)
     }
 }
 

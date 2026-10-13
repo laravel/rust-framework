@@ -1,7 +1,7 @@
 //! The HTTP kernel: what wraps every request.
 
 use std::any::Any;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use axum::extract::DefaultBodyLimit;
@@ -83,11 +83,16 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
         route = tracing::field::Empty,
     );
 
+    let root = root(request.headers(), request.uri());
+    if let Some(RecordRoot(recorded)) = request.extensions().get::<RecordRoot>() {
+        let _ = recorded.set(root.clone());
+    }
+
     let context = Context::new(
         Arc::clone(&kernel.app),
         Some(
             RequestState::new(
-                root(request.headers(), request.uri()),
+                root,
                 request
                     .headers()
                     .get(header::REFERER)
@@ -147,6 +152,11 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
 
     response.map(|body| InContext::wrap(body, context, span.clone()))
 }
+
+/// Marks a test request, whose scheme and host, as the application sees
+/// them behind trusted proxies, are kept for the test client's redirect assertions.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RecordRoot(pub(crate) Arc<OnceLock<String>>);
 
 /// Route `/users/` as `/users`, and everything after
 /// routing sees the path without the slash. A directory in `public/` keeps
