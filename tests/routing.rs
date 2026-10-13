@@ -223,6 +223,19 @@ async fn redirect_routes_fill_in_absolute_destinations() {
         .assert_redirect_to("https://example.org/{nothing}");
 }
 
+#[tokio::test]
+async fn the_most_specific_route_matches_whatever_the_order() {
+    let app = configure(|route| {
+        route.get("/users/{user}", || async { "show" });
+        route.get("/users/create", || async { "create" });
+        route.get("/{*path}", || async { "page" });
+    })
+    .create();
+    app.get("/users/create").await.assert_see("create");
+    app.get("/users/1").await.assert_see("show");
+    app.get("/about/team").await.assert_see("page");
+}
+
 #[derive(Deserialize)]
 struct TenantPage {
     account: String,

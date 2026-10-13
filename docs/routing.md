@@ -97,7 +97,7 @@ route.delete(uri, handler);
 route.options(uri, handler);
 ```
 
-A `GET` route also responds to `HEAD`. Use `on` for several methods, or `any` for all methods supported by the router:
+A `GET` route also responds to `HEAD`. Use `on` for several methods, or `any` for all of the methods above, along with `HEAD`:
 
 ```rust
 use laravel::http::Method;
@@ -159,6 +159,8 @@ A wildcard parameter, written `{*path}`, captures the rest of the URI, slashes a
 ```rust
 route.get("/files/{*path}", files::show);
 ```
+
+When several routes could match a URI, the most specific one wins, whatever order they're registered in: a static segment beats a parameter, which beats a wildcard. So `/users/create` reaches a `/users/create` route even if `/users/{user}` was registered first.
 
 Middleware, which don't have extractors, can read a parameter from the request with `request.route("user")`.
 

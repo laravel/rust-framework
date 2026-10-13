@@ -599,14 +599,8 @@ impl ApplicationBuilder {
         let health_path = routing.health.clone();
         let assets = Arc::new(Assets::new(std::mem::take(&mut routing.assets), config.app.debug));
         let files = routing.collect();
-        let (router, table) = table::compile(
-            files,
-            &middleware,
-            &boundary,
-            &config.app.public_path(""),
-            Arc::clone(&assets),
-        )
-        .map_err(StartupError::Routes)?;
+        let (router, table) = table::compile(files, &middleware, &boundary, &config.app.public_path(""), &assets)
+            .map_err(StartupError::Routes)?;
 
         let shared = Arc::new_cyclic(|shared| Shared {
             commands,

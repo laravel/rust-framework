@@ -11,6 +11,7 @@ use http::StatusCode;
 use sha2::Sha256;
 
 use super::handler::{HandlerId, RouteHandler};
+use super::table::Destination;
 use super::url::RouteParams;
 use crate::config::app::App;
 use crate::context::Context;
@@ -168,10 +169,9 @@ where
             .push((EXPIRES.to_owned(), unix_seconds(expires).to_string()));
     }
 
-    let super::table::Destination { root, path } =
-        context
-            .routes()
-            .destination(HandlerId::of(handler), params, context.root())?;
+    let Destination { root, path } = context
+        .routes()
+        .destination(HandlerId::of(handler), params, context.root())?;
     let (path, query) = path
         .split_once('?')
         .map_or((path.as_str(), None), |(path, query)| (path, Some(query)));
@@ -185,7 +185,9 @@ where
     let signature = hex::encode(mac(key, &payload(&root, path, query)).finalize().into_bytes());
 
     let query = query.map_or_else(String::new, |query| format!("{query}&"));
-    Ok(format!("{}{path}?{query}{SIGNATURE}={signature}", root))
+    let path = format!("{path}?{query}{SIGNATURE}={signature}");
+
+    Ok(Destination { root, path }.url())
 }
 
 /// Check a request's signature: its URL, as it arrived, against the

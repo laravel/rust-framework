@@ -2,10 +2,12 @@
 
 use std::any::{TypeId, type_name};
 
+use axum::Extension;
 use axum::handler::Handler;
 use axum::routing::{MethodFilter, MethodRouter};
 use http::{Method, StatusCode};
 
+use super::table::{CurrentRoute, redirect_destination};
 use crate::http::middleware::{IntoMiddleware, MiddlewareGroup};
 use crate::http::redirect::Redirect;
 
@@ -105,7 +107,7 @@ impl Router {
         self.on(&[Method::OPTIONS], uri, handler)
     }
 
-    /// Register a route for requests of any method.
+    /// Register a route for `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE` and `OPTIONS` requests.
     pub fn any<H, T>(&mut self, uri: &str, handler: H) -> &mut Route
     where
         H: Handler<T, ()>,
@@ -151,8 +153,8 @@ impl Router {
 
     fn redirect_with(&mut self, from: &str, to: &str, status: StatusCode) -> &mut Route {
         let target = to.to_owned();
-        let handler = move |RawParams(params): RawParams| {
-            let target = super::table::redirect_destination(&target, &params);
+        let handler = move |Extension(route): Extension<CurrentRoute>| {
+            let target = redirect_destination(&target, route.params());
             async move { Redirect::to(target).status(status) }
         };
 
@@ -366,30 +368,6 @@ pub(crate) fn join(prefix: &str, uri: &str) -> String {
         "/".to_owned()
     } else {
         format!("/{}", joined.trim_start_matches('/'))
-    }
-}
-
-/// A route's parameters as they were matched, for redirect routes.
-struct RawParams(Vec<(String, String)>);
-
-impl<S: Send + Sync> axum::extract::FromRequestParts<S> for RawParams {
-    type Rejection = std::convert::Infallible;
-
-    async fn from_request_parts(parts: &mut http::request::Parts, state: &S) -> Result<Self, Self::Rejection> {
-        if let Some(route) = parts.extensions.get::<super::CurrentRoute>() {
-            return Ok(Self(route.params().to_vec()));
-        }
-        let params = axum::extract::RawPathParams::from_request_parts(parts, state)
-            .await
-            .map(|params| {
-                params
-                    .iter()
-                    .map(|(name, value)| (name.to_owned(), value.to_owned()))
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        Ok(Self(params))
     }
 }
 
