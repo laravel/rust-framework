@@ -472,8 +472,12 @@ impl TestRequest {
             }
 
             let mut next = self.dispatch().await;
-            // Errors reported on the way still happened while responding...
-            next.reports.splice(0..0, std::mem::take(&mut response.reports));
+            // Errors reported on the way, including one rendered as this redirect, still happened...
+            let mut reported = std::mem::take(&mut response.reports);
+            if let Some(handled) = response.handled.take().filter(|handled| handled.reported) {
+                reported.insert(0, handled.error);
+            }
+            next.reports.splice(0..0, reported);
             response = next;
         }
 
@@ -599,7 +603,8 @@ impl TestRequest {
             self.headers.remove(header::CONTENT_TYPE);
             self.headers.remove(header::CONTENT_LENGTH);
         }
-        self.uri = location[::url::Position::BeforePath..::url::Position::AfterQuery].to_owned();
+        // The whole URL, so the next request keeps its scheme, as signed URLs and `url::to` need...
+        self.uri = location[..::url::Position::AfterQuery].to_owned();
         self.keep_cookies_from(response);
 
         true

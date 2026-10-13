@@ -278,6 +278,49 @@ async fn errors_reported_on_the_way_are_reported() {
 }
 
 #[tokio::test]
+async fn redirects_are_followed_at_the_scheme_they_go_to() {
+    let app = Application::configure()
+        .with_env(Env::from_iter([("APP_ENV", "testing")]))
+        .with_routing(|routing, _| {
+            routing.routes(|route| {
+                route.get("/start", || async { Redirect::to("/landing") });
+                route.get("/landing", || async { laravel::url::to("/") });
+            });
+        })
+        .create();
+
+    app.get("https://localhost/start")
+        .follow_redirects()
+        .await
+        .assert_ok()
+        .assert_see("https://localhost");
+}
+
+#[tokio::test]
+async fn errors_rendered_as_the_redirect_are_reported() {
+    let app = Application::configure()
+        .with_env(Env::from_iter([("APP_ENV", "testing")]))
+        .with_routing(|routing, _| {
+            routing.routes(|route| {
+                route.get("/", home);
+                route.get("/checkout", || async {
+                    Err::<String, _>(laravel::Error::from(std::io::Error::other("the gateway is down")))
+                });
+            });
+        })
+        .with_exceptions(|exceptions, _| {
+            exceptions.render(|_: &std::io::Error, _, _| Some(Redirect::to("/")));
+        })
+        .create();
+
+    app.get("/checkout")
+        .follow_redirects()
+        .await
+        .assert_see("home")
+        .assert_reported::<std::io::Error>();
+}
+
+#[tokio::test]
 #[should_panic(expected = "Followed 10 redirects without arriving at a page")]
 async fn redirect_loops_fail() {
     app().get("/redirect/loop").follow_redirects().await;
