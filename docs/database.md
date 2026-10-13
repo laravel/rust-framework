@@ -183,7 +183,7 @@ Integrations should resolve at operation time to honor scoped defaults; a handle
 at startup deliberately retains its original connection. Use `connection.driver()` to
 choose dialect-specific SQL; the neutral interface does not translate SQL dialects.
 
-The first pass supports `bool`, `i8`/`i16`/`i32`/`i64`, `u8`/`u16`/`u32`/`u64`/`usize`, `f32`/`f64`, `String`/`&str`,
+Neutral bindings support `bool`, `i8`/`i16`/`i32`/`i64`, `u8`/`u16`/`u32`/`u64`/`usize`, `f32`/`f64`, `String`/`&str`,
 `Vec<u8>`/byte slices, and nullable versions through `Option<T>`. Strings and bytes
 may be borrowed while binding; the native encoder owns the resulting query arguments,
 so callers may reuse, mutate or drop their originals before execution. SQL NULL retains
@@ -563,10 +563,9 @@ database with native decimals. Native SQLx SQLite access uses `sqlx::types::Text
 
 ### Typed access
 
-Typed lookups now use `db::connection_for::<Postgres>()` and
-`db::named_for::<Postgres>("reporting")`. The manager equivalents are `connection_for`,
-`named_for` and `connect_for`; this replaces the earlier generic lookup names.
-Recover a typed handle without allocating new pools:
+Typed lookups use `db::connection_for::<Postgres>()` and
+`db::named_for::<Postgres>("reporting")`; the manager equivalents are `connection_for`,
+`named_for` and `connect_for`. Recover a typed handle without allocating new pools:
 
 ```rust
 let connection = db::connection()?;
@@ -642,7 +641,6 @@ using a transaction when all chunks must commit together.
 
 An empty list returns a binding error on execution, including for `NOT IN`, without
 executing the statement. Empty row expansions also fail before acquiring a connection.
-The old `{values*}` syntax is no longer accepted; use `{...values}` instead.
 Database parameter limits still apply. The returned query
 supports the same writer overrides, diagnostics, retries, cursors and `each` as
 ordinary queries; binding values remain redacted.
@@ -836,7 +834,7 @@ db::using_connection("tenant_42", async {
 }).await?;
 ```
 
-`manager.using_connection(name, future)` works without global application context too. Nested, canceled, panicked and concurrently joined overrides restore/isolate automatically. Captured contexts and framework-spawned tasks inherit; raw Tokio tasks do not. `default_connection`, sorted `connection_names`, `configuration(name)`, `supported_drivers` and `available_drivers` provide management/introspection without acquisition. Supported drivers are the framework's built-ins; available drivers reflect Cargo features. There is no automatic tenant-pool eviction in this pass.
+`manager.using_connection(name, future)` works without global application context too. Nested, canceled, panicked and concurrently joined overrides restore/isolate automatically. Captured contexts and framework-spawned tasks inherit; raw Tokio tasks do not. `default_connection`, sorted `connection_names`, `configuration(name)`, `supported_drivers` and `available_drivers` provide management/introspection without acquisition. Supported drivers are the framework's built-ins; available drivers reflect Cargo features.
 
 ## Transactions
 

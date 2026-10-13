@@ -375,7 +375,7 @@ Laravel Omega isn't a copy of PHP Laravel: it aims to feel like it, with the sam
 | --- | --- |
 | The default session driver is `database` | `cookie`; a database session driver is not yet implemented |
 | The in-memory session and cache drivers are named `array` | They're named `memory`: `SESSION_DRIVER=memory` and `CACHE_STORE=memory` |
-| Database connections use individual `DB_HOST`, `DB_DATABASE` and credential settings | Named SQLx URL definitions; `DB_CONNECTION` and `DATABASE_URL` configure the default |
+| Database connections use individual `DB_HOST`, `DB_DATABASE` and credential settings, or `DB_URL` | Each named connection has a SQLx URL or SQLx's typed options; `DB_CONNECTION` and `DATABASE_URL`, not `DB_URL`, configure the default |
 | Connection lookup and query results are dynamically typed | Driver-neutral lookup and primitive decoding by default; typed SQLx access remains available through `connection_for` or `typed` |
 | Logs go to `storage/logs/laravel.log` at `debug` | Logs go to standard error at `info`; `LOG_CHANNEL` lists channels, such as `daily,stderr`, rather than naming a `stack` |
 | Daily files are named `laravel-2026-10-05.log` | `laravel.2026-10-05.log` |
