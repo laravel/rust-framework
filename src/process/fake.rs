@@ -92,6 +92,10 @@ impl ProcessFake {
     /// A fake is a string of output, a [`result`], a [`sequence`], or a closure
     /// that receives the [`Invocation`] and returns a result.
     ///
+    /// Faked output reaches [`on_output`](super::Process::on_output) and
+    /// [`chunks`](super::RunningProcess::chunks) one line per chunk, standard
+    /// output first, so tests see the same chunks every run.
+    ///
     /// ```
     /// use laravel::process::{self, Invocation};
     /// # let app = laravel::Application::configure().with_env(laravel::config::Env::default()).create();

@@ -11,7 +11,7 @@
     - [Shell Commands](#shell-commands)
 - [Process Output](#process-output)
 - [Starting Processes](#starting-processes)
-    - [Reading Output Line by Line](#reading-output-line-by-line)
+    - [Reading Output as It Arrives](#reading-output-as-it-arrives)
     - [Waiting for Output](#waiting-for-output)
     - [Signals and Stopping](#signals-and-stopping)
 - [Concurrent Processes](#concurrent-processes)
@@ -170,23 +170,28 @@ If you pass a whole command line as one argument by mistake, such as `Process::n
 <a name="process-output"></a>
 ## Process Output
 
-To act on output while the process is still running, pass a callback to `on_output`. It receives each line as it's written, without its line ending, from standard output and standard error in the order they arrive:
+To act on output while the process is still running, pass a callback to `on_output`. It receives each chunk of output as soon as it's read, from standard output and standard error in the order they arrive:
 
 ```rust
 use laravel::process::{OutputKind, Process};
 
-Process::new(["bash", "import.sh"])
-    .on_output(|output| match output.kind {
-        OutputKind::Stdout => tracing::info!("{}", output.line),
-        OutputKind::Stderr => tracing::warn!("{}", output.line),
+Process::new(["npm", "run", "build"])
+    .on_output(|output| match output.kind() {
+        OutputKind::Stdout => print!("{}", output.text()),
+        OutputKind::Stderr => eprint!("{}", output.text()),
     })
     .run()
     .await?;
 ```
 
-The callback is synchronous, which suits logging, counting or progress. For async work with each line, [start the process](#starting-processes) and read its `lines`.
+Chunks are exactly what the process wrote, split wherever a read happened to end. A chunk may hold part of a line or several lines, and output without a line ending, such as a prompt or a progress bar redrawn with `\r`, arrives right away. `text()` gives you the chunk as text, and `bytes()` gives you its exact bytes. A chunk never splits a UTF-8 character.
 
-If a process writes more output than you'd like to keep in memory, `quietly` leaves it out of the result. `on_output` and `lines` still receive every line:
+> [!WARNING]
+> Don't treat a chunk as a line. Where chunks end depends on timing, so it can change from one run to the next. If you need lines, collect the text and split it yourself.
+
+The callback is synchronous, which suits echoing output, counting or progress. For async work with each chunk, [start the process](#starting-processes) and read its `chunks`.
+
+If a process writes more output than you'd like to keep in memory, `quietly` leaves it out of the result. `on_output` and `chunks` still receive all of it:
 
 ```rust
 Process::new(["bash", "import.sh"]).quietly().run().await?.ensure_successful()?;
@@ -207,19 +212,19 @@ let result = import.wait().await?.ensure_successful()?;
 
 `id()` returns the operating system's process ID, and `running()` tells you whether it's still going.
 
-<a name="reading-output-line-by-line"></a>
-### Reading Output Line by Line
+<a name="reading-output-as-it-arrives"></a>
+### Reading Output as It Arrives
 
-`lines` gives you the process's output as a stream of lines, starting from when the process started. The loop is ordinary async code, so you can await other work for each line:
+`chunks` gives you the process's output as a stream of chunks, starting from when the process started. The loop is ordinary async code, so you can await other work for each chunk:
 
 ```rust
 use laravel::stream::StreamExt;
 
 let mut import = Process::new(["bash", "import.sh"]).forever().start()?;
-let mut lines = import.lines();
+let mut chunks = import.chunks();
 
-while let Some(output) = lines.next().await {
-    progress.record(&output.line).await?;
+while let Some(output) = chunks.next().await {
+    log.append(output.bytes()).await?;
 }
 
 let result = import.wait().await?;
@@ -230,8 +235,8 @@ The stream ends when the process closes its output. It works with `tokio::select
 ```rust
 loop {
     tokio::select! {
-        output = lines.next() => match output {
-            Some(output) => progress.record(&output.line).await?,
+        output = chunks.next() => match output {
+            Some(output) => log.append(output.bytes()).await?,
             None => break,
         },
         () = cancelled.notified() => {
@@ -242,20 +247,22 @@ loop {
 }
 ```
 
-You can take `lines` once. Lines wait in memory until you read them, so for a long-running process whose output you'll never read, start it `quietly` and drop its lines: `drop(server.lines())`.
+You can take `chunks` once. Chunks wait in memory until you read them, so for a long-running process whose output you'll never read, start it `quietly` and drop its chunks: `drop(server.chunks())`.
 
 <a name="waiting-for-output"></a>
 ### Waiting for Output
 
-`wait_until` reads lines until one matches, such as a server announcing that it's ready. It returns `true` when a line matches, or `false` if the output ends first:
+`wait_until` reads chunks until one matches, such as a server announcing that it's ready. It returns `true` when a chunk matches, or `false` if the output ends first:
 
 ```rust
 let mut server = Process::new(["node", "bootstrap/ssr/app.js"]).forever().start()?;
 
-if !server.wait_until(|output| output.line.contains("Listening")).await {
+if !server.wait_until(|output| output.text().contains("Listening")).await {
     server.wait().await?.ensure_successful()?;
 }
 ```
+
+A chunk can end anywhere, even in the middle of a word, so now and then the text you're looking for is split across two chunks and missed. Match on short text, which is least likely to be split.
 
 <a name="signals-and-stopping"></a>
 ### Signals and Stopping
@@ -325,7 +332,7 @@ let processes = process::fake()
     });
 ```
 
-Once a sequence runs out, the next run fails. Faked output reaches `on_output`, `lines` and `wait_until` just like real output, so the code that reads it gets tested too. A started fake has already finished when `start` returns, and its `id()` is `0`.
+Once a sequence runs out, the next run fails. Faked output reaches `on_output`, `chunks` and `wait_until` one line per chunk, standard output first, so your tests see the same chunks every time. A started fake has already finished when `start` returns, and its `id()` is `0`.
 
 <a name="preventing-stray-processes"></a>
 ### Preventing Stray Processes

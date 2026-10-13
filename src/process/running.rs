@@ -22,10 +22,10 @@ use crate::Result;
 ///
 /// # async fn example() -> laravel::Result<()> {
 /// let mut import = Process::new(["bash", "import.sh"]).forever().start()?;
-/// let mut lines = import.lines();
+/// let mut chunks = import.chunks();
 ///
-/// while let Some(output) = lines.next().await {
-///     println!("{}", output.line);
+/// while let Some(output) = chunks.next().await {
+///     print!("{}", output.text());
 /// }
 ///
 /// let result = import.wait().await?.ensure_successful()?;
@@ -35,7 +35,7 @@ use crate::Result;
 pub struct RunningProcess {
     command: String,
     id: u32,
-    lines: Option<Lines>,
+    chunks: Option<Chunks>,
     outcome: Option<Outcome>,
     signals: Option<mpsc::UnboundedSender<Signal>>,
 }
@@ -51,22 +51,22 @@ impl RunningProcess {
         id: u32,
         task: JoinHandle<Result<ProcessResult>>,
         signals: mpsc::UnboundedSender<Signal>,
-        lines: mpsc::UnboundedReceiver<Output>,
+        chunks: mpsc::UnboundedReceiver<Output>,
     ) -> Self {
         Self {
             command,
             id,
-            lines: Some(Lines(lines)),
+            chunks: Some(Chunks(chunks)),
             outcome: Some(Outcome::Running(task)),
             signals: Some(signals),
         }
     }
 
-    pub(super) fn faked(command: String, result: ProcessResult, lines: mpsc::UnboundedReceiver<Output>) -> Self {
+    pub(super) fn faked(command: String, result: ProcessResult, chunks: mpsc::UnboundedReceiver<Output>) -> Self {
         Self {
             command,
             id: 0,
-            lines: Some(Lines(lines)),
+            chunks: Some(Chunks(chunks)),
             outcome: Some(Outcome::Faked(result)),
             signals: None,
         }
@@ -90,35 +90,39 @@ impl RunningProcess {
         }
     }
 
-    /// The process's output, line by line, as it's written.
+    /// The process's output, a chunk at a time, as it's read.
     ///
-    /// Every line since the process started is included. Lines are queued until
-    /// read, so a long-running process whose output you won't read should be
-    /// started [quietly](super::Process::quietly) with its lines dropped:
-    /// `drop(process.lines())`. The stream ends when the process closes its output.
+    /// Every chunk since the process started is included, exactly as the
+    /// process wrote it: a chunk may hold part of a line, or several lines.
+    /// Chunks are queued until read, so a long-running process whose output you
+    /// won't read should be started [quietly](super::Process::quietly) with its
+    /// chunks dropped: `drop(process.chunks())`. The stream ends when the process
+    /// closes its output.
     ///
     /// # Panics
     ///
-    /// Panics when the lines were already taken.
+    /// Panics when the chunks were already taken.
     #[track_caller]
-    pub fn lines(&mut self) -> Lines {
-        let Some(lines) = self.lines.take() else {
-            panic!("The lines of `{}` were already taken", self.command)
+    pub fn chunks(&mut self) -> Chunks {
+        let Some(chunks) = self.chunks.take() else {
+            panic!("The output of `{}` was already taken", self.command)
         };
 
-        lines
+        chunks
     }
 
-    /// Wait until a line of output satisfies the predicate, such as a server
+    /// Wait until a chunk of output satisfies the predicate, such as a server
     /// saying it's ready, then return `true`. Returns `false` if the output ends
     /// first.
     ///
-    /// Lines read here aren't returned by [`lines`](Self::lines) afterwards.
+    /// The predicate sees each chunk as it was read, which may hold part of a
+    /// line or several lines. Chunks read here aren't returned by
+    /// [`chunks`](Self::chunks) afterwards.
     ///
     /// ```no_run
     /// # async fn example() -> laravel::Result<()> {
     /// let mut server = laravel::process::Process::new(["node", "server.js"]).forever().start()?;
-    /// if !server.wait_until(|output| output.line.contains("Listening")).await {
+    /// if !server.wait_until(|output| output.text().contains("Listening")).await {
     ///     server.wait().await?.ensure_successful()?;
     /// }
     /// # Ok(())
@@ -127,13 +131,13 @@ impl RunningProcess {
     ///
     /// # Panics
     ///
-    /// Panics when the lines were already taken.
+    /// Panics when the chunks were already taken.
     pub async fn wait_until(&mut self, mut predicate: impl FnMut(&Output) -> bool) -> bool {
-        let Some(lines) = self.lines.as_mut() else {
-            panic!("The lines of `{}` were already taken", self.command)
+        let Some(chunks) = self.chunks.as_mut() else {
+            panic!("The output of `{}` was already taken", self.command)
         };
 
-        while let Some(output) = lines.next().await {
+        while let Some(output) = chunks.next().await {
             if predicate(&output) {
                 return true;
             }
@@ -180,8 +184,8 @@ impl RunningProcess {
     ///
     /// Resumes a panic from the [`on_output`](super::Process::on_output) callback.
     pub async fn wait(mut self) -> Result<ProcessResult> {
-        // Unread lines are no longer wanted...
-        self.lines = None;
+        // Unread chunks are no longer wanted...
+        self.chunks = None;
 
         match self.outcome.take() {
             Some(Outcome::Running(task)) => match task.await {
@@ -214,12 +218,12 @@ impl fmt::Debug for RunningProcess {
     }
 }
 
-/// A running process's output, line by line: a [`Stream`] of [`Output`].
+/// A running process's output, a chunk at a time: a [`Stream`] of [`Output`].
 ///
 /// Read it with [`StreamExt`](crate::stream::StreamExt), in a loop or with `select!`.
-pub struct Lines(mpsc::UnboundedReceiver<Output>);
+pub struct Chunks(mpsc::UnboundedReceiver<Output>);
 
-impl Stream for Lines {
+impl Stream for Chunks {
     type Item = Output;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Option<Output>> {
@@ -227,8 +231,8 @@ impl Stream for Lines {
     }
 }
 
-impl fmt::Debug for Lines {
+impl fmt::Debug for Chunks {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Lines").finish_non_exhaustive()
+        f.debug_struct("Chunks").finish_non_exhaustive()
     }
 }

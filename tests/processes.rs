@@ -33,13 +33,20 @@ fn app(base_path: &Path) -> Application {
         .create()
 }
 
-fn lines(lines: &[(OutputKind, &str)]) -> Vec<Output> {
-    lines
+/// Each chunk's stream and text.
+fn chunks(outputs: &[Output]) -> Vec<(OutputKind, String)> {
+    outputs
         .iter()
-        .map(|(kind, line)| Output {
-            kind: *kind,
-            line: (*line).into(),
-        })
+        .map(|output| (output.kind(), output.text().into_owned()))
+        .collect()
+}
+
+/// Everything one stream wrote, however it was split into chunks.
+fn written(outputs: &[Output], kind: OutputKind) -> String {
+    outputs
+        .iter()
+        .filter(|output| output.kind() == kind)
+        .map(|output| output.text())
         .collect()
 }
 
@@ -190,7 +197,7 @@ async fn timeouts_kill_the_process_and_keep_its_output() {
 }
 
 #[tokio::test]
-async fn output_callbacks_receive_lines_as_they_are_written() {
+async fn output_callbacks_receive_chunks_as_they_are_read() {
     let root = TempDir::new("process-callbacks");
     let app = app(&root);
     let received = Arc::new(Mutex::new(Vec::new()));
@@ -200,7 +207,7 @@ async fn output_callbacks_receive_lines_as_they_are_written() {
         let result = Process::new([
             "sh",
             "-c",
-            "echo one; sleep 0.05; echo two >&2; sleep 0.05; printf three",
+            "printf one; sleep 0.1; echo two >&2; sleep 0.1; printf 'three\\nfour'",
         ])
         .quietly()
         .on_output(move |output| collected.lock().unwrap().push(output.clone()))
@@ -212,37 +219,33 @@ async fn output_callbacks_receive_lines_as_they_are_written() {
     })
     .await;
 
-    assert_eq!(
-        *received.lock().unwrap(),
-        lines(&[
-            (OutputKind::Stdout, "one"),
-            (OutputKind::Stderr, "two"),
-            (OutputKind::Stdout, "three"),
-        ])
-    );
+    let received = received.lock().unwrap();
+    assert_eq!(written(&received, OutputKind::Stdout), "onethree\nfour");
+    assert_eq!(written(&received, OutputKind::Stderr), "two\n");
+    assert!(received.len() >= 3);
 }
 
 #[tokio::test]
-async fn started_processes_stream_lines_and_return_their_result() {
+async fn started_processes_stream_chunks_without_waiting_for_line_endings() {
     let root = TempDir::new("process-start");
     let app = app(&root);
 
     app.scope(async {
-        let mut process = Process::new(["sh", "-c", "echo booting; sleep 0.1; echo ready; echo done"])
+        let mut process = Process::new(["sh", "-c", "printf 'Password: '; sleep 0.5; echo done"])
             .start()
             .unwrap();
         assert!(process.id() > 0);
-        assert!(process.running());
 
-        assert!(process.wait_until(|output| output.line == "ready").await);
-        let rest: Vec<Output> = process.lines().collect().await;
-        assert_eq!(rest, lines(&[(OutputKind::Stdout, "done")]));
+        assert!(process.wait_until(|output| output.text().contains("Password: ")).await);
+        assert!(process.running());
+        let rest: Vec<Output> = process.chunks().collect().await;
+        assert_eq!(written(&rest, OutputKind::Stdout), "done\n");
 
         let result = process.wait().await.unwrap();
-        assert_eq!(result.output(), "booting\nready\ndone\n");
+        assert_eq!(result.output(), "Password: done\n");
 
         let mut quick = Process::new(["echo", "bye"]).start().unwrap();
-        assert!(!quick.wait_until(|output| output.line == "never").await);
+        assert!(!quick.wait_until(|output| output.text().contains("never")).await);
     })
     .await;
 }
@@ -362,7 +365,7 @@ async fn fakes_return_results_sequences_and_callbacks() {
             .with(
                 "bash import.sh",
                 process::result()
-                    .output("partial\n")
+                    .output("partial\ndone\n")
                     .error_output("boom\n")
                     .exit_code(1),
             )
@@ -396,8 +399,12 @@ async fn fakes_return_results_sequences_and_callbacks() {
     .await;
 
     assert_eq!(
-        *received.lock().unwrap(),
-        lines(&[(OutputKind::Stdout, "partial"), (OutputKind::Stderr, "boom")])
+        chunks(&received.lock().unwrap()),
+        [
+            (OutputKind::Stdout, "partial\n".to_owned()),
+            (OutputKind::Stdout, "done\n".to_owned()),
+            (OutputKind::Stderr, "boom\n".to_owned()),
+        ]
     );
 }
 
@@ -434,8 +441,18 @@ async fn started_fakes_stream_their_output() {
         assert_eq!(server.id(), 0);
         assert!(!server.running());
         server.signal(Signal::Terminate).unwrap();
-        assert!(server.wait_until(|output| output.line.starts_with("Listening")).await);
+        let chunks = chunks(&server.chunks().collect::<Vec<_>>().await);
+        assert_eq!(
+            chunks,
+            [
+                (OutputKind::Stdout, "booting\n".to_owned()),
+                (OutputKind::Stdout, "Listening on 13714\n".to_owned()),
+            ]
+        );
         assert_eq!(server.wait().await.unwrap().output(), "booting\nListening on 13714\n");
+
+        let mut ready = Process::new(["node", "server.js"]).start().unwrap();
+        assert!(ready.wait_until(|output| output.text().starts_with("Listening")).await);
 
         processes.assert_ran("node server.js");
     })

@@ -34,7 +34,7 @@ mod running;
 pub(crate) use fake::Fakes;
 pub use fake::{FakeHandler, FakeResult, FakeSequence, ProcessFake, fake, result, sequence};
 pub use result::{ProcessFailed, ProcessResult, ProcessTimedOut};
-pub use running::{Lines, RunningProcess};
+pub use running::{Chunks, RunningProcess};
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -260,27 +260,28 @@ impl Process {
 
     /// Don't keep the process's output in its result, to save memory.
     ///
-    /// [`on_output`](Self::on_output) and [`RunningProcess::lines`] still
-    /// receive every line.
+    /// [`on_output`](Self::on_output) and [`RunningProcess::chunks`] still
+    /// receive all of it.
     pub fn quietly(mut self) -> Self {
         self.quietly = true;
         self
     }
 
-    /// Call a function with each line of output as the process writes it.
+    /// Call a function with each chunk of output as soon as it's read.
     ///
-    /// Lines from standard output and standard error arrive in the order they
-    /// were read, without their line endings. For async work with each line,
-    /// [start](Self::start) the process and read its [`lines`](RunningProcess::lines).
+    /// Chunks from standard output and standard error arrive in the order they
+    /// were read, exactly as the process wrote them. A chunk may hold part of a
+    /// line, or several lines. For async work with each chunk,
+    /// [start](Self::start) the process and read its [`chunks`](RunningProcess::chunks).
     ///
     /// ```no_run
     /// use laravel::process::{OutputKind, Process};
     ///
     /// # async fn example() -> laravel::Result<()> {
-    /// Process::new(["bash", "import.sh"])
-    ///     .on_output(|output| match output.kind {
-    ///         OutputKind::Stdout => tracing::info!("{}", output.line),
-    ///         OutputKind::Stderr => tracing::warn!("{}", output.line),
+    /// Process::new(["npm", "run", "build"])
+    ///     .on_output(|output| match output.kind() {
+    ///         OutputKind::Stdout => print!("{}", output.text()),
+    ///         OutputKind::Stderr => eprint!("{}", output.text()),
     ///     })
     ///     .run()
     ///     .await?;
@@ -342,7 +343,7 @@ impl Process {
     ///
     /// # async fn example() -> laravel::Result<()> {
     /// let mut server = Process::new(["node", "bootstrap/ssr/app.js"]).forever().start()?;
-    /// if server.wait_until(|output| output.line.contains("Listening")).await {
+    /// if server.wait_until(|output| output.text().contains("Listening")).await {
     ///     // ...
     /// }
     /// # Ok(())
@@ -360,8 +361,8 @@ impl Process {
     #[track_caller]
     pub fn start(self) -> Result<RunningProcess> {
         let context = Context::expect("laravel::process::Process::start()");
-        let (lines, receiver) = mpsc::unbounded_channel();
-        let (invocation, sink) = self.prepare(&context, Some(lines));
+        let (chunks, receiver) = mpsc::unbounded_channel();
+        let (invocation, sink) = self.prepare(&context, Some(chunks));
 
         if let Some(faked) = context.process_fakes().intercept(&invocation) {
             let result = sink.replay(&invocation.command, &faked?);
@@ -388,7 +389,7 @@ impl Process {
     }
 
     /// The invocation to run or fake, and where its output goes.
-    fn prepare(self, context: &Context, lines: Option<mpsc::UnboundedSender<Output>>) -> (Invocation, Sink) {
+    fn prepare(self, context: &Context, chunks: Option<mpsc::UnboundedSender<Output>>) -> (Invocation, Sink) {
         let base_path = &context.config().app.base_path;
         let path = self.path.map_or_else(|| base_path.clone(), |path| base_path.join(path));
         let command = self.shell.unwrap_or_else(|| display(&self.arguments));
@@ -406,7 +407,7 @@ impl Process {
             input: self.input,
         };
 
-        (invocation, Sink::new(self.quietly, self.on_output, lines))
+        (invocation, Sink::new(self.quietly, self.on_output, chunks))
     }
 }
 
@@ -485,13 +486,39 @@ impl Invocation {
     }
 }
 
-/// A line of output, without its line ending.
+/// A chunk of output, as the process wrote it.
+///
+/// Chunks end wherever a read ended, so one may hold part of a line or several
+/// lines. They never split a UTF-8 character, so [`text`](Self::text) is
+/// whole for a process writing valid UTF-8.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Output {
-    /// Which stream the line came from.
-    pub kind: OutputKind,
-    /// The line, with invalid UTF-8 replaced.
-    pub line: String,
+    kind: OutputKind,
+    bytes: Vec<u8>,
+}
+
+impl Output {
+    pub(super) fn new(kind: OutputKind, bytes: impl Into<Vec<u8>>) -> Self {
+        Self {
+            kind,
+            bytes: bytes.into(),
+        }
+    }
+
+    /// Which stream the chunk came from.
+    pub fn kind(&self) -> OutputKind {
+        self.kind
+    }
+
+    /// The chunk as text, with invalid UTF-8 replaced.
+    pub fn text(&self) -> Cow<'_, str> {
+        String::from_utf8_lossy(&self.bytes)
+    }
+
+    /// The chunk's bytes, exactly as written.
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
 }
 
 /// Standard output or standard error.
