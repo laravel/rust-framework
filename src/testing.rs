@@ -1055,13 +1055,13 @@ impl TestResponse {
     }
 
     /// Assert that the JSON body contains the given JSON. Objects may have
-    /// keys it doesn't mention, while lists must have its items, in order,
-    /// and no others.
+    /// keys it doesn't mention, and lists are matched item by item, from the
+    /// first, so they may have more items after those given.
     ///
     /// ```no_run
     /// # use laravel::testing::MakesHttpRequests;
     /// # async fn test(app: laravel::Application) {
-    /// // The users are Taylor and Abigail, in that order, with any other fields...
+    /// // The first users are Taylor and Abigail, in that order, with any other fields...
     /// app.get("/api/users")
     ///     .await
     ///     .assert_json(serde_json::json!({ "data": [{ "name": "Taylor" }, { "name": "Abigail" }] }));
@@ -1073,12 +1073,44 @@ impl TestResponse {
     /// Panics when the assertion fails.
     #[track_caller]
     pub fn assert_json(&self, expected: impl Serialize) -> &Self {
-        let expected = serde_json::to_value(expected).expect("the expected JSON should serialize");
-        let actual = self.json();
+        self.assert_json_matches(expected, Match::Contains, "contain")
+    }
 
-        if let Some(difference) = difference(&actual, &expected, "") {
+    /// Assert that the JSON body is exactly the given JSON: no other keys or
+    /// items, with lists in the same order. Objects' keys may be in any order.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails.
+    #[track_caller]
+    pub fn assert_exact_json(&self, expected: impl Serialize) -> &Self {
+        self.assert_json_matches(expected, Match::Exact, "be exactly")
+    }
+
+    /// Assert that the JSON body is the given JSON, with lists in any order:
+    /// no other keys or items.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails.
+    #[track_caller]
+    pub fn assert_similar_json(&self, expected: impl Serialize) -> &Self {
+        let expected = serde_json::to_value(expected).expect("the expected JSON should serialize");
+
+        self.assert_json_matches(sorted(&expected), Match::Similar, "be, with lists in any order,")
+    }
+
+    #[track_caller]
+    fn assert_json_matches(&self, expected: impl Serialize, matching: Match, wanted: &str) -> &Self {
+        let expected = serde_json::to_value(expected).expect("the expected JSON should serialize");
+        let actual = match matching {
+            Match::Similar => sorted(&self.json()),
+            Match::Contains | Match::Exact => self.json(),
+        };
+
+        if let Some(difference) = difference(&actual, &expected, "", matching) {
             panic!(
-                "expected the JSON response to contain:\n{}\n\nbut {difference}, in:\n{}\n\n{}",
+                "expected the JSON response to {wanted}:\n{}\n\nbut {difference}, in:\n{}\n\n{}",
                 pretty(&expected),
                 pretty(&actual),
                 self.outline()
@@ -1577,10 +1609,19 @@ impl Drop for TestResponse {
     }
 }
 
-/// Where `actual` first differs from `expected`, as the end of a sentence:
-/// objects may have keys `expected` doesn't mention, but lists must have
-/// the same items, in order.
-fn difference(actual: &Value, expected: &Value, path: &str) -> Option<String> {
+/// How the JSON body is compared with the expected JSON.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Match {
+    /// Objects may have other keys, and lists more items after those expected.
+    Contains,
+    /// Nothing more or less, with lists in order.
+    Exact,
+    /// Nothing more or less, with lists already sorted on both sides.
+    Similar,
+}
+
+/// Where `actual` first differs from `expected`, as the end of a sentence.
+fn difference(actual: &Value, expected: &Value, path: &str, matching: Match) -> Option<String> {
     let at = |key: &dyn std::fmt::Display| {
         if path.is_empty() {
             key.to_string()
@@ -1595,28 +1636,63 @@ fn difference(actual: &Value, expected: &Value, path: &str) -> Option<String> {
             format!("`{path}`")
         }
     };
+    let exact = matching != Match::Contains;
 
     match (actual, expected) {
-        (Value::Object(actual), Value::Object(expected)) => {
-            expected.iter().find_map(|(key, expected)| match actual.get(key) {
-                Some(actual) => difference(actual, expected, &at(key)),
+        (Value::Object(actual), Value::Object(expected)) => expected
+            .iter()
+            .find_map(|(key, expected)| match actual.get(key) {
+                Some(actual) => difference(actual, expected, &at(key), matching),
                 None => Some(format!("`{}` is missing", at(key))),
             })
-        }
-        (Value::Array(items), Value::Array(expected)) if items.len() != expected.len() => Some(format!(
-            "{} has {} item{}, not {}",
-            subject(),
-            items.len(),
-            if items.len() == 1 { "" } else { "s" },
-            expected.len()
-        )),
-        (Value::Array(items), Value::Array(expected)) => items
+            .or_else(|| {
+                let extra = actual.keys().find(|key| exact && !expected.contains_key(*key))?;
+                Some(format!("it has `{}` too", at(extra)))
+            }),
+        (Value::Array(items), Value::Array(expected)) => expected
             .iter()
-            .zip(expected)
             .enumerate()
-            .find_map(|(index, (actual, expected))| difference(actual, expected, &at(&index))),
+            .find_map(|(index, expected)| match items.get(index) {
+                Some(actual) => difference(actual, expected, &at(&index), matching),
+                None => Some(format!("`{}` is missing", at(&index))),
+            })
+            .or_else(|| {
+                (exact && items.len() > expected.len()).then(|| {
+                    format!(
+                        "{} has {} item{}, not {}",
+                        subject(),
+                        items.len(),
+                        if items.len() == 1 { "" } else { "s" },
+                        expected.len()
+                    )
+                })
+            }),
         _ if actual == expected => None,
         _ => Some(format!("{} is {actual}", subject())),
+    }
+}
+
+/// JSON with every list sorted, and every object's keys, so lists compare in any order.
+fn sorted(value: &Value) -> Value {
+    match value {
+        Value::Array(items) => {
+            let mut items: Vec<Value> = items.iter().map(sorted).collect();
+            items.sort_by_cached_key(Value::to_string);
+
+            Value::Array(items)
+        }
+        Value::Object(object) => {
+            let mut entries: Vec<(&String, &Value)> = object.iter().collect();
+            entries.sort_by_key(|(key, _)| *key);
+
+            Value::Object(
+                entries
+                    .into_iter()
+                    .map(|(key, value)| (key.clone(), sorted(value)))
+                    .collect(),
+            )
+        }
+        _ => value.clone(),
     }
 }
 

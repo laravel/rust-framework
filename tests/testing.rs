@@ -115,20 +115,59 @@ fn failure(assertion: impl FnOnce()) -> String {
 }
 
 #[rstest]
-#[case::reordered(json!({ "items": [1, 2] }))]
-#[case::missing_items(json!({ "items": [] }))]
-#[case::fewer_items(json!({ "items": [2] }))]
-#[case::repeated_items(json!({ "items": [2, 2] }))]
+#[case::in_order(json!({ "items": [2, 1] }), true)]
+#[case::leading_items(json!({ "items": [2] }), true)]
+#[case::any_list(json!({ "items": [] }), true)]
+#[case::reordered(json!({ "items": [1, 2] }), false)]
+#[case::repeated(json!({ "items": [2, 2] }), false)]
+#[case::more_items(json!({ "items": [2, 1, 0] }), false)]
 #[tokio::test]
-async fn json_lists_match_in_order_and_in_full(#[case] expected: Value) {
+async fn json_lists_match_item_by_item_from_the_first(#[case] expected: Value, #[case] matches: bool) {
     let response = app().get("/api/list").await;
 
-    response.assert_json(json!({ "items": [2, 1] }));
-    let message = failure(|| {
+    if matches {
         response.assert_json(expected);
+    } else {
+        let message = failure(|| {
+            response.assert_json(expected);
+        });
+        assert!(message.contains("expected the JSON response to contain"), "{message}");
+    }
+}
+
+#[tokio::test]
+async fn exact_json_has_nothing_more_or_less() {
+    let response = app().get("/api/list").await;
+
+    response.assert_exact_json(json!({ "tags": ["rust"], "items": [2, 1] }));
+    let extra_key = failure(|| {
+        response.assert_exact_json(json!({ "items": [2, 1] }));
+    });
+    let fewer_items = failure(|| {
+        response.assert_exact_json(json!({ "items": [2], "tags": ["rust"] }));
+    });
+    let reordered = failure(|| {
+        response.assert_exact_json(json!({ "items": [1, 2], "tags": ["rust"] }));
     });
 
-    assert!(message.contains("expected the JSON response to contain"), "{message}");
+    assert!(extra_key.contains("but it has `tags` too"), "{extra_key}");
+    assert!(fewer_items.contains("but `items` has 2 items, not 1"), "{fewer_items}");
+    assert!(reordered.contains("but `items.0` is 2"), "{reordered}");
+}
+
+#[tokio::test]
+async fn similar_json_has_lists_in_any_order() {
+    let response = app().get("/api/list").await;
+
+    response.assert_similar_json(json!({ "items": [1, 2], "tags": ["rust"] }));
+    let fewer_items = failure(|| {
+        response.assert_similar_json(json!({ "items": [1], "tags": ["rust"] }));
+    });
+
+    assert!(
+        fewer_items.contains("expected the JSON response to be, with lists in any order"),
+        "{fewer_items}"
+    );
 }
 
 #[tokio::test]
@@ -141,14 +180,14 @@ async fn json_failures_point_at_the_difference() {
     let missing = failure(|| {
         response.assert_json(json!({ "name": "Taylor" }));
     });
-    let shorter = failure(|| {
-        response.assert_json(json!({ "tags": [] }));
+    let longer = failure(|| {
+        response.assert_json(json!({ "tags": ["rust", "omega"] }));
     });
 
     assert!(reordered.contains("but `items.0` is 2, in:"), "{reordered}");
     assert!(reordered.ends_with("200 OK"), "{reordered}");
     assert!(missing.contains("but `name` is missing"), "{missing}");
-    assert!(shorter.contains("but `tags` has 1 item, not 0"), "{shorter}");
+    assert!(longer.contains("but `tags.1` is missing"), "{longer}");
 }
 
 #[tokio::test]

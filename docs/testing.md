@@ -220,7 +220,7 @@ app.get("/api/users/1")
     .assert_json(json!({ "name": "Taylor" }));
 ```
 
-Lists are compared in full: the response's list must have the items you give, in the same order, and no others, although each item, if it's an object, may have more keys. So this asserts the users are Taylor and Abigail, in that order:
+Lists are matched item by item, from the first, as in PHP Laravel: the response's list must start with the items you give, in that order, although it may have more after them, and each item, if it's an object, may have more keys. So this asserts the first users are Taylor and Abigail:
 
 ```rust
 app.get("/api/users")
@@ -228,7 +228,7 @@ app.get("/api/users")
     .assert_json(json!({ "data": [{ "name": "Taylor" }, { "name": "Abigail" }] }));
 ```
 
-When it fails, it says where the JSON first differs, such as at `data.1.name`. To assert on a single value, such as one item of a longer list, use `assert_json_path` with a "dot" notation path:
+When it fails, it says where the JSON first differs, such as at `data.1.name`. To assert on a single value, use `assert_json_path` with a "dot" notation path:
 
 ```rust
 app.get("/api/users")
@@ -236,7 +236,19 @@ app.get("/api/users")
     .assert_json_path("0.name", "Taylor");
 ```
 
-For anything else, the response's `json` method returns its body as a `serde_json::Value`, such as to compare all of it: `assert_eq!(response.json(), json!({ .. }))`.
+To assert the whole response, use `assert_exact_json`, which allows no other keys or items, with lists in the same order, or `assert_similar_json`, which allows lists in any order:
+
+```rust
+app.get("/api/users")
+    .await
+    .assert_exact_json(json!({ "data": [{ "id": 1, "name": "Taylor" }, { "id": 2, "name": "Abigail" }] }));
+
+app.get("/api/tags")
+    .await
+    .assert_similar_json(json!(["rust", "laravel"]));
+```
+
+For anything else, the response's `json` method returns its body as a `serde_json::Value`.
 
 <a name="testing-inertia-pages"></a>
 ## Testing Inertia Pages
@@ -304,7 +316,9 @@ Binding the result of an assertion instead, as in `let response = app.get("/").a
 | `assert_see(text)` | That the body contains the text. |
 | `assert_dont_see(text)` | That the body doesn't contain the text. |
 | `assert_see_in_order(&[..])` | That the body contains the texts in order. |
-| `assert_json(json)` | That the JSON body contains the given JSON, with lists in full and in order. |
+| `assert_json(json)` | That the JSON body contains the given JSON, with lists matched item by item from the first. |
+| `assert_exact_json(json)` | That the JSON body is exactly the given JSON, with lists in order. |
+| `assert_similar_json(json)` | That the JSON body is the given JSON, with lists in any order. |
 | `assert_json_path(path, value)` | The value at a path of the JSON body. |
 | `assert_inertia()` | That the response is an Inertia page, for assertions on it. |
 | `assert_view_is(name)` | That the response rendered the view. |
