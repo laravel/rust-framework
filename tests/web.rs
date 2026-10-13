@@ -197,6 +197,26 @@ async fn sessions_keep_values_with_semicolons_and_non_ascii_text(#[case] driver:
 }
 
 #[tokio::test]
+async fn cookie_sessions_refuse_a_session_cookie_left_unencrypted() {
+    let app = Application::configure()
+        .with_env(Env::default())
+        .with_config(|config, _| configure(config, Driver::Cookie))
+        .with_routing(|routing, _| {
+            routing.web(routes);
+        })
+        .with_middleware(|middleware, _| {
+            middleware.replace(laravel::cookie::EncryptCookies::except(["laravel_session"]));
+        })
+        .create();
+    let forged = json!({ "id": "", "data": { "name": "Admin" }, "expires": u64::MAX }).to_string();
+
+    let response = app.get("/show").cookie("laravel_session", &forged).await;
+
+    response.assert_status(500);
+    assert!(!response.text().contains("Admin"), "{}", response.text());
+}
+
+#[tokio::test]
 async fn a_semicolon_in_the_url_doesnt_end_a_cookie_session() {
     // The session remembers the URL as the previous one. A link to such a
     // URL from another site mustn't be able to log a user out.

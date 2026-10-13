@@ -26,7 +26,7 @@ Your application's session configuration is the `session` section of its [config
 - `file` keeps sessions in `storage/framework/sessions`;
 - `memory` keeps sessions in memory, and is primarily used during testing.
 
-Sessions last for `SESSION_LIFETIME` minutes of inactivity, 120 by default. Cookie sessions are always encrypted. `SESSION_ENCRYPT=true` also encrypts the data stored by other drivers.
+Sessions last for `SESSION_LIFETIME` minutes of inactivity, 120 by default. Cookie sessions are always encrypted: a request whose session cookie is excepted from [`EncryptCookies`](cookies.md#excluding-cookies-from-encryption) fails rather than trust a cookie the browser could write. `SESSION_ENCRYPT=true` also encrypts the data stored by other drivers.
 
 Browsers ignore cookies larger than 4 KB, and encryption makes a cookie session's cookie almost twice the size of its data, so the `cookie` driver suits small sessions. Laravel Omega logs a warning when a session's cookie gets close to the limit; when you see it, switch to another driver.
 

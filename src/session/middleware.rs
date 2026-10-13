@@ -90,8 +90,16 @@ impl Middleware for StartSession {
         let encrypter = config.encrypt.then(|| request.encrypter().cloned()).transpose()?;
 
         // The cookie driver keeps the data in the cookie, so it must be encrypted...
-        if matches!(backend, Backend::Cookie) && request.extension::<CookiesDecrypted>().is_none() {
-            crate::abort!(500, "The cookie session driver requires the EncryptCookies middleware");
+        if matches!(backend, Backend::Cookie) {
+            match request.extension::<CookiesDecrypted>() {
+                None => crate::abort!(500, "The cookie session driver requires the EncryptCookies middleware"),
+                Some(cookies) if !cookies.decrypted(&config.cookie) => crate::abort!(
+                    500,
+                    "The cookie session driver requires the `{}` cookie to be encrypted: remove it from `EncryptCookies::except`",
+                    config.cookie
+                ),
+                Some(_) => {}
+            }
         }
 
         let incoming = request.cookie(&config.cookie);
