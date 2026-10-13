@@ -395,7 +395,7 @@ impl DatabaseManager {
     /// Get the default connection without opening it.
     ///
     /// # Errors
-    /// Fails when the default name is undefined or its URL uses another backend.
+    /// Fails when the default name is undefined or its source uses another backend.
     pub fn connection_for<DB: Backend>(&self) -> Result<Connection<DB>> {
         Connection::new(self.default_entry()?)
     }
@@ -403,7 +403,7 @@ impl DatabaseManager {
     /// Get a named logical connection without opening it. Clones share lazy reader and writer pools.
     ///
     /// # Errors
-    /// Fails when the name is undefined or its URL uses another backend.
+    /// Fails when the name is undefined or its source uses another backend.
     pub fn named_for<DB: Backend>(&self, name: &str) -> Result<Connection<DB>> {
         Connection::new(self.entry(name)?)
     }
@@ -434,7 +434,7 @@ impl DatabaseManager {
     /// Create an unregistered connection. Keep the handle to reuse its pools; lookup and creation do no I/O.
     ///
     /// # Errors
-    /// Fails when the URL uses another backend.
+    /// Fails when the source uses another backend.
     pub fn connect_for<DB: Backend>(&self, config: ConnectionConfig) -> Result<Connection<DB>> {
         Connection::new(Entry::new(
             "on-demand".into(),

@@ -16,7 +16,7 @@ A connection URL's scheme selects its driver, using the schemes SQLx accepts: `s
 
 ## Configuration
 
-`config.database.default` is a connection **name**, not a driver. Define any number of names, including multiple connections using the same driver:
+`config.database.default` is a connection **name**, not a driver. `DB_CONNECTION` sets it (initially `sqlite`), and `DATABASE_URL` defines that connection; with no URL, no connection is configured implicitly. Define any number of other names, including several using the same driver:
 
 ```rust
 use laravel::config::Env;
@@ -25,24 +25,34 @@ use laravel::config::database::{ConnectionConfig, Database};
 pub fn config(env: &Env) -> Database {
     let mut database = Database::from_env(env);
 
-    database.add_connection("primary", ConnectionConfig::new("sqlite://storage/app/database.sqlite?mode=rwc"));
     database.add_connection("reporting", ConnectionConfig::new("sqlite://storage/app/reporting.sqlite?mode=rwc"));
 
     database
 }
 ```
 
-With `DB_CONNECTION=primary`, `primary` is the default connection. `add_connection` replaces any connection with the same name; `database.connections` is an ordinary map when you need more control.
+`add_connection` replaces any connection with the same name, including the one `DATABASE_URL` defined; `database.connections` is an ordinary map when you need more control. To give the default connection settings of its own while `DATABASE_URL` still says where it connects, replace only its `source`:
 
-This can live in the application's `src/config/database.rs`. Declare `mod database;` in `src/config/mod.rs` and assign `config.database = database::config(env)` in its `configure(config: &mut Config, env: &Env)` hook, alongside `config.cors = cors::config()`. Rust modules are explicit: files are not discovered automatically. Without application overrides, `DB_CONNECTION` names the default (initially `sqlite`) and `DATABASE_URL` defines that connection. No URL means no implicitly configured database. Unlike Laravel Classic, this implementation uses URLs rather than separate `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME` and `DB_PASSWORD` settings.
+```rust
+use laravel::config::database::{ConnectionConfig, Source};
+
+let mut primary = ConnectionConfig::new("sqlite://storage/app/database.sqlite?mode=rwc");
+primary.max_connections = 20;
+if let Some(url) = env.get::<String>("DATABASE_URL") {
+    primary.source = Source::Url(url);
+}
+database.add_connection("primary", primary);
+```
+
+This can live in the application's `src/config/database.rs`. Declare `mod database;` in `src/config/mod.rs` and assign `config.database = database::config(env)` in its `configure(config: &mut Config, env: &Env)` hook, alongside `config.cors = cors::config()`. Rust modules are explicit: files are not discovered automatically. Unlike Laravel Classic, connections use URLs rather than separate `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME` and `DB_PASSWORD` settings.
 
 SQLite paths are resolved against `config.app.base_path`, not the current working directory. `mode=rwc` creates a missing file on first use; its parent directory must already exist. For an isolated in-memory database, use `sqlite::memory:` and set `max_connections = 1`. In-memory data lasts only while its physical connection exists; consider setting `idle_timeout` and `max_lifetime` to `None` for long-lived tests.
 
-Pool settings include `max_connections`, `acquire_timeout`, `idle_timeout` and `max_lifetime`. Debug output redacts connection URLs, native options and initialization SQL.
+Pool settings include `max_connections`, `acquire_timeout`, `idle_timeout` and `max_lifetime`. Debug output redacts each connection's source, which may contain credentials, and its initialization SQL.
 
-### Native options and session policy
+### Typed options and session policy
 
-Use SQLx's typed builders instead of a URL when defining credentials, TLS, sockets, timeouts or driver-specific settings:
+Use SQLx's typed builders instead of a URL for credentials, TLS, sockets, timeouts or driver-specific settings:
 
 ```rust
 use laravel::config::database::ConnectionConfig;
@@ -62,11 +72,11 @@ let sqlite = ConnectionConfig::new("sqlite://storage/app/database.sqlite?mode=rw
     .initialize("PRAGMA foreign_keys = ON");
 ```
 
-`ConnectionConfig::sqlite(SqliteConnectOptions)` also exposes journal mode, busy timeout and other SQLite settings. Native options replace the main URL, rather than merging with it. An endpoint replacement URL replaces both; endpoint host overrides retain native options and change only the host. SQLite native filenames still resolve against the application base path.
+`ConnectionConfig::sqlite(SqliteConnectOptions)` also exposes journal mode, busy timeout and other SQLite settings. A connection's `source` is either a URL or typed options: `Source::Url`, `Source::Sqlite`, `Source::Postgres` or `Source::MySql`. SQLite filenames in typed options still resolve against the application base path.
 
 `initialize` executes trusted SQL in order on **every newly opened physical connection**, including replacements after reconnect. It does not run on ordinary checkout or reset application-made session changes. Initialization failure prevents that connection from being leased; SQLx retries opening within the acquisition timeout. Use bound queries for application data; dynamic trusted initialization SQL requires `AssertSqlSafe` just like dynamic queries.
 
-Omega retains SQLx's defaults rather than silently imposing Laravel Classic's SQL modes, isolation, timezone or SQLite pragma policy. Configure those explicitly through native options and initialization SQL. These are built-in driver options, not custom connector/pool registration.
+Omega retains SQLx's defaults rather than silently imposing Laravel Classic's SQL modes, isolation, timezone or SQLite pragma policy. Configure those explicitly through typed options and initialization SQL. These are built-in driver options, not custom connector/pool registration.
 
 ## Read and write connections
 
@@ -82,7 +92,7 @@ primary.sticky = true;
 config.database.add_connection("primary", primary);
 ```
 
-Host overrides inherit the main URL's port, database, credentials and driver options. `Endpoint::new(url)` replaces the complete URL instead, for a different port, database or credentials. An endpoint may contain both a replacement `url` and `hosts`; those hosts override the replacement URL's host. SQLite supports separate URL endpoints but not host overrides. Pool settings are shared configuration, applied independently to each endpoint pool. `write: None` uses the main URL; `read: None` uses the writer for everything. `sticky` defaults to `false`.
+Host overrides keep the connection source's port, database, credentials and options. `Endpoint::new(url)` replaces the source instead, for a different port, database or credentials. With both a `url` and `hosts`, the hosts replace the URL's host. SQLite supports separate URL endpoints but not host overrides. Pool settings and initialization SQL are shared, applied independently to each endpoint's pool. `write: None` uses the connection's source; `read: None` uses the writer for everything. `sticky` defaults to `false`.
 
 Routing follows the **operation**, never SQL parsing:
 
@@ -497,7 +507,7 @@ including transaction queries and list expansion.
 Jiff remains the public temporal interface; SQLx's chrono codecs are an internal bridge.
 Timestamps preserve the instant, not its original display timezone. MySQL instant encoding
 and decoding require a UTC session: SQLx sets `time_zone = '+00:00'` by default. Do not
-override that with native options or session SQL when using `Timestamp`; interpreting a
+override that with typed options or session SQL when using `Timestamp`; interpreting a
 `DATETIME` as a timestamp explicitly assumes its fields are UTC. Native server ranges
 still apply, including MySQL's restricted TIMESTAMP range and pre-epoch parameter rejection.
 

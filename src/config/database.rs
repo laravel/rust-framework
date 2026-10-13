@@ -1,4 +1,4 @@
-//! Named database connections and their pool settings.
+//! The `database` configuration section: named connections and their pool settings.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -6,16 +6,30 @@ use std::time::Duration;
 
 use super::Env;
 
-/// Database configuration. No database is opened while reading configuration.
+/// The database: any number of named connections, each to SQLite, PostgreSQL or MySQL.
+///
+/// | Field | Variable | Default |
+/// | --- | --- | --- |
+/// | `default` | `DB_CONNECTION` | `sqlite` |
+/// | `connections` | `DATABASE_URL`, for the default connection | none |
+///
+/// No database is opened while reading configuration.
 ///
 /// ```
-/// use laravel::config::database::{Database, ConnectionConfig};
-/// let mut database = Database::default();
-/// database.add_connection("reporting", ConnectionConfig::new("sqlite::memory:"));
+/// use laravel::config::Env;
+/// use laravel::config::database::{ConnectionConfig, Database};
+///
+/// pub fn config(env: &Env) -> Database {
+///     let mut database = Database::from_env(env);
+///
+///     database.add_connection("reporting", ConnectionConfig::new("sqlite://storage/app/reporting.sqlite?mode=rwc"));
+///
+///     database
+/// }
 /// ```
 #[derive(Debug, Clone)]
 pub struct Database {
-    /// The default connection name, read from `DB_CONNECTION`.
+    /// The name of the connection the `laravel::db` helpers use.
     pub default: String,
     /// Connection definitions, keyed by arbitrary application-defined names.
     pub connections: BTreeMap<String, ConnectionConfig>,
@@ -31,7 +45,7 @@ impl Default for Database {
 }
 
 impl Database {
-    /// Overlay `DB_CONNECTION` and `DATABASE_URL`; the URL defines the default connection.
+    /// Read the section from the environment, over its defaults.
     pub fn from_env(env: &Env) -> Self {
         let mut database = Self::default();
         database.default = env.get("DB_CONNECTION").unwrap_or(database.default);
@@ -58,47 +72,92 @@ impl Database {
     }
 }
 
-/// A SQLx connection definition and pool settings. Debug output redacts credentials and initialization SQL.
+/// A connection: what it connects to, the SQL that starts each session, and its pool settings.
 ///
-/// Native options replace the main URL completely, rather than merging with it. An endpoint URL
-/// replaces both the main URL and native options; endpoint hosts then override only the host.
-/// SQLite filenames, including native filenames, resolve against the application base path.
+/// Debug output redacts the source, which may contain credentials, and the initialization SQL.
+///
+/// ```
+/// use laravel::config::database::ConnectionConfig;
+///
+/// let mut connection = ConnectionConfig::new("postgres://app:secret@localhost/app");
+/// connection.max_connections = 20;
+/// ```
 #[derive(Clone)]
 pub struct ConnectionConfig {
-    /// Driver URL, including credentials when needed. SQLite paths are relative to the app base path.
-    pub url: String,
-    /// Native driver options, used instead of parsing `url`. Keep `url`'s scheme consistent with the driver.
-    pub native_options: Option<NativeOptions>,
-    /// Trusted session initialization, executed in order on every newly opened physical connection.
-    /// This is not run on each checkout and does not undo session changes made by application queries.
-    /// Failures discard the connection; SQLx retries within the acquisition timeout.
-    /// Never construct these statements from request input. Dynamic trusted configuration requires
-    /// an explicit `sqlx::AssertSqlSafe`; ordinary runtime strings are not accepted.
-    #[cfg(feature = "database")]
+    /// What the connection connects to: a URL, or SQLx's typed options.
+    pub source: Source,
+    /// Trusted SQL run on every new physical connection, added with [`initialize`](Self::initialize).
     pub init_sql: Vec<sqlx::SqlStr>,
-    /// Maximum simultaneous connections per host pool. Defaults to five; use one for in-memory SQLite.
+    /// The most physical connections each host's pool opens. Defaults to 5; use 1 for in-memory SQLite.
     pub max_connections: u32,
-    /// Maximum time spent acquiring from each host pool, including opening a connection.
+    /// How long acquiring a connection from each host's pool may take, including opening it. Defaults to 30 seconds.
     pub acquire_timeout: Duration,
-    /// How long an unused physical connection may remain in the pool.
+    /// How long an unused physical connection stays open. Defaults to 10 minutes.
     pub idle_timeout: Option<Duration>,
-    /// Maximum lifetime of a physical connection.
+    /// How long a physical connection is used before it's replaced. Defaults to 30 minutes.
     pub max_lifetime: Option<Duration>,
-    /// Writer overrides. Unspecified values inherit the main connection URL and pool settings.
+    /// Where writes go, instead of the connection's source.
     pub write: Option<Endpoint>,
-    /// Reader overrides. Without a reader, all operations use the writer.
+    /// Where reads go. Without a reader, reads use the writer.
     pub read: Option<Endpoint>,
-    /// Route subsequent reads to the writer after this scope has modified records.
+    /// Whether reads use the writer once the current request, command or scope has written.
     pub sticky: bool,
 }
 
 impl ConnectionConfig {
-    /// Define a lazy connection. This does not parse the URL or create a pool.
+    /// A connection to a URL. The URL isn't parsed, nor a pool created, until the connection is used.
     pub fn new(url: impl Into<String>) -> Self {
+        Self::from_source(Source::Url(url.into()))
+    }
+
+    /// A SQLite connection using SQLx's typed options.
+    ///
+    /// ```
+    /// # #[cfg(feature = "database-sqlite")] {
+    /// use laravel::config::database::ConnectionConfig;
+    /// use laravel::db::sqlx::sqlite::SqliteConnectOptions;
+    ///
+    /// let config = ConnectionConfig::sqlite(SqliteConnectOptions::new().filename("app.sqlite").create_if_missing(true));
+    /// # }
+    /// ```
+    #[cfg(feature = "database-sqlite")]
+    pub fn sqlite(options: sqlx::sqlite::SqliteConnectOptions) -> Self {
+        Self::from_source(Source::Sqlite(options))
+    }
+
+    /// A PostgreSQL connection using SQLx's typed options.
+    ///
+    /// ```
+    /// # #[cfg(feature = "database-postgres")] {
+    /// use laravel::config::database::ConnectionConfig;
+    /// use laravel::db::sqlx::postgres::PgConnectOptions;
+    ///
+    /// let config = ConnectionConfig::postgres(PgConnectOptions::new().host("localhost").database("app"));
+    /// # }
+    /// ```
+    #[cfg(feature = "database-postgres")]
+    pub fn postgres(options: sqlx::postgres::PgConnectOptions) -> Self {
+        Self::from_source(Source::Postgres(options))
+    }
+
+    /// A MySQL or MariaDB connection using SQLx's typed options.
+    ///
+    /// ```
+    /// # #[cfg(feature = "database-mysql")] {
+    /// use laravel::config::database::ConnectionConfig;
+    /// use laravel::db::sqlx::mysql::MySqlConnectOptions;
+    ///
+    /// let config = ConnectionConfig::mysql(MySqlConnectOptions::new().host("localhost").database("app"));
+    /// # }
+    /// ```
+    #[cfg(feature = "database-mysql")]
+    pub fn mysql(options: sqlx::mysql::MySqlConnectOptions) -> Self {
+        Self::from_source(Source::MySql(options))
+    }
+
+    fn from_source(source: Source) -> Self {
         Self {
-            url: url.into(),
-            native_options: None,
-            #[cfg(feature = "database")]
+            source,
             init_sql: Vec::new(),
             max_connections: 5,
             acquire_timeout: Duration::from_secs(30),
@@ -110,98 +169,30 @@ impl ConnectionConfig {
         }
     }
 
-    /// Define a lazy SQLite connection using SQLx's typed options.
+    /// Run trusted SQL on every new physical connection, after the SQL added before it.
+    ///
+    /// It runs when a connection opens, including one replacing a lost connection, not on each
+    /// checkout. A connection whose initialization fails is discarded, and the pool opens another
+    /// within the acquire timeout. SQL that isn't a literal needs `sqlx::AssertSqlSafe`: never build
+    /// it from user input.
     ///
     /// ```
-    /// # #[cfg(feature = "database-sqlite")] {
     /// use laravel::config::database::ConnectionConfig;
-    /// use laravel::db::sqlx::sqlite::SqliteConnectOptions;
-    /// let config = ConnectionConfig::sqlite(SqliteConnectOptions::new().filename("app.sqlite").create_if_missing(true));
-    /// # }
-    /// ```
-    #[cfg(feature = "database-sqlite")]
-    pub fn sqlite(options: sqlx::sqlite::SqliteConnectOptions) -> Self {
-        let mut config = Self::new("sqlite:");
-        config.native_options = Some(NativeOptions::Sqlite(options));
-        config
-    }
-
-    /// Define a lazy PostgreSQL connection using SQLx's typed options (including TLS and startup options).
     ///
-    /// ```
-    /// # #[cfg(feature = "database-postgres")] {
-    /// use laravel::config::database::ConnectionConfig;
-    /// use laravel::db::sqlx::postgres::PgConnectOptions;
-    /// let config = ConnectionConfig::postgres(PgConnectOptions::new().host("localhost").database("app"));
-    /// # }
-    /// ```
-    #[cfg(feature = "database-postgres")]
-    pub fn postgres(options: sqlx::postgres::PgConnectOptions) -> Self {
-        let mut config = Self::new("postgres://");
-        config.native_options = Some(NativeOptions::Postgres(options));
-        config
-    }
-
-    /// Define a lazy MySQL connection using SQLx's typed options (including TLS, charset and collation).
-    ///
-    /// ```
-    /// # #[cfg(feature = "database-mysql")] {
-    /// use laravel::config::database::ConnectionConfig;
-    /// use laravel::db::sqlx::mysql::MySqlConnectOptions;
-    /// let config = ConnectionConfig::mysql(MySqlConnectOptions::new().host("localhost").database("app"));
-    /// # }
-    /// ```
-    #[cfg(feature = "database-mysql")]
-    pub fn mysql(options: sqlx::mysql::MySqlConnectOptions) -> Self {
-        let mut config = Self::new("mysql://");
-        config.native_options = Some(NativeOptions::MySql(options));
-        config
-    }
-
-    /// Append trusted session SQL for every new physical connection, including replacements.
-    ///
-    /// ```
-    /// # #[cfg(feature = "database-sqlite")] {
-    /// use laravel::config::database::ConnectionConfig;
     /// let config = ConnectionConfig::new("sqlite::memory:").initialize("PRAGMA foreign_keys = ON");
-    /// # }
     /// ```
-    #[cfg(feature = "database")]
     #[must_use]
     pub fn initialize(mut self, sql: impl sqlx::SqlSafeStr) -> Self {
         self.init_sql.push(sql.into_sql_str());
+
         self
-    }
-}
-
-/// Built-in SQLx connect options. Variants are available only with their driver feature.
-/// Use `ConnectionConfig::sqlite`, `postgres`, or `mysql` to keep the driver scheme consistent.
-/// Debug never exposes driver credentials or session settings.
-#[derive(Clone)]
-#[non_exhaustive]
-pub enum NativeOptions {
-    /// SQLite pragmas, file and connection settings.
-    #[cfg(feature = "database-sqlite")]
-    Sqlite(sqlx::sqlite::SqliteConnectOptions),
-    /// PostgreSQL credentials, TLS and startup settings.
-    #[cfg(feature = "database-postgres")]
-    Postgres(sqlx::postgres::PgConnectOptions),
-    /// MySQL credentials, TLS, charset and connection settings.
-    #[cfg(feature = "database-mysql")]
-    MySql(sqlx::mysql::MySqlConnectOptions),
-}
-
-impl fmt::Debug for NativeOptions {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("NativeOptions([redacted])")
     }
 }
 
 impl fmt::Debug for ConnectionConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ConnectionConfig")
-            .field("url", &"[redacted]")
-            .field("native_options", &self.native_options)
+            .field("source", &self.source)
             .field("init_sql", &"[redacted]")
             .field("max_connections", &self.max_connections)
             .field("acquire_timeout", &self.acquire_timeout)
@@ -214,25 +205,73 @@ impl fmt::Debug for ConnectionConfig {
     }
 }
 
-/// Overrides for one side of a logical connection. Pool settings are shared by both sides.
+/// What a connection connects to: a URL, or SQLx's typed options for one driver.
+///
+/// A URL's scheme selects its driver: `sqlite:`, `postgres://` or `postgresql://`, and `mysql://`
+/// or `mariadb://`. SQLite paths, typed options' filenames too, are relative to the application's
+/// base path. Variants for typed options need their driver's feature.
+///
+/// ```
+/// use laravel::config::database::{ConnectionConfig, Source};
+///
+/// let mut connection = ConnectionConfig::new("sqlite::memory:");
+/// connection.source = Source::Url("postgres://app:secret@localhost/app".into());
+/// ```
+#[derive(Clone)]
+#[non_exhaustive]
+pub enum Source {
+    /// A URL, such as `postgres://app:secret@localhost/app`, including any credentials.
+    Url(String),
+    /// SQLx's typed SQLite options: the file, pragmas and connection settings.
+    #[cfg(feature = "database-sqlite")]
+    Sqlite(sqlx::sqlite::SqliteConnectOptions),
+    /// SQLx's typed PostgreSQL options: credentials, TLS and startup settings.
+    #[cfg(feature = "database-postgres")]
+    Postgres(sqlx::postgres::PgConnectOptions),
+    /// SQLx's typed MySQL options: credentials, TLS, charset and connection settings.
+    #[cfg(feature = "database-mysql")]
+    MySql(sqlx::mysql::MySqlConnectOptions),
+}
+
+impl fmt::Debug for Source {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let variant = match self {
+            Self::Url(_) => "Url",
+            #[cfg(feature = "database-sqlite")]
+            Self::Sqlite(_) => "Sqlite",
+            #[cfg(feature = "database-postgres")]
+            Self::Postgres(_) => "Postgres",
+            #[cfg(feature = "database-mysql")]
+            Self::MySql(_) => "MySql",
+        };
+
+        write!(f, "{variant}([redacted])")
+    }
+}
+
+/// Where one side of a connection, its reads or its writes, connects instead of the connection's source.
+///
+/// `url` replaces the source, and `hosts` replaces its host, keeping its credentials, database and
+/// options. Either can be used alone; with both, the hosts replace the URL's host. Both sides share
+/// the connection's pool settings and initialization SQL.
 ///
 /// ```
 /// use laravel::config::database::{ConnectionConfig, Endpoint};
-/// let mut connection = ConnectionConfig::new("postgres://user:password@primary/app");
+///
+/// let mut connection = ConnectionConfig::new("postgres://app:secret@primary/app");
 /// connection.read = Some(Endpoint::hosts(["replica-1", "replica-2"]));
 /// connection.sticky = true;
 /// ```
 #[derive(Clone, Default)]
 pub struct Endpoint {
-    /// A complete replacement URL, discarding native options. `None` inherits the main URL or native options.
+    /// A URL to connect to instead of the connection's source.
     pub url: Option<String>,
-    /// PostgreSQL/MySQL host overrides, attempted in randomized order during acquisition.
-    /// An empty list uses the configured host. Ports, credentials, database and options are inherited.
+    /// PostgreSQL or MySQL hosts to connect to instead of the source's, tried in random order.
     pub hosts: Vec<String>,
 }
 
 impl Endpoint {
-    /// Override the complete URL and native options, keeping pool settings and initialization SQL.
+    /// Connect to another URL, such as one with different credentials.
     pub fn new(url: impl Into<String>) -> Self {
         Self {
             url: Some(url.into()),
@@ -240,7 +279,7 @@ impl Endpoint {
         }
     }
 
-    /// Use multiple candidate hosts with the inherited URL's credentials and options.
+    /// Connect to other hosts, keeping the source's credentials, database and options.
     pub fn hosts(hosts: impl IntoIterator<Item = impl Into<String>>) -> Self {
         Self {
             url: None,

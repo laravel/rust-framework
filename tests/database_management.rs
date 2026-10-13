@@ -6,7 +6,7 @@ use std::time::Duration;
 use futures_util::FutureExt;
 use laravel::Application;
 use laravel::config::Env;
-use laravel::config::database::{ConnectionConfig, Database};
+use laravel::config::database::{ConnectionConfig, Database, Source};
 use laravel::context::Context;
 use laravel::db::{self, DatabaseManager, sqlx::Sqlite};
 
@@ -32,13 +32,17 @@ fn introspection_is_lazy_and_tracks_runtime_definitions() -> laravel::Result<()>
     assert!(manager.connection_names().is_empty());
     manager.add_connection("invalid", ConnectionConfig::new("not a URL"));
     assert_eq!(manager.connection_names(), ["invalid"]);
+    let url = |config: ConnectionConfig| match config.source {
+        Source::Url(url) => url,
+        _ => unreachable!("only URL sources are defined"),
+    };
     let mut copy = manager.configuration("invalid")?;
-    copy.url = "changed".into();
-    assert_eq!(manager.configuration("invalid")?.url, "not a URL");
+    copy.source = Source::Url("changed".into());
+    assert_eq!(url(manager.configuration("invalid")?), "not a URL");
     manager.purge("invalid");
-    assert_eq!(manager.configuration("invalid")?.url, "not a URL");
+    assert_eq!(url(manager.configuration("invalid")?), "not a URL");
     manager.add_connection("invalid", ConnectionConfig::new("replacement"));
-    assert_eq!(manager.configuration("invalid")?.url, "replacement");
+    assert_eq!(url(manager.configuration("invalid")?), "replacement");
     manager.remove_connection("invalid");
     assert!(manager.configuration("invalid").is_err());
     assert_eq!(manager.supported_drivers(), ["sqlite", "mysql", "postgres"]);
