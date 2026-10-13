@@ -1658,6 +1658,7 @@ dependencies = [
  "num-bigint 0.5.1",
  "percent-encoding",
  "regex",
+ "reqwest",
  "rstest",
  "serde",
  "serde_json",

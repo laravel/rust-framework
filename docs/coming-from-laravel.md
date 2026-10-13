@@ -379,6 +379,11 @@ See [HTTP Tests](testing.md).
 | `$this->withSession([...])`, `assertSessionHas`, `assertSessionMissing` | `.with_session(json!({ .. }))`, `assert_session_has(key, value)`, `assert_session_missing` |
 | `$this->followingRedirects()->post(...)` | `app.post(..).follow_redirects().await` |
 | `assertCookie`, `assertCookieExpired` | `assert_cookie(name, value)`, `assert_cookie_expired(name)` |
+| `Http::withToken($token)->get($url)` | `client::get(url).with_token(token).await?`, from `laravel::http::client` |
+| `Http::post($url, [...])`, `Http::asForm()->post(...)` | `client::post(url).json(..)`, `.form(..)` |
+| `Http::macro('github', fn () => Http::baseUrl(...))` | A function or service holding `client::base_url(..)`, started with `.get(..)` |
+| `$response->throw()->json()` | `response.throw()?.json::<T>()?` |
+| `Http::fake([...])`, `Http::assertSent(...)` | `client::fake().stub(..)`, `http.assert_sent(..)` |
 | `dd($value)` | `dbg!(value)` |
 
 <a name="behavior-that-differs"></a>
@@ -460,6 +465,28 @@ The [cache](cache.md) keeps Laravel Classic's named stores, `CACHE_STORE`, `CACH
 | `Cache::memo()` forgets a value written through the memoized repository, but not one written through `Cache::put` | Any write to the store forgets the memoized value, so a request always reads its own writes |
 | A `failover` store whose stores aren't defined fails on first use | Unknown stores, and failover stores that lead back to themselves, stop the application from starting |
 | Tags, `funnel`, `withoutOverlapping`, and file, Redis, Memcached and DynamoDB stores | Not yet implemented |
+
+<a name="differs-http-client"></a>
+### HTTP Client
+
+The [HTTP client](http-client.md) keeps Laravel Classic's request methods, `throw`, retries and fakes, as a builder you await:
+
+| PHP Laravel | Laravel Omega |
+| --- | --- |
+| Options come before the verb: `Http::withToken($t)->post($url, $data)` | The verb comes first, like test requests: `client::post(url).with_token(t).json(data).await?`; a request without a URL is a template for others |
+| `post`, `put` and `patch` take the data, sent as JSON unless `asForm` | Bodies are explicit: `json`, `form` or `body`; query parameters use `query` |
+| `retry(3, 100)` sleeps milliseconds, and `retry([100, 200])` lists the waits | `retry(3, Duration::from_millis(100))`, or `Backoff::exponential(..)` |
+| `ConnectionException` and `RequestException` | One `Error` enum: `Connection`, `Status` (holding the response), `Decode` and `Invalid` |
+| `RequestException` messages show the start of the body, 120 characters by default | The same, with the URL, without its query string; the length is fixed |
+| Each response check has a method: `notFound()`, `tooManyRequests()` | Compare the status: `response.status() == 404`; `successful`, `failed`, `client_error`, `server_error` and `redirect` remain |
+| `$response['name']` | `response.json::<Value>()?["name"]`, or decode into your own type |
+| Faked requests sleep between retries, unless `Sleep` is faked | Faked requests never wait between retries |
+| Once faked, unmatched URLs reach the network unless `preventStrayRequests` is called | Once a fake has stubs, unmatched URLs fail with `Error::Invalid`, unless `allow_stray_requests` lets them through |
+| `Http::fake()` lasts until the test ends | A fake lasts while its handle is alive, and belongs to one application |
+| `Http::response(...)`, `Http::sequence()`, `Http::failedConnection()` | `client::response()`, `client::sequence()`, `client::failed_connection()`; a stub may also be a status number, a string or a JSON value |
+| `Http::pool`, `Http::batch` | `task::try_join!`, or a stream's `buffered(n)` |
+| `RequestSending`, `ResponseReceived` and `ConnectionFailed` events | A `debug` log line and tracing span for each request, and the client's `before_sending` and `after_response` hooks |
+| Guzzle options and middleware, `withUrlParameters`, `attach`, `connectTimeout` per request, `withoutRedirecting`, `withoutVerifying`, cookies, `sink` and digest authentication | Not yet implemented; `connect_timeout` is set on the client |
 
 <a name="differs-routing"></a>
 ### Routing and URLs

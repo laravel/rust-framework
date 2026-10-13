@@ -1,0 +1,356 @@
+use std::fmt;
+use std::future::{Future, IntoFuture};
+use std::panic::Location;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use base64::Engine;
+use bytes::Bytes;
+use http::header::{self, HeaderName, HeaderValue};
+use http::{HeaderMap, Method};
+use serde::Serialize;
+
+use super::retry::{Backoff, Retry, RetryWhen};
+use super::{Client, Error, Response};
+
+/// An outgoing request, as it's configured. Await it, or call [`send`](Self::send), to send it.
+///
+/// Options may come in any order. A pending request without a URL is a template: clone it
+/// with a verb, such as [`get`](Self::get), to start each request from the same options.
+///
+/// Invalid options, such as a header name with a space, don't panic: sending the request
+/// returns [`Error::Invalid`].
+#[derive(Clone)]
+#[must_use = "a pending request does nothing unless it's awaited"]
+pub struct PendingRequest {
+    pub(super) method: Method,
+    pub(super) base_url: Option<String>,
+    pub(super) url: Option<String>,
+    /// Encoded query strings, appended to the URL's own in order.
+    pub(super) query: Vec<String>,
+    pub(super) headers: HeaderMap,
+    pub(super) body: Bytes,
+    pub(super) timeout: Option<Duration>,
+    pub(super) retry: Option<Retry>,
+    pub(super) retry_when: Option<RetryWhen>,
+    pub(super) throw: bool,
+    /// The first invalid option, returned when the request is sent.
+    pub(super) invalid: Option<String>,
+}
+
+impl PendingRequest {
+    /// A `GET` request without a URL, to configure as a template.
+    pub fn new() -> Self {
+        Self {
+            method: Method::GET,
+            base_url: None,
+            url: None,
+            query: Vec::new(),
+            headers: HeaderMap::new(),
+            body: Bytes::new(),
+            timeout: None,
+            retry: None,
+            retry_when: None,
+            throw: false,
+            invalid: None,
+        }
+    }
+
+    /// A `GET` request to `url`, with these options.
+    pub fn get(&self, url: impl Into<String>) -> Self {
+        self.request(Method::GET, url)
+    }
+
+    /// A `HEAD` request to `url`, with these options.
+    pub fn head(&self, url: impl Into<String>) -> Self {
+        self.request(Method::HEAD, url)
+    }
+
+    /// A `POST` request to `url`, with these options.
+    pub fn post(&self, url: impl Into<String>) -> Self {
+        self.request(Method::POST, url)
+    }
+
+    /// A `PUT` request to `url`, with these options.
+    pub fn put(&self, url: impl Into<String>) -> Self {
+        self.request(Method::PUT, url)
+    }
+
+    /// A `PATCH` request to `url`, with these options.
+    pub fn patch(&self, url: impl Into<String>) -> Self {
+        self.request(Method::PATCH, url)
+    }
+
+    /// A `DELETE` request to `url`, with these options.
+    pub fn delete(&self, url: impl Into<String>) -> Self {
+        self.request(Method::DELETE, url)
+    }
+
+    /// A request with any method to `url`, with these options.
+    ///
+    /// A URL starting with `http://` or `https://` is used as it is; any other is relative to
+    /// the [base URL](Self::base_url).
+    pub fn request(&self, method: Method, url: impl Into<String>) -> Self {
+        Self {
+            method,
+            url: Some(url.into()),
+            ..self.clone()
+        }
+    }
+
+    /// Resolve relative URLs against this one: with `https://api.example.com/v1`, `/users`
+    /// requests `https://api.example.com/v1/users`.
+    pub fn base_url(mut self, url: impl Into<String>) -> Self {
+        self.base_url = Some(url.into());
+        self
+    }
+
+    /// Add a header, replacing any with the same name.
+    ///
+    /// ```no_run
+    /// # async fn example() -> laravel::Result<()> {
+    /// laravel::http::client::get("https://example.com")
+    ///     .header("x-tenant", "acme")
+    ///     .await?;
+    /// # Ok(()) }
+    /// ```
+    pub fn header(mut self, name: &str, value: impl AsRef<str>) -> Self {
+        let value = value.as_ref();
+        match (HeaderName::try_from(name), HeaderValue::try_from(value)) {
+            (Ok(name), Ok(value)) => {
+                self.headers.insert(name, value);
+            }
+            (Err(_), _) => self.invalidate(format!("`{name}` isn't a valid header name")),
+            (_, Err(_)) => self.invalidate(format!("the `{name}` header's value isn't valid")),
+        }
+        self
+    }
+
+    /// Add several headers, replacing any with the same names.
+    ///
+    /// ```no_run
+    /// # async fn example() -> laravel::Result<()> {
+    /// laravel::http::client::get("https://example.com")
+    ///     .headers([("x-first", "foo"), ("x-second", "bar")])
+    ///     .await?;
+    /// # Ok(()) }
+    /// ```
+    pub fn headers<K, V>(self, headers: impl IntoIterator<Item = (K, V)>) -> Self
+    where
+        K: AsRef<str>,
+        V: AsRef<str>,
+    {
+        headers
+            .into_iter()
+            .fold(self, |request, (name, value)| request.header(name.as_ref(), value))
+    }
+
+    /// Ask for a response of this content type, with the `Accept` header.
+    pub fn accept(self, content_type: impl AsRef<str>) -> Self {
+        self.header(header::ACCEPT.as_str(), content_type)
+    }
+
+    /// Ask for a JSON response.
+    pub fn accept_json(self) -> Self {
+        self.accept("application/json")
+    }
+
+    /// Authenticate with a bearer token, in the `Authorization` header.
+    pub fn with_token(self, token: impl AsRef<str>) -> Self {
+        self.authorization(format!("Bearer {}", token.as_ref()))
+    }
+
+    /// Authenticate with HTTP basic authentication.
+    pub fn with_basic_auth(self, username: impl AsRef<str>, password: impl AsRef<str>) -> Self {
+        let credentials = format!("{}:{}", username.as_ref(), password.as_ref());
+
+        self.authorization(format!(
+            "Basic {}",
+            base64::engine::general_purpose::STANDARD.encode(credentials)
+        ))
+    }
+
+    // Mark credentials sensitive, so debug output never shows them...
+    fn authorization(mut self, value: String) -> Self {
+        match HeaderValue::try_from(value) {
+            Ok(mut value) => {
+                value.set_sensitive(true);
+                self.headers.insert(header::AUTHORIZATION, value);
+            }
+            Err(_) => self.invalidate("the credentials aren't a valid header value".to_owned()),
+        }
+        self
+    }
+
+    /// Send this `User-Agent`, instead of the [client's](Client::user_agent).
+    pub fn with_user_agent(self, user_agent: impl AsRef<str>) -> Self {
+        self.header(header::USER_AGENT.as_str(), user_agent)
+    }
+
+    /// Add query parameters, after any already in the URL: a map, a struct, or pairs.
+    ///
+    /// ```no_run
+    /// # async fn example() -> laravel::Result<()> {
+    /// laravel::http::client::get("https://example.com/users")
+    ///     .query([("name", "Taylor"), ("page", "1")])
+    ///     .await?;
+    /// # Ok(()) }
+    /// ```
+    pub fn query(mut self, query: impl Serialize) -> Self {
+        match serde_urlencoded::to_string(query) {
+            Ok(query) if query.is_empty() => {}
+            Ok(query) => self.query.push(query),
+            Err(error) => self.invalidate(format!("the query can't be encoded: {error}")),
+        }
+        self
+    }
+
+    /// Send a JSON body.
+    pub fn json(self, body: impl Serialize) -> Self {
+        match serde_json::to_vec(&body) {
+            Ok(json) => self.body(json, "application/json"),
+            Err(error) => self.invalid(format!("the JSON body can't be serialized: {error}")),
+        }
+    }
+
+    /// Send a form body, `application/x-www-form-urlencoded`.
+    pub fn form(self, body: impl Serialize) -> Self {
+        match serde_urlencoded::to_string(body) {
+            Ok(form) => self.body(form, "application/x-www-form-urlencoded"),
+            Err(error) => self.invalid(format!("the form body can't be encoded: {error}")),
+        }
+    }
+
+    /// Send a raw body of the given content type.
+    ///
+    /// ```no_run
+    /// # async fn example(photo: Vec<u8>) -> laravel::Result<()> {
+    /// laravel::http::client::put("https://example.com/photo")
+    ///     .body(photo, "image/jpeg")
+    ///     .await?;
+    /// # Ok(()) }
+    /// ```
+    pub fn body(mut self, body: impl Into<Bytes>, content_type: impl AsRef<str>) -> Self {
+        self.body = body.into();
+        self.header(header::CONTENT_TYPE.as_str(), content_type)
+    }
+
+    /// Wait this long for the whole response, including its body, instead of the
+    /// [client's](Client::timeout) default of 30 seconds.
+    pub fn timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = Some(timeout);
+        self
+    }
+
+    /// Make up to `times` attempts, waiting between them, while the request fails to connect
+    /// or responds with a status outside `2xx`.
+    ///
+    /// When every attempt fails, sending returns the last attempt's [`Error`], as though the
+    /// request was set to [`throw`](Self::throw).
+    ///
+    /// ```no_run
+    /// use std::time::Duration;
+    ///
+    /// use laravel::http::client::{self, Backoff};
+    ///
+    /// # async fn example() -> laravel::Result<()> {
+    /// client::get("https://example.com").retry(3, Duration::from_millis(100)).await?;
+    /// client::get("https://example.com")
+    ///     .retry(5, Backoff::exponential(Duration::from_millis(100)))
+    ///     .await?;
+    /// # Ok(()) }
+    /// ```
+    pub fn retry(mut self, times: u32, backoff: impl Into<Backoff>) -> Self {
+        self.retry = Some(Retry {
+            times: times.max(1),
+            backoff: backoff.into(),
+        });
+        self
+    }
+
+    /// Retry only when this returns `true`, given the failed attempt's error and its number,
+    /// starting at 1.
+    ///
+    /// ```no_run
+    /// use std::time::Duration;
+    ///
+    /// use laravel::http::client::{self, Error};
+    ///
+    /// # async fn example() -> laravel::Result<()> {
+    /// client::get("https://example.com")
+    ///     .retry(3, Duration::from_millis(100))
+    ///     .retry_when(|error, _attempt| matches!(error, Error::Connection(_)))
+    ///     .await?;
+    /// # Ok(()) }
+    /// ```
+    pub fn retry_when(mut self, when: impl Fn(&Error, u32) -> bool + Send + Sync + 'static) -> Self {
+        self.retry_when = Some(Arc::new(when));
+        self
+    }
+
+    /// Return [`Error::Status`] for a `4xx` or `5xx` response, rather than the response.
+    pub fn throw(mut self) -> Self {
+        self.throw = true;
+        self
+    }
+
+    /// Send the request with the application's [`Client`]. Awaiting the request does the same.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the request is invalid or gets no response, after any retries; with
+    /// [`throw`](Self::throw) or [`retry`](Self::retry), also for a `4xx` or `5xx` response.
+    ///
+    /// # Panics
+    ///
+    /// Panics outside the application, or if its client was removed.
+    #[track_caller]
+    pub fn send(self) -> impl Future<Output = Result<Response, Error>> + Send + 'static {
+        // Resolve on first poll, so `app.scope(request.send())` uses that application...
+        let caller = Location::caller();
+
+        async move { Client::current("laravel::http::client", caller).send(self).await }
+    }
+
+    fn invalid(mut self, reason: String) -> Self {
+        self.invalidate(reason);
+        self
+    }
+
+    fn invalidate(&mut self, reason: String) {
+        self.invalid.get_or_insert(reason);
+    }
+}
+
+impl Default for PendingRequest {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl IntoFuture for PendingRequest {
+    type Output = Result<Response, Error>;
+    type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send>>;
+
+    #[track_caller]
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(self.send())
+    }
+}
+
+impl fmt::Debug for PendingRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PendingRequest")
+            .field("method", &self.method)
+            .field("base_url", &self.base_url)
+            .field("url", &self.url)
+            .field("query", &self.query)
+            .field("headers", &self.headers)
+            .field("body", &format_args!("{} bytes", self.body.len()))
+            .field("timeout", &self.timeout)
+            .field("retry", &self.retry)
+            .field("throw", &self.throw)
+            .finish_non_exhaustive()
+    }
+}

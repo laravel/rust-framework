@@ -16,6 +16,7 @@
 - [Testing Events](#testing-events)
 - [Testing Processes](#testing-processes)
 - [Swapping Services](#swapping-services)
+- [Faking HTTP Requests](#faking-http-requests)
 - [Time Travel](#time-travel)
 - [Testing Without Requests](#testing-without-requests)
 - [Configuring Your Tests](#configuring-your-tests)
@@ -428,6 +429,28 @@ app.swap_as(Arc::clone(&billing) as Arc<dyn Billing>);
 ```
 
 Services are built the first time they're used, so the real service's factory never runs. Everything that resolves the service after the swap receives the fake, including other services' factories. A service that was already built with the original keeps it, so swap before making the requests that use it.
+
+<a name="faking-http-requests"></a>
+## Faking HTTP Requests
+
+Use `laravel::http::client::fake()` to answer your application's outgoing HTTP requests without the network:
+
+```rust
+use laravel::http::client;
+use laravel::testing::MakesHttpRequests;
+use serde_json::json;
+
+#[laravel::test]
+async fn shows_a_github_profile(app: laravel::Application) {
+    let http = client::fake().stub("api.github.com/users/*", json!({ "name": "Taylor Otwell" }));
+
+    app.get("/profile").await.assert_ok().assert_see("Taylor Otwell");
+
+    http.assert_sent(|request| request.url() == "https://api.github.com/users/taylor");
+}
+```
+
+Like event fakes, the fake belongs to this application and lasts while its handle is alive. Once it has stubs, requests no stub matches fail rather than reaching the network. See [Testing](http-client.md#testing) in the HTTP client's docs for sequences, failed connections, callbacks and assertions.
 
 <a name="time-travel"></a>
 ## Time Travel
