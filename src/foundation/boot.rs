@@ -10,6 +10,7 @@ use futures_util::FutureExt;
 use futures_util::future::{BoxFuture, Shared};
 
 use super::provider::Providers;
+use crate::cache::CacheManager;
 use crate::config::Config;
 use crate::container::{Binding, Container, Resolver, Services, boot_error};
 use crate::error::Result;
@@ -120,6 +121,12 @@ impl Pending {
         for booted in self.booted {
             booted(&container).map_err(|error| error.for_boot("Booting the application failed".to_owned()))?;
         }
+
+        // Boot hooks may add the default cache store, so it's checked once they've all run...
+        container
+            .resolve::<CacheManager>()
+            .check_default_store()
+            .map_err(|error| error.for_boot("Booting the application failed".to_owned()))?;
 
         Ok(container.services)
     }

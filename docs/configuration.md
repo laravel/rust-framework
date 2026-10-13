@@ -60,7 +60,7 @@ The environment is invalid:
   - `SESSION_LIFETIME` is set to `forever`, which is invalid: invalid digit found in string
 ```
 
-Session driver names are validated after [driver registration](session.md#session-stores-of-your-own). An unregistered `SESSION_DRIVER=reddis` still stops startup, but packages can register additional names without changing the framework. Likewise, `CACHE_STORE` must name one of the [configured cache stores](cache.md#configuration).
+Session driver names are validated after [driver registration](session.md#session-stores-of-your-own). An unregistered `SESSION_DRIVER=reddis` still stops startup, but packages can register additional names without changing the framework. Likewise, `CACHE_STORE` must name a [cache store](cache.md#configuration) once the application boots.
 
 <a name="determining-the-current-environment"></a>
 ### Determining the Current Environment

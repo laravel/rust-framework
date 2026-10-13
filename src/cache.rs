@@ -191,6 +191,26 @@ impl CacheManager {
             .collect()
     }
 
+    /// Check that the default store is defined, by configuration or by a boot hook's
+    /// [`add_store`](Self::add_store).
+    pub(crate) fn check_default_store(&self) -> Result<()> {
+        let defined = self
+            .stores
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(&self.default);
+        if defined {
+            return Ok(());
+        }
+
+        let message = match self.default.as_str() {
+            "array" => "The default cache store `array` isn't defined: the in-memory store is `memory`".to_owned(),
+            name => format!("The default cache store `{name}` isn't defined"),
+        };
+
+        Err(Error::msg(500, message))
+    }
+
     /// Add or replace a store of your own, such as one a package provides. Repositories
     /// already handed out keep the store they had.
     ///

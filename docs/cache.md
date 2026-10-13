@@ -55,7 +55,7 @@ cache::put("user:42", &user, 5.minutes()).await?;
 | `stores["database"]` lock connection | `DB_CACHE_LOCK_CONNECTION` | the store's connection |
 | `stores["database"]` lock table | `DB_CACHE_LOCK_TABLE` | `cache_locks` |
 
-The default configuration defines a `memory`, a `database`, a `null` and a `failover` store. The default store must be one of the configured stores: a `CACHE_STORE` that names none, such as PHP Laravel's `array` or `file`, stops the application from starting. Like [database connections](database.md#configuration), a store's name is yours to choose, and several stores can use the same driver with different settings. Define them in a config file, such as `src/config/cache.rs`:
+The default configuration defines a `memory`, a `database`, a `null` and a `failover` store. The default store must be defined once the application boots, in configuration or by a `booted` callback's `CacheManager::add_store`: a `CACHE_STORE` that names no store, such as PHP Laravel's `array` or `file`, stops the application before it serves a request or runs a command. Like [database connections](database.md#configuration), a store's name is yours to choose, and several stores can use the same driver with different settings. Define them in a config file, such as `src/config/cache.rs`:
 
 ```rust
 use laravel::config::Env;

@@ -104,7 +104,8 @@ impl Application {
     /// # Errors
     ///
     /// Fails when a service is missing, depends on itself or fails to
-    /// build, or a provider fails to boot.
+    /// build, a provider fails to boot, or the default cache store isn't
+    /// defined once every provider and `booted` callback has run.
     pub async fn boot(&self) -> Result<()> {
         self.shared.boot.services().await.map(|_| ())
     }
