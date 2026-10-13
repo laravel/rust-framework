@@ -37,6 +37,8 @@ Because all of this happens when the application is created, it happens in every
 
 Asynchronous boot builds every registered singleton once, in dependency order, then runs every provider's `boot` method in provider order, followed by the application's `booted` callbacks. Serving and ordinary commands boot before execution; the first test request, `Application::scope` and application service resolution also trigger boot.
 
+Booting runs in an [application context](context.md) of its own, without a request, whichever request, health check, command or test starts it. A task a boot hook starts with `laravel::task::spawn` keeps that context, rather than the request's that happened to boot the application.
+
 Every console invocation boots before argument parsing, including help, route listing and key generation. A service construction or boot-hook failure stops the invocation before it can run.
 
 The eager container is intentional: services are ready for synchronous access after boot, and factory failures fail startup rather than a later request. Services can defer opening connections internally when needed; every registered singleton is still constructed during boot.

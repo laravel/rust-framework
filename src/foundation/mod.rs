@@ -9,7 +9,7 @@ mod logging;
 mod provider;
 mod shutdown;
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 pub(crate) use self::boot::Boot;
 pub use self::boot::BootResult;
@@ -606,10 +606,10 @@ impl ApplicationBuilder {
         )
         .map_err(StartupError::Routes)?;
 
-        let shared = Arc::new(Shared {
+        let shared = Arc::new_cyclic(|shared| Shared {
             commands,
             routes: Arc::new(table),
-            boot: Arc::new(Boot::new(Arc::clone(&config), bindings, providers, self.booted)),
+            boot: Arc::new(Boot::new(Weak::clone(shared), bindings, providers, self.booted)),
             encrypter: AppEncrypter::new(encrypter),
             config,
             views,

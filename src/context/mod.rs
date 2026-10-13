@@ -388,12 +388,12 @@ impl Shared {
     pub(crate) fn empty() -> Arc<Self> {
         let config = Arc::new(Config::default());
 
-        Arc::new(Self {
+        Arc::new_cyclic(|shared| Self {
             commands: Commands::default(),
             routes: Arc::default(),
             encrypter: AppEncrypter::new(Err(crate::crypt::KeyError::Missing)),
             boot: Arc::new(Boot::new(
-                Arc::clone(&config),
+                std::sync::Weak::clone(shared),
                 Vec::new(),
                 crate::foundation::Providers::default(),
                 Vec::new(),
