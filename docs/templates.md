@@ -410,7 +410,7 @@ MiniJinja's own functions:
 | `namespace(..)` | An object that keeps values set inside loops. See [Setting Variables](#setting-variables). |
 | `debug()` | Everything the template can see. See [Debugging Templates](#debugging-templates). |
 
-Laravel Omega adds its [helpers](#laravels-helpers): `vite(..)`, `vite_react_refresh()`, `url(..)`, `route(..)`, `vendor_asset(..)`, `csrf_token()`, `csrf_field()` and `session(..)`, and `attributes(..)`, for [components](#component-attributes).
+Laravel Omega adds its [helpers](#laravels-helpers): `vite(..)`, `vite_react_refresh()`, `url(..)`, `route(..)`, `vendor_asset(..)`, `csrf_token()`, `csrf_field()`, `old(..)` and `session(..)`, and `attributes(..)`, for [components](#component-attributes).
 
 <a name="layouts"></a>
 ## Layouts
@@ -656,6 +656,12 @@ A form re-rendered after failing validation is given its `errors`, each field's 
 {% endif %}
 ```
 
+A form that failed validation and was redirected back keeps what was typed with `old(..)`, like PHP Laravel's `old()` helper: the value the field was submitted with, or else its second argument. Name a nested field with dots, as in `old("address.city")`. Password fields are never kept:
+
+```html
+<input name="email" value="{{ old("email", user.email) }}">
+```
+
 See [Validation](validation.md#validating-in-a-handler) for handing a form its errors.
 
 <a name="session-data"></a>
@@ -767,6 +773,7 @@ To see everything a template can see, display `debug()`, like PHP Laravel's `@du
 | `@csrf` | `{{ csrf_field() }}` |
 | `Js::from($data)` | `{{ data\|js }}` |
 | `session('status')` | `{{ session("status") }}` |
+| `old('email', $user->email)` | `{{ old("email", user.email) }}` |
 | `url('/about')` | `{{ url("/about") }}` |
 | `route('posts.show', $post)` | `{{ route("posts::show", post) }}` |
 | `asset('vendor/courier/app.css')` | `{{ vendor_asset("courier", "app.css") }}` |

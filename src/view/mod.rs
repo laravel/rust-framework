@@ -39,7 +39,7 @@ mod finder;
 #[cfg(feature = "minijinja")]
 mod jinja;
 
-use crate::http::response_headers::PendingHeaders;
+use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
@@ -59,6 +59,7 @@ pub use self::jinja::MiniJinja;
 use crate::config::Config;
 use crate::context::Context;
 use crate::error::{Error, Result};
+use crate::http::response_headers::PendingHeaders;
 
 /// A view to render with some data.
 ///
@@ -210,15 +211,16 @@ impl View {
     pub fn render(&self) -> Result<Html> {
         let context = Context::expect("laravel::view()");
         let views = context.views();
+        let session = context.session();
 
         let data = self.data.values()?;
-        let request = context.view_data();
-        let mut request = request.values()?.clone();
-        if let Some(errors) = context
-            .session()
-            .and_then(|session| session.get::<serde_json::Value>("errors"))
+        let shared_with_request = context.view_data();
+        let mut request = Cow::Borrowed(shared_with_request.values()?);
+        // The errors flashed to the session are the request's, unless it shares errors of its own...
+        if !request.contains_key("errors")
+            && let Some(errors) = session.as_ref().and_then(|session| session.get::<Value>("errors"))
         {
-            request.entry("errors".to_owned()).or_insert(errors);
+            request.to_mut().insert("errors".to_owned(), errors);
         }
 
         if views.finder.extensions().next().is_none() {
@@ -236,13 +238,13 @@ impl View {
         let html = engine.render(&Template {
             name: &self.name,
             file: &file,
-            extension: &file.extension,
             shared: &views.shared,
             request: &request,
             data,
             markup: &self.markup,
             block: self.block.as_deref(),
             finder: &views.finder,
+            session: session.as_ref(),
             config: context.config(),
             #[cfg(feature = "minijinja")]
             minijinja: &views.minijinja,

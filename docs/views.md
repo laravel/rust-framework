@@ -252,9 +252,10 @@ What an engine is given:
 - `template.data()` is the view's data, with everything shared merged in. `template.data_layers()` gives the three layers instead, for engines that can layer them without copying: the application's never changes, so it can be converted once.
 - `template.finder()` finds the templates a template refers to, by their view names, and lists the views directories and namespaces, for engines that load every template up front.
 - `template.markup()` is the markup given with `with_html`, which the engine must display as it is.
+- `template.session()` is the request's session, for a `session(..)` helper of the engine's own, on routes that start one.
 - `template.debug()` says whether to read templates again on every render.
 
-Errors in a template should be `laravel::view::TemplateError`s, with the template's file and line, so the [debug page](errors.md#debug-mode) shows the template's source around the line. Engines should also offer templates Laravel Omega's helpers, in their own syntax: `laravel::view::vite`, `laravel::view::vite_react_refresh`, `laravel::view::js`, `laravel::url::to`, `laravel::session::csrf_token`, `laravel::session::csrf_field`, the session's values, and `laravel::view::Attributes` for components' attributes.
+Errors in a template should be `laravel::view::TemplateError`s, with the template's file and line, so the [debug page](errors.md#debug-mode) shows the template's source around the line. Engines should also offer templates Laravel Omega's helpers, in their own syntax: `laravel::view::vite`, `laravel::view::vite_react_refresh`, `laravel::view::js`, `laravel::url::to`, `laravel::url::vendor_asset`, `laravel::session::csrf_token`, `laravel::session::csrf_field`, the session's values, from `template.session()`, and `laravel::view::Attributes` for components' attributes.
 
 To drop MiniJinja entirely, turn off Laravel Omega's default features and keep the ones you use: `laravel-omega = { path = "../omega-framework", default-features = false, features = ["inertia"] }`.
 

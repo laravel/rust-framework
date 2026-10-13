@@ -257,18 +257,8 @@ impl Default for MiniJinja {
 impl Engine for MiniJinja {
     fn render(&self, template: &Template<'_>) -> Result<Html> {
         let layers = template.data_layers();
-        let hidden: Vec<&str> = HELPERS
-            .iter()
-            .copied()
-            .filter(|name| {
-                [&**layers.shared, layers.request, layers.view]
-                    .iter()
-                    .any(|layer| layer.contains_key(*name))
-                    || layers.markup.iter().any(|(markup, _)| markup == name)
-            })
-            .collect();
-
         let prepared = self.prepared(template);
+
         // Precedence is shared data, request data, view data, then trusted markup...
         let markup: std::collections::BTreeMap<&str, Value> = layers
             .markup
@@ -282,7 +272,7 @@ impl Engine for MiniJinja {
             Value::from(markup),
         ]);
 
-        let failed = |error: minijinja::Error| template_error(error, template, &hidden);
+        let failed = |error: minijinja::Error| template_error(error, template);
         let compiled = prepared.environment.get_template(template.name()).map_err(failed)?;
         let markup = match template.block() {
             // eval_to_state runs extends and top-level assignments without rendering blocks...
@@ -377,26 +367,20 @@ fn escape_filter(value: &Value) -> Result<Value, minijinja::Error> {
 
 /// A MiniJinja error, at the file and line of the template it's in, caused
 /// by whatever caused it, such as a template that isn't UTF-8.
-///
-/// Calling a helper that view data hides fails as calling a string does,
-/// which doesn't say why: then the message names the data.
-fn template_error(error: minijinja::Error, template: &Template<'_>, hidden: &[&str]) -> crate::Error {
-    let not_callable = error.kind() == ErrorKind::InvalidOperation
-        && error.detail().is_some_and(|detail| detail.ends_with("is not callable"));
-
-    let message = match (error.detail(), hidden) {
-        (_, [name]) if not_callable => {
-            format!("`{name}` is view data here, which hides the `{name}()` helper: rename the data")
-        }
-        (_, [_, ..]) if not_callable => {
-            let names: Vec<String> = hidden.iter().map(|name| format!("`{name}`")).collect();
+fn template_error(error: minijinja::Error, template: &Template<'_>) -> crate::Error {
+    let message = match hidden_helpers(&error, template).as_slice() {
+        [] => match error.detail() {
+            Some(detail) => format!("{}: {detail}", error.kind()),
+            None => error.kind().to_string(),
+        },
+        [name] => format!("`{name}` is view data here, which hides the `{name}()` helper: rename the data"),
+        names => {
+            let names: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
             format!(
                 "{} are view data here, which hide the helpers with those names: rename the data",
                 names.join(", ")
             )
         }
-        (Some(detail), _) => format!("{}: {detail}", error.kind()),
-        (None, _) => error.kind().to_string(),
     };
 
     // The error may belong to another template, such as the layout...
@@ -415,6 +399,28 @@ fn template_error(error: minijinja::Error, template: &Template<'_>, hidden: &[&s
         located = located.caused_by(error);
     }
     located.into()
+}
+
+/// The helpers that view data hides, when the error could be calling one:
+/// that fails as calling a string does, which doesn't say why.
+fn hidden_helpers(error: &minijinja::Error, template: &Template<'_>) -> Vec<&'static str> {
+    let not_callable = error.kind() == ErrorKind::InvalidOperation
+        && error.detail().is_some_and(|detail| detail.ends_with("is not callable"));
+    if !not_callable {
+        return Vec::new();
+    }
+
+    let layers = template.data_layers();
+    HELPERS
+        .iter()
+        .copied()
+        .filter(|name| {
+            [&**layers.shared, layers.request, layers.view]
+                .iter()
+                .any(|layer| layer.contains_key(*name))
+                || layers.markup.iter().any(|(markup, _)| markup == name)
+        })
+        .collect()
 }
 
 /// An error of one of Laravel Omega's helpers, for MiniJinja to report with the
