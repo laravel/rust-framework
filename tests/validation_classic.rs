@@ -6,6 +6,8 @@ use laravel::validation::{Rule, Rules, Valid, Validate};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::support::Invalid;
+
 #[derive(Debug, Deserialize, Serialize, Validate)]
 struct Member {
     #[validate(required, max_length = 2)]
@@ -165,8 +167,7 @@ async fn distinct_values_are_scoped_to_each_declared_collection_and_can_be_reval
         .validate(json!({"first":["a","a"], "second":["a","b"]}).as_object().unwrap())
         .await
         .unwrap_err()
-        .downcast_ref::<laravel::validation::InvalidInput>()
-        .unwrap()
+        .invalid()
         .clone();
     assert_eq!(
         serde_json::to_value(errors).unwrap(),

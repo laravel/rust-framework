@@ -11,6 +11,8 @@ use laravel::{Application, Redirect, Request};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::support::Invalid;
+
 #[derive(Debug, Deserialize, Serialize, Validate)]
 struct NewUser {
     #[validate(required, max_length = 5)]
@@ -221,12 +223,7 @@ async fn rule_semantics_and_messages_match_classic_fixtures() {
             .validate(fixture["input"].as_object().unwrap())
             .await
             .err()
-            .map(|error| {
-                error
-                    .downcast_ref::<laravel::validation::InvalidInput>()
-                    .unwrap()
-                    .clone()
-            })
+            .map(|error| error.invalid().clone())
             .unwrap_or_default();
         assert_eq!(
             serde_json::to_value(errors).unwrap(),
@@ -251,8 +248,7 @@ async fn classic_presence_and_string_rules() {
             .validate(value.as_object().unwrap())
             .await
             .unwrap_err()
-            .downcast_ref::<laravel::validation::InvalidInput>()
-            .unwrap()
+            .invalid()
             .clone();
         assert_eq!(errors.errors()["value"], ["The value field is required."]);
     }
@@ -273,8 +269,7 @@ async fn classic_presence_and_string_rules() {
                 .validate(json!({"value":value}).as_object().unwrap())
                 .await
                 .unwrap_err()
-                .downcast_ref::<laravel::validation::InvalidInput>()
-                .unwrap()
+                .invalid()
                 .clone()
                 .errors()["value"],
             ["The value field must be a string."]

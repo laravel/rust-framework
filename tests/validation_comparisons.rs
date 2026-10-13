@@ -6,9 +6,11 @@ use laravel::config::Env;
 use laravel::http::Json;
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
-use laravel::validation::{Field, InvalidInput, Rule, RuleError, Rules, Valid, Validate, ValidationRule};
+use laravel::validation::{Field, Rule, RuleError, Rules, Valid, Validate, ValidationRule};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+use crate::support::Invalid;
 
 fn comparison(name: &str, other: &str) -> Rule {
     match name {
@@ -23,7 +25,7 @@ fn comparison(name: &str, other: &str) -> Rule {
 async fn errors(rules: Rules, input: Value) -> Value {
     match rules.validate(input.as_object().unwrap()).await {
         Ok(()) => json!({}),
-        Err(error) => serde_json::to_value(error.downcast_ref::<InvalidInput>().unwrap().errors()).unwrap(),
+        Err(error) => serde_json::to_value(error.invalid().errors()).unwrap(),
     }
 }
 

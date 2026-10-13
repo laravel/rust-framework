@@ -304,13 +304,14 @@ impl Rules {
     ///
     /// ```
     /// # async fn example() {
-    /// use laravel::validation::{Rule, Rules};
+    /// use laravel::validation::{Rule, Rules, ValidationError};
     /// use serde_json::json;
     /// let rules = Rules::new().field("email", [Rule::Required])
     ///     .label("email", "email address")
     ///     .message("email", "required", "Please enter your :attribute.");
-    /// let error = rules.validate(json!({}).as_object().unwrap()).await.unwrap_err();
-    /// let errors = error.downcast_ref::<laravel::validation::InvalidInput>().unwrap();
+    /// let Err(ValidationError::Invalid(errors)) = rules.validate(json!({}).as_object().unwrap()).await else {
+    ///     unreachable!();
+    /// };
     /// assert_eq!(errors.errors()["email"], ["Please enter your email address."]);
     /// # }
     /// ```
@@ -345,13 +346,14 @@ impl Rules {
     ///
     /// ```
     /// # async fn example() {
-    /// use laravel::validation::{Rule, Rules};
+    /// use laravel::validation::{Rule, Rules, ValidationError};
     /// use serde_json::json;
     /// let rules = Rules::new().each_value("tags", [Rule::Required])
     ///     .item_label("tags", "tag")
     ///     .item_message("tags", "required", "Tag #:position cannot be blank.");
-    /// let error = rules.validate(json!({"tags": [""]}).as_object().unwrap()).await.unwrap_err();
-    /// let errors = error.downcast_ref::<laravel::validation::InvalidInput>().unwrap();
+    /// let Err(ValidationError::Invalid(errors)) = rules.validate(json!({"tags": [""]}).as_object().unwrap()).await else {
+    ///     unreachable!();
+    /// };
     /// assert_eq!(errors.errors()["tags.0"], ["Tag #1 cannot be blank."]);
     /// # }
     /// ```
@@ -423,14 +425,15 @@ impl Rules {
     ///
     /// ```
     /// # async fn example() {
-    /// use laravel::validation::{Rules, Validate};
+    /// use laravel::validation::{Rules, Validate, ValidationError};
     /// use serde_json::json;
     /// #[derive(Validate)]
     /// struct Address { #[validate(required)] city: String }
     /// let rules = Rules::new().nested::<Address>("address");
     /// let input = json!({"address": {}});
-    /// let error = rules.validate(input.as_object().unwrap()).await.unwrap_err();
-    /// let errors = error.downcast_ref::<laravel::validation::InvalidInput>().unwrap();
+    /// let Err(ValidationError::Invalid(errors)) = rules.validate(input.as_object().unwrap()).await else {
+    ///     unreachable!();
+    /// };
     /// assert!(errors.errors().contains_key("address.city"));
     /// # }
     /// ```
@@ -446,7 +449,7 @@ impl Rules {
     ///
     /// ```
     /// # async fn example() {
-    /// use laravel::validation::{Rules, Validate};
+    /// use laravel::validation::{Rules, Validate, ValidationError};
     /// use serde_json::json;
     /// #[derive(Validate)]
     /// struct Item {
@@ -455,8 +458,9 @@ impl Rules {
     /// }
     /// let rules = Rules::new().each::<Item>("items");
     /// let input = json!({"items": [{"name": "long"}]});
-    /// let error = rules.validate(input.as_object().unwrap()).await.unwrap_err();
-    /// let errors = error.downcast_ref::<laravel::validation::InvalidInput>().unwrap();
+    /// let Err(ValidationError::Invalid(errors)) = rules.validate(input.as_object().unwrap()).await else {
+    ///     unreachable!();
+    /// };
     /// assert!(errors.errors().contains_key("items.0.name"));
     /// # }
     /// ```
@@ -470,12 +474,13 @@ impl Rules {
     ///
     /// ```
     /// # async fn example() {
-    /// use laravel::validation::{Rule, Rules};
+    /// use laravel::validation::{Rule, Rules, ValidationError};
     /// use serde_json::json;
     /// let rules = Rules::new().each_value("tags", [Rule::Required, Rule::String, Rule::MaxLength(20)]);
     /// let input = json!({"tags": ["rust", ""]});
-    /// let error = rules.validate(input.as_object().unwrap()).await.unwrap_err();
-    /// let errors = error.downcast_ref::<laravel::validation::InvalidInput>().unwrap();
+    /// let Err(ValidationError::Invalid(errors)) = rules.validate(input.as_object().unwrap()).await else {
+    ///     unreachable!();
+    /// };
     /// assert!(errors.errors().contains_key("tags.1"));
     /// # }
     /// ```
@@ -501,15 +506,25 @@ impl Rules {
     ///
     /// # Errors
     ///
-    /// Returns an error containing [`InvalidInput`] for failed fields. Operational
-    /// failures abort validation and preserve their original error type.
-    pub async fn validate(&self, input: &Map<String, Value>) -> anyhow::Result<()> {
-        let errors = self.validate_input(input).await?.errors;
-        if errors.is_empty() { Ok(()) } else { Err(errors.into()) }
+    /// Returns [`ValidationError::Invalid`] for failed fields, and
+    /// [`ValidationError::Failed`] when a custom rule's check fails, which aborts
+    /// validation. Unlike [`Request::validate`], field errors don't capture old
+    /// input for a form redirect.
+    pub async fn validate(&self, input: &Map<String, Value>) -> Result<(), ValidationError> {
+        let errors = self
+            .validate_input(input)
+            .await
+            .map_err(ValidationError::Failed)?
+            .errors;
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(ValidationError::Invalid(errors))
+        }
     }
 
     // Failed requirements and bail tell the decoder merge which child errors to suppress...
-    pub(crate) async fn validate_input(&self, input: &Map<String, Value>) -> anyhow::Result<Validation> {
+    pub(crate) async fn validate_input(&self, input: &Map<String, Value>) -> crate::Result<Validation> {
         let mut validation = Validation::default();
         self.validate_object(input, "", input, &mut validation).await?;
         Ok(validation)
@@ -521,7 +536,7 @@ impl Rules {
         prefix: &str,
         input: &Map<String, Value>,
         validation: &mut Validation,
-    ) -> anyhow::Result<()> {
+    ) -> crate::Result<()> {
         for (declared_name, definition) in &self.0 {
             let (name, value) = std::iter::once(declared_name)
                 .chain(definition.aliases.iter())
@@ -644,7 +659,7 @@ async fn validate_rules(
     nullable: bool,
     field: &Field<'_>,
     validation: &mut Validation,
-) -> anyhow::Result<bool> {
+) -> crate::Result<bool> {
     let bail = rules.iter().any(|rule| matches!(rule, Rule::Bail));
     for rule in rules {
         let implicit = rule.implicit();

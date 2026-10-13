@@ -122,7 +122,7 @@ impl Validate for NewUser {
 }
 ```
 
-Use this implementation instead of deriving `Validate`. Field paths use dot notation, such as `address.city` and `items.0.name`. `Rules::validate(input).await` checks a normalized JSON object directly. Its `anyhow::Error` contains `InvalidInput` for field failures or the original operational error; it does not decode a type or capture input for an automatic form redirect.
+Use this implementation instead of deriving `Validate`. Field paths use dot notation, such as `address.city` and `items.0.name`. `Rules::validate(input).await` checks a normalized JSON object directly and returns the same `ValidationError` as `request.validate()`; it does not decode a type or capture input for an automatic form redirect.
 
 <a name="rules"></a>
 ## Rules
@@ -712,7 +712,7 @@ struct NewUser {
 
 Register the service through your application's providers or `with_services`. This example is an application rule; built-in `unique` and `exists` rules are not available yet.
 
-Use `RuleError::invalid` only when the input fails the rule. `?` converts service and I/O errors into `RuleError::Failed`; these abort validation immediately, even if earlier fields already failed validation. A database outage therefore becomes an operational failure rather than an “email taken” message. `request.validate::<T>().await` returns it as `ValidationError::Failed`; use `?` for the normal exception response, or handle it explicitly as described in [Validating in a Handler](#validating-in-a-handler).
+Use `RuleError::invalid` only when the input fails the rule. `?` converts service, database and I/O errors into `RuleError::Failed`, including `laravel::Result` failures, which keep their status, headers and location. These abort validation immediately, even if earlier fields already failed validation. A database outage therefore becomes an operational failure rather than an “email taken” message. `request.validate::<T>().await` returns it as `ValidationError::Failed`; use `?` for the normal exception response, or handle it explicitly as described in [Validating in a Handler](#validating-in-a-handler).
 
 <a name="bail"></a>
 ## Stopping on a Field's First Failure

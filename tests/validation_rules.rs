@@ -10,6 +10,8 @@ use laravel::{Application, Request};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::support::Invalid;
+
 mod package {
     use super::*;
 
@@ -334,8 +336,7 @@ async fn custom_rules_follow_presence_nullable_and_required_stop_behavior() {
                 .validate(input.as_object().unwrap())
                 .await
                 .unwrap_err()
-                .downcast_ref::<laravel::validation::InvalidInput>()
-                .unwrap()
+                .invalid()
                 .clone()
                 .errors()["value"],
             ["Rejected."]
@@ -348,8 +349,7 @@ async fn custom_rules_follow_presence_nullable_and_required_stop_behavior() {
         .validate(json!({}).as_object().unwrap())
         .await
         .unwrap_err()
-        .downcast_ref::<laravel::validation::InvalidInput>()
-        .unwrap()
+        .invalid()
         .clone();
     assert!(seen.lock().unwrap().is_empty());
 }
@@ -434,12 +434,7 @@ async fn custom_rule_execution_and_list_paths_match_classic_fixtures() {
             .validate(fixture["input"].as_object().unwrap())
             .await
             .err()
-            .map(|error| {
-                error
-                    .downcast_ref::<laravel::validation::InvalidInput>()
-                    .unwrap()
-                    .clone()
-            })
+            .map(|error| error.invalid().clone())
             .unwrap_or_default();
         assert_eq!(
             serde_json::to_value(errors).unwrap(),

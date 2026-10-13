@@ -3,9 +3,11 @@ use laravel::config::Env;
 use laravel::http::Json;
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
-use laravel::validation::{InvalidInput, Number, Rule, Rules, Valid, Validate};
+use laravel::validation::{Number, Rule, Rules, Valid, Validate, ValidationError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+use crate::support::Invalid;
 
 fn bound(value: &Value) -> Number {
     if let Some(text) = value.as_str() {
@@ -42,7 +44,7 @@ async fn numeric_rules_and_messages_match_classic() {
         }
         let actual = match rules.validate(fixture["input"].as_object().unwrap()).await {
             Ok(()) => json!({}),
-            Err(error) => serde_json::to_value(error.downcast_ref::<InvalidInput>().unwrap().errors()).unwrap(),
+            Err(error) => serde_json::to_value(error.invalid().errors()).unwrap(),
         };
         if actual != fixture["errors"] {
             failures.push(format!(
@@ -247,7 +249,7 @@ async fn manual_bounds_reject_nonfinite_limits_and_reversed_intervals_without_pa
             .validate(input.as_object().unwrap())
             .await
             .unwrap_err();
-        assert!(error.is::<InvalidInput>());
+        assert!(matches!(error, ValidationError::Invalid(_)));
     }
 }
 
@@ -265,7 +267,7 @@ async fn manual_bound_messages_keep_their_rule_keys_and_literal_parameters() {
         .await
         .unwrap_err();
     assert_eq!(
-        serde_json::to_value(error.downcast_ref::<InvalidInput>().unwrap().errors()).unwrap(),
+        serde_json::to_value(error.invalid().errors()).unwrap(),
         json!({"lower": ["Minimum 1.5."], "upper": ["Maximum 0.5."], "shape": ["Please enter a number."]})
     );
 }

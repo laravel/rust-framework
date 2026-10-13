@@ -11,6 +11,8 @@ use laravel::validation::{Field, Rule, RuleError, Rules, Valid, Validate, Valida
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::support::Invalid;
+
 #[derive(Debug, Deserialize, Serialize, Validate)]
 struct Input {
     #[serde(alias = "email")]
@@ -247,8 +249,7 @@ async fn labels_and_parameters_are_literal_and_custom_errors_keep_their_wording(
             .validate(json!({"name": "long"}).as_object().unwrap())
             .await
             .unwrap_err()
-            .downcast_ref::<laravel::validation::InvalidInput>()
-            .unwrap()
+            .invalid()
             .clone()
             .errors()["name"],
         [
@@ -264,8 +265,7 @@ async fn labels_and_parameters_are_literal_and_custom_errors_keep_their_wording(
             .validate(json!({"other": ":attribute"}).as_object().unwrap())
             .await
             .unwrap_err()
-            .downcast_ref::<laravel::validation::InvalidInput>()
-            .unwrap()
+            .invalid()
             .clone()
             .errors()["value"],
         ["The value field is required when mode :value is :attribute."]
@@ -290,8 +290,7 @@ async fn parent_and_entry_required_overrides_do_not_leak_or_change_nullable_beha
             .validate(json!({"tags": []}).as_object().unwrap())
             .await
             .unwrap_err()
-            .downcast_ref::<laravel::validation::InvalidInput>()
-            .unwrap()
+            .invalid()
             .clone()
             .errors()["tags"],
         ["Choose tags."]
@@ -300,8 +299,7 @@ async fn parent_and_entry_required_overrides_do_not_leak_or_change_nullable_beha
         .validate(json!({"tags": [null]}).as_object().unwrap())
         .await
         .unwrap_err()
-        .downcast_ref::<laravel::validation::InvalidInput>()
-        .unwrap()
+        .invalid()
         .clone();
     assert_eq!(
         serde_json::to_value(errors).unwrap(),
@@ -372,12 +370,7 @@ async fn builtin_message_overrides_and_labels_match_classic_fixtures() {
             .validate(fixture["input"].as_object().unwrap())
             .await
             .err()
-            .map(|error| {
-                error
-                    .downcast_ref::<laravel::validation::InvalidInput>()
-                    .unwrap()
-                    .clone()
-            })
+            .map(|error| error.invalid().clone())
             .unwrap_or_default();
         assert_eq!(
             serde_json::to_value(errors).unwrap(),

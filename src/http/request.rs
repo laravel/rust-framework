@@ -950,10 +950,7 @@ impl Request {
         let input = &self.input;
         async move {
             let rules = T::rules();
-            let mut validation = rules
-                .validate_input(input)
-                .await
-                .map_err(|error| ValidationError::Failed(error.into()))?;
+            let mut validation = rules.validate_input(input).await.map_err(ValidationError::Failed)?;
             let decoded = super::typed::deserialize_input_with::<T>(input, &|path, message| {
                 validation.decoding_message(path, message)
             });

@@ -7,11 +7,13 @@ use laravel::config::Env;
 use laravel::http::Json;
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
-use laravel::validation::{Field, InvalidInput, Rule, RuleError, Rules, Valid, Validate, ValidationRule};
+use laravel::validation::{Field, Rule, RuleError, Rules, Valid, Validate, ValidationRule};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ulid::Ulid;
 use uuid::Uuid;
+
+use crate::support::Invalid;
 
 const V4: &str = "550e8400-e29b-41d4-a716-446655440000";
 const V7: &str = "01890f47-6a80-7cc0-8000-000000000000";
@@ -20,7 +22,7 @@ const ULID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
 async fn errors(rules: &Rules, input: &Value) -> Value {
     match rules.validate(input.as_object().unwrap()).await {
         Ok(()) => json!({}),
-        Err(error) => serde_json::to_value(error.downcast_ref::<InvalidInput>().unwrap().errors()).unwrap(),
+        Err(error) => serde_json::to_value(error.invalid().errors()).unwrap(),
     }
 }
 
