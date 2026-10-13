@@ -1,6 +1,7 @@
 use proc_macro2::TokenStream;
-use quote::{format_ident, quote};
-use syn::{FnArg, ImplItem, ItemImpl, Type};
+use quote::{format_ident, quote, quote_spanned};
+use syn::spanned::Spanned;
+use syn::{FnArg, ImplItem, ItemImpl, ReturnType, Type};
 
 pub(crate) fn expand(implementation: ItemImpl) -> syn::Result<TokenStream> {
     if implementation.trait_.is_some()
@@ -84,6 +85,14 @@ pub(crate) fn expand(implementation: ItemImpl) -> syn::Result<TokenStream> {
         .iter()
         .chain(&handler.attrs)
         .filter(|attribute| attribute.path().is_ident("cfg") || attribute.path().is_ident("cfg_attr"));
+
+    // Report an unsupported return type at the handler's signature rather than at the attribute...
+    let output = match &signature.output {
+        ReturnType::Type(_, output) => output.span(),
+        ReturnType::Default => signature.ident.span(),
+    };
+    let result = quote_spanned! {output=> ::laravel::console::CommandResult::into_result(__laravel_output)};
+
     Ok(quote! {
         #implementation
 
@@ -95,9 +104,8 @@ pub(crate) fn expand(implementation: ItemImpl) -> syn::Result<TokenStream> {
                 __laravel_console: &mut ::laravel::console::Console,
             ) -> ::laravel::Result<u8> {
                 #(#resolve)*
-                ::laravel::console::CommandResult::into_result(
-                    <#ty>::handle(self, #(#arguments),*).await
-                )
+                let __laravel_output = <#ty>::handle(self, #(#arguments),*).await;
+                #result
             }
         }
     })

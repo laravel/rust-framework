@@ -88,11 +88,13 @@ struct Options<T> {
 /// An awaitable text, password or confirmation prompt created by [`Console`].
 /// Configure it before awaiting; menus use [`ChoicePrompt`] and [`MultiselectPrompt`].
 ///
-/// Prompts use stderr and a blocking worker. Without a terminal, or with
+/// Prompts use stderr and a blocking worker, which keeps waiting for input if
+/// the prompt future is dropped early. Without a terminal, or with
 /// `--no-interaction`, an explicit default is required. Tests can supply scripted
 /// answers. Ctrl+C cancels; Escape dismisses visible autocomplete suggestions,
-/// previews multiline editing, or cancels the prompt. Propagating [`PromptError::Cancelled`] from a command
-/// exits with `130`. Default answers and scripted answers are validated.
+/// previews multiline editing, or cancels the prompt. Propagating
+/// [`PromptError::Cancelled`] from a command exits with `130`. Default answers
+/// and scripted answers are validated.
 #[must_use = "a prompt does nothing unless awaited"]
 pub struct Prompt<'a, T> {
     console: &'a mut Console,
@@ -312,9 +314,7 @@ impl<T> Default for Options<T> {
 
 impl<T> Options<T> {
     fn configuration(&self, question: &str, kind: ExpectedKind) -> Result<(), PromptError> {
-        let error = if self.searchable && !matches!(kind, ExpectedKind::Choice | ExpectedKind::Multiselect) {
-            Some("search is only available for choice menus")
-        } else if (self.placeholder.is_some() || self.suggestions.is_some()) && kind != ExpectedKind::Text {
+        let error = if (self.placeholder.is_some() || self.suggestions.is_some()) && kind != ExpectedKind::Text {
             Some("placeholder and autocomplete are only available for text input")
         } else if self.multiline && kind != ExpectedKind::Text {
             Some("multiline is only available for text input")

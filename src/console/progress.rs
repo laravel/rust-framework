@@ -1,6 +1,5 @@
 use std::io;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use super::Console;
 use super::output::color_allowed;
@@ -219,7 +218,7 @@ impl<'a> Progress<'a> {
             display.start(&message);
             Some(display)
         } else {
-            console.write(&message, true)?;
+            console.write_status(&message)?;
             None
         };
 
@@ -334,8 +333,8 @@ impl Drop for Progress<'_> {
     }
 }
 
-#[derive(Clone, Copy)]
-#[repr(u8)]
+// Ordered by precedence: a group's final outcome is the most severe one recorded...
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum End {
     Success,
     Cancelled,
@@ -350,7 +349,7 @@ enum ProgressOutput<'a> {
 impl ProgressOutput<'_> {
     fn write(&mut self, message: &str) -> io::Result<()> {
         match self {
-            Self::Console(console) => console.write(message, true),
+            Self::Console(console) => console.write_status(message),
             Self::Group(group) => group.write(message),
         }
     }
@@ -389,7 +388,7 @@ pub struct ProgressGroup<'a> {
     console: Mutex<&'a mut Console>,
     display: Option<cliclack::MultiProgress>,
     message: String,
-    outcome: AtomicU8,
+    outcome: Mutex<End>,
     finished: bool,
 }
 
@@ -407,14 +406,14 @@ impl<'a> ProgressGroup<'a> {
         let display = if !console.is_quiet() && console.is_interactive() && color_allowed() {
             Some(cliclack::multi_progress(&message))
         } else {
-            console.write(&message, true)?;
+            console.write_status(&message)?;
             None
         };
         Ok(Self {
             console: Mutex::new(console),
             display,
             message,
-            outcome: AtomicU8::new(End::Success as u8),
+            outcome: Mutex::new(End::Success),
             finished: false,
         })
     }
@@ -486,12 +485,13 @@ impl<'a> ProgressGroup<'a> {
         self.record(end);
         if let Some(display) = &self.display {
             let terminal = console::Term::stderr();
-            match self.outcome.load(Ordering::Relaxed) {
-                0 => {
+            let outcome = *self.outcome.get_mut().unwrap_or_else(PoisonError::into_inner);
+            match outcome {
+                End::Success => {
                     display.stop();
                     cliclack::outro(message)?;
                 }
-                1 => {
+                End::Cancelled => {
                     display.cancel();
                     // Replace Cliclack's fixed cancellation footer after stopping the animation...
                     if display.length() > 0 {
@@ -499,7 +499,7 @@ impl<'a> ProgressGroup<'a> {
                     }
                     cliclack::outro_cancel(message)?;
                 }
-                _ => {
+                End::Failed => {
                     display.error(message);
                     // With no child bars, Cliclack doesn't render a footer...
                     if display.length() == 0 {
@@ -518,12 +518,13 @@ impl GroupOutput for ProgressGroup<'_> {
     fn write(&self, message: &str) -> io::Result<()> {
         self.console
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .write(message, true)
+            .unwrap_or_else(PoisonError::into_inner)
+            .write_status(message)
     }
 
     fn record(&self, end: End) {
-        self.outcome.fetch_max(end as u8, Ordering::Relaxed);
+        let mut outcome = self.outcome.lock().unwrap_or_else(PoisonError::into_inner);
+        *outcome = (*outcome).max(end);
     }
 }
 

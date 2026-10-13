@@ -26,6 +26,12 @@ enum Output {
     Captured { stdout: Vec<u8>, stderr: Vec<u8> },
 }
 
+#[derive(Clone, Copy)]
+enum Stream {
+    Stdout,
+    Stderr,
+}
+
 impl Console {
     /// Whether a real interactive terminal is available for custom terminal UI.
     ///
@@ -128,7 +134,7 @@ impl Console {
     /// # Errors
     /// Fails when enabled output cannot be written.
     pub fn verbose(&mut self, message: impl AsRef<str>) -> io::Result<()> {
-        self.write_at(message.as_ref(), true, Verbosity::Verbose)
+        self.write_line(Stream::Stderr, message.as_ref(), Verbosity::Verbose)
     }
 
     /// Write a plain diagnostic line to stderr at very verbose verbosity or higher.
@@ -136,7 +142,7 @@ impl Console {
     /// # Errors
     /// Fails when enabled output cannot be written.
     pub fn very_verbose(&mut self, message: impl AsRef<str>) -> io::Result<()> {
-        self.write_at(message.as_ref(), true, Verbosity::VeryVerbose)
+        self.write_line(Stream::Stderr, message.as_ref(), Verbosity::VeryVerbose)
     }
 
     /// Write a plain diagnostic line to stderr at debug verbosity.
@@ -144,7 +150,7 @@ impl Console {
     /// # Errors
     /// Fails when enabled output cannot be written.
     pub fn debug(&mut self, message: impl AsRef<str>) -> io::Result<()> {
-        self.write_at(message.as_ref(), true, Verbosity::Debug)
+        self.write_line(Stream::Stderr, message.as_ref(), Verbosity::Debug)
     }
 
     pub(crate) fn into_output(self) -> (String, String) {
@@ -170,7 +176,7 @@ impl Console {
     /// # Errors
     /// Fails when the output cannot be written.
     pub fn line(&mut self, message: impl AsRef<str>) -> io::Result<()> {
-        self.write(message.as_ref(), false)
+        self.write_line(Stream::Stdout, message.as_ref(), Verbosity::Normal)
     }
 
     /// Write a blank line to stdout.
@@ -235,11 +241,15 @@ impl Console {
         if self.verbosity < minimum {
             return Ok(());
         }
-        if !self.is_captured() && io::stderr().is_terminal() && color_allowed() {
+        if self.styles_stderr() {
             styled(message)
         } else {
-            self.write_at(message, true, minimum)
+            self.write_line(Stream::Stderr, message, minimum)
         }
+    }
+
+    fn styles_stderr(&self) -> bool {
+        !self.is_captured() && io::stderr().is_terminal() && color_allowed()
     }
 
     /// Display a warning on stderr, using Cliclack's warning marker.
@@ -264,19 +274,20 @@ impl Console {
         )
     }
 
-    pub(super) fn write(&mut self, message: &str, error: bool) -> io::Result<()> {
-        self.write_at(message, error, Verbosity::Normal)
+    /// Write a plain status line to stderr, unless quiet.
+    pub(super) fn write_status(&mut self, message: &str) -> io::Result<()> {
+        self.write_line(Stream::Stderr, message, Verbosity::Normal)
     }
 
-    fn write_at(&mut self, message: &str, error: bool, minimum: Verbosity) -> io::Result<()> {
+    fn write_line(&mut self, stream: Stream, message: &str, minimum: Verbosity) -> io::Result<()> {
         if self.verbosity < minimum {
             return Ok(());
         }
-        match &mut self.output {
-            Output::Terminal if error => writeln!(io::stderr().lock(), "{message}"),
-            Output::Terminal => writeln!(io::stdout().lock(), "{message}"),
-            Output::Captured { stderr, .. } if error => writeln!(stderr, "{message}"),
-            Output::Captured { stdout, .. } => writeln!(stdout, "{message}"),
+        match (&mut self.output, stream) {
+            (Output::Terminal, Stream::Stdout) => writeln!(io::stdout().lock(), "{message}"),
+            (Output::Terminal, Stream::Stderr) => writeln!(io::stderr().lock(), "{message}"),
+            (Output::Captured { stdout, .. }, Stream::Stdout) => writeln!(stdout, "{message}"),
+            (Output::Captured { stderr, .. }, Stream::Stderr) => writeln!(stderr, "{message}"),
         }
     }
 
@@ -361,10 +372,10 @@ impl Console {
         if self.is_quiet() {
             return Ok(());
         }
-        if !self.is_captured() && io::stderr().is_terminal() && color_allowed() {
+        if self.styles_stderr() {
             cliclack::note(title.as_ref(), message.as_ref())
         } else {
-            self.write(&format!("{}\n{}", title.as_ref(), message.as_ref()), true)
+            self.write_status(&format!("{}\n{}", title.as_ref(), message.as_ref()))
         }
     }
 

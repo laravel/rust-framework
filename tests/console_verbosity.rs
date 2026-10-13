@@ -288,7 +288,7 @@ async fn nested_clap_subcommands_inherit_flags_and_add_verbose_counts() {
 }
 
 #[test]
-fn command_definitions_cannot_shadow_global_verbosity_options() {
+fn command_definitions_cannot_shadow_global_options() {
     #[derive(clap::Parser)]
     #[command(name = "shadow-id")]
     struct ShadowId {
@@ -324,6 +324,18 @@ fn command_definitions_cannot_shadow_global_verbosity_options() {
             let _ = self.hide;
         }
     }
+    #[derive(clap::Parser)]
+    #[command(name = "shadow-interaction")]
+    struct ShadowInteraction {
+        #[arg(short = 'n', long)]
+        dry_run: bool,
+    }
+    #[laravel::console::command]
+    impl ShadowInteraction {
+        async fn handle(self) {
+            let _ = self.dry_run;
+        }
+    }
     for register in [
         |commands: &mut laravel::console::Commands| {
             commands.add::<ShadowId>();
@@ -334,6 +346,9 @@ fn command_definitions_cannot_shadow_global_verbosity_options() {
         |commands: &mut laravel::console::Commands| {
             commands.add::<ShadowAlias>();
         },
+        |commands: &mut laravel::console::Commands| {
+            commands.add::<ShadowInteraction>();
+        },
     ] {
         let error = Application::configure()
             .with_env(Env::default())
@@ -341,7 +356,9 @@ fn command_definitions_cannot_shadow_global_verbosity_options() {
             .try_create()
             .unwrap_err();
         assert!(
-            error.to_string().contains("reserved quiet or verbose options"),
+            error
+                .to_string()
+                .contains("reserved quiet, verbose or no-interaction options"),
             "{error}"
         );
     }
