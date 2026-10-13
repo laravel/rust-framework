@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 
-use super::store::ErasedStore;
+use super::middleware::Backend;
 use super::{FileStore, MemoryStore, SessionStore};
 use crate::config::session::Driver;
 use crate::container::{Registrar, Resolver};
@@ -11,10 +11,6 @@ use crate::error::Result;
 use futures_util::future::BoxFuture;
 
 type Factory = Box<dyn FnOnce(Resolver) -> BoxFuture<'static, Result<Backend>> + Send>;
-
-pub(crate) struct Backend {
-    pub(super) store: Option<Box<dyn ErasedStore>>,
-}
 
 /// Session driver factories, configured before the application's middleware.
 ///
@@ -47,13 +43,7 @@ impl Drivers {
     {
         self.factories.insert(
             name.to_ascii_lowercase(),
-            Box::new(|app| {
-                Box::pin(async move {
-                    Ok(Backend {
-                        store: Some(Box::new(factory(app).await?)),
-                    })
-                })
-            }),
+            Box::new(|app| Box::pin(async move { Ok(Backend::Store(Box::new(factory(app).await?))) })),
         );
         self
     }
@@ -72,12 +62,12 @@ impl Drivers {
             return Ok(());
         }
 
-        let store: Option<Box<dyn ErasedStore>> = match &config.session.driver {
-            Driver::File => Some(Box::new(FileStore::new(
+        let backend = match &config.session.driver {
+            Driver::File => Backend::Store(Box::new(FileStore::new(
                 config.app.base_path.join(&config.session.files),
             ))),
-            Driver::Memory => Some(Box::new(MemoryStore::default())),
-            Driver::Cookie => None,
+            Driver::Memory => Backend::Store(Box::new(MemoryStore::default())),
+            Driver::Cookie => Backend::Cookie,
             Driver::Custom(name) if name == "array" => {
                 return Err(anyhow::anyhow!(
                     "The session driver `array` is not registered: the in-memory driver is `memory`"
@@ -86,7 +76,7 @@ impl Drivers {
             }
             Driver::Custom(name) => return Err(anyhow::anyhow!("The session driver `{name}` is not registered").into()),
         };
-        app.instance(Backend { store });
+        app.instance(backend);
 
         Ok(())
     }

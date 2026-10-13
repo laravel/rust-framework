@@ -3,10 +3,11 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
-use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
+
+use futures_util::future::BoxFuture;
 
 use crate::error::Result;
 
@@ -43,6 +44,7 @@ use crate::error::Result;
 /// ```
 ///
 /// Payloads are already serialized, and encrypted when `SESSION_ENCRYPT` is on.
+/// IDs are 40 ASCII letters and digits, so they're safe in file names and keys.
 pub trait SessionStore: Send + Sync + 'static {
     /// The payload of a session that hasn't been idle longer than `lifetime`.
     ///
@@ -231,8 +233,6 @@ impl SessionStore for MemoryStore {
     }
 }
 
-type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
-
 /// A [`SessionStore`] behind a pointer, so the store can be chosen when
 /// the application runs. `SessionStore`'s `async fn`s can't be called
 /// through `dyn`, so this boxes their futures.
@@ -263,9 +263,7 @@ impl<S: SessionStore> ErasedStore for S {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
-    use std::time::SystemTime;
+    use std::time::{Duration, SystemTime};
 
     use super::{FileStore, MemoryStore, SessionStore, is_expired};
 

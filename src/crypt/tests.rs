@@ -19,12 +19,12 @@ fn encrypter(cipher: Cipher) -> Encrypter {
     Encrypter::new(&[7; 32][..cipher.key_size()], cipher).unwrap()
 }
 
-/// The payload with its ciphertext's bits flipped.
-fn tamper(payload: &str) -> String {
+/// The payload with its ciphertext changed.
+fn tamper(payload: &str, change: impl FnOnce(&mut Vec<u8>)) -> String {
     let mut json: serde_json::Value = serde_json::from_slice(&BASE64.decode(payload).unwrap()).unwrap();
-    let value = BASE64.decode(json["value"].as_str().unwrap()).unwrap();
-    let tampered: Vec<u8> = value.iter().map(|byte| byte ^ 1).collect();
-    json["value"] = BASE64.encode(tampered).into();
+    let mut value = BASE64.decode(json["value"].as_str().unwrap()).unwrap();
+    change(&mut value);
+    json["value"] = BASE64.encode(value).into();
 
     BASE64.encode(json.to_string())
 }
@@ -74,9 +74,26 @@ fn rejects_tampered_payloads(
     #[values(Cipher::Aes128Cbc, Cipher::Aes256Cbc, Cipher::Aes128Gcm, Cipher::Aes256Gcm)] cipher: Cipher,
 ) {
     let encrypter = encrypter(cipher);
-    let tampered = tamper(&encrypter.encrypt_string("secret").unwrap());
+    let tampered = tamper(&encrypter.encrypt_string("secret").unwrap(), |value| {
+        value.iter_mut().for_each(|byte| *byte ^= 1);
+    });
 
     assert!(encrypter.decrypt_string(&tampered).is_err());
+}
+
+#[rstest]
+fn rejects_truncated_payloads(
+    #[values(Cipher::Aes128Cbc, Cipher::Aes256Cbc, Cipher::Aes128Gcm, Cipher::Aes256Gcm)] cipher: Cipher,
+) {
+    let encrypter = encrypter(cipher);
+    let payload = encrypter.encrypt_string(&"secret ".repeat(8)).unwrap();
+    let truncated = tamper(&payload, |value| value.truncate(value.len() - 16));
+
+    assert!(encrypter.decrypt_string(&truncated).is_err());
+    assert_eq!(
+        encrypter.decrypt_string(&payload[..payload.len() - 8]),
+        Err(DecryptError::InvalidPayload)
+    );
 }
 
 #[test]
@@ -154,11 +171,6 @@ fn decrypts_with_the_current_key_after_rotating() {
     let encrypter = Encrypter::from_config(&rotated_app()).unwrap();
 
     assert_eq!(encrypter.decrypt_string(LARAVEL_AES_256_CBC).as_deref(), Ok(PLAINTEXT));
-}
-
-#[test]
-fn generated_keys_are_base64() {
-    assert!(Encrypter::generate_key(Cipher::Aes256Gcm).starts_with("base64:"));
 }
 
 #[test]

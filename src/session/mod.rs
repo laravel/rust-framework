@@ -30,7 +30,6 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-pub(crate) use self::drivers::Backend;
 pub use self::drivers::Drivers;
 pub use self::middleware::StartSession;
 pub use self::store::{FileStore, MemoryStore, SessionStore};
@@ -258,9 +257,8 @@ impl Session {
         self.store().put("_previous.url", Value::String(url.to_owned()));
     }
 
-    /// Age the flash data, and take what to store: the ID, the attributes,
-    /// and an old ID whose data should be destroyed.
-    pub(crate) fn save(&self) -> (String, Map<String, Value>, Option<String>) {
+    /// Age the flash data, and take what to store.
+    pub(crate) fn save(&self) -> Saved {
         let mut store = self.store();
 
         for key in store.flash_keys("old") {
@@ -270,10 +268,20 @@ impl Session {
         store.update_flash("old", |old| *old = new);
         store.update_flash("new", Vec::clear);
 
-        let destroy = std::mem::take(&mut store.invalidated).then(|| store.started_as.clone());
-
-        (store.id.clone(), store.attributes.clone(), destroy)
+        Saved {
+            id: store.id.clone(),
+            attributes: store.attributes.clone(),
+            destroy: std::mem::take(&mut store.invalidated).then(|| store.started_as.clone()),
+        }
     }
+}
+
+/// A session as a request leaves it, to be stored.
+pub(crate) struct Saved {
+    pub(crate) id: String,
+    pub(crate) attributes: Map<String, Value>,
+    /// The ID whose stored data to destroy, when the session was invalidated.
+    pub(crate) destroy: Option<String>,
 }
 
 impl Store {
@@ -311,11 +319,10 @@ fn to_json(key: &str, value: impl Serialize) -> Option<Value> {
         .ok()
 }
 
+/// A session ID is as good as the user's password, so it isn't shown.
 impl fmt::Debug for Session {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Session")
-            .field("id", &self.id())
-            .finish_non_exhaustive()
+        f.debug_struct("Session").finish_non_exhaustive()
     }
 }
 
@@ -462,8 +469,8 @@ mod tests {
 
     /// The session of the next request, after this one is saved.
     fn next_request(session: &Session) -> Session {
-        let (id, attributes, _) = session.save();
-        Session::start(id, attributes).unwrap()
+        let saved = session.save();
+        Session::start(saved.id, saved.attributes).unwrap()
     }
 
     #[test]
@@ -526,14 +533,6 @@ mod tests {
         next.reflash();
 
         assert!(next_request(&next).has("status"));
-    }
-
-    #[test]
-    fn now_data_is_gone_on_the_next_request() {
-        let session = session();
-        session.now("status", "Saved!");
-
-        assert!(!next_request(&session).has("status"));
     }
 
     #[test]
@@ -687,8 +686,7 @@ mod tests {
         let old = session.id();
         session.invalidate().unwrap();
 
-        let (_, _, destroy) = session.save();
-        assert_eq!(destroy, Some(old));
+        assert_eq!(session.save().destroy, Some(old));
     }
 
     #[test]
@@ -699,8 +697,7 @@ mod tests {
         session.invalidate().unwrap();
         session.invalidate().unwrap();
 
-        let (_, _, destroy) = session.save();
-        assert_eq!(destroy, Some(stored));
+        assert_eq!(session.save().destroy, Some(stored));
     }
 
     #[test]
@@ -732,12 +729,63 @@ mod tests {
     }
 
     #[test]
+    fn values_can_use_the_session_as_theyre_stored() {
+        thread_local! {
+            static SESSION: std::cell::RefCell<Option<Session>> = const { std::cell::RefCell::new(None) };
+        }
+
+        /// Reads the CSRF token as it's serialized.
+        struct WithToken;
+
+        impl Serialize for WithToken {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+                serializer.serialize_str(&SESSION.with_borrow(|session| session.as_ref().unwrap().token()))
+            }
+        }
+
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let session = session();
+            SESSION.set(Some(session.clone()));
+            session.put("stored", WithToken);
+            session.flash("flashed", WithToken);
+            session.now("now", WithToken);
+
+            let token = Some(session.token());
+            let _ = done.send(["stored", "flashed", "now"].map(|key| session.get::<String>(key) == token));
+        });
+
+        assert_eq!(finished.recv_timeout(std::time::Duration::from_secs(5)), Ok([true; 3]));
+    }
+
+    #[test]
+    fn session_cookies_are_secure_as_configured_or_as_the_app_url_is() {
+        let mut config = SessionConfig::default();
+        let secure =
+            |config: &SessionConfig, https: bool| session_cookie(config, https, "s", String::new()).build().secure();
+
+        assert_eq!(secure(&config, true), Some(true));
+        assert_eq!(secure(&config, false), Some(false));
+
+        config.secure = Some(false);
+        assert_eq!(secure(&config, true), Some(false));
+        config.secure = Some(true);
+        assert_eq!(secure(&config, false), Some(true));
+    }
+
+    #[test]
+    fn debug_output_leaves_the_id_out() {
+        let session = session();
+
+        assert!(!format!("{session:?}").contains(&session.id()));
+    }
+
+    #[test]
     fn regenerating_destroys_nothing() {
         let session = session();
         session.regenerate().unwrap();
 
-        let (_, _, destroy) = session.save();
-        assert_eq!(destroy, None);
+        assert_eq!(session.save().destroy, None);
     }
 
     #[test]

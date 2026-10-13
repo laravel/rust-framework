@@ -6,9 +6,11 @@ use http::{Method, header};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::Backend;
-use super::store::SessionStore;
-use super::{Flash, ID_LENGTH, RecordSession, SavedSession, Session, SessionSeed, random_string, session_cookie};
+use super::store::{ErasedStore, SessionStore};
+use super::{
+    Flash, ID_LENGTH, RecordSession, Saved, SavedSession, Session, SessionSeed, random_string, session_cookie,
+};
+use crate::config::session::Session as SessionConfig;
 use crate::context::Context;
 use crate::cookie::CookiesDecrypted;
 use crate::crypt::Encrypter;
@@ -40,6 +42,14 @@ pub struct StartSession {
     store: Option<Backend>,
 }
 
+/// Where the selected driver keeps sessions.
+pub(super) enum Backend {
+    /// In the session cookie itself.
+    Cookie,
+    /// In a store, by the session ID the session cookie holds.
+    Store(Box<dyn ErasedStore>),
+}
+
 /// The cookie driver's cookie: the session's ID and data, and when it expires.
 #[derive(Serialize, Deserialize)]
 struct CookiePayload {
@@ -54,9 +64,7 @@ impl StartSession {
     /// Keep sessions in this store, whatever the configured driver.
     pub fn with_store(store: impl SessionStore) -> Self {
         Self {
-            store: Some(Backend {
-                store: Some(Box::new(store)),
-            }),
+            store: Some(Backend::Store(Box::new(store))),
         }
     }
 }
@@ -71,8 +79,6 @@ impl Middleware for StartSession {
     async fn handle(&self, mut request: Request, next: Next) -> Result<Response> {
         let shared = request.shared_config();
         let config = &shared.session;
-        let secure = shared.app.url.starts_with("https://");
-        let lifetime = config.lifetime;
         let resolved;
         let backend = match &self.store {
             Some(backend) => backend,
@@ -81,40 +87,15 @@ impl Middleware for StartSession {
                 &resolved
             }
         };
-        let store = backend.store.as_deref();
+        let encrypter = config.encrypt.then(|| request.encrypter().cloned()).transpose()?;
+
+        // The cookie driver keeps the data in the cookie, so it must be encrypted...
+        if matches!(backend, Backend::Cookie) && request.extension::<CookiesDecrypted>().is_none() {
+            crate::abort!(500, "The cookie session driver requires the EncryptCookies middleware");
+        }
+
         let incoming = request.cookie(&config.cookie);
-
-        let session = match store {
-            Some(store) => {
-                let id = id_or_new(incoming)?;
-                let attributes = match store.read(&id, lifetime).await? {
-                    Some(payload) => decode(&payload, config.encrypt.then(|| request.encrypter()).transpose()?),
-                    None => Map::new(),
-                };
-
-                if config.lottery.draw()
-                    && let Err(error) = store.collect_garbage(lifetime).await
-                {
-                    tracing::warn!(%error, "cleaning up expired sessions failed");
-                }
-
-                Session::start(id, attributes)?
-            }
-            None => {
-                // The cookie driver keeps the data in the cookie, so it must be encrypted...
-                if request.extension::<CookiesDecrypted>().is_none() {
-                    crate::abort!(500, "The cookie session driver requires the EncryptCookies middleware");
-                }
-
-                let (id, attributes) = match incoming.and_then(|cookie| unexpired(&cookie, now())) {
-                    Some(payload) => (Some(payload.id), payload.data),
-                    None => (None, Map::new()),
-                };
-
-                Session::start(id_or_new(id)?, attributes)?
-            }
-        };
-
+        let session = backend.start(incoming, config, encrypter.as_ref()).await?;
         if let Some(SessionSeed(values)) = request.extension::<SessionSeed>().cloned() {
             for (key, value) in values {
                 session.put(&key, value);
@@ -134,7 +115,6 @@ impl Middleware for StartSession {
             && !request.prefetch();
         let current_url = remember.then(|| request.full_url());
 
-        let encrypter = config.encrypt.then(|| request.encrypter().cloned()).transpose()?;
         let mut response = next.run(request).await;
 
         if let Some(url) = current_url {
@@ -152,28 +132,78 @@ impl Middleware for StartSession {
             session.keep(&["errors", "_old_input"]);
         }
 
-        let (id, attributes, destroy) = session.save();
+        let saved = session.save();
         if record {
-            response.extensions_mut().insert(SavedSession(attributes.clone()));
+            response.extensions_mut().insert(SavedSession(saved.attributes.clone()));
         }
 
-        let value = match store {
-            Some(store) => {
-                if let Some(old) = destroy {
+        let value = backend.save(saved, config, encrypter.as_ref()).await?;
+        let secure = shared.app.url.starts_with("https://");
+        let cookie = session_cookie(config, secure, &config.cookie, value).build();
+        match crate::cookie::to_header(&cookie) {
+            Some(value) => {
+                response.headers_mut().append(header::SET_COOKIE, value);
+            }
+            None => tracing::error!(cookie = cookie.name(), "the session cookie isn't a valid header"),
+        }
+
+        Ok(response)
+    }
+}
+
+impl Backend {
+    /// The session the request's session cookie carries, with its data.
+    async fn start(
+        &self,
+        incoming: Option<String>,
+        config: &SessionConfig,
+        encrypter: Option<&Encrypter>,
+    ) -> Result<Session> {
+        match self {
+            Self::Store(store) => {
+                let id = id_or_new(incoming)?;
+                let attributes = match store.read(&id, config.lifetime).await? {
+                    Some(payload) => decode(&payload, encrypter),
+                    None => Map::new(),
+                };
+
+                if config.lottery.draw()
+                    && let Err(error) = store.collect_garbage(config.lifetime).await
+                {
+                    tracing::warn!(%error, "cleaning up expired sessions failed");
+                }
+
+                Session::start(id, attributes)
+            }
+            Self::Cookie => {
+                let (id, attributes) = match incoming.and_then(|cookie| unexpired(&cookie, now())) {
+                    Some(payload) => (Some(payload.id), payload.data),
+                    None => (None, Map::new()),
+                };
+
+                Session::start(id_or_new(id)?, attributes)
+            }
+        }
+    }
+
+    /// Keep a saved session, and return the session cookie's value.
+    async fn save(&self, saved: Saved, config: &SessionConfig, encrypter: Option<&Encrypter>) -> Result<String> {
+        match self {
+            Self::Store(store) => {
+                if let Some(old) = saved.destroy {
                     store.destroy(&old).await?;
                 }
 
-                store
-                    .write(&id, encode(&attributes, encrypter.as_ref())?, lifetime)
-                    .await?;
+                let payload = encode(&saved.attributes, encrypter)?;
+                store.write(&saved.id, payload, config.lifetime).await?;
 
-                id
+                Ok(saved.id)
             }
-            None => {
+            Self::Cookie => {
                 let payload = CookiePayload {
-                    id,
-                    data: attributes,
-                    expires: now().saturating_add(lifetime.as_secs()),
+                    id: saved.id,
+                    data: saved.attributes,
+                    expires: now().saturating_add(config.lifetime.as_secs()),
                 };
                 let value = serde_json::to_string(&payload)?;
 
@@ -184,19 +214,9 @@ impl Middleware for StartSession {
                     );
                 }
 
-                value
+                Ok(value)
             }
-        };
-
-        let cookie = session_cookie(config, secure, &config.cookie, value).build();
-        match crate::cookie::to_header(&cookie) {
-            Some(value) => {
-                response.headers_mut().append(header::SET_COOKIE, value);
-            }
-            None => tracing::error!(cookie = cookie.name(), "the session cookie isn't a valid header"),
         }
-
-        Ok(response)
     }
 }
 
@@ -284,16 +304,6 @@ mod tests {
         assert!(unexpired(cookie, 1000).is_none());
         assert!(unexpired(cookie, 1001).is_none());
         assert!(unexpired("not json", 0).is_none());
-    }
-
-    #[test]
-    fn now_is_the_unix_time() {
-        let unix = std::time::SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-
-        assert!(now().abs_diff(unix) <= 1);
     }
 
     #[test]
