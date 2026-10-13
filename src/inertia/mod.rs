@@ -11,8 +11,8 @@
 //! pub struct HandleInertiaRequests;
 //!
 //! impl inertia::Middleware for HandleInertiaRequests {
-//!     fn share(&self, _request: &Request) -> Props {
-//!         props! { "name" => laravel::config().app.name.clone() }
+//!     async fn share(&self, _request: &Request) -> laravel::Result<Props> {
+//!         Ok(props! { "name" => laravel::config().app.name.clone() })
 //!     }
 //! }
 //!
@@ -42,6 +42,7 @@
 use std::any::{TypeId, type_name};
 use std::convert::Infallible;
 use std::fmt;
+use std::future::Future;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use axum::body::Body;
@@ -109,10 +110,42 @@ pub trait Middleware: Send + Sync + 'static {
         None
     }
 
-    /// Props shared with every page.
-    fn share(&self, request: &Request) -> Props {
+    /// Props shared with every page, such as the application's name or the
+    /// signed-in user.
+    ///
+    /// It runs before the handler, and before middleware that run after this
+    /// one, on every request through this middleware. Make values that
+    /// depend on the handler's work, or that are expensive, [`lazy`]: they're
+    /// computed when a page renders.
+    ///
+    /// ```
+    /// use laravel::Request;
+    /// use laravel::inertia::{self, Props, props};
+    ///
+    /// struct HandleInertiaRequests;
+    ///
+    /// impl inertia::Middleware for HandleInertiaRequests {
+    ///     async fn share(&self, request: &Request) -> laravel::Result<Props> {
+    ///         let session = request.session()?.clone();
+    ///
+    ///         Ok(props! {
+    ///             "status" => session.get::<String>("status"),
+    ///             "cartCount" => inertia::lazy(move || async move {
+    ///                 session.get::<Vec<String>>("cart").unwrap_or_default().len()
+    ///             }),
+    ///         })
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// A failure fails the request, which renders the plain error page
+    /// rather than [`error_page`](Self::error_page), since that page would
+    /// share the same props.
+    fn share(&self, request: &Request) -> impl Future<Output = Result<Props>> + Send {
         let _ = request;
-        Props::new()
+        async { Ok(Props::new()) }
     }
 
     /// Adjust anything else about how pages render, such as encrypting
@@ -185,7 +218,7 @@ impl<M: Middleware> crate::http::Middleware for Handle<M> {
 
         let layer = InertiaLayer::new(middleware.configure(config(middleware.as_ref(), root_view, &request)))
             .session(|parts| parts.extensions.get::<crate::session::Session>().cloned());
-        let shared = middleware.share(&request);
+        let shared = middleware.share(&request).await?;
         let error_page = middleware.error_page().map(str::to_owned);
 
         // Keep the handler's request so prop failures use the same error rendering context...

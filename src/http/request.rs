@@ -14,6 +14,7 @@ use http_body_util::LengthLimitError;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
+use sync_wrapper::SyncWrapper;
 
 use super::input::{self, Transforms};
 use super::upload::{self, Files, UploadedFile};
@@ -60,7 +61,8 @@ pub(crate) fn config_of(extensions: &http::Extensions) -> &Arc<Config> {
 #[derive(Debug)]
 pub struct Request {
     parts: Parts,
-    body: Body,
+    // The body is only reached by value or through `&mut self`, so wrapping it makes `&Request` sendable...
+    body: SyncWrapper<Body>,
     loaded: Option<Loaded>,
     input: Map<String, Value>,
     files: Files,
@@ -111,7 +113,7 @@ impl Request {
 
         Self {
             parts,
-            body,
+            body: SyncWrapper::new(body),
             loaded,
             input,
             files,
@@ -133,7 +135,7 @@ impl Request {
                 });
                 replayed
             }
-            None => self.body,
+            None => self.body.into_inner(),
         };
 
         http::Request::from_parts(self.parts, body)
@@ -146,11 +148,11 @@ impl Request {
 
     /// The body, for a reader that puts it back with [`Request::set_body`].
     pub(crate) fn take_body(&mut self) -> Body {
-        std::mem::take(&mut self.body)
+        std::mem::take(self.body.get_mut())
     }
 
     pub(crate) fn set_body(&mut self, body: Body) {
-        self.body = body;
+        self.body = SyncWrapper::new(body);
     }
 
     /// Read the body and merge its JSON or form input with the query input.
@@ -174,7 +176,7 @@ impl Request {
             return Ok(());
         }
 
-        let body = std::mem::take(&mut self.body);
+        let body = std::mem::take(self.body.get_mut());
         let media_type = self.media_type().to_ascii_lowercase();
 
         // Multipart files go to disk; later readers reuse the parsed input and files instead of the body...
@@ -948,7 +950,6 @@ impl Request {
     ) -> impl std::future::Future<Output = Result<T, crate::validation::ValidationError>> + Send + '_ {
         use crate::validation::ValidationError;
 
-        // Borrow only normalized input: the request body itself is not Sync...
         let input = &self.input;
         async move {
             let rules = T::rules();

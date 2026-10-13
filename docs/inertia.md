@@ -37,10 +37,10 @@ use laravel::inertia::{self, Props, props};
 pub struct HandleInertiaRequests;
 
 impl inertia::Middleware for HandleInertiaRequests {
-    fn share(&self, _request: &Request) -> Props {
-        props! {
+    async fn share(&self, _request: &Request) -> laravel::Result<Props> {
+        Ok(props! {
             "name" => laravel::config().app.name.clone(),
-        }
+        })
     }
 
     // fn root_view(&self, page: &RootPage<'_>) -> laravel::Result<Html> { page.view("app").render() }
@@ -64,7 +64,24 @@ It keeps its own type, so `web.remove::<HandleInertiaRequests>()` still finds it
 <a name="shared-data"></a>
 ### Shared Data
 
-The props returned by `share` are given to every page, which makes it the place for data your layouts need, such as the application's name or the signed-in user. It runs on every request, so make anything expensive [lazy](#lazy-deferred-and-other-props).
+The props returned by `share` are given to every page, which makes it the place for data your layouts need, such as the application's name or the signed-in user. It's asynchronous, so it may load data, and it returns a `laravel::Result`, so `?` works inside it.
+
+`share` runs on every request, before your handler and before any middleware added to the `web` group after Inertia's. So it sees the request as it arrived, which is right for a status message flashed by the previous request. A value your handler changes, or one that's expensive to compute, belongs in a [lazy](#lazy-deferred-and-other-props) prop, which is computed when a page renders. Clones of the session share its data, so a lazy prop can keep one:
+
+```rust
+async fn share(&self, request: &Request) -> laravel::Result<Props> {
+    let session = request.session()?.clone();
+
+    Ok(props! {
+        "status" => session.get::<String>("status"),
+        "cartCount" => inertia::lazy(move || async move {
+            session.get::<Vec<String>>("cart").unwrap_or_default().len()
+        }),
+    })
+}
+```
+
+When `share` fails, the request fails with it, and the error renders as the plain error page rather than your [error page](#error-pages), since that page would share the same props.
 
 <a name="rendering-pages"></a>
 ## Rendering Pages
