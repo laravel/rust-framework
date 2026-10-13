@@ -532,7 +532,8 @@ impl fmt::Debug for DatabaseManager {
 /// Resolve the application's database manager from its context.
 ///
 /// # Panics
-/// Panics outside an application context or when the manager has not been registered.
+/// Panics outside an application context, while the application boots, or when the manager
+/// has not been registered.
 #[track_caller]
 pub fn manager() -> Inject<DatabaseManager> {
     crate::resolve()
@@ -543,7 +544,7 @@ pub fn manager() -> Inject<DatabaseManager> {
 /// # Errors
 /// Fails for missing definitions or unsupported/disabled drivers.
 /// # Panics
-/// Panics outside application context.
+/// Panics outside an application context, or while the application boots.
 #[cfg(any(
     feature = "database-sqlite",
     feature = "database-postgres",
@@ -559,7 +560,7 @@ pub fn connection() -> Result<AnyConnection> {
 /// # Errors
 /// Fails for missing definitions or unsupported/disabled drivers.
 /// # Panics
-/// Panics outside application context.
+/// Panics outside an application context, or while the application boots.
 #[cfg(any(
     feature = "database-sqlite",
     feature = "database-postgres",
@@ -575,7 +576,7 @@ pub fn named(name: &str) -> Result<AnyConnection> {
 /// # Errors
 /// Fails when the default is undefined or uses another backend.
 /// # Panics
-/// Panics outside an application context.
+/// Panics outside an application context, or while the application boots.
 #[track_caller]
 pub fn connection_for<DB: Backend>() -> Result<Connection<DB>> {
     manager().connection_for()
@@ -586,7 +587,7 @@ pub fn connection_for<DB: Backend>() -> Result<Connection<DB>> {
 /// # Errors
 /// Fails when the name is undefined or uses another backend.
 /// # Panics
-/// Panics outside an application context.
+/// Panics outside an application context, or while the application boots.
 #[track_caller]
 pub fn named_for<DB: Backend>(name: &str) -> Result<Connection<DB>> {
     manager().named_for(name)
@@ -596,7 +597,8 @@ pub fn named_for<DB: Backend>(name: &str) -> Result<Connection<DB>> {
 /// See [`DatabaseManager::using_connection`] for inheritance and restoration behavior.
 ///
 /// # Panics
-/// Panics outside an application context or when the manager is not registered.
+/// Panics outside an application context, while the application boots, or when the manager
+/// isn't registered.
 ///
 /// ```no_run
 /// # async fn example() {

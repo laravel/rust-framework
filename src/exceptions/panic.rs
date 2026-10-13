@@ -62,7 +62,7 @@ pub(crate) fn into_error(panic: &(dyn Any + Send)) -> Error {
         .map(|latest| latest.location);
 
     let panic = Panic {
-        message: message.unwrap_or("the handler panicked").to_owned(),
+        message: message.unwrap_or("it panicked").to_owned(),
         location,
     };
 

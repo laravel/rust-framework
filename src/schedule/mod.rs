@@ -84,7 +84,7 @@ impl Schedule {
     /// ```
     ///
     /// `schedule:list` shows a function by its path, and a closure by where
-    /// it's scheduled, such as `Closure at src/console/mod.rs:12`.
+    /// it's scheduled, such as `Closure at: src/console/mod.rs:12`.
     #[track_caller]
     pub fn call<H, Args>(&mut self, callback: H) -> &mut Task
     where
@@ -94,7 +94,7 @@ impl Schedule {
         let description = match type_name::<H>() {
             name if name.ends_with("{{closure}}") => {
                 let location = std::panic::Location::caller();
-                format!("Closure at {}:{}", location.file(), location.line())
+                format!("Closure at: {}:{}", location.file(), location.line())
             }
             name => name.to_owned(),
         };

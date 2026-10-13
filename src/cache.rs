@@ -306,7 +306,7 @@ impl fmt::Debug for CacheManager {
 ///
 /// # Panics
 ///
-/// Panics outside an application context.
+/// Panics outside an application context, or while the application boots.
 #[track_caller]
 pub fn manager() -> Inject<CacheManager> {
     crate::resolve()
@@ -320,7 +320,7 @@ pub fn manager() -> Inject<CacheManager> {
 ///
 /// # Panics
 ///
-/// Panics outside an application context.
+/// Panics outside an application context, or while the application boots.
 #[track_caller]
 pub fn store(name: &str) -> Result<Repository> {
     manager().store(name)
@@ -335,7 +335,7 @@ pub fn store(name: &str) -> Result<Repository> {
 ///
 /// # Panics
 ///
-/// Panics outside an application context.
+/// Panics outside an application context, or while the application boots.
 #[track_caller]
 pub fn memo() -> Result<Repository> {
     Ok(manager().default_store()?.memo())
@@ -349,7 +349,7 @@ pub fn memo() -> Result<Repository> {
 ///
 /// # Panics
 ///
-/// Panics outside an application context.
+/// Panics outside an application context, or while the application boots.
 pub async fn get<T: DeserializeOwned>(key: &str) -> Result<Option<T>> {
     default_store()?.get(key).await
 }
@@ -362,7 +362,7 @@ pub async fn get<T: DeserializeOwned>(key: &str) -> Result<Option<T>> {
 ///
 /// # Panics
 ///
-/// Panics outside an application context.
+/// Panics outside an application context, or while the application boots.
 pub async fn has(key: &str) -> Result<bool> {
     default_store()?.has(key).await
 }
@@ -375,7 +375,7 @@ pub async fn has(key: &str) -> Result<bool> {
 ///
 /// # Panics
 ///
-/// Panics outside an application context.
+/// Panics outside an application context, or while the application boots.
 pub async fn many<T: DeserializeOwned>(keys: impl IntoIterator<Item = impl AsRef<str>>) -> Result<Vec<Option<T>>> {
     default_store()?.many(keys).await
 }
@@ -388,7 +388,7 @@ pub async fn many<T: DeserializeOwned>(keys: impl IntoIterator<Item = impl AsRef
 ///
 /// # Panics
 ///
-/// Panics outside an application context.
+/// Panics outside an application context, or while the application boots.
 pub async fn pull<T: DeserializeOwned>(key: &str) -> Result<Option<T>> {
     default_store()?.pull(key).await
 }
@@ -401,7 +401,7 @@ pub async fn pull<T: DeserializeOwned>(key: &str) -> Result<Option<T>> {
 ///
 /// # Panics
 ///
-/// Panics outside an application context.
+/// Panics outside an application context, or while the application boots.
 pub async fn put(key: &str, value: impl Serialize, ttl: impl Into<ZonedArithmetic>) -> Result<()> {
     default_store()?.put(key, value, ttl).await
 }
@@ -414,7 +414,7 @@ pub async fn put(key: &str, value: impl Serialize, ttl: impl Into<ZonedArithmeti
 ///
 /// # Panics
 ///
-/// Panics outside an application context.
+/// Panics outside an application context, or while the application boots.
 pub async fn put_many<K: AsRef<str>, V: Serialize>(
     values: impl IntoIterator<Item = (K, V)>,
     ttl: impl Into<ZonedArithmetic>,
@@ -430,7 +430,7 @@ pub async fn put_many<K: AsRef<str>, V: Serialize>(
 ///
 /// # Panics
 ///
-/// Panics outside an application context.
+/// Panics outside an application context, or while the application boots.
 pub async fn add(key: &str, value: impl Serialize, ttl: impl Into<ZonedArithmetic>) -> Result<bool> {
     default_store()?.add(key, value, ttl).await
 }
@@ -443,7 +443,7 @@ pub async fn add(key: &str, value: impl Serialize, ttl: impl Into<ZonedArithmeti
 ///
 /// # Panics
 ///
-/// Panics outside an application context.
+/// Panics outside an application context, or while the application boots.
 pub async fn increment(key: &str, by: i64) -> Result<Option<i64>> {
     default_store()?.increment(key, by).await
 }
@@ -457,7 +457,7 @@ pub async fn increment(key: &str, by: i64) -> Result<Option<i64>> {
 ///
 /// # Panics
 ///
-/// Panics outside an application context.
+/// Panics outside an application context, or while the application boots.
 pub async fn increment_or_add(key: &str, by: i64, ttl: impl Into<ZonedArithmetic>) -> Result<i64> {
     default_store()?.increment_or_add(key, by, ttl).await
 }
@@ -470,7 +470,7 @@ pub async fn increment_or_add(key: &str, by: i64, ttl: impl Into<ZonedArithmetic
 ///
 /// # Panics
 ///
-/// Panics outside an application context.
+/// Panics outside an application context, or while the application boots.
 pub async fn decrement(key: &str, by: i64) -> Result<Option<i64>> {
     default_store()?.decrement(key, by).await
 }
@@ -483,7 +483,7 @@ pub async fn decrement(key: &str, by: i64) -> Result<Option<i64>> {
 ///
 /// # Panics
 ///
-/// Panics outside an application context.
+/// Panics outside an application context, or while the application boots.
 pub async fn forget(key: &str) -> Result<bool> {
     default_store()?.forget(key).await
 }
@@ -496,7 +496,7 @@ pub async fn forget(key: &str) -> Result<bool> {
 ///
 /// # Panics
 ///
-/// Panics outside an application context.
+/// Panics outside an application context, or while the application boots.
 pub async fn touch(key: &str, ttl: impl Into<ZonedArithmetic>) -> Result<bool> {
     default_store()?.touch(key, ttl).await
 }
@@ -510,7 +510,7 @@ pub async fn touch(key: &str, ttl: impl Into<ZonedArithmetic>) -> Result<bool> {
 ///
 /// # Panics
 ///
-/// Panics outside an application context.
+/// Panics outside an application context, or while the application boots.
 pub async fn remember<T, F, Fut>(key: &str, ttl: impl Into<ZonedArithmetic>, callback: F) -> Result<T>
 where
     T: Serialize + DeserializeOwned,
@@ -530,7 +530,7 @@ where
 ///
 /// # Panics
 ///
-/// Panics outside an application context.
+/// Panics outside an application context, or while the application boots.
 pub async fn flexible<T, F, Fut>(
     key: &str,
     fresh: impl Into<ZonedArithmetic>,
@@ -553,7 +553,7 @@ where
 ///
 /// # Panics
 ///
-/// Panics outside an application context.
+/// Panics outside an application context, or while the application boots.
 #[track_caller]
 pub fn lock(name: &str, ttl: impl Into<ZonedArithmetic>) -> Result<Lock> {
     Ok(manager().default_store()?.lock(name, ttl))
@@ -567,7 +567,7 @@ pub fn lock(name: &str, ttl: impl Into<ZonedArithmetic>) -> Result<Lock> {
 ///
 /// # Panics
 ///
-/// Panics outside an application context.
+/// Panics outside an application context, or while the application boots.
 #[track_caller]
 pub fn restore_lock(name: &str, owner: &str) -> Result<Lock> {
     Ok(manager().default_store()?.restore_lock(name, owner))
@@ -581,7 +581,7 @@ pub fn restore_lock(name: &str, owner: &str) -> Result<Lock> {
 ///
 /// # Panics
 ///
-/// Panics outside an application context.
+/// Panics outside an application context, or while the application boots.
 pub async fn flush() -> Result<()> {
     default_store()?.flush().await
 }
