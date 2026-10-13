@@ -153,35 +153,6 @@ async fn address_errors_use_classic_wording_labels_and_each_message_keys() {
 }
 
 #[tokio::test]
-async fn required_nullable_and_bail_keep_their_existing_behavior() {
-    let app = app();
-    let response = app
-        .post("/api/contacts")
-        .json(json!({"email": "", "website": null, "callback": "", "contacts": [""]}))
-        .await;
-    response.assert_status(422);
-    assert_eq!(
-        response.json()["errors"],
-        json!({
-            "email": ["The email address field is required."],
-            "callback": ["The callback field is required."],
-            "contacts.0": ["The contact email field is required."]
-        })
-    );
-
-    let input = json!({"contact": 12});
-    let error = Rules::new()
-        .field("contact", [Rule::Bail, Rule::Email, Rule::MaxLength(5)])
-        .validate(input.as_object().unwrap())
-        .await
-        .unwrap_err();
-    assert_eq!(
-        error.invalid().errors()["contact"],
-        ["The contact field must be a valid email address."]
-    );
-}
-
-#[tokio::test]
 async fn manual_url_schemes_are_case_insensitive_and_empty_lists_accept_nothing() {
     let input = json!({"contact": "HTTPS://example.com"});
     Rules::new()

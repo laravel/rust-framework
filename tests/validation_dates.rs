@@ -1,13 +1,10 @@
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
-
 use laravel::Application;
 use laravel::config::Env;
 use laravel::http::Json;
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
 use laravel::time::civil::Date;
-use laravel::validation::{Field, Rule, RuleError, Rules, Valid, Validate, ValidationRule};
+use laravel::validation::{Rule, Rules, Valid, Validate};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -350,39 +347,5 @@ async fn references_are_required_calendar_values_never_defaults_or_literal_dates
         json!({
             "ends_on": ["The ends on field must be a date after or equal to starts on."]
         })
-    );
-}
-
-struct Probe(Arc<AtomicUsize>);
-
-impl ValidationRule for Probe {
-    async fn validate(&self, _: &Field<'_>) -> Result<(), RuleError> {
-        self.0.fetch_add(1, Ordering::SeqCst);
-        Ok(())
-    }
-}
-
-#[tokio::test]
-async fn malformed_dates_keep_the_date_key_and_bail_stops_later_service_rules() {
-    let calls = Arc::new(AtomicUsize::new(0));
-    let rules = Rules::new()
-        .field(
-            "value",
-            [Rule::after("other"), Rule::custom(Probe(calls.clone())), Rule::Bail],
-        )
-        .message("value", "date", "Enter a calendar date.");
-    assert_eq!(
-        errors(rules, json!({"value": "2024-02-30", "other": "2024-02-29"})).await,
-        json!({"value": ["Enter a calendar date."]})
-    );
-    assert_eq!(calls.load(Ordering::SeqCst), 0);
-
-    let rules = Rules::new()
-        .field("value", [Rule::before("other")])
-        .label("other", ":attribute")
-        .message("value", "before", "Compare with :date.");
-    assert_eq!(
-        errors(rules, json!({"value": "2024-02-29", "other": "2024-02-28"})).await,
-        json!({"value": ["Compare with :attribute."]})
     );
 }

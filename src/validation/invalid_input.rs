@@ -89,22 +89,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn messages_say_how_many_more_there_are() {
-        let input = InvalidInput::new()
-            .with("name", "The name field is required.")
-            .with("email", "The email field is required.")
-            .with("email", "The email must be valid.");
-
-        assert_eq!(input.to_string(), "The name field is required. (and 2 more errors)");
-    }
-
-    #[test]
-    fn empty_single_and_two_message_summaries_match_classic() {
+    fn summaries_show_the_first_message_and_count_the_rest() {
         let mut input = InvalidInput::new();
         assert_eq!(input.to_string(), "The given data was invalid.");
         input.add("name", "The name field is required.");
         assert_eq!(input.to_string(), "The name field is required.");
         input.add("email", "The email field is required.");
         assert_eq!(input.to_string(), "The name field is required. (and 1 more error)");
+        input.add("email", "The email must be valid.");
+        assert_eq!(input.to_string(), "The name field is required. (and 2 more errors)");
     }
 }

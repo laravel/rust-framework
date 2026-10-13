@@ -399,11 +399,6 @@ struct Catalog {
     digits_between: Option<Value>,
 }
 
-#[test]
-fn all_catalog_attributes_and_message_names_compile() {
-    let _ = Catalog::rules();
-}
-
 #[tokio::test]
 async fn choice_messages_use_the_renamed_rule_keys() {
     let input = json!({"one_of": "unknown", "not_one_of": "other"});

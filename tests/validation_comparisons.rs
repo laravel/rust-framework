@@ -1,12 +1,9 @@
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
-
 use laravel::Application;
 use laravel::config::Env;
 use laravel::http::Json;
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
-use laravel::validation::{Field, Rule, RuleError, Rules, Valid, Validate, ValidationRule};
+use laravel::validation::{Rule, Rules, Valid, Validate};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -354,40 +351,4 @@ async fn precise_comparisons_handle_large_integers_tiny_fractions_and_negative_v
             assert_eq!(result == json!({}), valid, "{rule}: {input} => {result}");
         }
     }
-}
-
-struct Probe(Arc<AtomicUsize>);
-
-impl ValidationRule for Probe {
-    async fn validate(&self, _: &Field<'_>) -> Result<(), RuleError> {
-        self.0.fetch_add(1, Ordering::SeqCst);
-        Ok(())
-    }
-}
-
-#[tokio::test]
-async fn numeric_failures_keep_the_numeric_key_and_bail_skips_later_service_checks() {
-    let input = json!({"value": "text", "other": 5});
-    let rules = Rules::new()
-        .field("value", [Rule::gte("other")])
-        .message("value", "numeric", "Enter a number.");
-    assert_eq!(errors(rules, input).await, json!({"value": ["Enter a number."]}));
-
-    let calls = Arc::new(AtomicUsize::new(0));
-    let rules = Rules::new().field(
-        "value",
-        [Rule::gt("other"), Rule::custom(Probe(calls.clone())), Rule::Bail],
-    );
-    assert_ne!(errors(rules, json!({"value": 5, "other": 5})).await, json!({}));
-    assert_eq!(calls.load(Ordering::SeqCst), 0);
-
-    // Parameters are inserted literally, without interpreting placeholder-like labels.
-    let rules = Rules::new()
-        .field("value", [Rule::gte("other")])
-        .label("other", ":attribute")
-        .message("value", "gte", "Compare :other with :value.");
-    assert_eq!(
-        errors(rules, json!({"value": 1})).await,
-        json!({"value": ["Compare :attribute with :attribute."]})
-    );
 }

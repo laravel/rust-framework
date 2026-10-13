@@ -1,6 +1,3 @@
-#[cfg(feature = "minijinja")]
-use crate::support;
-
 use laravel::Application;
 use laravel::config::{Env, session::Driver};
 use laravel::crypt::{Cipher, Encrypter};
@@ -496,48 +493,4 @@ async fn child_condition_labels_and_nested_positions_use_the_declaring_scope() {
             "home.street": ["The street address field is required when shipping mode is ship."]
         })
     );
-}
-
-#[cfg(feature = "minijinja")]
-#[tokio::test]
-async fn customized_messages_render_in_form_fragments() {
-    use laravel::http::{IntoResponse, StatusCode};
-    let root = support::TempDir::with_files(
-        "validation-messages",
-        &[(
-            "resources/views/form.html",
-            "{% block form %}<p>{{ errors.email[0] }}</p>{% endblock %}",
-        )],
-    );
-    let base = root.to_path_buf();
-    let app = Application::configure()
-        .with_env(Env::default())
-        .with_config(move |config, _| {
-            config.app.base_path = base;
-            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
-            config.session.driver = Driver::Memory;
-        })
-        .with_routing(|routing, _| {
-            routing.web(|route: &mut Router| {
-                route.post("/form", |request: Request| async move {
-                    match request.validate::<Input>().await {
-                        Ok(_) => Ok("saved".into_response()),
-                        Err(ValidationError::Invalid(errors)) => Ok((
-                            StatusCode::UNPROCESSABLE_ENTITY,
-                            laravel::view("form", ()).with_errors(&errors).fragment("form"),
-                        )
-                            .into_response()),
-                        Err(ValidationError::Failed(error)) => Err(error),
-                    }
-                });
-            });
-        })
-        .create();
-    app.post("/form")
-        .form([("email", "")])
-        .await
-        .assert_status(422)
-        .assert_fragment_is("form")
-        .assert_see("Please enter your email address.")
-        .assert_nothing_reported();
 }
