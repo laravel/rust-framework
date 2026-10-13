@@ -112,7 +112,7 @@ console.new_line()?;
 console.line("Next steps...")?;
 ```
 
-`console.table` also writes to stdout. Each row must have as many cells as the header, and tables wrap to the terminal's width:
+`console.table` also writes to stdout. The header and each row are arrays with the same length. The compiler checks the cell count. The number of rows can vary at runtime. Tables wrap to the terminal's width:
 
 ```rust
 console.table(["Name", "Queue"], [["Taylor", "high"], ["Jess", "default"]])?;

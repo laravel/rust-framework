@@ -322,6 +322,9 @@ impl Console {
 
     /// Render a table with headers and rows. Cells support Unicode and newlines.
     ///
+    /// The header and each row are arrays with the same length. The compiler
+    /// checks the cell count. The number of rows can vary at runtime.
+    ///
     /// Terminal output wraps to the available width. Captured and redirected
     /// output uses the full content width.
     ///
@@ -331,34 +334,39 @@ impl Console {
     /// # Ok(()) }
     /// ```
     ///
+    /// Rows with fewer or more cells than the header do not compile:
+    ///
+    /// ```compile_fail
+    /// # fn example(console: &mut laravel::console::Console) -> std::io::Result<()> {
+    /// console.table(["Name", "Status"], [["Taylor"]])?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// ```compile_fail
+    /// # fn example(console: &mut laravel::console::Console) -> std::io::Result<()> {
+    /// console.table(["Name", "Status"], [["Taylor", "Active", "Extra"]])?;
+    /// # Ok(()) }
+    /// ```
+    ///
     /// # Errors
-    /// Fails when a row has a different number of cells than the header, or
-    /// when the output cannot be written.
-    pub fn table<H, R, C>(&mut self, headers: H, rows: R) -> io::Result<()>
+    /// Fails when the output cannot be written.
+    pub fn table<H, R, C, const N: usize>(&mut self, headers: [H; N], rows: R) -> io::Result<()>
     where
-        H: IntoIterator,
-        H::Item: AsRef<str>,
-        R: IntoIterator<Item = C>,
-        C: IntoIterator,
-        C::Item: AsRef<str>,
+        H: AsRef<str>,
+        R: IntoIterator<Item = [C; N]>,
+        C: AsRef<str>,
     {
-        let headers: Vec<String> = headers.into_iter().map(|cell| cell.as_ref().to_owned()).collect();
         let mut table = Table::new();
-        table.load_preset(UTF8_FULL_CONDENSED).set_header(&headers);
+        table
+            .load_preset(UTF8_FULL_CONDENSED)
+            .set_header(headers.map(|cell| cell.as_ref().to_owned()));
         if !self.is_captured() && io::stdout().is_terminal() {
             table
                 .set_content_arrangement(ContentArrangement::Dynamic)
                 .set_width(console::Term::stdout().size().1);
         }
         for row in rows {
-            let cells: Vec<String> = row.into_iter().map(|cell| cell.as_ref().to_owned()).collect();
-            if cells.len() != headers.len() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "Table rows must have the same number of cells as the header.",
-                ));
-            }
-            table.add_row(cells);
+            table.add_row(row.map(|cell| cell.as_ref().to_owned()));
         }
         self.line(table.to_string())
     }
