@@ -27,7 +27,7 @@ pub use self::forgery::PreventRequestForgery;
 pub use self::hosts::TrustHosts;
 pub use self::input::{ConvertEmptyStringsToNull, TrimStrings};
 use self::limits::Limits;
-pub use self::limits::{BodyLimit, TimedOut, Timeout, UploadLimit};
+pub use self::limits::{LimitBody, LimitUploads, TimedOut, Timeout};
 pub use self::proxies::TrustProxies;
 pub(crate) use self::proxies::TrustedClient;
 pub use self::signature::ValidateSignature;
@@ -90,8 +90,8 @@ struct Entry {
     /// so either one finds it.
     ids: [TypeId; 2],
     name: &'static str,
-    /// The limits, when the middleware is a [`BodyLimit`] or an
-    /// [`UploadLimit`], so routes can apply theirs before any middleware
+    /// The limits, when the middleware is a [`LimitBody`] or an
+    /// [`LimitUploads`], so routes can apply theirs before any middleware
     /// reads the body.
     limits: Limits,
     route: Arc<ApplyToRoute>,
@@ -358,8 +358,8 @@ tuple_middleware!(A, B, C, D, E, F);
 ///   [`TrustProxies`], which runs first of all;
 /// - `web`: [`EncryptCookies`], [`StartSession`] and [`PreventRequestForgery`].
 ///
-/// Every route also has a [`BodyLimit`] of 2 MB for a body read into memory,
-/// an [`UploadLimit`] of 16 MB for a multipart form, and a [`Timeout`] of 30
+/// Every route also has a [`LimitBody`] of 2 MB for a body read into memory,
+/// a [`LimitUploads`] of 16 MB for a multipart form, and a [`Timeout`] of 30
 /// seconds, unless middleware set others.
 ///
 /// Customize a default with [`MiddlewareConfig::replace`], or drop it with

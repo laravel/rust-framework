@@ -7,7 +7,7 @@ use laravel::axum::Json;
 use laravel::config::Env;
 use laravel::config::cors::{Allowed, OriginPattern};
 use laravel::crypt::{Cipher, Encrypter};
-use laravel::http::middleware::{BodyLimit, TimedOut, Timeout, UploadLimit};
+use laravel::http::middleware::{LimitBody, LimitUploads, TimedOut, Timeout};
 use laravel::http::{Middleware, Next, Response};
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
@@ -35,10 +35,10 @@ fn app_with(env: &[(&str, &str)], configure: impl FnOnce(&mut laravel::config::C
                         "/tiny",
                         |request: Request| async move { request.all().len().to_string() },
                     )
-                    .middleware(BodyLimit::bytes(10));
+                    .middleware(LimitBody::bytes(10));
                 route
                     .post("/tiny-json", |Json(body): Json<Value>| async move { Json(body) })
-                    .middleware(BodyLimit::bytes(10));
+                    .middleware(LimitBody::bytes(10));
                 route
                     .get("/slow", || async {
                         tokio::time::sleep(Duration::from_secs(5)).await;
@@ -276,10 +276,10 @@ fn limited_app(configure: impl FnOnce(&mut laravel::http::middleware::Middleware
         })
         .with_routing(move |routing, _| {
             routing.web(move |route: &mut Router| {
-                route.post("/tiny", echo).middleware(BodyLimit::bytes(10));
-                route.post("/large", echo).middleware(BodyLimit::bytes(10_000));
+                route.post("/tiny", echo).middleware(LimitBody::bytes(10));
+                route.post("/large", echo).middleware(LimitBody::bytes(10_000));
                 route.middleware(ReadsInput).group(|route| {
-                    route.post("/grouped/tiny", echo).middleware(BodyLimit::bytes(10));
+                    route.post("/grouped/tiny", echo).middleware(LimitBody::bytes(10));
                 });
             });
         })
@@ -294,7 +294,7 @@ fn form_of(bytes: usize) -> Value {
 #[tokio::test]
 async fn a_routes_limit_applies_when_middleware_read_the_body_first() {
     // The global `SpoofMethods` reads form bodies, and the group's
-    // middleware may too, before the route's `BodyLimit` runs.
+    // middleware may too, before the route's `LimitBody` runs.
     let app = limited_app(|middleware| {
         middleware.remove::<laravel::http::middleware::PreventRequestForgery>();
         middleware.web(|group| {
@@ -310,7 +310,7 @@ async fn a_routes_limit_applies_when_middleware_read_the_body_first() {
 async fn a_route_may_allow_more_than_the_global_limit() {
     let app = limited_app(|middleware| {
         middleware.remove::<laravel::http::middleware::PreventRequestForgery>();
-        middleware.prepend(BodyLimit::bytes(100));
+        middleware.prepend(LimitBody::bytes(100));
         middleware.web(|group| {
             group.append(ReadsInput);
         });
@@ -328,7 +328,7 @@ async fn a_routes_limit_wins_over_its_groups_when_the_group_reads_the_body() {
     let app = limited_app(|middleware| {
         middleware.remove::<laravel::http::middleware::PreventRequestForgery>();
         middleware.web(|group| {
-            group.append(BodyLimit::bytes(10)).append(ReadsInput);
+            group.append(LimitBody::bytes(10)).append(ReadsInput);
         });
     });
 
@@ -353,11 +353,11 @@ fn sized_app() -> Application {
         .with_routing(move |routing, _| {
             routing.routes(move |route: &mut Router| {
                 route.post("/default", count);
-                route.post("/imports", count).middleware(BodyLimit::megabytes(10));
+                route.post("/imports", count).middleware(LimitBody::megabytes(10));
                 let video =
                     |request: Request| async move { request.file("video").map_or(0, |video| video.size()).to_string() };
                 route.post("/videos", video);
-                route.post("/films", video).middleware(UploadLimit::megabytes(32));
+                route.post("/films", video).middleware(LimitUploads::megabytes(32));
             });
         })
         .create()
@@ -418,7 +418,7 @@ async fn a_global_limit_applies_before_any_global_middleware() {
             });
         })
         .with_middleware(|middleware, _| {
-            middleware.append(BodyLimit::megabytes(10));
+            middleware.append(LimitBody::megabytes(10));
         })
         .create();
 

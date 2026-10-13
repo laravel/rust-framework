@@ -2,7 +2,7 @@
 
 use laravel::config::Env;
 use laravel::crypt::{Cipher, Encrypter};
-use laravel::http::middleware::{BodyLimit, ValidateSignature};
+use laravel::http::middleware::{LimitBody, ValidateSignature};
 use laravel::http::{Json, Method, Middleware, Next, Response};
 use laravel::routing::{Params, Router};
 use laravel::testing::{MakesConsoleRequests, MakesHttpRequests};
@@ -440,7 +440,7 @@ async fn methods_and_limits_survive_domain_dispatch() {
                 .post("/tiny/{id?}", |request: Request| async move {
                     request.all().len().to_string()
                 })
-                .middleware(BodyLimit::bytes(10));
+                .middleware(LimitBody::bytes(10));
         });
         route.post("/users", || async { "generic POST" });
     })

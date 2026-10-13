@@ -287,13 +287,13 @@ Every route has limits on how large a request's body may be, and how long handli
 
 A body read into memory, such as JSON, a URL-encoded form or a raw body, may be up to 2 MB, since parsed JSON takes many times its size in memory. A multipart form, whose files stream to disk, may be up to 16 MB. A larger body is rejected with a `413 Payload Too Large`, whether it's read as [input](requests.md#input) or by an extractor such as `Json`.
 
-A `BodyLimit` sets the limit for bodies read into memory, and an `UploadLimit` the limit for multipart forms, so a route that takes large uploads doesn't take JSON that large too:
+A `LimitBody` sets the limit for bodies read into memory, and a `LimitUploads` the limit for multipart forms, so a route that takes large uploads doesn't take JSON that large too:
 
 ```rust
-use laravel::http::middleware::{BodyLimit, UploadLimit};
+use laravel::http::middleware::{LimitBody, LimitUploads};
 
-route.post("/videos", videos::store).middleware(UploadLimit::megabytes(500));
-route.post("/imports", imports::store).middleware(BodyLimit::megabytes(10));
+route.post("/videos", videos::store).middleware(LimitUploads::megabytes(500));
+route.post("/imports", imports::store).middleware(LimitBody::megabytes(10));
 ```
 
 Both take `bytes(..)` for an exact size, and `none()` to remove the limit, such as for a route that streams a body itself. The [application skeleton](installation.md) sets both for every route in its `src/app.rs`, where you may change them:
@@ -301,10 +301,12 @@ Both take `bytes(..)` for an exact size, and `none()` to remove the limit, such 
 ```rust
 .with_middleware(|middleware, _| {
     middleware
-        .append(BodyLimit::megabytes(2))
-        .append(UploadLimit::megabytes(16));
+        .append(LimitBody::megabytes(2))
+        .append(LimitUploads::megabytes(16));
 })
 ```
+
+Where a limit sits among the middleware doesn't matter: it applies before any middleware in its group can read the body, so appending and prepending it are the same.
 
 A route's limit applies to everything that reads its body, including its group's middleware, such as `PreventRequestForgery` reading a form's `_token`. The global middleware run before the request is routed, so they can't know it: `SpoofMethods` leaves a form body over the global limit unread, for the route to read under its own.
 

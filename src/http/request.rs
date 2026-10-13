@@ -158,9 +158,9 @@ impl Request {
     /// # Errors
     ///
     /// Fails with `413 Payload Too Large` when the body is over its
-    /// [`BodyLimit`](crate::http::middleware::BodyLimit), 2 MB unless one says
+    /// [`LimitBody`](crate::http::middleware::LimitBody), 2 MB unless one says
     /// otherwise, or a multipart form is over its
-    /// [`UploadLimit`](crate::http::middleware::UploadLimit), 16 MB, or a form has more fields
+    /// [`LimitUploads`](crate::http::middleware::LimitUploads), 16 MB, or a form has more fields
     /// or files than the `server` section allows, or `400 Bad Request` when it
     /// can't be read or isn't valid for its content type.
     pub async fn load_input(&mut self) -> Result<()> {
@@ -681,8 +681,8 @@ impl Request {
         &mut self.parts.extensions
     }
 
-    /// The most bytes the body may have: the closest [`BodyLimit`](crate::http::middleware::BodyLimit), or
-    /// [`UploadLimit`](crate::http::middleware::UploadLimit) for a multipart
+    /// The most bytes the body may have: the closest [`LimitBody`](crate::http::middleware::LimitBody), or
+    /// [`LimitUploads`](crate::http::middleware::LimitUploads) for a multipart
     /// form, set so far, or the default.
     pub(crate) fn max_body(&self) -> Option<usize> {
         crate::http::middleware::limits::max_body(&self.parts.extensions, &self.parts.headers)
@@ -1285,7 +1285,7 @@ mod tests {
             .header("content-type", "application/json")
             .body(Body::from(vec![
                 b' ';
-                crate::http::middleware::BodyLimit::DEFAULT
+                crate::http::middleware::LimitBody::DEFAULT
                     .max()
                     .unwrap()
                     + 1

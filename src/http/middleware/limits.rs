@@ -20,26 +20,26 @@ use crate::error::{Error, Result};
 use crate::http::{Request, Response};
 
 /// How large a body read into memory may be: JSON, a URL-encoded form, or
-/// a raw body. 2 MB unless a `BodyLimit` says otherwise, since parsed JSON
+/// a raw body. 2 MB unless a `LimitBody` says otherwise, since parsed JSON
 /// takes many times its size in memory. A larger body is a `413 Payload Too
 /// Large`, whether it's read as input or by an extractor such as `Json`.
 ///
-/// Multipart forms, whose files stream to disk, have an [`UploadLimit`]
+/// Multipart forms, whose files stream to disk, have a [`LimitUploads`]
 /// instead.
 ///
 /// ```
 /// # use laravel::routing::Router;
-/// use laravel::http::middleware::BodyLimit;
+/// use laravel::http::middleware::LimitBody;
 ///
 /// # async fn store() {}
 /// # fn routes(route: &mut Router) {
-/// route.post("/imports", store).middleware(BodyLimit::megabytes(10));
+/// route.post("/imports", store).middleware(LimitBody::megabytes(10));
 /// # }
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BodyLimit(Option<usize>);
+pub struct LimitBody(Option<usize>);
 
-impl BodyLimit {
+impl LimitBody {
     /// The limit when nothing sets one.
     pub(crate) const DEFAULT: Self = Self::megabytes(2);
 
@@ -64,7 +64,7 @@ impl BodyLimit {
     }
 }
 
-impl Middleware for BodyLimit {
+impl Middleware for LimitBody {
     async fn handle(&self, mut request: Request, next: Next) -> Result<Response> {
         request.extensions_mut().insert(*self);
         Ok(next.run(request).await)
@@ -72,22 +72,22 @@ impl Middleware for BodyLimit {
 }
 
 /// How large a multipart form, whose files stream to disk, may be: 16 MB
-/// unless an `UploadLimit` says otherwise. A larger form is a `413 Payload
+/// unless a `LimitUploads` says otherwise. A larger form is a `413 Payload
 /// Too Large`.
 ///
 /// ```
 /// # use laravel::routing::Router;
-/// use laravel::http::middleware::UploadLimit;
+/// use laravel::http::middleware::LimitUploads;
 ///
 /// # async fn store() {}
 /// # fn routes(route: &mut Router) {
-/// route.post("/videos", store).middleware(UploadLimit::megabytes(500));
+/// route.post("/videos", store).middleware(LimitUploads::megabytes(500));
 /// # }
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct UploadLimit(Option<usize>);
+pub struct LimitUploads(Option<usize>);
 
-impl UploadLimit {
+impl LimitUploads {
     /// The limit when nothing sets one.
     pub(crate) const DEFAULT: Self = Self::megabytes(16);
 
@@ -112,7 +112,7 @@ impl UploadLimit {
     }
 }
 
-impl Middleware for UploadLimit {
+impl Middleware for LimitUploads {
     async fn handle(&self, mut request: Request, next: Next) -> Result<Response> {
         request.extensions_mut().insert(*self);
         Ok(next.run(request).await)
@@ -122,8 +122,8 @@ impl Middleware for UploadLimit {
 /// The body limits a group of middleware sets, if any.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Limits {
-    pub(crate) body: Option<BodyLimit>,
-    pub(crate) upload: Option<UploadLimit>,
+    pub(crate) body: Option<LimitBody>,
+    pub(crate) upload: Option<LimitUploads>,
 }
 
 impl Limits {
@@ -168,13 +168,13 @@ pub(crate) fn max_body(extensions: &http::Extensions, headers: &HeaderMap) -> Op
         route
             .upload
             .or_else(|| extensions.get().copied())
-            .unwrap_or(UploadLimit::DEFAULT)
+            .unwrap_or(LimitUploads::DEFAULT)
             .max()
     } else {
         route
             .body
             .or_else(|| extensions.get().copied())
-            .unwrap_or(BodyLimit::DEFAULT)
+            .unwrap_or(LimitBody::DEFAULT)
             .max()
     }
 }

@@ -41,7 +41,7 @@ pub(super) fn wrap(router: axum::Router, kernel: Kernel, boundary: ResponseBound
             move |request: axum::extract::Request, next: Next| with_services(request, next, Arc::clone(&app)),
         ))
         .layer(CatchPanicLayer::custom(panic_response))
-        // Enforce BodyLimit for both framework input and Axum extractors without Axum's default limit...
+        // Enforce LimitBody and LimitUploads for framework input and Axum extractors, not Axum's default limit...
         .layer(DefaultBodyLimit::disable())
         .layer(boundary)
         .layer(axum::middleware::from_fn(

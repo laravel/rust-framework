@@ -389,7 +389,7 @@ async fn routes_are_listed_and_filtered_through_the_command_client() {
                 route.get("/users", users);
                 route
                     .post("/posts", posts)
-                    .middleware(laravel::http::middleware::BodyLimit::bytes(1024));
+                    .middleware(laravel::http::middleware::LimitBody::bytes(1024));
             });
         })
         .create();

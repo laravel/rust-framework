@@ -481,7 +481,7 @@ The [cache](cache.md) keeps Laravel Classic's named stores, `CACHE_STORE`, `CACH
 | PHP Laravel | Laravel Omega |
 | --- | --- |
 | A returned string is `text/html` | It's `text/plain`; return `Html` for markup |
-| Time and body size are limited by `php.ini`, as `post_max_size` and `upload_max_filesize` | Every route has a 30 second timeout (`503`), and a `413` for a body over its `BodyLimit`, 2 MB, or a multipart form over its `UploadLimit`, 16 MB, each configurable per route |
+| Time and body size are limited by `php.ini`, as `post_max_size` and `upload_max_filesize` | Every route has a 30 second timeout (`503`), and a `413` for a body over its `LimitBody`, 2 MB, or a multipart form over its `LimitUploads`, 16 MB, each configurable per route |
 | HTTP exceptions are never reported, even `abort(500)`; other exceptions always are | Server statuses are reported and others, such as client statuses, aren't, whatever the error's type |
 | `Context` values are a log record's `extra` | They're a JSON line's `context`, and follow the message's fields in text |
 | `Context` has stacks, counters, `remember` and `scope`, and travels with queued jobs | It has `add`, `get`, `has`, `forget`, `all` and hidden twins, for the request or scope; there are no queues yet |

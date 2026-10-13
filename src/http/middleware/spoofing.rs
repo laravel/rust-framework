@@ -25,7 +25,7 @@ use crate::http::{Request, Response, header};
 /// This runs before routing, so it only peeks at a form that uploads files:
 /// it reads the fields before the first file, then leaves the whole body for
 /// the route, which reads the upload under its own
-/// [`UploadLimit`](super::UploadLimit). So `_method` must come before the
+/// [`LimitUploads`](super::LimitUploads). So `_method` must come before the
 /// form's file inputs. A URL-encoded form over the global limit, 2 MB
 /// unless the global middleware set another, isn't read for `_method`:
 /// send the header, or `_method` in the query string, instead.
