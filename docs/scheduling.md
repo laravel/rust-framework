@@ -109,7 +109,7 @@ schedule.command("reports:generate")
     .skip(|| async { false });
 ```
 
-`between` and `unless_between` use inclusive UTC boundaries and support overnight windows such as `23:00` to `04:00`. They compare the minute the invocation started, so a window ending at `04:00` includes the `04:00` run even when `schedule:run` starts a moment after the minute begins, along with that minute's sub-minute repeats, and excludes `04:01`. A sequential task delaying later admissions does not move them out of their window. `when` and `skip` are async predicates returning `bool` or `laravel::Result<bool>`, with optional injected services. All `when` predicates must pass, then all `skip` predicates must be false; evaluation short-circuits.
+`between` and `unless_between` use inclusive UTC boundaries and support overnight windows such as `23:00` to `04:00`. They compare whole minutes, using the minute the invocation started: a window ending at `04:00` includes the `04:00` run and its sub-minute repeats, though `schedule:run` starts a moment into that minute, and excludes `04:01`. Admissions delayed by a sequential task keep that minute. `when` and `skip` are async predicates returning `bool` or `laravel::Result<bool>`, with optional injected services. All `when` predicates must pass, then all `skip` predicates must be false; evaluation short-circuits.
 
 Malformed expressions, times and unsupported option combinations fail application creation with a task-specific error.
 

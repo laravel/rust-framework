@@ -694,6 +694,8 @@ async fn tasks_have_fresh_contexts_and_once_memos() {
                     |records: Inject<Records>, barrier: Inject<tokio::sync::Barrier>| async move {
                         barrier.wait().await;
                         assert!(!laravel::context::has("task-only"));
+                        let task = laravel::context::get::<String>("scheduled_task");
+                        assert_eq!(task.as_deref(), Some("second"));
                         records.add(number().await.to_string());
                     },
                 )
@@ -986,6 +988,8 @@ async fn application_commands_preserve_exact_arguments_and_write_or_append_outpu
 #[tokio::test]
 async fn external_processes_use_base_path_merge_output_and_report_nonzero_exit_codes() {
     let directory = tempfile::tempdir().unwrap();
+    // A link avoids exec failing on a freshly written file another test's fork still holds open...
+    std::os::unix::fs::symlink("/bin/sh", directory.path().join("shell")).unwrap();
     let path = directory.path().to_owned();
     let app = configure()
         .with_config(move |config, _| {
@@ -997,6 +1001,10 @@ async fn external_processes_use_base_path_merge_output_and_report_nonzero_exit_c
                 .args(["%s", "literal; $HOME"])
                 .sequential()
                 .send_output_to("out.txt");
+            schedule
+                .exec("./shell")
+                .args(["-c", "printf 'from base path' > relative"])
+                .sequential();
             schedule
                 .shell("printf ':stderr' >&2; printf ':stdout'; printf 'cwd' > marker; exit 7")
                 .name("failure")
@@ -1021,6 +1029,10 @@ async fn external_processes_use_base_path_merge_output_and_report_nonzero_exit_c
         "literal; $HOME:stderr:stdout"
     );
     assert_eq!(std::fs::read_to_string(directory.path().join("marker")).unwrap(), "cwd");
+    assert_eq!(
+        std::fs::read_to_string(directory.path().join("relative")).unwrap(),
+        "from base path"
+    );
     assert_eq!(records(&app).await, ["exit-7", "last"]);
 }
 
@@ -1586,4 +1598,14 @@ fn invalid_times_and_process_options_fail_at_startup() {
                 .is_err()
         );
     }
+    let error = configure()
+        .with_commands(|commands, _| {
+            commands.add::<Greet>();
+        })
+        .with_schedule(|schedule, _| {
+            schedule.command("greet Taylor");
+        })
+        .try_create()
+        .unwrap_err();
+    assert!(error.to_string().contains("pass its arguments separately with `args`"));
 }

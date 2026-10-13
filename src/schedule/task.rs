@@ -299,9 +299,14 @@ impl Task {
         }
         if let Action::Command(name) = &self.action {
             let definition = commands.definition();
-            let command = definition
-                .find_subcommand(name)
-                .ok_or_else(|| format!("application command `{name}` is not registered"))?;
+            let command = definition.find_subcommand(name).ok_or_else(|| {
+                let hint = if name.contains(char::is_whitespace) {
+                    "; pass its arguments separately with `args`"
+                } else {
+                    ""
+                };
+                format!("application command `{name}` is not registered{hint}")
+            })?;
             if matches!(
                 command.get_name(),
                 "schedule:run" | "schedule:work" | "schedule:list" | "schedule:clear-cache"
