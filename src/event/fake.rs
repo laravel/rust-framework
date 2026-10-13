@@ -90,6 +90,27 @@ impl EventFake {
         self
     }
 
+    /// Fake every event except these types, which run their listeners normally
+    /// without being recorded. Further calls add types. Configure the selection
+    /// before dispatching events.
+    ///
+    /// ```
+    /// # use laravel::{Application, event};
+    /// # struct OrderPlaced;
+    /// # struct OrderShipped;
+    /// # let app = Application::configure().with_env(laravel::config::Env::default()).create();
+    /// # laravel::testing::__run(app.scope(async {
+    /// let events = event::fake().except::<OrderShipped>();
+    /// # event::dispatch(OrderPlaced).await.unwrap();
+    /// # events.assert_dispatched::<OrderPlaced>();
+    /// # }));
+    /// ```
+    #[must_use = "Keep the selected event fake alive while exercising the application."]
+    pub fn except<E: Send + Sync + 'static>(self) -> Self {
+        self.recording.state().except.insert(TypeId::of::<E>());
+        self
+    }
+
     /// A snapshot of recorded events of this exact type, in dispatch order.
     ///
     /// Clones the shared handles, never their payloads. The snapshot remains valid
@@ -165,6 +186,28 @@ impl EventFake {
     #[track_caller]
     pub fn assert_not_dispatched<E: Send + Sync + 'static>(&self) -> &Self {
         self.assert_dispatched_times::<E>(0)
+    }
+
+    /// Assert that no event of this type satisfies the predicate, though others
+    /// of its type may have been dispatched.
+    ///
+    /// The predicate receives `&E` and runs outside the recording lock, as with
+    /// [`assert_dispatched_where`](Self::assert_dispatched_where).
+    ///
+    /// # Panics
+    ///
+    /// Panics when a matching event was recorded, or if the predicate panics.
+    #[track_caller]
+    pub fn assert_not_dispatched_where<E: Send + Sync + 'static>(&self, predicate: impl Fn(&E) -> bool) -> &Self {
+        let events = self.dispatched::<E>();
+        let matching = events.iter().filter(|event| predicate(event)).count();
+        assert!(
+            matching == 0,
+            "Unexpected event `{}` matching the predicate: {matching} of {} recorded event(s) of this type match.",
+            type_name::<E>(),
+            events.len(),
+        );
+        self
     }
 
     /// Assert that this fake recorded no events of any type.
@@ -257,14 +300,16 @@ impl Recording {
 #[derive(Default)]
 struct State {
     only: Option<HashSet<TypeId>>,
+    except: HashSet<TypeId>,
     events: Vec<(&'static str, Payload)>,
 }
 
 impl State {
-    /// Whether this fake records events of type `E`: every type, or only the selected ones.
+    /// Whether this fake records events of type `E`: every type, or only the
+    /// selected ones, but never the excepted ones.
     fn records<E: 'static>(&self) -> bool {
-        self.only
-            .as_ref()
-            .is_none_or(|types| types.contains(&TypeId::of::<E>()))
+        let event = TypeId::of::<E>();
+
+        !self.except.contains(&event) && self.only.as_ref().is_none_or(|types| types.contains(&event))
     }
 }
