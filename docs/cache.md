@@ -595,14 +595,17 @@ app.cache().extend("redis", |app, definition| async move {
 <a name="clearing-the-cache"></a>
 ## Clearing the Cache
 
-The `cache:clear` command flushes the default store, or a store by name:
+The `cache:clear` command flushes the default store, or a store by name, and `cache:forget` removes one key from either:
 
 ```shell
 cargo run -- cache:clear
 cargo run -- cache:clear reports
+
+cargo run -- cache:forget user:42
+cargo run -- cache:forget monthly reports
 ```
 
-The `memory` store lives in the application's process, so clearing it from a command clears only the command's own, empty store.
+The `memory` store lives in the application's process, so clearing it from a command, or forgetting a key, changes only the command's own, empty store.
 
 <a name="testing"></a>
 ## Testing
@@ -622,4 +625,4 @@ async fn reports_are_cached(app: Application) -> laravel::Result<()> {
 }
 ```
 
-Tags, cache events, `funnel`, `without_overlapping`, and Redis, file and Memcached stores aren't available yet.
+Tags, `funnel`, `without_overlapping`, and Redis, file and Memcached stores aren't available yet.

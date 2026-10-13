@@ -719,7 +719,7 @@ impl Repository {
             Ok(())
         };
 
-        if crate::context::Context::current().is_none() {
+        if Context::current().is_none() {
             return refresh.await;
         }
 

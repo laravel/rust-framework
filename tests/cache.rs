@@ -1,4 +1,4 @@
-//! The cache: helpers, named stores, the memory and null drivers, locks, and `cache:clear`.
+//! The cache: helpers, named stores, the memory and null drivers, locks, and the cache commands.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -282,7 +282,7 @@ async fn the_null_store_keeps_nothing() -> laravel::Result<()> {
 }
 
 #[tokio::test]
-async fn each_application_has_its_own_array_store() -> laravel::Result<()> {
+async fn each_application_has_its_own_memory_store() -> laravel::Result<()> {
     let first = app().resolve::<CacheManager>().await.default_store()?;
     let second = app().resolve::<CacheManager>().await.default_store()?;
 
@@ -355,6 +355,29 @@ async fn cache_clear_flushes_the_default_or_a_named_store() -> laravel::Result<(
     assert!(!manager.store("other")?.has("key").await?);
 
     app.command("cache:clear redis").await.assert_failed();
+    Ok(())
+}
+
+#[tokio::test]
+async fn cache_forget_removes_one_key_from_the_default_or_a_named_store() -> laravel::Result<()> {
+    let app = app();
+    let manager = app.resolve::<CacheManager>().await;
+    manager.store("memory")?.put("user:42", 1, MINUTE).await?;
+    manager.store("memory")?.put("user:43", 1, MINUTE).await?;
+    manager.store("other")?.put("user:42", 1, MINUTE).await?;
+
+    app.command("cache:forget user:42")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("The `user:42` key was removed from the `memory` cache store.");
+    assert!(!manager.store("memory")?.has("user:42").await?);
+    assert!(manager.store("memory")?.has("user:43").await?);
+    assert!(manager.store("other")?.has("user:42").await?);
+
+    app.command("cache:forget user:42 other").await.assert_successful();
+    assert!(!manager.store("other")?.has("user:42").await?);
+
+    app.command("cache:forget user:42 redis").await.assert_failed();
     Ok(())
 }
 
