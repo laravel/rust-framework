@@ -452,6 +452,7 @@ The [cache](cache.md) keeps Laravel Classic's named stores, `CACHE_STORE`, `CACH
 | Routes match in registration order, so an earlier `/users/{user}` hides `/users/create` | The most specific route matches, whatever the order: static segments beat parameters, and domain routes beat routes on any host |
 | `where` constraints restrict route matching | Not yet; a parameter that does not parse into its `Params` type is a `404` |
 | `route()` can be relative | URLs from `route()` are always absolute |
+| Positional parameters without a placeholder are added to the query string | They're an error, since the link would be wrong; query parameters are passed by name |
 | Query strings encode spaces as `%20`; parameters keep `/` and `@` | Spaces are `+`; `/` and `@` in a parameter are encoded |
 | Signed URLs can be relative, and their parameters are sorted | They're absolute, in the order given; links PHP Laravel signs absolutely validate here, and the other way around |
 | Optional route parameters can have defaults on handler arguments | Trailing whole segments are optional; handlers use `Option` fields or `Params<Option<T>>` and choose defaults in Rust |

@@ -273,8 +273,17 @@ impl RouteTable {
                 .root(root, &mut params)?,
             None => root.to_owned(),
         };
-        let path = fill(uri, params)
+        let path = fill(uri, &mut params)
             .map_err(|param| Error::msg(500, format!("Missing parameter `{param}` for `{handler_name}` ({uri})")))?;
+
+        // A value left over was meant for a placeholder the route doesn't have, so the link would be wrong...
+        if let Some(unused) = params.positional.first() {
+            return Err(Error::msg(
+                500,
+                format!("Unused parameter `{unused}` for `{handler_name}` ({uri})"),
+            ));
+        }
+
         Ok(Destination { root, path })
     }
 }
@@ -298,12 +307,12 @@ impl Destination {
 }
 
 /// Fill a URI's parameters, by name, then in order. Named parameters that
-/// aren't in the URI become the query string.
+/// aren't in the URI become the query string; positional ones are left over.
 ///
 /// # Errors
 ///
 /// Fails with the name of the first parameter without a value.
-pub(crate) fn fill(uri: &str, mut params: Params) -> std::result::Result<String, &str> {
+pub(crate) fn fill<'a>(uri: &'a str, params: &mut Params) -> std::result::Result<String, &'a str> {
     let mut path = String::new();
     let mut omitted = None;
 
@@ -343,9 +352,10 @@ pub(crate) fn fill(uri: &str, mut params: Params) -> std::result::Result<String,
         path.push('/');
     }
 
-    if !params.named.is_empty() {
+    let query = std::mem::take(&mut params.named);
+    if !query.is_empty() {
         path.push('?');
-        path.push_str(&serde_urlencoded::to_string(&params.named).unwrap_or_default());
+        path.push_str(&serde_urlencoded::to_string(&query).unwrap_or_default());
     }
 
     Ok(path)
@@ -380,12 +390,12 @@ pub(crate) fn redirect_destination(destination: &str, params: &[(String, String)
         .cloned()
         .collect();
 
-    let params = Params {
+    let mut params = Params {
         positional: Vec::new(),
         named,
     };
 
-    fill(path, params).map_or_else(|_| destination.to_owned(), |path| format!("{origin}{path}"))
+    fill(path, &mut params).map_or_else(|_| destination.to_owned(), |path| format!("{origin}{path}"))
 }
 
 /// A segment of a route's URI, in the router's syntax: static text, with
@@ -832,8 +842,8 @@ mod tests {
     #[case::named_after_static_text("/user-{id}", params(&[], &[("id", "42")]), "/user-42")]
     #[case::escaped_braces("/{{hello}}/{id}", params(&["1"], &[]), "/{hello}/1")]
     #[case::escaped_braces_before_a_parameter("/{{x}}-{id}", params(&["1"], &[]), "/{x}-1")]
-    fn fills_route_parameters(#[case] uri: &str, #[case] params: Params, #[case] expected: &str) {
-        assert_eq!(fill(uri, params).unwrap(), expected);
+    fn fills_route_parameters(#[case] uri: &str, #[case] mut params: Params, #[case] expected: &str) {
+        assert_eq!(fill(uri, &mut params).unwrap(), expected);
     }
 
     #[test]

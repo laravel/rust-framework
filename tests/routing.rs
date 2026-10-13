@@ -319,6 +319,29 @@ async fn optional_routes_generate_unambiguous_urls() {
             "http://example.com:8000/archive/2026/10"
         );
         assert!(laravel::url::route(archive, [("month", 10)]).is_err());
+        assert!(laravel::url::route(archive, (2026, 10, 1)).is_err());
+    })
+    .await;
+}
+
+async fn comment() {}
+
+#[tokio::test]
+async fn urls_given_more_parameters_than_the_route_has_fail() {
+    let app = configure(|route| {
+        route.get("/comments/{comment}", comment);
+        route.domain("{account}.example.com").group(|route| {
+            route.get("/posts/{page?}", page);
+        });
+    })
+    .create();
+    app.scope(async {
+        assert_eq!(
+            laravel::url::route(comment, (1, 2)).unwrap_err().to_string(),
+            "Unused parameter `2` for `integration::routing::comment` (/comments/{comment})"
+        );
+        assert!(laravel::url::route(page, ("acme", 2, 3)).is_err());
+        assert!(laravel::url::signed_route(comment, (1, 2)).is_err());
     })
     .await;
 }
