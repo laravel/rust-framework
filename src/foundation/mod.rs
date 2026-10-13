@@ -496,7 +496,9 @@ impl ApplicationBuilder {
     ///
     /// Fails when environment variables are invalid for their settings,
     /// such as `APP_DEBUG=maybe`, or when routes are invalid, such as two
-    /// routes for the same method and URI. Each lists every problem of its kind.
+    /// routes for the same method and URI. Each lists every problem of its
+    /// kind. Console commands, scheduled tasks, log channels, the session
+    /// driver and cache stores are checked too: see [`StartupError`].
     pub fn try_create(self) -> Result<Application, StartupError> {
         crate::exceptions::panic::capture_locations();
 

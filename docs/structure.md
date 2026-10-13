@@ -20,7 +20,9 @@ The skeleton gives routes, handlers, middleware and frontend files familiar plac
 | `src/` | Your application's Rust code. |
 | `resources/` | Your frontend: page components, styles and the root view. |
 | `public/` | Static files, such as images and your built assets, served as-is when no route matches. |
+| `storage/app/` | Files your application keeps, such as its SQLite database. |
 | `storage/framework/sessions/` | Session files, with the `file` session driver. |
+| `storage/logs/` | Log files, with the `daily` [log channel](logging.md#channels). |
 | `bootstrap/ssr/` | The server-side rendering bundle, built by `npm run build:ssr`. |
 | `tests/` | Your [HTTP tests](testing.md). |
 
@@ -32,7 +34,10 @@ The skeleton gives routes, handlers, middleware and frontend files familiar plac
 | `src/main.rs` | `artisan`, `public/index.php` | The binary, which serves your application or runs a [console command](console.md). |
 | `src/app.rs` | `bootstrap/app.php`, `bootstrap/providers.php`, `app/Providers` | Configures your application: its config, packages' [service providers](providers.md), services, routes, middleware and error handling. `app::configure()` returns the builder; `app::create()` builds it. |
 | `src/testing.rs` | `tests/TestCase.php` | Creates an isolated application for `#[laravel::test]`; customize its test configuration here. |
-| `src/config/` | `config/*.php` | Your [config files](configuration.md#config-files), once you need any: a new application has none, since `.env` and Laravel Omega's defaults cover it. |
+| `src/config/` | `config/*.php` | Your [config files](configuration.md#config-files). A new application has its cache stores, CORS and database connections here; `.env` and Laravel Omega's defaults cover the rest. |
+| `src/console/` | `app/Console/Commands`, `routes/console.php` | Your [console commands](console.md#writing-commands), and the [schedule](scheduling.md) that runs them. |
+| `src/events/` | `app/Events` | Your [events](events.md). |
+| `src/listeners/` | `app/Listeners` | Their listeners, [discovered](events.md#discovering-tagged-listeners) by their `#[listener]` attribute. |
 | `src/routes/web.rs` | `routes/web.php` | Web routes, with sessions, cookies and Inertia. |
 | `src/routes/api.rs` | `routes/api.php` | API routes, prefixed with `/api` and stateless. |
 | `src/http/handlers/` | `app/Http/Controllers` | Your [handlers](handlers.md): async functions, in a module per resource. |

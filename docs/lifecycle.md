@@ -26,9 +26,9 @@ Your application begins in `src/app.rs`, with `Application::configure()`. Like P
 When the application is created, by `try_create()` in your `main` function or `create()` in your tests, Laravel Omega puts it together, in this order:
 
 1. **Configuration.** The environment and the working directory's `.env` file are read into an `Env` value. Every service provider sets its config defaults, then your config files run, so your application has the last word. If any environment variable was invalid, the application stops here, listing them all.
-2. **Providers register.** Each provider's `register` runs in provider order with final configuration. Its `Registrar` declares services and exposes mutable builders for events, sessions, routing, middleware, views, logging, exceptions and commands. Services are not built yet.
+2. **Providers register.** Each provider's `register` runs in provider order with final configuration. Its `Registrar` declares services and exposes mutable builders for events, sessions, the cache, routing, middleware, views, logging, exceptions, commands and the schedule. Services are not built yet.
 3. **Application overrides.** All application registration callbacks run after all providers, wherever their `with_*` calls appear in the builder. Tagged listeners in the `app` crate are discovered before `with_events`. Configuration overrides belong to the earlier configuration phase.
-4. **Definitions freeze.** `try_create` validates and freezes the service and subsystem definitions. Invalid command definitions or conflicting aliases, an unknown session driver, and conflicting routes stop creation. Registering the same command name replaces its earlier definition rather than causing a conflict.
+4. **Definitions freeze.** `try_create` validates and freezes the service and subsystem definitions. Invalid command definitions or conflicting aliases, scheduled tasks for unknown commands, two log channels writing to the same place, an unknown session driver or cache store driver, and conflicting routes stop creation. Registering the same command name replaces its earlier definition rather than causing a conflict.
 
 Because all of this happens when the application is created, it happens in every test, too. A mistake in your routes fails your test suite right away, never in the middle of a request.
 

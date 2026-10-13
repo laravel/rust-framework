@@ -21,7 +21,7 @@
 
 Service providers are how packages plug into a Laravel Omega application. A provider can add services, configuration, routes, middleware, views, events and console commands.
 
-The framework also has internal service providers for its console commands and view defaults. The view provider shares an empty `errors` map and registers MiniJinja for `.html` templates when the `minijinja` feature is enabled. They use the same hooks and run before package and application providers in every phase, including boot. The application's builder callbacks run last in each phase. `app.providers()` lists only providers explicitly registered by the application; internal providers are managed by the framework.
+The framework also has internal service providers for its console commands, views, cache commands and, with the `database` feature, database connections. The view provider shares an empty `errors` map and registers MiniJinja for `.html` templates when the `minijinja` feature is enabled. They use the same hooks and run before package and application providers in every phase, including boot. The application's builder callbacks run last in each phase. `app.providers()` lists only providers explicitly registered by the application; internal providers are managed by the framework.
 
 Your application doesn't need one. `src/app.rs` has builder callbacks for the same setup responsibilities, running after providers in each phase, so a fresh application has no providers of its own. As your application grows, you may still group parts of it into providers, such as a `BillingServiceProvider`. See [Your Application Doesn't Need One](#your-application-doesnt-need-one).
 
@@ -249,7 +249,7 @@ Creation and asynchronous boot are separate:
 1. Every provider's `config` sets its defaults, then the application's `with_config` runs.
 2. Every provider's `register` runs in provider order with final configuration, declaring services and configuring all subsystems together.
 3. Application registration callbacks (`with_services`, `with_events`, `with_sessions`, `with_cache`, `with_middleware`, `with_routing`, `with_views`, `with_logging`, `with_exceptions`, `with_commands` and `with_schedule`) run after all providers. Automatic listener discovery in the `app` crate precedes `with_events`. `with_config` is the earlier configuration override phase, not a registration callback.
-4. `try_create` validates and freezes definitions, including routes, commands, scheduled tasks and the selected session driver. No singleton factories or boot hooks run yet.
+4. `try_create` validates and freezes definitions, including routes, commands, scheduled tasks, log channels, the selected session driver and the cache stores' drivers. No singleton factories or boot hooks run yet.
 5. Asynchronous boot builds every registered singleton in dependency order, including the selected session store, then runs every provider's `boot` in provider order, then application `booted` callbacks.
 
 The eager container is intentional: after boot, synchronous service access is ready, and factory failures stop startup instead of appearing on an arbitrary request. A service may defer opening its connections until first use without deferring its own construction. Every console invocation boots the application; see [Console](console.md).

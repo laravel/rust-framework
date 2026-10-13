@@ -138,7 +138,7 @@ fn register(&self, app: &mut Registrar) {
 }
 ```
 
-Applications then take your service as an `Inject<Quotes>` argument, change it in their `booted` callbacks, or replace it by registering their own with `with_services`. See the [service container](container.md).
+Applications then take your service as an `Inject<Quotes>` argument, or replace it by registering their own with `with_services`. See the [service container](container.md).
 
 <a name="routes"></a>
 ## Routes
