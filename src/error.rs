@@ -146,8 +146,9 @@ impl Error {
         self
     }
 
-    /// The HTTP status the error responds with: the status it was given,
-    /// or else a `500`, unless the application maps its type to another.
+    /// The status the error was given, such as by [`abort`] or [`Error::new`],
+    /// or else a `500`. A status the application maps the error's type to
+    /// applies when the error is rendered, so the response has it, not this.
     #[must_use]
     pub fn status(&self) -> StatusCode {
         self.status.unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)

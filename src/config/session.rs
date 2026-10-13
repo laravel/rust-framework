@@ -115,7 +115,7 @@ impl FromStr for Minutes {
 
 /// The session cookie named after the application: `My App` uses `my_app_session`.
 fn cookie_name(app_name: &str) -> String {
-    format!("{}_session", snake(app_name))
+    format!("{}_session", super::app::slug(app_name))
 }
 
 /// The odds of something happening on a request, such as cleaning up
@@ -209,22 +209,6 @@ impl FromStr for SameSite {
     }
 }
 
-/// `My App` becomes `my_app`.
-pub(super) fn snake(value: &str) -> String {
-    let snake: String = value
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() {
-                c.to_ascii_lowercase()
-            } else {
-                '_'
-            }
-        })
-        .collect();
-
-    snake.trim_matches('_').to_owned()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -246,12 +230,9 @@ mod tests {
     }
 
     #[test]
-    fn cookie_names_are_the_app_name_in_snake_case() {
-        assert_eq!(snake("Laravel"), "laravel");
-    }
-
-    #[test]
-    fn cookie_names_drop_punctuation() {
-        assert_eq!(snake("My App!"), "my_app");
+    fn cookie_names_are_the_app_names_slug() {
+        assert_eq!(cookie_name("Laravel"), "laravel_session");
+        assert_eq!(cookie_name("My App!"), "my_app_session");
+        assert_eq!(cookie_name("Café Olé"), "caf_ol_session");
     }
 }

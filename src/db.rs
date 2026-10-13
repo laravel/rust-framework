@@ -246,6 +246,7 @@ struct Registry {
 
 /// Application-owned connection definitions. Registration and lookup never open a database.
 pub struct DatabaseManager {
+    id: u64,
     base_path: PathBuf,
     registry: Mutex<Registry>,
     diagnostics: Arc<Diagnostics>,
@@ -255,7 +256,10 @@ pub struct DatabaseManager {
 impl DatabaseManager {
     /// Build a manager from configuration, without parsing URLs or constructing pools.
     pub fn new(config: &DatabaseConfig, base_path: impl Into<PathBuf>) -> Self {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
         let manager = Self {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             base_path: base_path.into(),
             diagnostics: Arc::default(),
             lifecycle: Arc::default(),
@@ -305,7 +309,7 @@ impl DatabaseManager {
     /// # }
     /// ```
     pub fn default_connection(&self) -> String {
-        defaults::name(&self.diagnostics).unwrap_or_else(|| {
+        defaults::name(self.id).unwrap_or_else(|| {
             self.registry
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -389,13 +393,13 @@ impl DatabaseManager {
     /// # Ok(()) }
     /// ```
     pub async fn using_connection<F: Future>(&self, name: impl Into<String>, future: F) -> F::Output {
-        defaults::using(Arc::clone(&self.diagnostics), name.into(), future).await
+        defaults::using(self.id, name.into(), future).await
     }
 
     /// Get the default connection without opening it.
     ///
     /// # Errors
-    /// Fails when the default name is undefined or its URL uses another backend.
+    /// Fails when the default name is undefined or its source uses another backend.
     pub fn connection_for<DB: Backend>(&self) -> Result<Connection<DB>> {
         Connection::new(self.default_entry()?)
     }
@@ -403,13 +407,13 @@ impl DatabaseManager {
     /// Get a named logical connection without opening it. Clones share lazy reader and writer pools.
     ///
     /// # Errors
-    /// Fails when the name is undefined or its URL uses another backend.
+    /// Fails when the name is undefined or its source uses another backend.
     pub fn named_for<DB: Backend>(&self, name: &str) -> Result<Connection<DB>> {
         Connection::new(self.entry(name)?)
     }
 
     fn default_entry(&self) -> Result<Arc<Entry>> {
-        let scoped = defaults::name(&self.diagnostics);
+        let scoped = defaults::name(self.id);
         let (name, entry) = {
             let registry = self.registry.lock().unwrap_or_else(PoisonError::into_inner);
             let name = scoped.as_deref().unwrap_or(&registry.default);
@@ -434,7 +438,7 @@ impl DatabaseManager {
     /// Create an unregistered connection. Keep the handle to reuse its pools; lookup and creation do no I/O.
     ///
     /// # Errors
-    /// Fails when the URL uses another backend.
+    /// Fails when the source uses another backend.
     pub fn connect_for<DB: Backend>(&self, config: ConnectionConfig) -> Result<Connection<DB>> {
         Connection::new(Entry::new(
             "on-demand".into(),
@@ -528,11 +532,11 @@ impl fmt::Debug for DatabaseManager {
 /// Resolve the application's database manager from its context.
 ///
 /// # Panics
-/// Panics outside an application context or when the manager has not been registered.
+/// Panics outside an application context, or when the manager has not been registered.
 #[track_caller]
 #[must_use]
 pub fn manager() -> Inject<DatabaseManager> {
-    crate::resolve()
+    crate::container::built("laravel::db::manager()")
 }
 
 /// Resolve the effective default driver-neutral connection, without opening it.
@@ -540,7 +544,7 @@ pub fn manager() -> Inject<DatabaseManager> {
 /// # Errors
 /// Fails for missing definitions or unsupported/disabled drivers.
 /// # Panics
-/// Panics outside application context.
+/// Panics outside an application context.
 #[cfg(any(
     feature = "database-sqlite",
     feature = "database-postgres",
@@ -556,7 +560,7 @@ pub fn connection() -> Result<AnyConnection> {
 /// # Errors
 /// Fails for missing definitions or unsupported/disabled drivers.
 /// # Panics
-/// Panics outside application context.
+/// Panics outside an application context.
 #[cfg(any(
     feature = "database-sqlite",
     feature = "database-postgres",
@@ -593,7 +597,8 @@ pub fn named_for<DB: Backend>(name: &str) -> Result<Connection<DB>> {
 /// See [`DatabaseManager::using_connection`] for inheritance and restoration behavior.
 ///
 /// # Panics
-/// Panics outside an application context or when the manager is not registered.
+/// Panics outside an application context, or when the manager
+/// isn't registered.
 ///
 /// ```no_run
 /// # async fn example() {

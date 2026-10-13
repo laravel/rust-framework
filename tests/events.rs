@@ -444,6 +444,23 @@ async fn missing_context_names_the_helper() {
 }
 
 #[tokio::test]
+async fn events_may_be_dispatched_while_booting_and_building_services() {
+    struct Warmed;
+    let app = configure()
+        .with_services(|services| {
+            services.singleton(|_| async {
+                event::dispatch(Empty).await?;
+                Ok(Warmed)
+            });
+        })
+        .booted(|_| async { event::dispatch_background(Empty) })
+        .create();
+
+    app.boot().await.unwrap();
+    app.resolve::<Warmed>().await;
+}
+
+#[tokio::test]
 async fn background_dispatch_returns_before_listeners_and_keeps_request_context() {
     struct Gate {
         entered: Notify,

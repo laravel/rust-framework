@@ -90,18 +90,7 @@ impl<'c, DB: Backend> Source<'c, DB> {
                 invalidated,
                 failed,
             } => {
-                if invalidated.is_set() {
-                    return Err(crate::Error::msg(
-                        500,
-                        "This physical transaction is no longer usable; discard it before continuing",
-                    ));
-                }
-                if failed.load(Ordering::Acquire) {
-                    return Err(crate::Error::msg(
-                        500,
-                        "This transaction scope failed; roll it back before continuing",
-                    ));
-                }
+                super::transaction::ensure_usable(&invalidated, &failed)?;
                 Ok((Session::Transaction(connection, invalidated, failed), entry.routing()))
             }
         }

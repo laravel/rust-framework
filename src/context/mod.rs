@@ -21,6 +21,7 @@ mod once;
 mod values;
 
 use std::fmt;
+use std::panic::Location;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use serde::Serialize;
@@ -69,11 +70,15 @@ tokio::task_local! {
 /// }
 /// ```
 #[derive(Clone)]
-pub struct Context(
-    Arc<State>,
-    #[cfg(feature = "database")] Option<Arc<crate::db::callbacks::Frame>>,
-    #[cfg(feature = "database")] crate::db::defaults::Defaults,
-);
+pub struct Context {
+    state: Arc<State>,
+    /// The database transaction the task is in, if any.
+    #[cfg(feature = "database")]
+    transaction: Option<Arc<crate::db::callbacks::Frame>>,
+    /// The connections the task's queries use by default.
+    #[cfg(feature = "database")]
+    database_defaults: crate::db::defaults::Defaults,
+}
 
 struct State {
     app: Arc<Shared>,
@@ -91,6 +96,8 @@ struct State {
     /// without copying.
     values: Mutex<Arc<Values>>,
     request: Option<RequestState>,
+    /// Whether a service's factory runs in this context.
+    building: bool,
 }
 
 /// What every context of an application shares.
@@ -100,6 +107,7 @@ pub(crate) struct Shared {
     pub(crate) routes: Arc<RouteTable>,
     pub(crate) config: Arc<Config>,
     pub(crate) encrypter: AppEncrypter,
+    pub(crate) services: Services,
     pub(crate) boot: Arc<Boot>,
     pub(crate) views: Views,
     pub(crate) assets: Arc<crate::routing::assets::Assets>,
@@ -141,8 +149,17 @@ impl RequestState {
 impl Context {
     /// A fresh context in the application: a request's, or with no request.
     pub(crate) fn new(app: Arc<Shared>, request: Option<RequestState>) -> Self {
-        Self(
-            Arc::new(State {
+        Self::fresh(app, request, false)
+    }
+
+    /// A fresh context for a service's factory.
+    pub(crate) fn building(app: Arc<Shared>) -> Self {
+        Self::fresh(app, None, true)
+    }
+
+    fn fresh(app: Arc<Shared>, request: Option<RequestState>, building: bool) -> Self {
+        Self {
+            state: Arc::new(State {
                 app,
                 console_definition: OnceLock::new(),
                 command_signals: OnceLock::new(),
@@ -153,12 +170,18 @@ impl Context {
                 view_data: Mutex::default(),
                 values: Mutex::default(),
                 request,
+                building,
             }),
             #[cfg(feature = "database")]
-            None,
+            transaction: None,
             #[cfg(feature = "database")]
-            crate::db::defaults::Defaults::default(),
-        )
+            database_defaults: crate::db::defaults::Defaults::default(),
+        }
+    }
+
+    /// Whether a service's factory runs in this context.
+    pub(crate) fn is_building(&self) -> bool {
+        self.state.building
     }
 
     /// The context of the work this task is doing, if any.
@@ -166,8 +189,8 @@ impl Context {
         let context = CURRENT.try_with(Self::clone).ok();
         #[cfg(feature = "database")]
         let context = context.map(|mut context| {
-            context.1 = crate::db::callbacks::current();
-            context.2 = crate::db::defaults::current();
+            context.transaction = crate::db::callbacks::current();
+            context.database_defaults = crate::db::defaults::current();
             context
         });
         context
@@ -183,21 +206,41 @@ impl Context {
     pub(crate) fn expect(helper: &str) -> Self {
         // Avoid `unwrap_or_else` so panics report the caller's location...
         let Some(context) = Self::current() else {
-            panic!(
-                "`{helper}` can only be used inside the application: while it handles a request, \
-                 or in `Application::scope`"
-            )
+            Self::missing(helper, None)
         };
 
         context
+    }
+
+    /// The current context, for a helper's future that looks for it when
+    /// first polled, naming where the helper was called.
+    ///
+    /// # Panics
+    ///
+    /// Panics outside of the application, like [`Context::expect`].
+    pub(crate) fn expect_for(helper: &str, caller: &'static Location<'static>) -> Self {
+        Self::current().unwrap_or_else(|| Self::missing(helper, Some(caller)))
+    }
+
+    #[cold]
+    #[track_caller]
+    fn missing(helper: &str, caller: Option<&Location>) -> ! {
+        let called_at = caller
+            .map(|caller| format!(" (called at {caller})"))
+            .unwrap_or_default();
+
+        panic!(
+            "`{helper}` can only be used inside the application: while it handles a request or runs a command, \
+             in `Application::scope`, or in a task spawned with `laravel::task::spawn`{called_at}"
+        )
     }
 
     /// Run a future in this context, so helpers work inside it.
     pub fn scope<F: Future>(self, future: F) -> impl Future<Output = F::Output> {
         #[cfg(feature = "database")]
         return crate::db::defaults::scope(
-            self.2.clone(),
-            crate::db::callbacks::scope(self.1.clone(), CURRENT.scope(self, future)),
+            self.database_defaults.clone(),
+            crate::db::callbacks::scope(self.transaction.clone(), CURRENT.scope(self, future)),
         );
         #[cfg(not(feature = "database"))]
         CURRENT.scope(self, future)
@@ -207,8 +250,8 @@ impl Context {
     /// response's body, outside the future the context was scoped to.
     pub(crate) fn sync_scope<R>(self, function: impl FnOnce() -> R) -> R {
         #[cfg(feature = "database")]
-        return crate::db::defaults::sync_scope(self.2.clone(), || {
-            crate::db::callbacks::sync_scope(self.1.clone(), || CURRENT.sync_scope(self, function))
+        return crate::db::defaults::sync_scope(self.database_defaults.clone(), || {
+            crate::db::callbacks::sync_scope(self.transaction.clone(), || CURRENT.sync_scope(self, function))
         });
         #[cfg(not(feature = "database"))]
         CURRENT.sync_scope(self, function)
@@ -217,10 +260,11 @@ impl Context {
     /// Report a failure that has no response to become, such as one while
     /// streaming a response: logged, and passed to the reporters.
     pub(crate) fn report(&self, error: crate::Error) {
-        let reported = self.0.app.exceptions.report(&error);
+        let reported = self.state.app.exceptions.report(&error);
 
         if reported
-            && let Some(RecordReports(reports)) = self.0.request.as_ref().and_then(|request| request.reports.as_ref())
+            && let Some(RecordReports(reports)) =
+                self.state.request.as_ref().and_then(|request| request.reports.as_ref())
         {
             reports
                 .lock()
@@ -232,75 +276,75 @@ impl Context {
     /// The application's exception handler.
     #[cfg(feature = "inertia")]
     pub(crate) fn exceptions(&self) -> &ExceptionHandler {
-        &self.0.app.exceptions
+        &self.state.app.exceptions
     }
 
     /// Admit background work while the application is running.
     pub(crate) fn background(&self) -> Option<Background> {
-        self.0.app.shutdown.background()
+        self.state.app.shutdown.background()
     }
 
     /// Resolves once the server begins to stop.
     pub(crate) fn shutdown(&self) -> impl Future<Output = ()> + Send + 'static {
-        self.0.app.shutdown.begun()
+        self.state.app.shutdown.begun()
     }
 
     /// Resolves once the server cuts off the requests still running, at
     /// the end of its grace period.
     pub(crate) fn cutting_off(&self) -> impl Future<Output = ()> + Send + 'static {
-        self.0.app.shutdown.cutting_off()
+        self.state.app.shutdown.cutting_off()
     }
 
     /// Whether this is a request's context.
     #[must_use]
     pub fn is_request(&self) -> bool {
-        self.0.request.is_some()
+        self.state.request.is_some()
     }
 
     pub(crate) fn routes(&self) -> &RouteTable {
-        &self.0.app.routes
+        &self.state.app.routes
     }
 
     pub(crate) fn set_console_definition(&self, definition: clap::Command) {
-        let _ = self.0.console_definition.set(definition);
+        let _ = self.state.console_definition.set(definition);
     }
 
     pub(crate) fn console_definition(&self) -> clap::Command {
         let mut definition = self
-            .0
+            .state
             .console_definition
             .get()
             .cloned()
-            .unwrap_or_else(|| self.0.app.commands.definition());
+            .unwrap_or_else(|| self.state.app.commands.definition());
         definition.build();
 
         definition
     }
 
     pub(crate) fn set_command_signals(&self, callbacks: crate::console::signals::Callbacks) {
-        let _ = self.0.command_signals.set(callbacks);
+        let _ = self.state.command_signals.set(callbacks);
     }
 
     pub(crate) fn command_signals(&self) -> Option<&crate::console::signals::Callbacks> {
-        self.0.command_signals.get()
+        self.state.command_signals.get()
     }
 
     pub(crate) fn clock(&self) -> &Clock {
-        &self.0.app.clock
+        &self.state.app.clock
     }
 
     pub(crate) fn config(&self) -> &Arc<Config> {
-        &self.0.app.config
+        &self.state.app.config
     }
 
     /// The application's views.
     pub(crate) fn views(&self) -> &Views {
-        &self.0.app.views
+        &self.state.app.views
     }
 
     /// Packages' assets.
     pub(crate) fn assets(&self) -> &crate::routing::assets::Assets {
-        &self.0.app.assets
+        &self.state.app.assets
     }
 
     /// Share data with every view rendered in this context.
@@ -308,18 +352,18 @@ impl Context {
         // Serialize before locking because serialization may share data itself...
         let value = serde_json::to_value(value);
 
-        let mut data = self.0.view_data.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut data = self.state.view_data.lock().unwrap_or_else(PoisonError::into_inner);
         Arc::make_mut(&mut data).insert_serialized(name.to_owned(), value);
     }
 
     /// The data shared with every view rendered in this context.
     pub(crate) fn view_data(&self) -> Arc<ViewData> {
-        Arc::clone(&self.0.view_data.lock().unwrap_or_else(PoisonError::into_inner))
+        Arc::clone(&self.state.view_data.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// The request's session, once it's started.
     pub(crate) fn session(&self) -> Option<Session> {
-        self.0
+        self.state
             .request
             .as_ref()?
             .session
@@ -330,7 +374,7 @@ impl Context {
 
     /// Remember the request's session, for helpers such as `csrf_token()`.
     pub(crate) fn set_session(&self, session: Session) {
-        if let Some(request) = &self.0.request {
+        if let Some(request) = &self.state.request {
             *request.session.lock().unwrap_or_else(PoisonError::into_inner) = Some(session);
         }
     }
@@ -338,15 +382,15 @@ impl Context {
     /// The scheme and host URLs start with: the request's, or else the
     /// application's URL, from `APP_URL`.
     pub(crate) fn root(&self) -> &str {
-        self.0
+        self.state
             .request
             .as_ref()
-            .map_or(&self.0.app.config.app.url, |request| &request.root)
+            .map_or(&self.state.app.config.app.url, |request| &request.root)
     }
 
     /// The request's previous page, from its `Referer`.
     pub(crate) fn referer(&self) -> Option<&str> {
-        self.0.request.as_ref()?.referer.as_deref()
+        self.state.request.as_ref()?.referer.as_deref()
     }
 
     /// The application's encrypter.
@@ -355,30 +399,30 @@ impl Context {
     ///
     /// Fails when the application has no valid key.
     pub(crate) fn encrypter(&self) -> Result<&Encrypter> {
-        Ok(self.0.app.encrypter.get()?)
+        Ok(self.state.app.encrypter.get()?)
     }
 
-    /// The application's services, once booted.
-    pub(crate) fn services(&self) -> Option<&Services> {
-        self.0.app.boot.get().map(AsRef::as_ref)
+    /// The application's services.
+    pub(crate) fn services(&self) -> &Services {
+        &self.state.app.services
     }
 
     pub(crate) fn memos(&self) -> &Memos {
-        &self.0.memos
+        &self.state.memos
     }
 
     pub(crate) fn cache_memos(&self) -> &crate::cache::Memos {
-        &self.0.cache_memos
+        &self.state.cache_memos
     }
 
     #[cfg(feature = "database")]
     pub(crate) fn database_routing(&self, id: u64) -> Arc<crate::db::routing::RoutingState> {
-        self.0.database_routing.get(id)
+        self.state.database_routing.get(id)
     }
 
     #[cfg(feature = "database")]
     pub(crate) fn without_database_transaction(mut self) -> Self {
-        self.1 = None;
+        self.transaction = None;
         self
     }
 }
@@ -389,13 +433,13 @@ impl Shared {
     pub(crate) fn empty() -> Arc<Self> {
         let config = Arc::new(Config::default());
 
-        Arc::new(Self {
+        Arc::new_cyclic(|shared| Self {
             commands: Commands::default(),
             routes: Arc::default(),
             encrypter: AppEncrypter::new(Err(crate::crypt::KeyError::Missing)),
+            services: Services::new(std::sync::Weak::clone(shared), Arc::clone(&config), Vec::new()),
             boot: Arc::new(Boot::new(
-                Arc::clone(&config),
-                Vec::new(),
+                std::sync::Weak::clone(shared),
                 crate::foundation::Providers::default(),
                 Vec::new(),
             )),

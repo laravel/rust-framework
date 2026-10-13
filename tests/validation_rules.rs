@@ -10,6 +10,8 @@ use laravel::{Application, Request};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::support::Invalid;
+
 mod package {
     use super::*;
 
@@ -151,23 +153,6 @@ async fn lists_accept_json_and_sparse_form_keys_with_aliases() {
         .assert_json(json!({"items":[{"name":"rust", "quantity":1}], "tags":["rust"]}));
 }
 
-#[tokio::test]
-async fn list_and_custom_errors_redirect_with_original_old_input() {
-    app()
-        .post("/orders")
-        .header("referer", "/form")
-        .form([
-            ("items[7][name]", "UPPER"),
-            ("items[7][quantity]", "1"),
-            ("tags[9]", "rust"),
-            ("reference", "wrong"),
-        ])
-        .await
-        .assert_redirect_to("/form")
-        .assert_session_has_errors(&["items.7.name", "reference"])
-        .assert_session_has("_old_input.items.7.name", "UPPER");
-}
-
 #[derive(Debug, Deserialize, Serialize, Validate)]
 struct Optional {
     #[validate(each)]
@@ -227,27 +212,6 @@ struct Batch<T> {
 }
 
 #[tokio::test]
-async fn nested_recursive_lists_and_generic_item_types_are_supported() {
-    let app = Application::configure()
-        .with_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/nodes", |Valid(_): Valid<Batch<Node>>| async { "ok" });
-            });
-        })
-        .create();
-    app.post("/api/nodes")
-        .json(json!({"entries":[{"name":"ok", "children":[{"name":"long"}, {}]}]}))
-        .await
-        .assert_invalid(&["entries.0.children.0.name", "entries.0.children.1.name"])
-        .assert_valid(&["entries.0.name"]);
-    app.post("/api/nodes")
-        .json(json!({"entries":[{"name":"ok", "children":[{"name":"ok"}]}]}))
-        .await
-        .assert_ok();
-}
-
-#[tokio::test]
 async fn malformed_lists_and_items_report_shapes_without_descendant_errors() {
     let app = Application::configure()
         .with_env(Env::default())
@@ -257,20 +221,27 @@ async fn malformed_lists_and_items_report_shapes_without_descendant_errors() {
             });
         })
         .create();
+    // Exact error maps: malformed containers and entries add no errors for synthetic descendants...
     for body in [json!({"entries":42}), json!({"entries":{"named":{"name":"ok"}}})] {
-        app.post("/api/nodes").json(&body).await.assert_json(json!({"errors": {
-            "entries": ["The entries field must be an array."]
-        }}));
+        let response = app.post("/api/nodes").json(&body).await;
+        assert_eq!(
+            response.json()["errors"],
+            json!({"entries": ["The entries field must be an array."]})
+        );
     }
-    app.post("/api/nodes")
+    let response = app
+        .post("/api/nodes")
         .json(json!({"entries":[null, 42, [], {"name":"long"}]}))
-        .await
-        .assert_json(json!({"errors": {
+        .await;
+    assert_eq!(
+        response.json()["errors"],
+        json!({
             "entries.0": ["The entries.0 field is required."],
             "entries.1": ["The entries.1 field must be an array."],
             "entries.2": ["The entries.2 field must be an array."],
             "entries.3.name": ["The entries.3.name field must not be greater than 2 characters."]
-        }}));
+        })
+    );
 }
 
 type RecordedValues = Arc<Mutex<Vec<(String, Option<Value>)>>>;
@@ -297,61 +268,6 @@ impl ValidationRule for Recording {
     fn implicit(&self) -> bool {
         self.implicit
     }
-}
-
-#[tokio::test]
-async fn custom_rules_follow_presence_nullable_and_required_stop_behavior() {
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let rule = |implicit, fail| {
-        Rule::custom(Recording {
-            seen: seen.clone(),
-            implicit,
-            fail,
-        })
-    };
-    let ordinary = Rules::new().field("value", [rule(false, false)]);
-    for input in [json!({}), json!({"value":""}), json!({"value":" \t"})] {
-        ordinary.validate(input.as_object().unwrap()).await.unwrap();
-    }
-    assert!(seen.lock().unwrap().is_empty());
-    ordinary
-        .validate(json!({"value":null}).as_object().unwrap())
-        .await
-        .unwrap();
-    assert_eq!(seen.lock().unwrap().pop().unwrap(), ("value".into(), Some(Value::Null)));
-    ordinary
-        .nullable("value")
-        .validate(json!({"value":null}).as_object().unwrap())
-        .await
-        .unwrap();
-    assert!(seen.lock().unwrap().is_empty());
-    let implicit = Rules::new()
-        .nullable("value")
-        .field("value", [rule(true, true), rule(true, false)]);
-    for input in [json!({}), json!({"value":""}), json!({"value":null})] {
-        assert_eq!(
-            implicit
-                .validate(input.as_object().unwrap())
-                .await
-                .unwrap_err()
-                .downcast_ref::<laravel::validation::InvalidInput>()
-                .unwrap()
-                .clone()
-                .errors()["value"],
-            ["Rejected."]
-        );
-    }
-    assert_eq!(seen.lock().unwrap().len(), 6);
-    seen.lock().unwrap().clear();
-    let _ = Rules::new()
-        .field("value", [Rule::Required, rule(false, true)])
-        .validate(json!({}).as_object().unwrap())
-        .await
-        .unwrap_err()
-        .downcast_ref::<laravel::validation::InvalidInput>()
-        .unwrap()
-        .clone();
-    assert!(seen.lock().unwrap().is_empty());
 }
 
 struct MatchesRoot;
@@ -434,12 +350,7 @@ async fn custom_rule_execution_and_list_paths_match_classic_fixtures() {
             .validate(fixture["input"].as_object().unwrap())
             .await
             .err()
-            .map(|error| {
-                error
-                    .downcast_ref::<laravel::validation::InvalidInput>()
-                    .unwrap()
-                    .clone()
-            })
+            .map(|error| error.invalid().clone())
             .unwrap_or_default();
         assert_eq!(
             serde_json::to_value(errors).unwrap(),

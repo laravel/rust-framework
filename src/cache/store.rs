@@ -1,9 +1,10 @@
 //! Where cached values are kept: the contract every cache driver implements.
 
 use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
+
+use futures_util::future::BoxFuture;
 
 use crate::error::{Error, Result};
 
@@ -376,8 +377,6 @@ pub(super) fn add_to_integer(key: &str, value: &str, by: i64) -> Result<i64> {
         .checked_add(by)
         .ok_or_else(|| Error::msg(500, format!("Incrementing the cached value of `{key}` overflows")))
 }
-
-type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// A [`Store`] behind a pointer, so stores can be chosen when the application runs.
 /// `Store`'s `async fn`s can't be called through `dyn`, so this boxes their futures.

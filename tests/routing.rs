@@ -2,7 +2,7 @@
 
 use laravel::config::Env;
 use laravel::crypt::{Cipher, Encrypter};
-use laravel::http::middleware::{BodyLimit, ValidateSignature};
+use laravel::http::middleware::{LimitBody, ValidateSignature};
 use laravel::http::{Json, Method, Middleware, Next, Response};
 use laravel::routing::{Params, Router};
 use laravel::testing::{MakesConsoleRequests, MakesHttpRequests};
@@ -195,6 +195,47 @@ async fn root_route_urls_match_url_to() {
     .await;
 }
 
+#[tokio::test]
+async fn redirects_to_the_root_route_match_their_assertions() {
+    let app = configure(|route| {
+        route.get("/", home);
+        route.post("/logout", || async { Redirect::route(home, ()) });
+        route.get("/first", || async { Redirect::route(home, [("page", 1)]) });
+    })
+    .create();
+    app.post("/logout").await.assert_redirect_to_route(home, ());
+    app.get("/first").await.assert_redirect_to_route(home, [("page", 1)]);
+}
+
+#[tokio::test]
+async fn redirect_routes_fill_in_absolute_destinations() {
+    let app = configure(|route| {
+        route.permanent_redirect("/blog/{*slug}", "https://blog.example.com/{*slug}");
+        route.redirect("/away", "https://example.org/{nothing}");
+    })
+    .create();
+    app.get("/blog/2026/hello%20world")
+        .await
+        .assert_status(301)
+        .assert_header("location", "https://blog.example.com/2026/hello%20world");
+    app.get("/away")
+        .await
+        .assert_redirect_to("https://example.org/{nothing}");
+}
+
+#[tokio::test]
+async fn the_most_specific_route_matches_whatever_the_order() {
+    let app = configure(|route| {
+        route.get("/users/{user}", || async { "show" });
+        route.get("/users/create", || async { "create" });
+        route.get("/{*path}", || async { "page" });
+    })
+    .create();
+    app.get("/users/create").await.assert_see("create");
+    app.get("/users/1").await.assert_see("show");
+    app.get("/about/team").await.assert_see("page");
+}
+
 #[derive(Deserialize)]
 struct TenantPage {
     account: String,
@@ -278,6 +319,29 @@ async fn optional_routes_generate_unambiguous_urls() {
             "http://example.com:8000/archive/2026/10"
         );
         assert!(laravel::url::route(archive, [("month", 10)]).is_err());
+        assert!(laravel::url::route(archive, (2026, 10, 1)).is_err());
+    })
+    .await;
+}
+
+async fn comment() {}
+
+#[tokio::test]
+async fn urls_given_more_parameters_than_the_route_has_fail() {
+    let app = configure(|route| {
+        route.get("/comments/{comment}", comment);
+        route.domain("{account}.example.com").group(|route| {
+            route.get("/posts/{page?}", page);
+        });
+    })
+    .create();
+    app.scope(async {
+        assert_eq!(
+            laravel::url::route(comment, (1, 2)).unwrap_err().to_string(),
+            "Unused parameter `2` for `integration::routing::comment` (/comments/{comment})"
+        );
+        assert!(laravel::url::route(page, ("acme", 2, 3)).is_err());
+        assert!(laravel::url::signed_route(comment, (1, 2)).is_err());
     })
     .await;
 }
@@ -376,7 +440,7 @@ async fn methods_and_limits_survive_domain_dispatch() {
                 .post("/tiny/{id?}", |request: Request| async move {
                     request.all().len().to_string()
                 })
-                .middleware(BodyLimit::bytes(10));
+                .middleware(LimitBody::bytes(10));
         });
         route.post("/users", || async { "generic POST" });
     })
@@ -463,6 +527,8 @@ fn malformed_patterns_and_optional_route_conflicts_fail_at_startup() {
         ("/posts/{id?}/edit", "only trailing"),
         ("/posts/post-{id?}", "whole trailing"),
         ("/posts/{*path?}", "whole trailing"),
+        ("/users/:id", "in braces"),
+        ("/files/*", "in braces"),
     ] {
         let error = configure(move |route| {
             route.get(uri, || async {});
@@ -471,6 +537,14 @@ fn malformed_patterns_and_optional_route_conflicts_fail_at_startup() {
         .unwrap_err();
         assert!(error.to_string().contains(message), "{error}");
     }
+    let error = configure(|route| {
+        route.prefix("/:locale").group(|route| {
+            route.fallback(|| async {});
+        });
+    })
+    .try_create()
+    .unwrap_err();
+    assert!(error.to_string().contains("in braces"), "{error}");
     let error = configure(|route| {
         route.get("/posts", || async {});
         route.get("/posts/{page?}", || async {});
@@ -666,6 +740,45 @@ async fn domain_parameters_preserve_supported_path_types_and_programmer_errors()
         .header("host", "acme.example.com")
         .await
         .assert_json(json!([["account", "acme"], ["id", "42"]]));
+}
+
+#[tokio::test]
+async fn params_that_dont_fit_the_route_are_server_errors() {
+    #[derive(Deserialize)]
+    struct Member {
+        member: u64,
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Strict {
+        #[expect(dead_code, reason = "only deserialized")]
+        account: String,
+    }
+    let member = |Params(params): Params<Member>| async move { params.member.to_string() };
+    let app = configure(move |route| {
+        route.get("/members/{id}", member);
+        route.domain("{account}.example.com").group(|route| {
+            route.get("/members/{id}", member);
+            route.get("/strict/{id}", |Params(_): Params<Strict>| async { "strict" });
+        });
+    })
+    .with_config(|config, _| config.app.debug = true)
+    .create();
+    app.get("/members/1")
+        .header("accept", "application/json")
+        .await
+        .assert_server_error()
+        .assert_json(json!({
+            "message": "The route's parameters don't fit the handler's `Params`: missing field `member`"
+        }));
+    app.get("/members/1")
+        .header("host", "acme.example.com")
+        .await
+        .assert_server_error();
+    app.get("/strict/1")
+        .header("host", "acme.example.com")
+        .await
+        .assert_server_error();
 }
 
 #[tokio::test]

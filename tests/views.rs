@@ -187,6 +187,47 @@ async fn fragments_render_one_block() {
 }
 
 #[tokio::test]
+async fn fragments_render_their_block_alone_with_the_templates_imports_and_variables() {
+    let root = root(
+        "fragment-state",
+        &[
+            LAYOUT,
+            (
+                "resources/views/components.html",
+                "{% macro badge(label) %}<b>{{ label }}</b>{% endmacro %}",
+            ),
+            (
+                "resources/views/orders.html",
+                concat!(
+                    r#"{% extends "layouts.app" %}{% import "components" as ui %}{% set heading = "Orders" %}"#,
+                    r#"{% block content %}<h1>{{ renders() }}</h1>{% block list %}{{ ui.badge(heading) }} {{ renders() }}{% endblock %}{% endblock %}"#,
+                ),
+            ),
+        ],
+    );
+    let renders = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let app = Application::configure()
+        .with_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
+        .with_views(move |views, _| {
+            views.minijinja(move |environment| {
+                let renders = std::sync::Arc::clone(&renders);
+                environment.add_function("renders", move || {
+                    renders.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+                });
+            });
+        })
+        .create();
+
+    let html = app
+        .scope(async { view("orders", ()).fragment("list").render().map(Html::into_string) })
+        .await
+        .unwrap();
+
+    // The rest of the page isn't rendered, so the block is the first thing that is...
+    assert_eq!(html, "<b>Orders</b> 1");
+}
+
+#[tokio::test]
 async fn applications_choose_between_a_fragment_and_the_whole_page() {
     let root = root("conditional-fragments", &[LAYOUT, INDEX, NAV]);
     let app = Application::configure()
@@ -736,6 +777,25 @@ async fn template_errors_name_the_file_and_line() {
 }
 
 #[tokio::test]
+async fn template_errors_keep_what_caused_them() {
+    let root = root(
+        "template-causes",
+        &[("resources/views/page.html", r#"{% include "notes" %}"#)],
+    );
+    // An editor saved the partial as Latin-1 rather than UTF-8...
+    std::fs::write(root.join("resources/views/notes.html"), b"Caf\xe9").unwrap();
+
+    let error = render(&root, view("page", ())).await.unwrap_err();
+
+    assert!(error.is::<laravel::view::TemplateError>(), "{error:?}");
+    assert!(error.to_string().contains("the view `notes` can't be read"), "{error}");
+    assert!(
+        error.chain().any(|cause| cause.to_string().contains("valid UTF-8")),
+        "{error:#}"
+    );
+}
+
+#[tokio::test]
 async fn the_debug_page_shows_the_templates_source() {
     let root = root(
         "debug-page",
@@ -1135,6 +1195,35 @@ async fn one_engine_serves_each_application_its_own_templates() {
 
     assert_eq!(render_in("shared-engine-a", "Hello from A").await, "Hello from A");
     assert_eq!(render_in("shared-engine-b", "Hello from B").await, "Hello from B");
+}
+
+#[tokio::test]
+async fn one_engine_finds_each_extensions_own_templates() {
+    let root = root(
+        "shared-engine-extensions",
+        &[
+            ("resources/views/page.html", r#"{% include "partials.name" %}"#),
+            ("resources/views/partials/name.html", "HTML"),
+            ("resources/views/note.jinja", r#"{% include "partials.name" %}"#),
+            ("resources/views/partials/name.jinja", "Jinja"),
+        ],
+    );
+    let engine = std::sync::Arc::new(laravel::view::MiniJinja::new());
+    let app = Application::configure()
+        .with_env(Env::from_iter([
+            ("APP_BASE_PATH", root.to_str().unwrap()),
+            ("APP_DEBUG", "false"),
+        ]))
+        .with_views(move |views, _| {
+            views
+                .engine("html", std::sync::Arc::clone(&engine))
+                .engine("jinja", engine);
+        })
+        .create();
+    let render = |name: &'static str| app.scope(async move { view(name, ()).render().map(Html::into_string) });
+
+    assert_eq!(render("page").await.unwrap(), "HTML");
+    assert_eq!(render("note").await.unwrap(), "Jinja");
 }
 
 const BUTTON: (&str, &str) = (

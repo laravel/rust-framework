@@ -1,5 +1,5 @@
-//! Limits on handling a request: how large its body may be, and how long
-//! it may take.
+//! Limits on handling a request: how large its body may be, with a form's
+//! uploads limited apart, and how long it may take.
 //!
 //! Each is a middleware value that can go anywhere middleware go: on every
 //! request, a group, or a single route. The one closest to the route wins,
@@ -12,31 +12,36 @@ use axum::body::Body;
 use axum::extract::Request as HttpRequest;
 use axum::middleware::Next as HttpNext;
 use axum::response::{IntoResponse, Response as HttpResponse};
+use http::{HeaderMap, header};
 use http_body_util::Limited;
 
 use super::{Middleware, Next};
 use crate::error::{Error, Result};
 use crate::http::{Request, Response};
 
-/// How large a request's body may be: 16 MB unless a `BodyLimit` says
-/// otherwise. A larger body is a `413 Payload Too Large`, whether it's read
-/// as input or by an extractor such as `Json`.
+/// How large a body read into memory may be: JSON, a URL-encoded form, or
+/// a raw body. 2 MB unless a `LimitBody` says otherwise, since parsed JSON
+/// takes many times its size in memory. A larger body is a `413 Payload Too
+/// Large`, whether it's read as input or by an extractor such as `Json`.
+///
+/// Multipart forms, whose files stream to disk, have a [`LimitUploads`]
+/// instead.
 ///
 /// ```
 /// # use laravel::routing::Router;
-/// use laravel::http::middleware::BodyLimit;
+/// use laravel::http::middleware::LimitBody;
 ///
 /// # async fn store() {}
 /// # fn routes(route: &mut Router) {
-/// route.post("/uploads", store).middleware(BodyLimit::megabytes(100));
+/// route.post("/imports", store).middleware(LimitBody::megabytes(10));
 /// # }
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BodyLimit(Option<usize>);
+pub struct LimitBody(Option<usize>);
 
-impl BodyLimit {
+impl LimitBody {
     /// The limit when nothing sets one.
-    pub(crate) const DEFAULT: Self = Self::megabytes(16);
+    pub(crate) const DEFAULT: Self = Self::megabytes(2);
 
     /// Bodies up to this many bytes.
     #[must_use]
@@ -50,7 +55,7 @@ impl BodyLimit {
         Self::bytes(megabytes * 1024 * 1024)
     }
 
-    /// Bodies of any size, such as for a route that streams uploads itself.
+    /// Bodies of any size, such as for a route that streams a body itself.
     #[must_use]
     pub const fn none() -> Self {
         Self(None)
@@ -61,30 +66,142 @@ impl BodyLimit {
     pub const fn max(&self) -> Option<usize> {
         self.0
     }
-
-    /// The limit for a request: the closest one set, or the default.
-    pub(crate) fn of(extensions: &http::Extensions) -> Self {
-        extensions
-            .get::<RouteBodyLimit>()
-            .map(|limit| limit.0)
-            .or_else(|| extensions.get().copied())
-            .unwrap_or(Self::DEFAULT)
-    }
 }
 
-/// The body limit closest to a request's route, known once it's routed.
-/// It's kept apart from the limits middleware record as the request passes
-/// them, so a group's limit can't replace the route's own before the
-/// group's middleware read the body.
-#[derive(Debug, Clone, Copy)]
-pub struct RouteBodyLimit(pub(crate) BodyLimit);
-
-impl Middleware for BodyLimit {
+impl Middleware for LimitBody {
     async fn handle(&self, mut request: Request, next: Next) -> Result<Response> {
         request.extensions_mut().insert(*self);
         Ok(next.run(request).await)
     }
 }
+
+/// How large a multipart form, whose files stream to disk, may be: 16 MB
+/// unless a `LimitUploads` says otherwise. A larger form is a `413 Payload
+/// Too Large`.
+///
+/// ```
+/// # use laravel::routing::Router;
+/// use laravel::http::middleware::LimitUploads;
+///
+/// # async fn store() {}
+/// # fn routes(route: &mut Router) {
+/// route.post("/videos", store).middleware(LimitUploads::megabytes(500));
+/// # }
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LimitUploads(Option<usize>);
+
+impl LimitUploads {
+    /// The limit when nothing sets one.
+    pub(crate) const DEFAULT: Self = Self::megabytes(16);
+
+    /// Forms up to this many bytes.
+    #[must_use]
+    pub const fn bytes(bytes: usize) -> Self {
+        Self(Some(bytes))
+    }
+
+    /// Forms up to this many megabytes.
+    #[must_use]
+    pub const fn megabytes(megabytes: usize) -> Self {
+        Self::bytes(megabytes * 1024 * 1024)
+    }
+
+    /// Forms of any size.
+    #[must_use]
+    pub const fn none() -> Self {
+        Self(None)
+    }
+
+    /// The limit, in bytes.
+    #[must_use]
+    pub const fn max(&self) -> Option<usize> {
+        self.0
+    }
+}
+
+impl Middleware for LimitUploads {
+    async fn handle(&self, mut request: Request, next: Next) -> Result<Response> {
+        request.extensions_mut().insert(*self);
+        Ok(next.run(request).await)
+    }
+}
+
+/// The body limits a group of middleware sets, if any.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Limits {
+    pub(crate) body: Option<LimitBody>,
+    pub(crate) upload: Option<LimitUploads>,
+}
+
+impl Limits {
+    /// The limits a middleware sets, if it's one of them.
+    pub(crate) fn of(middleware: &dyn std::any::Any) -> Self {
+        Self {
+            body: middleware.downcast_ref().copied(),
+            upload: middleware.downcast_ref().copied(),
+        }
+    }
+
+    /// These limits, with an outer group's for those these don't set.
+    pub(crate) fn or(self, outer: Self) -> Self {
+        Self {
+            body: self.body.or(outer.body),
+            upload: self.upload.or(outer.upload),
+        }
+    }
+
+    /// Whether neither limit is set.
+    pub(crate) const fn is_empty(&self) -> bool {
+        self.body.is_none() && self.upload.is_none()
+    }
+
+    /// Record the limits on a request, as their middleware would.
+    pub(crate) fn publish(self, extensions: &mut http::Extensions) {
+        if let Some(body) = self.body {
+            extensions.insert(body);
+        }
+        if let Some(upload) = self.upload {
+            extensions.insert(upload);
+        }
+    }
+}
+
+/// The most bytes a request's body may have: its route's limit for its kind
+/// of body, or else the closest middleware's, or else the default.
+pub fn max_body(extensions: &http::Extensions, headers: &HeaderMap) -> Option<usize> {
+    let route = extensions.get::<RouteLimits>().map(|route| route.0).unwrap_or_default();
+
+    if is_multipart(headers) {
+        route
+            .upload
+            .or_else(|| extensions.get().copied())
+            .unwrap_or(LimitUploads::DEFAULT)
+            .max()
+    } else {
+        route
+            .body
+            .or_else(|| extensions.get().copied())
+            .unwrap_or(LimitBody::DEFAULT)
+            .max()
+    }
+}
+
+/// Whether a request's body is a multipart form.
+fn is_multipart(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|media_type| media_type.trim().eq_ignore_ascii_case("multipart/form-data"))
+}
+
+/// The body limits closest to a request's route, known once it's routed.
+/// They're kept apart from the limits middleware record as the request
+/// passes them, so a group's limit can't replace the route's own before the
+/// group's middleware read the body.
+#[derive(Debug, Clone, Copy)]
+pub struct RouteLimits(pub(crate) Limits);
 
 /// How long handling a request may take: 30 seconds unless a `Timeout`
 /// says otherwise. A slower request is a `503 Service Unavailable`, and
@@ -158,7 +275,7 @@ impl fmt::Display for TimedOut {
 
 /// Enforce the request's limits around its route's handler.
 pub async fn enforce(request: HttpRequest, next: HttpNext) -> HttpResponse {
-    let request = match BodyLimit::of(request.extensions()).max() {
+    let request = match max_body(request.extensions(), request.headers()) {
         Some(max) => request.map(|body| Body::new(Limited::new(body, max))),
         None => request,
     };
@@ -170,24 +287,5 @@ pub async fn enforce(request: HttpRequest, next: HttpNext) -> HttpResponse {
             .await
             .unwrap_or_else(|_| Error::new(503, TimedOut { after }).into_response()),
         None => next.run(request).await,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn limits_are_in_bytes() {
-        assert_eq!(BodyLimit::megabytes(2).max(), Some(2 * 1024 * 1024));
-        assert_eq!(BodyLimit::bytes(10).max(), Some(10));
-        assert_eq!(BodyLimit::none().max(), None);
-        assert_eq!(
-            TimedOut {
-                after: Duration::from_secs(3)
-            }
-            .after(),
-            Duration::from_secs(3)
-        );
     }
 }

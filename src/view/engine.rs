@@ -10,6 +10,7 @@ use serde_json::{Map, Value};
 use super::{Html, ViewFile, ViewFinder};
 use crate::config::Config;
 use crate::error::Result;
+use crate::session::Session;
 
 /// Renders the templates with one file extension, such as `MiniJinja`'s
 /// `.html`.
@@ -49,7 +50,8 @@ use crate::error::Result;
 /// shows the file and line. Engines should offer templates Laravel Omega's helpers,
 /// in their own syntax: [`vite`](super::vite), [`js`](super::js),
 /// [`url::to`](crate::url::to), [`url::vendor_asset`](crate::url::vendor_asset), [`session::csrf_token`](crate::session::csrf_token),
-/// [`csrf_field`](crate::session::csrf_field), and the session's values.
+/// [`csrf_field`](crate::session::csrf_field), and the session's values,
+/// from [`Template::session`].
 pub trait Engine: Send + Sync + 'static {
     /// Render the template, or only its [block](Template::block), if one is
     /// asked for. An engine without blocks should fail when one is.
@@ -69,17 +71,16 @@ impl<E: Engine + ?Sized> Engine for Arc<E> {
 
 /// A view for an [`Engine`] to render: its file, its data, and the
 /// application's views.
-#[derive(Debug)]
 pub struct Template<'a> {
     pub(super) name: &'a str,
     pub(super) file: &'a ViewFile,
-    pub(super) extension: &'a str,
     pub(super) shared: &'a Arc<Map<String, Value>>,
     pub(super) request: &'a Map<String, Value>,
     pub(super) data: &'a Map<String, Value>,
     pub(super) markup: &'a [(String, Html)],
     pub(super) block: Option<&'a str>,
     pub(super) finder: &'a Arc<ViewFinder>,
+    pub(super) session: Option<&'a Session>,
     pub(super) config: &'a Config,
     /// The application's and its packages' configuration of `MiniJinja`.
     #[cfg(feature = "minijinja")]
@@ -112,8 +113,8 @@ impl Template<'_> {
 
     /// The extension the file was found by, which chose this engine.
     #[must_use]
-    pub const fn extension(&self) -> &str {
-        self.extension
+    pub fn extension(&self) -> &str {
+        &self.file.extension
     }
 
     /// The view's data, with the data shared with every view merged under
@@ -169,6 +170,14 @@ impl Template<'_> {
         self.finder
     }
 
+    /// The request's session, for templates' helpers such as `session(..)`:
+    /// `None` outside of routes that start one, such as those of the `web`
+    /// group.
+    #[must_use]
+    pub const fn session(&self) -> Option<&Session> {
+        self.session
+    }
+
     /// Whether the application is in debug mode, when templates should be
     /// read again on every render.
     #[must_use]
@@ -180,6 +189,18 @@ impl Template<'_> {
     #[must_use]
     pub const fn config(&self) -> &Config {
         self.config
+    }
+}
+
+/// The template, without its data, session and configuration, which may
+/// hold secrets.
+impl fmt::Debug for Template<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Template")
+            .field("name", &self.name)
+            .field("file", &self.file)
+            .field("block", &self.block)
+            .finish_non_exhaustive()
     }
 }
 
@@ -204,6 +225,7 @@ pub struct TemplateError {
     message: String,
     path: PathBuf,
     line: Option<usize>,
+    contents: Option<Cow<'static, str>>,
     source: Option<Box<dyn std::error::Error + Send + Sync>>,
 }
 
@@ -214,6 +236,7 @@ impl TemplateError {
             message: message.into(),
             path: path.into(),
             line: None,
+            contents: None,
             source: None,
         }
     }
@@ -222,6 +245,16 @@ impl TemplateError {
     #[must_use]
     pub const fn line(mut self, line: usize) -> Self {
         self.line = Some(line);
+        self
+    }
+
+    /// The template's source, as [`Template::source`] or
+    /// [`ViewFile::contents`] read it, for the debug page to show around the
+    /// line. Without it, the page reads the template's path, which an
+    /// embedded view may not have on disk.
+    #[must_use]
+    pub fn contents(mut self, contents: impl Into<Cow<'static, str>>) -> Self {
+        self.contents = Some(contents.into());
         self
     }
 
@@ -248,6 +281,11 @@ impl TemplateError {
     #[must_use]
     pub const fn line_number(&self) -> Option<usize> {
         self.line
+    }
+
+    /// The template's source, if the engine gave it.
+    pub(crate) fn file_contents(&self) -> Option<&str> {
+        self.contents.as_deref()
     }
 }
 

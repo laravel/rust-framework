@@ -15,6 +15,10 @@ async fn unsubscribe(request: Request) -> String {
     format!("Unsubscribed {}", request.route("user").unwrap_or_default())
 }
 
+async fn home() -> &'static str {
+    "Home"
+}
+
 async fn check(request: Request) -> &'static str {
     if request.has_valid_signature() {
         "valid"
@@ -46,6 +50,7 @@ fn app_with_key(key: Option<String>) -> Application {
                     .get("/unsubscribe/{user}", unsubscribe)
                     .middleware(ValidateSignature::new().ignore(["utm_source"]));
                 route.get("/check", check);
+                route.get("/", home).middleware(ValidateSignature::new());
             });
         })
         .create()
@@ -66,6 +71,18 @@ async fn signed_urls_open_their_route() {
 
     assert!(url.starts_with("http://localhost/unsubscribe/1?signature="), "{url}");
     app.get(path(&url)).await.assert_ok().assert_see("Unsubscribed 1");
+}
+
+#[tokio::test]
+async fn signed_urls_to_the_root_route_are_shaped_like_its_url() {
+    let app = app();
+    let (url, signed) = app
+        .scope(async { (laravel::url::route(home, ()), laravel::url::signed_route(home, ())) })
+        .await;
+    let signed = signed.unwrap();
+
+    assert!(signed.starts_with(&format!("{}?signature=", url.unwrap())), "{signed}");
+    app.get(&format!("/{}", path(&signed))).await.assert_ok();
 }
 
 #[tokio::test]

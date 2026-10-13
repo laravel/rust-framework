@@ -194,13 +194,11 @@ impl ScriptedSignals {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = signals.into_iter().map(Signal::canonical).collect();
     }
 
-    #[track_caller]
-    pub(crate) fn assert_used(&self) {
+    /// Describe scripted signals the command never trapped.
+    pub(crate) fn unmet(&self) -> Option<String> {
         let remaining = self.0.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        assert!(
-            remaining.is_empty(),
-            "The command did not trap these scripted signals: {remaining:?}"
-        );
+
+        (!remaining.is_empty()).then(|| format!("The command did not trap these scripted signals: {remaining:?}"))
     }
 
     fn front(&self) -> Option<Signal> {

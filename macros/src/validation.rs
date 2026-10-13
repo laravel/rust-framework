@@ -1,6 +1,8 @@
-use proc_macro2::TokenStream;
+use proc_macro2::{Span, TokenStream};
 use quote::quote;
 use syn::ext::IdentExt;
+use syn::parse::{Parse, ParseStream};
+use syn::spanned::Spanned;
 use syn::{Attribute, Data, DeriveInput, Expr, Fields, LitInt, LitStr, Token, Type};
 
 #[derive(Default)]
@@ -36,9 +38,9 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
         for attr in field.attrs.iter().filter(|attr| attr.path().is_ident("validate")) {
             if matches!(&attr.meta, syn::Meta::Path(_)) {
                 let entry = if list_item(ty).is_some() {
-                    Entry::Each(None)
+                    Entry::Each(attr.path().span(), None)
                 } else {
-                    Entry::Nested
+                    Entry::Nested(attr.path().span())
                 };
                 parsed.extend([entry])?;
             } else {
@@ -136,243 +138,168 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
 
 enum Entry {
     Builtin(syn::Ident, TokenStream, bool),
-    Nested,
+    Nested(Span),
     Custom(Expr),
-    Each(Option<Vec<Entry>>),
+    Each(Span, Option<Vec<Entry>>),
     Label(LitStr),
     Messages(Vec<MessageEntry>),
 }
 
-impl syn::parse::Parse for Entry {
-    fn parse(input: syn::parse::ParseStream<'_>) -> syn::Result<Self> {
+impl Parse for Entry {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         let lookahead = input.fork();
-        if let Ok(ident) = lookahead.call(syn::Ident::parse_any) {
-            if !lookahead.peek(Token![::])
-                && let Some((variant, kind, implicit)) = builtin(&ident.to_string())
-            {
-                let ident = input.call(syn::Ident::parse_any)?;
+        if let Ok(ident) = lookahead.call(syn::Ident::parse_any)
+            && !lookahead.peek(Token![::])
+        {
+            let name = ident.to_string();
+            if let Some((variant, kind, implicit)) = builtin(&name) {
+                input.call(syn::Ident::parse_any)?;
                 let variant = syn::Ident::new(variant, ident.span());
-                let tokens = match kind {
-                    Arguments::Bare => quote!(::laravel::validation::Rule::#variant),
-                    Arguments::Uuid => {
-                        if input.peek(Token![=]) {
-                            let _: Token![=] = input.parse()?;
-                            let version: LitInt = input.parse()?;
-                            let version: u8 = version.base10_parse()?;
-                            if version > 8 {
-                                return Err(syn::Error::new(ident.span(), "expected UUID version 0 through 8"));
-                            }
-                            quote!(::laravel::validation::Rule::uuid(#version))
-                        } else {
-                            quote!(::laravel::validation::Rule::#variant)
-                        }
-                    }
-                    Arguments::Pattern => {
-                        let _: Token![=] = input.parse()?;
-                        let pattern: LitStr = input.parse()?;
-                        regex::Regex::new(&pattern.value())
-                            .map_err(|error| syn::Error::new_spanned(&pattern, error.to_string()))?;
-                        let constructor = syn::Ident::new(&ident.to_string(), ident.span());
-                        quote!({
-                            static RULE: ::std::sync::LazyLock<::laravel::validation::Rule> =
-                                ::std::sync::LazyLock::new(|| {
-                                    ::laravel::validation::Rule::#constructor(#pattern)
-                                        .expect("validation pattern checked at compile time")
-                                });
-                            RULE.clone()
-                        })
-                    }
-                    Arguments::DateFormats => {
-                        let content;
-                        syn::parenthesized!(content in input);
-                        let formats = content.parse_terminated(|input| input.parse::<LitStr>(), Token![,])?;
-                        if formats.is_empty() {
-                            return Err(content.error("expected at least one date format"));
-                        }
-                        for format in &formats {
-                            check_date_format(format)?;
-                        }
-                        let formats: Vec<_> = formats.iter().collect();
-                        quote!(::laravel::validation::Rule::DateFormat(vec![#(#formats.into()),*]))
-                    }
-                    Arguments::Schemes => {
-                        if input.peek(syn::token::Paren) {
-                            let content;
-                            syn::parenthesized!(content in input);
-                            let schemes = content.parse_terminated(|input| input.parse::<LitStr>(), Token![,])?;
-                            if schemes.is_empty() {
-                                return Err(content.error("expected at least one URL scheme"));
-                            }
-                            for scheme in &schemes {
-                                let value = scheme.value();
-                                if !value.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
-                                    || !value.bytes().all(|b| b.is_ascii_alphanumeric() || b"+.-".contains(&b))
-                                {
-                                    return Err(syn::Error::new_spanned(
-                                        scheme,
-                                        "expected a scheme such as https, without ://",
-                                    ));
-                                }
-                            }
-                            let schemes: Vec<_> = schemes.iter().collect();
-                            quote!(::laravel::validation::Rule::url([#(#schemes),*]))
-                        } else {
-                            quote!(::laravel::validation::Rule::#variant)
-                        }
-                    }
-                    Arguments::Number => {
-                        let _: Token![=] = input.parse()?;
-                        let value = numeric_literal(input)?;
-                        quote!(::laravel::validation::Rule::#variant((#value).into()))
-                    }
-                    Arguments::Bounds => {
-                        let content;
-                        syn::parenthesized!(content in input);
-                        let min = numeric_literal(&content)?;
-                        let _: Token![,] = content.parse()?;
-                        let max = numeric_literal(&content)?;
-                        if content.peek(Token![,]) {
-                            let _: Token![,] = content.parse()?;
-                        }
-                        if !content.is_empty() {
-                            return Err(content.error("expected two numeric bounds"));
-                        }
-                        quote!(::laravel::validation::Rule::between(#min, #max))
-                    }
-                    Arguments::Count => {
-                        let _: Token![=] = input.parse()?;
-                        let count: LitInt = input.parse()?;
-                        let count: usize = count.base10_parse()?;
-                        quote!(::laravel::validation::Rule::#variant(#count))
-                    }
-                    Arguments::Range => {
-                        let content;
-                        syn::parenthesized!(content in input);
-                        let min: LitInt = content.parse()?;
-                        let _: Token![,] = content.parse()?;
-                        let max: LitInt = content.parse()?;
-                        let min: usize = min.base10_parse()?;
-                        let max: usize = max.base10_parse()?;
-                        if content.peek(Token![,]) {
-                            let _: Token![,] = content.parse()?;
-                        }
-                        if !content.is_empty() || min > max {
-                            return Err(content.error("expected inclusive digit bounds with min <= max"));
-                        }
-                        quote!(::laravel::validation::Rule::#variant(#min, #max))
-                    }
-                    Arguments::Places => {
-                        let content;
-                        syn::parenthesized!(content in input);
-                        let counts = content.parse_terminated(|input| input.parse::<LitInt>(), Token![,])?;
-                        if !(1..=2).contains(&counts.len()) {
-                            return Err(content.error("expected one decimal count or two inclusive bounds"));
-                        }
-                        let min: usize = counts[0].base10_parse()?;
-                        if counts.len() == 1 {
-                            quote!(::laravel::validation::Rule::decimal(#min))
-                        } else {
-                            let max: usize = counts[1].base10_parse()?;
-                            if min > max {
-                                return Err(content.error("expected inclusive decimal bounds with min <= max"));
-                            }
-                            quote!(::laravel::validation::Rule::decimal_between(#min, #max))
-                        }
-                    }
-                    Arguments::Values => {
-                        let content;
-                        syn::parenthesized!(content in input);
-                        let values = content.parse_terminated(|input| input.parse::<Expr>(), Token![,])?;
-                        if values.is_empty() {
-                            return Err(content.error("expected at least one value"));
-                        }
-                        let values: Vec<_> = values.iter().collect();
-                        quote!(::laravel::validation::Rule::#variant(vec![#((#values).into()),*]))
-                    }
-                    Arguments::References | Arguments::Choices | Arguments::Reference => {
-                        let content;
-                        syn::parenthesized!(content in input);
-                        let values = content.parse_terminated(|input| input.parse::<LitStr>(), Token![,])?;
-                        if values.is_empty() {
-                            return Err(content.error("expected at least one value"));
-                        }
-                        if matches!(kind, Arguments::Reference) && values.len() != 1 {
-                            return Err(content.error("expected one field reference"));
-                        }
-                        if !matches!(kind, Arguments::Choices) {
-                            for value in &values {
-                                check_reference(value)?;
-                            }
-                        }
-                        let values: Vec<_> = values.iter().collect();
-                        if matches!(kind, Arguments::Reference) {
-                            let value = values[0];
-                            quote!(::laravel::validation::Rule::#variant(#value.into()))
-                        } else {
-                            quote!(::laravel::validation::Rule::#variant(vec![#(#values.into()),*]))
-                        }
-                    }
-                    Arguments::Conditional => {
-                        let content;
-                        syn::parenthesized!(content in input);
-                        let other: LitStr = content.parse()?;
-                        check_reference(&other)?;
-                        let _: Token![,] = content.parse()?;
-                        let value: Expr = content.parse()?;
-                        if content.peek(Token![,]) {
-                            let _: Token![,] = content.parse()?;
-                        }
-                        if !content.is_empty() {
-                            return Err(content.error("expected one comparison value"));
-                        }
-                        quote!(::laravel::validation::Rule::#variant { field: #other.into(), value: (#value).into() })
-                    }
-                };
+                let tokens = kind.parse(&ident, &variant, input)?;
                 return Ok(Self::Builtin(ident, tokens, implicit));
             }
-            let bare = lookahead.is_empty() || lookahead.peek(Token![,]);
-            match ident.to_string().as_str() {
-                "nested" if bare => {
-                    let _: syn::Ident = input.parse()?;
-                    return Ok(Self::Nested);
-                }
-                "label" if lookahead.peek(Token![=]) => {
-                    let _: syn::Ident = input.parse()?;
-                    let _: Token![=] = input.parse()?;
-                    return Ok(Self::Label(input.parse()?));
-                }
-                "messages" if lookahead.peek(syn::token::Paren) => {
-                    let _: syn::Ident = input.parse()?;
-                    let content;
-                    syn::parenthesized!(content in input);
-                    let messages = content.parse_terminated(MessageEntry::parse, Token![,])?;
-                    return Ok(Self::Messages(messages.into_iter().collect()));
-                }
-                "each" if bare || lookahead.peek(syn::token::Paren) => {
-                    let _: syn::Ident = input.parse()?;
-                    if bare {
-                        return Ok(Self::Each(None));
-                    }
-                    let content;
-                    syn::parenthesized!(content in input);
-                    let entries = content.parse_terminated(Entry::parse, Token![,])?;
-                    return Ok(Self::Each(Some(entries.into_iter().collect())));
-                }
-                _ => {}
+            if let Some(entry) = Self::parse_setting(&ident, input)? {
+                return Ok(entry);
+            }
+            // A call such as `unique("users")` may be an application's own rule constructor...
+            if let Some(alternative) = rule_alternative(&name)
+                && (name == "in" || !lookahead.peek(syn::token::Paren))
+            {
+                return Err(syn::Error::new(
+                    ident.span(),
+                    format!("unknown validation rule `{name}`; {alternative}"),
+                ));
             }
         }
         let expression: Expr = input.parse()?;
-        if matches!(expression, Expr::Assign(_)) {
-            return Err(syn::Error::new_spanned(
-                expression,
-                "custom rules must be Rust expressions, such as Slug::new()",
-            ));
+        if let Some(name) = unknown_rule_name(&expression) {
+            return Err(unknown_rule(name));
+        }
+        if let Expr::Assign(assign) = &expression {
+            return Err(match unknown_rule_name(&assign.left) {
+                Some(name) => unknown_rule(name),
+                None => {
+                    syn::Error::new_spanned(expression, "custom rules must be Rust expressions, such as Slug::new()")
+                }
+            });
         }
         Ok(Self::Custom(expression))
     }
 }
 
-fn numeric_literal(input: syn::parse::ParseStream<'_>) -> syn::Result<Expr> {
+impl Entry {
+    // Settings shape the field's rules and messages rather than adding a rule...
+    fn parse_setting(ident: &syn::Ident, input: ParseStream<'_>) -> syn::Result<Option<Self>> {
+        let usage = |message: &str| syn::Error::new(ident.span(), message);
+        let bare = |input: ParseStream<'_>| input.is_empty() || input.peek(Token![,]);
+        let entry = match ident.to_string().as_str() {
+            "nested" => {
+                input.call(syn::Ident::parse_any)?;
+                if !bare(input) {
+                    return Err(usage("`nested` takes no arguments"));
+                }
+                Self::Nested(ident.span())
+            }
+            "each" => {
+                input.call(syn::Ident::parse_any)?;
+                if bare(input) {
+                    return Ok(Some(Self::Each(ident.span(), None)));
+                }
+                if !input.peek(syn::token::Paren) {
+                    return Err(usage("expected `each` or `each(rule, ...)`"));
+                }
+                let content;
+                syn::parenthesized!(content in input);
+                let entries = content.parse_terminated(Entry::parse, Token![,])?;
+                Self::Each(ident.span(), Some(entries.into_iter().collect()))
+            }
+            "label" => {
+                input.call(syn::Ident::parse_any)?;
+                let expected = "expected `label = \"...\"`";
+                input.parse::<Token![=]>().map_err(|_| usage(expected))?;
+                Self::Label(
+                    input
+                        .parse()
+                        .map_err(|error: syn::Error| syn::Error::new(error.span(), expected))?,
+                )
+            }
+            "messages" => {
+                input.call(syn::Ident::parse_any)?;
+                if !input.peek(syn::token::Paren) {
+                    return Err(usage("expected `messages(rule = \"...\", ...)`"));
+                }
+                let content;
+                syn::parenthesized!(content in input);
+                let messages = content.parse_terminated(MessageEntry::parse, Token![,])?;
+                Self::Messages(messages.into_iter().collect())
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(entry))
+    }
+}
+
+// A lowercase single name is a misspelled or missing built-in rule, never a custom rule type...
+fn unknown_rule_name(expression: &Expr) -> Option<&syn::Ident> {
+    let Expr::Path(path) = expression else {
+        return None;
+    };
+    let ident = path.path.get_ident()?;
+    (path.qself.is_none() && ident.to_string().starts_with(|c: char| c.is_ascii_lowercase())).then_some(ident)
+}
+
+fn unknown_rule(ident: &syn::Ident) -> syn::Error {
+    let name = ident.to_string();
+    let help = match closest(&name, BUILTINS.iter().map(|(name, ..)| *name).chain(SETTINGS)) {
+        Some(candidate) => format!("did you mean `{candidate}`?"),
+        None => "custom rules are types or expressions, such as `Slug` or `Slug::new()`".to_owned(),
+    };
+    syn::Error::new(ident.span(), format!("unknown validation rule `{name}`; {help}"))
+}
+
+// Rule names that Omega spells differently point to the attribute or field type to use instead...
+fn rule_alternative(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "min" => "use `min_length`, `min_items` or `min_value`",
+        "max" => "use `max_length`, `max_items` or `max_value`",
+        "in" => "use `one_of`",
+        "not_in" => "use `not_one_of`",
+        "nullable" => "declare the field as `Option<T>`",
+        "integer" | "numeric" => "declare the field with a numeric type, such as `u32` or `f64`",
+        "boolean" => "declare the field as `bool`",
+        "array" => "declare the field as a `Vec` or map",
+        "unique" | "exists" => "check the database in a custom `ValidationRule`",
+        _ => return None,
+    })
+}
+
+fn closest<'a>(name: &str, candidates: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    candidates
+        .map(|candidate| (distance(name, candidate), candidate))
+        .filter(|(distance, candidate)| *distance <= (candidate.len() / 3).max(1))
+        .min_by_key(|(distance, _)| *distance)
+        .map(|(_, candidate)| candidate)
+}
+
+// Optimal string alignment distance, so a transposed pair counts as one typo...
+fn distance(left: &str, right: &str) -> usize {
+    let (left, right): (Vec<char>, Vec<char>) = (left.chars().collect(), right.chars().collect());
+    let mut rows = vec![(0..=right.len()).collect::<Vec<_>>()];
+    for i in 1..=left.len() {
+        let mut row = vec![i; right.len() + 1];
+        for j in 1..=right.len() {
+            let substitution = rows[i - 1][j - 1] + usize::from(left[i - 1] != right[j - 1]);
+            row[j] = substitution.min(rows[i - 1][j] + 1).min(row[j - 1] + 1);
+            if i > 1 && j > 1 && left[i - 1] == right[j - 2] && left[i - 2] == right[j - 1] {
+                row[j] = row[j].min(rows[i - 2][j - 2] + 1);
+            }
+        }
+        rows.push(row);
+    }
+    rows[left.len()][right.len()]
+}
+
+fn numeric_literal(input: ParseStream<'_>) -> syn::Result<Expr> {
     let expression: Expr = input.parse()?;
     let value = match &expression {
         Expr::Unary(unary) if matches!(unary.op, syn::UnOp::Neg(_)) => unary.expr.as_ref(),
@@ -415,136 +342,331 @@ enum Arguments {
     Places,
 }
 
-fn builtin(name: &str) -> Option<(&'static str, Arguments, bool)> {
-    use Arguments::*;
-    Some(match name {
-        "bail" => ("Bail", Bare, false),
-        "required" => ("Required", Bare, true),
-        "string" => ("String", Bare, false),
-        "min_value" => ("MinValue", Number, false),
-        "max_value" => ("MaxValue", Number, false),
-        "between" => ("Between", Bounds, false),
-        "decimal" => ("Decimal", Places, false),
-        "multiple_of" => ("MultipleOf", Number, false),
-        "gt" => ("Gt", Reference, false),
-        "gte" => ("Gte", Reference, false),
-        "lt" => ("Lt", Reference, false),
-        "lte" => ("Lte", Reference, false),
-        "date" => ("Date", Bare, false),
-        "datetime" => ("DateTime", Bare, false),
-        "timezone" => ("Timezone", Bare, false),
-        "date_equals" => ("DateEquals", Reference, false),
-        "date_format" => ("DateFormat", DateFormats, false),
-        "after" => ("After", Reference, false),
-        "after_or_equal" => ("AfterOrEqual", Reference, false),
-        "before" => ("Before", Reference, false),
-        "before_or_equal" => ("BeforeOrEqual", Reference, false),
-        "max_length" => ("MaxLength", Count, false),
-        "min_items" => ("MinItems", Count, false),
-        "max_items" => ("MaxItems", Count, false),
-        "list" => ("List", Bare, false),
-        "allowed_keys" => ("AllowedKeys", Choices, false),
-        "required_keys" => ("RequiredKeys", Choices, false),
-        "contains" => ("Contains", Values, false),
-        "doesnt_contain" => ("DoesntContain", Values, false),
-        "distinct" => ("Distinct", Bare, false),
-        "confirmed" => ("Confirmed", Bare, false),
-        "required_if" => ("RequiredIf", Conditional, true),
-        "prohibited_if" => ("ProhibitedIf", Conditional, false),
-        "required_with" => ("RequiredWith", References, true),
-        "filled" => ("Filled", Bare, true),
-        "present" => ("Present", Bare, true),
-        "missing" => ("Missing", Bare, true),
-        "prohibited" => ("Prohibited", Bare, false),
-        "accepted" => ("Accepted", Bare, true),
-        "declined" => ("Declined", Bare, true),
-        "ascii" => ("Ascii", Bare, false),
-        "alpha" => ("Alpha", Bare, false),
-        "alpha_dash" => ("AlphaDash", Bare, false),
-        "alpha_num" => ("AlphaNum", Bare, false),
-        "lowercase" => ("Lowercase", Bare, false),
-        "uppercase" => ("Uppercase", Bare, false),
-        "email" => ("Email", Bare, false),
-        "url" => ("Url", Schemes, false),
-        "hex_color" => ("HexColor", Bare, false),
-        "ip" => ("Ip", Bare, false),
-        "ipv4" => ("Ipv4", Bare, false),
-        "ipv6" => ("Ipv6", Bare, false),
-        "mac_address" => ("MacAddress", Bare, false),
-        "json" => ("Json", Bare, false),
-        "uuid" => ("Uuid", Uuid, false),
-        "ulid" => ("Ulid", Bare, false),
-        "regex" => ("Regex", Pattern, false),
-        "not_regex" => ("NotRegex", Pattern, false),
-        "base64" => ("Base64", Bare, false),
-        "min_length" => ("MinLength", Count, false),
-        "digits" => ("Digits", Count, false),
-        "min_digits" => ("MinDigits", Count, false),
-        "max_digits" => ("MaxDigits", Count, false),
-        "accepted_if" => ("AcceptedIf", Conditional, true),
-        "declined_if" => ("DeclinedIf", Conditional, true),
-        "present_if" => ("PresentIf", Conditional, true),
-        "present_unless" => ("PresentUnless", Conditional, true),
-        "missing_if" => ("MissingIf", Conditional, true),
-        "missing_unless" => ("MissingUnless", Conditional, true),
-        "required_unless" => ("RequiredUnless", Conditional, true),
-        "prohibited_unless" => ("ProhibitedUnless", Conditional, false),
-        "required_if_accepted" => ("RequiredIfAccepted", Reference, true),
-        "required_if_declined" => ("RequiredIfDeclined", Reference, true),
-        "prohibited_if_accepted" => ("ProhibitedIfAccepted", Reference, false),
-        "prohibited_if_declined" => ("ProhibitedIfDeclined", Reference, false),
-        "same" => ("Same", Reference, false),
-        "different" => ("Different", Reference, false),
-        "required_with_all" => ("RequiredWithAll", References, true),
-        "required_without" => ("RequiredWithout", References, true),
-        "required_without_all" => ("RequiredWithoutAll", References, true),
-        "present_with" => ("PresentWith", References, true),
-        "present_with_all" => ("PresentWithAll", References, true),
-        "missing_with" => ("MissingWith", References, true),
-        "missing_with_all" => ("MissingWithAll", References, true),
-        "prohibits" => ("Prohibits", References, false),
-        "starts_with" => ("StartsWith", Choices, false),
-        "ends_with" => ("EndsWith", Choices, false),
-        "doesnt_start_with" => ("DoesntStartWith", Choices, false),
-        "doesnt_end_with" => ("DoesntEndWith", Choices, false),
-        "one_of" => ("OneOf", Choices, false),
-        "not_one_of" => ("NotOneOf", Choices, false),
-        "digits_between" => ("DigitsBetween", Range, false),
-        _ => return None,
-    })
+impl Arguments {
+    fn usage(self, name: &str) -> String {
+        match self {
+            Self::Bare => format!("`{name}` takes no arguments"),
+            Self::Uuid => format!("expected `{name}` or `{name} = 7`"),
+            Self::Pattern => format!("expected `{name} = r\"...\"`"),
+            Self::DateFormats => format!("expected `{name}(\"%Y-%m-%d\", ...)`"),
+            Self::Count | Self::Number => format!("expected `{name} = 10`"),
+            Self::Range => format!("expected `{name}(2, 4)`"),
+            Self::Conditional => format!("expected `{name}(\"other_field\", value)`"),
+            Self::Reference => format!("expected `{name}(\"other_field\")`"),
+            Self::References => format!("expected `{name}(\"other_field\", ...)`"),
+            Self::Choices => format!("expected `{name}(\"value\", ...)`"),
+            Self::Values => format!("expected `{name}(value, ...)`"),
+            Self::Schemes => format!("expected `{name}` or `{name}(\"https\", ...)`"),
+            Self::Bounds => format!("expected `{name}(1, 10)`"),
+            Self::Places => format!("expected `{name}(2)` or `{name}(2, 4)`"),
+        }
+    }
+
+    fn parse(self, ident: &syn::Ident, variant: &syn::Ident, input: ParseStream<'_>) -> syn::Result<TokenStream> {
+        let rule = quote!(::laravel::validation::Rule);
+        let usage = |span| syn::Error::new(span, self.usage(&ident.to_string()));
+        let fix = |error: syn::Error| usage(error.span());
+        let assigned = input.peek(Token![=]);
+        let listed = input.peek(syn::token::Paren);
+        let span = input
+            .cursor()
+            .group(proc_macro2::Delimiter::Parenthesis)
+            .map_or_else(|| input.span(), |(_, group, _)| group.join());
+        if !assigned && !listed && matches!(self, Self::Bare | Self::Uuid | Self::Schemes) {
+            return Ok(quote!(#rule::#variant));
+        }
+        if matches!(self, Self::Bare) {
+            return Err(usage(span));
+        }
+        let expects_assignment = matches!(self, Self::Uuid | Self::Pattern | Self::Count | Self::Number);
+        if assigned != expects_assignment || (!assigned && !listed) {
+            return Err(usage(ident.span()));
+        }
+
+        if assigned {
+            input.parse::<Token![=]>()?;
+            return Ok(match self {
+                Self::Uuid => {
+                    let version: LitInt = input.parse().map_err(fix)?;
+                    let version: u8 = version.base10_parse().map_err(fix)?;
+                    if version > 8 {
+                        return Err(syn::Error::new(ident.span(), "expected UUID version 0 through 8"));
+                    }
+                    quote!(#rule::uuid(#version))
+                }
+                Self::Pattern => {
+                    let pattern: LitStr = input.parse().map_err(fix)?;
+                    regex::Regex::new(&pattern.value())
+                        .map_err(|error| syn::Error::new_spanned(&pattern, error.to_string()))?;
+                    quote!({
+                        static RULE: ::std::sync::LazyLock<::laravel::validation::Rule> =
+                            ::std::sync::LazyLock::new(|| {
+                                #rule::#ident(#pattern).expect("validation pattern checked at compile time")
+                            });
+                        RULE.clone()
+                    })
+                }
+                Self::Count => {
+                    let count: LitInt = input.parse().map_err(fix)?;
+                    let count: usize = count.base10_parse().map_err(fix)?;
+                    quote!(#rule::#variant(#count))
+                }
+                _ => {
+                    let value = numeric_literal(input)?;
+                    quote!(#rule::#variant((#value).into()))
+                }
+            });
+        }
+
+        let content;
+        syn::parenthesized!(content in input);
+        Ok(match self {
+            Self::DateFormats | Self::Schemes | Self::Reference | Self::References | Self::Choices => {
+                let values: Vec<LitStr> = content
+                    .parse_terminated(|input| input.parse::<LitStr>(), Token![,])
+                    .map_err(fix)?
+                    .into_iter()
+                    .collect();
+                if values.is_empty() || (matches!(self, Self::Reference) && values.len() != 1) {
+                    return Err(usage(span));
+                }
+                match self {
+                    Self::DateFormats => {
+                        values.iter().try_for_each(check_date_format)?;
+                        quote!(#rule::DateFormat(vec![#(#values.into()),*]))
+                    }
+                    Self::Schemes => {
+                        values.iter().try_for_each(check_scheme)?;
+                        quote!(#rule::url([#(#values),*]))
+                    }
+                    Self::Reference => {
+                        check_reference(&values[0])?;
+                        let value = &values[0];
+                        quote!(#rule::#variant(#value.into()))
+                    }
+                    Self::References => {
+                        values.iter().try_for_each(check_reference)?;
+                        quote!(#rule::#variant(vec![#(#values.into()),*]))
+                    }
+                    _ => quote!(#rule::#variant(vec![#(#values.into()),*])),
+                }
+            }
+            Self::Conditional => {
+                let whole = |_| usage(span);
+                let other: LitStr = content.parse().map_err(whole)?;
+                content.parse::<Token![,]>().map_err(whole)?;
+                let value: Expr = content.parse().map_err(whole)?;
+                content.parse::<Option<Token![,]>>()?;
+                if !content.is_empty() {
+                    return Err(usage(span));
+                }
+                check_reference(&other)?;
+                quote!(#rule::#variant { field: #other.into(), value: (#value).into() })
+            }
+            Self::Values => {
+                let values = content.parse_terminated(Expr::parse, Token![,]).map_err(fix)?;
+                if values.is_empty() {
+                    return Err(usage(span));
+                }
+                let values = values.iter();
+                quote!(#rule::#variant(vec![#((#values).into()),*]))
+            }
+            Self::Bounds => {
+                let bounds: Vec<Expr> = content
+                    .parse_terminated(numeric_literal, Token![,])?
+                    .into_iter()
+                    .collect();
+                let [min, max] = bounds.as_slice() else {
+                    return Err(usage(span));
+                };
+                quote!(#rule::between(#min, #max))
+            }
+            _ => {
+                let counts: Vec<usize> = content
+                    .parse_terminated(|input| input.parse::<LitInt>()?.base10_parse::<usize>(), Token![,])
+                    .map_err(fix)?
+                    .into_iter()
+                    .collect();
+                match (self, counts.as_slice()) {
+                    (Self::Places, [places]) => quote!(#rule::decimal(#places)),
+                    (Self::Places, [min, max]) if min <= max => quote!(#rule::decimal_between(#min, #max)),
+                    (Self::Places, [_, _]) => {
+                        return Err(syn::Error::new(
+                            span,
+                            "expected inclusive decimal bounds with min <= max",
+                        ));
+                    }
+                    (Self::Range, [min, max]) if min <= max => quote!(#rule::#variant(#min, #max)),
+                    (Self::Range, [_, _]) => {
+                        return Err(syn::Error::new(span, "expected inclusive digit bounds with min <= max"));
+                    }
+                    _ => return Err(usage(span)),
+                }
+            }
+        })
+    }
 }
+
+fn check_scheme(scheme: &LitStr) -> syn::Result<()> {
+    let value = scheme.value();
+    if !value.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        || !value.bytes().all(|b| b.is_ascii_alphanumeric() || b"+.-".contains(&b))
+    {
+        return Err(syn::Error::new_spanned(
+            scheme,
+            "expected a scheme such as https, without ://",
+        ));
+    }
+    Ok(())
+}
+
+// Settings that are not rules but share the attribute's syntax...
+const SETTINGS: [&str; 4] = ["nested", "each", "label", "messages"];
+
+fn builtin(name: &str) -> Option<(&'static str, Arguments, bool)> {
+    BUILTINS
+        .iter()
+        .find(|(builtin, ..)| *builtin == name)
+        .map(|&(_, variant, arguments, implicit)| (variant, arguments, implicit))
+}
+
+// Attribute name, rule variant, argument syntax, and whether the rule is implicit...
+const BUILTINS: &[(&str, &str, Arguments, bool)] = {
+    use Arguments::*;
+    &[
+        ("bail", "Bail", Bare, false),
+        ("required", "Required", Bare, true),
+        ("string", "String", Bare, false),
+        ("min_value", "MinValue", Number, false),
+        ("max_value", "MaxValue", Number, false),
+        ("between", "Between", Bounds, false),
+        ("decimal", "Decimal", Places, false),
+        ("multiple_of", "MultipleOf", Number, false),
+        ("gt", "Gt", Reference, false),
+        ("gte", "Gte", Reference, false),
+        ("lt", "Lt", Reference, false),
+        ("lte", "Lte", Reference, false),
+        ("date", "Date", Bare, false),
+        ("datetime", "DateTime", Bare, false),
+        ("timezone", "Timezone", Bare, false),
+        ("date_equals", "DateEquals", Reference, false),
+        ("date_format", "DateFormat", DateFormats, false),
+        ("after", "After", Reference, false),
+        ("after_or_equal", "AfterOrEqual", Reference, false),
+        ("before", "Before", Reference, false),
+        ("before_or_equal", "BeforeOrEqual", Reference, false),
+        ("max_length", "MaxLength", Count, false),
+        ("min_items", "MinItems", Count, false),
+        ("max_items", "MaxItems", Count, false),
+        ("list", "List", Bare, false),
+        ("allowed_keys", "AllowedKeys", Choices, false),
+        ("required_keys", "RequiredKeys", Choices, false),
+        ("contains", "Contains", Values, false),
+        ("doesnt_contain", "DoesntContain", Values, false),
+        ("distinct", "Distinct", Bare, false),
+        ("confirmed", "Confirmed", Bare, false),
+        ("required_if", "RequiredIf", Conditional, true),
+        ("prohibited_if", "ProhibitedIf", Conditional, false),
+        ("required_with", "RequiredWith", References, true),
+        ("filled", "Filled", Bare, true),
+        ("present", "Present", Bare, true),
+        ("missing", "Missing", Bare, true),
+        ("prohibited", "Prohibited", Bare, false),
+        ("accepted", "Accepted", Bare, true),
+        ("declined", "Declined", Bare, true),
+        ("ascii", "Ascii", Bare, false),
+        ("alpha", "Alpha", Bare, false),
+        ("alpha_dash", "AlphaDash", Bare, false),
+        ("alpha_num", "AlphaNum", Bare, false),
+        ("lowercase", "Lowercase", Bare, false),
+        ("uppercase", "Uppercase", Bare, false),
+        ("email", "Email", Bare, false),
+        ("url", "Url", Schemes, false),
+        ("hex_color", "HexColor", Bare, false),
+        ("ip", "Ip", Bare, false),
+        ("ipv4", "Ipv4", Bare, false),
+        ("ipv6", "Ipv6", Bare, false),
+        ("mac_address", "MacAddress", Bare, false),
+        ("json", "Json", Bare, false),
+        ("uuid", "Uuid", Uuid, false),
+        ("ulid", "Ulid", Bare, false),
+        ("regex", "Regex", Pattern, false),
+        ("not_regex", "NotRegex", Pattern, false),
+        ("base64", "Base64", Bare, false),
+        ("min_length", "MinLength", Count, false),
+        ("digits", "Digits", Count, false),
+        ("min_digits", "MinDigits", Count, false),
+        ("max_digits", "MaxDigits", Count, false),
+        ("accepted_if", "AcceptedIf", Conditional, true),
+        ("declined_if", "DeclinedIf", Conditional, true),
+        ("present_if", "PresentIf", Conditional, true),
+        ("present_unless", "PresentUnless", Conditional, true),
+        ("missing_if", "MissingIf", Conditional, true),
+        ("missing_unless", "MissingUnless", Conditional, true),
+        ("required_unless", "RequiredUnless", Conditional, true),
+        ("prohibited_unless", "ProhibitedUnless", Conditional, false),
+        ("required_if_accepted", "RequiredIfAccepted", Reference, true),
+        ("required_if_declined", "RequiredIfDeclined", Reference, true),
+        ("prohibited_if_accepted", "ProhibitedIfAccepted", Reference, false),
+        ("prohibited_if_declined", "ProhibitedIfDeclined", Reference, false),
+        ("same", "Same", Reference, false),
+        ("different", "Different", Reference, false),
+        ("required_with_all", "RequiredWithAll", References, true),
+        ("required_without", "RequiredWithout", References, true),
+        ("required_without_all", "RequiredWithoutAll", References, true),
+        ("present_with", "PresentWith", References, true),
+        ("present_with_all", "PresentWithAll", References, true),
+        ("missing_with", "MissingWith", References, true),
+        ("missing_with_all", "MissingWithAll", References, true),
+        ("prohibits", "Prohibits", References, false),
+        ("starts_with", "StartsWith", Choices, false),
+        ("ends_with", "EndsWith", Choices, false),
+        ("doesnt_start_with", "DoesntStartWith", Choices, false),
+        ("doesnt_end_with", "DoesntEndWith", Choices, false),
+        ("one_of", "OneOf", Choices, false),
+        ("not_one_of", "NotOneOf", Choices, false),
+        ("digits_between", "DigitsBetween", Range, false),
+    ]
+};
 
 struct MessageEntry {
     rule: syn::Ident,
     text: LitStr,
 }
 
-impl syn::parse::Parse for MessageEntry {
-    fn parse(input: syn::parse::ParseStream<'_>) -> syn::Result<Self> {
+// Decoding failures that can be customized alongside the built-in rule messages...
+const DECODING_MESSAGES: [&str; 9] = [
+    "array",
+    "integer",
+    "between",
+    "numeric",
+    "finite",
+    "boolean",
+    "character",
+    "selected",
+    "invalid",
+];
+
+impl Parse for MessageEntry {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         let rule = input.call(syn::Ident::parse_any)?;
         let name = rule.to_string();
-        if name == "bail"
-            || (builtin(&name).is_none()
-                && !matches!(
-                    name.as_str(),
-                    "array"
-                        | "integer"
-                        | "between"
-                        | "numeric"
-                        | "finite"
-                        | "boolean"
-                        | "character"
-                        | "selected"
-                        | "invalid"
-                ))
-        {
-            return Err(syn::Error::new_spanned(rule, "unknown built-in validation message"));
+        let rules = BUILTINS
+            .iter()
+            .map(|(name, ..)| *name)
+            .filter(|name| *name != "bail")
+            .chain(DECODING_MESSAGES);
+        if !rules.clone().any(|known| known == name) {
+            let help = closest(&name, rules).map_or_else(String::new, |known| format!("; did you mean `{known}`?"));
+            return Err(syn::Error::new_spanned(
+                rule,
+                format!("unknown validation message `{name}`{help}"),
+            ));
         }
-        let _: Token![=] = input.parse()?;
-        Ok(Self {
-            rule,
-            text: input.parse()?,
-        })
+        let usage = |span| syn::Error::new(span, format!("expected `{name} = \"...\"`"));
+        input.parse::<Token![=]>().map_err(|_| usage(rule.span()))?;
+        let text = input.parse().map_err(|error: syn::Error| usage(error.span()))?;
+        Ok(Self { rule, text })
     }
 }
 
@@ -593,7 +715,12 @@ impl ParsedRules {
                         self.required_position = self.rules.len();
                     }
                 }
-                Entry::Nested => unique(&mut self.nested, "nested")?,
+                Entry::Nested(span) => {
+                    if self.nested {
+                        return Err(syn::Error::new(span, "duplicate nested rule"));
+                    }
+                    self.nested = true;
+                }
                 Entry::Custom(expression) => self
                     .rules
                     .push(quote!(::laravel::validation::Rule::custom(#expression))),
@@ -611,9 +738,9 @@ impl ParsedRules {
                         self.messages.push(message);
                     }
                 }
-                Entry::Each(entries) => {
+                Entry::Each(span, entries) => {
                     if self.each.is_some() {
-                        return Err(syn::Error::new(proc_macro2::Span::call_site(), "duplicate each rule"));
+                        return Err(syn::Error::new(span, "duplicate each rule"));
                     }
                     self.each = Some(entries);
                 }
@@ -630,17 +757,6 @@ impl ParsedRules {
                 .insert(self.required_position, quote!(::laravel::validation::Rule::String));
         }
     }
-}
-
-fn unique(seen: &mut bool, name: &str) -> syn::Result<()> {
-    if *seen {
-        return Err(syn::Error::new(
-            proc_macro2::Span::call_site(),
-            format!("duplicate {name} rule"),
-        ));
-    }
-    *seen = true;
-    Ok(())
 }
 
 fn check_date_format(format: &LitStr) -> syn::Result<()> {
@@ -835,16 +951,120 @@ mod tests {
     use super::*;
 
     #[test]
-    fn custom_rule_paths_can_start_with_a_builtin_name() {
+    fn custom_rules_are_paths_and_expressions_including_names_starting_with_builtins() {
         let result = expand(syn::parse_quote!(
             struct Input {
-                #[validate(ascii::Identifier)]
+                #[validate(ascii::Identifier, Slug, slug(50), rules::slug, Slug::new().max_length(5), unique("users"))]
                 name: String,
             }
         ))
         .unwrap()
         .to_string();
-        assert!(result.contains("Rule :: custom (ascii :: Identifier)"));
+        for expected in [
+            "Rule :: custom (ascii :: Identifier)",
+            "Rule :: custom (Slug)",
+            "Rule :: custom (slug (50))",
+            "Rule :: custom (rules :: slug)",
+            "Rule :: custom (Slug :: new () . max_length (5))",
+            "Rule :: custom (unique (\"users\"))",
+        ] {
+            assert!(result.contains(expected), "{expected}");
+        }
+    }
+
+    #[test]
+    fn misuse_names_the_expected_syntax_or_the_intended_rule() {
+        for (attribute, expected) in [
+            (
+                quote!(#[validate(requird)]),
+                "unknown validation rule `requird`; did you mean `required`?",
+            ),
+            (
+                quote!(#[validate(emial)]),
+                "unknown validation rule `emial`; did you mean `email`?",
+            ),
+            (
+                quote!(#[validate(max_lenght = 10)]),
+                "unknown validation rule `max_lenght`; did you mean `max_length`?",
+            ),
+            (
+                quote!(#[validate(min = 3)]),
+                "unknown validation rule `min`; use `min_length`, `min_items` or `min_value`",
+            ),
+            (
+                quote!(#[validate(in("a"))]),
+                "unknown validation rule `in`; use `one_of`",
+            ),
+            (
+                quote!(#[validate(nullable)]),
+                "unknown validation rule `nullable`; declare the field as `Option<T>`",
+            ),
+            (
+                quote!(#[validate(unique)]),
+                "unknown validation rule `unique`; check the database in a custom `ValidationRule`",
+            ),
+            (
+                quote!(#[validate(foo)]),
+                "unknown validation rule `foo`; custom rules are types or expressions, such as `Slug` or `Slug::new()`",
+            ),
+            (
+                quote!(#[validate(Slug = 3)]),
+                "custom rules must be Rust expressions, such as Slug::new()",
+            ),
+            (quote!(#[validate(max_length)]), "expected `max_length = 10`"),
+            (quote!(#[validate(max_length = "10")]), "expected `max_length = 10`"),
+            (quote!(#[validate(max_length(10))]), "expected `max_length = 10`"),
+            (
+                quote!(#[validate(required_if("delivery"))]),
+                "expected `required_if(\"other_field\", value)`",
+            ),
+            (
+                quote!(#[validate(required_if(delivery, "ship"))]),
+                "expected `required_if(\"other_field\", value)`",
+            ),
+            (quote!(#[validate(same("a", "b"))]), "expected `same(\"other_field\")`"),
+            (quote!(#[validate(one_of = "a")]), "expected `one_of(\"value\", ...)`"),
+            (quote!(#[validate(between(1))]), "expected `between(1, 10)`"),
+            (
+                quote!(#[validate(digits_between(2))]),
+                "expected `digits_between(2, 4)`",
+            ),
+            (
+                quote!(#[validate(decimal(1, 2, 3))]),
+                "expected `decimal(2)` or `decimal(2, 4)`",
+            ),
+            (quote!(#[validate(email("dns"))]), "`email` takes no arguments"),
+            (quote!(#[validate(uuid(7))]), "expected `uuid` or `uuid = 7`"),
+            (
+                quote!(#[validate(url = "https")]),
+                "expected `url` or `url(\"https\", ...)`",
+            ),
+            (quote!(#[validate(regex)]), "expected `regex = r\"...\"`"),
+            (quote!(#[validate(nested(Address))]), "`nested` takes no arguments"),
+            (quote!(#[validate(each = "a")]), "expected `each` or `each(rule, ...)`"),
+            (quote!(#[validate(label("x"))]), "expected `label = \"...\"`"),
+            (quote!(#[validate(label = 3)]), "expected `label = \"...\"`"),
+            (
+                quote!(#[validate(messages)]),
+                "expected `messages(rule = \"...\", ...)`",
+            ),
+            (quote!(#[validate(messages(required))]), "expected `required = \"...\"`"),
+            (
+                quote!(#[validate(messages(requird = "a"))]),
+                "unknown validation message `requird`; did you mean `required`?",
+            ),
+            (
+                quote!(#[validate(messages(bail = "a"))]),
+                "unknown validation message `bail`",
+            ),
+        ] {
+            let error = expand(syn::parse2(quote!(struct Input { #attribute value: String })).unwrap()).err();
+            assert_eq!(
+                error.map(|error| error.to_string()).as_deref(),
+                Some(expected),
+                "{attribute}"
+            );
+        }
     }
 
     #[test]

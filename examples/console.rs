@@ -144,7 +144,7 @@ impl ConsoleShowcase {
 }
 
 fn main() -> ExitCode {
-    let app = Application::configure()
+    Application::configure()
         .with_env(Env::default())
         .with_services(|services| {
             services.instance(Greetings);
@@ -154,13 +154,5 @@ fn main() -> ExitCode {
             commands.add::<InteractiveGreet>();
             commands.add::<ConsoleShowcase>();
         })
-        .try_create();
-
-    match app {
-        Ok(app) => app.run(),
-        Err(error) => {
-            eprintln!("{error}");
-            ExitCode::FAILURE
-        }
-    }
+        .run()
 }

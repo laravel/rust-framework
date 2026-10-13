@@ -4,7 +4,7 @@ use std::convert::Infallible;
 use std::sync::OnceLock;
 
 use tower::{Layer as _, ServiceExt};
-use tower_http::cors::{AllowHeaders, AllowMethods, AllowOrigin, CorsLayer};
+use tower_http::cors::{AllowHeaders, AllowMethods, AllowOrigin, CorsLayer, ExposeHeaders};
 
 use super::{Middleware, Next};
 use crate::config::cors::{Allowed, Cors, OriginPattern};
@@ -52,7 +52,7 @@ impl Middleware for HandleCors {
 
 /// The CORS layer for the configuration. Browsers refuse a wildcard origin
 /// alongside credentials, so "any" origin mirrors the request then. Any
-/// method or header always mirrors the request: a
+/// method or header, listed as `*` or not, always mirrors the request: a
 /// wildcard never covers `Authorization`, so a request with a bearer token
 /// would fail its preflight.
 fn layer(config: &Cors) -> CorsLayer {
@@ -85,23 +85,36 @@ fn layer(config: &Cors) -> CorsLayer {
         }
     };
     let methods = match &config.methods {
-        Allowed::Any => AllowMethods::mirror_request(),
-        Allowed::Only(methods) => AllowMethods::list(methods.iter().cloned()),
+        Allowed::Only(methods) if !has_wildcard(methods) => AllowMethods::list(methods.iter().cloned()),
+        _ => AllowMethods::mirror_request(),
     };
     let headers = match &config.headers {
-        Allowed::Any => AllowHeaders::mirror_request(),
-        Allowed::Only(headers) => AllowHeaders::list(headers.iter().cloned()),
+        Allowed::Only(headers) if !has_wildcard(headers) => AllowHeaders::list(headers.iter().cloned()),
+        _ => AllowHeaders::mirror_request(),
     };
+    // With credentials, browsers read an exposed `*` as a header's name, so it exposes nothing...
+    let exposed_headers = ExposeHeaders::list(
+        config
+            .exposed_headers
+            .iter()
+            .filter(|header| !(config.credentials && header.as_str() == "*"))
+            .cloned(),
+    );
 
     let layer = CorsLayer::new()
         .allow_origin(origins)
         .allow_methods(methods)
         .allow_headers(headers)
-        .expose_headers(config.exposed_headers.clone())
+        .expose_headers(exposed_headers)
         .allow_credentials(config.credentials);
 
     match config.max_age {
         Some(max_age) => layer.max_age(max_age),
         None => layer,
     }
+}
+
+/// Whether a list allows anything, by listing `*`.
+fn has_wildcard<T: AsRef<str>>(values: &[T]) -> bool {
+    values.iter().any(|value| value.as_ref() == "*")
 }

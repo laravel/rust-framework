@@ -37,7 +37,7 @@ use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 
 use crate::Result;
-use crate::container::{self, Inject};
+use crate::container::{self, Inject, Services};
 use crate::context::Context;
 
 /// Mark an async function as an event listener.
@@ -232,6 +232,15 @@ impl Dispatcher {
         self
     }
 
+    /// The application's dispatcher, which every application registers.
+    fn of(services: &Services) -> Inject<Self> {
+        Inject::new(
+            services
+                .built()
+                .expect("the application registers its dispatcher as an instance"),
+        )
+    }
+
     /// Whether dispatching `E` would reach a listener or an active fake.
     fn observes<E: 'static>(&self) -> bool {
         self.listeners.contains_key(&TypeId::of::<E>()) || self.fakes.records::<E>()
@@ -295,7 +304,7 @@ impl fmt::Debug for Dispatcher {
 /// # Panics
 ///
 /// Panics outside a request, command or [`Application::scope`](crate::Application::scope),
-/// naming this helper, or if the application's dispatcher was removed.
+/// or while the application boots, naming this helper.
 ///
 /// ```no_run
 /// async fn place_order() -> laravel::Result<()> {
@@ -309,16 +318,8 @@ pub fn dispatch<E: Send + Sync + 'static>(event: E) -> impl Future<Output = Resu
     // Resolve on first poll so `app.scope(event::dispatch(...))` works...
     let caller = std::panic::Location::caller();
     async move {
-        let context = Context::current().unwrap_or_else(|| {
-            panic!(
-                "`laravel::event::dispatch()` can only be used inside the application: while it handles a request, \
-             or in `Application::scope` (called at {caller})"
-            )
-        });
-        let dispatcher = context
-            .services()
-            .and_then(container::inject::<Dispatcher>)
-            .unwrap_or_else(|| panic!("{} (called at {caller})", container::missing::<Dispatcher>()));
+        let context = Context::expect_for("laravel::event::dispatch()", caller);
+        let dispatcher = Dispatcher::of(context.services());
         #[cfg(feature = "database")]
         if waits_for_commit::<E>() {
             return crate::db::after_commit(move || async move { dispatcher.run(event).await }).await;
@@ -331,16 +332,14 @@ pub fn dispatch<E: Send + Sync + 'static>(event: E) -> impl Future<Output = Resu
 /// Whether dispatching `E` here would reach a listener or an active fake. False outside the application.
 pub(crate) fn observed<E: 'static>() -> bool {
     Context::current()
-        .and_then(|context| context.services().and_then(container::inject::<Dispatcher>))
+        .map(|context| Dispatcher::of(context.services()))
         .is_some_and(|dispatcher| dispatcher.observes::<E>())
 }
 
 /// Dispatch an event built only when a listener or fake would receive it, for the framework's
 /// frequent events. Does nothing outside the application.
 pub(crate) async fn dispatch_observed<E: Send + Sync + 'static>(event: impl FnOnce() -> E) -> Result<()> {
-    let Some(dispatcher) =
-        Context::current().and_then(|context| context.services().and_then(container::inject::<Dispatcher>))
-    else {
+    let Some(dispatcher) = Context::current().map(|context| Dispatcher::of(context.services())) else {
         return Ok(());
     };
     if !dispatcher.observes::<E>() {
@@ -366,7 +365,8 @@ pub(crate) async fn dispatch_observed<E: Send + Sync + 'static>(event: impl FnOn
 ///
 /// # Panics
 ///
-/// Panics outside a request, command or [`Application::scope`](crate::Application::scope).
+/// Panics outside a request, command or [`Application::scope`](crate::Application::scope),
+/// or while the application boots.
 ///
 /// ```no_run
 /// async fn place_order() -> laravel::Result<()> {
@@ -377,25 +377,23 @@ pub(crate) async fn dispatch_observed<E: Send + Sync + 'static>(event: impl FnOn
 /// ```
 #[track_caller]
 pub fn dispatch_background<E: Send + Sync + 'static>(event: E) -> Result<()> {
-    let context = Context::expect("laravel::event::dispatch_background()");
+    const HELPER: &str = "laravel::event::dispatch_background()";
+    let context = Context::expect(HELPER);
+    let dispatcher = Dispatcher::of(context.services());
     #[cfg(feature = "database")]
     if waits_for_commit::<E>()
         && let Some(frame) = crate::db::callbacks::current()
     {
         let context = context.without_database_transaction();
-        return crate::db::callbacks::defer_sync(frame, move || spawn(context, event));
+        return crate::db::callbacks::defer_sync(frame, move || spawn(context, dispatcher, event));
     }
 
-    spawn(context, event)
+    spawn(context, dispatcher, event)
 }
 
 /// Admit and spawn a background dispatch, or record it with the active fake.
-fn spawn<E: Send + Sync + 'static>(context: Context, event: E) -> Result<()> {
+fn spawn<E: Send + Sync + 'static>(context: Context, dispatcher: Inject<Dispatcher>, event: E) -> Result<()> {
     let (runtime, work) = admit(&context)?;
-    let dispatcher = context
-        .services()
-        .and_then(container::inject::<Dispatcher>)
-        .unwrap_or_else(|| panic!("{}", container::missing::<Dispatcher>()));
     let event: Payload = match dispatcher.fakes.intercept(event) {
         Ok(()) => return Ok(()),
         Err(event) => Arc::new(event),
@@ -455,6 +453,11 @@ fn admit(context: &Context) -> Result<(tokio::runtime::Handle, crate::foundation
 ///
 /// Implemented automatically for supported signatures. `Args` lets Rust infer
 /// the argument types; applications register listeners through [`Dispatcher::listen`].
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` isn't an event listener",
+    label = "expected an async function taking `Event<T>` and `Inject<T>` services",
+    note = "a listener takes `Event<T>`, then up to fifteen `Inject<T>` services, and returns `()` or `laravel::Result<()>`"
+)]
 pub trait Listener<E, Args>: Send + Sync + 'static {
     /// Invoke this listener, resolving its service arguments in the current context.
     fn call(&self, event: Event<E>) -> impl Future<Output = Result<()>> + Send;
@@ -479,19 +482,17 @@ impl ListenerResult for Result<()> {
 
 #[doc(hidden)]
 pub trait __Dependency: sealed::Dependency + Sized + Send + 'static {
-    fn resolve(listener: &str) -> Result<Self>;
+    fn resolve(listener: &'static str) -> impl Future<Output = Result<Self>> + Send;
 }
 impl<T: ?Sized + Send + Sync + 'static> __Dependency for Inject<T> {
-    fn resolve(listener: &str) -> Result<Self> {
-        Context::expect("event listener injection")
-            .services()
-            .and_then(container::inject)
-            .ok_or_else(|| {
-                container::boot_error(format!(
-                    "Injecting event listener `{listener}` failed: {}",
-                    container::missing::<T>()
-                ))
-            })
+    fn resolve(listener: &'static str) -> impl Future<Output = Result<Self>> + Send {
+        let context = Context::expect("event listener injection");
+
+        async move {
+            container::inject(context.services())
+                .await
+                .map_err(|error| error.for_boot(format!("Injecting event listener `{listener}` failed")))
+        }
     }
 }
 mod sealed {
@@ -511,7 +512,7 @@ macro_rules! listener {
               $($arg: __Dependency,)*
         {
             async fn call(&self, event: Event<E>) -> Result<()> {
-                self(event, $($arg::resolve(type_name::<H>())?),*).await.into_result()
+                self(event, $($arg::resolve(type_name::<H>()).await?),*).await.into_result()
             }
         }
     }

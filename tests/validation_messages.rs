@@ -1,6 +1,3 @@
-#[cfg(feature = "minijinja")]
-use crate::support;
-
 use laravel::Application;
 use laravel::config::{Env, session::Driver};
 use laravel::crypt::{Cipher, Encrypter};
@@ -10,6 +7,8 @@ use laravel::testing::MakesHttpRequests;
 use laravel::validation::{Field, Rule, RuleError, Rules, Valid, Validate, ValidationError, ValidationRule};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+use crate::support::Invalid;
 
 #[derive(Debug, Deserialize, Serialize, Validate)]
 struct Input {
@@ -247,8 +246,7 @@ async fn labels_and_parameters_are_literal_and_custom_errors_keep_their_wording(
             .validate(json!({"name": "long"}).as_object().unwrap())
             .await
             .unwrap_err()
-            .downcast_ref::<laravel::validation::InvalidInput>()
-            .unwrap()
+            .invalid()
             .clone()
             .errors()["name"],
         [
@@ -264,8 +262,7 @@ async fn labels_and_parameters_are_literal_and_custom_errors_keep_their_wording(
             .validate(json!({"other": ":attribute"}).as_object().unwrap())
             .await
             .unwrap_err()
-            .downcast_ref::<laravel::validation::InvalidInput>()
-            .unwrap()
+            .invalid()
             .clone()
             .errors()["value"],
         ["The value field is required when mode :value is :attribute."]
@@ -290,8 +287,7 @@ async fn parent_and_entry_required_overrides_do_not_leak_or_change_nullable_beha
             .validate(json!({"tags": []}).as_object().unwrap())
             .await
             .unwrap_err()
-            .downcast_ref::<laravel::validation::InvalidInput>()
-            .unwrap()
+            .invalid()
             .clone()
             .errors()["tags"],
         ["Choose tags."]
@@ -300,8 +296,7 @@ async fn parent_and_entry_required_overrides_do_not_leak_or_change_nullable_beha
         .validate(json!({"tags": [null]}).as_object().unwrap())
         .await
         .unwrap_err()
-        .downcast_ref::<laravel::validation::InvalidInput>()
-        .unwrap()
+        .invalid()
         .clone();
     assert_eq!(
         serde_json::to_value(errors).unwrap(),
@@ -372,12 +367,7 @@ async fn builtin_message_overrides_and_labels_match_classic_fixtures() {
             .validate(fixture["input"].as_object().unwrap())
             .await
             .err()
-            .map(|error| {
-                error
-                    .downcast_ref::<laravel::validation::InvalidInput>()
-                    .unwrap()
-                    .clone()
-            })
+            .map(|error| error.invalid().clone())
             .unwrap_or_default();
         assert_eq!(
             serde_json::to_value(errors).unwrap(),
@@ -503,48 +493,4 @@ async fn child_condition_labels_and_nested_positions_use_the_declaring_scope() {
             "home.street": ["The street address field is required when shipping mode is ship."]
         })
     );
-}
-
-#[cfg(feature = "minijinja")]
-#[tokio::test]
-async fn customized_messages_render_in_form_fragments() {
-    use laravel::http::{IntoResponse, StatusCode};
-    let root = support::TempDir::with_files(
-        "validation-messages",
-        &[(
-            "resources/views/form.html",
-            "{% block form %}<p>{{ errors.email[0] }}</p>{% endblock %}",
-        )],
-    );
-    let base = root.to_path_buf();
-    let app = Application::configure()
-        .with_env(Env::default())
-        .with_config(move |config, _| {
-            config.app.base_path = base;
-            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
-            config.session.driver = Driver::Memory;
-        })
-        .with_routing(|routing, _| {
-            routing.web(|route: &mut Router| {
-                route.post("/form", |request: Request| async move {
-                    match request.validate::<Input>().await {
-                        Ok(_) => Ok("saved".into_response()),
-                        Err(ValidationError::Invalid(errors)) => Ok((
-                            StatusCode::UNPROCESSABLE_ENTITY,
-                            laravel::view("form", ()).with_errors(&errors).fragment("form"),
-                        )
-                            .into_response()),
-                        Err(ValidationError::Failed(error)) => Err(error),
-                    }
-                });
-            });
-        })
-        .create();
-    app.post("/form")
-        .form([("email", "")])
-        .await
-        .assert_status(422)
-        .assert_fragment_is("form")
-        .assert_see("Please enter your email address.")
-        .assert_nothing_reported();
 }

@@ -1,4 +1,4 @@
-//! Decode combined domain/path parameters and absent optional parameters.
+//! Decode a route's domain and path parameters, including absent optional ones.
 
 use std::fmt;
 
@@ -31,6 +31,30 @@ impl de::Error for Failure {
             programmer_error: false,
         }
     }
+
+    // Fields that don't match the route's parameters are a mistake in the handler's type, not the URL...
+    fn missing_field(field: &'static str) -> Self {
+        Self::programmer(format!("missing field `{field}`"))
+    }
+
+    fn unknown_field(field: &str, _expected: &'static [&'static str]) -> Self {
+        Self::programmer(format!("unknown field `{field}`"))
+    }
+}
+
+impl Failure {
+    /// A mismatch between the route and the handler's type, rather than a
+    /// value that doesn't parse.
+    fn programmer(message: String) -> Self {
+        Self {
+            message,
+            programmer_error: true,
+        }
+    }
+
+    fn unsupported<T>() -> Self {
+        Self::programmer(format!("unsupported parameter type `{}`", std::any::type_name::<T>()))
+    }
 }
 
 impl Parameters<'_> {
@@ -38,10 +62,10 @@ impl Parameters<'_> {
         if self.0.len() == expected {
             Ok(())
         } else {
-            Err(Failure {
-                message: format!("expected {expected} parameters, got {}", self.0.len()),
-                programmer_error: true,
-            })
+            Err(Failure::programmer(format!(
+                "expected {expected} parameters, got {}",
+                self.0.len()
+            )))
         }
     }
 }
@@ -52,15 +76,6 @@ macro_rules! unsupported {
             Err(Failure::unsupported::<V::Value>())
         }
     )* };
-}
-
-impl Failure {
-    fn unsupported<T>() -> Self {
-        Self {
-            message: format!("unsupported parameter type `{}`", std::any::type_name::<T>()),
-            programmer_error: true,
-        }
-    }
 }
 
 macro_rules! scalar {

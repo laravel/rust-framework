@@ -7,6 +7,7 @@
 mod support;
 
 mod base_path;
+mod boot;
 mod cache;
 #[cfg(feature = "database-sqlite")]
 mod cache_database;
@@ -60,6 +61,7 @@ mod sse;
 mod streamed;
 mod streaming;
 mod tasks;
+mod testing;
 mod time;
 mod uploads;
 mod validation;

@@ -10,13 +10,10 @@ pub(crate) fn expand(event: DeriveInput) -> syn::Result<TokenStream> {
         ));
     }
     let name = &event.ident;
-    let conditions = event
-        .attrs
-        .iter()
-        .filter(|attribute| attribute.path().is_ident("cfg") || attribute.path().is_ident("cfg_attr"));
+
+    // The compiler evaluates `cfg` and `cfg_attr` before expanding this, so an excluded event never arrives...
     Ok(quote! {
         #event
-        #(#conditions)*
         ::laravel::event::__inventory::submit! {
             ::laravel::event::__AfterCommit {
                 type_id: || ::std::any::TypeId::of::<#name>(),

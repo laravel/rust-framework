@@ -2,15 +2,17 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use jiff::civil::Time;
-use jiff::{Timestamp, Zoned};
+use jiff::civil::{self, Time};
+use jiff::tz::TimeZone;
+use jiff::{Timestamp, Zoned, ZonedArithmetic};
 use sha2::{Digest, Sha256};
 use tokio::process::Command;
+use tokio::time::Instant;
 
 use super::expression::Expression;
-use super::{Action, Call, Callback, CallbackResult, Filter, FilterResult, Hook, TaskInfo, TaskResult};
+use super::{Action, Call, Callback, CallbackResult, Filter, FilterResult, Hook, TaskInfo, TaskResult, callback};
 use crate::config::Config;
 use crate::console::{Commands, Console};
 use crate::context::Context;
@@ -30,11 +32,12 @@ pub struct Task {
     pub(super) repeat_seconds: Option<u8>,
     pub(super) sequential: bool,
     pub(super) on_one_runner: bool,
+    pub(super) overlap_expiration: Option<Duration>,
     action: Action,
     arguments: Vec<OsString>,
     expression: Option<Expression>,
     pub(super) environments: Vec<String>,
-    windows: Vec<(String, String, bool)>,
+    windows: Vec<Window>,
     filters: Vec<Filter>,
     skips: Vec<Filter>,
     before: Vec<Call>,
@@ -53,6 +56,7 @@ impl Task {
             repeat_seconds: None,
             sequential: false,
             on_one_runner: false,
+            overlap_expiration: None,
             arguments: Vec::new(),
             expression: None,
             environments: Vec::new(),
@@ -101,6 +105,33 @@ impl Task {
         self
     }
 
+    /// Skip execution while another invocation holds this definition's overlap lock.
+    /// The lock expires after 24 hours if it cannot be released. Callbacks require an explicit name.
+    ///
+    /// ```
+    /// laravel::Application::configure().with_schedule(|schedule, _| {
+    ///     schedule.call(|| async {}).name("sync").without_overlapping();
+    /// });
+    /// ```
+    pub fn without_overlapping(&mut self) -> &mut Self {
+        self.without_overlapping_for(Duration::from_hours(24))
+    }
+
+    /// Prevent overlapping executions with an explicit positive lock duration.
+    /// Holds the lock through completion hooks, then releases it. There is no automatic renewal;
+    /// expiration while work is still running allows another invocation to execute.
+    ///
+    /// ```
+    /// use laravel::time::ToSpan;
+    /// laravel::Application::configure().with_schedule(|schedule, _| {
+    ///     schedule.call(|| async {}).name("sync").without_overlapping_for(10.minutes());
+    /// });
+    /// ```
+    pub fn without_overlapping_for(&mut self, duration: impl Into<ZonedArithmetic>) -> &mut Self {
+        self.overlap_expiration = Some(crate::cache::exact_duration(duration));
+        self
+    }
+
     /// Append exact process arguments, without quoting, expansion or shell parsing.
     /// Not supported for callbacks or shell commands.
     pub fn args<I, S>(&mut self, arguments: I) -> &mut Self
@@ -122,16 +153,29 @@ impl Task {
         self
     }
 
-    /// Run only within an inclusive UTC time window, including overnight windows.
-    /// Times use `HH:MM` in UTC.
-    pub fn between(&mut self, start: impl Into<String>, end: impl Into<String>) -> &mut Self {
-        self.windows.push((start.into(), end.into(), true));
-        self
+    /// Run only within an inclusive UTC `HH:MM` window, including overnight windows.
+    /// Windows compare the invocation's minute, so `between("08:00", "17:00")` includes
+    /// the `17:00` run and its sub-minute repeats.
+    ///
+    /// ```
+    /// laravel::Application::configure().with_schedule(|schedule, _| {
+    ///     schedule.command("inspire").hourly().between("08:00", "17:00");
+    /// });
+    /// ```
+    pub fn between(&mut self, start: impl AsRef<str>, end: impl AsRef<str>) -> &mut Self {
+        self.window(start.as_ref(), end.as_ref(), true)
     }
 
-    /// Skip an inclusive UTC time window, including overnight windows.
-    pub fn unless_between(&mut self, start: impl Into<String>, end: impl Into<String>) -> &mut Self {
-        self.windows.push((start.into(), end.into(), false));
+    /// Skip an inclusive UTC `HH:MM` window, including overnight windows.
+    pub fn unless_between(&mut self, start: impl AsRef<str>, end: impl AsRef<str>) -> &mut Self {
+        self.window(start.as_ref(), end.as_ref(), false)
+    }
+
+    fn window(&mut self, start: &str, end: &str, inside: bool) -> &mut Self {
+        match (parse_time(start), parse_time(end)) {
+            (Ok(start), Ok(end)) => self.windows.push(Window { start, end, inside }),
+            (Err(error), _) | (_, Err(error)) => self.invalid = Some(error),
+        }
         self
     }
 
@@ -148,11 +192,7 @@ impl Task {
         H: Callback<Args>,
         H::Output: FilterResult,
     {
-        let filter = Arc::new(filter);
-        self.filters.push(Box::new(move || {
-            let filter = Arc::clone(&filter);
-            Box::pin(async move { filter.call().await?.into_result() })
-        }));
+        self.filters.push(callback::boxed_filter(filter));
         self
     }
 
@@ -162,11 +202,7 @@ impl Task {
         H: Callback<Args>,
         H::Output: FilterResult,
     {
-        let filter = Arc::new(filter);
-        self.skips.push(Box::new(move || {
-            let filter = Arc::clone(&filter);
-            Box::pin(async move { filter.call().await?.into_result() })
-        }));
+        self.skips.push(callback::boxed_filter(filter));
         self
     }
 
@@ -176,11 +212,7 @@ impl Task {
         H: Callback<Args>,
         H::Output: CallbackResult,
     {
-        let callback = Arc::new(callback);
-        self.before.push(Box::new(move || {
-            let callback = Arc::clone(&callback);
-            Box::pin(async move { callback.call().await?.into_result() })
-        }));
+        self.before.push(callback::boxed_call(callback));
         self
     }
 
@@ -250,11 +282,14 @@ impl Task {
         if let Some(error) = &self.invalid {
             return Err(error.clone());
         }
-        if self.on_one_runner
+        if (self.on_one_runner || self.overlap_expiration.is_some())
             && matches!(self.action, Action::Call(_))
             && self.name.as_deref().is_none_or(str::is_empty)
         {
-            return Err("on_one_runner callbacks require a nonempty explicit name".to_owned());
+            return Err("coordinated callbacks require a nonempty explicit name".to_owned());
+        }
+        if self.overlap_expiration.is_some_and(|duration| duration.is_zero()) {
+            return Err("overlap lock duration must be longer than zero".to_owned());
         }
         if matches!(self.action, Action::Call(_) | Action::Shell(_)) && !self.arguments.is_empty() {
             return Err("args are only supported for application commands and external programs".to_owned());
@@ -264,16 +299,20 @@ impl Task {
         }
         if let Action::Command(name) = &self.action {
             let definition = commands.definition();
-            let command = definition
-                .find_subcommand(name)
-                .ok_or_else(|| format!("application command `{name}` is not registered"))?;
-            if matches!(command.get_name(), "schedule:run" | "schedule:work" | "schedule:list") {
+            let command = definition.find_subcommand(name).ok_or_else(|| {
+                let hint = if name.contains(char::is_whitespace) {
+                    "; pass its arguments separately with `args`"
+                } else {
+                    ""
+                };
+                format!("application command `{name}` is not registered{hint}")
+            })?;
+            if matches!(
+                command.get_name(),
+                "schedule:run" | "schedule:work" | "schedule:list" | "schedule:clear-cache"
+            ) {
                 return Err("scheduler commands cannot schedule themselves".to_owned());
             }
-        }
-        for (start, end, _) in &self.windows {
-            parse_time(start)?;
-            parse_time(end)?;
         }
         self.expression = Some(Expression::parse(&self.fields)?);
         Ok(())
@@ -297,19 +336,20 @@ impl Task {
         }
     }
 
-    pub(super) fn command_for_display(&self) -> String {
+    /// The process command line for display, with arguments quoted for a POSIX shell; absent for callbacks.
+    pub(super) fn command_line(&self) -> Option<String> {
         let mut command = match &self.action {
-            Action::Call(_) => return self.description.clone(),
+            Action::Call(_) => return None,
             Action::Command(command) => format!("app {command}"),
             Action::Exec(program) => program.to_string_lossy().into_owned(),
-            Action::Shell(command) => return command.clone(),
+            Action::Shell(command) => return Some(command.clone()),
         };
         for argument in &self.arguments {
             command.push_str(" '");
             command.push_str(&argument.to_string_lossy().replace('\'', "'\\''"));
             command.push('\'');
         }
-        command
+        Some(command)
     }
 
     pub(super) fn is_due(&self, timestamp: Timestamp, config: &Config) -> bool {
@@ -334,7 +374,7 @@ impl Task {
             let next = (timestamp.as_second().div_euclid(seconds) + 1) * seconds;
             return Timestamp::from_second(next)
                 .ok()
-                .map(|time| time.to_zoned(jiff::tz::TimeZone::UTC));
+                .map(|time| time.to_zoned(TimeZone::UTC));
         }
         self.expression
             .as_ref()
@@ -343,6 +383,22 @@ impl Task {
     }
 
     pub(super) async fn runner_should_run(&self, minute: Timestamp, store: Option<&str>) -> Result<bool> {
+        let key = format!("{}:{}", self.mutex_name(), minute.as_second().div_euclid(60));
+
+        // Keep the claim after completion so late invocations cannot win the same minute...
+        cache_store(store)?
+            .lock(&key, Duration::from_secs(3_600))
+            .acquire()
+            .await
+    }
+
+    pub(super) fn overlap_lock(&self, store: Option<&str>) -> Result<Option<crate::cache::Lock>> {
+        self.overlap_expiration
+            .map(|duration| Ok(cache_store(store)?.lock(&format!("{}:overlap", self.mutex_name()), duration)))
+            .transpose()
+    }
+
+    fn mutex_name(&self) -> String {
         let mut hash = Sha256::new();
         let mut field = |value: &[u8]| {
             hash.update((value.len() as u64).to_be_bytes());
@@ -369,33 +425,12 @@ impl Task {
         for argument in &self.arguments {
             field(argument.as_encoded_bytes());
         }
-        let key = format!(
-            "framework/schedule-{}:{}",
-            hex::encode(hash.finalize()),
-            minute.as_second().div_euclid(60)
-        );
-        let cache = match store {
-            Some(store) => crate::cache::store(store)?,
-            None => crate::cache::manager().default_store()?,
-        };
-
-        // Keep the claim after completion so late invocations cannot win the same minute...
-        cache.lock(&key, Duration::from_secs(3_600)).acquire().await
+        format!("framework/schedule-{}", hex::encode(hash.finalize()))
     }
 
-    pub(super) async fn filters_pass(&self) -> Result<bool> {
-        let time = crate::now().time();
-        for (start, end, include) in &self.windows {
-            let start = parse_time(start).expect("validated start time");
-            let end = parse_time(end).expect("validated end time");
-            let within = if start <= end {
-                time >= start && time <= end
-            } else {
-                time >= start || time <= end
-            };
-            if within != *include {
-                return Ok(false);
-            }
+    pub(super) async fn filters_pass(&self, minute: Timestamp) -> Result<bool> {
+        if !self.windows.iter().all(|window| window.admits(minute)) {
+            return Ok(false);
         }
         for filter in &self.filters {
             if !filter().await? {
@@ -433,14 +468,12 @@ impl Task {
             Ok(code) => {
                 result.exit_code = code;
                 if code != Some(0) {
-                    result.error = Some(format!(
-                        "Process exited with {}",
-                        code.map_or_else(|| "a signal".to_owned(), |code| format!("status {code}"))
-                    ));
-                    Context::expect("scheduled process failure").report(crate::Error::msg(
-                        500,
-                        result.error.as_deref().expect("process failure message"),
-                    ));
+                    let message = code.map_or_else(
+                        || "Process exited with a signal".to_owned(),
+                        |code| format!("Process exited with status {code}"),
+                    );
+                    Context::expect("scheduled process failure").report(crate::Error::msg(500, message.clone()));
+                    result.error = Some(message);
                 }
             }
             Err(error) => {
@@ -502,11 +535,9 @@ impl Task {
                 command
             }
             Action::Shell(script) => {
-                #[cfg(windows)]
-                let mut command = Command::new("cmd");
-                #[cfg(not(windows))]
-                let mut command = Command::new("sh");
-                command.arg(if cfg!(windows) { "/C" } else { "-c" }).arg(script);
+                let (shell, flag) = if cfg!(windows) { ("cmd", "/C") } else { ("sh", "-c") };
+                let mut command = Command::new(shell);
+                command.arg(flag).arg(script);
                 command
             }
         };
@@ -524,6 +555,34 @@ impl Task {
             command.stdout(Stdio::null()).stderr(Stdio::null());
         }
         Ok(command.status().await?.code())
+    }
+}
+
+/// An inclusive UTC time-of-day window that a task runs within, or outside of.
+struct Window {
+    start: Time,
+    end: Time,
+    inside: bool,
+}
+
+impl Window {
+    fn admits(&self, minute: Timestamp) -> bool {
+        // Compare whole minutes so a run starting just after a boundary minute still matches it...
+        let time = minute.to_zoned(TimeZone::UTC).time();
+        let time = civil::time(time.hour(), time.minute(), 0, 0);
+        let within = if self.start <= self.end {
+            self.start <= time && time <= self.end
+        } else {
+            time >= self.start || time <= self.end
+        };
+        within == self.inside
+    }
+}
+
+fn cache_store(store: Option<&str>) -> Result<crate::cache::Repository> {
+    match store {
+        Some(store) => crate::cache::store(store),
+        None => crate::cache::manager().default_store(),
     }
 }
 

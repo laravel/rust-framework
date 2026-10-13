@@ -2,12 +2,13 @@
 
 use std::ops::{Deref, DerefMut};
 
-use axum::extract::FromRequestParts;
-use axum::extract::path::ErrorKind;
-use axum::extract::rejection::PathRejection;
+use axum::extract::rejection::RawPathParamsRejection;
+use axum::extract::{FromRequestParts, RawPathParams};
 use http::request::Parts;
 use serde::de::DeserializeOwned;
 
+use super::CurrentRoute;
+use super::params_de::Parameters;
 use crate::error::{Error, abort};
 
 /// Domain and path parameters, parsed into a type, with Laravel Omega's errors.
@@ -27,8 +28,9 @@ use crate::error::{Error, abort};
 ///
 /// A parameter that doesn't parse, such as `/users/taylor` for a `u64`, is a
 /// `404`: there's no such page. Domain parameters precede path parameters in tuples.
-/// Parameters that don't fit the type at all, such as two for
-/// one, are a mistake in the route, so they're a `500`.
+/// Parameters that don't fit the type at all, such as two for one, or a
+/// struct field the route has no parameter for, are a mistake in the route,
+/// so they're a `500`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct Params<T>(pub T);
 
@@ -40,39 +42,26 @@ where
     type Rejection = Error;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
-        if let Some(route) = parts.extensions.get::<super::CurrentRoute>()
-            && (route.domain().is_some() || route.uri().contains('?'))
+        // A value that isn't UTF-8 can't be any type's, so there's no such page...
+        if let Err(RawPathParamsRejection::InvalidUtf8InPathParam(_)) =
+            RawPathParams::from_request_parts(parts, state).await
         {
-            if let Err(axum::extract::rejection::RawPathParamsRejection::InvalidUtf8InPathParam(_)) =
-                axum::extract::RawPathParams::from_request_parts(parts, state).await
-            {
-                return Err(abort(404));
-            }
-            let route = parts.extensions.get::<super::CurrentRoute>().expect("route context");
-            return T::deserialize(super::params_de::Parameters(route.params()))
-                .map(Self)
-                .map_err(|error| {
-                    if error.programmer_error {
-                        Error::msg(
-                            500,
-                            format!("The route's parameters don't fit the handler's `Params`: {error}"),
-                        )
-                    } else {
-                        abort(404)
-                    }
-                });
+            return Err(abort(404));
         }
-        match axum::extract::Path::<T>::from_request_parts(parts, state).await {
-            Ok(axum::extract::Path(value)) => Ok(Self(value)),
-            Err(PathRejection::FailedToDeserializePathParams(error)) => match error.kind() {
-                ErrorKind::WrongNumberOfParameters { .. } | ErrorKind::UnsupportedType { .. } => Err(Error::msg(
+        let Some(route) = parts.extensions.get::<CurrentRoute>() else {
+            return Err(Error::msg(500, "`Params` can only be extracted for a route's handler"));
+        };
+
+        T::deserialize(Parameters(route.params())).map(Self).map_err(|error| {
+            if error.programmer_error {
+                Error::msg(
                     500,
                     format!("The route's parameters don't fit the handler's `Params`: {error}"),
-                )),
-                _ => Err(abort(404)),
-            },
-            Err(rejection) => Err(Error::msg(500, rejection.body_text())),
-        }
+                )
+            } else {
+                abort(404)
+            }
+        })
     }
 }
 

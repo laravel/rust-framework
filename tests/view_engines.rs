@@ -9,15 +9,17 @@ use laravel::crypt::{Cipher, Encrypter};
 use laravel::foundation::ServiceProvider;
 use laravel::http::{Middleware, Next};
 use laravel::routing::Router;
+use laravel::session::Session;
 use laravel::testing::MakesHttpRequests;
-use laravel::view::{Engine, Html, Template, data, view};
+use laravel::view::{Engine, Html, Template, TemplateError, data, view};
 use laravel::{Application, Request, Response};
 
 use crate::support;
 
 use support::TempDir;
 
-/// Fills `{name}` placeholders with the view's data, as text.
+/// Fills `{name}` placeholders with the view's data, and `{session.name}`
+/// placeholders with the session's, as text.
 struct Placeholders;
 
 impl Engine for Placeholders {
@@ -26,12 +28,33 @@ impl Engine for Placeholders {
             return Err(laravel::abort_with(500, "placeholder views have no blocks"));
         }
 
-        let mut text = std::fs::read_to_string(template.path())?;
-        for (key, value) in template.data() {
+        let mut text = template.source()?.into_owned();
+        let mut fill = |key: &str, value: &serde_json::Value| {
             let value = value.as_str().map_or_else(|| value.to_string(), str::to_owned);
             text = text.replace(&format!("{{{key}}}"), &value);
+        };
+
+        for (key, value) in template.data() {
+            fill(&key, &value);
+        }
+        for (key, value) in template.session().map(Session::all).unwrap_or_default() {
+            fill(&format!("session.{key}"), &value);
         }
         Ok(Html::raw(text))
+    }
+}
+
+/// Fails every view at its second line, at a path that isn't on disk, as an
+/// engine whose views are embedded would, with the view's source.
+struct Broken;
+
+impl Engine for Broken {
+    fn render(&self, template: &Template<'_>) -> laravel::Result<Html> {
+        let error = TemplateError::new("`nmae` is undefined", "/embedded/views/report.broken")
+            .line(2)
+            .contents(template.source()?);
+
+        Err(error.into())
     }
 }
 
@@ -87,6 +110,10 @@ fn app(root: &Path) -> Application {
                 route.get("/overridden", || async {
                     view("greeting", data! { user => "Abigail" })
                 });
+                route.get("/status", |request: Request| async move {
+                    request.session()?.flash("status", "Saved");
+                    Ok::<_, laravel::Error>(view("status", ()))
+                });
                 route.get("/token", |request: Request| async move {
                     let token = laravel::session::csrf_token()?;
                     let field = laravel::session::csrf_field()?;
@@ -96,6 +123,7 @@ fn app(root: &Path) -> Application {
             });
             routing.routes(|route: &mut Router| {
                 route.get("/sessionless", || async { laravel::session::csrf_token() });
+                route.get("/sessionless-status", || async { view("status", ()) });
             });
         })
         .create()
@@ -162,6 +190,18 @@ async fn shared_data_is_replaced_by_the_requests_and_then_the_views() {
         .await
         .assert_ok()
         .assert_see("Laravel: hello, Abigail");
+}
+
+#[tokio::test]
+async fn engines_read_the_requests_session() {
+    let root = root("session", &[("resources/views/status.txt", "Status: {session.status}")]);
+    let app = app(&root);
+
+    app.get("/status").await.assert_ok().assert_see("Status: Saved");
+    app.get("/sessionless-status")
+        .await
+        .assert_ok()
+        .assert_see("Status: {session.status}");
 }
 
 #[tokio::test]
@@ -273,4 +313,32 @@ async fn without_an_engine_views_say_how_to_get_one() {
         "{error:?}"
     );
     assert!(error.to_string().contains("no view engine is registered"), "{error}");
+}
+
+#[tokio::test]
+async fn the_debug_page_shows_the_source_an_engine_gives_with_its_error() {
+    let root = root(
+        "broken-source",
+        &[("resources/views/report.broken", "<h1>Report</h1>\n{{ nmae }}\n")],
+    );
+    let app = Application::configure()
+        .with_env(Env::from_iter([
+            ("APP_BASE_PATH", root.to_str().unwrap()),
+            ("APP_DEBUG", "true"),
+        ]))
+        .with_views(|views, _| {
+            views.engine("broken", Broken);
+        })
+        .with_routing(|routing, _| {
+            routing.routes(|route: &mut Router| {
+                route.get("/report", || async { view("report", ()) });
+            });
+        })
+        .create();
+
+    app.get("/report")
+        .await
+        .assert_server_error()
+        .assert_see("/embedded/views/report.broken:2")
+        .assert_see(r#"aria-current="true"><span class="line-number">2</span>{{ nmae }}"#);
 }

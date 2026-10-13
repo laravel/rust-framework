@@ -297,6 +297,32 @@ async fn incorrect_typed_answers_fail_automatically_with_useful_diagnostics() {
 }
 
 #[tokio::test]
+async fn unmet_expectations_explain_why_the_command_missed_them() {
+    let invalid_default = failure(
+        app()
+            .command("typed-setup missing-default")
+            .expects_question("Name?", "Taylor")
+            .expects_choice("Environment?", Environment::Staging),
+    )
+    .await;
+    assert!(
+        invalid_default.contains("Invalid choice for \"Environment?\": value of type"),
+        "{invalid_default}"
+    );
+    let invalid_argument = failure(
+        app()
+            .command("typed-setup --unknown")
+            .expects_question("Name?", "Taylor"),
+    )
+    .await;
+    assert!(invalid_argument.contains("did not ask"), "{invalid_argument}");
+    assert!(
+        invalid_argument.contains("exit code: 2") && invalid_argument.contains("unexpected argument '--unknown'"),
+        "{invalid_argument}"
+    );
+}
+
+#[tokio::test]
 async fn string_expectations_work_with_owned_and_borrowed_string_menus_and_values_need_no_debug_or_sync() {
     let result = app()
         .command("typed-values")

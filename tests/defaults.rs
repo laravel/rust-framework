@@ -7,7 +7,7 @@ use laravel::axum::Json;
 use laravel::config::Env;
 use laravel::config::cors::{Allowed, OriginPattern};
 use laravel::crypt::{Cipher, Encrypter};
-use laravel::http::middleware::{BodyLimit, TimedOut, Timeout};
+use laravel::http::middleware::{LimitBody, LimitUploads, TimedOut, Timeout};
 use laravel::http::{Middleware, Next, Response};
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
@@ -35,10 +35,10 @@ fn app_with(env: &[(&str, &str)], configure: impl FnOnce(&mut laravel::config::C
                         "/tiny",
                         |request: Request| async move { request.all().len().to_string() },
                     )
-                    .middleware(BodyLimit::bytes(10));
+                    .middleware(LimitBody::bytes(10));
                 route
                     .post("/tiny-json", |Json(body): Json<Value>| async move { Json(body) })
-                    .middleware(BodyLimit::bytes(10));
+                    .middleware(LimitBody::bytes(10));
                 route
                     .get("/slow", || async {
                         tokio::time::sleep(Duration::from_secs(5)).await;
@@ -182,6 +182,32 @@ async fn credentials_with_any_origin_mirror_the_requests_origin() {
 }
 
 #[tokio::test]
+async fn wildcard_lists_allow_anything_even_with_credentials() {
+    // Browsers refuse a wildcard alongside credentials, so a `*` from a ported `config/cors.php` mirrors the request...
+    let app = app_with(&[], |config| {
+        config.cors.methods = Allowed::only(["*"]);
+        config.cors.headers = Allowed::only(["*"]);
+        config.cors.exposed_headers = vec![laravel::http::header::HeaderName::from_static("*")];
+        config.cors.credentials = true;
+    });
+
+    app.request(laravel::http::Method::OPTIONS, "/api/users")
+        .header("origin", "https://spa.example.com")
+        .header("access-control-request-method", "DELETE")
+        .header("access-control-request-headers", "authorization")
+        .await
+        .assert_ok()
+        .assert_header("access-control-allow-methods", "DELETE")
+        .assert_header("access-control-allow-headers", "authorization");
+    app.get("/api/users")
+        .header("origin", "https://spa.example.com")
+        .await
+        .assert_ok()
+        .assert_header("access-control-allow-credentials", "true")
+        .assert_header_missing("access-control-expose-headers");
+}
+
+#[tokio::test]
 async fn forms_spoof_their_method() {
     for content_type in [
         "application/x-www-form-urlencoded",
@@ -250,10 +276,10 @@ fn limited_app(configure: impl FnOnce(&mut laravel::http::middleware::Middleware
         })
         .with_routing(move |routing, _| {
             routing.web(move |route: &mut Router| {
-                route.post("/tiny", echo).middleware(BodyLimit::bytes(10));
-                route.post("/large", echo).middleware(BodyLimit::bytes(10_000));
+                route.post("/tiny", echo).middleware(LimitBody::bytes(10));
+                route.post("/large", echo).middleware(LimitBody::bytes(10_000));
                 route.middleware(ReadsInput).group(|route| {
-                    route.post("/grouped/tiny", echo).middleware(BodyLimit::bytes(10));
+                    route.post("/grouped/tiny", echo).middleware(LimitBody::bytes(10));
                 });
             });
         })
@@ -268,7 +294,7 @@ fn form_of(bytes: usize) -> Value {
 #[tokio::test]
 async fn a_routes_limit_applies_when_middleware_read_the_body_first() {
     // The global `SpoofMethods` reads form bodies, and the group's
-    // middleware may too, before the route's `BodyLimit` runs.
+    // middleware may too, before the route's `LimitBody` runs.
     let app = limited_app(|middleware| {
         middleware.remove::<laravel::http::middleware::PreventRequestForgery>();
         middleware.web(|group| {
@@ -284,7 +310,7 @@ async fn a_routes_limit_applies_when_middleware_read_the_body_first() {
 async fn a_route_may_allow_more_than_the_global_limit() {
     let app = limited_app(|middleware| {
         middleware.remove::<laravel::http::middleware::PreventRequestForgery>();
-        middleware.prepend(BodyLimit::bytes(100));
+        middleware.prepend(LimitBody::bytes(100));
         middleware.web(|group| {
             group.append(ReadsInput);
         });
@@ -302,7 +328,7 @@ async fn a_routes_limit_wins_over_its_groups_when_the_group_reads_the_body() {
     let app = limited_app(|middleware| {
         middleware.remove::<laravel::http::middleware::PreventRequestForgery>();
         middleware.web(|group| {
-            group.append(BodyLimit::bytes(10)).append(ReadsInput);
+            group.append(LimitBody::bytes(10)).append(ReadsInput);
         });
     });
 
@@ -315,6 +341,91 @@ async fn bodies_within_the_default_limit_are_read() {
     let body = json!({ "bio": "x".repeat(100_000) });
 
     app(&[]).post("/echo").json(&body).await.assert_ok().assert_json(body);
+}
+
+const MB: usize = 1024 * 1024;
+
+fn sized_app() -> Application {
+    let count = |request: Request| async move { request.all().len().to_string() };
+
+    Application::configure()
+        .with_env(Env::default())
+        .with_routing(move |routing, _| {
+            routing.routes(move |route: &mut Router| {
+                route.post("/default", count);
+                route.post("/imports", count).middleware(LimitBody::megabytes(10));
+                let video =
+                    |request: Request| async move { request.file("video").map_or(0, |video| video.size()).to_string() };
+                route.post("/videos", video);
+                route.post("/films", video).middleware(LimitUploads::megabytes(32));
+            });
+        })
+        .create()
+}
+
+#[tokio::test]
+async fn bodies_read_into_memory_are_limited_to_2_mb() {
+    // Parsed JSON takes many times its size, so a few large bodies would take the server's memory...
+    let app = sized_app();
+    let body = form_of(3 * MB);
+
+    app.post("/default").json(&body).await.assert_status(413);
+    app.post("/default").form(form_of(3 * MB)).await.assert_status(413);
+    app.post("/imports").json(&body).await.assert_ok().assert_see("1");
+}
+
+#[tokio::test]
+async fn multipart_forms_may_be_up_to_16_mb() {
+    let app = sized_app();
+
+    app.post("/videos")
+        .attach("video", "clip.mp4", vec![0; 3 * MB])
+        .await
+        .assert_ok()
+        .assert_see(&(3 * MB).to_string());
+    app.post("/videos")
+        .attach("video", "clip.mp4", vec![0; 17 * MB])
+        .await
+        .assert_status(413);
+}
+
+#[tokio::test]
+async fn body_and_upload_limits_are_raised_separately() {
+    let app = sized_app();
+
+    // A route that takes larger JSON still takes uploads of the usual size...
+    app.post("/imports")
+        .attach("video", "clip.mp4", vec![0; 17 * MB])
+        .await
+        .assert_status(413);
+    // ...and one that takes larger uploads still takes JSON of the usual size.
+    app.post("/films")
+        .attach("video", "clip.mp4", vec![0; 17 * MB])
+        .await
+        .assert_ok()
+        .assert_see(&(17 * MB).to_string());
+    app.post("/films").json(form_of(3 * MB)).await.assert_status(413);
+}
+
+#[tokio::test]
+async fn a_global_limit_applies_before_any_global_middleware() {
+    // `SpoofMethods` reads the form before the appended limit runs...
+    let app = Application::configure()
+        .with_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.routes(|route: &mut Router| {
+                route.put("/posts/1", || async { "updated" });
+            });
+        })
+        .with_middleware(|middleware, _| {
+            middleware.append(LimitBody::megabytes(10));
+        })
+        .create();
+
+    let mut form = form_of(3 * MB);
+    form["_method"] = json!("PUT");
+
+    app.post("/posts/1").form(form).await.assert_ok().assert_see("updated");
 }
 
 #[tokio::test]

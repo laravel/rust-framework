@@ -7,8 +7,9 @@ use laravel::console::{Console, clap};
 use laravel::container::{Inject, Registrar};
 use laravel::event::Event;
 use laravel::foundation::{ApplicationBuilder, ServiceProvider, StartupError};
-use laravel::schedule::{
-    ScheduledTaskFailed, ScheduledTaskFinished, ScheduledTaskSkipped, ScheduledTaskStarting, TaskResult,
+use laravel::schedule::TaskResult;
+use laravel::schedule::events::{
+    ScheduledTaskFailed, ScheduledTaskFinished, ScheduledTaskSkipped, ScheduledTaskStarting,
 };
 use laravel::testing::MakesConsoleRequests;
 use laravel::time::Timestamp;
@@ -50,6 +51,238 @@ fn coordinated(store: laravel::cache::MemoryStore) -> ApplicationBuilder {
                 async move { Ok(store) }
             });
         })
+}
+
+#[tokio::test]
+async fn overlap_locks_cover_completion_hooks_across_minutes_and_release_after_panics() {
+    use std::time::Duration;
+    use tokio::sync::Notify;
+
+    async fn panic_completion() {
+        panic!("completion failed");
+    }
+
+    let store = laravel::cache::MemoryStore::default();
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let owner = coordinated(store.clone())
+        .with_schedule({
+            let entered = Arc::clone(&entered);
+            let release = Arc::clone(&release);
+            move |schedule, _| {
+                schedule
+                    .call(|records: Inject<Records>| async move { records.add("body") })
+                    .name("sync")
+                    .without_overlapping()
+                    .after(move |_: Event<TaskResult>| {
+                        let entered = Arc::clone(&entered);
+                        let release = Arc::clone(&release);
+                        async move {
+                            entered.notify_one();
+                            release.notified().await;
+                            panic_completion().await;
+                        }
+                    });
+            }
+        })
+        .create();
+    let contender = coordinated(store)
+        .with_schedule(|schedule, _| {
+            schedule
+                .call(|records: Inject<Records>| async move { records.add("body") })
+                .name("sync")
+                .without_overlapping()
+                .before(|records: Inject<Records>| async move { records.add("before") })
+                .after(|_: Event<TaskResult>, records: Inject<Records>| async move { records.add("after") });
+        })
+        .with_events(|events, _| {
+            events.listen(|_: Event<ScheduledTaskSkipped>, records: Inject<Records>| async move {
+                records.add("skip");
+            });
+        })
+        .create();
+    at(&owner, "2026-10-05T12:00:00Z");
+    at(&contender, "2026-10-05T12:01:00Z");
+    let run = tokio::spawn({
+        let owner = owner.clone();
+        async move { owner.command("schedule:run").await }
+    });
+    tokio::time::timeout(Duration::from_secs(5), entered.notified())
+        .await
+        .unwrap();
+    let listing = contender.command("schedule:list --json").await;
+    listing.assert_successful();
+    let listing: serde_json::Value = serde_json::from_str(listing.output()).unwrap();
+    assert_eq!(listing[0]["has_mutex"], true);
+    contender.command("schedule:run").await.assert_successful();
+    assert_eq!(records(&contender).await, ["skip"]);
+    release.notify_one();
+    tokio::time::timeout(Duration::from_secs(5), run)
+        .await
+        .unwrap()
+        .unwrap()
+        .assert_exit_code(1);
+    contender.command("schedule:run").await.assert_successful();
+    assert_eq!(records(&contender).await, ["skip", "before", "body", "after"]);
+    let listing = contender.command("schedule:list --json").await;
+    let listing: serde_json::Value = serde_json::from_str(listing.output()).unwrap();
+    assert_eq!(listing[0]["has_mutex"], false);
+}
+
+#[tokio::test]
+async fn clear_cache_is_targeted_and_old_owners_cannot_release_replacement_locks() -> laravel::Result<()> {
+    use laravel::cache::{self, CacheManager};
+    use std::time::Duration;
+    use tokio::sync::Notify;
+
+    let store = laravel::cache::MemoryStore::default();
+    let mut apps = Vec::new();
+    let mut signals = Vec::new();
+    for _ in 0..2 {
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        signals.push((Arc::clone(&entered), Arc::clone(&release)));
+        apps.push(
+            coordinated(store.clone())
+                .with_schedule(move |schedule, _| {
+                    schedule
+                        .call(|records: Inject<Records>| async move { records.add("body") })
+                        .name("sync")
+                        .without_overlapping()
+                        .on_one_runner()
+                        .after(move |_: Event<TaskResult>| {
+                            let entered = Arc::clone(&entered);
+                            let release = Arc::clone(&release);
+                            async move {
+                                entered.notify_one();
+                                release.notified().await;
+                            }
+                        });
+                })
+                .create(),
+        );
+    }
+    at(&apps[0], "2026-10-05T12:00:00Z");
+    at(&apps[1], "2026-10-05T12:01:00Z");
+    let repository = apps[0].resolve::<CacheManager>().await.default_store()?;
+    apps[0]
+        .scope(async { cache::put("user", "Taylor", Duration::from_secs(86_400)).await })
+        .await?;
+    let unrelated = repository.lock("unrelated", Duration::from_secs(86_400));
+    assert!(unrelated.acquire().await?);
+    let first = tokio::spawn({
+        let app = apps[0].clone();
+        async move { app.command("schedule:run").await }
+    });
+    tokio::time::timeout(Duration::from_secs(5), signals[0].0.notified())
+        .await
+        .unwrap();
+    apps[1].command("schedule:run").await.assert_successful();
+    assert!(records(&apps[1]).await.is_empty());
+    apps[1].command("schedule:clear-cache").await.assert_successful();
+    let second = tokio::spawn({
+        let app = apps[1].clone();
+        async move { app.command("schedule:run").await }
+    });
+    tokio::time::timeout(Duration::from_secs(5), signals[1].0.notified())
+        .await
+        .unwrap();
+    signals[0].1.notify_one();
+    tokio::time::timeout(Duration::from_secs(5), first)
+        .await
+        .unwrap()
+        .unwrap()
+        .assert_successful();
+    let listing = apps[1].command("schedule:list --json").await;
+    let listing: serde_json::Value = serde_json::from_str(listing.output()).unwrap();
+    assert_eq!(
+        listing[0]["has_mutex"], true,
+        "old owners must not release replacement locks"
+    );
+    signals[1].1.notify_one();
+    tokio::time::timeout(Duration::from_secs(5), second)
+        .await
+        .unwrap()
+        .unwrap()
+        .assert_successful();
+    apps[1]
+        .command("schedule:clear-cache")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("No scheduled overlap locks");
+    apps[1].command("schedule:run").await.assert_successful();
+    assert_eq!(
+        records(&apps[1]).await,
+        ["body"],
+        "clearing overlap locks must retain election claims"
+    );
+    let user = apps[0].scope(repository.get::<String>("user")).await?;
+    assert_eq!(user.as_deref(), Some("Taylor"));
+    assert!(unrelated.is_owned().await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn overlap_leases_expire_at_the_default_or_explicit_duration() {
+    use std::time::Duration;
+    use tokio::sync::Notify;
+
+    for duration in [None, Some(Duration::from_secs(120))] {
+        let store = laravel::cache::MemoryStore::default();
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let owner = coordinated(store.clone())
+            .with_schedule({
+                let entered = Arc::clone(&entered);
+                let release = Arc::clone(&release);
+                move |schedule, _| {
+                    let task = schedule.call(move || {
+                        let entered = Arc::clone(&entered);
+                        let release = Arc::clone(&release);
+                        async move {
+                            entered.notify_one();
+                            release.notified().await;
+                        }
+                    });
+                    task.name("sync").without_overlapping();
+                    if let Some(duration) = duration {
+                        task.without_overlapping_for(duration);
+                    }
+                }
+            })
+            .create();
+        let contender = coordinated(store)
+            .with_schedule(move |schedule, _| {
+                let task = schedule.call(|records: Inject<Records>| async move { records.add("body") });
+                task.name("sync").without_overlapping();
+                if let Some(duration) = duration {
+                    task.without_overlapping_for(duration);
+                }
+            })
+            .create();
+        at(&owner, "2026-10-05T12:00:00Z");
+        at(&contender, "2026-10-05T12:00:00Z");
+        let run = tokio::spawn({
+            let owner = owner.clone();
+            async move { owner.command("schedule:run").await }
+        });
+        tokio::time::timeout(Duration::from_secs(5), entered.notified())
+            .await
+            .unwrap();
+        let duration = duration.unwrap_or(Duration::from_secs(86_400));
+        contender.travel(duration - Duration::from_secs(1));
+        contender.command("schedule:run").await.assert_successful();
+        assert!(records(&contender).await.is_empty());
+        contender.travel(Duration::from_secs(1));
+        contender.command("schedule:run").await.assert_successful();
+        assert_eq!(records(&contender).await, ["body"]);
+        release.notify_one();
+        tokio::time::timeout(Duration::from_secs(5), run)
+            .await
+            .unwrap()
+            .unwrap()
+            .assert_successful();
+    }
 }
 
 #[tokio::test]
@@ -279,6 +512,68 @@ async fn one_server_uses_shared_database_locks_and_distinguishes_process_definit
     Ok(())
 }
 
+#[cfg(feature = "database-sqlite")]
+#[tokio::test]
+async fn overlap_backend_failures_fail_closed_and_release_errors_fail_the_invocation() -> laravel::Result<()> {
+    use laravel::config::database::ConnectionConfig;
+    use laravel::db::DatabaseManager;
+
+    let directory = tempfile::tempdir()?;
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("overlap.sqlite").display()
+    );
+    let app = configure()
+        .with_config(move |config, _| {
+            config.database.add_connection("locks", ConnectionConfig::new(url));
+            config.cache.default = "null".to_owned();
+            config.cache.add_store(
+                "locks",
+                laravel::config::cache::DatabaseStore::new()
+                    .connection("locks")
+                    .without_pruning(),
+            );
+        })
+        .with_schedule(|schedule, _| {
+            schedule.use_cache("locks");
+            schedule
+                .call(|db: Inject<DatabaseManager>, records: Inject<Records>| async move {
+                    records.add("body");
+                    db.named("locks")?.query("DROP TABLE cache_locks").statement().await?;
+                    Ok(())
+                })
+                .name("break-backend")
+                .without_overlapping();
+        })
+        .with_events(|events, _| {
+            events.listen(
+                |event: Event<ScheduledTaskFailed>, records: Inject<Records>| async move {
+                    assert!(event.result.error.is_some());
+                    records.add("failed");
+                },
+            );
+        })
+        .create();
+    at(&app, "2026-10-05T12:00:00Z");
+    app.command("schedule:run").await.assert_exit_code(1);
+    assert_eq!(records(&app).await, ["failed"], "no lock table must prevent execution");
+    app.command("schedule:list --json").await.assert_exit_code(1);
+    app.command("schedule:clear-cache").await.assert_exit_code(1);
+    app.resolve::<DatabaseManager>()
+        .await
+        .named("locks")?
+        .query("CREATE TABLE cache_locks (key TEXT PRIMARY KEY, owner TEXT NOT NULL, expiration INTEGER NOT NULL)")
+        .statement()
+        .await?;
+    app.command("schedule:run").await.assert_exit_code(1);
+    assert_eq!(
+        records(&app).await,
+        ["failed", "body", "failed"],
+        "release failures must not report success"
+    );
+    Ok(())
+}
+
 struct Package;
 
 impl ServiceProvider for Package {
@@ -376,7 +671,13 @@ async fn restricted_day_fields_use_union_even_with_wildcard_steps() {
 #[tokio::test]
 async fn tasks_have_fresh_contexts_and_once_memos() {
     async fn number() -> usize {
-        laravel::once(|| async { laravel::resolve::<AtomicUsize>().fetch_add(1, Ordering::SeqCst) }).await
+        laravel::once(|| async {
+            laravel::resolve::<AtomicUsize>()
+                .await
+                .unwrap()
+                .fetch_add(1, Ordering::SeqCst)
+        })
+        .await
     }
     let app = configure()
         .with_services(|services| {
@@ -400,6 +701,8 @@ async fn tasks_have_fresh_contexts_and_once_memos() {
                     |records: Inject<Records>, barrier: Inject<tokio::sync::Barrier>| async move {
                         barrier.wait().await;
                         assert!(!laravel::context::has("task-only"));
+                        let task = laravel::context::get::<String>("scheduled_task");
+                        assert_eq!(task.as_deref(), Some("second"));
                         records.add(number().await.to_string());
                     },
                 )
@@ -414,7 +717,7 @@ async fn tasks_have_fresh_contexts_and_once_memos() {
 }
 
 #[tokio::test]
-async fn due_selection_is_frozen_even_if_a_task_crosses_the_minute_boundary() {
+async fn due_selection_and_time_windows_keep_the_starting_minute_after_a_task_crosses_it() {
     struct Advance(Mutex<Option<Application>>);
     let app = configure()
         .with_services(|services| {
@@ -426,13 +729,15 @@ async fn due_selection_is_frozen_even_if_a_task_crosses_the_minute_boundary() {
                     let app = clock.0.lock().unwrap().take().unwrap();
                     at(&app, "2026-10-05T09:01:00Z");
                 })
-                .name("advance");
+                .name("advance")
+                .sequential();
             schedule
                 .call(|records: Inject<Records>| async move {
                     records.add("snapshot");
                 })
                 .name("snapshot")
-                .daily_at("09:00");
+                .daily_at("09:00")
+                .between("09:00", "09:00");
             schedule
                 .call(|records: Inject<Records>| async move {
                     records.add("not-due-at-start");
@@ -486,13 +791,15 @@ async fn filters_use_utc_inclusive_overnight_windows_and_injected_services() {
         ("2026-10-05T22:59:59Z", "day"),
         ("2026-10-05T23:00:00Z", "night"),
         ("2026-10-06T04:00:00Z", "night"),
-        ("2026-10-06T04:00:01Z", "day"),
+        ("2026-10-06T04:00:00.250Z", "night"),
+        ("2026-10-06T04:00:59Z", "night"),
+        ("2026-10-06T04:01:00Z", "day"),
     ] {
         at(&app, time);
         let _ = app.command("schedule:run").await.assert_successful();
-        assert_eq!(records(&app).await.last().unwrap(), expected);
+        assert_eq!(records(&app).await.last().unwrap(), expected, "{time}");
     }
-    assert_eq!(records(&app).await, ["day", "night", "night", "day"]);
+    assert_eq!(records(&app).await, ["day", "night", "night", "night", "night", "day"]);
 }
 
 #[tokio::test]
@@ -505,6 +812,7 @@ async fn failures_and_panics_do_not_stop_later_tasks_or_completion_hooks() {
             schedule
                 .call(panicking_task)
                 .name("panic")
+                .without_overlapping()
                 .sequential()
                 .after(|result: Event<TaskResult>, records: Inject<Records>| async move {
                     assert!(!result.succeeded());
@@ -518,6 +826,7 @@ async fn failures_and_panics_do_not_stop_later_tasks_or_completion_hooks() {
                     records.add("must-not-run");
                 })
                 .name("before-error")
+                .without_overlapping()
                 .sequential()
                 .before(|| async { Err(laravel::Error::msg(500, "before failed")) })
                 .after(|_: Event<TaskResult>, records: Inject<Records>| async move {
@@ -526,6 +835,7 @@ async fn failures_and_panics_do_not_stop_later_tasks_or_completion_hooks() {
             schedule
                 .call(|| async {})
                 .name("hook-error")
+                .without_overlapping()
                 .sequential()
                 .after(|_: Event<TaskResult>| async { Err(laravel::Error::msg(500, "after failed")) })
                 .on_success(|result: Event<TaskResult>, records: Inject<Records>| async move {
@@ -561,6 +871,13 @@ async fn failures_and_panics_do_not_stop_later_tasks_or_completion_hooks() {
             "success-after-hook-error",
             "last"
         ]
+    );
+    let first = records(&app).await;
+    app.command("schedule:run").await.assert_exit_code(1);
+    assert_eq!(
+        records(&app).await,
+        first.iter().chain(&first).cloned().collect::<Vec<_>>(),
+        "failed attempts must release their overlap locks"
     );
 }
 
@@ -679,6 +996,8 @@ async fn application_commands_preserve_exact_arguments_and_write_or_append_outpu
 #[tokio::test]
 async fn external_processes_use_base_path_merge_output_and_report_nonzero_exit_codes() {
     let directory = tempfile::tempdir().unwrap();
+    // A link avoids exec failing on a freshly written file another test's fork still holds open...
+    std::os::unix::fs::symlink("/bin/sh", directory.path().join("shell")).unwrap();
     let path = directory.path().to_owned();
     let app = configure()
         .with_config(move |config, _| {
@@ -690,6 +1009,10 @@ async fn external_processes_use_base_path_merge_output_and_report_nonzero_exit_c
                 .args(["%s", "literal; $HOME"])
                 .sequential()
                 .send_output_to("out.txt");
+            schedule
+                .exec("./shell")
+                .args(["-c", "printf 'from base path' > relative"])
+                .sequential();
             schedule
                 .shell("printf ':stderr' >&2; printf ':stdout'; printf 'cwd' > marker; exit 7")
                 .name("failure")
@@ -715,6 +1038,10 @@ async fn external_processes_use_base_path_merge_output_and_report_nonzero_exit_c
         "literal; $HOME:stderr:stdout"
     );
     assert_eq!(std::fs::read_to_string(directory.path().join("marker")).unwrap(), "cwd");
+    assert_eq!(
+        std::fs::read_to_string(directory.path().join("relative")).unwrap(),
+        "from base path"
+    );
     assert_eq!(records(&app).await, ["exit-7", "last"]);
 }
 
@@ -761,6 +1088,25 @@ async fn definitions_and_listings_stay_in_utc_across_local_dst_transitions() {
     assert_eq!(list[1]["next_due_date"], "2026-03-09 02:30:00 +00:00");
 }
 
+async fn prune() {}
+
+#[tokio::test]
+async fn closures_are_listed_by_where_theyre_scheduled_and_functions_by_their_path() {
+    let line = line!() + 4;
+    let app = configure()
+        .with_schedule(|schedule, _| {
+            schedule.call(prune).daily();
+            schedule.call(|| async {}).hourly();
+        })
+        .create();
+
+    let listing = app.command("schedule:list --json").await;
+    let listing: serde_json::Value = serde_json::from_str(listing.output()).unwrap();
+
+    assert_eq!(listing[0]["command"], "integration::schedule::prune");
+    assert_eq!(listing[1]["command"], format!("Closure at: tests/schedule.rs:{line}"));
+}
+
 #[tokio::test]
 async fn listing_respects_composed_frequencies_leap_days_and_empty_schedules() {
     let app = configure()
@@ -768,6 +1114,11 @@ async fn listing_respects_composed_frequencies_leap_days_and_empty_schedules() {
             schedule.call(|| async {}).name("weekly").weekly().mondays().at("13:17");
             schedule.call(|| async {}).name("month-end").last_day_of_month("15:00");
             schedule.call(|| async {}).name("leap").yearly_on(2, 29, "09:00");
+            schedule
+                .call(|| async {})
+                .name("month-days")
+                .hourly()
+                .days_of_month([1, 15]);
         })
         .create();
     at(&app, "2027-02-01T00:00:00Z");
@@ -778,6 +1129,8 @@ async fn listing_respects_composed_frequencies_leap_days_and_empty_schedules() {
     assert_eq!(listing[0]["next_due_date"], "2027-02-01 13:17:00 +00:00");
     assert_eq!(listing[1]["next_due_date"], "2027-02-28 15:00:00 +00:00");
     assert_eq!(listing[2]["next_due_date"], "2028-02-29 09:00:00 +00:00");
+    assert_eq!(listing[3]["expression"], "0 0 1,15 * *");
+    assert_eq!(listing[3]["next_due_date"], "2027-02-15 00:00:00 +00:00");
     let empty = configure().create();
     let _ = empty
         .command("schedule:list --json")
@@ -830,7 +1183,7 @@ async fn json_listing_matches_classic_fixtures_without_evaluating_tasks_or_filte
 }
 
 #[tokio::test]
-async fn json_listing_preserves_command_arguments_and_nullable_descriptions() {
+async fn listings_quote_command_arguments_and_keep_unnamed_descriptions_null() {
     async fn named_callback() {}
     let app = configure()
         .with_commands(|commands, _| {
@@ -843,6 +1196,7 @@ async fn json_listing_preserves_command_arguments_and_nullable_descriptions() {
             schedule.call(named_callback);
         })
         .create();
+    at(&app, "2026-10-05T08:00:30Z");
     let listing = app.command("schedule:list --json").await;
     let _ = listing.assert_successful();
     let rows: serde_json::Value = serde_json::from_str(listing.output()).unwrap();
@@ -854,6 +1208,12 @@ async fn json_listing_preserves_command_arguments_and_nullable_descriptions() {
     assert_eq!(rows[2]["description"], "shell");
     assert!(rows[3]["command"].as_str().unwrap().ends_with("::named_callback"));
     assert_eq!(rows[3]["description"], serde_json::Value::Null);
+    app.command("schedule:list")
+        .await
+        .assert_successful()
+        .assert_output_contains("app greet 'O'\\''Neil'")
+        .assert_output_contains("printf '%s' 'two words'")
+        .assert_output_contains("2026-10-05 08:01:00 +00:00");
     let impossible = configure()
         .with_schedule(|schedule, _| {
             schedule.call(|| async {}).name("impossible").cron("0 0 31 2 *");
@@ -876,7 +1236,7 @@ async fn sub_minute_tasks_start_immediately_repeat_in_order_and_reset_each_invoc
                 } else {
                     task.every_ten_seconds();
                 }
-                task.mondays().sequential();
+                task.name(name).without_overlapping().mondays().sequential();
             }
             schedule.call(|records: Inject<Records>| async move {
                 records.add("minute");
@@ -1152,6 +1512,41 @@ async fn slow_sequential_repeats_admit_later_due_definitions_before_starting_aga
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn interrupts_stop_admitting_repeats_and_drain_active_attempts_through_hooks() {
+    use laravel::console::Signal;
+    use std::time::Duration;
+
+    let started = tokio::time::Instant::now();
+    let app = configure()
+        .with_schedule(move |schedule, _| {
+            schedule
+                .call(move |records: Inject<Records>| async move {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    records.add(format!("slow:{}", started.elapsed().as_secs()));
+                })
+                .every_second()
+                .after(move |result: Event<TaskResult>, records: Inject<Records>| async move {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    let duration = result.duration.as_secs();
+                    records.add(format!("hook:{}:{duration}", started.elapsed().as_secs()));
+                });
+            schedule
+                .call(move |records: Inject<Records>| async move {
+                    records.add(format!("fast:{}", started.elapsed().as_secs()));
+                })
+                .every_second();
+        })
+        .create();
+    at(&app, "2026-10-05T12:00:10Z");
+    app.command("schedule:run")
+        .sends_signal(Signal::Interrupt)
+        .await
+        .assert_successful();
+    assert_eq!(records(&app).await, ["fast:0", "slow:3", "hook:4:3"]);
+    assert_eq!(started.elapsed(), Duration::from_secs(4));
+}
+
 #[tokio::test]
 async fn concurrent_failures_preserve_all_console_diagnostics_and_quiet_suppresses_progress() {
     let app = configure()
@@ -1192,7 +1587,7 @@ fn invalid_cron_definitions_fail_startup_with_the_task_name(#[case] expression: 
 
 #[test]
 fn invalid_times_and_process_options_fail_at_startup() {
-    let schedules: [fn(&mut laravel::schedule::Schedule); 5] = [
+    let schedules: [fn(&mut laravel::schedule::Schedule); 8] = [
         |schedule| {
             schedule.call(|| async {}).daily_at("25:00");
         },
@@ -1208,6 +1603,18 @@ fn invalid_times_and_process_options_fail_at_startup() {
         |schedule| {
             schedule.command("schedule:run");
         },
+        |schedule| {
+            schedule.call(|| async {}).without_overlapping();
+        },
+        |schedule| {
+            schedule
+                .call(|| async {})
+                .name("zero")
+                .without_overlapping_for(std::time::Duration::ZERO);
+        },
+        |schedule| {
+            schedule.command("schedule:clear-cache");
+        },
     ];
     for schedule in schedules {
         assert!(
@@ -1219,4 +1626,14 @@ fn invalid_times_and_process_options_fail_at_startup() {
                 .is_err()
         );
     }
+    let error = configure()
+        .with_commands(|commands, _| {
+            commands.add::<Greet>();
+        })
+        .with_schedule(|schedule, _| {
+            schedule.command("greet Taylor");
+        })
+        .try_create()
+        .unwrap_err();
+    assert!(error.to_string().contains("pass its arguments separately with `args`"));
 }

@@ -9,18 +9,24 @@ mod logging;
 mod provider;
 mod shutdown;
 
-use std::sync::Arc;
+use std::future::Future;
+use std::process::ExitCode;
+use std::sync::{Arc, Weak};
+
+use futures_util::FutureExt;
 
 pub(crate) use self::boot::Boot;
 pub use self::boot::BootResult;
 use self::kernel::Kernel;
+pub(crate) use self::kernel::RecordRoot;
 pub use self::logging::{LogGuard, LogLayers, LoggingError};
 pub use self::provider::{Providers, ServiceProvider};
 pub(crate) use self::shutdown::{Background, Shutdown};
+use crate::cache::CacheManager;
 use crate::clock::Clock;
 use crate::config::{Config, Env, InvalidEnv};
 use crate::console::Commands;
-use crate::container::{self, Container, Inject, Registrar};
+use crate::container::{self, Container, Inject, Registrar, Services};
 use crate::context::{Context, Shared};
 use crate::crypt::{AppEncrypter, Encrypter, KeyError};
 use crate::embed::Embedded;
@@ -51,7 +57,6 @@ use crate::view::ViewConfig;
 ///         .with_routing(|routing, _| {
 ///             routing.web(web);
 ///         })
-///         .create()
 ///         .run()
 /// }
 /// ```
@@ -95,18 +100,21 @@ impl Application {
         }
     }
 
-    /// Boot the application: build every service, then boot every provider.
-    /// Serving boots first, and so does the first test request; call this
-    /// to serve the application yourself, from [`Application::into_router`].
+    /// Boot the application: run every provider's `boot` hook, then the
+    /// application's `booted` callbacks. Services are built the first time
+    /// they're resolved, not here. Serving boots first, and so does the
+    /// first test request; call this to serve the application yourself,
+    /// from [`Application::into_router`].
     ///
     /// Booting happens once: later calls return the first result.
     ///
     /// # Errors
     ///
-    /// Fails when a service is missing, depends on itself or fails to
-    /// build, or a provider fails to boot.
+    /// Fails when a boot hook fails, or a service it resolves fails to
+    /// build, or the default cache store isn't defined once every provider
+    /// and `booted` callback has run.
     pub async fn boot(&self) -> Result<()> {
-        self.shared.boot.services().await.map(|_| ())
+        self.shared.boot.run().await
     }
 
     /// Run work inside the application, the way it runs a request:
@@ -119,8 +127,8 @@ impl Application {
     /// ```no_run
     /// # pub struct Teams;
     /// # impl Teams { async fn current(&self) -> Option<String> { None } }
-    /// pub async fn current_team() -> Option<String> {
-    ///     laravel::once(|| async { laravel::resolve::<Teams>().current().await }).await
+    /// pub async fn current_team() -> laravel::Result<Option<String>> {
+    ///     laravel::once(|| async { Ok(laravel::resolve::<Teams>().await?.current().await) }).await
     /// }
     ///
     /// # async fn test(app: laravel::Application) {
@@ -155,22 +163,25 @@ impl Application {
     /// # }
     /// ```
     ///
-    /// Boots the application first, if it hasn't yet. Calling the service
-    /// happens outside the application, so a service whose methods use
-    /// helpers such as [`url::route`](crate::url::route) or [`once`](crate::once)
-    /// should be called inside [`scope`](Self::scope) instead.
+    /// Boots the application first, if it hasn't yet, then builds the
+    /// service, if it isn't yet. Calling the service happens outside the
+    /// application, so a service whose methods use helpers such as
+    /// [`url::route`](crate::url::route) or [`once`](crate::once) should be
+    /// called inside [`scope`](Self::scope) instead.
     ///
     /// # Panics
     ///
-    /// Panics when the application fails to boot, or when no service provider
-    /// registered the service.
+    /// Panics when the application fails to boot, when no service provider
+    /// registered the service, or when building it fails.
     pub async fn resolve<T: ?Sized + Send + Sync + 'static>(&self) -> Inject<T> {
-        let services = match self.shared.boot.services().await {
-            Ok(services) => services,
-            Err(error) => panic!("The application failed to boot: {error}"),
-        };
+        if let Err(error) = self.boot().await {
+            panic!("The application failed to boot: {error}");
+        }
 
-        container::inject(&services).unwrap_or_else(|| panic!("{}", container::missing::<T>()))
+        match container::inject(&self.shared.services).await {
+            Ok(service) => service,
+            Err(error) => panic!("{error}"),
+        }
     }
 
     /// The explicitly registered service providers, in order, excluding internal providers.
@@ -189,6 +200,11 @@ impl Application {
     #[must_use]
     pub fn config(&self) -> &Config {
         &self.shared.config
+    }
+
+    /// The application's services, which tests may swap.
+    pub(crate) fn services(&self) -> &Services {
+        &self.shared.services
     }
 
     /// The application's clock, which tests may stop.
@@ -225,10 +241,6 @@ impl Application {
 
     pub(crate) const fn router(&self) -> &axum::Router {
         &self.router
-    }
-
-    pub(crate) fn route_table(&self) -> Arc<RouteTable> {
-        Arc::clone(&self.shared.routes)
     }
 }
 
@@ -356,11 +368,12 @@ impl ApplicationBuilder {
         self
     }
 
-    /// Validate shared services and initialize integrations after all
-    /// services are built and providers have booted. Configure services in
-    /// their factories. Callbacks run once, in registration order.
+    /// Validate shared services and initialize integrations when the
+    /// application boots, after every provider's `boot`. Resolving a service
+    /// builds it, if it isn't yet. Configure services in their factories.
+    /// Callbacks run once, in registration order.
     ///
-    /// A callback returns nothing, or an [`laravel::Result`](crate::Result)
+    /// A callback's future returns nothing, or an [`laravel::Result`](crate::Result)
     /// when it can fail. An error stops the application from booting.
     ///
     /// ```
@@ -369,14 +382,20 @@ impl ApplicationBuilder {
     /// # impl Mailer { fn validate(&self) -> laravel::Result<()> { Ok(()) } }
     ///
     /// Application::configure()
-    ///     .booted(|app| {
-    ///         app.resolve::<Mailer>().validate()?;
+    ///     .booted(|app| async move {
+    ///         app.resolve::<Mailer>().await?.validate()?;
     ///         Ok(())
     ///     })
     ///     # ;
     /// ```
-    pub fn booted<R: BootResult>(mut self, booted: impl FnOnce(&Container) -> R + Send + 'static) -> Self {
-        self.booted.push(Box::new(|app| booted(app).into_result()));
+    pub fn booted<F, Fut, R>(mut self, booted: F) -> Self
+    where
+        F: FnOnce(Container) -> Fut + Send + 'static,
+        Fut: Future<Output = R> + Send + 'static,
+        R: BootResult + 'static,
+    {
+        self.booted
+            .push(Box::new(|app| Box::pin(booted(app).map(BootResult::into_result))));
         self
     }
 
@@ -450,7 +469,8 @@ impl ApplicationBuilder {
     }
 
     /// Append scheduled tasks after every provider's registrations, with final configuration.
-    /// Tasks execute sequentially in the application's `schedule:run` command.
+    /// The application's `schedule:run` command runs due tasks concurrently, unless they're
+    /// marked [`sequential`](crate::schedule::Task::sequential).
     ///
     /// ```
     /// laravel::Application::configure().with_schedule(|schedule, _| {
@@ -462,9 +482,33 @@ impl ApplicationBuilder {
         self
     }
 
+    /// Build the application, then run the console command given on the
+    /// command line, serving the application by default, as
+    /// [`Application::run`] does. This is a binary's `main`:
+    ///
+    /// ```no_run
+    /// use std::process::ExitCode;
+    ///
+    /// fn main() -> ExitCode {
+    ///     laravel::Application::configure().run()
+    /// }
+    /// ```
+    ///
+    /// When the application can't be built, the [`StartupError`] is printed
+    /// and the process exits with status `1`.
+    pub fn run(self) -> ExitCode {
+        match self.try_create() {
+            Ok(application) => application.run(),
+            Err(error) => {
+                eprintln!("{error}");
+                ExitCode::FAILURE
+            }
+        }
+    }
+
     /// Build the application, for tests and anywhere a startup failure
-    /// may panic. A binary's `main` uses [`ApplicationBuilder::try_create`],
-    /// to print the failure instead.
+    /// may panic. A binary's `main` uses [`ApplicationBuilder::run`], which
+    /// prints the failure instead.
     ///
     /// # Panics
     ///
@@ -478,27 +522,28 @@ impl ApplicationBuilder {
         }
     }
 
-    /// Build the application.
+    /// Build the application, or say why it can't be built, such as in a
+    /// test that a mistake stops it from starting:
     ///
-    /// ```no_run
-    /// use std::process::ExitCode;
+    /// ```
+    /// use laravel::config::Env;
+    /// use laravel::foundation::StartupError;
     ///
-    /// fn main() -> ExitCode {
-    ///     match laravel::Application::configure().try_create() {
-    ///         Ok(app) => app.run(),
-    ///         Err(error) => {
-    ///             eprintln!("{error}");
-    ///             ExitCode::FAILURE
-    ///         }
-    ///     }
-    /// }
+    /// let error = laravel::Application::configure()
+    ///     .with_env(Env::from_iter([("APP_DEBUG", "maybe")]))
+    ///     .try_create()
+    ///     .unwrap_err();
+    ///
+    /// assert!(matches!(error, StartupError::Env(_)));
     /// ```
     ///
     /// # Errors
     ///
     /// Fails when environment variables are invalid for their settings,
     /// such as `APP_DEBUG=maybe`, or when routes are invalid, such as two
-    /// routes for the same method and URI. Each lists every problem of its kind.
+    /// routes for the same method and URI. Each lists every problem of its
+    /// kind. Console commands, scheduled tasks, log channels, the session
+    /// driver and cache stores are checked too: see [`StartupError`].
     pub fn try_create(self) -> Result<Application, StartupError> {
         crate::exceptions::panic::capture_locations();
 
@@ -546,8 +591,8 @@ impl ApplicationBuilder {
         for configure in self.cache {
             configure(&mut registrar.cache, &config);
         }
-        std::mem::take(&mut registrar.cache)
-            .register(&mut registrar)
+        let cache_drivers = std::mem::take(&mut registrar.cache)
+            .register(&registrar)
             .map_err(|error| StartupError::Cache(error.to_string()))?;
         for configure in self.middleware {
             configure(&mut registrar.middleware, &config);
@@ -599,19 +644,14 @@ impl ApplicationBuilder {
         let health_path = routing.health.clone();
         let assets = Arc::new(Assets::new(std::mem::take(&mut routing.assets), config.app.debug));
         let files = routing.collect();
-        let (router, table) = table::compile(
-            files,
-            &middleware,
-            &boundary,
-            &config.app.public_path(""),
-            Arc::clone(&assets),
-        )
-        .map_err(StartupError::Routes)?;
+        let (router, table) = table::compile(files, &middleware, &boundary, &config.app.public_path(""), &assets)
+            .map_err(StartupError::Routes)?;
 
-        let shared = Arc::new(Shared {
+        let shared = Arc::new_cyclic(|shared| Shared {
             commands,
             routes: Arc::new(table),
-            boot: Arc::new(Boot::new(Arc::clone(&config), bindings, providers, self.booted)),
+            services: Services::new(Weak::clone(shared), Arc::clone(&config), bindings),
+            boot: Arc::new(Boot::new(Weak::clone(shared), providers, self.booted)),
             encrypter: AppEncrypter::new(encrypter),
             config,
             views,
@@ -620,6 +660,10 @@ impl ApplicationBuilder {
             shutdown: Shutdown::new(),
             clock: Clock::default(),
         });
+        if let Some(drivers) = cache_drivers {
+            let manager = CacheManager::new(&shared.config.cache, drivers, shared.services.resolver());
+            shared.services.insert(Arc::new(manager));
+        }
         let router = middleware.global.apply_to_router(router);
         let kernel = Kernel {
             app: Arc::clone(&shared),

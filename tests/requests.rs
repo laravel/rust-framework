@@ -132,6 +132,10 @@ fn urls_change_their_query() {
         "http://example.com/users?page=3&filters%5Brole%5D=admin&sort=name&dir=asc"
     );
     assert_eq!(
+        request.full_url_with_query([("page", 4)]),
+        "http://example.com/users?sort=email&filters%5Brole%5D=admin&page=4"
+    );
+    assert_eq!(
         request.full_url_without_query(["page", "filters"]),
         "http://example.com/users?sort=email"
     );
@@ -193,6 +197,34 @@ fn clients_accept_what_their_header_allows() {
     );
     assert!(request("/", &[("accept", "*/*")]).accepts(&["application/pdf"]));
     assert!(!request("/", &[("accept", "text/csv;q=0")]).accepts(&["text/csv"]));
+}
+
+#[test]
+fn ajax_requests_expect_json_unless_they_prefer_another_type() {
+    let ajax = |accept: &str| request("/", &[("x-requested-with", "XMLHttpRequest"), ("accept", accept)]);
+
+    assert!(request("/", &[("x-requested-with", "XMLHttpRequest")]).expects_json());
+    assert!(ajax("*/*").expects_json());
+    assert!(ajax("application/json, text/plain, */*").expects_json());
+    assert!(
+        !ajax("text/html, */*; q=0.01").expects_json(),
+        "jQuery's `load` prefers HTML"
+    );
+}
+
+#[test]
+fn bearer_tokens_are_read_whatever_the_schemes_case() {
+    let token = |authorization: &str| {
+        request("/", &[("authorization", authorization)])
+            .bearer_token()
+            .map(str::to_owned)
+    };
+
+    assert_eq!(token("Bearer abc").as_deref(), Some("abc"));
+    assert_eq!(token("bearer abc").as_deref(), Some("abc"));
+    assert_eq!(token("BEARER  abc").as_deref(), Some("abc"));
+    assert_eq!(token("Basic abc"), None);
+    assert_eq!(token("Bearer "), None);
 }
 
 mod bodies {

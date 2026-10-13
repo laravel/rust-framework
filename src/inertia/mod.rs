@@ -33,7 +33,7 @@
 //! }
 //! ```
 //!
-//! By convention, first visits render the [view](crate::view) `app`, at
+//! By convention, first visits render the [view](mod@crate::view) `app`, at
 //! `resources/views/app.html`, as the root view, assets come from Vite, and
 //! the asset version is a hash of Vite's build manifest. Pages are
 //! server-side rendered when [`config::Inertia::ssr`](crate::config::Inertia::ssr)
@@ -117,6 +117,10 @@ pub trait Middleware: Send + Sync + 'static {
 
     /// Adjust anything else about how pages render, such as encrypting
     /// the history of every page.
+    ///
+    /// Render the root view with [`root_view`](Self::root_view) rather than
+    /// [`Config::root_view`], which takes its place: only `root_view`'s
+    /// failures reach the application's error handling.
     fn configure(&self, config: Config) -> Config {
         config
     }
@@ -218,9 +222,9 @@ impl<M: Middleware> crate::http::Middleware for Handle<M> {
             return Err(error);
         }
 
-        Ok(crate::http::Response::from_http(
-            response.unwrap_or_else(|never| match never {}),
-        ))
+        let response = crate::http::Response::from_http(response.unwrap_or_else(|never| match never {}));
+
+        crate::http::middleware::cache::tag_rendered(response).await
     }
 }
 

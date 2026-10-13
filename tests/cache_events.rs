@@ -161,10 +161,30 @@ async fn listeners_receive_events_and_their_errors_fail_the_operation() -> larav
 
 #[tokio::test]
 async fn outside_the_application_nothing_is_announced() -> laravel::Result<()> {
-    let app = app();
+    let writes = Arc::new(AtomicUsize::new(0));
+    let app = Application::configure()
+        .with_env(Env::default())
+        .with_events({
+            let writes = Arc::clone(&writes);
+            move |events, _| {
+                events.listen(move |_written: Event<KeyWritten>| {
+                    writes.fetch_add(1, Ordering::SeqCst);
+                    async { Ok(()) }
+                });
+            }
+        })
+        .create();
     let store = app.resolve::<CacheManager>().await.default_store()?;
 
     store.put("user", "Taylor", MINUTE).await?;
     assert_eq!(store.get::<String>("user").await?.as_deref(), Some("Taylor"));
+    assert_eq!(writes.load(Ordering::SeqCst), 0);
+
+    app.scope(store.put("user", "Abigail", MINUTE)).await?;
+    assert_eq!(
+        writes.load(Ordering::SeqCst),
+        1,
+        "inside the application, writes are announced"
+    );
     Ok(())
 }

@@ -24,4 +24,5 @@ pub use crate::http::{
 pub use crate::inertia::{Inertia, props};
 pub use crate::routing::{Params, Router};
 pub use crate::session::Session;
+pub use crate::str::Str;
 pub use crate::view::{Html, View, data, view};

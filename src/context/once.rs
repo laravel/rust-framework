@@ -3,6 +3,7 @@
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hash, RandomState};
+use std::panic::Location;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use tokio::sync::OnceCell;
@@ -19,14 +20,14 @@ use super::Context;
 /// # pub struct Billing;
 /// # impl Billing { async fn plan(&self) -> Option<Plan> { None } }
 /// /// The team's plan, fetched at most once per request.
-/// pub async fn plan() -> Option<Plan> {
-///     laravel::once(|| async { laravel::resolve::<Billing>().plan().await }).await
+/// pub async fn plan() -> laravel::Result<Option<Plan>> {
+///     laravel::once(|| async { Ok(laravel::resolve::<Billing>().await?.plan().await) }).await
 /// }
 /// ```
 ///
 /// Calls that run at the same time, such as Inertia props resolving
 /// concurrently, share one computation. Return an `Arc` to avoid cloning
-/// large values. Outside of any context, the value is computed every time.
+/// large values.
 ///
 /// The closure can't capture variables, because they wouldn't be part of
 /// what identifies the result: it reads the context through
@@ -35,7 +36,13 @@ use super::Context;
 ///
 /// A value can't depend on itself: computing it again from inside its own
 /// closure waits forever.
-pub async fn once<F, Fut, T>(compute: F) -> T
+///
+/// # Panics
+///
+/// Panics outside of the application, such as in a task spawned without its
+/// [`Context`], where there's nothing to remember the value for.
+#[track_caller]
+pub fn once<F, Fut, T>(compute: F) -> impl Future<Output = T>
 where
     F: FnOnce() -> Fut + 'static,
     Fut: Future<Output = T>,
@@ -43,7 +50,12 @@ where
 {
     const { assert_captures_nothing::<F>() };
 
-    memoize(TypeId::of::<F>(), hash(&()), compute).await
+    // Resolve on first poll so `app.scope(laravel::once(..))` works...
+    let caller = Location::caller();
+    async move {
+        let context = Context::expect_for("laravel::once()", caller);
+        memoize(&context, TypeId::of::<F>(), hash(&()), compute).await
+    }
 }
 
 /// Compute a value once per [context](Context) and key: later calls from the same
@@ -53,8 +65,8 @@ where
 /// # #[derive(Clone)] pub struct User;
 /// # pub struct Users;
 /// # impl Users { async fn find(&self, id: u64) -> Option<User> { None } }
-/// pub async fn find_user(id: u64) -> Option<User> {
-///     laravel::once_for(id, |id| async move { laravel::resolve::<Users>().find(id).await }).await
+/// pub async fn find_user(id: u64) -> laravel::Result<Option<User>> {
+///     laravel::once_for(id, |id| async move { Ok(laravel::resolve::<Users>().await?.find(id).await) }).await
 /// }
 /// ```
 ///
@@ -65,13 +77,18 @@ where
 /// # #[derive(Clone)] pub struct User;
 /// # pub struct Users;
 /// # impl Users { async fn find(&self, id: u64) -> Option<User> { None } }
-/// pub async fn find_user(id: u64) -> Option<User> {
+/// pub async fn find_user(id: u64) -> laravel::Result<Option<User>> {
 ///     // Doesn't build: every `id` would get the first one's user...
-///     laravel::once(move || async move { laravel::resolve::<Users>().find(id).await }).await
+///     laravel::once(move || async move { Ok(laravel::resolve::<Users>().await?.find(id).await) }).await
 /// }
 /// # fn main() { let _ = find_user(1); }
 /// ```
-pub async fn once_for<K, F, Fut, T>(key: K, compute: F) -> T
+///
+/// # Panics
+///
+/// Panics outside of the application, as [`once`] does.
+#[track_caller]
+pub fn once_for<K, F, Fut, T>(key: K, compute: F) -> impl Future<Output = T>
 where
     K: Hash,
     F: FnOnce(K) -> Fut + 'static,
@@ -80,7 +97,11 @@ where
 {
     const { assert_captures_nothing::<F>() };
 
-    memoize(TypeId::of::<F>(), hash(&key), || compute(key)).await
+    let caller = Location::caller();
+    async move {
+        let context = Context::expect_for("laravel::once_for()", caller);
+        memoize(&context, TypeId::of::<F>(), hash(&key), || compute(key)).await
+    }
 }
 
 /// Fails the build when a closure captures variables: the closure types
@@ -96,15 +117,11 @@ const fn assert_captures_nothing<F>() {
 /// A result is identified by its closure's type, which is unique to the
 /// place it's written (and to the generic parameters around it), and by
 /// its key.
-async fn memoize<Fut, T>(site: TypeId, key: u128, compute: impl FnOnce() -> Fut) -> T
+async fn memoize<Fut, T>(context: &Context, site: TypeId, key: u128, compute: impl FnOnce() -> Fut) -> T
 where
     Fut: Future<Output = T>,
     T: Clone + Send + Sync + 'static,
 {
-    let Some(context) = Context::current() else {
-        return compute().await;
-    };
-
     let cell = context.memos().cell::<T>(site, key);
     cell.get_or_init(compute).await.clone()
 }
@@ -197,13 +214,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn computes_every_time_outside_of_a_context() {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
+    #[should_panic(expected = "`laravel::once()` can only be used inside the application")]
+    async fn outside_of_a_context_it_panics() {
+        once(|| async { 1 }).await;
+    }
 
-        async fn next() -> usize {
-            once(|| async { NEXT.fetch_add(1, Ordering::SeqCst) }).await
-        }
-
-        assert_ne!(next().await, next().await);
+    #[tokio::test]
+    #[should_panic(expected = "`laravel::task::spawn` (called at src/context/once.rs:")]
+    async fn the_panic_names_where_it_was_called() {
+        once_for(1, |id| async move { id }).await;
     }
 }

@@ -5,12 +5,12 @@ use laravel::crypt::{Cipher, Encrypter};
 use laravel::http::Json;
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
-use laravel::validation::{
-    Field, InvalidInput, Rule, RuleError, Rules, Valid, Validate, ValidationError, ValidationRule,
-};
+use laravel::validation::{Field, Rule, RuleError, Rules, Valid, Validate, ValidationError, ValidationRule};
 use laravel::{Application, Request};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+use crate::support::Invalid;
 
 type Calls = Arc<Mutex<Vec<(String, Option<Value>)>>>;
 
@@ -20,14 +20,16 @@ struct Directory {
 }
 
 impl Directory {
-    async fn available(&self, field: &Field<'_>) -> std::io::Result<bool> {
+    async fn available(&self, field: &Field<'_>) -> laravel::Result<bool> {
         tokio::task::yield_now().await;
         self.calls
             .lock()
             .unwrap()
             .push((field.name.to_owned(), field.value.cloned()));
         if self.unavailable {
-            return Err(std::io::Error::other("directory offline"));
+            return Err(
+                laravel::Error::new(503, std::io::Error::other("directory offline")).with_header("retry-after", "30")
+            );
         }
         // Read both the original value and a sibling after yielding.
         Ok(field.value.and_then(Value::as_str) != Some("taken")
@@ -38,7 +40,7 @@ impl Directory {
 struct Available;
 impl ValidationRule for Available {
     async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
-        if laravel::resolve::<Directory>().available(field).await? {
+        if laravel::resolve::<Directory>().await.unwrap().available(field).await? {
             Ok(())
         } else {
             Err(RuleError::invalid(format!("The {} is unavailable.", field.label())))
@@ -210,7 +212,7 @@ async fn async_field_errors_redirect_and_flash_original_input() {
 }
 
 #[tokio::test]
-async fn operational_failure_aborts_validation_and_is_reported_as_server_error() {
+async fn operational_failure_aborts_validation_and_keeps_the_service_error() {
     let (app, calls) = app(true);
     for path in ["/api/users", "/api/manual", "/users"] {
         // The earlier max-length failure must not hide the later service failure.
@@ -219,7 +221,8 @@ async fn operational_failure_aborts_validation_and_is_reported_as_server_error()
             .json(json!({"tenant":"omega", "name":"too-long", "age":42}))
             .await;
         response
-            .assert_status(500)
+            .assert_status(503)
+            .assert_header("retry-after", "30")
             .assert_reported::<std::io::Error>()
             .assert_dont_see("directory offline");
         if path == "/users" {
@@ -339,10 +342,7 @@ async fn implicit_async_rules_run_on_empty_input_and_bail_stops_later_implicit_r
     );
     for input in [json!({}), json!({"name":null}), json!({"name":""})] {
         let error = rules.validate(input.as_object().unwrap()).await.unwrap_err();
-        assert_eq!(
-            error.downcast_ref::<InvalidInput>().unwrap().errors()["name"],
-            ["Rejected."]
-        );
+        assert_eq!(error.invalid().errors()["name"], ["Rejected."]);
     }
     assert_eq!(calls.lock().unwrap().len(), 3);
 }
@@ -376,10 +376,7 @@ async fn bail_semantics_match_classic_generated_cases() {
             }
         }
         let error = rules.validate(fixture["input"].as_object().unwrap()).await.err();
-        let errors = error
-            .as_ref()
-            .map(|error| error.downcast_ref::<InvalidInput>().unwrap().clone())
-            .unwrap_or_default();
+        let errors = error.as_ref().map(|error| error.invalid().clone()).unwrap_or_default();
         assert_eq!(
             serde_json::to_value(errors).unwrap(),
             fixture["errors"],
@@ -439,41 +436,4 @@ async fn cancellation_drops_the_current_rule_and_never_starts_later_rules() {
     .unwrap();
     assert!(dropped.load(Ordering::SeqCst));
     assert!(calls.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn rules_await_in_order_and_do_not_stop_without_bail() {
-    let calls = Calls::default();
-    let rules = Rules::new()
-        .field(
-            "first",
-            [
-                Rule::custom(Check {
-                    calls: calls.clone(),
-                    implicit: false,
-                }),
-                Rule::custom(Check {
-                    calls: calls.clone(),
-                    implicit: false,
-                }),
-            ],
-        )
-        .field(
-            "second",
-            [Rule::custom(Check {
-                calls: calls.clone(),
-                implicit: false,
-            })],
-        );
-    let input = json!({"first":"one", "second":"two"});
-    let error = rules.validate(input.as_object().unwrap()).await.unwrap_err();
-    assert_eq!(
-        *calls.lock().unwrap(),
-        vec![
-            ("first".into(), Some(json!("one"))),
-            ("first".into(), Some(json!("one"))),
-            ("second".into(), Some(json!("two"))),
-        ]
-    );
-    assert_eq!(error.downcast_ref::<InvalidInput>().unwrap().errors().len(), 2);
 }

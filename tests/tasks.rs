@@ -32,7 +32,7 @@ async fn spawned_work_shares_request_context_services_and_memos() {
                     let handle = task::spawn(async move {
                         assert!(Context::current().unwrap().is_request());
                         assert_eq!(context::get::<String>("tenant").as_deref(), Some("acme"));
-                        assert_eq!(*laravel::resolve::<u64>(), 37);
+                        assert_eq!(*laravel::resolve::<u64>().await.unwrap(), 37);
                         context::add("child", 23u64);
                         memo().await
                     });
@@ -42,7 +42,9 @@ async fn spawned_work_shares_request_context_services_and_memos() {
                         assert!(Context::current().unwrap().is_request());
                         assert_eq!(context::get::<u64>("child"), Some(23));
                         context::add("blocking", 29u64);
-                        *laravel::resolve::<u64>()
+                        *tokio::runtime::Handle::current()
+                            .block_on(laravel::resolve::<u64>())
+                            .unwrap()
                     })
                     .await
                     .unwrap();

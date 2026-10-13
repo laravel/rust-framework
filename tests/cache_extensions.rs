@@ -117,7 +117,7 @@ async fn stores_use_drivers_registered_by_name() -> laravel::Result<()> {
     assert_eq!(
         created,
         [("other".to_owned(), "second"), ("stub".to_owned(), "first")],
-        "each store is created once, at boot, with its own settings, whatever the driver name's case"
+        "each store is created once, on first use, with its own settings, whatever the driver name's case"
     );
     Ok(())
 }
@@ -140,8 +140,8 @@ fn stores_with_unregistered_drivers_stop_the_application_from_starting() {
     );
 }
 
-/// The error booting an application whose `stub` store reads `StubSettings` fails with.
-async fn boot_error(store: CustomStore) -> String {
+/// The error using an application's `stub` store, which reads `StubSettings`, fails with.
+async fn first_use_error(store: CustomStore) -> String {
     let app = Application::configure()
         .with_env(Env::default())
         .with_config(move |config, _| {
@@ -155,17 +155,83 @@ async fn boot_error(store: CustomStore) -> String {
         })
         .create();
 
-    app.boot().await.unwrap_err().to_string()
+    app.boot().await.unwrap();
+    app.scope(async { cache::store("stub")?.get::<i64>("key").await })
+        .await
+        .unwrap_err()
+        .to_string()
 }
 
 #[tokio::test]
-async fn missing_settings_or_settings_of_another_type_fail_boot() {
-    let wrong = boot_error(StoreConfig::custom("stub").settings("not the settings")).await;
+async fn missing_settings_or_settings_of_another_type_fail_the_first_operation() {
+    let wrong = first_use_error(StoreConfig::custom("stub").settings("not the settings")).await;
     assert!(wrong.contains("Failed to create the cache store `stub`"), "{wrong}");
     assert!(wrong.contains("has settings of type `&str`"), "{wrong}");
 
-    let missing = boot_error(StoreConfig::custom("stub")).await;
+    let missing = first_use_error(StoreConfig::custom("stub")).await;
     assert!(missing.contains("The cache store `stub` has no settings"), "{missing}");
+}
+
+#[tokio::test]
+async fn failing_drivers_fail_their_operations_and_are_tried_again() -> laravel::Result<()> {
+    let attempts = Arc::new(Mutex::new(0));
+    let app = Application::configure()
+        .with_env(Env::from_iter([("CACHE_STORE", "flaky")]))
+        .with_config(|config, _| {
+            config.cache.add_store("flaky", StoreConfig::custom("flaky"));
+        })
+        .with_cache({
+            let attempts = Arc::clone(&attempts);
+            move |cache, _| {
+                cache.extend("flaky", move |_app, _definition| {
+                    let attempt = {
+                        let mut attempts = attempts.lock().unwrap_or_else(PoisonError::into_inner);
+                        *attempts += 1;
+                        *attempts
+                    };
+                    async move {
+                        if attempt == 1 {
+                            return Err(std::io::Error::other("the cache server is unreachable").into());
+                        }
+                        Ok(MemoryStore::default())
+                    }
+                });
+            }
+        })
+        .create();
+
+    app.boot().await?;
+    assert_eq!(
+        *attempts.lock().unwrap_or_else(PoisonError::into_inner),
+        0,
+        "booting creates no store"
+    );
+
+    app.scope(async {
+        let store = cache::store("flaky")?;
+        let error = store.put("key", 1, MINUTE).await.unwrap_err();
+        assert!(error.is::<std::io::Error>(), "{error}");
+        assert!(
+            error.to_string().contains("Failed to create the cache store `flaky`"),
+            "{error}"
+        );
+
+        store.put("key", 1, MINUTE).await?;
+        assert_eq!(cache::get::<i64>("key").await?, Some(1));
+        assert!(
+            cache::lock("report", MINUTE)?.acquire().await?,
+            "locks reach the created store"
+        );
+        Ok::<_, laravel::Error>(())
+    })
+    .await?;
+
+    assert_eq!(
+        *attempts.lock().unwrap_or_else(PoisonError::into_inner),
+        2,
+        "created once it succeeds"
+    );
+    Ok(())
 }
 
 struct StubPackage;

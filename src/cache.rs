@@ -31,6 +31,7 @@ mod database;
 mod drivers;
 pub mod events;
 mod failover;
+mod lazy;
 mod lock;
 mod memo;
 mod memory;
@@ -49,12 +50,13 @@ use serde::de::DeserializeOwned;
 
 use crate::config::cache::{Cache as CacheConfig, DatabaseStore as DatabaseStoreConfig, StoreConfig};
 use crate::console::{Console, clap};
-use crate::container::{Inject, Registrar};
+use crate::container::{Inject, Registrar, Resolver};
 use crate::foundation::ServiceProvider;
 use crate::{Error, Result};
 
 use self::store::ErasedStore;
 
+pub(crate) use self::drivers::Factories;
 pub use self::drivers::{Drivers, StoreDefinition};
 pub use self::lock::{Block, Lock, LockTimeout};
 pub(crate) use self::memo::Memos;
@@ -70,12 +72,9 @@ pub struct CacheManager {
     default: String,
     prefix: Arc<str>,
     stores: Mutex<BTreeMap<String, Slot>>,
-    #[cfg(any(
-        feature = "database-sqlite",
-        feature = "database-postgres",
-        feature = "database-mysql"
-    ))]
-    database: Option<Arc<crate::db::DatabaseManager>>,
+    drivers: Factories,
+    /// Gives drivers' factories, and the database store, the application's services.
+    services: Resolver,
 }
 
 /// A store as configured, until its first use creates it.
@@ -96,7 +95,7 @@ impl Slot {
 }
 
 impl CacheManager {
-    fn new(config: &CacheConfig) -> Self {
+    pub(crate) fn new(config: &CacheConfig, drivers: Factories, services: Resolver) -> Self {
         let stores = config
             .stores
             .iter()
@@ -107,12 +106,8 @@ impl CacheManager {
             default: config.default.clone(),
             prefix: config.prefix.as_str().into(),
             stores: Mutex::new(stores),
-            #[cfg(any(
-                feature = "database-sqlite",
-                feature = "database-postgres",
-                feature = "database-mysql"
-            ))]
-            database: None,
+            drivers,
+            services,
         }
     }
 
@@ -194,34 +189,61 @@ impl CacheManager {
             .collect()
     }
 
+    /// Check that the default store is defined, by configuration or by a boot hook's
+    /// [`add_store`](Self::add_store).
+    pub(crate) fn check_default_store(&self) -> Result<()> {
+        let defined = self
+            .stores
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(&self.default);
+        if defined {
+            return Ok(());
+        }
+
+        let message = match self.default.as_str() {
+            "array" => "The default cache store `array` isn't defined: the in-memory store is `memory`".to_owned(),
+            name => format!("The default cache store `{name}` isn't defined"),
+        };
+
+        Err(Error::msg(500, message))
+    }
+
     /// Add or replace a store of your own, such as one a package provides. Repositories
     /// already handed out keep the store they had.
     ///
     /// ```
     /// use laravel::{Application, cache::{MemoryStore, CacheManager}};
     ///
-    /// Application::configure().booted(|app| {
-    ///     app.resolve::<CacheManager>().add_store("sessions", MemoryStore::default());
+    /// Application::configure().booted(|app| async move {
+    ///     app.resolve::<CacheManager>().await?.add_store("sessions", MemoryStore::default());
+    ///     Ok(())
     /// });
     /// ```
     pub fn add_store(&self, name: impl Into<String>, store: impl Store) {
-        let old = self
+        let name = name.into();
+        let slot = Slot::created(Arc::new(store));
+        let replaced = self
             .stores
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(name.into(), Slot::created(Arc::new(store)));
-        drop(old);
-    }
+            .insert(name, slot);
 
-    /// Keep a store a driver's factory created at boot.
-    fn created(&mut self, name: String, store: Arc<dyn ErasedStore>) {
-        self.stores
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(name, Slot::created(store));
+        // The replaced store is dropped outside the lock...
+        drop(replaced);
     }
 
     fn create(&self, name: &str, config: &StoreConfig, creating: &mut Vec<String>) -> Result<Arc<dyn ErasedStore>> {
+        // A registered driver replaces a built-in one, and its factory runs on the store's first operation...
+        if let Some(factory) = self.drivers.0.get(&config.driver().to_ascii_lowercase()) {
+            let definition = StoreDefinition::new(name, config.clone());
+            return Ok(Arc::new(lazy::LazyStore::new(
+                definition,
+                Arc::clone(factory),
+                self.services.clone(),
+            )));
+        }
+
         match config {
             StoreConfig::Memory => Ok(Arc::new(MemoryStore::default())),
             StoreConfig::Null => Ok(Arc::new(NullStore)),
@@ -251,11 +273,11 @@ impl CacheManager {
         feature = "database-mysql"
     ))]
     fn create_database_store(&self, config: &DatabaseStoreConfig) -> Result<Arc<dyn ErasedStore>> {
-        let Some(database) = &self.database else {
+        let Some(database) = self.services.built::<crate::db::DatabaseManager>() else {
             return Err(Error::msg(500, "The database cache store needs the database manager"));
         };
 
-        Ok(database::DatabaseStore::new(Arc::clone(database), config)?)
+        Ok(database::DatabaseStore::new(database, config)?)
     }
 
     #[cfg(not(any(
@@ -289,7 +311,7 @@ impl fmt::Debug for CacheManager {
 #[must_use]
 #[track_caller]
 pub fn manager() -> Inject<CacheManager> {
-    crate::resolve()
+    crate::container::built("laravel::cache::manager()")
 }
 
 /// A store by name, from the application context. See [`CacheManager::store`].
@@ -326,6 +348,10 @@ pub fn memo() -> Result<Repository> {
 /// # Errors
 ///
 /// Fails when the store can't be read, or when the value can't be read as a `T`.
+///
+/// # Panics
+///
+/// Panics outside an application context.
 pub async fn get<T: DeserializeOwned>(key: &str) -> Result<Option<T>> {
     default_store()?.get(key).await
 }
@@ -335,6 +361,10 @@ pub async fn get<T: DeserializeOwned>(key: &str) -> Result<Option<T>> {
 /// # Errors
 ///
 /// Fails when the store can't be read.
+///
+/// # Panics
+///
+/// Panics outside an application context.
 pub async fn has(key: &str) -> Result<bool> {
     default_store()?.has(key).await
 }
@@ -344,6 +374,10 @@ pub async fn has(key: &str) -> Result<bool> {
 /// # Errors
 ///
 /// Fails when the store can't be read, or when a value can't be read as a `T`.
+///
+/// # Panics
+///
+/// Panics outside an application context.
 pub async fn many<T: DeserializeOwned>(keys: impl IntoIterator<Item = impl AsRef<str>>) -> Result<Vec<Option<T>>> {
     default_store()?.many(keys).await
 }
@@ -353,6 +387,10 @@ pub async fn many<T: DeserializeOwned>(keys: impl IntoIterator<Item = impl AsRef
 /// # Errors
 ///
 /// Fails when the store can't be read or written, or when the value can't be read as a `T`.
+///
+/// # Panics
+///
+/// Panics outside an application context.
 pub async fn pull<T: DeserializeOwned>(key: &str) -> Result<Option<T>> {
     default_store()?.pull(key).await
 }
@@ -362,6 +400,10 @@ pub async fn pull<T: DeserializeOwned>(key: &str) -> Result<Option<T>> {
 /// # Errors
 ///
 /// Fails when the value can't be serialized, or the store can't be written.
+///
+/// # Panics
+///
+/// Panics outside an application context.
 pub async fn put(key: &str, value: impl Serialize, ttl: impl Into<ZonedArithmetic>) -> Result<()> {
     default_store()?.put(key, value, ttl).await
 }
@@ -371,6 +413,10 @@ pub async fn put(key: &str, value: impl Serialize, ttl: impl Into<ZonedArithmeti
 /// # Errors
 ///
 /// Fails when a value can't be serialized, or the store can't be written.
+///
+/// # Panics
+///
+/// Panics outside an application context.
 pub async fn put_many<K: AsRef<str>, V: Serialize>(
     values: impl IntoIterator<Item = (K, V)>,
     ttl: impl Into<ZonedArithmetic>,
@@ -383,6 +429,10 @@ pub async fn put_many<K: AsRef<str>, V: Serialize>(
 /// # Errors
 ///
 /// Fails when the value can't be serialized, or the store can't be written.
+///
+/// # Panics
+///
+/// Panics outside an application context.
 pub async fn add(key: &str, value: impl Serialize, ttl: impl Into<ZonedArithmetic>) -> Result<bool> {
     default_store()?.add(key, value, ttl).await
 }
@@ -392,6 +442,10 @@ pub async fn add(key: &str, value: impl Serialize, ttl: impl Into<ZonedArithmeti
 /// # Errors
 ///
 /// Fails when the store can't be written, when the value isn't an integer, or on overflow.
+///
+/// # Panics
+///
+/// Panics outside an application context.
 pub async fn increment(key: &str, by: i64) -> Result<Option<i64>> {
     default_store()?.increment(key, by).await
 }
@@ -402,6 +456,10 @@ pub async fn increment(key: &str, by: i64) -> Result<Option<i64>> {
 /// # Errors
 ///
 /// Fails when the store can't be written, when the value isn't an integer, or on overflow.
+///
+/// # Panics
+///
+/// Panics outside an application context.
 pub async fn increment_or_add(key: &str, by: i64, ttl: impl Into<ZonedArithmetic>) -> Result<i64> {
     default_store()?.increment_or_add(key, by, ttl).await
 }
@@ -411,6 +469,10 @@ pub async fn increment_or_add(key: &str, by: i64, ttl: impl Into<ZonedArithmetic
 /// # Errors
 ///
 /// Fails when the store can't be written, when the value isn't an integer, or on overflow.
+///
+/// # Panics
+///
+/// Panics outside an application context.
 pub async fn decrement(key: &str, by: i64) -> Result<Option<i64>> {
     default_store()?.decrement(key, by).await
 }
@@ -420,6 +482,10 @@ pub async fn decrement(key: &str, by: i64) -> Result<Option<i64>> {
 /// # Errors
 ///
 /// Fails when the store can't be written.
+///
+/// # Panics
+///
+/// Panics outside an application context.
 pub async fn forget(key: &str) -> Result<bool> {
     default_store()?.forget(key).await
 }
@@ -429,6 +495,10 @@ pub async fn forget(key: &str) -> Result<bool> {
 /// # Errors
 ///
 /// Fails when the store can't be read or written.
+///
+/// # Panics
+///
+/// Panics outside an application context.
 pub async fn touch(key: &str, ttl: impl Into<ZonedArithmetic>) -> Result<bool> {
     default_store()?.touch(key, ttl).await
 }
@@ -439,6 +509,10 @@ pub async fn touch(key: &str, ttl: impl Into<ZonedArithmetic>) -> Result<bool> {
 ///
 /// Fails when the store can't be read or written, when the cached value can't be read
 /// as a `T`, or with the callback's error.
+///
+/// # Panics
+///
+/// Panics outside an application context.
 pub async fn remember<T, F, Fut>(key: &str, ttl: impl Into<ZonedArithmetic>, callback: F) -> Result<T>
 where
     T: Serialize + DeserializeOwned,
@@ -455,6 +529,10 @@ where
 ///
 /// Fails when the store can't be read or written, when the cached value can't be read
 /// as a `T`, or with the callback's error when it runs before returning.
+///
+/// # Panics
+///
+/// Panics outside an application context.
 pub async fn flexible<T, F, Fut>(
     key: &str,
     fresh: impl Into<ZonedArithmetic>,
@@ -502,6 +580,10 @@ pub fn restore_lock(name: &str, owner: &str) -> Result<Lock> {
 /// # Errors
 ///
 /// Fails when the store can't be written.
+///
+/// # Panics
+///
+/// Panics outside an application context.
 pub async fn flush() -> Result<()> {
     default_store()?.flush().await
 }
@@ -530,10 +612,7 @@ struct Clear {
 #[crate::console::command]
 impl Clear {
     async fn handle(self, cache: Inject<CacheManager>, console: &mut Console) -> Result<()> {
-        let store = match &self.store {
-            Some(name) => cache.store(name)?,
-            None => cache.default_store()?,
-        };
+        let store = cache.store(self.store.as_deref().unwrap_or(cache.default_store_name()))?;
         store.flush().await?;
 
         console.info(format!("The `{}` cache store was cleared.", store.name()))?;
@@ -552,10 +631,7 @@ struct Prune {
 #[crate::console::command]
 impl Prune {
     async fn handle(self, cache: Inject<CacheManager>, console: &mut Console) -> Result<()> {
-        let store = match &self.store {
-            Some(name) => cache.store(name)?,
-            None => cache.default_store()?,
-        };
+        let store = cache.store(self.store.as_deref().unwrap_or(cache.default_store_name()))?;
         store.prune().await?;
 
         console.info(format!(

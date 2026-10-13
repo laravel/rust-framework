@@ -15,6 +15,11 @@ struct OrderPlaced {
     id: i64,
 }
 
+// An excluded event leaves nothing behind that refers to it...
+#[after_commit]
+#[cfg(any())]
+struct Excluded(DoesNotExist);
+
 struct OrderAudited {
     id: i64,
 }
@@ -233,7 +238,6 @@ async fn background_dispatch_is_scheduled_at_commit_and_discarded_on_rollback() 
                 Box::pin(async move {
                     tx.query("INSERT INTO orders (id) VALUES (8)").insert().await?;
                     event::dispatch_background(OrderPlaced { id: 8 })?;
-                    tokio::time::sleep(Duration::from_millis(50)).await;
                     Ok(())
                 })
             })

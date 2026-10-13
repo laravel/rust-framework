@@ -3,7 +3,7 @@
 use laravel::config::Env;
 use laravel::config::session::Driver;
 use laravel::crypt::{Cipher, Encrypter};
-use laravel::http::middleware::BodyLimit;
+use laravel::http::middleware::LimitUploads;
 use laravel::http::{HeaderValue, Json, Middleware, Next, Response};
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
@@ -91,7 +91,7 @@ fn app_with(configure: impl FnOnce(&mut laravel::config::Config) + 'static) -> A
                     .post("/small", |request: Request| async move {
                         request.has_file("avatar").to_string()
                     })
-                    .middleware(BodyLimit::bytes(100));
+                    .middleware(LimitUploads::bytes(100));
                 route
                     .post("/seen", |request: Request| async move {
                         request.has_file("avatar").to_string()
@@ -101,7 +101,7 @@ fn app_with(configure: impl FnOnce(&mut laravel::config::Config) + 'static) -> A
                     .put("/large", |request: Request| async move {
                         request.file("video").map_or(0, |file| file.size()).to_string()
                     })
-                    .middleware(BodyLimit::bytes(10_000));
+                    .middleware(LimitUploads::bytes(10_000));
             });
             routing.api(|route: &mut Router| {
                 route.delete("/posts/1", || async { "deleted" });
@@ -120,7 +120,7 @@ fn app_with(configure: impl FnOnce(&mut laravel::config::Config) + 'static) -> A
         .with_middleware(|middleware, _| {
             // Under the uploads below, so method spoofing, before routing,
             // can't read them all.
-            middleware.prepend(BodyLimit::bytes(2_000));
+            middleware.prepend(LimitUploads::bytes(2_000));
         })
         .create()
 }
@@ -198,7 +198,7 @@ async fn uploads_are_deleted_when_the_request_is_done() {
 }
 
 #[tokio::test]
-async fn uploads_are_held_to_the_routes_body_limit() {
+async fn uploads_are_held_to_the_routes_upload_limit() {
     app()
         .post("/small")
         .attach("avatar", "photo.png", vec![0; 1000])
@@ -329,4 +329,31 @@ async fn forms_may_upload_only_so_many_files_and_fields() {
         .await
         .assert_status(413)
         .assert_see("more than 2 fields");
+}
+
+#[tokio::test]
+async fn forms_without_files_may_send_only_so_many_fields_too() {
+    let app = app_with(|config| config.server.max_input_vars = 2);
+
+    app.post("/avatar").form([("a", "1"), ("b", "2")]).await.assert_ok();
+    app.post("/avatar")
+        .form([("a", "1"), ("b", "2"), ("c", "3")])
+        .await
+        .assert_status(413)
+        .assert_see("more than 2 fields");
+}
+
+#[tokio::test]
+async fn file_inputs_left_empty_dont_count_toward_the_limit() {
+    let app = app_with(|config| config.server.max_file_uploads = 2);
+
+    let response = app
+        .post("/gallery")
+        .attach("photos[]", "1.png", PNG)
+        .attach("photos[]", "2.png", PNG)
+        .attach("photos[]", "", Vec::new())
+        .await;
+
+    response.assert_ok();
+    assert_eq!(response.json()["photos"], json!(["1.png", "2.png"]));
 }

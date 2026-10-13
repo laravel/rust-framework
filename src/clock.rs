@@ -28,19 +28,32 @@ use crate::context::Context;
 /// # }
 /// ```
 ///
-/// Outside the application, such as in a task spawned without its
-/// [`Context`], it's the system's time, in UTC.
+/// # Panics
+///
+/// Panics outside of the application, such as in a task spawned without its
+/// [`Context`], whose time a test can't move.
+#[track_caller]
 #[must_use]
 pub fn now() -> Zoned {
-    Timestamp::try_from(system_now())
-        .unwrap_or(Timestamp::UNIX_EPOCH)
-        .to_zoned(TimeZone::UTC)
+    utc(Context::expect("laravel::now()").clock().now())
 }
 
 /// The application's time as an instant, for the framework's own expiry
-/// checks, which need no timezone.
+/// checks, which need no timezone. Stores, sessions and configuration may be
+/// used outside of the application, where it's the system's time.
 pub fn system_now() -> SystemTime {
     Context::current().map_or_else(SystemTime::now, |context| context.clock().now())
+}
+
+/// [`system_now`] in UTC, for the framework's calendar arithmetic.
+pub fn system_now_in_utc() -> Zoned {
+    utc(system_now())
+}
+
+fn utc(time: SystemTime) -> Zoned {
+    Timestamp::try_from(time)
+        .unwrap_or(Timestamp::UNIX_EPOCH)
+        .to_zoned(TimeZone::UTC)
 }
 
 /// An application's clock: the system's, or a time a test stopped it at.
@@ -100,11 +113,8 @@ mod tests {
     }
 
     #[test]
-    fn outside_the_application_its_the_systems_time_in_utc() {
-        let before = Timestamp::now();
-        let now = now();
-
-        assert!(now.timestamp() >= before);
-        assert_eq!(now.time_zone(), &TimeZone::UTC);
+    #[should_panic(expected = "`laravel::now()` can only be used inside the application")]
+    fn outside_the_application_there_is_no_time() {
+        let _ = now();
     }
 }

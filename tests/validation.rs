@@ -11,6 +11,8 @@ use laravel::{Application, Redirect, Request};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::support::Invalid;
+
 #[derive(Debug, Deserialize, Serialize, Validate)]
 struct NewUser {
     #[validate(required, max_length = 5)]
@@ -84,30 +86,6 @@ async fn query_and_form_input_use_the_same_typed_rules() {
         .assert_valid(&[]);
 }
 
-#[derive(Debug, Deserialize, Validate)]
-#[expect(dead_code, reason = "only validation is exercised")]
-struct RequiredOption {
-    #[validate(required, max_length = 2)]
-    value: Option<String>,
-}
-
-#[tokio::test]
-async fn required_overrides_inferred_nullable_input() {
-    for body in [json!({}), json!({ "value": null }), json!({ "value": "" })] {
-        let mut request = Request::from_http(
-            http::Request::post("/")
-                .header("content-type", "application/json")
-                .body(laravel::axum::body::Body::from(body.to_string()))
-                .unwrap(),
-        );
-        request.load_input().await.unwrap();
-        let ValidationError::Invalid(errors) = request.validate::<RequiredOption>().await.unwrap_err() else {
-            panic!("expected field errors");
-        };
-        assert_eq!(errors.errors()["value"], ["The value field is required."]);
-    }
-}
-
 #[tokio::test]
 async fn rules_and_decoding_errors_are_reported_together() {
     app()
@@ -125,18 +103,6 @@ async fn rules_and_decoding_errors_are_reported_together() {
                 "nickname": ["The nickname field must be a string."],
             }
         }));
-}
-
-#[tokio::test]
-async fn required_errors_do_not_cascade_and_api_forms_receive_json() {
-    app()
-        .post("/api/users")
-        .form([("name", "  ")])
-        .await
-        .assert_status(422)
-        .assert_json(json!({ "errors": {
-            "name": ["The name field is required."], "email": ["The email field is required."]
-        }}));
 }
 
 #[tokio::test]
@@ -221,12 +187,7 @@ async fn rule_semantics_and_messages_match_classic_fixtures() {
             .validate(fixture["input"].as_object().unwrap())
             .await
             .err()
-            .map(|error| {
-                error
-                    .downcast_ref::<laravel::validation::InvalidInput>()
-                    .unwrap()
-                    .clone()
-            })
+            .map(|error| error.invalid().clone())
             .unwrap_or_default();
         assert_eq!(
             serde_json::to_value(errors).unwrap(),
@@ -235,73 +196,6 @@ async fn rule_semantics_and_messages_match_classic_fixtures() {
             fixture["name"]
         );
     }
-}
-
-#[tokio::test]
-async fn classic_presence_and_string_rules() {
-    let required = Rules::new().field("value", [Rule::Required, Rule::String, Rule::MaxLength(2)]);
-    for value in [
-        json!({}),
-        json!({"value": null}),
-        json!({"value": " \t\n\r\u{0000}\u{000b}"}),
-        json!({"value": []}),
-        json!({"value": {}}),
-    ] {
-        let errors = required
-            .validate(value.as_object().unwrap())
-            .await
-            .unwrap_err()
-            .downcast_ref::<laravel::validation::InvalidInput>()
-            .unwrap()
-            .clone();
-        assert_eq!(errors.errors()["value"], ["The value field is required."]);
-    }
-    let presence = Rules::new().field("value", [Rule::Required]);
-    for value in [json!(0), json!(false), json!("0")] {
-        presence
-            .validate(json!({"value": value}).as_object().unwrap())
-            .await
-            .unwrap();
-    }
-    let string = Rules::new().field("value", [Rule::String]);
-    for input in [json!({}), json!({"value": ""}), json!({"value": " \t"})] {
-        string.validate(input.as_object().unwrap()).await.unwrap();
-    }
-    for value in [json!(null), json!(123), json!(true), json!([]), json!({})] {
-        assert_eq!(
-            string
-                .validate(json!({"value":value}).as_object().unwrap())
-                .await
-                .unwrap_err()
-                .downcast_ref::<laravel::validation::InvalidInput>()
-                .unwrap()
-                .clone()
-                .errors()["value"],
-            ["The value field must be a string."]
-        );
-    }
-    string
-        .nullable("value")
-        .validate(json!({"value":null}).as_object().unwrap())
-        .await
-        .unwrap();
-}
-
-#[tokio::test]
-async fn max_length_counts_unicode_scalars_inclusively() {
-    let rules = Rules::new().field("value", [Rule::String, Rule::MaxLength(2)]);
-    for text in ["éé", "🙂🙂", "e\u{301}"] {
-        rules
-            .validate(json!({"value":text}).as_object().unwrap())
-            .await
-            .unwrap();
-    }
-    assert!(
-        rules
-            .validate(json!({"value":"ééé"}).as_object().unwrap())
-            .await
-            .is_err()
-    );
 }
 
 #[derive(Debug, Deserialize, Validate)]

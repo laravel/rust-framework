@@ -91,3 +91,18 @@ impl Deref for WithDir {
         &self.app
     }
 }
+
+/// Field errors from validating input directly, for asserting on them.
+pub trait Invalid {
+    /// The field errors, panicking on an operational failure.
+    fn invalid(&self) -> &laravel::validation::InvalidInput;
+}
+
+impl Invalid for laravel::validation::ValidationError {
+    fn invalid(&self) -> &laravel::validation::InvalidInput {
+        match self {
+            Self::Invalid(errors) => errors,
+            Self::Failed(error) => panic!("validation failed operationally: {error}"),
+        }
+    }
+}

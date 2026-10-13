@@ -88,11 +88,13 @@ struct Options<T> {
 /// An awaitable text, password or confirmation prompt created by [`Console`].
 /// Configure it before awaiting; menus use [`ChoicePrompt`] and [`MultiselectPrompt`].
 ///
-/// Prompts use stderr and a blocking worker. Without a terminal, or with
+/// Prompts use stderr and a blocking worker, which keeps waiting for input if
+/// the prompt future is dropped early. Without a terminal, or with
 /// `--no-interaction`, an explicit default is required. Tests can supply scripted
 /// answers. Ctrl+C cancels; Escape dismisses visible autocomplete suggestions,
-/// previews multiline editing, or cancels the prompt. Propagating [`PromptError::Cancelled`] from a command
-/// exits with `130`. Default answers and scripted answers are validated.
+/// previews multiline editing, or cancels the prompt. Propagating
+/// [`PromptError::Cancelled`] from a command exits with `130`. Default answers
+/// and scripted answers are validated.
 #[must_use = "a prompt does nothing unless awaited"]
 pub struct Prompt<'a, T> {
     console: &'a mut Console,
@@ -176,11 +178,12 @@ impl<'a, T: 'static> Prompt<'a, T> {
         }
     }
 
-    /// Require nonempty text or at least one selection. Defaults to false.
+    /// Require nonempty text, or a "Yes" answer to a confirmation. Defaults to false.
     ///
     /// ```no_run
     /// # async fn example(console: &mut laravel::console::Console) -> laravel::Result<()> {
     /// let name = console.ask("Name?").required(true).await?;
+    /// console.confirm("Do you accept the terms?").required(true).await?;
     /// # Ok(()) }
     /// ```
     #[must_use = "use the returned builder"]
@@ -291,7 +294,7 @@ trait Input<T>: Send {
         value
     }
 
-    fn is_empty(&self, _value: &T) -> bool {
+    fn is_missing(&self, _value: &T) -> bool {
         false
     }
 }
@@ -311,9 +314,7 @@ impl<T> Default for Options<T> {
 
 impl<T> Options<T> {
     fn configuration(&self, question: &str, kind: ExpectedKind) -> Result<(), PromptError> {
-        let error = if self.searchable && !matches!(kind, ExpectedKind::Choice | ExpectedKind::Multiselect) {
-            Some("search is only available for choice menus")
-        } else if (self.placeholder.is_some() || self.suggestions.is_some()) && kind != ExpectedKind::Text {
+        let error = if (self.placeholder.is_some() || self.suggestions.is_some()) && kind != ExpectedKind::Text {
             Some("placeholder and autocomplete are only available for text input")
         } else if self.multiline && kind != ExpectedKind::Text {
             Some("multiline is only available for text input")
@@ -332,7 +333,7 @@ impl<T> Options<T> {
     }
 
     fn validate(&self, question: &str, input: &dyn Input<T>, value: &T) -> Result<(), PromptError> {
-        if self.required && input.is_empty(value) {
+        if self.required && input.is_missing(value) {
             return Err(PromptError::InvalidAnswer(
                 question.to_owned(),
                 "Input required".to_owned(),
@@ -353,75 +354,94 @@ impl<'a, T: Send + 'static> IntoFuture for Prompt<'a, T> {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
-            self.console.questions.push(self.question.clone());
-            let kind = self.input.kind();
-            self.options.configuration(&self.question, kind)?;
-            self.input.validate(&self.question, self.default.as_ref())?;
+            let Prompt {
+                console,
+                question,
+                input,
+                default,
+                options,
+            } = self;
+            console.questions.push(question.clone());
 
-            let scripted =
-                !self.console.no_interaction && matches!(self.console.interaction, Interaction::Scripted { .. });
-            let answer = if self.console.no_interaction {
-                self.default
-                    .ok_or_else(|| PromptError::NonInteractive(self.question.clone()))
-            } else {
-                match &mut self.console.interaction {
-                    Interaction::Scripted { expected, failures } => {
-                        if !expected
-                            .front()
-                            .is_some_and(|expected| self.question == expected.question && kind == expected.kind)
-                        {
-                            let message = format!(
-                                "Unexpected prompt {:?} ({kind:?}); next expectation: {:?}",
-                                self.question,
-                                expected.front()
-                            );
-                            failures.push(message.clone());
+            let answer = answer(console, &question, input, default, options).await;
 
-                            return Err(PromptError::Io(io::Error::other(message)));
-                        }
-
-                        self.input.decode(
-                            &self.question,
-                            expected.pop_front().expect("the expectation was checked").answer,
-                        )
-                    }
-                    Interaction::Terminal if io::stdin().is_terminal() && io::stderr().is_terminal() => {
-                        let question = self.question;
-                        let context = crate::context::Context::current();
-                        return tokio::task::spawn_blocking(move || {
-                            let run = || interact(&question, &*self.input, self.default, &self.options);
-                            match context {
-                                Some(context) => context.sync_scope(run),
-                                None => run(),
-                            }
-                        })
-                        .await
-                        .map_err(|error| io::Error::other(format!("Prompt worker failed: {error}")))?;
-                    }
-                    Interaction::Terminal | Interaction::Disabled => self
-                        .default
-                        .ok_or_else(|| PromptError::NonInteractive(self.question.clone())),
-                }
-            };
-
-            let validated = answer.and_then(|answer| {
-                self.input.validate(&self.question, Some(&answer))?;
-                let answer = self.input.normalize(answer);
-                self.options.validate(&self.question, &*self.input, &answer)?;
-
-                Ok(answer)
-            });
-
-            if let Err(error) = &validated
-                && scripted
-                && let Interaction::Scripted { failures, .. } = &mut self.console.interaction
+            // Scripted prompts fail the test even when the command handles the error...
+            if let Err(error) = &answer
+                && !console.no_interaction
+                && let Interaction::Scripted { failures, .. } = &mut console.interaction
             {
                 failures.push(error.to_string());
             }
 
-            validated
+            answer
         })
     }
+}
+
+async fn answer<T: Send + 'static>(
+    console: &mut Console,
+    question: &str,
+    input: Box<dyn Input<T>>,
+    default: Option<T>,
+    options: Options<T>,
+) -> Result<T, PromptError> {
+    let kind = input.kind();
+    options.configuration(question, kind)?;
+    input.validate(question, default.as_ref())?;
+
+    let answer = match &mut console.interaction {
+        _ if console.no_interaction => default,
+        Interaction::Scripted { expected, .. } => {
+            Some(input.decode(question, next_expected(expected, question, kind)?)?)
+        }
+        Interaction::Terminal if io::stdin().is_terminal() && io::stderr().is_terminal() => {
+            // Terminal prompts validate answers themselves, so the user can correct them before submitting...
+            return ask_terminal(question.to_owned(), input, default, options).await;
+        }
+        Interaction::Terminal | Interaction::Disabled => default,
+    }
+    .ok_or_else(|| PromptError::NonInteractive(question.to_owned()))?;
+
+    input.validate(question, Some(&answer))?;
+    let answer = input.normalize(answer);
+    options.validate(question, &*input, &answer)?;
+
+    Ok(answer)
+}
+
+fn next_expected(
+    expected: &mut VecDeque<ExpectedPrompt>,
+    question: &str,
+    kind: ExpectedKind,
+) -> Result<Answer, PromptError> {
+    let next = expected.front();
+
+    if !next.is_some_and(|next| next.question == question && next.kind == kind) {
+        return Err(PromptError::Io(io::Error::other(format!(
+            "Unexpected prompt {question:?} ({kind:?}); next expectation: {next:?}"
+        ))));
+    }
+
+    Ok(expected.pop_front().expect("the expectation matched").answer)
+}
+
+async fn ask_terminal<T: Send + 'static>(
+    question: String,
+    input: Box<dyn Input<T>>,
+    default: Option<T>,
+    options: Options<T>,
+) -> Result<T, PromptError> {
+    let context = crate::context::Context::current();
+
+    tokio::task::spawn_blocking(move || {
+        let ask = || interact(&question, &*input, default, &options);
+        match context {
+            Some(context) => context.sync_scope(ask),
+            None => ask(),
+        }
+    })
+    .await
+    .map_err(|error| io::Error::other(format!("Prompt worker failed: {error}")))?
 }
 
 struct Text {
@@ -444,7 +464,7 @@ impl Input<String> for Text {
         }
     }
 
-    fn is_empty(&self, value: &String) -> bool {
+    fn is_missing(&self, value: &String) -> bool {
         value.trim().is_empty()
     }
 
@@ -518,6 +538,11 @@ impl Input<bool> for Confirmation {
         }
     }
 
+    // A required confirmation must be accepted...
+    fn is_missing(&self, value: &bool) -> bool {
+        !value
+    }
+
     fn interact(&self, question: &str, default: Option<&bool>, _options: &Options<bool>) -> io::Result<bool> {
         let mut prompt = cliclack::confirm(question);
 
@@ -584,13 +609,17 @@ impl Console {
         }
     }
 
-    pub(crate) fn verify_prompts(&self) {
-        if let Interaction::Scripted { expected, failures } = &self.interaction {
-            assert!(failures.is_empty(), "{}", failures.join("\n"));
-            assert!(
-                expected.is_empty(),
-                "The command did not ask these expected prompts: {expected:?}"
-            );
+    /// Describe rejected scripted answers and expected prompts the command never asked.
+    pub(crate) fn unmet_prompts(&self) -> Vec<String> {
+        let Interaction::Scripted { expected, failures } = &self.interaction else {
+            return Vec::new();
+        };
+
+        let mut unmet = failures.clone();
+        if !expected.is_empty() {
+            unmet.push(format!("The command did not ask these expected prompts: {expected:?}"));
         }
+
+        unmet
     }
 }

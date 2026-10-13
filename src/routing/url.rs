@@ -30,7 +30,7 @@ use crate::error::Result;
 /// # Errors
 ///
 /// Fails when the handler handles no route, or routes with different URIs or domains,
-/// or when a parameter is missing.
+/// or when a parameter is missing or has no placeholder.
 ///
 /// # Panics
 ///

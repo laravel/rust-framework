@@ -17,6 +17,7 @@
 
 mod callback;
 pub(crate) mod commands;
+pub mod events;
 mod expression;
 mod frequencies;
 mod task;
@@ -28,7 +29,6 @@ use std::any::type_name;
 use std::ffi::OsString;
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
@@ -60,7 +60,7 @@ pub struct Schedule {
 }
 
 impl Schedule {
-    /// Choose the cache store used for scheduler elections. Defaults to the application's default store.
+    /// Choose the cache store used for scheduler locks and elections. Defaults to the application's default store.
     /// All scheduler hosts must use the same shared store and cache prefix.
     ///
     /// ```
@@ -82,19 +82,24 @@ impl Schedule {
     ///     schedule.call(|| async { tracing::info!("heartbeat"); }).every_five_minutes();
     /// });
     /// ```
+    ///
+    /// `schedule:list` shows a function by its path, and a closure by where
+    /// it's scheduled, such as `Closure at: src/console/mod.rs:12`.
+    #[track_caller]
     pub fn call<H, Args>(&mut self, callback: H) -> &mut Task
     where
         H: Callback<Args>,
         H::Output: CallbackResult,
     {
-        let callback = Arc::new(callback);
-        self.push(
-            type_name::<H>().to_owned(),
-            Action::Call(Box::new(move || {
-                let callback = Arc::clone(&callback);
-                Box::pin(async move { callback.call().await?.into_result() })
-            })),
-        )
+        let description = match type_name::<H>() {
+            name if name.ends_with("{{closure}}") => {
+                let location = std::panic::Location::caller();
+                format!("Closure at: {}:{}", location.file(), location.line())
+            }
+            name => name.to_owned(),
+        };
+
+        self.push(description, Action::Call(callback::boxed_call(callback)))
     }
 
     /// Schedule a registered application command in a fresh application process.
@@ -196,32 +201,4 @@ impl TaskResult {
     pub fn succeeded(&self) -> bool {
         self.error.is_none() && self.exit_code == Some(0)
     }
-}
-
-/// Dispatched immediately before a task's before hooks and execution.
-#[derive(Clone, Debug)]
-pub struct ScheduledTaskStarting {
-    /// The task about to execute.
-    pub task: TaskInfo,
-}
-
-/// Dispatched after task execution and completion hooks, including unsuccessful tasks.
-#[derive(Clone, Debug)]
-pub struct ScheduledTaskFinished {
-    /// The task's completion information.
-    pub result: TaskResult,
-}
-
-/// Dispatched when an otherwise due task fails a runtime filter or loses its runner election.
-#[derive(Clone, Debug)]
-pub struct ScheduledTaskSkipped {
-    /// The task that was skipped.
-    pub task: TaskInfo,
-}
-
-/// Dispatched when task execution, a filter, a runner election or a hook fails.
-#[derive(Clone, Debug)]
-pub struct ScheduledTaskFailed {
-    /// The task's completion information, including the failure.
-    pub result: TaskResult,
 }

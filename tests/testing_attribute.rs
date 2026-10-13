@@ -18,7 +18,14 @@ pub mod testing {
 struct Counter(AtomicUsize);
 
 async fn memo() -> usize {
-    laravel::once(|| async { laravel::resolve::<Counter>().0.fetch_add(1, Ordering::SeqCst) }).await
+    laravel::once(|| async {
+        laravel::resolve::<Counter>()
+            .await
+            .unwrap()
+            .0
+            .fetch_add(1, Ordering::SeqCst)
+    })
+    .await
 }
 
 async fn increment(_: Inject<Counter>) -> String {
@@ -39,8 +46,9 @@ fn application() -> Application {
                 routes.get("/counter", increment);
             });
         })
-        .booted(|app| {
-            app.resolve::<Counter>().0.store(1, Ordering::SeqCst);
+        .booted(|app| async move {
+            app.resolve::<Counter>().await?.0.store(1, Ordering::SeqCst);
+            Ok(())
         })
         .create()
 }
@@ -64,7 +72,7 @@ async fn asynchronous_unit_test() -> laravel::Result<()> {
 #[laravel::test]
 async fn application_tests_boot_and_share_services(app: Application) -> laravel::Result<()> {
     assert_eq!(laravel::config().app.name, "Attribute tests");
-    let counter = laravel::resolve::<Counter>();
+    let counter = laravel::resolve::<Counter>().await.unwrap();
     assert_eq!(counter.0.load(Ordering::SeqCst), 1);
     app.get("/api/counter").await.assert_ok().assert_see("1");
     assert_eq!(counter.0.load(Ordering::SeqCst), 2);
@@ -73,8 +81,23 @@ async fn application_tests_boot_and_share_services(app: Application) -> laravel:
 }
 
 #[laravel::test]
+async fn services_can_be_swapped_in_the_test_body(app: Application) {
+    let counter = app.swap(Counter(AtomicUsize::new(41)));
+
+    app.get("/api/counter").await.assert_ok().assert_see("41");
+    assert_eq!(counter.0.load(Ordering::SeqCst), 42);
+}
+
+#[laravel::test]
 async fn each_test_has_a_fresh_application(_app: Application) {
-    assert_eq!(laravel::resolve::<Counter>().0.fetch_add(1, Ordering::SeqCst), 1);
+    assert_eq!(
+        laravel::resolve::<Counter>()
+            .await
+            .unwrap()
+            .0
+            .fetch_add(1, Ordering::SeqCst),
+        1
+    );
 }
 
 #[laravel::test]
@@ -101,7 +124,7 @@ async fn should_panic_is_preserved() {
 fn failing_boot() -> Application {
     Application::configure()
         .with_env(Env::default())
-        .booted(|_| Err(laravel::Error::from(std::io::Error::other("test boot failure"))))
+        .booted(|_| async { Err(laravel::Error::from(std::io::Error::other("test boot failure"))) })
         .create()
 }
 

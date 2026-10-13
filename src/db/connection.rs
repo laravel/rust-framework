@@ -20,7 +20,7 @@ pub struct Connection<DB: Backend> {
 
 impl<DB: Backend> Connection<DB> {
     pub(super) fn new(entry: Arc<Entry>) -> Result<Self> {
-        if !DB::accepts(&entry.config.url) {
+        if !DB::accepts(&entry.config.source) {
             return Err(Error::msg(
                 500,
                 format!("Database connection `{}` does not use {}", entry.name, DB::NAME),
@@ -45,7 +45,7 @@ impl<DB: Backend> Connection<DB> {
     }
 
     /// This handle's immutable definition, including any runtime registration overrides.
-    /// The URL/native options may contain credentials; do not serialize or log their contents.
+    /// Its source may contain credentials; do not serialize or log it.
     #[must_use]
     pub fn configuration(&self) -> &crate::config::database::ConnectionConfig {
         &self.entry.config
@@ -55,7 +55,7 @@ impl<DB: Backend> Connection<DB> {
     /// Native queries bypass modification bookkeeping and host failover.
     ///
     /// # Errors
-    /// Fails when the writer URL or pool settings are invalid, or the pool is closed.
+    /// Fails when the writer source or pool settings are invalid, or the pool is closed.
     pub async fn pool(&self) -> Result<Pool<DB>> {
         self.entry
             .pools()
@@ -228,7 +228,7 @@ impl<DB: Backend> Connection<DB> {
     /// Close both pools and await checked-out connections without initializing unused pools.
     /// All clones stay closed until `disconnect` or the manager's `reconnect` refreshes their pools.
     pub async fn close(&self) {
-        self.entry.pools().close::<DB>().await;
+        self.entry.pools().close().await;
     }
 
     /// Prepare raw SQL with positional bindings. Routing is chosen when the terminal method executes.

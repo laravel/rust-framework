@@ -1,5 +1,7 @@
 use std::any::type_name;
+use std::sync::Arc;
 
+use super::{Call, Filter};
 use crate::Result;
 use crate::container::{self, Inject};
 use crate::context::Context;
@@ -55,22 +57,46 @@ impl FilterResult for Result<bool> {
     }
 }
 
-#[doc(hidden)]
-pub trait Dependency: sealed::Dependency + Sized + Send + 'static {
-    fn resolve(callback: &str) -> Result<Self>;
+/// Erase a task or before-hook callback, sharing it between the futures it creates.
+pub(super) fn boxed_call<H, Args>(callback: H) -> Call
+where
+    H: Callback<Args>,
+    H::Output: CallbackResult,
+{
+    let callback = Arc::new(callback);
+    Box::new(move || {
+        let callback = Arc::clone(&callback);
+        Box::pin(async move { callback.call().await?.into_result() })
+    })
 }
 
-impl<T: Send + Sync + 'static> Dependency for Inject<T> {
-    fn resolve(callback: &str) -> Result<Self> {
-        Context::expect("scheduled callback injection")
-            .services()
-            .and_then(container::inject)
-            .ok_or_else(|| {
-                container::boot_error(format!(
-                    "Injecting scheduled callback `{callback}` failed: {}",
-                    container::missing::<T>()
-                ))
-            })
+/// Erase a `when` or `skip` predicate, sharing it between the futures it creates.
+pub(super) fn boxed_filter<H, Args>(filter: H) -> Filter
+where
+    H: Callback<Args>,
+    H::Output: FilterResult,
+{
+    let filter = Arc::new(filter);
+    Box::new(move || {
+        let filter = Arc::clone(&filter);
+        Box::pin(async move { filter.call().await?.into_result() })
+    })
+}
+
+#[doc(hidden)]
+pub trait Dependency: sealed::Dependency + Sized + Send + 'static {
+    fn resolve(callback: &'static str) -> impl Future<Output = Result<Self>> + Send;
+}
+
+impl<T: ?Sized + Send + Sync + 'static> Dependency for Inject<T> {
+    fn resolve(callback: &'static str) -> impl Future<Output = Result<Self>> + Send {
+        let context = Context::expect("scheduled callback injection");
+
+        async move {
+            container::inject(context.services())
+                .await
+                .map_err(|error| error.for_boot(format!("Injecting scheduled callback `{callback}` failed")))
+        }
     }
 }
 
@@ -82,7 +108,7 @@ mod sealed {
     impl Filter for bool {}
     impl Filter for crate::Result<bool> {}
     pub trait Dependency {}
-    impl<T: Send + Sync + 'static> Dependency for crate::container::Inject<T> {}
+    impl<T: ?Sized + Send + Sync + 'static> Dependency for crate::container::Inject<T> {}
 }
 
 macro_rules! callback {
@@ -97,7 +123,7 @@ macro_rules! callback {
             type Output = R;
 
             async fn call(&self) -> Result<R> {
-                Ok(self($($arg::resolve(type_name::<H>())?),*).await)
+                Ok(self($($arg::resolve(type_name::<H>()).await?),*).await)
             }
         }
     };

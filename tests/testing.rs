@@ -1,0 +1,553 @@
+//! The test client: requests sent as a browser sends them, and assertions
+//! that fail when they should, saying why.
+
+use std::panic::AssertUnwindSafe;
+
+use bytes::Bytes;
+use laravel::axum::body::Body;
+use laravel::config::Env;
+use laravel::crypt::{Cipher, Encrypter};
+use laravel::http::{Json, Response};
+use laravel::testing::MakesHttpRequests;
+use laravel::{Application, Redirect, Request};
+use rstest::rstest;
+use serde_json::{Value, json};
+
+async fn home() -> &'static str {
+    "home"
+}
+
+async fn echo(request: Request) -> String {
+    format!("{} {}", request.method(), request.string("title").unwrap_or_default())
+}
+
+async fn created(request: Request) -> laravel::Result<String> {
+    Ok(request.session()?.get::<String>("status").unwrap_or_default())
+}
+
+async fn broken() -> Body {
+    Body::from_stream(futures_util::stream::iter([
+        Ok(Bytes::from_static(b"first chunk")),
+        Err(std::io::Error::other("the disk is gone")),
+    ]))
+}
+
+fn app() -> Application {
+    Application::configure()
+        .with_env(Env::from_iter([("APP_ENV", "testing")]))
+        .with_config(|config, _| {
+            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
+        })
+        .with_routing(|routing, _| {
+            routing
+                .web(|route| {
+                    route.get("/", home);
+                    route.get("/redirect/route", || async { Redirect::route(home, ()) });
+                    route.get("/redirect/slash", || async { Redirect::to("/") });
+                    route.get("/redirect/url", || async {
+                        Redirect::to(laravel::url::to("/dashboard"))
+                    });
+                    route.get("/redirect/login", || async {
+                        Redirect::to(laravel::url::to("/login?next=http://localhost/dashboard"))
+                    });
+                    route.get("/redirect/relative", || async { Redirect::to("edit") });
+                    route.get("/redirect/away", || async {
+                        Redirect::to("https://payments.example.com/")
+                    });
+                    route.get("/redirect/loop", || async { Redirect::to("/redirect/loop") });
+                    route.post("/posts", || async {
+                        Redirect::to("/posts/1").with("status", "Post created!")
+                    });
+                    route.get("/posts/1", created);
+                    route.post("/posts/temporary", || async { Redirect::to("/echo").status(307) });
+                    route.post("/echo", echo);
+                    route.get("/redirect/reporting", || async {
+                        laravel::report(std::io::Error::other("the mail server is down"));
+                        Redirect::to("/")
+                    });
+                    route.post("/invalid", || async {
+                        Redirect::to("/").with("errors", json!({ "title": ["The title field is required."] }))
+                    });
+                    route.get("/cookies/set", || async {
+                        Response::new("set").with_cookie(("theme", "dark"))
+                    });
+                    route.domain("admin.example.com").group(|route| {
+                        route.get("/admin", || async { "admin" });
+                    });
+                })
+                .api(|route| {
+                    route.get("/list", || async { Json(json!({ "items": [2, 1], "tags": ["rust"] })) });
+                    route.get("/cookies/set", || async {
+                        Response::new("set").with_cookie(("theme", "dark"))
+                    });
+                    route.get("/cookies/forget", || async {
+                        Response::new("forgotten").without_cookie("theme")
+                    });
+                    route.get("/cookies/theme", |request: Request| async move {
+                        request.cookie("theme").unwrap_or_else(|| "none".to_owned())
+                    });
+                    route.get("/broken", broken);
+                    route.post("/invalid", || async {
+                        let errors = json!({ "email": ["The email field must be a valid email address."] });
+                        (
+                            http::StatusCode::UNPROCESSABLE_ENTITY,
+                            Json(json!({ "errors": errors })),
+                        )
+                    });
+                });
+        })
+        .with_middleware(|middleware, _| {
+            middleware.trust_proxies(["10.0.0.0/8"]);
+        })
+        .create()
+}
+
+/// The message an assertion fails with.
+#[track_caller]
+fn failure(assertion: impl FnOnce()) -> String {
+    let panic = std::panic::catch_unwind(AssertUnwindSafe(assertion)).expect_err("the assertion should fail");
+
+    panic
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| panic.downcast_ref::<&str>().map(ToString::to_string))
+        .unwrap_or_default()
+}
+
+#[rstest]
+#[case::in_order(json!({ "items": [2, 1] }), true)]
+#[case::leading_items(json!({ "items": [2] }), true)]
+#[case::any_list(json!({ "items": [] }), true)]
+#[case::reordered(json!({ "items": [1, 2] }), false)]
+#[case::repeated(json!({ "items": [2, 2] }), false)]
+#[case::more_items(json!({ "items": [2, 1, 0] }), false)]
+#[tokio::test]
+async fn json_lists_match_item_by_item_from_the_first(#[case] expected: Value, #[case] matches: bool) {
+    let response = app().get("/api/list").await;
+
+    if matches {
+        response.assert_json(expected);
+    } else {
+        let message = failure(|| {
+            response.assert_json(expected);
+        });
+        assert!(message.contains("expected the JSON response to contain"), "{message}");
+    }
+}
+
+#[tokio::test]
+async fn exact_json_has_nothing_more_or_less() {
+    let response = app().get("/api/list").await;
+
+    response.assert_exact_json(json!({ "tags": ["rust"], "items": [2, 1] }));
+    let extra_key = failure(|| {
+        response.assert_exact_json(json!({ "items": [2, 1] }));
+    });
+    let fewer_items = failure(|| {
+        response.assert_exact_json(json!({ "items": [2], "tags": ["rust"] }));
+    });
+    let reordered = failure(|| {
+        response.assert_exact_json(json!({ "items": [1, 2], "tags": ["rust"] }));
+    });
+
+    assert!(extra_key.contains("but it has `tags` too"), "{extra_key}");
+    assert!(fewer_items.contains("but `items` has 2 items, not 1"), "{fewer_items}");
+    assert!(reordered.contains("but `items.0` is 2"), "{reordered}");
+}
+
+#[tokio::test]
+async fn similar_json_has_lists_in_any_order() {
+    let response = app().get("/api/list").await;
+
+    response.assert_similar_json(json!({ "items": [1, 2], "tags": ["rust"] }));
+    let fewer_items = failure(|| {
+        response.assert_similar_json(json!({ "items": [1], "tags": ["rust"] }));
+    });
+
+    assert!(
+        fewer_items.contains("expected the JSON response to be, with lists in any order"),
+        "{fewer_items}"
+    );
+}
+
+#[tokio::test]
+async fn json_failures_point_at_the_difference() {
+    let response = app().get("/api/list").await;
+
+    let reordered = failure(|| {
+        response.assert_json(json!({ "items": [1, 2] }));
+    });
+    let missing = failure(|| {
+        response.assert_json(json!({ "name": "Taylor" }));
+    });
+    let longer = failure(|| {
+        response.assert_json(json!({ "tags": ["rust", "omega"] }));
+    });
+
+    assert!(reordered.contains("but `items.0` is 2, in:"), "{reordered}");
+    assert!(reordered.ends_with("200 OK"), "{reordered}");
+    assert!(missing.contains("but `name` is missing"), "{missing}");
+    assert!(longer.contains("but `tags.1` is missing"), "{longer}");
+}
+
+#[tokio::test]
+async fn json_failures_on_other_responses_show_the_response() {
+    let response = app().get("/redirect/slash").await;
+
+    let message = failure(|| {
+        response.json();
+    });
+
+    assert!(message.starts_with("expected a JSON response"), "{message}");
+    assert!(message.contains("302 Found, redirecting to /"), "{message}");
+}
+
+#[rstest]
+#[case::route_to_path("/redirect/route", "/")]
+#[case::path_to_url("/redirect/slash", "http://localhost")]
+#[case::query_holding_a_url("/redirect/login", "/login?next=http://localhost/dashboard")]
+#[case::relative_to_the_page("/redirect/relative", "/redirect/edit")]
+#[tokio::test]
+async fn redirects_match_however_the_url_is_written(#[case] uri: &str, #[case] expected: &str) {
+    app().get(uri).await.assert_redirect_to(expected);
+}
+
+#[tokio::test]
+async fn redirects_to_the_root_route_match_paths_to_it() {
+    app().get("/redirect/slash").await.assert_redirect_to_route(home, ());
+}
+
+#[rstest]
+#[case::another_host("https://example.com/dashboard")]
+#[case::another_scheme("https://localhost/dashboard")]
+#[case::another_port("http://localhost:8080/dashboard")]
+#[case::another_path("/home")]
+#[tokio::test]
+async fn redirects_elsewhere_dont_match(#[case] expected: &str) {
+    let response = app().get("/redirect/url").await;
+
+    let message = failure(|| {
+        response.assert_redirect_to(expected);
+    });
+
+    assert!(
+        message.contains("but it redirects to http://localhost/dashboard"),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn redirects_to_another_host_dont_match_paths() {
+    let response = app().get("/redirect/away").await;
+
+    let message = failure(|| {
+        response.assert_redirect_to("/");
+    });
+
+    assert!(
+        message.starts_with(
+            "expected a redirect to http://localhost/, but it redirects to https://payments.example.com/."
+        ),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn redirect_paths_are_where_the_application_saw_the_request() {
+    let app = app();
+
+    // An untrusted client's forwarded host is ignored, so a path is still at the request's own host...
+    app.get("/redirect/url")
+        .header("x-forwarded-host", "evil.example.com")
+        .await
+        .assert_redirect_to("/dashboard")
+        .assert_redirect_to("http://localhost/dashboard");
+    // A trusted proxy's forwarded scheme and host are where the browser is...
+    app.get("/redirect/url")
+        .with_ip([10, 0, 0, 1])
+        .header("x-forwarded-proto", "https")
+        .header("x-forwarded-host", "app.example.com")
+        .await
+        .assert_redirect_to("/dashboard")
+        .assert_redirect_to("https://app.example.com/dashboard");
+}
+
+#[tokio::test]
+async fn absolute_urls_are_requested_at_their_host() {
+    let app = app();
+
+    app.get("http://admin.example.com/admin")
+        .await
+        .assert_ok()
+        .assert_see("admin");
+    app.get("/admin").await.assert_not_found();
+}
+
+#[tokio::test]
+async fn redirects_are_followed_with_the_session() {
+    app()
+        .post("/posts")
+        .form([("title", "Hello")])
+        .follow_redirects()
+        .await
+        .assert_ok()
+        .assert_see("Post created!");
+}
+
+#[tokio::test]
+async fn temporary_redirects_repeat_the_method_and_body() {
+    app()
+        .post("/posts/temporary")
+        .form([("title", "Hello")])
+        .follow_redirects()
+        .await
+        .assert_see("POST Hello");
+}
+
+#[tokio::test]
+async fn redirects_elsewhere_arent_followed() {
+    app()
+        .get("/redirect/away")
+        .follow_redirects()
+        .await
+        .assert_redirect_to("https://payments.example.com/");
+}
+
+#[tokio::test]
+async fn errors_reported_on_the_way_are_reported() {
+    app()
+        .get("/redirect/reporting")
+        .follow_redirects()
+        .await
+        .assert_see("home")
+        .assert_reported::<std::io::Error>();
+}
+
+#[tokio::test]
+async fn redirects_are_followed_at_the_scheme_they_go_to() {
+    let app = Application::configure()
+        .with_env(Env::from_iter([("APP_ENV", "testing")]))
+        .with_routing(|routing, _| {
+            routing.routes(|route| {
+                route.get("/start", || async { Redirect::to("/landing") });
+                route.get("/landing", || async { laravel::url::to("/") });
+            });
+        })
+        .create();
+
+    app.get("https://localhost/start")
+        .follow_redirects()
+        .await
+        .assert_ok()
+        .assert_see("https://localhost");
+}
+
+#[tokio::test]
+async fn errors_rendered_as_the_redirect_are_reported() {
+    let app = Application::configure()
+        .with_env(Env::from_iter([("APP_ENV", "testing")]))
+        .with_routing(|routing, _| {
+            routing.routes(|route| {
+                route.get("/", home);
+                route.get("/checkout", || async {
+                    Err::<String, _>(laravel::Error::from(std::io::Error::other("the gateway is down")))
+                });
+            });
+        })
+        .with_exceptions(|exceptions, _| {
+            exceptions.render(|_: &std::io::Error, _, _| Some(Redirect::to("/")));
+        })
+        .create();
+
+    app.get("/checkout")
+        .follow_redirects()
+        .await
+        .assert_see("home")
+        .assert_reported::<std::io::Error>();
+}
+
+#[tokio::test]
+#[should_panic(expected = "Followed 10 redirects without arriving at a page")]
+async fn redirect_loops_fail() {
+    app().get("/redirect/loop").follow_redirects().await;
+}
+
+#[tokio::test]
+async fn removed_cookies_arent_sent_back() {
+    let app = app();
+    let set = app.get("/api/cookies/set").await;
+    let forget = app.get("/api/cookies/forget").await;
+
+    app.get("/api/cookies/theme")
+        .with_cookies_from(&set)
+        .await
+        .assert_see("dark");
+    app.get("/api/cookies/theme")
+        .with_cookies_from(&set)
+        .with_cookies_from(&forget)
+        .await
+        .assert_see("none");
+}
+
+#[rstest]
+#[case::encrypted("/cookies/set", false)]
+#[case::plain("/api/cookies/set", true)]
+#[tokio::test]
+async fn cookies_are_asserted_as_the_application_set_them(#[case] uri: &str, #[case] plain: bool) {
+    let response = app().get(uri).await;
+
+    assert_eq!(response.cookie("theme").as_deref() == Some("dark"), plain);
+    response.assert_cookie("theme", "dark");
+    let message = failure(|| {
+        response.assert_cookie("theme", "light");
+    });
+
+    assert!(
+        message.starts_with("expected the `theme` cookie to be `light`, but it's `dark`."),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn removed_cookies_are_expired() {
+    let app = app();
+    let forget = app.get("/api/cookies/forget").await;
+    let set = app.get("/api/cookies/set").await;
+
+    forget.assert_cookie_expired("theme");
+    let removed = failure(|| {
+        forget.assert_cookie("theme", "");
+    });
+    let kept = failure(|| {
+        set.assert_cookie_expired("theme");
+    });
+
+    assert!(removed.contains("but the response removes it"), "{removed}");
+    assert!(kept.contains("but it sets it"), "{kept}");
+}
+
+#[tokio::test]
+async fn bodies_that_fail_part_way_can_be_asserted() {
+    let response = app().get("/api/broken").await;
+
+    response.assert_ok().assert_body_failed();
+    assert_eq!(response.text(), "first chunk");
+}
+
+#[tokio::test]
+#[should_panic(expected = "The response's body failed: the disk is gone. Use `assert_body_failed()`")]
+async fn bodies_that_fail_part_way_fail_the_test_unless_asserted() {
+    app().get("/api/broken").await.assert_ok().assert_see("first chunk");
+}
+
+#[tokio::test]
+async fn complete_bodies_havent_failed() {
+    let response = app().get("/").await;
+
+    let message = failure(|| {
+        response.assert_body_failed();
+    });
+
+    assert!(message.starts_with("expected the body to fail part way"), "{message}");
+}
+
+#[tokio::test]
+async fn validation_messages_are_matched_by_part() {
+    app()
+        .post("/invalid")
+        .await
+        .assert_invalid_messages(&[("title", "required"), ("title", "The title field")]);
+    app()
+        .post("/api/invalid")
+        .await
+        .assert_invalid_messages(&[("email", "valid email address")]);
+
+    let response = app().post("/invalid").await;
+    let other_text = failure(|| {
+        response.assert_invalid_messages(&[("title", "at least 3 characters")]);
+    });
+    let other_field = failure(|| {
+        response.assert_invalid_messages(&[("body", "required")]);
+    });
+
+    assert!(
+        other_text.starts_with("expected a validation error for `title` containing \"at least 3 characters\""),
+        "{other_text}"
+    );
+    assert!(other_text.contains("The title field is required."), "{other_text}");
+    assert!(
+        other_field.starts_with("expected a validation error for `body`"),
+        "{other_field}"
+    );
+}
+
+#[tokio::test]
+async fn session_validation_failures_show_the_errors() {
+    let response = app().post("/invalid").await;
+
+    response
+        .assert_invalid(&["title"])
+        .assert_session_has_errors(&["title"]);
+    let invalid = failure(|| {
+        response.assert_invalid(&["body"]);
+    });
+    let session = failure(|| {
+        response.assert_session_has_errors(&["body"]);
+    });
+    let valid = failure(|| {
+        response.assert_valid(&[]);
+    });
+
+    for message in [invalid, session, valid] {
+        assert!(message.contains("The title field is required."), "{message}");
+    }
+}
+
+#[tokio::test]
+async fn failures_show_the_page_rather_than_its_head() {
+    let response = app().get("/missing").await;
+
+    let message = failure(|| {
+        response.assert_ok();
+    });
+
+    assert!(
+        message.starts_with("expected status 200 OK, got 404 Not Found."),
+        "{message}"
+    );
+    assert!(message.contains("\n<body"), "{message}");
+    assert!(!message.contains("<style"), "{message}");
+    assert!(
+        message.ends_with("The error: Not Found (laravel::error::HttpError)"),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn header_failures_show_the_response() {
+    let response = app().get("/").await;
+
+    let message = failure(|| {
+        response.assert_header("x-missing", "1");
+    });
+
+    assert!(
+        message.starts_with("expected the `x-missing` header to be `1`, but it's missing.\n\n200 OK"),
+        "{message}"
+    );
+}
+
+#[cfg(feature = "inertia")]
+#[tokio::test]
+async fn inertia_assertions_on_other_responses_show_the_response() {
+    let response = app().get("/redirect/url").await;
+
+    let message = failure(|| {
+        response.assert_inertia();
+    });
+
+    assert!(
+        message.starts_with("expected an Inertia page.\n\n302 Found, redirecting to http://localhost/dashboard"),
+        "{message}"
+    );
+}

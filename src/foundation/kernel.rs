@@ -1,7 +1,7 @@
 //! The HTTP kernel: what wraps every request.
 
 use std::any::Any;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use axum::extract::DefaultBodyLimit;
@@ -41,7 +41,7 @@ pub(super) fn wrap(router: axum::Router, kernel: Kernel, boundary: ResponseBound
             move |request: axum::extract::Request, next: Next| with_services(request, next, Arc::clone(&app)),
         ))
         .layer(CatchPanicLayer::custom(panic_response))
-        // Enforce BodyLimit for both framework input and Axum extractors without Axum's default limit...
+        // Enforce LimitBody and LimitUploads for framework input and Axum extractors, not Axum's default limit...
         .layer(DefaultBodyLimit::disable())
         .layer(boundary)
         .layer(axum::middleware::from_fn(
@@ -51,9 +51,9 @@ pub(super) fn wrap(router: axum::Router, kernel: Kernel, boundary: ResponseBound
 
 /// Give the request the application's services, booting it first if needed.
 async fn with_services(mut request: axum::extract::Request, next: Next, app: Arc<Shared>) -> Response {
-    match app.boot.services().await {
-        Ok(services) => {
-            request.extensions_mut().insert(services);
+    match app.boot.run().await {
+        Ok(()) => {
+            request.extensions_mut().insert(app.services.clone());
             next.run(request).await
         }
         Err(error) => error.into_response(),
@@ -83,11 +83,16 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
         route = tracing::field::Empty,
     );
 
+    let root = root(request.headers(), request.uri());
+    if let Some(RecordRoot(recorded)) = request.extensions().get::<RecordRoot>() {
+        let _ = recorded.set(root.clone());
+    }
+
     let context = Context::new(
         Arc::clone(&kernel.app),
         Some(
             RequestState::new(
-                root(request.headers(), request.uri()),
+                root,
                 request
                     .headers()
                     .get(header::REFERER)
@@ -148,6 +153,11 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
     response.map(|body| InContext::wrap(body, context, span.clone()))
 }
 
+/// Marks a test request, whose scheme and host, as the application sees
+/// them behind trusted proxies, are kept for the test client's redirect assertions.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RecordRoot(pub(crate) Arc<OnceLock<String>>);
+
 /// Route `/users/` as `/users`, and everything after
 /// routing sees the path without the slash. A directory in `public/` keeps
 /// its slash: the file server sends `/docs` to `/docs/`, to serve its
@@ -186,8 +196,8 @@ async fn trim_trailing_slashes(request: &mut axum::extract::Request, config: &cr
 
 /// A health check's answer: up once the application has booted.
 async fn health(app: &Shared) -> Response {
-    match app.boot.services().await {
-        Ok(_) => Html(HEALTHY).into_response(),
+    match app.boot.run().await {
+        Ok(()) => Html(HEALTHY).into_response(),
         Err(error) => {
             tracing::error!(target: "laravel::request", %error, "the health check failed: the application can't boot");
             (StatusCode::SERVICE_UNAVAILABLE, Html(UNHEALTHY)).into_response()

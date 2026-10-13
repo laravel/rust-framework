@@ -54,7 +54,7 @@ impl Redirect {
     /// # Errors
     ///
     /// Fails as [`route`] does: when the handler handles no route, or
-    /// routes with different URIs, or when a parameter is missing.
+    /// routes with different URIs, or when a parameter is missing or has no placeholder.
     ///
     /// # Panics
     ///

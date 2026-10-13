@@ -40,7 +40,6 @@ pub struct File {
     path: PathBuf,
     download: bool,
     name: Option<String>,
-    content_type: Option<String>,
     delete_after_send: bool,
     headers: PendingHeaders,
 }
@@ -59,7 +58,6 @@ impl File {
             path: path.into(),
             download: false,
             name: None,
-            content_type: None,
             delete_after_send: false,
             headers: PendingHeaders::default(),
         }
@@ -82,9 +80,10 @@ impl File {
 
     /// The file's content type, such as `application/pdf`, rather than the
     /// one its extension suggests: for a file stored without an extension,
-    /// or under a random name.
+    /// or under a random name. One that isn't a valid header fails the
+    /// response.
     pub fn content_type(mut self, content_type: impl Into<String>) -> Self {
-        self.content_type = Some(content_type.into());
+        self.headers.content_type(&content_type.into());
         self
     }
 
@@ -131,13 +130,6 @@ impl File {
 
         if let Some(disposition) = self.disposition() {
             response.headers_mut().insert(header::CONTENT_DISPOSITION, disposition);
-        }
-        if let Some(content_type) = self
-            .content_type
-            .as_deref()
-            .and_then(|value| HeaderValue::try_from(value).ok())
-        {
-            response.headers_mut().insert(header::CONTENT_TYPE, content_type);
         }
         if self.delete_after_send && !is_head && response.status().is_success() {
             response = response.map(|body| Body::new(DeleteAfterSend { body, path }));

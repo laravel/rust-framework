@@ -49,13 +49,10 @@ pub(crate) fn expand(args: Args, function: ItemFn) -> syn::Result<TokenStream> {
     } else {
         quote!(listen)
     };
-    let conditions = function
-        .attrs
-        .iter()
-        .filter(|attribute| attribute.path().is_ident("cfg") || attribute.path().is_ident("cfg_attr"));
+
+    // The compiler evaluates `cfg` and `cfg_attr` before expanding this, so an excluded listener never arrives...
     Ok(quote! {
         #function
-        #(#conditions)*
         ::laravel::event::__inventory::submit! {
             ::laravel::event::__Registration {
                 crate_name: env!("CARGO_CRATE_NAME"),

@@ -102,15 +102,15 @@ native_from!(
 impl AnyConnection {
     pub(super) fn new(entry: Arc<Entry>) -> Result<Self> {
         #[cfg(feature = "database-postgres")]
-        if sqlx::Postgres::accepts(&entry.config.url) {
+        if sqlx::Postgres::accepts(&entry.config.source) {
             return Connection::<sqlx::Postgres>::new(entry).map(Into::into);
         }
         #[cfg(feature = "database-mysql")]
-        if sqlx::MySql::accepts(&entry.config.url) {
+        if sqlx::MySql::accepts(&entry.config.source) {
             return Connection::<sqlx::MySql>::new(entry).map(Into::into);
         }
         #[cfg(feature = "database-sqlite")]
-        if sqlx::Sqlite::accepts(&entry.config.url) {
+        if sqlx::Sqlite::accepts(&entry.config.source) {
             return Connection::<sqlx::Sqlite>::new(entry).map(Into::into);
         }
 

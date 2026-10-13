@@ -204,18 +204,19 @@ impl From<CustomStore> for StoreConfig {
 /// A custom driver's settings, of the driver's own type. Clones share them.
 #[derive(Clone)]
 pub struct DriverSettings {
-    value: Arc<dyn Any + Send + Sync>,
-    debug: Arc<dyn fmt::Debug + Send + Sync>,
+    value: Arc<dyn Settings>,
     type_name: &'static str,
 }
 
+/// Settings that can be read back as their own type, and shown in debug output.
+trait Settings: Any + fmt::Debug + Send + Sync {}
+
+impl<T: Any + fmt::Debug + Send + Sync> Settings for T {}
+
 impl DriverSettings {
     fn new<T: fmt::Debug + Send + Sync + 'static>(settings: T) -> Self {
-        let settings = Arc::new(settings);
-
         Self {
-            value: Arc::clone(&settings) as _,
-            debug: settings,
+            value: Arc::new(settings),
             type_name: type_name::<T>(),
         }
     }
@@ -223,7 +224,9 @@ impl DriverSettings {
     /// The settings as a `T`, or `None` when they're of another type.
     #[must_use]
     pub fn get<T: 'static>(&self) -> Option<&T> {
-        self.value.downcast_ref()
+        let value: &dyn Any = &*self.value;
+
+        value.downcast_ref()
     }
 
     /// The name of the settings' type, for error messages.
@@ -235,7 +238,7 @@ impl DriverSettings {
 
 impl fmt::Debug for DriverSettings {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.debug.fmt(f)
+        self.value.fmt(f)
     }
 }
 
@@ -364,7 +367,7 @@ impl From<DatabaseStore> for StoreConfig {
 
 /// The key prefix named after the application: `My App` uses `my_app_cache_`.
 fn prefix(app_name: &str) -> String {
-    format!("{}_cache_", super::session::snake(app_name))
+    format!("{}_cache_", super::app::slug(app_name))
 }
 
 #[cfg(test)]

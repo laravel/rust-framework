@@ -53,6 +53,7 @@ pub(crate) mod signals;
 mod verbosity;
 
 pub use output::Console;
+pub(crate) use output::OutputClosed;
 pub use progress::{Progress, ProgressGroup, ProgressUpdate};
 pub(crate) use prompt::{Answer, ChoiceAnswer, ExpectedKind, ExpectedPrompt};
 pub use prompt::{Choice, ChoicePrompt, MultiselectPrompt, Prompt, PromptError, Suggest};
@@ -64,10 +65,10 @@ pub use clap;
 
 /// Implement [`Command`] from an inherent async `handle` method.
 ///
-/// The method consumes `self` and may take one `&mut Console` and any number
-/// of `Inject<T>` service arguments, in any order. Services resolve after the
-/// application boots. Return `()`, `u8`, `laravel::Result<()>` or
-/// `laravel::Result<u8>`.
+/// The method consumes `self` and may take one `&mut Console`, one
+/// `&Application` and any number of `Inject<T>` service arguments, in any
+/// order. Services resolve after the application boots. Return `()`, `u8`,
+/// `laravel::Result<()>` or `laravel::Result<u8>`.
 ///
 /// See the [module example](self). Generic impls and generic methods are not supported.
 ///
@@ -189,6 +190,21 @@ pub fn commands() -> clap::Command {
 /// Nothing, or `Ok(())`, means success. A `u8` supplies an explicit status.
 /// Only Laravel Omega's `Result` is supported, so `?` converts foreign errors
 /// into the application's error type.
+///
+/// ```compile_fail
+/// use laravel::console::clap;
+/// #[derive(clap::Parser)]
+/// struct Invalid;
+/// #[laravel::console::command]
+/// impl Invalid {
+///     async fn handle(self) -> std::io::Result<()> { Ok(()) }
+/// }
+/// ```
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a command result",
+    label = "return `()`, `u8`, `laravel::Result<()>` or `laravel::Result<u8>`",
+    note = "`?` converts other errors into `laravel::Error`"
+)]
 pub trait CommandResult: sealed::Result {
     /// Normalize a handler's return value into a numeric exit status.
     #[doc(hidden)]
@@ -220,18 +236,20 @@ impl CommandResult for Result<u8> {
 }
 
 #[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` can't be a parameter of a command's `handle` method",
+    label = "not `&mut Console`, `&Application` or `Inject<T>`",
+    note = "`handle` takes at most one `&mut Console`, at most one `&Application`, and any number of `Inject<T>` services"
+)]
 pub trait __Dependency: sealed::Dependency + Sized {
-    fn resolve() -> Result<Self>;
+    fn resolve() -> impl Future<Output = Result<Self>> + Send;
 }
 
 impl<T: ?Sized + Send + Sync + 'static> __Dependency for Inject<T> {
-    fn resolve() -> Result<Self> {
+    fn resolve() -> impl Future<Output = Result<Self>> + Send {
         let context = Context::expect("console command injection");
 
-        context
-            .services()
-            .and_then(container::inject)
-            .ok_or_else(|| container::boot_error(container::missing::<T>()))
+        async move { container::inject(context.services()).await }
     }
 }
 
@@ -416,9 +434,9 @@ fn render_parse_error(
 
 fn validate_global_options(command: &clap::Command) -> Result<(), String> {
     for argument in command.get_arguments() {
-        if is_reserved_verbosity_option(argument) {
+        if is_reserved_option(argument) {
             return Err(format!(
-                "Command `{}` defines argument `{}`, which conflicts with the console's reserved quiet or verbose options. Remove it and use `Console::verbosity()` instead.",
+                "Command `{}` defines argument `{}`, which conflicts with the console's reserved quiet, verbose or no-interaction options. Remove it and use `Console::verbosity()` or `Console::is_interactive()` instead.",
                 command.get_name(),
                 argument.get_id(),
             ));
@@ -432,22 +450,19 @@ fn validate_global_options(command: &clap::Command) -> Result<(), String> {
     Ok(())
 }
 
-fn is_reserved_verbosity_option(argument: &clap::Arg) -> bool {
-    matches!(argument.get_id().as_str(), "quiet" | "verbose")
-        || argument.get_short().is_some_and(|short| matches!(short, 'q' | 'v'))
-        || argument
-            .get_long()
-            .is_some_and(|long| matches!(long, "quiet" | "verbose"))
+fn is_reserved_option(argument: &clap::Arg) -> bool {
+    let reserved_long = |long: &str| matches!(long, "quiet" | "verbose" | "no-interaction");
+    let reserved_short = |short: char| matches!(short, 'q' | 'v' | 'n');
+
+    reserved_long(argument.get_id().as_str())
+        || argument.get_long().is_some_and(reserved_long)
+        || argument.get_short().is_some_and(reserved_short)
+        || argument.get_all_aliases().into_iter().flatten().any(reserved_long)
         || argument
             .get_all_short_aliases()
             .into_iter()
             .flatten()
-            .any(|short| matches!(short, 'q' | 'v'))
-        || argument
-            .get_all_aliases()
-            .into_iter()
-            .flatten()
-            .any(|long| matches!(long, "quiet" | "verbose"))
+            .any(reserved_short)
 }
 
 fn with_local_verbosity(mut command: clap::Command) -> clap::Command {
