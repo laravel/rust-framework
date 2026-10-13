@@ -56,7 +56,7 @@ impl TrustProxies {
     ///
     /// Panics when a proxy isn't an IP address or network.
     #[track_caller]
-    pub fn at<I, S>(proxies: I) -> Self
+    pub(crate) fn at<I, S>(proxies: I) -> Self
     where
         I: IntoIterator<Item = S>,
         S: AsRef<str>,

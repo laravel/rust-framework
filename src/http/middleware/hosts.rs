@@ -68,7 +68,7 @@ impl TrustHosts {
             Hosts::Only(hosts) => hosts.iter().any(|pattern| matches(pattern, host)),
             Hosts::AppUrl => {
                 let app_host = host_of(app_url).to_ascii_lowercase();
-                matches(&app_host, host) || matches(&format!("*.{app_host}"), host)
+                host == app_host || is_subdomain(host, &app_host)
             }
         }
     }
@@ -92,11 +92,17 @@ impl Middleware for TrustHosts {
 /// `*.example.com` pattern.
 fn matches(pattern: &str, host: &str) -> bool {
     match pattern.strip_prefix("*.") {
-        Some(parent) => host
-            .strip_suffix(parent)
-            .is_some_and(|sub| sub.ends_with('.') && sub.len() > 1),
+        Some(parent) => is_subdomain(host, parent),
         None => pattern == host,
     }
+}
+
+/// Whether a host is a subdomain of another, such as `api.example.com` of
+/// `example.com`.
+fn is_subdomain(host: &str, parent: &str) -> bool {
+    host.strip_suffix(parent)
+        .and_then(|subdomain| subdomain.strip_suffix('.'))
+        .is_some_and(|subdomain| !subdomain.is_empty())
 }
 
 /// The host of a URL or a request's root, without its scheme or port:

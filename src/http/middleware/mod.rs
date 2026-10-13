@@ -140,9 +140,7 @@ impl MiddlewareGroup {
 
     /// Add middleware to the start of the group, so it runs first.
     pub fn prepend(&mut self, middleware: impl IntoMiddleware) -> &mut Self {
-        let mut entries = middleware.into_group().entries;
-        entries.append(&mut self.entries);
-        self.entries = entries;
+        self.entries.splice(0..0, middleware.into_group().entries);
         self
     }
 

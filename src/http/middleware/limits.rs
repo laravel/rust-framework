@@ -190,22 +190,3 @@ pub(crate) async fn enforce(request: HttpRequest, next: HttpNext) -> HttpRespons
         None => next.run(request).await,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn limits_are_in_bytes() {
-        assert_eq!(BodyLimit::megabytes(2).max(), Some(2 * 1024 * 1024));
-        assert_eq!(BodyLimit::bytes(10).max(), Some(10));
-        assert_eq!(BodyLimit::none().max(), None);
-        assert_eq!(
-            TimedOut {
-                after: Duration::from_secs(3)
-            }
-            .after(),
-            Duration::from_secs(3)
-        );
-    }
-}

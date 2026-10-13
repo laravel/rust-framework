@@ -357,6 +357,16 @@ async fn middleware_runs_global_then_group_then_route() {
 }
 
 #[tokio::test]
+async fn global_middleware_run_for_requests_no_route_matches() {
+    let trace = Trace::default();
+    let app = app(false, &trace);
+
+    app.get("/nope").await.assert_not_found();
+
+    assert_eq!(trace.take(), ["global (-)"]);
+}
+
+#[tokio::test]
 async fn api_routes_dont_get_the_web_group() {
     let trace = Trace::default();
     let app = app(false, &trace);
