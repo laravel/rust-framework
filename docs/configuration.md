@@ -41,7 +41,13 @@ let driver = env.get("SESSION_DRIVER").unwrap_or(Driver::File);
 let domain: Option<String> = env.get("SESSION_DOMAIN");
 ```
 
-Any type that implements `FromStr` can be read. Booleans are a little more forgiving than Rust's own parsing: besides `true` and `false`, in any case, they accept `1` and `0`, `on` and `off`, and `yes` and `no`. As in PHP Laravel, `null` and `empty` mean no value, so the `SESSION_DOMAIN=null` you may know from PHP Laravel's `.env` is the same as leaving it out.
+Any type that implements `FromStr` can be read. Booleans are a little more forgiving than Rust's own parsing: besides `true` and `false`, in any case, they accept `1` and `0`, `on` and `off`, and `yes` and `no`. As in PHP Laravel, `null` and `empty` mean no value, so the `SESSION_DOMAIN=null` you may know from PHP Laravel's `.env` is the same as leaving it out. Matching quotes around a value are removed too, so `APP_NAME="My App"` is `My App` even when a tool such as `docker run --env-file` passes the quotes along.
+
+In `.env`, `$NAME` and `${NAME}` in unquoted and double-quoted values are replaced by the variable `NAME`, or by nothing when it isn't set. Put a value that contains a `$`, such as a password, in single quotes:
+
+```ini
+DATABASE_URL='postgres://app:s3cr$t@127.0.0.1/app'
+```
 
 <a name="invalid-values"></a>
 ### Invalid Values
@@ -54,7 +60,7 @@ The environment is invalid:
   - `SESSION_LIFETIME` is set to `forever`, which is invalid: invalid digit found in string
 ```
 
-Session driver names are validated after [driver registration](session.md#session-stores-of-your-own). An unregistered `SESSION_DRIVER=reddis` still stops startup, but packages can register additional names without changing the framework.
+Session driver names are validated after [driver registration](session.md#session-stores-of-your-own). An unregistered `SESSION_DRIVER=reddis` still stops startup, but packages can register additional names without changing the framework. Likewise, `CACHE_STORE` must name one of the [configured cache stores](cache.md#configuration).
 
 <a name="determining-the-current-environment"></a>
 ### Determining the Current Environment

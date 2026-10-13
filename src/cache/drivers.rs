@@ -8,7 +8,7 @@ use futures_util::future::BoxFuture;
 
 use super::store::ErasedStore;
 use super::{CacheManager, Store};
-use crate::config::cache::{CustomStore, StoreConfig};
+use crate::config::cache::{Cache, CustomStore, StoreConfig};
 use crate::container::{Registrar, Resolver};
 use crate::error::{Error, Result};
 
@@ -87,6 +87,7 @@ impl Drivers {
         }
 
         check_failovers(&app.config().cache.stores)?;
+        check_default(&app.config().cache)?;
 
         if app.is_bound::<CacheManager>() {
             return Ok(());
@@ -168,6 +169,20 @@ fn check_failovers(stores: &BTreeMap<String, StoreConfig>) -> Result<()> {
     }
 
     stores.keys().try_for_each(|name| visit(name, stores, &mut Vec::new()))
+}
+
+/// Check that the default store, which the `laravel::cache` helpers use, is a configured store.
+fn check_default(cache: &Cache) -> Result<()> {
+    if cache.stores.contains_key(&cache.default) {
+        return Ok(());
+    }
+
+    let message = match cache.default.as_str() {
+        "array" => "The default cache store `array` isn't defined: the in-memory store is `memory`".to_owned(),
+        name => format!("The default cache store `{name}` isn't defined"),
+    };
+
+    Err(Error::msg(500, message))
 }
 
 /// The store a driver's factory creates: its name and configuration.

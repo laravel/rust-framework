@@ -379,9 +379,10 @@ Laravel Omega isn't a copy of PHP Laravel: it aims to feel like it, with the sam
 | Logs go to `storage/logs/laravel.log` at `debug` | Logs go to standard error at `info`; `LOG_CHANNEL` lists channels, such as `daily,stderr`, rather than naming a `stack` |
 | Daily files are named `laravel-2026-10-05.log` | `laravel.2026-10-05.log` |
 | `yes`, `on`, `no` and `off` are just strings | They're booleans, as are `1` and `0` |
+| `.env` replaces only `${NAME}`; a `$` is otherwise kept | `.env` also replaces `$NAME`, in unquoted and double-quoted values: single-quote a value with a `$`, such as a password |
 | `APP_NAME=` is an empty string | An empty value is no value, so the default applies |
 | `.env.testing` is read when `APP_ENV=testing`, and `--env` picks another | Startup reads `.env` in the working directory; the skeleton's test factory supplies an independent environment |
-| A broken setting fails when it's used | A broken setting, key or route stops the application, and every command, from starting, including `key:generate` |
+| A broken setting fails when it's used | A broken setting or route stops the application, and every command, from starting, including `key:generate`; a missing or invalid `APP_KEY` only fails what needs encryption |
 | The session cookie is named `Str::snake(APP_NAME)`, or `laravel-session` in a new application | `laravel_session`, from a simpler snake case: `MyApp` is `myapp_session` |
 | Cookies are `Secure` when the request is HTTPS, unless `SESSION_SECURE_COOKIE` says | When `APP_URL` is `https://`, unless `SESSION_SECURE_COOKIE` says |
 | CORS also covers `sanctum/csrf-cookie`, sends `Max-Age: 0`, and answers preflights with `204` | `api/*` only, no `Max-Age`, and `200` |

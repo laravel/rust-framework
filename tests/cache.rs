@@ -9,6 +9,7 @@ use laravel::cache::{self, CacheManager, LockTimeout, MemoryStore, Store};
 use laravel::config::Env;
 use laravel::config::cache::StoreConfig;
 use laravel::container::Inject;
+use laravel::foundation::StartupError;
 use laravel::testing::{MakesConsoleRequests, MakesHttpRequests};
 use serde::{Deserialize, Serialize};
 
@@ -220,6 +221,29 @@ async fn named_stores_are_created_once_and_kept_apart() -> laravel::Result<()> {
     assert!(missing.to_string().contains("Cache store `redis` is not defined"));
 
     Ok(())
+}
+
+#[test]
+fn an_undefined_default_store_stops_the_application_from_starting() {
+    let error = |store: &str| {
+        Application::configure()
+            .with_env(Env::from_iter([("CACHE_STORE", store)]))
+            .try_create()
+            .unwrap_err()
+    };
+
+    let file = error("file");
+    assert!(matches!(file, StartupError::Cache(_)));
+    assert!(
+        file.to_string()
+            .ends_with("The default cache store `file` isn't defined"),
+        "{file}"
+    );
+    assert!(
+        error("array")
+            .to_string()
+            .ends_with("The default cache store `array` isn't defined: the in-memory store is `memory`")
+    );
 }
 
 #[tokio::test]
