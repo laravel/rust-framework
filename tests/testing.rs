@@ -3,6 +3,8 @@
 
 use std::panic::AssertUnwindSafe;
 
+use bytes::Bytes;
+use laravel::axum::body::Body;
 use laravel::config::Env;
 use laravel::crypt::{Cipher, Encrypter};
 use laravel::http::{Json, Response};
@@ -13,6 +15,21 @@ use serde_json::{Value, json};
 
 async fn home() -> &'static str {
     "home"
+}
+
+async fn echo(request: Request) -> String {
+    format!("{} {}", request.method(), request.string("title").unwrap_or_default())
+}
+
+async fn created(request: Request) -> laravel::Result<String> {
+    Ok(request.session()?.get::<String>("status").unwrap_or_default())
+}
+
+async fn broken() -> Body {
+    Body::from_stream(futures_util::stream::iter([
+        Ok(Bytes::from_static(b"first chunk")),
+        Err(std::io::Error::other("the disk is gone")),
+    ]))
 }
 
 fn app() -> Application {
@@ -37,8 +54,22 @@ fn app() -> Application {
                     route.get("/redirect/away", || async {
                         Redirect::to("https://payments.example.com/")
                     });
+                    route.get("/redirect/loop", || async { Redirect::to("/redirect/loop") });
+                    route.post("/posts", || async {
+                        Redirect::to("/posts/1").with("status", "Post created!")
+                    });
+                    route.get("/posts/1", created);
+                    route.post("/posts/temporary", || async { Redirect::to("/echo").status(307) });
+                    route.post("/echo", echo);
+                    route.get("/redirect/reporting", || async {
+                        laravel::report(std::io::Error::other("the mail server is down"));
+                        Redirect::to("/")
+                    });
                     route.post("/invalid", || async {
                         Redirect::to("/").with("errors", json!({ "title": ["The title field is required."] }))
+                    });
+                    route.get("/cookies/set", || async {
+                        Response::new("set").with_cookie(("theme", "dark"))
                     });
                     route.domain("admin.example.com").group(|route| {
                         route.get("/admin", || async { "admin" });
@@ -55,6 +86,7 @@ fn app() -> Application {
                     route.get("/cookies/theme", |request: Request| async move {
                         request.cookie("theme").unwrap_or_else(|| "none".to_owned())
                     });
+                    route.get("/broken", broken);
                 });
         })
         .with_middleware(|middleware, _| {
@@ -206,6 +238,52 @@ async fn absolute_urls_are_requested_at_their_host() {
 }
 
 #[tokio::test]
+async fn redirects_are_followed_with_the_session() {
+    app()
+        .post("/posts")
+        .form([("title", "Hello")])
+        .follow_redirects()
+        .await
+        .assert_ok()
+        .assert_see("Post created!");
+}
+
+#[tokio::test]
+async fn temporary_redirects_repeat_the_method_and_body() {
+    app()
+        .post("/posts/temporary")
+        .form([("title", "Hello")])
+        .follow_redirects()
+        .await
+        .assert_see("POST Hello");
+}
+
+#[tokio::test]
+async fn redirects_elsewhere_arent_followed() {
+    app()
+        .get("/redirect/away")
+        .follow_redirects()
+        .await
+        .assert_redirect_to("https://payments.example.com/");
+}
+
+#[tokio::test]
+async fn errors_reported_on_the_way_are_reported() {
+    app()
+        .get("/redirect/reporting")
+        .follow_redirects()
+        .await
+        .assert_see("home")
+        .assert_reported::<std::io::Error>();
+}
+
+#[tokio::test]
+#[should_panic(expected = "Followed 10 redirects without arriving at a page")]
+async fn redirect_loops_fail() {
+    app().get("/redirect/loop").follow_redirects().await;
+}
+
+#[tokio::test]
 async fn removed_cookies_arent_sent_back() {
     let app = app();
     let set = app.get("/api/cookies/set").await;
@@ -220,6 +298,68 @@ async fn removed_cookies_arent_sent_back() {
         .with_cookies_from(&forget)
         .await
         .assert_see("none");
+}
+
+#[rstest]
+#[case::encrypted("/cookies/set", false)]
+#[case::plain("/api/cookies/set", true)]
+#[tokio::test]
+async fn cookies_are_asserted_as_the_application_set_them(#[case] uri: &str, #[case] plain: bool) {
+    let response = app().get(uri).await;
+
+    assert_eq!(response.cookie("theme").as_deref() == Some("dark"), plain);
+    response.assert_cookie("theme", "dark");
+    let message = failure(|| {
+        response.assert_cookie("theme", "light");
+    });
+
+    assert!(
+        message.starts_with("expected the `theme` cookie to be `light`, but it's `dark`."),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn removed_cookies_are_expired() {
+    let app = app();
+    let forget = app.get("/api/cookies/forget").await;
+    let set = app.get("/api/cookies/set").await;
+
+    forget.assert_cookie_expired("theme");
+    let removed = failure(|| {
+        forget.assert_cookie("theme", "");
+    });
+    let kept = failure(|| {
+        set.assert_cookie_expired("theme");
+    });
+
+    assert!(removed.contains("but the response removes it"), "{removed}");
+    assert!(kept.contains("but it sets it"), "{kept}");
+}
+
+#[tokio::test]
+async fn bodies_that_fail_part_way_can_be_asserted() {
+    let response = app().get("/api/broken").await;
+
+    response.assert_ok().assert_body_failed();
+    assert_eq!(response.text(), "first chunk");
+}
+
+#[tokio::test]
+#[should_panic(expected = "The response's body failed: the disk is gone. Use `assert_body_failed()`")]
+async fn bodies_that_fail_part_way_fail_the_test_unless_asserted() {
+    app().get("/api/broken").await.assert_ok().assert_see("first chunk");
+}
+
+#[tokio::test]
+async fn complete_bodies_havent_failed() {
+    let response = app().get("/").await;
+
+    let message = failure(|| {
+        response.assert_body_failed();
+    });
+
+    assert!(message.starts_with("expected the body to fail part way"), "{message}");
 }
 
 #[tokio::test]

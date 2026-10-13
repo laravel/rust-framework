@@ -361,6 +361,8 @@ See [HTTP Tests](testing.md).
 | `now()` | `laravel::now()`, a `laravel::time::Zoned`: see [Dates and Time](time.md) |
 | `$this->travel(5)->minutes()`, `travelTo`, `freezeTime`, `travelBack` | `app.travel(5.minutes())`, `travel_to`, `freeze_time`, `travel_back` |
 | `$this->withSession([...])`, `assertSessionHas`, `assertSessionMissing` | `.with_session(json!({ .. }))`, `assert_session_has(key, value)`, `assert_session_missing` |
+| `$this->followingRedirects()->post(...)` | `app.post(..).follow_redirects().await` |
+| `assertCookie`, `assertCookieExpired` | `assert_cookie(name, value)`, `assert_cookie_expired(name)` |
 | `dd($value)` | `dbg!(value)` |
 
 <a name="behavior-that-differs"></a>
@@ -620,6 +622,7 @@ The [scheduler](scheduling.md) retains the one-minute `schedule:run` cron entry,
 | `once` is keyed by its call site and captured variables, per object | By call site, per request, and a closure can't capture: use `once_for` with a key. A result that's an error is kept too |
 | `assertSee` escapes its text, and `assertViewHas` sees shared data | `assert_see` matches the raw text, and `assert_view_has` sees the view's own data |
 | `assertJson` matches lists item by item, allowing more items after those given | [`assert_json`](testing.md#testing-json-apis) lists must have the items given, in order, and no others |
+| `followingRedirects` follows every redirect with a `GET` | `follow_redirects` repeats the method and body for a `307` or `308`, and stops at a redirect to another scheme or host |
 
 <a name="what-isnt-here-yet"></a>
 ## What Isn't Here Yet

@@ -28,6 +28,7 @@ use std::future::{Future, IntoFuture};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ::url::Url;
 use axum::body::Body;
@@ -181,6 +182,7 @@ impl MakesHttpRequests for Application {
             session: None,
             // Test requests originate from the local machine unless explicitly overridden...
             ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            follow_redirects: false,
         }
     }
 }
@@ -220,6 +222,7 @@ pub struct TestRequest {
     session: Option<Map<String, Value>>,
     /// The address the request comes from.
     ip: IpAddr,
+    follow_redirects: bool,
 }
 
 impl TestRequest {
@@ -368,6 +371,34 @@ impl TestRequest {
         self
     }
 
+    /// Follow the response's redirects, as a browser would, and respond
+    /// with the page they lead to, such as after a form is saved:
+    ///
+    /// ```no_run
+    /// # use laravel::testing::MakesHttpRequests;
+    /// # async fn test(app: laravel::Application) {
+    /// app.post("/posts")
+    ///     .form([("title", "Hello")])
+    ///     .follow_redirects()
+    ///     .await
+    ///     .assert_ok()
+    ///     .assert_see("Post created!");
+    /// # }
+    /// ```
+    ///
+    /// Each redirect is followed with a `GET`, or with the same method and
+    /// body for a `307` or `308`, sending the cookies the responses set, so
+    /// the session carries on. A redirect to another scheme or host isn't
+    /// followed: the response is the redirect.
+    ///
+    /// # Panics
+    ///
+    /// Panics after ten redirects, which is likely a redirect loop.
+    pub fn follow_redirects(mut self) -> Self {
+        self.follow_redirects = true;
+        self
+    }
+
     /// The body as a multipart form, with the form's fields and the files.
     fn multipart(&mut self) {
         const BOUNDARY: &str = "laravel-omega-test-boundary";
@@ -411,11 +442,14 @@ impl TestRequest {
 
     /// Send the request, booting the application first if needed.
     ///
+    /// A response whose body fails part way, as a stream that errors does,
+    /// fails the test unless it asserts that with
+    /// [`assert_body_failed`](TestResponse::assert_body_failed).
+    ///
     /// # Panics
     ///
     /// Panics when the URI is invalid, the application fails to boot, or
-    /// the response's body fails part way, which a client would see as a
-    /// broken response.
+    /// [`follow_redirects`](Self::follow_redirects) follows more than ten redirects.
     pub async fn send(mut self) -> TestResponse {
         if let Err(error) = self.application.boot().await {
             panic!("The application failed to boot: {error}");
@@ -425,7 +459,25 @@ impl TestRequest {
             self.multipart();
         }
 
-        self.dispatch().await
+        let mut response = self.dispatch().await;
+        let mut redirects = 0;
+
+        while self.follow_redirects && self.follow(&response) {
+            redirects += 1;
+            if redirects > MAX_REDIRECTS {
+                panic!(
+                    "Followed {MAX_REDIRECTS} redirects without arriving at a page, which is likely a redirect loop.\n\n{}",
+                    response.summary()
+                );
+            }
+
+            let mut next = self.dispatch().await;
+            // Errors reported on the way still happened while responding...
+            next.reports.splice(0..0, std::mem::take(&mut response.reports));
+            response = next;
+        }
+
+        response
     }
 
     /// Send the request as it stands, once.
@@ -472,10 +524,19 @@ impl TestRequest {
             .oneshot(request)
             .await
             .unwrap_or_else(|never| match never {});
-        let (parts, body) = response.into_parts();
-        let body = match body.collect().await {
-            Ok(body) => body.to_bytes(),
-            Err(error) => panic!("The response's body failed: {error}"),
+        let (parts, mut body) = response.into_parts();
+
+        let mut bytes = Vec::new();
+        let failed_body = loop {
+            match body.frame().await {
+                Some(Ok(frame)) => {
+                    if let Some(data) = frame.data_ref() {
+                        bytes.extend_from_slice(data);
+                    }
+                }
+                Some(Err(error)) => break Some(error.to_string()),
+                None => break None,
+            }
         };
 
         TestResponse {
@@ -486,13 +547,15 @@ impl TestRequest {
                 .expect("the kernel records each test request's root"),
             path,
             handled: parts.extensions.get::<Handled>().cloned(),
-            // Read reports after collecting the body because streaming may report errors...
+            // Read reports after reading the body because streaming may report errors...
             reports: std::mem::take(&mut *reports.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)),
             view: parts.extensions.get::<RenderedView>().cloned(),
             session: parts.extensions.get::<SavedSession>().map(|saved| saved.0.clone()),
             status: parts.status,
             headers: parts.headers,
-            body,
+            body: bytes.into(),
+            failed_body,
+            asserted_failed_body: AtomicBool::new(false),
             application: self.application.clone(),
         }
     }
@@ -509,7 +572,42 @@ impl TestRequest {
         // Encoded cookies are visible ASCII, which is always a valid header...
         HeaderValue::try_from(header.join("; ")).expect("encoded cookies are a valid header")
     }
+
+    /// Make this the request a browser sends next, when the response
+    /// redirects within the application.
+    fn follow(&mut self, response: &TestResponse) -> bool {
+        let status = response.status.as_u16();
+        let Some(location) = response
+            .location()
+            .filter(|_| matches!(status, 301 | 302 | 303 | 307 | 308) && response.failed_body.is_none())
+        else {
+            return false;
+        };
+        if response
+            .root_url()
+            .is_none_or(|root| root.origin() != location.origin())
+        {
+            return false;
+        }
+
+        // Only these repeat the request; others are followed as a page visit...
+        if !matches!(status, 307 | 308) {
+            if self.method != Method::HEAD {
+                self.method = Method::GET;
+            }
+            self.body = Bytes::new();
+            self.headers.remove(header::CONTENT_TYPE);
+            self.headers.remove(header::CONTENT_LENGTH);
+        }
+        self.uri = location[::url::Position::BeforePath..::url::Position::AfterQuery].to_owned();
+        self.keep_cookies_from(response);
+
+        true
+    }
 }
+
+/// How many redirects [`TestRequest::follow_redirects`] follows.
+const MAX_REDIRECTS: usize = 10;
 
 /// Whether a cookie a response sets removes it from the browser.
 fn is_removal(cookie: &cookie::Cookie<'_>) -> bool {
@@ -542,7 +640,11 @@ pub struct TestResponse {
     path: String,
     status: StatusCode,
     headers: HeaderMap,
+    /// The body, or what was sent of it before it failed.
     body: Bytes,
+    /// Why the body failed part way, if it did.
+    failed_body: Option<String>,
+    asserted_failed_body: AtomicBool,
     handled: Option<Handled>,
     /// The errors reported with `laravel::report`, or by a failing stream.
     reports: Vec<Arc<Error>>,
@@ -588,6 +690,74 @@ impl TestResponse {
             .get_all(header::SET_COOKIE)
             .iter()
             .filter_map(crate::cookie::parse_set_cookie)
+    }
+
+    /// Assert the value of a cookie the response sets, as the application
+    /// gave it: decrypted, if it's encrypted.
+    ///
+    /// ```no_run
+    /// # use laravel::testing::MakesHttpRequests;
+    /// # async fn test(app: laravel::Application) {
+    /// app.post("/theme").await.assert_cookie("theme", "dark");
+    /// # }
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails.
+    #[track_caller]
+    pub fn assert_cookie(&self, name: &str, expected: &str) -> &Self {
+        let cookie = self.set_cookies().find(|cookie| cookie.name() == name);
+        let actual = cookie
+            .as_ref()
+            .filter(|cookie| !is_removal(cookie))
+            .map(|cookie| self.plaintext(cookie));
+
+        if actual.as_deref() != Some(expected) {
+            let problem = match (&cookie, actual) {
+                (None, _) => "the response doesn't set it".to_owned(),
+                (Some(_), None) => "the response removes it".to_owned(),
+                (Some(_), Some(actual)) => format!("it's `{actual}`"),
+            };
+            panic!(
+                "expected the `{name}` cookie to be `{expected}`, but {problem}.\n\n{}",
+                self.summary()
+            );
+        }
+        self
+    }
+
+    /// Assert that the response removes a cookie, as
+    /// [`Response::without_cookie`](crate::Response::without_cookie) does.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails.
+    #[track_caller]
+    pub fn assert_cookie_expired(&self, name: &str) -> &Self {
+        let cookie = self.set_cookies().find(|cookie| cookie.name() == name);
+        assert!(
+            cookie.as_ref().is_some_and(is_removal),
+            "expected the response to remove the `{name}` cookie, but {}.\n\n{}",
+            if cookie.is_some() {
+                "it sets it"
+            } else {
+                "it doesn't set it"
+            },
+            self.summary()
+        );
+        self
+    }
+
+    /// A cookie's value as the application gave it: decrypted, unless
+    /// it's excluded from encryption, so it doesn't decrypt.
+    fn plaintext(&self, cookie: &cookie::Cookie<'_>) -> String {
+        let decrypted = self.application.encrypter().ok().and_then(|encrypter| {
+            let decrypted = encrypter.decrypt_string(cookie.value()).ok()?;
+            crate::cookie::validate_prefix(cookie.name(), &decrypted, encrypter).map(str::to_owned)
+        });
+
+        decrypted.unwrap_or_else(|| cookie.value().to_owned())
     }
 
     /// The body, as text.
@@ -1238,6 +1408,10 @@ impl TestResponse {
     /// Add what went wrong while responding, which explains a failure
     /// better than the page rendered for it.
     fn diagnose(&self, summary: &mut String) {
+        if let Some(error) = &self.failed_body {
+            let _ = write!(summary, "\n\nThe body failed part way: {error}");
+        }
+
         if let Some(Handled { error, .. }) = &self.handled {
             let _ = write!(summary, "\n\nThe error: {error} ({})", error.type_name());
             for cause in error.chain().skip(1) {
@@ -1313,6 +1487,51 @@ impl TestResponse {
             self.summary()
         );
         self
+    }
+
+    /// Assert that the body failed part way, as a stream that errors does:
+    /// the client got the status, the headers and the start of the body,
+    /// which [`text`](Self::text) returns, and then a broken response.
+    ///
+    /// ```no_run
+    /// # use laravel::testing::MakesHttpRequests;
+    /// # async fn test(app: laravel::Application) {
+    /// let response = app.get("/export").await;
+    ///
+    /// response.assert_ok().assert_body_failed();
+    /// assert_eq!(response.text(), "id,name\n");
+    /// # }
+    /// ```
+    ///
+    /// Without it, a body that fails part way fails the test.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the body didn't fail.
+    #[track_caller]
+    pub fn assert_body_failed(&self) -> &Self {
+        assert!(
+            self.failed_body.is_some(),
+            "expected the body to fail part way.\n\n{}",
+            self.summary()
+        );
+        self.asserted_failed_body.store(true, Ordering::Relaxed);
+        self
+    }
+}
+
+impl Drop for TestResponse {
+    fn drop(&mut self) {
+        // A broken body fails the test like a broken response would, unless the test expects it...
+        if let Some(error) = &self.failed_body
+            && !*self.asserted_failed_body.get_mut()
+            && !std::thread::panicking()
+        {
+            panic!(
+                "The response's body failed: {error}. Use `assert_body_failed()` to test a body that fails part way.\n\n{}",
+                self.summary()
+            );
+        }
     }
 }
 
@@ -1404,6 +1623,8 @@ mod tests {
             status: StatusCode::OK,
             headers: HeaderMap::new(),
             body: body.into(),
+            failed_body: None,
+            asserted_failed_body: AtomicBool::new(false),
             handled: None,
             reports: Vec::new(),
             view: None,
@@ -1417,26 +1638,6 @@ mod tests {
         let summary = response(format!("a{}", "é".repeat(SUMMARY_LENGTH))).summary();
 
         assert!(summary.ends_with("é…"));
-    }
-
-    #[tokio::test]
-    #[should_panic(expected = "The response's body failed: the disk is gone")]
-    async fn bodies_that_fail_part_way_fail_the_request() {
-        let app = crate::Application::configure()
-            .with_env(crate::config::Env::default())
-            .with_routing(|routing, _| {
-                routing.routes(|route: &mut crate::routing::Router| {
-                    route.get("/broken", || async {
-                        Body::from_stream(futures_util::stream::iter([
-                            Ok(bytes::Bytes::from_static(b"first chunk")),
-                            Err(std::io::Error::other("the disk is gone")),
-                        ]))
-                    });
-                });
-            })
-            .create();
-
-        app.get("/broken").await;
     }
 
     #[test]

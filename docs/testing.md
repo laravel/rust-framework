@@ -7,6 +7,7 @@
     - [Customizing Request Headers](#customizing-request-headers)
     - [Sending Input](#sending-input)
     - [Cookies and Sessions](#cookies-and-sessions)
+    - [Following Redirects](#following-redirects)
 - [Testing JSON APIs](#testing-json-apis)
 - [Testing Inertia Pages](#testing-inertia-pages)
 - [Testing Views](#testing-views)
@@ -168,7 +169,15 @@ app.get("/cart")
     .assert_see("1 item");
 ```
 
-Cookies the response removed, such as with `without_cookie`, aren't sent back, as a browser wouldn't. To send a cookie of your own, use `cookie`. To read a cookie a response set, use the response's `cookie` method, which returns its value as the browser receives it: encrypted, unless the cookie is [excluded from encryption](cookies.md#excluding-cookies-from-encryption).
+Cookies the response removed, such as with `without_cookie`, aren't sent back, as a browser wouldn't. To send a cookie of your own, use `cookie`. To assert a cookie a response set, use `assert_cookie`, which compares the value your application gave it, decrypted if it's encrypted, and `assert_cookie_expired` to assert that the response removes one:
+
+```rust
+app.post("/theme").await.assert_cookie("theme", "dark");
+
+app.post("/tour/dismiss").await.assert_cookie_expired("tour");
+```
+
+The response's `cookie` method returns a cookie's value as the browser receives it: encrypted, unless the cookie is [excluded from encryption](cookies.md#excluding-cookies-from-encryption).
 
 To start a request's session with some values, as if the user had been browsing, use `with_session`, PHP Laravel's `withSession`. And to check what a request left in the session, including what it flashed for the next request, such as a redirect's status message, use `assert_session_has` and `assert_session_missing`:
 
@@ -182,6 +191,22 @@ app.post("/cart/checkout")
 ```
 
 Keys may use "dot" notation, such as `cart.0`. `session(key)` returns a value for assertions of your own. A route must start a session, as the `web` group does, for these to work.
+
+<a name="following-redirects"></a>
+### Following Redirects
+
+A form usually redirects once it's saved, and the page it redirects to shows what happened. To test the page, `follow_redirects`, as a browser would:
+
+```rust
+app.post("/posts")
+    .form([("title", "Hello")])
+    .follow_redirects()
+    .await
+    .assert_ok()
+    .assert_see("Post created!");
+```
+
+Each redirect is followed with a `GET`, sending the cookies the responses set, so the session and its flashed data carry on; a `307` or `308` repeats the request's method and body instead. A redirect to another scheme or host, such as a payment provider's, isn't followed: the response is that redirect, for `assert_redirect_to`. More than ten redirects fail the test, as a redirect loop.
 
 <a name="testing-json-apis"></a>
 ## Testing JSON APIs
@@ -274,6 +299,8 @@ Binding the result of an assertion instead, as in `let response = app.get("/").a
 | `assert_redirect_to_route(handler, params)` | A redirect to the route a handler handles. |
 | `assert_header(name, value)` | A header's value. |
 | `assert_header_missing(name)` | That a header is missing. |
+| `assert_cookie(name, value)` | The value the application gave a cookie, decrypted. |
+| `assert_cookie_expired(name)` | That the response removes a cookie. |
 | `assert_see(text)` | That the body contains the text. |
 | `assert_dont_see(text)` | That the body doesn't contain the text. |
 | `assert_see_in_order(&[..])` | That the body contains the texts in order. |
@@ -291,6 +318,7 @@ Binding the result of an assertion instead, as in `let response = app.get("/").a
 | `assert_session_has_errors(&[..])` | Validation errors for the fields, in the session. |
 | `assert_reported::<E>()` | That an error of the type was [reported](#testing-errors). |
 | `assert_nothing_reported()` | That no error was reported. |
+| `assert_body_failed()` | That the body failed part way, as a broken stream's does. |
 
 The response also has `status`, `header`, `headers`, `cookie`, `cookies`, `text`, `json` and `view_data`, for anything the assertions don't cover.
 
@@ -306,6 +334,15 @@ assert!(response.error().is_some_and(|error| error.is::<PaymentFailed>()));
 ```
 
 `assert_reported::<E>()` asserts that a failure of a type was [reported](errors.md#failures-and-expected-outcomes), whether it failed the request or was passed to [`laravel::report`](errors.md#reporting-and-carrying-on), and `assert_nothing_reported()` that nothing was. And when any assertion fails on an error's response, the failure message includes the error and its causes.
+
+A [streamed](responses.md#streamed-responses) body can fail part way, after the status and headers are sent, as when a stream yields an error: the browser gets a broken response. That fails your test, unless the test expects it with `assert_body_failed()`, and `text()` then returns what was sent before the failure:
+
+```rust
+let response = app.get("/export").await;
+
+response.assert_ok().assert_body_failed();
+assert_eq!(response.text(), "id,name\n");
+```
 
 <a name="testing-events"></a>
 ## Testing Events
