@@ -2,10 +2,11 @@
 
 use crate::http::response_headers::PendingHeaders;
 use std::fmt;
+use std::panic::AssertUnwindSafe;
 
 use axum::body::{Body, Bytes};
 use axum::response::{IntoResponse, Response};
-use futures_util::{Stream, StreamExt, stream};
+use futures_util::{FutureExt, Stream, StreamExt, stream};
 use http::{HeaderValue, header};
 use serde::Serialize;
 use tokio::sync::mpsc;
@@ -13,6 +14,7 @@ use tracing::Instrument;
 
 use crate::context::Context;
 use crate::error::{Error, Result};
+use crate::exceptions::panic;
 
 /// A response sent as it's made, chunk by chunk, such as an AI model's
 /// answer as it arrives. Compatible with the `useStream` hooks in
@@ -60,8 +62,8 @@ impl Streamed {
     ///
     /// [`Sender::send`] fails once the client has gone, so `?` stops the
     /// producer then, without reporting anything. Any other error the
-    /// producer returns is [reported](crate::exceptions), and the response
-    /// ends abruptly, so the client can tell it was cut short.
+    /// producer returns, or a panic, is [reported](crate::exceptions), and
+    /// the response ends abruptly, so the client can tell it was cut short.
     pub fn channel<F, Fut>(produce: F) -> Self
     where
         F: FnOnce(Sender) -> Fut,
@@ -74,16 +76,17 @@ impl Streamed {
 
         let context = Context::current();
         let task = async move {
-            match produced.await {
-                Ok(()) => {}
-                Err(error) if error.is::<ClientGone>() => {}
-                Err(error) => {
-                    if let Some(context) = Context::current() {
-                        context.report(error);
-                    }
-                    let _ = failures.send(Err(StreamFailed)).await;
-                }
+            let error = match AssertUnwindSafe(produced).catch_unwind().await {
+                Ok(Ok(())) => return,
+                Ok(Err(error)) if error.is::<ClientGone>() => return,
+                Ok(Err(error)) => error,
+                Err(panicked) => panic::into_error(&*panicked),
+            };
+
+            if let Some(context) = Context::current() {
+                context.report(error);
             }
+            let _ = failures.send(Err(StreamFailed)).await;
         };
         match context {
             Some(context) => tokio::spawn(context.scope(task).instrument(tracing::Span::current())),

@@ -118,7 +118,7 @@ let headers = request.headers();                   // every header
 
 ```rust
 request.wants_json();     // the client's preferred type is JSON
-request.expects_json();   // an `api` route, or the client asked for JSON, or made an AJAX request without preferring HTML
+request.expects_json();   // an `api` route, or the client asked for JSON, or made an AJAX request preferring no type in particular
 request.ajax();           // an `X-Requested-With: XMLHttpRequest` request
 request.prefetch();       // the browser is prefetching the page (`Purpose: prefetch`)
 ```
@@ -245,7 +245,7 @@ pub async fn store(request: Request) -> laravel::Result<Redirect> {
 
 Forms send every value as text, so text is read as whatever the type asks for: `age=42` is a `u32`, and a checked checkbox's `on` (or `1`, `true` or `yes`) is `true`. Nested fields, such as `address[city]` or `items[0][sku]`, deserialize into nested structs and lists.
 
-If the input doesn't match the type, `parse` fails with [`InvalidInput`](errors.md#invalid-input), a `422 Unprocessable Content` naming every field that doesn't fit, with PHP Laravel's messages: a missing `email` is "The email field is required.", and `age=forty` is "The age field must be an integer." A field that's `null`, as `ConvertEmptyStringsToNull` leaves an empty one, is missing too, unless its type is an `Option`.
+If the input doesn't match the type, `parse` fails with [`InvalidInput`](errors.md#invalid-input), a `422 Unprocessable Content` naming every field that doesn't fit, with PHP Laravel's messages: a missing `email` is "The email field is required.", and `age=forty` is "The age field must be an integer." A field that's `null`, as `ConvertEmptyStringsToNull` leaves an empty one, is missing too, unless its type is an `Option`. Each missing field means reading the input again, so in input of more than a thousand or so values, only the first missing fields are named, and a large request can't make reading it slow.
 
 <a name="the-raw-body-and-json"></a>
 ### The Raw Body and JSON
@@ -281,7 +281,7 @@ In a [middleware](#input-in-middleware), load the input first.
 <a name="body-size"></a>
 ### Body Size
 
-Non-multipart bodies up to 16 MB are read into memory, unless the route has a [`BodyLimit`](middleware.md#body-size) of its own. A larger body is rejected with a `413 Payload Too Large` response, and a body that isn't valid for its content type, such as malformed JSON, with a `400 Bad Request`.
+Non-multipart bodies up to 16 MB are read into memory, unless the route has a [`BodyLimit`](middleware.md#body-size) of its own. A larger body is rejected with a `413 Payload Too Large` response, as is a form with more than 1,000 fields, which the `server` section's [`max_input_vars`](configuration.md) changes, and a body that isn't valid for its content type, such as malformed JSON, with a `400 Bad Request`.
 
 <a name="files"></a>
 ## Files

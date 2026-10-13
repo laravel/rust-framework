@@ -291,7 +291,7 @@ pub async fn answer(model: Inject<Model>) -> Streamed {
 }
 ```
 
-A producer's other errors are [reported](errors.md#reporting-errors), and end the response abruptly, so the client can tell it was cut short. A streamed response is `text/plain` unless you give it a `content_type`, and it sends `X-Accel-Buffering: no` to request unbuffered delivery from proxies that support it. The `useStream` hook of `@laravel/stream-react` and `@laravel/stream-vue` reads it.
+A producer's other errors, and its panics, are [reported](errors.md#reporting-errors), and end the response abruptly, so the client can tell it was cut short. A streamed response is `text/plain` unless you give it a `content_type`, and it sends `X-Accel-Buffering: no` to request unbuffered delivery from proxies that support it. The `useStream` hook of `@laravel/stream-react` and `@laravel/stream-vue` reads it.
 
 A stream is the async version of an iterator: its values arrive over time, and each may make you wait for it. Laravel Omega re-exports what you need to work with them as `laravel::stream`: `StreamExt` gives every stream its methods, such as `map`, `filter`, `then` and `chain`, once it's imported, and `stream::iter(..)` makes a stream of values you already have.
 

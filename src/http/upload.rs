@@ -176,10 +176,7 @@ pub(crate) async fn read(
 
         let Some(client_name) = field.file_name().map(base_name) else {
             if fields.len() >= server.max_input_vars {
-                return Err(too_many(format!(
-                    "The form has more than {} fields (`SERVER_MAX_INPUT_VARS`)",
-                    server.max_input_vars
-                )));
+                return Err(input::too_many_fields(server.max_input_vars));
             }
             let text = field.text().await.map_err(|error| multipart_error(&error))?;
             read += text.len();
@@ -187,13 +184,22 @@ pub(crate) async fn read(
             continue;
         };
         let client_content_type = field.content_type().map(ToString::to_string);
+        let mut chunk = next_chunk(&mut field).await?;
+
+        // A file input left empty still sends a part, without a name or content...
+        if client_name.is_empty() && chunk.is_none() {
+            continue;
+        }
 
         // Check the file count before writing so many tiny files can't fill the temporary directory first...
         if files.len() >= server.max_file_uploads {
-            return Err(too_many(format!(
-                "The form uploads more than {} files (`SERVER_MAX_FILE_UPLOADS`)",
-                server.max_file_uploads
-            )));
+            return Err(Error::msg(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                format!(
+                    "The form uploads more than {} files (`SERVER_MAX_FILE_UPLOADS`)",
+                    server.max_file_uploads
+                ),
+            ));
         }
 
         let temporary = tempfile::Builder::new()
@@ -210,21 +216,17 @@ pub(crate) async fn read(
 
         let mut size = 0;
         let mut sniffed = Vec::new();
-        while let Some(chunk) = field.chunk().await.map_err(|error| multipart_error(&error))? {
+        while let Some(data) = chunk {
             if sniffed.len() < SNIFFED {
-                let wanted = (SNIFFED - sniffed.len()).min(chunk.len());
-                sniffed.extend_from_slice(&chunk[..wanted]);
+                let wanted = (SNIFFED - sniffed.len()).min(data.len());
+                sniffed.extend_from_slice(&data[..wanted]);
             }
-            size += chunk.len();
-            file.write_all(&chunk).await?;
+            size += data.len();
+            file.write_all(&data).await?;
+            chunk = next_chunk(&mut field).await?;
         }
         file.flush().await?;
         read += size;
-
-        // A file input left empty still sends a part, without a name or content...
-        if client_name.is_empty() && size == 0 {
-            continue;
-        }
 
         let path_of_file = file_path(&name, &files);
         files.push((
@@ -240,6 +242,17 @@ pub(crate) async fn read(
     }
 
     Ok((input::parse_pairs(fields), Files(Arc::new(files)), read))
+}
+
+/// A file's next chunk of content, skipping empty ones, so a part without
+/// content has none.
+async fn next_chunk(field: &mut multer::Field<'_>) -> Result<Option<Bytes>> {
+    loop {
+        match field.chunk().await.map_err(|error| multipart_error(&error))? {
+            Some(chunk) if chunk.is_empty() => {}
+            chunk => return Ok(chunk),
+        }
+    }
 }
 
 /// A file's input path: `photos[]` is `photos.0`, then `photos.1`, as its
@@ -268,10 +281,6 @@ fn file_path(name: &str, files: &[(String, UploadedFile)]) -> String {
     }
 
     path
-}
-
-fn too_many(message: String) -> Error {
-    Error::msg(StatusCode::PAYLOAD_TOO_LARGE, message)
 }
 
 fn multipart_error(error: &multer::Error) -> Error {

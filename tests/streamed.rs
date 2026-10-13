@@ -49,6 +49,12 @@ fn app(reported: Arc<Mutex<Vec<String>>>) -> Application {
                         Err(laravel::abort_with(500, "the model went away"))
                     })
                 });
+                route.get("/panicking", || async {
+                    Streamed::channel(|sender| async move {
+                        sender.send("partial").await?;
+                        panic!("the model's reply was malformed");
+                    })
+                });
                 route.get("/endless", || async {
                     Streamed::channel(|sender| async move {
                         loop {
@@ -123,6 +129,18 @@ async fn a_failing_producer_is_reported_and_cuts_the_response_short() {
 
     assert!(body.is_err(), "the client can tell: {body:?}");
     assert_eq!(*reported.lock().unwrap(), ["the model went away"]);
+}
+
+#[tokio::test]
+async fn a_panicking_producer_is_reported_and_cuts_the_response_short() {
+    let reported = Arc::default();
+
+    let body = body_of(app(Arc::clone(&reported)), "/api/panicking").await;
+
+    assert!(body.is_err(), "the client can tell: {body:?}");
+    let reported = reported.lock().unwrap();
+    assert_eq!(reported.len(), 1, "{reported:?}");
+    assert!(reported[0].contains("the model's reply was malformed"), "{reported:?}");
 }
 
 #[tokio::test]

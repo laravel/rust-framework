@@ -13,7 +13,7 @@
 //! don't fit their type are caught before the type sees them, so they need
 //! no second reading: a placeholder is read instead.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fmt;
 
 use indexmap::IndexMap;
@@ -25,6 +25,12 @@ use crate::validation::{InvalidInput, messages::Message};
 /// The most fields read again with a placeholder: a bound on the readings,
 /// though the type's own fields bound them anyway.
 const MAX_READINGS: usize = 256;
+
+/// The most values read, over every reading. Each reading reads the input
+/// again, so a large input missing many fields would otherwise be read
+/// hundreds of times; past this, the fields found so far are reported. An
+/// input of up to 1,024 values is never cut short.
+const MAX_VALUES_READ: usize = MAX_READINGS * 1024;
 
 /// Read all input into a type.
 pub(crate) fn deserialize_input<T: DeserializeOwned>(input: &Map<String, Value>) -> Result<T, InvalidInput> {
@@ -54,12 +60,14 @@ fn read<T: DeserializeOwned>(
     format: &dyn Fn(&[String], &Message) -> String,
 ) -> Result<T, InvalidInput> {
     let mut failed: IndexMap<Vec<String>, Failed> = IndexMap::new();
+    let values_read = Cell::new(0);
 
     loop {
         let state = State {
             errors: RefCell::new(InvalidInput::new()),
             failed: &failed,
             format,
+            values_read: &values_read,
         };
         let input = Input {
             slot,
@@ -81,7 +89,8 @@ fn read<T: DeserializeOwned>(
         let under_skipped = failed
             .iter()
             .any(|(failed, entry)| entry.skip && path.starts_with(failed));
-        let can_read_again = !path.is_empty() && !under_skipped && failed.len() < MAX_READINGS;
+        let can_read_again =
+            !path.is_empty() && !under_skipped && failed.len() < MAX_READINGS && values_read.get() < MAX_VALUES_READ;
 
         match failed.get_mut(&path) {
             None if can_read_again => {
@@ -109,12 +118,14 @@ struct Failed {
     skip: bool,
 }
 
-/// What a reading shares: the errors it finds, and the fields an earlier
-/// reading couldn't carry on from, with their messages.
+/// What a reading shares: the errors it finds, the fields an earlier
+/// reading couldn't carry on from, with their messages, and how many values
+/// every reading so far has read.
 struct State<'f> {
     errors: RefCell<InvalidInput>,
     failed: &'f IndexMap<Vec<String>, Failed>,
     format: &'f dyn Fn(&[String], &Message) -> String,
+    values_read: &'f Cell<usize>,
 }
 
 impl State<'_> {
@@ -155,6 +166,8 @@ struct Input<'a, 's> {
 
 impl<'a, 's> Input<'a, 's> {
     fn child(&self, segment: impl Into<String>, slot: Slot<'a>) -> Self {
+        self.state.values_read.set(self.state.values_read.get() + 1);
+
         let mut path = self.path.clone();
         path.push(segment.into());
         Input {
@@ -1011,6 +1024,26 @@ mod tests {
                 ("admin", "The admin field is prohibited."),
             ]
         );
+    }
+
+    #[test]
+    fn reading_large_input_again_is_bounded() {
+        #[derive(Debug, Deserialize)]
+        #[expect(dead_code, reason = "only deserialized")]
+        struct Line {
+            sku: String,
+            quantity: u32,
+        }
+
+        // A long list whose last lines miss fields, each of which would cost another full reading...
+        let lines = (0..10_000).map(|_| json!({ "sku": "A", "quantity": 1 }));
+        let lines: Vec<Value> = lines.chain((0..10).map(|_| json!({}))).collect();
+
+        let invalid = deserialize::<Vec<Line>>(&Value::Array(lines), &[]).unwrap_err();
+
+        let errors = errors(&invalid);
+        assert_eq!(errors[0], ("10000.sku", "The 10000.sku field is required."));
+        assert!(errors.len() < 20, "only some missing fields are read again: {errors:?}");
     }
 
     #[test]

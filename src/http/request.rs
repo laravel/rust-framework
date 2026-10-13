@@ -139,7 +139,8 @@ impl Request {
     ///
     /// Fails with `413 Payload Too Large` when the body is over its
     /// [`BodyLimit`](crate::http::middleware::BodyLimit), 16 MB unless one
-    /// says otherwise, or `400 Bad Request` when it can't be read or isn't
+    /// says otherwise, or a form has more fields or files than the `server`
+    /// section allows, or `400 Bad Request` when it can't be read or isn't
     /// valid for its content type.
     pub async fn load_input(&mut self) -> Result<()> {
         let limit = BodyLimit::of(&self.parts.extensions).max().unwrap_or(usize::MAX);
@@ -191,7 +192,7 @@ impl Request {
                 }
             }
         } else if media_type == "application/x-www-form-urlencoded" {
-            body = input::parse_form(&String::from_utf8_lossy(&bytes));
+            body = input::parse_form_body(&bytes, config_of(&self.parts.extensions).server.max_input_vars)?;
         }
 
         self.merge_body_input(body);
@@ -409,9 +410,13 @@ impl Request {
         &mut self.parts.headers
     }
 
-    /// The token of a `Bearer` `Authorization` header.
+    /// The token of a `Bearer` `Authorization` header, whatever the
+    /// scheme's case.
     pub fn bearer_token(&self) -> Option<&str> {
-        self.header(header::AUTHORIZATION)?.strip_prefix("Bearer ")
+        let (scheme, token) = self.header(header::AUTHORIZATION)?.split_once(' ')?;
+        let token = token.trim_start();
+
+        (scheme.eq_ignore_ascii_case("bearer") && !token.is_empty()).then_some(token)
     }
 
     /// The client's IP address: as reported by a [trusted proxy](crate::http::middleware::TrustProxies),
@@ -537,7 +542,8 @@ impl Request {
 
     /// Whether a JSON response is expected: the request is for a route in
     /// the `api` group, the client asked for JSON, or it made an
-    /// XMLHttpRequest without preferring HTML.
+    /// XMLHttpRequest preferring no type in particular, such as with
+    /// `Accept: */*`.
     pub fn expects_json(&self) -> bool {
         // API routes return JSON errors even without an Accept header...
         if self
@@ -547,7 +553,10 @@ impl Request {
             return true;
         }
 
-        let accepts_anything = self.header(header::ACCEPT).is_none_or(|accept| accept.contains("*/*"));
+        let accepts_anything = self
+            .acceptable_types()
+            .first()
+            .is_none_or(|preferred| preferred == "*/*" || preferred == "*");
         let is_inertia = self.header("x-inertia").is_some();
 
         self.wants_json() || (self.ajax() && !is_inertia && accepts_anything)

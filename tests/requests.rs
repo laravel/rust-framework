@@ -195,6 +195,34 @@ fn clients_accept_what_their_header_allows() {
     assert!(!request("/", &[("accept", "text/csv;q=0")]).accepts(&["text/csv"]));
 }
 
+#[test]
+fn ajax_requests_expect_json_unless_they_prefer_another_type() {
+    let ajax = |accept: &str| request("/", &[("x-requested-with", "XMLHttpRequest"), ("accept", accept)]);
+
+    assert!(request("/", &[("x-requested-with", "XMLHttpRequest")]).expects_json());
+    assert!(ajax("*/*").expects_json());
+    assert!(ajax("application/json, text/plain, */*").expects_json());
+    assert!(
+        !ajax("text/html, */*; q=0.01").expects_json(),
+        "jQuery's `load` prefers HTML"
+    );
+}
+
+#[test]
+fn bearer_tokens_are_read_whatever_the_schemes_case() {
+    let token = |authorization: &str| {
+        request("/", &[("authorization", authorization)])
+            .bearer_token()
+            .map(str::to_owned)
+    };
+
+    assert_eq!(token("Bearer abc").as_deref(), Some("abc"));
+    assert_eq!(token("bearer abc").as_deref(), Some("abc"));
+    assert_eq!(token("BEARER  abc").as_deref(), Some("abc"));
+    assert_eq!(token("Basic abc"), None);
+    assert_eq!(token("Bearer "), None);
+}
+
 mod bodies {
     use http_body_util::BodyExt;
     use laravel::config::Env;

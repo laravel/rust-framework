@@ -3,7 +3,10 @@
 use std::fmt;
 use std::sync::Arc;
 
+use http::StatusCode;
 use serde_json::{Map, Value};
+
+use crate::error::Error;
 
 type Transform = Arc<dyn Fn(&mut Map<String, Value>) + Send + Sync>;
 
@@ -64,19 +67,47 @@ fn walk(value: &mut Value, path: &str, visit: &impl Fn(&str, &mut Value)) {
 /// Parse an `application/x-www-form-urlencoded` string, supporting the
 /// bracket syntax of HTML forms: `tags[]=a&tags[]=b` and `user[name]=Taylor`.
 pub(crate) fn parse_form(query: &str) -> Map<String, Value> {
-    let pairs: Vec<(String, String)> = serde_urlencoded::from_str(query).unwrap_or_default();
-    parse_pairs(pairs)
+    parse_pairs(fields(query.as_bytes()))
+}
+
+/// Parse an `application/x-www-form-urlencoded` body of at most
+/// `max_fields` fields, since a field takes far more memory than the few
+/// bytes it may be sent in.
+pub(crate) fn parse_form_body(body: &[u8], max_fields: usize) -> Result<Map<String, Value>, Error> {
+    let pairs: Vec<(String, String)> = fields(body).take(max_fields.saturating_add(1)).collect();
+
+    if pairs.len() > max_fields {
+        return Err(too_many_fields(max_fields));
+    }
+
+    Ok(parse_pairs(pairs))
+}
+
+/// A form's fields, decoded, as their names and values.
+fn fields(form: &[u8]) -> impl Iterator<Item = (String, String)> {
+    url::form_urlencoded::parse(form).map(|(name, value)| (name.into_owned(), value.into_owned()))
+}
+
+/// The error for a form with more fields than it may have.
+pub(crate) fn too_many_fields(max_fields: usize) -> Error {
+    Error::msg(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        format!("The form has more than {max_fields} fields (`SERVER_MAX_INPUT_VARS`)"),
+    )
 }
 
 /// Input from a form's fields, by name: `user[name]` nests, and `tags[]`
-/// is a list.
+/// is a list. Fields without a name are left out.
 pub(crate) fn parse_pairs(pairs: impl IntoIterator<Item = (String, String)>) -> Map<String, Value> {
     let mut input = Value::Object(Map::new());
 
     for (key, value) in pairs {
         let Some(segments) = key_segments(&key) else { continue };
         let mut segments = segments.into_iter();
-        let Some(first) = segments.next() else { continue };
+        // A field without a name, such as `=x` or `[role]=admin`, has nowhere to go...
+        let Some(first) = segments.next().filter(|first| !first.is_empty()) else {
+            continue;
+        };
         insert(&mut input, first, segments, value);
     }
 
@@ -185,6 +216,13 @@ mod tests {
                 "empty": "",
             })
         );
+    }
+
+    #[test]
+    fn fields_without_a_name_are_dropped() {
+        let input = parse_form("name=Taylor&=x&[role]=admin&[]=y");
+
+        assert_eq!(Value::Object(input), json!({ "name": "Taylor" }));
     }
 
     #[test]

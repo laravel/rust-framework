@@ -466,7 +466,7 @@ The [cache](cache.md) keeps Laravel Classic's named stores, `CACHE_STORE`, `CACH
 | PHP Laravel | Laravel Omega |
 | --- | --- |
 | `$file->store('avatars')` saves an upload to a disk | Not yet: copy the file from its `path` |
-| Invalid input in a form redirects back with its errors and old input | It's a `422` page, until `Valid<T>` arrives; JSON requests get the same `422` JSON as PHP Laravel's |
+| Invalid input in a form redirects back with its errors and old input | [`Valid<T>`](validation.md) does; input that `request.parse()` can't decode is a `422` page. JSON requests get the same `422` JSON as PHP Laravel's |
 | A body that isn't valid JSON is ignored | It's a `400`; `application/json` and `+json` media types are parsed as JSON |
 | A JSON body that's a list or a single value is input, keyed `0`, `1`, … | It isn't input: read it with `request.json::<T>()?` |
 | `items[0][name]` is an array | It's an object keyed `"0"` |

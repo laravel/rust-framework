@@ -330,3 +330,30 @@ async fn forms_may_upload_only_so_many_files_and_fields() {
         .assert_status(413)
         .assert_see("more than 2 fields");
 }
+
+#[tokio::test]
+async fn forms_without_files_may_send_only_so_many_fields_too() {
+    let app = app_with(|config| config.server.max_input_vars = 2);
+
+    app.post("/avatar").form([("a", "1"), ("b", "2")]).await.assert_ok();
+    app.post("/avatar")
+        .form([("a", "1"), ("b", "2"), ("c", "3")])
+        .await
+        .assert_status(413)
+        .assert_see("more than 2 fields");
+}
+
+#[tokio::test]
+async fn file_inputs_left_empty_dont_count_toward_the_limit() {
+    let app = app_with(|config| config.server.max_file_uploads = 2);
+
+    let response = app
+        .post("/gallery")
+        .attach("photos[]", "1.png", PNG)
+        .attach("photos[]", "2.png", PNG)
+        .attach("photos[]", "", Vec::new())
+        .await;
+
+    response.assert_ok();
+    assert_eq!(response.json()["photos"], json!(["1.png", "2.png"]));
+}
