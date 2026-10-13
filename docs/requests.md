@@ -101,6 +101,7 @@ Links that change one query parameter of the current page, such as sorting or pa
 
 ```rust
 request.full_url_with_query([("sort", "name")]);   // "https://example.com/users?page=2&sort=name"
+request.full_url_with_query([("page", 3)]);        // "https://example.com/users?page=3"
 request.full_url_without_query(["page"]);          // "https://example.com/users"
 ```
 

@@ -1,6 +1,7 @@
 //! The incoming request.
 
 use std::error::Error as StdError;
+use std::fmt;
 use std::net::SocketAddr;
 use std::sync::{Arc, LazyLock};
 
@@ -60,18 +61,34 @@ pub(crate) fn config_of(extensions: &http::Extensions) -> &Arc<Config> {
 pub struct Request {
     parts: Parts,
     body: Body,
-    /// The body, once it's read: its bytes, or none for a multipart body,
-    /// whose files went to disk, and how long it was.
-    loaded: Option<(Bytes, usize)>,
+    loaded: Option<Loaded>,
     input: Map<String, Value>,
     files: Files,
+}
+
+/// The body, once it's read into input.
+#[derive(Debug, Clone)]
+enum Loaded {
+    /// The body's bytes, exactly as sent.
+    Bytes(Bytes),
+    /// A multipart body, whose files went to disk rather than memory, and
+    /// how much of it there was.
+    Multipart { length: usize },
+}
+
+impl Loaded {
+    fn length(&self) -> usize {
+        match self {
+            Self::Bytes(bytes) => bytes.len(),
+            Self::Multipart { length } => *length,
+        }
+    }
 }
 
 /// Body input that was already read, stashed for handlers further down.
 #[derive(Clone)]
 struct LoadedInput {
-    bytes: Bytes,
-    length: usize,
+    body: Loaded,
     input: Map<String, Value>,
     files: Files,
 }
@@ -82,7 +99,7 @@ impl Request {
         let (mut parts, body) = request.into_parts();
 
         let (input, loaded, files) = match parts.extensions.remove::<LoadedInput>() {
-            Some(loaded) => (loaded.input, Some((loaded.bytes, loaded.length)), loaded.files),
+            Some(loaded) => (loaded.input, Some(loaded.body), loaded.files),
             None => {
                 let mut input = parts.uri.query().map(input::parse_form).unwrap_or_default();
                 if let Some(transforms) = Transforms::of(&parts.extensions) {
@@ -104,14 +121,17 @@ impl Request {
     /// Turn back into an HTTP request, keeping any body input already read.
     pub fn into_http(mut self) -> http::Request<Body> {
         let body = match self.loaded.take() {
-            Some((bytes, length)) => {
+            Some(loaded) => {
+                let replayed = match &loaded {
+                    Loaded::Bytes(bytes) => Body::from(bytes.clone()),
+                    Loaded::Multipart { .. } => Body::empty(),
+                };
                 self.parts.extensions.insert(LoadedInput {
-                    bytes: bytes.clone(),
-                    length,
+                    body: loaded,
                     input: self.input,
                     files: self.files,
                 });
-                Body::from(bytes)
+                replayed
             }
             None => self.body,
         };
@@ -145,9 +165,9 @@ impl Request {
     pub async fn load_input(&mut self) -> Result<()> {
         let limit = BodyLimit::of(&self.parts.extensions).max().unwrap_or(usize::MAX);
 
-        if let Some((_, length)) = &self.loaded {
+        if let Some(loaded) = &self.loaded {
             // Global middleware may have read the body under a larger limit than the route's...
-            if *length > limit {
+            if loaded.length() > limit {
                 return Err(Error::msg(StatusCode::PAYLOAD_TOO_LARGE, "length limit exceeded"));
             }
             return Ok(());
@@ -163,7 +183,7 @@ impl Request {
             let (body, files, length) = upload::read(body, &content_type, limit, server).await?;
             self.merge_body_input(body);
             self.files = files;
-            self.loaded = Some((Bytes::new(), length));
+            self.loaded = Some(Loaded::Multipart { length });
             return Ok(());
         }
 
@@ -197,7 +217,7 @@ impl Request {
 
         self.merge_body_input(body);
 
-        self.loaded = Some((bytes.clone(), bytes.len()));
+        self.loaded = Some(Loaded::Bytes(bytes));
         Ok(())
     }
 
@@ -337,17 +357,18 @@ impl Request {
     }
 
     /// The URL with the given query parameters added, replacing any with
-    /// the same names: `full_url_with_query([("sort", "name")])`, for links
-    /// that change one parameter of the current page.
+    /// the same names: `full_url_with_query([("sort", "name")])`, or
+    /// `[("page", page + 1)]`, for links that change one parameter of the
+    /// current page.
     pub fn full_url_with_query<I, K, V>(&self, query: I) -> String
     where
         I: IntoIterator<Item = (K, V)>,
         K: Into<String>,
-        V: Into<String>,
+        V: fmt::Display,
     {
         let added: Vec<(String, String)> = query
             .into_iter()
-            .map(|(key, value)| (key.into(), value.into()))
+            .map(|(key, value)| (key.into(), value.to_string()))
             .collect();
         let mut pairs = self.query_pairs();
         pairs.retain(|(key, _)| !added.iter().any(|(name, _)| is_param(key, name)));
@@ -677,9 +698,10 @@ impl Request {
     /// once it calls [`Request::load_input`]; it's `None` until then. A
     /// multipart body's files go to disk rather than memory, so it has none.
     pub fn content(&self) -> Option<&Bytes> {
-        let is_multipart = self.media_type().eq_ignore_ascii_case("multipart/form-data");
-
-        self.loaded.as_ref().map(|(bytes, _)| bytes).filter(|_| !is_multipart)
+        match &self.loaded {
+            Some(Loaded::Bytes(bytes)) => Some(bytes),
+            Some(Loaded::Multipart { .. }) | None => None,
+        }
     }
 
     /// The body as JSON, deserialized into a type, whatever its shape: an
@@ -699,14 +721,17 @@ impl Request {
     /// Fails with a `400` when the body isn't JSON, and with a `422` naming
     /// the field when it doesn't fit the type, as [`parse`](Request::parse) does.
     pub fn json<T: DeserializeOwned>(&self) -> Result<T> {
-        let Some(bytes) = self.content() else {
-            return Err(match self.loaded {
-                Some(_) => Error::msg(StatusCode::BAD_REQUEST, "A multipart body isn't JSON"),
-                None => Error::msg(
+        let bytes = match &self.loaded {
+            Some(Loaded::Bytes(bytes)) => bytes,
+            Some(Loaded::Multipart { .. }) => {
+                return Err(Error::msg(StatusCode::BAD_REQUEST, "A multipart body isn't JSON"));
+            }
+            None => {
+                return Err(Error::msg(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "The body hasn't been read: call `load_input` first in a middleware",
-                ),
-            });
+                ));
+            }
         };
 
         // Malformed JSON is a bad request; a valid value that doesn't fit the type is a validation error...

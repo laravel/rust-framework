@@ -40,7 +40,6 @@ use crate::exceptions::panic;
 #[must_use = "a streamed response does nothing unless it's returned"]
 pub struct Streamed {
     body: Body,
-    content_type: &'static str,
     headers: PendingHeaders,
 }
 
@@ -100,16 +99,15 @@ impl Streamed {
     }
 
     /// The response's content type, such as `text/markdown`, rather than
-    /// `text/plain`.
-    pub fn content_type(mut self, content_type: &'static str) -> Self {
-        self.content_type = content_type;
+    /// `text/plain`. One that isn't a valid header fails the response.
+    pub fn content_type(mut self, content_type: impl Into<String>) -> Self {
+        self.headers.content_type(&content_type.into());
         self
     }
 
     fn with_body(body: Body) -> Self {
         Self {
             body,
-            content_type: "text/plain; charset=utf-8",
             headers: PendingHeaders::default(),
         }
     }
@@ -119,7 +117,10 @@ impl IntoResponse for Streamed {
     fn into_response(self) -> Response {
         let mut response = Response::new(self.body);
         let headers = response.headers_mut();
-        headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(self.content_type));
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/plain; charset=utf-8"),
+        );
         // Disable proxy buffering so chunks reach the client as they are sent...
         headers.insert("x-accel-buffering", HeaderValue::from_static("no"));
         self.headers.finish(response)
@@ -128,9 +129,7 @@ impl IntoResponse for Streamed {
 
 impl fmt::Debug for Streamed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Streamed")
-            .field("content_type", &self.content_type)
-            .finish_non_exhaustive()
+        f.debug_struct("Streamed").finish_non_exhaustive()
     }
 }
 

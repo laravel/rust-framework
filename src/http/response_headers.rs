@@ -6,7 +6,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use axum::response::IntoResponse;
-use http::{HeaderMap, HeaderName, HeaderValue};
+use http::{HeaderMap, HeaderName, HeaderValue, header};
 
 use super::{HttpResponse, Response};
 use crate::error::Error;
@@ -56,6 +56,17 @@ impl PendingHeaders {
 
     pub(crate) fn map_mut(&mut self) -> &mut HeaderMap {
         &mut self.map
+    }
+
+    /// Send a `Content-Type` with the response, replacing its own, or fail
+    /// the response when it isn't a valid header.
+    pub(crate) fn content_type(&mut self, content_type: &str) {
+        match HeaderValue::from_str(content_type) {
+            Ok(value) => {
+                self.map.insert(header::CONTENT_TYPE, value);
+            }
+            Err(_) => self.fail(format!("The content type `{content_type}` isn't a valid header")),
+        }
     }
 
     /// Fail the response, unless it failed already.

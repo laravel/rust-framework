@@ -132,6 +132,10 @@ fn urls_change_their_query() {
         "http://example.com/users?page=3&filters%5Brole%5D=admin&sort=name&dir=asc"
     );
     assert_eq!(
+        request.full_url_with_query([("page", 4)]),
+        "http://example.com/users?sort=email&filters%5Brole%5D=admin&page=4"
+    );
+    assert_eq!(
         request.full_url_without_query(["page", "filters"]),
         "http://example.com/users?sort=email"
     );

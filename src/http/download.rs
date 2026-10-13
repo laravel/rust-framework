@@ -34,7 +34,6 @@ use super::file::content_disposition;
 pub struct Download {
     name: String,
     body: Body,
-    content_type: Option<String>,
     headers: PendingHeaders,
 }
 
@@ -47,7 +46,6 @@ impl Download {
         Self {
             name: name.into(),
             body: contents.into(),
-            content_type: None,
             headers: PendingHeaders::default(),
         }
     }
@@ -63,18 +61,17 @@ impl Download {
         Self::new(name, Body::from_stream(chunks))
     }
 
-    /// Its content type, rather than the one its name suggests.
+    /// Its content type, rather than the one its name suggests. One that
+    /// isn't a valid header fails the response.
     pub fn content_type(mut self, content_type: impl Into<String>) -> Self {
-        self.content_type = Some(content_type.into());
+        self.headers.content_type(&content_type.into());
         self
     }
 }
 
 impl IntoResponse for Download {
     fn into_response(self) -> Response {
-        let content_type = self
-            .content_type
-            .unwrap_or_else(|| mime_guess::from_path(&self.name).first_or_octet_stream().to_string());
+        let content_type = mime_guess::from_path(&self.name).first_or_octet_stream().to_string();
 
         let mut response = Response::new(self.body);
         let headers = response.headers_mut();
@@ -92,7 +89,6 @@ impl std::fmt::Debug for Download {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Download")
             .field("name", &self.name)
-            .field("content_type", &self.content_type)
             .finish_non_exhaustive()
     }
 }
