@@ -160,7 +160,7 @@ mod tests {
             .create()
     }
 
-    /// A request straight to the router, as the test client fails on a broken body.
+    /// A request straight to the router, so a test can read its body as it streams.
     fn get(uri: &str) -> http::Request<Body> {
         http::Request::get(uri)
             .header("host", "localhost")

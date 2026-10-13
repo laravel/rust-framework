@@ -57,8 +57,13 @@ pub(crate) struct CookiesDecrypted {
 impl CookiesDecrypted {
     /// Whether a cookie was decrypted, rather than excepted from encryption.
     pub(crate) fn decrypted(&self, name: &str) -> bool {
-        !self.except.iter().any(|except| except == name)
+        !excepts(&self.except, name)
     }
+}
+
+/// Whether a cookie is among those excepted from encryption.
+fn excepts(except: &[String], name: &str) -> bool {
+    except.iter().any(|except| except == name)
 }
 
 impl EncryptCookies {
@@ -74,7 +79,7 @@ impl EncryptCookies {
     }
 
     fn is_excepted(&self, name: &str) -> bool {
-        self.except.iter().any(|except| except == name)
+        excepts(&self.except, name)
     }
 
     /// Decrypt the request's cookies.
