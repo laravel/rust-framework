@@ -2,16 +2,17 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use jiff::civil::{self, Time};
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, Zoned, ZonedArithmetic};
 use sha2::{Digest, Sha256};
 use tokio::process::Command;
+use tokio::time::Instant;
 
 use super::expression::Expression;
-use super::{Action, Call, Callback, CallbackResult, Filter, FilterResult, Hook, TaskInfo, TaskResult};
+use super::{Action, Call, Callback, CallbackResult, Filter, FilterResult, Hook, TaskInfo, TaskResult, callback};
 use crate::config::Config;
 use crate::console::{Commands, Console};
 use crate::context::Context;
@@ -191,11 +192,7 @@ impl Task {
         H: Callback<Args>,
         H::Output: FilterResult,
     {
-        let filter = Arc::new(filter);
-        self.filters.push(Box::new(move || {
-            let filter = Arc::clone(&filter);
-            Box::pin(async move { filter.call().await?.into_result() })
-        }));
+        self.filters.push(callback::boxed_filter(filter));
         self
     }
 
@@ -205,11 +202,7 @@ impl Task {
         H: Callback<Args>,
         H::Output: FilterResult,
     {
-        let filter = Arc::new(filter);
-        self.skips.push(Box::new(move || {
-            let filter = Arc::clone(&filter);
-            Box::pin(async move { filter.call().await?.into_result() })
-        }));
+        self.skips.push(callback::boxed_filter(filter));
         self
     }
 
@@ -219,11 +212,7 @@ impl Task {
         H: Callback<Args>,
         H::Output: CallbackResult,
     {
-        let callback = Arc::new(callback);
-        self.before.push(Box::new(move || {
-            let callback = Arc::clone(&callback);
-            Box::pin(async move { callback.call().await?.into_result() })
-        }));
+        self.before.push(callback::boxed_call(callback));
         self
     }
 
@@ -342,19 +331,20 @@ impl Task {
         }
     }
 
-    pub(super) fn command_for_display(&self) -> String {
+    /// The process command line for display, with arguments quoted for a POSIX shell; absent for callbacks.
+    pub(super) fn command_line(&self) -> Option<String> {
         let mut command = match &self.action {
-            Action::Call(_) => return self.description.clone(),
+            Action::Call(_) => return None,
             Action::Command(command) => format!("app {command}"),
             Action::Exec(program) => program.to_string_lossy().into_owned(),
-            Action::Shell(command) => return command.clone(),
+            Action::Shell(command) => return Some(command.clone()),
         };
         for argument in &self.arguments {
             command.push_str(" '");
             command.push_str(&argument.to_string_lossy().replace('\'', "'\\''"));
             command.push('\'');
         }
-        command
+        Some(command)
     }
 
     pub(super) fn is_due(&self, timestamp: Timestamp, config: &Config) -> bool {
@@ -473,14 +463,12 @@ impl Task {
             Ok(code) => {
                 result.exit_code = code;
                 if code != Some(0) {
-                    result.error = Some(format!(
-                        "Process exited with {}",
-                        code.map_or("a signal".to_owned(), |code| format!("status {code}"))
-                    ));
-                    Context::expect("scheduled process failure").report(crate::Error::msg(
-                        500,
-                        result.error.as_deref().expect("process failure message"),
-                    ));
+                    let message = code.map_or_else(
+                        || "Process exited with a signal".to_owned(),
+                        |code| format!("Process exited with status {code}"),
+                    );
+                    Context::expect("scheduled process failure").report(crate::Error::msg(500, message.clone()));
+                    result.error = Some(message);
                 }
             }
             Err(error) => {
@@ -541,11 +529,9 @@ impl Task {
                 command
             }
             Action::Shell(script) => {
-                #[cfg(windows)]
-                let mut command = Command::new("cmd");
-                #[cfg(not(windows))]
-                let mut command = Command::new("sh");
-                command.arg(if cfg!(windows) { "/C" } else { "-c" }).arg(script);
+                let (shell, flag) = if cfg!(windows) { ("cmd", "/C") } else { ("sh", "-c") };
+                let mut command = Command::new(shell);
+                command.arg(flag).arg(script);
                 command
             }
         };

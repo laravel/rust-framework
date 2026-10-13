@@ -29,7 +29,6 @@ use std::any::type_name;
 use std::ffi::OsString;
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
@@ -88,13 +87,9 @@ impl Schedule {
         H: Callback<Args>,
         H::Output: CallbackResult,
     {
-        let callback = Arc::new(callback);
         self.push(
             type_name::<H>().to_owned(),
-            Action::Call(Box::new(move || {
-                let callback = Arc::clone(&callback);
-                Box::pin(async move { callback.call().await?.into_result() })
-            })),
+            Action::Call(callback::boxed_call(callback)),
         )
     }
 

@@ -1143,7 +1143,7 @@ async fn json_listing_matches_classic_fixtures_without_evaluating_tasks_or_filte
 }
 
 #[tokio::test]
-async fn json_listing_preserves_command_arguments_and_nullable_descriptions() {
+async fn listings_quote_command_arguments_and_keep_unnamed_descriptions_null() {
     async fn named_callback() {}
     let app = configure()
         .with_commands(|commands, _| {
@@ -1156,6 +1156,7 @@ async fn json_listing_preserves_command_arguments_and_nullable_descriptions() {
             schedule.call(named_callback);
         })
         .create();
+    at(&app, "2026-10-05T08:00:30Z");
     let listing = app.command("schedule:list --json").await;
     listing.assert_successful();
     let rows: serde_json::Value = serde_json::from_str(listing.output()).unwrap();
@@ -1167,6 +1168,12 @@ async fn json_listing_preserves_command_arguments_and_nullable_descriptions() {
     assert_eq!(rows[2]["description"], "shell");
     assert!(rows[3]["command"].as_str().unwrap().ends_with("::named_callback"));
     assert_eq!(rows[3]["description"], serde_json::Value::Null);
+    app.command("schedule:list")
+        .await
+        .assert_successful()
+        .assert_output_contains("app greet 'O'\\''Neil'")
+        .assert_output_contains("printf '%s' 'two words'")
+        .assert_output_contains("2026-10-05 08:01:00 +00:00");
     let impossible = configure()
         .with_schedule(|schedule, _| {
             schedule.call(|| async {}).name("impossible").cron("0 0 31 2 *");
@@ -1479,9 +1486,10 @@ async fn interrupts_stop_admitting_repeats_and_drain_active_attempts_through_hoo
                     records.add(format!("slow:{}", started.elapsed().as_secs()));
                 })
                 .every_second()
-                .after(move |_: Event<TaskResult>, records: Inject<Records>| async move {
+                .after(move |result: Event<TaskResult>, records: Inject<Records>| async move {
                     tokio::time::sleep(Duration::from_secs(1)).await;
-                    records.add(format!("hook:{}", started.elapsed().as_secs()));
+                    let duration = result.duration.as_secs();
+                    records.add(format!("hook:{}:{duration}", started.elapsed().as_secs()));
                 });
             schedule
                 .call(move |records: Inject<Records>| async move {
@@ -1495,7 +1503,7 @@ async fn interrupts_stop_admitting_repeats_and_drain_active_attempts_through_hoo
         .sends_signal(Signal::Interrupt)
         .await
         .assert_successful();
-    assert_eq!(records(&app).await, ["fast:0", "slow:3", "hook:4"]);
+    assert_eq!(records(&app).await, ["fast:0", "slow:3", "hook:4:3"]);
     assert_eq!(started.elapsed(), Duration::from_secs(4));
 }
 

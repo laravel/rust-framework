@@ -1,5 +1,7 @@
 use std::any::type_name;
+use std::sync::Arc;
 
+use super::{Call, Filter};
 use crate::Result;
 use crate::container::{self, Inject};
 use crate::context::Context;
@@ -53,6 +55,32 @@ impl FilterResult for Result<bool> {
     fn into_result(self) -> Result<bool> {
         self
     }
+}
+
+/// Erase a task or before-hook callback, sharing it between the futures it creates.
+pub(super) fn boxed_call<H, Args>(callback: H) -> Call
+where
+    H: Callback<Args>,
+    H::Output: CallbackResult,
+{
+    let callback = Arc::new(callback);
+    Box::new(move || {
+        let callback = Arc::clone(&callback);
+        Box::pin(async move { callback.call().await?.into_result() })
+    })
+}
+
+/// Erase a `when` or `skip` predicate, sharing it between the futures it creates.
+pub(super) fn boxed_filter<H, Args>(filter: H) -> Filter
+where
+    H: Callback<Args>,
+    H::Output: FilterResult,
+{
+    let filter = Arc::new(filter);
+    Box::new(move || {
+        let filter = Arc::clone(&filter);
+        Box::pin(async move { filter.call().await?.into_result() })
+    })
 }
 
 #[doc(hidden)]
