@@ -39,7 +39,7 @@ let response = client::get("https://example.com/users").await?;
 
 Awaiting a request sends it and reads the whole response, which comes back whatever its status. The `?` returns an error only when the request couldn't be sent or got no response; see [Error Handling](#error-handling). Calling `send()` does the same as awaiting, for when you need the future itself.
 
-Requests use the application's [client](#configuring-the-client), so send them where the application's other helpers work: in handlers, middleware, commands, listeners and `Application::scope`. Work started with [`laravel::task::spawn`](tasks.md) takes the application along; a raw `tokio::spawn` doesn't, so sending a request there panics, naming the helper.
+Requests use the application's [client](#configuring-the-client), so send them where the application's other helpers work: in handlers, middleware, commands, listeners, service factories, boot hooks and `Application::scope`. Work started with [`laravel::task::spawn`](tasks.md) takes the application along; a raw `tokio::spawn` doesn't, so sending a request there panics, naming the helper.
 
 <a name="responses"></a>
 ### Responses
@@ -216,7 +216,10 @@ client::get("https://example.com")
     .await?;
 ```
 
-When every attempt fails, the request returns the last attempt's error: a status error for the last response, or the connection error. Retries resend the same request, so only retry requests that are safe to repeat.
+When every attempt fails, the request returns the last attempt's error: a status error for the last response, or the connection error.
+
+> [!WARNING]
+> Retries resend the same request, so only retry requests that are safe to repeat, such as a payment with an idempotency key.
 
 To decide which failures to retry, use `retry_when`. It receives the failed attempt's error and its number, counting from 1:
 
@@ -281,7 +284,7 @@ Requests are sent by the application's `Client` service, which holds their defau
 | `connect_timeout` | 10 seconds |
 | `user_agent` | `Laravel-Omega/` and the framework's version |
 
-Register your own to change them. It replaces the framework's:
+Register your own with `app.instance` to change them. It replaces the framework's. Register it as an instance, not with `singleton`, so `client::fake()` can reach it without waiting for a build:
 
 ```rust
 use std::time::Duration;
@@ -301,6 +304,8 @@ Application::configure()
 ```
 
 `before_sending` hooks change every request before it's sent, in the order they were added. `after_response` hooks see every response, including each retried attempt's and faked ones.
+
+In a test, [swap](testing.md#swapping-services) the client to change its settings: `app.swap(Client::new().timeout(..))`. Fake requests after swapping, since a fake belongs to the client that was registered when it was created.
 
 <a name="concurrent-requests"></a>
 ## Concurrent Requests
@@ -462,4 +467,5 @@ Keep the handle `client::fake()` returns alive while exercising your application
 
 A fake belongs to one application. It covers that application's requests, commands and application scopes, and tests running at the same time with their own applications never share it.
 
-The fake intercepts requests sent with `laravel::http::client`. Libraries that make their own requests, such as an SDK with its own HTTP client, aren't faked; give them a fake of their own, or point them at a local server.
+> [!NOTE]
+> The fake intercepts requests sent with `laravel::http::client`. Libraries that make their own requests, such as an SDK with its own HTTP client, aren't faked. Give them a fake of their own, or point them at a local server.

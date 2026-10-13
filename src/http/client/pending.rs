@@ -304,7 +304,7 @@ impl PendingRequest {
     ///
     /// # Panics
     ///
-    /// Panics outside the application, or if its client was removed.
+    /// Panics outside the application, or when its [`Client`] isn't registered as an instance.
     #[track_caller]
     pub fn send(self) -> impl Future<Output = Result<Response, Error>> + Send + 'static {
         // Resolve on first poll, so `app.scope(request.send())` uses that application...

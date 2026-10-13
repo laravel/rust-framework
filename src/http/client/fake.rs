@@ -26,7 +26,8 @@ use crate::http::IntoStatusCode;
 ///
 /// # Panics
 ///
-/// Panics outside an application context, or if its client was removed.
+/// Panics outside an application context, or when its [`Client`] isn't registered as an
+/// instance.
 ///
 /// ```
 /// use laravel::{Application, config::Env, http::client};

@@ -10,7 +10,7 @@ use url::Url;
 use super::error::redact;
 use super::fake::{Answer, Fakes, Recording};
 use super::{ConnectionError, Error, PendingRequest, Request, Response};
-use crate::container::{self, Inject, Registrar};
+use crate::container::{Inject, Registrar};
 use crate::context::Context;
 use crate::foundation::ServiceProvider;
 
@@ -26,7 +26,8 @@ type AfterResponse = Arc<dyn Fn(&Response) + Send + Sync>;
 /// | [`connect_timeout`](Self::connect_timeout) | 10 seconds |
 /// | [`user_agent`](Self::user_agent) | `Laravel-Omega/` and the framework's version |
 ///
-/// The framework registers one with these defaults. Register your own to change them:
+/// The framework registers one with these defaults. Register your own, as an instance, to change
+/// them; [`fake`](super::fake) reaches it without waiting for a build:
 ///
 /// ```
 /// use std::time::Duration;
@@ -116,7 +117,8 @@ impl Client {
         self
     }
 
-    /// The current application's client, for a helper called at `caller`.
+    /// The current application's client, for a helper called at `caller`. It's registered as
+    /// an instance, so `fake()` can reach it without waiting for a build.
     pub(super) fn current(helper: &str, caller: &Location<'_>) -> Inject<Self> {
         let Some(context) = Context::current() else {
             panic!(
@@ -124,11 +126,14 @@ impl Client {
                  or in `Application::scope` (called at {caller})"
             )
         };
-        let Some(client) = context.services().and_then(container::inject::<Self>) else {
-            panic!("{} (called at {caller})", container::missing::<Self>())
+        let Some(client) = context.services().built() else {
+            panic!(
+                "`{helper}` needs `laravel::http::client::Client` registered with `app.instance(..)` \
+                 (called at {caller})"
+            )
         };
 
-        client
+        Inject::new(client)
     }
 
     pub(super) async fn send(&self, pending: PendingRequest) -> Result<Response, Error> {

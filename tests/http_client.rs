@@ -361,6 +361,71 @@ async fn sending_outside_the_application_panics() {
     let _ = client::get("https://example.com").await;
 }
 
+#[tokio::test]
+async fn factories_and_boot_hooks_send_requests() {
+    struct Settings(Value);
+    let (url, _) = server().await;
+    let booted = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&booted);
+    let settings_url = format!("{url}/settings");
+    let hook_url = format!("{url}/warm");
+    let app = Application::configure()
+        .with_env(Env::default())
+        .with_services(move |services| {
+            services.singleton(move |_| {
+                let url = settings_url.clone();
+                async move { Ok(Settings(client::get(url).throw().await?.json()?)) }
+            });
+        })
+        .booted(move |_| {
+            let (url, counted) = (hook_url.clone(), Arc::clone(&counted));
+            async move {
+                client::get(url).throw().await?;
+                counted.fetch_add(1, Ordering::SeqCst);
+                laravel::Result::Ok(())
+            }
+        })
+        .create();
+
+    app.boot().await.unwrap();
+    assert_eq!(booted.load(Ordering::SeqCst), 1);
+    let settings = app.scope(async { laravel::resolve::<Settings>().await }).await.unwrap();
+    assert_eq!(settings.0["path"], "/settings");
+}
+
+#[tokio::test]
+async fn a_swapped_client_sends_from_then_on() {
+    let (url, _) = server().await;
+    let app = application();
+    app.scope(async {
+        app.swap(Client::new().user_agent("Swapped/1.0"));
+
+        let echoed: Value = client::get(format!("{url}/swapped")).await.unwrap().json().unwrap();
+        assert_eq!(echoed["user_agent"], "Swapped/1.0");
+
+        let http = client::fake().stub("*", "faked");
+        assert_eq!(client::get(format!("{url}/faked")).await.unwrap().text(), "faked");
+        http.assert_sent_count(1);
+    })
+    .await;
+}
+
+#[tokio::test]
+#[should_panic(
+    expected = "`laravel::http::client::fake()` needs `laravel::http::client::Client` registered with \
+                           `app.instance(..)`"
+)]
+async fn a_client_built_by_a_factory_names_the_registration_to_use() {
+    let app = Application::configure()
+        .with_env(Env::default())
+        .with_services(|services| {
+            services.singleton(|_| async { Ok(Client::new()) });
+        })
+        .create();
+
+    app.scope(async { drop(client::fake()) }).await;
+}
+
 /// The handler under test: it calls GitHub's API.
 async fn profile() -> laravel::Result<String> {
     let user: Value = client::base_url("https://api.github.com")
