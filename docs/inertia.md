@@ -66,6 +66,21 @@ It keeps its own type, so `web.remove::<HandleInertiaRequests>()` still finds it
 
 The props returned by `share` are given to every page, which makes it the place for data your layouts need, such as the application's name or the signed-in user. It runs on every request, so make anything expensive [lazy](#lazy-deferred-and-other-props).
 
+`share` runs before your handler, and before any middleware added to the `web` group after Inertia's, so what it reads is the request as it arrived. That's right for a status message flashed by the previous request, but if your handler changes a session value and renders a page, a shared copy of that value would still be the old one. Make such values lazy: a lazy prop is computed when the page renders, after the handler. Clones of the session share its data, so the callback can keep one:
+
+```rust
+fn share(&self, request: &Request) -> Props {
+    let session = request.session().ok().cloned();
+
+    props! {
+        "status" => session.as_ref().and_then(|session| session.get::<String>("status")),
+        "cartCount" => inertia::lazy(move || async move {
+            session.and_then(|session| session.get::<Vec<String>>("cart")).map_or(0, |cart| cart.len())
+        }),
+    }
+}
+```
+
 <a name="rendering-pages"></a>
 ## Rendering Pages
 
