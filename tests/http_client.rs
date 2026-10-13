@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -134,6 +135,66 @@ async fn requests_send_forms_raw_bodies_and_basic_credentials() {
             .unwrap();
         assert_eq!(raw["content_type"], "image/jpeg");
         assert_eq!(raw["body"], "raw bytes");
+    })
+    .await;
+}
+
+#[derive(serde::Serialize)]
+struct Search {
+    q: String,
+    page: u32,
+    active: bool,
+    sort: Option<String>,
+    score: serde_json::Value,
+}
+
+#[tokio::test]
+async fn queries_and_forms_encode_pairs_structs_and_maps() {
+    let app = application();
+    app.scope(async {
+        let http = client::fake();
+        let url = "https://example.com/search?existing=1";
+        let search = || Search {
+            q: "rust lang".into(),
+            page: 2,
+            active: true,
+            sort: None,
+            score: json!(1.5),
+        };
+
+        client::get(url).query([("page", 2), ("per_page", 50)]).await.unwrap();
+        client::get(url).query([("tag", "a"), ("tag", "b")]).await.unwrap();
+        client::get(url).query(search()).await.unwrap();
+        client::get(url)
+            .query(BTreeMap::from([("b", "2"), ("a", "1")]))
+            .await
+            .unwrap();
+        client::get(url).query(json!({ "q": "rust", "page": 2 })).await.unwrap();
+        client::post(url).form(search()).await.unwrap();
+
+        let sent = http.sent();
+        let urls: Vec<&str> = sent.iter().map(|request| request.url()).collect();
+        assert_eq!(
+            urls[..5],
+            [
+                "https://example.com/search?existing=1&page=2&per_page=50",
+                "https://example.com/search?existing=1&tag=a&tag=b",
+                "https://example.com/search?existing=1&q=rust+lang&page=2&active=true&score=1.5",
+                "https://example.com/search?existing=1&a=1&b=2",
+                "https://example.com/search?existing=1&q=rust&page=2",
+            ]
+        );
+        assert_eq!(sent[5].body(), b"q=rust+lang&page=2&active=true&score=1.5");
+        assert_eq!(sent[5].data()["page"], "2");
+
+        let error = client::get(url)
+            .query(json!({ "filter": { "role": "admin" } }))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&error, Error::Invalid(message) if message.contains("`filter` holds a list or an object")),
+            "{error}"
+        );
     })
     .await;
 }

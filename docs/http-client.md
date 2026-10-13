@@ -89,15 +89,32 @@ client::post("https://example.com/users")
     .await?;
 ```
 
-To add query parameters, use `query` with pairs, a map or a struct. They're appended to any query string already in the URL:
+To add query parameters, pass `query` a list of pairs. They're appended to any query string already in the URL:
 
 ```rust
 client::get("https://example.com/users")
-    .query([("name", "Taylor"), ("page", "1")])
+    .query([("name", "Taylor"), ("role", "admin")])
     .await?;
 ```
 
-To send a form instead, use `form`. For a raw body of any content type, use `body`:
+A list's values all share one type, so mixing text and numbers, such as `("page", 2)` next to `("name", "Taylor")`, won't compile. For parameters like these, or ones that are sometimes left out, derive `Serialize` on a struct. Its fields become the parameters, and `None` fields are skipped:
+
+```rust
+#[derive(Serialize)]
+struct Search {
+    q: String,
+    page: u32,
+    sort: Option<String>,
+}
+
+client::get("https://example.com/search")
+    .query(Search { q: "laravel".into(), page: 2, sort: None })
+    .await?;
+```
+
+A map works too, for parameters only known at runtime. Values may be text, numbers or booleans. A list or object nested inside a value can't be encoded, so the request returns an `Error::Invalid` naming the key.
+
+To send a form instead, use `form`, which takes the same pairs, structs and maps. For a raw body of any content type, use `body`:
 
 ```rust
 client::post("https://example.com/users")

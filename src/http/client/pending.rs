@@ -11,6 +11,7 @@ use http::header::{self, HeaderName, HeaderValue};
 use http::{HeaderMap, Method};
 use jiff::ZonedArithmetic;
 use serde::Serialize;
+use serde_json::Value;
 
 use super::retry::{Backoff, Retry, RetryWhen};
 use super::{Client, Error, Response};
@@ -190,17 +191,29 @@ impl PendingRequest {
         self.header(header::USER_AGENT.as_str(), user_agent)
     }
 
-    /// Add query parameters, after any already in the URL: a map, a struct, or pairs.
+    /// Add query parameters, after any already in the URL: pairs, a struct or a map, whose
+    /// values are text, numbers or booleans. `None` values are left out.
     ///
     /// ```no_run
     /// # async fn example() -> laravel::Result<()> {
+    /// #[derive(serde::Serialize)]
+    /// struct Search {
+    ///     q: String,
+    ///     page: u32,
+    ///     sort: Option<String>,
+    /// }
+    ///
     /// laravel::http::client::get("https://example.com/users")
-    ///     .query([("name", "Taylor"), ("page", "1")])
+    ///     .query([("name", "Taylor"), ("role", "admin")])
+    ///     .await?;
+    ///
+    /// laravel::http::client::get("https://example.com/search")
+    ///     .query(Search { q: "rust".into(), page: 2, sort: None })
     ///     .await?;
     /// # Ok(()) }
     /// ```
     pub fn query(mut self, query: impl Serialize) -> Self {
-        match serde_urlencoded::to_string(query) {
+        match url_encode(query) {
             Ok(query) if query.is_empty() => {}
             Ok(query) => self.query.push(query),
             Err(error) => self.invalidate(format!("the query can't be encoded: {error}")),
@@ -216,9 +229,10 @@ impl PendingRequest {
         }
     }
 
-    /// Send a form body, `application/x-www-form-urlencoded`.
+    /// Send a form body, `application/x-www-form-urlencoded`: pairs, a struct or a map, as
+    /// for [`query`](Self::query).
     pub fn form(self, body: impl Serialize) -> Self {
-        match serde_urlencoded::to_string(body) {
+        match url_encode(body) {
             Ok(form) => self.body(form, "application/x-www-form-urlencoded"),
             Err(error) => self.invalid(format!("the form body can't be encoded: {error}")),
         }
@@ -333,6 +347,53 @@ impl PendingRequest {
 
     fn invalidate(&mut self, reason: String) {
         self.invalid.get_or_insert(reason);
+    }
+}
+
+/// Encode pairs, a struct or a map as `application/x-www-form-urlencoded`. Values are
+/// converted through JSON, so numbers of every kind encode the same way.
+fn url_encode(value: impl Serialize) -> Result<String, String> {
+    let pairs: Vec<(Value, Value)> = match serde_json::to_value(value).map_err(|error| error.to_string())? {
+        Value::Object(fields) => fields
+            .into_iter()
+            .map(|(key, value)| (Value::String(key), value))
+            .collect(),
+        Value::Array(items) => items.into_iter().map(pair).collect::<Result<_, _>>()?,
+        _ => return Err("expected pairs, a struct or a map".to_owned()),
+    };
+
+    let mut encoded = url::form_urlencoded::Serializer::new(String::new());
+    for (key, value) in pairs {
+        let key = scalar(&key).ok_or("every key must be text or a number")?;
+        if value.is_null() {
+            continue;
+        }
+        let Some(value) = scalar(&value) else {
+            return Err(format!("`{key}` holds a list or an object, which can't be encoded"));
+        };
+        encoded.append_pair(&key, &value);
+    }
+
+    Ok(encoded.finish())
+}
+
+/// A two-item list, as a tuple serializes.
+fn pair(item: Value) -> Result<(Value, Value), String> {
+    match item {
+        Value::Array(pair) if pair.len() == 2 => {
+            let mut pair = pair.into_iter();
+            Ok((pair.next().unwrap_or_default(), pair.next().unwrap_or_default()))
+        }
+        _ => Err("expected pairs, such as `[(\"page\", 2)]`".to_owned()),
+    }
+}
+
+fn scalar(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Number(number) => Some(number.to_string()),
+        Value::Bool(boolean) => Some(boolean.to_string()),
+        _ => None,
     }
 }
 
