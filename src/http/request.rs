@@ -20,7 +20,7 @@ use super::upload::{self, Files, UploadedFile};
 use crate::config::Config;
 use crate::crypt::{AppEncrypter, Encrypter, KeyError};
 use crate::error::{Error, Result};
-use crate::http::middleware::{BodyLimit, TrustedClient};
+use crate::http::middleware::TrustedClient;
 use crate::routing::{CurrentRoute, Group, RouteHandler, signed};
 use crate::session::Session;
 use crate::url::InvalidSignature;
@@ -158,12 +158,13 @@ impl Request {
     /// # Errors
     ///
     /// Fails with `413 Payload Too Large` when the body is over its
-    /// [`BodyLimit`](crate::http::middleware::BodyLimit), 2 MB, or 16 MB for
-    /// a multipart form, unless one says otherwise, or a form has more fields
+    /// [`BodyLimit`](crate::http::middleware::BodyLimit), 2 MB unless one says
+    /// otherwise, or a multipart form is over its
+    /// [`UploadLimit`](crate::http::middleware::UploadLimit), 16 MB, or a form has more fields
     /// or files than the `server` section allows, or `400 Bad Request` when it
     /// can't be read or isn't valid for its content type.
     pub async fn load_input(&mut self) -> Result<()> {
-        let limit = self.body_limit().max().unwrap_or(usize::MAX);
+        let limit = self.max_body().unwrap_or(usize::MAX);
 
         if let Some(loaded) = &self.loaded {
             // Global middleware may have read the body under a larger limit than the route's...
@@ -680,10 +681,11 @@ impl Request {
         &mut self.parts.extensions
     }
 
-    /// The limit on the size of the body: the closest [`BodyLimit`] set so
-    /// far, or the default for the body.
-    pub(crate) fn body_limit(&self) -> BodyLimit {
-        BodyLimit::of(&self.parts.extensions, &self.parts.headers)
+    /// The most bytes the body may have: the closest [`BodyLimit`](crate::http::middleware::BodyLimit), or
+    /// [`UploadLimit`](crate::http::middleware::UploadLimit) for a multipart
+    /// form, set so far, or the default.
+    pub(crate) fn max_body(&self) -> Option<usize> {
+        crate::http::middleware::limits::max_body(&self.parts.extensions, &self.parts.headers)
     }
 
     /// The body exactly as sent, for checking signatures computed over the
@@ -1281,7 +1283,13 @@ mod tests {
     async fn bodies_over_the_limit_are_too_large() {
         let request = http::Request::post("/")
             .header("content-type", "application/json")
-            .body(Body::from(vec![b' '; BodyLimit::DEFAULT.max().unwrap() + 1]))
+            .body(Body::from(vec![
+                b' ';
+                crate::http::middleware::BodyLimit::DEFAULT
+                    .max()
+                    .unwrap()
+                    + 1
+            ]))
             .unwrap();
 
         let error = Request::from_request(request, &()).await.unwrap_err();

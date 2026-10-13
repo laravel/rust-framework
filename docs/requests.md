@@ -282,7 +282,7 @@ In a [middleware](#input-in-middleware), load the input first.
 <a name="body-size"></a>
 ### Body Size
 
-Non-multipart bodies up to 2 MB are read into memory, unless the route has a [`BodyLimit`](middleware.md#body-size) of its own. A larger body is rejected with a `413 Payload Too Large` response, as is a form with more than 1,000 fields, which the `server` section's [`max_input_vars`](configuration.md) changes, and a body that isn't valid for its content type, such as malformed JSON, with a `400 Bad Request`.
+Bodies other than multipart forms are read into memory, up to 2 MB unless the route has a [`BodyLimit`](middleware.md#body-size) of its own. A larger body is rejected with a `413 Payload Too Large` response, as is a form with more than 1,000 fields, which the `server` section's [`max_input_vars`](configuration.md) changes, and a body that isn't valid for its content type, such as malformed JSON, with a `400 Bad Request`.
 
 <a name="files"></a>
 ## Files
@@ -319,7 +319,7 @@ for photo in request.files("photos") {
 
 `all_files` gives every uploaded file, with its name.
 
-Uploads count toward the route's [body size](#body-size) limit, 16 MB by default, so give a route that takes large files a larger one, such as `.middleware(BodyLimit::megabytes(100))`. As with PHP's `max_file_uploads` and `max_input_vars`, a form may upload at most 20 files and send at most 1,000 other fields; the `server` section's [`max_file_uploads` and `max_input_vars`](configuration.md) change that. A form over any of these limits is a `413`.
+A form with uploads may be up to 16 MB, so give a route that takes large files an [`UploadLimit`](middleware.md#body-size) of its own, such as `.middleware(UploadLimit::megabytes(100))`. As with PHP's `max_file_uploads` and `max_input_vars`, a form may upload at most 20 files and send at most 1,000 other fields; the `server` section's [`max_file_uploads` and `max_input_vars`](configuration.md) change that. A form over any of these limits is a `413`.
 
 <a name="file-names-types-and-extensions"></a>
 ### File Names, Types and Extensions

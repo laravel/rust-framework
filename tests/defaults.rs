@@ -7,7 +7,7 @@ use laravel::axum::Json;
 use laravel::config::Env;
 use laravel::config::cors::{Allowed, OriginPattern};
 use laravel::crypt::{Cipher, Encrypter};
-use laravel::http::middleware::{BodyLimit, TimedOut, Timeout};
+use laravel::http::middleware::{BodyLimit, TimedOut, Timeout, UploadLimit};
 use laravel::http::{Middleware, Next, Response};
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
@@ -354,9 +354,10 @@ fn sized_app() -> Application {
             routing.routes(move |route: &mut Router| {
                 route.post("/default", count);
                 route.post("/imports", count).middleware(BodyLimit::megabytes(10));
-                route.post("/videos", |request: Request| async move {
-                    request.file("video").map_or(0, |video| video.size()).to_string()
-                });
+                let video =
+                    |request: Request| async move { request.file("video").map_or(0, |video| video.size()).to_string() };
+                route.post("/videos", video);
+                route.post("/films", video).middleware(UploadLimit::megabytes(32));
             });
         })
         .create()
@@ -386,6 +387,24 @@ async fn multipart_forms_may_be_up_to_16_mb() {
         .attach("video", "clip.mp4", vec![0; 17 * MB])
         .await
         .assert_status(413);
+}
+
+#[tokio::test]
+async fn body_and_upload_limits_are_raised_separately() {
+    let app = sized_app();
+
+    // A route that takes larger JSON still takes uploads of the usual size...
+    app.post("/imports")
+        .attach("video", "clip.mp4", vec![0; 17 * MB])
+        .await
+        .assert_status(413);
+    // ...and one that takes larger uploads still takes JSON of the usual size.
+    app.post("/films")
+        .attach("video", "clip.mp4", vec![0; 17 * MB])
+        .await
+        .assert_ok()
+        .assert_see(&(17 * MB).to_string());
+    app.post("/films").json(form_of(3 * MB)).await.assert_status(413);
 }
 
 #[tokio::test]

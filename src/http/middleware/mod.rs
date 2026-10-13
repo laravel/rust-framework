@@ -26,7 +26,8 @@ pub use self::cors::HandleCors;
 pub use self::forgery::PreventRequestForgery;
 pub use self::hosts::TrustHosts;
 pub use self::input::{ConvertEmptyStringsToNull, TrimStrings};
-pub use self::limits::{BodyLimit, TimedOut, Timeout};
+use self::limits::Limits;
+pub use self::limits::{BodyLimit, TimedOut, Timeout, UploadLimit};
 pub use self::proxies::TrustProxies;
 pub(crate) use self::proxies::TrustedClient;
 pub use self::signature::ValidateSignature;
@@ -89,9 +90,10 @@ struct Entry {
     /// so either one finds it.
     ids: [TypeId; 2],
     name: &'static str,
-    /// The limit, when the middleware is a [`BodyLimit`], so routes can
-    /// apply theirs before any middleware reads the body.
-    body_limit: Option<BodyLimit>,
+    /// The limits, when the middleware is a [`BodyLimit`] or an
+    /// [`UploadLimit`], so routes can apply theirs before any middleware
+    /// reads the body.
+    limits: Limits,
     route: Arc<ApplyToRoute>,
     router: Arc<ApplyToRouter>,
 }
@@ -190,9 +192,12 @@ impl MiddlewareGroup {
         self.entries.is_empty()
     }
 
-    /// The [`BodyLimit`] closest to the route, if the group has one.
-    pub(crate) fn body_limit(&self) -> Option<BodyLimit> {
-        self.entries.iter().rev().find_map(|entry| entry.body_limit)
+    /// The body limits closest to the route, of those the group sets.
+    pub(crate) fn limits(&self) -> Limits {
+        self.entries
+            .iter()
+            .rev()
+            .fold(Limits::default(), |closest, entry| closest.or(entry.limits))
     }
 
     /// Wrap a route in the group's middleware.
@@ -216,16 +221,18 @@ impl MiddlewareGroup {
             router = (entry.router)(router);
         }
 
-        // Publish the limit before any of the group's middleware can read the body, wherever it is...
-        match self.body_limit() {
-            Some(limit) => router.layer(axum::middleware::from_fn(
-                move |mut request: axum::extract::Request, next: axum::middleware::Next| async move {
-                    request.extensions_mut().insert(limit);
-                    next.run(request).await
-                },
-            )),
-            None => router,
+        // Publish the limits before any of the group's middleware can read the body, wherever it is...
+        let limits = self.limits();
+        if limits.is_empty() {
+            return router;
         }
+
+        router.layer(axum::middleware::from_fn(
+            move |mut request: axum::extract::Request, next: axum::middleware::Next| async move {
+                limits.publish(request.extensions_mut());
+                next.run(request).await
+            },
+        ))
     }
 }
 
@@ -258,7 +265,7 @@ impl MiddlewareGroup {
     /// A group of one middleware, known by the given types and listed by
     /// the given name: wrappers pass the type they wrap, too.
     pub(crate) fn of<M: Middleware>(middleware: M, ids: [TypeId; 2], name: &'static str) -> Self {
-        let body_limit = (&middleware as &dyn std::any::Any).downcast_ref::<BodyLimit>().copied();
+        let limits = Limits::of(&middleware);
         let middleware = Arc::new(middleware);
 
         let handle = move |request: axum::extract::Request, next: axum::middleware::Next| {
@@ -278,7 +285,7 @@ impl MiddlewareGroup {
             entries: vec![Entry {
                 ids,
                 name,
-                body_limit,
+                limits,
                 route: Arc::new(move |route| route.route_layer(axum::middleware::from_fn(for_route.clone()))),
                 router: Arc::new(move |router| router.layer(axum::middleware::from_fn(handle.clone()))),
             }],
@@ -311,7 +318,7 @@ where
             entries: vec![Entry {
                 ids: [TypeId::of::<L>(), TypeId::of::<Self>()],
                 name: type_name::<L>(),
-                body_limit: None,
+                limits: Limits::default(),
                 route: Arc::new(move |route| route.route_layer(for_route.clone())),
                 router: Arc::new(move |router| router.layer(for_router.clone())),
             }],
@@ -351,9 +358,9 @@ tuple_middleware!(A, B, C, D, E, F);
 ///   [`TrustProxies`], which runs first of all;
 /// - `web`: [`EncryptCookies`], [`StartSession`] and [`PreventRequestForgery`].
 ///
-/// Every route also has a [`BodyLimit`], 2 MB for a body read into memory
-/// and 16 MB for a multipart form, and a [`Timeout`] of 30 seconds, unless
-/// middleware set others.
+/// Every route also has a [`BodyLimit`] of 2 MB for a body read into memory,
+/// an [`UploadLimit`] of 16 MB for a multipart form, and a [`Timeout`] of 30
+/// seconds, unless middleware set others.
 ///
 /// Customize a default with [`MiddlewareConfig::replace`], or drop it with
 /// [`MiddlewareConfig::remove`]:

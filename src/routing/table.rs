@@ -21,7 +21,7 @@ use super::router::{ANY, Route, method_filter};
 use super::url::{Params, encode_segment};
 use crate::error::{Error, Result, abort};
 use crate::exceptions::ResponseBoundary;
-use crate::http::middleware::limits::{self, RouteBodyLimit};
+use crate::http::middleware::limits::{self, RouteLimits};
 use crate::http::middleware::{MiddlewareConfig, MiddlewareGroup};
 
 /// The middleware group a route file's routes belong to.
@@ -671,7 +671,7 @@ fn compile_route(
     });
 
     // Publish the route's limit before middleware can read the body...
-    let body_limit = route.middleware.body_limit().or_else(|| group_middleware.body_limit());
+    let limits = route.middleware.limits().or(group_middleware.limits());
 
     // Finish handler errors and files before route middleware inspect them...
     let handler = route.handler.layer(axum::middleware::from_fn(limits::enforce));
@@ -709,8 +709,8 @@ fn compile_route(
                     }
                     tracing::Span::current().record("route", route.uri.as_str());
                     parts.extensions.insert(CurrentRoute { route, params });
-                    if let Some(body_limit) = body_limit {
-                        parts.extensions.insert(RouteBodyLimit(body_limit));
+                    if !limits.is_empty() {
+                        parts.extensions.insert(RouteLimits(limits));
                     }
 
                     next.run(axum::extract::Request::from_parts(parts, body)).await

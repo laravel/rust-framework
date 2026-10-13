@@ -3,7 +3,7 @@
 use laravel::config::Env;
 use laravel::config::session::Driver;
 use laravel::crypt::{Cipher, Encrypter};
-use laravel::http::middleware::BodyLimit;
+use laravel::http::middleware::UploadLimit;
 use laravel::http::{HeaderValue, Json, Middleware, Next, Response};
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
@@ -91,7 +91,7 @@ fn app_with(configure: impl FnOnce(&mut laravel::config::Config) + 'static) -> A
                     .post("/small", |request: Request| async move {
                         request.has_file("avatar").to_string()
                     })
-                    .middleware(BodyLimit::bytes(100));
+                    .middleware(UploadLimit::bytes(100));
                 route
                     .post("/seen", |request: Request| async move {
                         request.has_file("avatar").to_string()
@@ -101,7 +101,7 @@ fn app_with(configure: impl FnOnce(&mut laravel::config::Config) + 'static) -> A
                     .put("/large", |request: Request| async move {
                         request.file("video").map_or(0, |file| file.size()).to_string()
                     })
-                    .middleware(BodyLimit::bytes(10_000));
+                    .middleware(UploadLimit::bytes(10_000));
             });
             routing.api(|route: &mut Router| {
                 route.delete("/posts/1", || async { "deleted" });
@@ -120,7 +120,7 @@ fn app_with(configure: impl FnOnce(&mut laravel::config::Config) + 'static) -> A
         .with_middleware(|middleware, _| {
             // Under the uploads below, so method spoofing, before routing,
             // can't read them all.
-            middleware.prepend(BodyLimit::bytes(2_000));
+            middleware.prepend(UploadLimit::bytes(2_000));
         })
         .create()
 }
@@ -198,7 +198,7 @@ async fn uploads_are_deleted_when_the_request_is_done() {
 }
 
 #[tokio::test]
-async fn uploads_are_held_to_the_routes_body_limit() {
+async fn uploads_are_held_to_the_routes_upload_limit() {
     app()
         .post("/small")
         .attach("avatar", "photo.png", vec![0; 1000])
