@@ -312,6 +312,7 @@ Binding the result of an assertion instead, as in `let response = app.get("/").a
 | `assert_view_missing(name)` | That the view wasn't given a value with the name. |
 | `assert_fragment_is(block)` | That the view rendered only the block. |
 | `assert_invalid(&[..])` | Validation errors for the fields, in the JSON or the session; `&[]` for any. |
+| `assert_invalid_messages(&[(field, text)])` | A validation error for each field containing its text, such as `("email", "required")`. |
 | `assert_valid(&[..])` | No validation errors for the fields; `&[]` for none at all. |
 | `assert_session_has(key, value)` | That the session has the value, as the request left it. |
 | `assert_session_missing(key)` | That the session has no value for the key. |

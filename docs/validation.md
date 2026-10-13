@@ -892,9 +892,10 @@ app.post("/users")
     .await
     .assert_status(422)
     .assert_invalid(&["name"])
+    .assert_invalid_messages(&[("name", "required")])
     .assert_valid(&["nickname"]);
 ```
 
-`assert_invalid(&[])` checks that at least one field failed. `assert_valid(&[])` checks that there are no validation errors. These assertions check JSON errors and session errors; `assert_session_has_errors(&["name"])` specifically checks the session. Field names are literal dotted paths.
+`assert_invalid(&[])` checks that at least one field failed. `assert_invalid_messages` checks what the errors say: each field must have an error containing its text, as PHP Laravel's `assertInvalid(['name' => 'required'])` does. `assert_valid(&[])` checks that there are no validation errors. These assertions check JSON errors and session errors; `assert_session_has_errors(&["name"])` specifically checks the session. Field names are literal dotted paths.
 
 Built-in database rules, wildcard path expansion, map-entry rule traversal, conditional exclusion, named error bags for framework redirects, translations and application-wide message overrides are not implemented in this slice. Inertia's existing `validator` and `garde` error conversions remain available for applications that validate Rust values with those crates.

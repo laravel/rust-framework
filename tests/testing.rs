@@ -87,6 +87,13 @@ fn app() -> Application {
                         request.cookie("theme").unwrap_or_else(|| "none".to_owned())
                     });
                     route.get("/broken", broken);
+                    route.post("/invalid", || async {
+                        let errors = json!({ "email": ["The email field must be a valid email address."] });
+                        (
+                            http::StatusCode::UNPROCESSABLE_ENTITY,
+                            Json(json!({ "errors": errors })),
+                        )
+                    });
                 });
         })
         .with_middleware(|middleware, _| {
@@ -403,6 +410,36 @@ async fn complete_bodies_havent_failed() {
     });
 
     assert!(message.starts_with("expected the body to fail part way"), "{message}");
+}
+
+#[tokio::test]
+async fn validation_messages_are_matched_by_part() {
+    app()
+        .post("/invalid")
+        .await
+        .assert_invalid_messages(&[("title", "required"), ("title", "The title field")]);
+    app()
+        .post("/api/invalid")
+        .await
+        .assert_invalid_messages(&[("email", "valid email address")]);
+
+    let response = app().post("/invalid").await;
+    let other_text = failure(|| {
+        response.assert_invalid_messages(&[("title", "at least 3 characters")]);
+    });
+    let other_field = failure(|| {
+        response.assert_invalid_messages(&[("body", "required")]);
+    });
+
+    assert!(
+        other_text.starts_with("expected a validation error for `title` containing \"at least 3 characters\""),
+        "{other_text}"
+    );
+    assert!(other_text.contains("The title field is required."), "{other_text}");
+    assert!(
+        other_field.starts_with("expected a validation error for `body`"),
+        "{other_field}"
+    );
 }
 
 #[tokio::test]

@@ -1232,6 +1232,43 @@ impl TestResponse {
         self
     }
 
+    /// Assert validation errors in JSON or the session by what they say: each
+    /// field has an error containing the text, so part of the message is enough.
+    ///
+    /// ```no_run
+    /// # use laravel::testing::MakesHttpRequests;
+    /// # async fn test(app: laravel::Application) {
+    /// app.post("/users")
+    ///     .await
+    ///     .assert_invalid_messages(&[("email", "required"), ("password", "at least 8")]);
+    /// # }
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics when a field has no errors, or none containing its text.
+    #[track_caller]
+    pub fn assert_invalid_messages(&self, expected: &[(&str, &str)]) -> &Self {
+        let errors = self.validation_errors();
+        for (field, text) in expected {
+            let messages = errors.get(*field).map(Value::as_array);
+            let found = messages.flatten().is_some_and(|messages| {
+                messages
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .any(|message| message.contains(text))
+            });
+
+            assert!(
+                found,
+                "expected a validation error for `{field}` containing \"{text}\", but the errors are:\n{}\n\n{}",
+                pretty(&errors),
+                self.summary()
+            );
+        }
+        self
+    }
+
     /// Assert there are no validation errors, or none for the given fields.
     ///
     /// # Panics
