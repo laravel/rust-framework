@@ -351,21 +351,19 @@ It works anywhere the application is running: while it handles a request, in boo
 <a name="outside-the-application"></a>
 ### Outside the Application
 
-Code that holds the application itself, rather than running inside it, can ask the application for a service with `resolve`. It's the same instance your handlers get, so a test can seed data through it:
+[Application tests](testing.md#unit-and-application-tests) run in a scope automatically, so give the test an `Application` argument and resolve services as your handlers would. It's the same instance your handlers get, so a test can seed data through it:
 
 ```rust
 #[laravel::test]
-async fn the_index_lists_posts() {
-    let app = app::testing::create();
-    app.resolve::<Posts>().await.create("Hello").await;
+async fn the_index_lists_posts(app: laravel::Application) -> laravel::Result<()> {
+    laravel::resolve::<Posts>().await?.create("Hello").await;
 
     app.get("/").await.assert_see("Hello");
+    Ok(())
 }
 ```
 
-This boots the application if it hasn't booted yet, and panics if it can't, or if the service isn't registered or fails to build. The call itself still happens outside the application, so if the service's methods use helpers such as `laravel::url::route` or `laravel::once`, call it inside [`scope`](context.md#working-outside-a-request) instead.
-
-[Application tests](testing.md#unit-and-application-tests) run in a scope automatically. Give the test an `Application` argument and call `laravel::resolve::<Posts>().await?` directly.
+Code that holds an application it created itself can ask it for a service with `app.resolve::<Posts>().await`. This boots the application if it hasn't booted yet, and panics if it can't, or if the service isn't registered or fails to build. Using the service still needs the application's context when its methods use helpers such as `laravel::url::route`, `laravel::once` or cache stores, so call it inside [`app.scope(..)`](context.md#working-outside-a-request).
 
 <a name="services-are-shared"></a>
 ## Services Are Shared

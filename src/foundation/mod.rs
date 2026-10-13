@@ -164,10 +164,11 @@ impl Application {
     /// ```
     ///
     /// Boots the application first, if it hasn't yet, then builds the
-    /// service, if it isn't yet. Calling the service happens outside the
-    /// application, so a service whose methods use helpers such as
-    /// [`url::route`](crate::url::route) or [`once`](crate::once) should be
-    /// called inside [`scope`](Self::scope) instead.
+    /// service, if it isn't yet. Resolving needs no scope, but a service whose
+    /// methods use helpers such as [`url::route`](crate::url::route),
+    /// [`once`](crate::once) or cache stores must be called inside
+    /// [`scope`](Self::scope). Tests with an `Application` argument already
+    /// run in one.
     ///
     /// # Panics
     ///

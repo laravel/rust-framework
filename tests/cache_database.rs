@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use laravel::Application;
-use laravel::cache::{CacheManager, Repository};
+use laravel::cache::{self, CacheManager, Repository};
 use laravel::config::Env;
 use laravel::config::cache::DatabaseStore;
 use laravel::config::database::ConnectionConfig;
@@ -330,7 +330,7 @@ async fn concurrency_contract(app: &Application) -> laravel::Result<()> {
 
     let tasks = (0..20).map(|_| {
         let cache = Arc::clone(&cache);
-        tokio::spawn(async move {
+        laravel::task::spawn(async move {
             cache.increment("counter", 1).await?;
             cache.add("claim", "mine", MINUTE).await
         })
@@ -344,7 +344,7 @@ async fn concurrency_contract(app: &Application) -> laravel::Result<()> {
 
     let tasks = (0..20).map(|_| {
         let cache = Arc::clone(&cache);
-        tokio::spawn(async move { cache.increment_or_add("first-hits", 1, MINUTE).await })
+        laravel::task::spawn(async move { cache.increment_or_add("first-hits", 1, MINUTE).await })
     });
     for task in tasks {
         task.await.expect("the task doesn't panic")?;
@@ -381,7 +381,7 @@ async fn sqlite_counters_and_claims_are_atomic() -> laravel::Result<()> {
     let directory = TempDir::new("cache-sqlite-concurrency");
     let app = application(sqlite(&directory)).await?;
 
-    concurrency_contract(&app).await
+    app.scope(concurrency_contract(&app)).await
 }
 
 #[tokio::test]
@@ -434,21 +434,24 @@ async fn the_connection_is_chosen_for_each_operation() -> laravel::Result<()> {
     manager.add_connection("tenant", sqlite(&tenant));
     recreate_tables(&manager.named("tenant")?, &["omega_report_cache"]).await?;
 
-    let reports = store(&app, "reports").await?;
-    reports.put("key", "default", MINUTE).await?;
-    manager
-        .using_connection("tenant", reports.put("key", "tenant", MINUTE))
-        .await?;
-
-    assert_eq!(reports.get::<String>("key").await?.as_deref(), Some("default"));
-    assert_eq!(
+    app.scope(async {
+        let reports = store(&app, "reports").await?;
+        reports.put("key", "default", MINUTE).await?;
         manager
-            .using_connection("tenant", reports.get::<String>("key"))
-            .await?
-            .as_deref(),
-        Some("tenant")
-    );
-    Ok(())
+            .using_connection("tenant", reports.put("key", "tenant", MINUTE))
+            .await?;
+
+        assert_eq!(reports.get::<String>("key").await?.as_deref(), Some("default"));
+        assert_eq!(
+            manager
+                .using_connection("tenant", reports.get::<String>("key"))
+                .await?
+                .as_deref(),
+            Some("tenant")
+        );
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]
@@ -464,9 +467,8 @@ async fn database_stores_open_nothing_until_used() -> laravel::Result<()> {
         .create();
 
     app.command("route:list --json").await.assert_successful();
-    let cache = store(&app, "database").await?;
 
-    assert!(cache.get::<i64>("key").await.is_err());
+    assert!(app.scope(cache::get::<i64>("key")).await.is_err());
     Ok(())
 }
 
@@ -483,10 +485,8 @@ async fn missing_tables_and_invalid_table_names_are_errors() -> laravel::Result<
                 .add_store("invalid", DatabaseStore::new().table("cache; DROP TABLE users"));
         })
         .create();
-    let manager = app.resolve::<CacheManager>().await;
-
-    assert!(manager.default_store()?.get::<i64>("key").await.is_err());
-    let invalid = manager.store("invalid").unwrap_err();
+    assert!(app.scope(cache::get::<i64>("key")).await.is_err());
+    let invalid = app.resolve::<CacheManager>().await.store("invalid").unwrap_err();
     assert!(invalid.to_string().contains("must be letters, digits and underscores"));
     Ok(())
 }
@@ -499,7 +499,7 @@ async fn postgres_stores_values_in_their_tables() -> laravel::Result<()> {
     let app = application(ConnectionConfig::new(url)).await?;
 
     app.scope(store_contract(&app)).await?;
-    concurrency_contract(&app).await
+    app.scope(concurrency_contract(&app)).await
 }
 
 #[cfg(feature = "database-mysql")]
@@ -510,7 +510,7 @@ async fn mysql_stores_values_in_their_tables() -> laravel::Result<()> {
     let app = application(ConnectionConfig::new(url)).await?;
 
     app.scope(store_contract(&app)).await?;
-    concurrency_contract(&app).await
+    app.scope(concurrency_contract(&app)).await
 }
 
 /// An application sharing `directory`'s database, standing in for one of several servers.

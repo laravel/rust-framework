@@ -300,7 +300,7 @@ db::query!(transaction, "UPDATE users SET active = true WHERE email = {email}").
 transaction.commit().await?;
 ```
 
-Looking up a connection never opens one, so resolve connections when you run a query rather than at startup, so [scoped defaults](#scoped-default-connections) apply. The connection-free form uses `?` on lookup errors, so it needs a function that returns a `Result`. Handlers and services may also inject `Inject<laravel::db::DatabaseManager>` and call `database.connection()`, `database.named("reporting")` or `database.connect(config)`. Outside application context, use `app.resolve::<DatabaseManager>().await`.
+Looking up a connection never opens one, so resolve connections when you run a query rather than at startup, so [scoped defaults](#scoped-default-connections) apply. The connection-free form uses `?` on lookup errors, so it needs a function that returns a `Result`. Handlers and services may also inject `Inject<laravel::db::DatabaseManager>` and call `database.connection()`, `database.named("reporting")` or `database.connect(config)`. Code that holds the application, such as a `booted` hook, uses `app.resolve::<DatabaseManager>().await`.
 
 Connections are driver-neutral: they return Laravel Omega's `AnyConnection`, `AnyQuery`, `AnyRow` and `AnyQueryResult` types, which dispatch to the concrete driver. SQL isn't translated between databases, so use `connection.driver()` when you need dialect-specific SQL.
 

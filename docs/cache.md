@@ -191,7 +191,7 @@ async fn dashboard(cache: Inject<CacheManager>) -> laravel::Result<String> {
 }
 ```
 
-Like `laravel::config()`, the helpers need the application's [context](context.md), so use them in handlers, commands, scheduled tasks and `Application::scope`.
+Like `laravel::config()`, the helpers need the application's [context](context.md), so use them in handlers, commands, scheduled tasks and `Application::scope`. So do the stores they return: take one into another task with [`laravel::task::spawn`](tasks.md#spawned-tasks) rather than `tokio::spawn`.
 
 <a name="retrieving-items"></a>
 ### Retrieving Items

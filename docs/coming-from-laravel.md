@@ -451,7 +451,7 @@ The [cache](cache.md) keeps Laravel Classic's named stores, `CACHE_STORE`, `CACH
 | `$lock->block(5, $callback)` | `lock.block(wait).get(callback)`; await `lock.block(wait)` alone to take the lock |
 | An uncaught `LockTimeoutException` is a reported `500` | An uncaught `LockTimeout` is an unreported `423 Locked`, with a message for the user |
 | The database store lets a lock's owner acquire it again | No store does; extend a held lock with `refresh` |
-| `Cache::flexible` defers its refresh until after the response | The refresh starts on a background task right away, without delaying the response; outside the application, it finishes before returning |
+| `Cache::flexible` defers its refresh until after the response | The refresh starts on a background task right away, without delaying the response |
 | `Cache::many(['a', 'b'])` returns values keyed by key | `cache::many(["a", "b"])` returns them in the keys' order |
 | Events come in pairs, `RetrievingKey` before `CacheHit` and `WritingKey` before `KeyWritten`, with `KeyWriteFailed` and `KeyForgetFailed` for failures | `CacheHit`, `CacheMissed`, `KeyWritten`, `KeyForgotten` and `CacheFlushed` carry the operation's `duration` instead; a failed operation returns its error |
 | `Cache::extend('mongo', fn ($app, $config) => ...)` with an array of settings | `app.cache().extend("mongo", \|app, definition\| async { .. })`, registered like session drivers. A store's own settings are the driver's type, read with `definition.settings::<T>()`, and factories run on the store's first operation |

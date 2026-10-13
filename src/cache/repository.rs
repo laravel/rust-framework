@@ -21,6 +21,10 @@ use crate::error::Result;
 /// it back as another type is an error rather than a miss. Every key is prefixed with the
 /// cache prefix. Repositories are cheap to clone and share their store.
 ///
+/// Its operations panic outside the application, where they couldn't be announced as
+/// [events](super::events): take a repository into a task with
+/// [`laravel::task::spawn`](crate::task::spawn), not `tokio::spawn`.
+///
 /// ```no_run
 /// # #[derive(serde::Serialize, serde::Deserialize)] struct Report;
 /// # async fn generate_report() -> laravel::Result<Report> { Ok(Report) }
@@ -66,7 +70,7 @@ impl Repository {
     ///
     /// Writing a key, through any repository for the store, forgets what was remembered for it,
     /// and flushing forgets everything. Remembered values aren't announced as
-    /// [cache events](super::events) again. Outside the application, nothing is remembered.
+    /// [cache events](super::events) again.
     ///
     /// ```no_run
     /// # #[derive(serde::Deserialize)] struct Settings;
@@ -160,6 +164,7 @@ impl Repository {
     ///
     /// Fails when the value can't be serialized, or the store can't be written.
     pub async fn put(&self, key: &str, value: impl Serialize, ttl: impl Into<ZonedArithmetic>) -> Result<()> {
+        let context = context();
         let ttl = exact_duration(ttl);
         if ttl.is_zero() {
             self.forget(key).await?;
@@ -172,7 +177,7 @@ impl Repository {
         let started = Instant::now();
         let prefixed = self.key(key);
         self.store.put(&prefixed, value, ttl).await?;
-        self.forget_memoized([prefixed.as_str()]);
+        self.forget_memoized(&context, [prefixed.as_str()]);
 
         if let Some(value) = announced {
             self.written(key, value, ttl, started.elapsed()).await?;
@@ -217,6 +222,7 @@ impl Repository {
     ///
     /// Fails when the value can't be serialized, or the store can't be written.
     pub async fn add(&self, key: &str, value: impl Serialize, ttl: impl Into<ZonedArithmetic>) -> Result<bool> {
+        let context = context();
         let ttl = exact_duration(ttl);
         if ttl.is_zero() {
             return Ok(false);
@@ -228,7 +234,7 @@ impl Repository {
         let started = Instant::now();
         let prefixed = self.key(key);
         let added = self.store.add(&prefixed, value, ttl).await?;
-        self.forget_memoized([prefixed.as_str()]);
+        self.forget_memoized(&context, [prefixed.as_str()]);
 
         if let Some(value) = announced.filter(|_| added) {
             self.written(key, value, ttl, started.elapsed()).await?;
@@ -255,9 +261,10 @@ impl Repository {
     ///
     /// Fails when the store can't be written, when the value isn't an integer, or on overflow.
     pub async fn increment(&self, key: &str, by: i64) -> Result<Option<i64>> {
+        let context = context();
         let prefixed = self.key(key);
         let value = self.store.increment(&prefixed, by).await;
-        self.forget_memoized([prefixed.as_str()]);
+        self.forget_memoized(&context, [prefixed.as_str()]);
 
         value
     }
@@ -279,6 +286,7 @@ impl Repository {
     ///
     /// Fails when the store can't be written, when the value isn't an integer, or on overflow.
     pub async fn increment_or_add(&self, key: &str, by: i64, ttl: impl Into<ZonedArithmetic>) -> Result<i64> {
+        let context = context();
         let ttl = exact_duration(ttl);
         if ttl.is_zero() {
             return Ok(self.increment(key, by).await?.unwrap_or(by));
@@ -286,7 +294,7 @@ impl Repository {
 
         let prefixed = self.key(key);
         let value = self.store.increment_or_add(&prefixed, by, ttl).await;
-        self.forget_memoized([prefixed.as_str()]);
+        self.forget_memoized(&context, [prefixed.as_str()]);
 
         value
     }
@@ -313,10 +321,11 @@ impl Repository {
     ///
     /// Fails when the store can't be written.
     pub async fn forget(&self, key: &str) -> Result<bool> {
+        let context = context();
         let started = Instant::now();
         let prefixed = self.key(key);
         let removed = self.store.forget(&prefixed).await?;
-        self.forget_memoized([prefixed.as_str()]);
+        self.forget_memoized(&context, [prefixed.as_str()]);
 
         let duration = started.elapsed();
         crate::event::dispatch_observed(|| KeyForgotten {
@@ -344,6 +353,7 @@ impl Repository {
     ///
     /// Fails when the store can't be read or written.
     pub async fn touch(&self, key: &str, ttl: impl Into<ZonedArithmetic>) -> Result<bool> {
+        let context = context();
         let ttl = exact_duration(ttl);
         if ttl.is_zero() {
             return self.forget(key).await;
@@ -351,7 +361,7 @@ impl Repository {
 
         let prefixed = self.key(key);
         let touched = self.store.touch(&prefixed, ttl).await;
-        self.forget_memoized([prefixed.as_str()]);
+        self.forget_memoized(&context, [prefixed.as_str()]);
 
         touched
     }
@@ -415,8 +425,7 @@ impl Repository {
     /// ```
     ///
     /// The callback may run after the request has finished, so it owns what it uses: clone
-    /// or move values into it. Outside the application, a stale value is refreshed before
-    /// it's returned. Background failures are reported rather than returned.
+    /// or move values into it. Background failures are reported rather than returned.
     ///
     /// # Errors
     ///
@@ -475,11 +484,10 @@ impl Repository {
     ///
     /// Fails when the store can't be written.
     pub async fn flush(&self) -> Result<()> {
+        let context = context();
         let started = Instant::now();
         self.store.flush().await?;
-        if let Some(context) = Context::current() {
-            context.cache_memos().clear(self.id);
-        }
+        context.cache_memos().clear(self.id);
 
         let duration = started.elapsed();
         crate::event::dispatch_observed(|| CacheFlushed {
@@ -532,7 +540,7 @@ impl Repository {
     /// Read a key's value, announcing the hit or miss, or the value memoized in this context.
     async fn read(&self, key: &str) -> Result<Option<String>> {
         let prefixed = self.key(key);
-        let memos = self.memos();
+        let memos = self.memos(context());
         if let Some(value) = memos
             .as_ref()
             .and_then(|context| context.cache_memos().get(self.id, &prefixed))
@@ -555,7 +563,7 @@ impl Repository {
     /// keys `announce` accepts. Values memoized in this context aren't read again.
     async fn read_many(&self, keys: &[String], announce: impl Fn(&str) -> bool) -> Result<Vec<Option<String>>> {
         let prefixed: Vec<String> = keys.iter().map(|key| self.key(key)).collect();
-        let memos = self.memos();
+        let memos = self.memos(context());
         let mut values: Vec<Option<Option<String>>> = prefixed
             .iter()
             .map(|key| {
@@ -588,16 +596,14 @@ impl Repository {
         Ok(values.into_iter().map(Option::flatten).collect())
     }
 
-    /// The current context, when this repository memoizes what it reads in it.
-    fn memos(&self) -> Option<Context> {
-        Context::current().filter(|_| self.memoized)
+    /// The context, when this repository memoizes what it reads in it.
+    fn memos(&self, context: Context) -> Option<Context> {
+        self.memoized.then_some(context)
     }
 
     /// Forget memoized values of keys that changed, whichever repository changed them.
-    fn forget_memoized<'a>(&self, keys: impl IntoIterator<Item = &'a str>) {
-        if let Some(context) = Context::current() {
-            context.cache_memos().forget(self.id, keys);
-        }
+    fn forget_memoized<'a>(&self, context: &Context, keys: impl IntoIterator<Item = &'a str>) {
+        context.cache_memos().forget(self.id, keys);
     }
 
     async fn retrieved(&self, key: &str, value: Option<&str>, duration: Duration) -> Result<()> {
@@ -635,6 +641,7 @@ impl Repository {
 
     /// Store encoded values by their keys without the prefix, announcing each.
     async fn put_encoded(&self, values: Vec<(String, String)>, ttl: Duration) -> Result<()> {
+        let context = context();
         if ttl.is_zero() {
             for (key, _) in &values {
                 self.forget(key).await?;
@@ -648,7 +655,7 @@ impl Repository {
 
         let started = Instant::now();
         self.store.put_many(prefixed, ttl).await?;
-        self.forget_memoized(keys.iter().map(String::as_str));
+        self.forget_memoized(&context, keys.iter().map(String::as_str));
 
         let duration = started.elapsed();
         for (key, value) in announced.into_iter().flatten() {
@@ -660,10 +667,11 @@ impl Repository {
 
     /// Store a flexible value and when it was computed, announcing only the value.
     async fn put_flexible(&self, key: &str, value: String, stale: Duration) -> Result<()> {
+        let context = context();
         let created_key = self.key(&flexible_created_key(key));
         if stale.is_zero() {
             self.store.forget(&created_key).await?;
-            self.forget_memoized([created_key.as_str()]);
+            self.forget_memoized(&context, [created_key.as_str()]);
             self.forget(key).await?;
             return Ok(());
         }
@@ -677,7 +685,7 @@ impl Repository {
 
         let started = Instant::now();
         self.store.put_many(values, stale).await?;
-        self.forget_memoized([value_key.as_str(), created_key.as_str()]);
+        self.forget_memoized(&context, [value_key.as_str(), created_key.as_str()]);
 
         if let Some(value) = announced {
             self.written(key, value, stale, started.elapsed()).await?;
@@ -719,15 +727,17 @@ impl Repository {
             Ok(())
         };
 
-        if Context::current().is_none() {
-            return refresh.await;
-        }
-
         // Once the server is shutting down, the stale value is still served without a refresh...
         let _ = crate::task::background(refresh);
 
         Ok(())
     }
+}
+
+/// The context an operation runs in, checked before it touches the store.
+#[track_caller]
+fn context() -> Context {
+    Context::expect("laravel::cache")
 }
 
 /// A lifetime as an exact duration from now, on the application's clock. Calendar units count

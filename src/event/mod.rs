@@ -329,19 +329,24 @@ pub fn dispatch<E: Send + Sync + 'static>(event: E) -> impl Future<Output = Resu
     }
 }
 
-/// Whether dispatching `E` here would reach a listener or an active fake. False outside the application.
+/// Whether dispatching `E` here would reach a listener or an active fake.
+///
+/// # Panics
+///
+/// Panics outside the application, as [`dispatch`] does.
+#[track_caller]
 pub(crate) fn observed<E: 'static>() -> bool {
-    Context::current()
-        .map(|context| Dispatcher::of(context.services()))
-        .is_some_and(|dispatcher| dispatcher.observes::<E>())
+    Dispatcher::of(Context::expect("laravel::event::dispatch()").services()).observes::<E>()
 }
 
 /// Dispatch an event built only when a listener or fake would receive it, for the framework's
-/// frequent events. Does nothing outside the application.
+/// frequent events.
+///
+/// # Panics
+///
+/// Panics outside the application, as [`dispatch`] does.
 pub(crate) async fn dispatch_observed<E: Send + Sync + 'static>(event: impl FnOnce() -> E) -> Result<()> {
-    let Some(dispatcher) = Context::current().map(|context| Dispatcher::of(context.services())) else {
-        return Ok(());
-    };
+    let dispatcher = Dispatcher::of(Context::expect("laravel::event::dispatch()").services());
     if !dispatcher.observes::<E>() {
         return Ok(());
     }
