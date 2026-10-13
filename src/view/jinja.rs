@@ -384,15 +384,24 @@ fn template_error(error: minijinja::Error, template: &Template<'_>) -> crate::Er
     };
 
     // The error may belong to another template, such as the layout...
-    let path = error
+    let (path, contents) = match error
         .name()
         .filter(|name| *name != template.name())
         .and_then(|name| template.finder().find_with(name, &[template.extension()]).ok())
-        .map_or_else(|| template.path().to_owned(), |file| file.path);
+    {
+        Some(file) => {
+            let contents = file.contents().ok();
+            (file.path, contents)
+        }
+        None => (template.path().to_owned(), template.source().ok()),
+    };
 
     let mut located = TemplateError::new(message, path);
     if let Some(line) = error.line() {
         located = located.line(line);
+    }
+    if let Some(contents) = contents {
+        located = located.contents(contents);
     }
     // The MiniJinja error repeats the message, so it's kept only for the cause it carries...
     if std::error::Error::source(&error).is_some() {

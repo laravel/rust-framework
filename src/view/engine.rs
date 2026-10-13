@@ -214,6 +214,7 @@ pub struct TemplateError {
     message: String,
     path: PathBuf,
     line: Option<usize>,
+    contents: Option<Cow<'static, str>>,
     source: Option<Box<dyn std::error::Error + Send + Sync>>,
 }
 
@@ -224,6 +225,7 @@ impl TemplateError {
             message: message.into(),
             path: path.into(),
             line: None,
+            contents: None,
             source: None,
         }
     }
@@ -232,6 +234,16 @@ impl TemplateError {
     #[must_use]
     pub fn line(mut self, line: usize) -> Self {
         self.line = Some(line);
+        self
+    }
+
+    /// The template's source, as [`Template::source`] or
+    /// [`ViewFile::contents`] read it, for the debug page to show around the
+    /// line. Without it, the page reads the template's path, which an
+    /// embedded view may not have on disk.
+    #[must_use]
+    pub fn contents(mut self, contents: impl Into<Cow<'static, str>>) -> Self {
+        self.contents = Some(contents.into());
         self
     }
 
@@ -255,6 +267,11 @@ impl TemplateError {
     /// The line, if it's known.
     pub fn line_number(&self) -> Option<usize> {
         self.line
+    }
+
+    /// The template's source, if the engine gave it.
+    pub(crate) fn file_contents(&self) -> Option<&str> {
+        self.contents.as_deref()
     }
 }
 

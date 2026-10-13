@@ -11,7 +11,7 @@ use laravel::http::{Middleware, Next};
 use laravel::routing::Router;
 use laravel::session::Session;
 use laravel::testing::MakesHttpRequests;
-use laravel::view::{Engine, Html, Template, data, view};
+use laravel::view::{Engine, Html, Template, TemplateError, data, view};
 use laravel::{Application, Request, Response};
 
 use crate::support;
@@ -41,6 +41,20 @@ impl Engine for Placeholders {
             fill(&format!("session.{key}"), &value);
         }
         Ok(Html::raw(text))
+    }
+}
+
+/// Fails every view at its second line, at a path that isn't on disk, as an
+/// engine whose views are embedded would, with the view's source.
+struct Broken;
+
+impl Engine for Broken {
+    fn render(&self, template: &Template<'_>) -> laravel::Result<Html> {
+        let error = TemplateError::new("`nmae` is undefined", "/embedded/views/report.broken")
+            .line(2)
+            .contents(template.source()?);
+
+        Err(error.into())
     }
 }
 
@@ -299,4 +313,32 @@ async fn without_an_engine_views_say_how_to_get_one() {
         "{error:?}"
     );
     assert!(error.to_string().contains("no view engine is registered"), "{error}");
+}
+
+#[tokio::test]
+async fn the_debug_page_shows_the_source_an_engine_gives_with_its_error() {
+    let root = root(
+        "broken-source",
+        &[("resources/views/report.broken", "<h1>Report</h1>\n{{ nmae }}\n")],
+    );
+    let app = Application::configure()
+        .with_env(Env::from_iter([
+            ("APP_BASE_PATH", root.to_str().unwrap()),
+            ("APP_DEBUG", "true"),
+        ]))
+        .with_views(|views, _| {
+            views.engine("broken", Broken);
+        })
+        .with_routing(|routing, _| {
+            routing.routes(|route: &mut Router| {
+                route.get("/report", || async { view("report", ()) });
+            });
+        })
+        .create();
+
+    app.get("/report")
+        .await
+        .assert_server_error()
+        .assert_see("/embedded/views/report.broken:2")
+        .assert_see(r#"aria-current="true"><span class="line-number">2</span>{{ nmae }}"#);
 }
