@@ -25,7 +25,6 @@ use crate::validation::InvalidInput;
 
 type Renderer = Arc<dyn Fn(&Error, &Request, StatusCode) -> Option<Response> + Send + Sync>;
 type Reporter = Arc<dyn Fn(&Error) + Send + Sync>;
-type Ignore = Arc<dyn Fn(&Error) -> bool + Send + Sync>;
 type Matches = Arc<dyn Fn(&Error) -> bool + Send + Sync>;
 type Responder = Arc<dyn Fn(Response, &Error, &Request) -> Response + Send + Sync>;
 
@@ -68,7 +67,7 @@ pub struct Exceptions {
     /// Checked last first, like `statuses`.
     renderers: Vec<Renderer>,
     reporters: Vec<Reporter>,
-    ignored: Vec<Ignore>,
+    ignored: Vec<Matches>,
     responders: Vec<Responder>,
 }
 
@@ -208,6 +207,7 @@ impl fmt::Debug for Exceptions {
             .field("statuses", &self.statuses.len())
             .field("renderers", &self.renderers.len())
             .field("reporters", &self.reporters.len())
+            .field("ignored", &self.ignored.len())
             .field("responders", &self.responders.len())
             .finish_non_exhaustive()
     }
@@ -225,19 +225,19 @@ impl ExceptionHandler {
         Self { exceptions, debug }
     }
 
-    /// Report the error, then render it as a response. Returns whether it
-    /// was reported.
-    pub(crate) fn handle(&self, error: &Error, request: &Request) -> (Response, bool) {
-        let status = self.status_of(error);
-        let reported = self.report_with(error, status);
+    /// Report the error, then render it as a response, which keeps it as
+    /// [`Handled`] for tests.
+    pub(crate) fn respond(&self, error: Arc<Error>, request: &Request) -> Response {
+        let status = self.status_of(&error);
+        let reported = self.report_with(&error, status);
 
         let mut response = self
             .exceptions
             .renderers
             .iter()
             .rev()
-            .find_map(|render| render(error, request, status))
-            .unwrap_or_else(|| self.render(error, status, request));
+            .find_map(|render| render(&error, request, status))
+            .unwrap_or_else(|| self.render(&error, status, request));
 
         if let Some(headers) = error.headers() {
             for name in headers.keys() {
@@ -249,19 +249,12 @@ impl ExceptionHandler {
             }
         }
 
-        let response = self
+        let mut response = self
             .exceptions
             .responders
             .iter()
-            .fold(response, |response, respond| respond(response, error, request));
+            .fold(response, |response, respond| respond(response, &error, request));
 
-        (response, reported)
-    }
-
-    /// Report the error, then render it as a response, which keeps it as
-    /// [`Handled`] for tests.
-    pub(crate) fn respond(&self, error: Arc<Error>, request: &Request) -> Response {
-        let (mut response, reported) = self.handle(&error, request);
         response.extensions_mut().insert(Handled { error, reported });
         response
     }

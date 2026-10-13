@@ -124,7 +124,7 @@ pub fn all() -> Map<String, Value> {
 impl Context {
     /// The context's values, as they are now.
     pub(crate) fn values(&self) -> Arc<Values> {
-        Arc::clone(&self.0.values.lock().unwrap_or_else(PoisonError::into_inner))
+        Arc::clone(&self.state.values.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     fn add_value(&self, key: &str, value: impl Serialize, hidden: bool) {
@@ -155,7 +155,7 @@ impl Context {
     /// Change the values, copying them only while a log line still holds
     /// the last version.
     fn change_values<R>(&self, change: impl FnOnce(&mut Values) -> R) -> R {
-        let mut values = self.0.values.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut values = self.state.values.lock().unwrap_or_else(PoisonError::into_inner);
 
         change(Arc::make_mut(&mut values))
     }

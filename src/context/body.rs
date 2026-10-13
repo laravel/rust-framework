@@ -86,7 +86,10 @@ impl HttpBody for InContext {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use std::time::Duration;
+
+    use tokio::sync::Notify;
 
     use super::*;
     use crate::Application;
@@ -117,22 +120,32 @@ mod tests {
         }
     }
 
-    fn app() -> Application {
+    /// Holds a request part way: its handler says when it has started, then
+    /// waits to be released, so a test can stop the server while it runs.
+    #[derive(Default)]
+    struct Gate {
+        started: Notify,
+        released: Notify,
+    }
+
+    fn app(gate: &Arc<Gate>) -> Application {
+        let gate = Arc::clone(gate);
+
         Application::configure()
             .with_env(crate::config::Env::from_iter([("APP_KEY", "")]))
             .with_routing(|routing, _| {
-                routing.api(|route: &mut Router| {
+                routing.api(move |route: &mut Router| {
                     route.get("/lazy", || async { Body::new(Lazy(false)) });
                     route.get("/empty", || async { http::StatusCode::NO_CONTENT });
-                    route.get("/slow", || async {
-                        tokio::time::sleep(Duration::from_secs(60)).await;
-                        "finished"
+                    route.get("/held", move || {
+                        let gate = Arc::clone(&gate);
+                        async move {
+                            gate.started.notify_one();
+                            gate.released.notified().await;
+                            "finished"
+                        }
                     });
-                    route.get("/pause", || async {
-                        tokio::time::sleep(Duration::from_millis(200)).await;
-                        "finished"
-                    });
-                    route.get("/slow-body", || async {
+                    route.get("/pending-body", || async {
                         Body::from_stream(futures_util::stream::pending::<Result<Bytes, std::io::Error>>())
                     });
                     route.get("/panicking-body", || async {
@@ -147,37 +160,46 @@ mod tests {
             .create()
     }
 
+    /// A request straight to the router, as the test client fails on a broken body.
+    fn get(uri: &str) -> http::Request<Body> {
+        http::Request::get(uri)
+            .header("host", "localhost")
+            .body(Body::empty())
+            .unwrap()
+    }
+
     #[tokio::test]
     async fn bodies_keep_their_length_and_end() {
-        let router = app().into_router();
-        let request = |uri: &str| {
-            http::Request::get(uri)
-                .header("host", "localhost")
-                .body(Body::empty())
-                .unwrap()
-        };
+        let router = app(&Arc::default()).into_router();
 
-        let lazy = tower::ServiceExt::oneshot(router.clone(), request("/api/lazy"))
+        let lazy = tower::ServiceExt::oneshot(router.clone(), get("/api/lazy"))
             .await
             .unwrap();
         assert_eq!(lazy.body().size_hint().exact(), Some(3));
         assert!(!lazy.body().is_end_stream());
 
-        let empty = tower::ServiceExt::oneshot(router, request("/api/empty")).await.unwrap();
+        let empty = tower::ServiceExt::oneshot(router, get("/api/empty")).await.unwrap();
         assert!(empty.body().is_end_stream());
+    }
+
+    #[tokio::test]
+    async fn bodies_of_known_length_are_read_in_the_context() {
+        app(&Arc::default())
+            .get("/api/lazy")
+            .await
+            .assert_ok()
+            .assert_see("ctx");
     }
 
     #[tokio::test]
     async fn a_body_that_panics_is_reported_and_fails() {
         let reports = crate::exceptions::RecordReports::default();
-        let mut request = http::Request::get("/api/panicking-body")
-            .header("host", "localhost")
-            .body(Body::empty())
-            .unwrap();
+        let mut request = get("/api/panicking-body");
         request.extensions_mut().insert(reports.clone());
 
-        // Straight to the router: the test client fails on a broken body...
-        let response = tower::ServiceExt::oneshot(app().into_router(), request).await.unwrap();
+        let response = tower::ServiceExt::oneshot(app(&Arc::default()).into_router(), request)
+            .await
+            .unwrap();
         let body = http_body_util::BodyExt::collect(response.into_body()).await;
 
         assert!(body.is_err(), "the client can tell the response was cut short");
@@ -189,32 +211,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn bodies_of_known_length_are_read_in_the_context() {
-        app().get("/api/lazy").await.assert_ok().assert_see("ctx");
-    }
-
-    #[tokio::test]
     async fn requests_running_when_the_server_begins_to_stop_finish() {
-        let app = app();
+        let gate = Arc::default();
+        let app = app(&gate);
 
         let stop = async {
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            gate.started.notified().await;
             app.begin_shutdown();
+            gate.released.notify_one();
         };
-        let (response, ()) = tokio::join!(app.get("/api/pause").send(), stop);
+        let (response, ()) = tokio::join!(app.get("/api/held").send(), stop);
 
         response.assert_ok().assert_see("finished");
     }
 
     #[tokio::test]
     async fn requests_still_running_are_cut_off() {
-        let app = app();
+        let gate = Arc::default();
+        let app = app(&gate);
 
         let cut_off = async {
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            gate.started.notified().await;
             app.cut_off_requests();
         };
-        let handled = tokio::time::timeout(Duration::from_secs(5), app.get("/api/slow").send());
+        let handled = tokio::time::timeout(Duration::from_secs(5), app.get("/api/held").send());
         let (response, ()) = tokio::join!(handled, cut_off);
 
         response.expect("the request is cut off").assert_status(503);
@@ -222,23 +242,17 @@ mod tests {
 
     #[tokio::test]
     async fn bodies_still_streaming_are_cut_off() {
-        let app = app();
-
-        let cut_off = async {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            app.cut_off_requests();
-        };
-        // Straight to the router: the test client fails on a broken body...
-        let request = http::Request::get("/api/slow-body")
-            .header("host", "localhost")
-            .body(Body::empty())
+        let app = app(&Arc::default());
+        let response = tower::ServiceExt::oneshot(app.clone().into_router(), get("/api/pending-body"))
+            .await
             .unwrap();
-        let router = app.clone().into_router();
-        let read = async {
-            let response = tower::ServiceExt::oneshot(router, request).await.unwrap();
-            http_body_util::BodyExt::collect(response.into_body()).await
-        };
-        let (body, ()) = tokio::join!(tokio::time::timeout(Duration::from_secs(5), read), cut_off);
+
+        app.cut_off_requests();
+        let body = tokio::time::timeout(
+            Duration::from_secs(5),
+            http_body_util::BodyExt::collect(response.into_body()),
+        )
+        .await;
 
         assert!(body.expect("the body is cut off").is_err());
     }
