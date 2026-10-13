@@ -192,6 +192,110 @@ async fn timeouts_kill_the_process_and_keep_its_output() {
             .await
             .unwrap();
         assert!(forever.successful());
+
+        // Zero, or less, means no limit...
+        for unlimited in [
+            Process::new(["sleep", "0.1"]).timeout(Duration::ZERO),
+            Process::new(["sleep", "0.1"]).timeout((-5).seconds()),
+            Process::new(["sleep", "0.1"]).idle_timeout(0.seconds()),
+        ] {
+            assert!(unlimited.run().await.unwrap().successful());
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn zero_timeouts_are_recorded_as_none() {
+    let root = TempDir::new("process-zero-timeouts");
+    let app = app(&root);
+
+    app.scope(async {
+        let processes = process::fake();
+
+        Process::new(["import"])
+            .timeout(Duration::ZERO)
+            .idle_timeout(Duration::ZERO)
+            .run()
+            .await
+            .unwrap();
+
+        processes.assert_ran_where(|process| process.timeout().is_none() && process.idle_timeout().is_none());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn stopping_terminates_gracefully_then_kills() {
+    let root = TempDir::new("process-stop");
+    let app = app(&root);
+
+    app.scope(async {
+        let mut graceful =
+            Process::shell("trap 'echo stopping; exit 0' TERM; echo ready; while true; do sleep 0.05; done")
+                .start()
+                .unwrap();
+        assert!(graceful.wait_until(|output| output.text().contains("ready")).await);
+        let started = Instant::now();
+        let result = graceful.stop(5.seconds()).await.unwrap();
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(result.successful());
+        assert!(result.see_in_output("stopping"));
+
+        let mut stubborn = Process::shell("trap '' TERM; echo ready; while true; do sleep 0.05; done")
+            .start()
+            .unwrap();
+        assert!(stubborn.wait_until(|output| output.text().contains("ready")).await);
+        let started = Instant::now();
+        let result = stubborn.stop(Duration::from_millis(300)).await.unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(300));
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert_eq!(result.exit_code(), None);
+
+        let finished = Process::new(["echo", "done"]).start().unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(finished.stop(5.seconds()).await.unwrap().output(), "done\n");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn fakes_can_time_out_or_fail_to_start() {
+    let root = TempDir::new("process-fake-failures");
+    let app = app(&root);
+
+    app.scope(async {
+        let processes = process::fake()
+            .with("ffmpeg *", process::result().output("frame=1\n").timed_out())
+            .with(
+                "convert *",
+                process::result().failed_to_start(std::io::ErrorKind::NotFound),
+            )
+            .with(
+                "rsync *",
+                process::sequence([process::result().timed_out(), process::result().output("synced\n")]),
+            );
+
+        let error = process::run(["ffmpeg", "-i", "in.mp4"]).await.unwrap_err();
+        let timed_out = error.downcast_ref::<ProcessTimedOut>().unwrap();
+        assert_eq!(timed_out.result().output(), "frame=1\n");
+        assert_eq!(timed_out.timeout(), Duration::from_secs(60));
+        assert!(!timed_out.is_idle());
+
+        let error = process::run(["convert", "a.png"]).await.unwrap_err();
+        assert!(error.is::<std::io::Error>());
+        assert!(error.to_string().starts_with("Failed to start `convert a.png`"));
+        assert!(Process::new(["convert", "b.png"]).start().is_err());
+
+        let mut started = Process::new(["ffmpeg", "-i", "in.mp4"]).start().unwrap();
+        let chunks: Vec<Output> = started.chunks().collect().await;
+        assert_eq!(chunks.len(), 1);
+        assert!(started.wait().await.unwrap_err().is::<ProcessTimedOut>());
+
+        assert!(process::run(["rsync", "a", "b"]).await.is_err());
+        assert_eq!(process::run(["rsync", "a", "b"]).await.unwrap().output(), "synced\n");
+
+        processes.assert_ran("convert a.png").assert_ran_times("rsync a b", 2);
     })
     .await;
 }

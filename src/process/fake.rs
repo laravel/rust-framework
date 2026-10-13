@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 use std::fmt;
+use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use regex::Regex;
@@ -259,12 +260,20 @@ impl fmt::Debug for ProcessFake {
     }
 }
 
-/// What a faked process writes, and its exit code.
+/// What a faked process writes, and its exit code, or how it fails.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FakeResult {
     pub(super) output: Vec<u8>,
     pub(super) error_output: Vec<u8>,
     pub(super) exit_code: i32,
+    failure: Option<Failure>,
+}
+
+/// How a faked process fails, as a real one could.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Failure {
+    TimedOut,
+    FailedToStart(io::ErrorKind),
 }
 
 impl FakeResult {
@@ -287,6 +296,46 @@ impl FakeResult {
     pub fn exit_code(mut self, code: i32) -> Self {
         self.exit_code = code;
         self
+    }
+
+    /// Time out, as a process that ran too long: running it fails with
+    /// [`ProcessTimedOut`](super::ProcessTimedOut), whose result holds this fake's output.
+    ///
+    /// ```
+    /// use laravel::process;
+    /// let slow = process::result().output("Importing...\n").timed_out();
+    /// ```
+    #[must_use]
+    pub fn timed_out(mut self) -> Self {
+        self.failure = Some(Failure::TimedOut);
+        self
+    }
+
+    /// Fail to start, as a process whose program is missing or can't be run.
+    /// Running it fails with an [`io::Error`] of this kind, as a real process would.
+    ///
+    /// ```
+    /// use laravel::process;
+    /// use std::io;
+    /// let missing = process::result().failed_to_start(io::ErrorKind::NotFound);
+    /// ```
+    #[must_use]
+    pub fn failed_to_start(mut self, kind: io::ErrorKind) -> Self {
+        self.failure = Some(Failure::FailedToStart(kind));
+        self
+    }
+
+    /// The error a fake that fails to start fails with.
+    pub(super) fn start_failure(&self, process: &Invocation) -> Option<crate::Error> {
+        match self.failure {
+            Some(Failure::FailedToStart(kind)) => Some(super::failed_to_start(process, kind.into())),
+            _ => None,
+        }
+    }
+
+    /// Whether the fake times out.
+    pub(super) fn times_out(&self) -> bool {
+        self.failure == Some(Failure::TimedOut)
     }
 }
 

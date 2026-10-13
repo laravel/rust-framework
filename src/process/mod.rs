@@ -46,7 +46,6 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use anyhow::Context as _;
 use jiff::ZonedArithmetic;
 use tokio::sync::mpsc;
 
@@ -177,7 +176,8 @@ impl Process {
 
     /// Stop the process with [`ProcessTimedOut`] once it has run this long, such as
     /// `5.minutes()` with [`ToSpan`](crate::time::ToSpan) in scope, or a
-    /// `std::time::Duration`. Defaults to 60 seconds.
+    /// `std::time::Duration`. Defaults to 60 seconds. A zero timeout means none,
+    /// like [`forever`](Self::forever).
     ///
     /// ```
     /// use laravel::process::Process;
@@ -186,7 +186,7 @@ impl Process {
     /// let process = Process::new(["bash", "import.sh"]).timeout(5.minutes());
     /// ```
     pub fn timeout(mut self, timeout: impl Into<ZonedArithmetic>) -> Self {
-        self.timeout = Some(crate::cache::exact_duration(timeout));
+        self.timeout = limit(timeout);
         self
     }
 
@@ -197,9 +197,10 @@ impl Process {
     }
 
     /// Stop the process with [`ProcessTimedOut`] once it has gone this long without
-    /// any output, such as `30.seconds()` or a `std::time::Duration`.
+    /// any output, such as `30.seconds()` or a `std::time::Duration`. A zero
+    /// idle timeout means none.
     pub fn idle_timeout(mut self, timeout: impl Into<ZonedArithmetic>) -> Self {
-        self.idle_timeout = Some(crate::cache::exact_duration(timeout));
+        self.idle_timeout = limit(timeout);
         self
     }
 
@@ -323,7 +324,11 @@ impl Process {
             let (invocation, sink) = self.prepare(&context, None);
 
             if let Some(faked) = context.process_fakes().intercept(&invocation) {
-                return Ok(sink.replay(&invocation.command, &faked?));
+                let faked = faked?;
+                if let Some(error) = faked.start_failure(&invocation) {
+                    return Err(error);
+                }
+                return sink.replay(&invocation, &faked);
             }
 
             let child = spawn(&invocation)?;
@@ -365,7 +370,11 @@ impl Process {
         let (invocation, sink) = self.prepare(&context, Some(chunks));
 
         if let Some(faked) = context.process_fakes().intercept(&invocation) {
-            let result = sink.replay(&invocation.command, &faked?);
+            let faked = faked?;
+            if let Some(error) = faked.start_failure(&invocation) {
+                return Err(error);
+            }
+            let result = sink.replay(&invocation, &faked);
             return Ok(RunningProcess::faked(invocation.command, result, receiver));
         }
 
@@ -374,18 +383,18 @@ impl Process {
         let child = spawn(&invocation)?;
         let id = child.id().unwrap_or_default();
         let limits = Limits::of(&invocation);
-        let (signals, signal_receiver) = mpsc::unbounded_channel();
+        let (controls, control_receiver) = mpsc::unbounded_channel();
         let command = invocation.command.clone();
         let task = crate::task::spawn(driver::drive(
             child,
             invocation.input,
             sink,
             limits,
-            Some(signal_receiver),
+            Some(control_receiver),
             invocation.command,
         ));
 
-        Ok(RunningProcess::started(command, id, task, signals, receiver))
+        Ok(RunningProcess::started(command, id, task, controls, receiver))
     }
 
     /// The invocation to run or fake, and where its output goes.
@@ -558,20 +567,28 @@ fn spawn(invocation: &Invocation) -> Result<tokio::process::Child> {
         };
     }
 
-    let child = command.spawn().with_context(|| {
-        let hint = if invocation.program.to_string_lossy().contains(char::is_whitespace) {
-            "; pass its arguments as separate items, such as `[\"node\", \"report.js\"]`"
-        } else {
-            ""
-        };
-        format!(
-            "Failed to start `{}` in `{}`{hint}",
-            invocation.command,
-            invocation.path.display()
-        )
-    })?;
+    command.spawn().map_err(|error| failed_to_start(invocation, error))
+}
 
-    Ok(child)
+/// Why a process couldn't start, naming its command and directory.
+fn failed_to_start(invocation: &Invocation, error: std::io::Error) -> crate::Error {
+    let hint = if invocation.program.to_string_lossy().contains(char::is_whitespace) {
+        "; pass its arguments as separate items, such as `[\"node\", \"report.js\"]`"
+    } else {
+        ""
+    };
+    let message = format!(
+        "Failed to start `{}` in `{}`{hint}",
+        invocation.command,
+        invocation.path.display()
+    );
+
+    anyhow::Error::new(error).context(message).into()
+}
+
+/// A time limit, where zero, or less, means no limit.
+fn limit(limit: impl Into<ZonedArithmetic>) -> Option<Duration> {
+    Some(crate::cache::exact_duration(limit)).filter(|limit| !limit.is_zero())
 }
 
 /// The arguments as one command line, quoted for a shell.

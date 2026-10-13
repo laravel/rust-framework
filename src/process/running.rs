@@ -4,9 +4,12 @@ use std::pin::Pin;
 use std::task::{Context as TaskContext, Poll};
 
 use futures_util::{Stream, StreamExt};
+use jiff::ZonedArithmetic;
 use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
+use tokio::task::{JoinError, JoinHandle};
 
+use super::driver::Control;
+#[cfg(unix)]
 use super::driver::Signal;
 use super::{Output, ProcessResult};
 use crate::Result;
@@ -14,7 +17,8 @@ use crate::Result;
 /// A process [started](super::Process::start) in the background.
 ///
 /// Its output is read as it runs, so it never waits on a full pipe. Dropping
-/// the handle kills the process; [`wait`](Self::wait) for it to finish.
+/// the handle kills the process. [`wait`](Self::wait) for it to finish, or
+/// [`stop`](Self::stop) it gracefully.
 ///
 /// ```no_run
 /// use laravel::process::Process;
@@ -37,12 +41,12 @@ pub struct RunningProcess {
     id: u32,
     chunks: Option<Chunks>,
     outcome: Option<Outcome>,
-    signals: Option<mpsc::UnboundedSender<Signal>>,
+    controls: Option<mpsc::UnboundedSender<Control>>,
 }
 
 enum Outcome {
     Running(JoinHandle<Result<ProcessResult>>),
-    Faked(ProcessResult),
+    Faked(Result<ProcessResult>),
 }
 
 impl RunningProcess {
@@ -50,7 +54,7 @@ impl RunningProcess {
         command: String,
         id: u32,
         task: JoinHandle<Result<ProcessResult>>,
-        signals: mpsc::UnboundedSender<Signal>,
+        controls: mpsc::UnboundedSender<Control>,
         chunks: mpsc::UnboundedReceiver<Output>,
     ) -> Self {
         Self {
@@ -58,17 +62,21 @@ impl RunningProcess {
             id,
             chunks: Some(Chunks(chunks)),
             outcome: Some(Outcome::Running(task)),
-            signals: Some(signals),
+            controls: Some(controls),
         }
     }
 
-    pub(super) fn faked(command: String, result: ProcessResult, chunks: mpsc::UnboundedReceiver<Output>) -> Self {
+    pub(super) fn faked(
+        command: String,
+        result: Result<ProcessResult>,
+        chunks: mpsc::UnboundedReceiver<Output>,
+    ) -> Self {
         Self {
             command,
             id: 0,
             chunks: Some(Chunks(chunks)),
             outcome: Some(Outcome::Faked(result)),
-            signals: None,
+            controls: None,
         }
     }
 
@@ -165,13 +173,68 @@ impl RunningProcess {
     /// Fails when the process has already finished.
     #[cfg(unix)]
     pub fn signal(&self, signal: Signal) -> Result<()> {
-        let Some(signals) = &self.signals else {
+        let Some(controls) = &self.controls else {
             return Ok(());
         };
 
-        signals
-            .send(signal)
+        controls
+            .send(Control::Signal(signal))
             .map_err(|_| crate::Error::msg(500, format!("The process `{}` has already finished", self.command)))
+    }
+
+    /// Stop the process gracefully, and return its result.
+    ///
+    /// On Unix, the process is sent [`Signal::Terminate`], then killed if it's
+    /// still running after the grace period, such as `10.seconds()` or a
+    /// `std::time::Duration`. On Windows, it's killed straight away. A process
+    /// that finishes on its own first returns its result as usual.
+    ///
+    /// ```no_run
+    /// use laravel::process::Process;
+    /// use laravel::time::ToSpan;
+    ///
+    /// # async fn example() -> laravel::Result<()> {
+    /// let server = Process::new(["node", "bootstrap/ssr/app.js"]).forever().start()?;
+    /// // ...
+    /// let result = server.stop(10.seconds()).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Fails when the process timed out before it was stopped, or its output can't be read.
+    ///
+    /// # Panics
+    ///
+    /// Resumes a panic from the [`on_output`](super::Process::on_output) callback.
+    #[cfg_attr(not(unix), allow(unused_variables, reason = "Windows has no termination signal"))]
+    pub async fn stop(mut self, grace: impl Into<ZonedArithmetic>) -> Result<ProcessResult> {
+        let grace = crate::cache::exact_duration(grace);
+        self.chunks = None;
+
+        let task = match self.outcome.take() {
+            Some(Outcome::Running(task)) => task,
+            Some(Outcome::Faked(result)) => return result,
+            None => unreachable!("only `wait` and `stop` take the outcome, and they consume the process"),
+        };
+        let Some(controls) = self.controls.take() else {
+            unreachable!("a started process has its controls")
+        };
+
+        // Sending fails only when the driver has finished, and the task has the result...
+        #[cfg(unix)]
+        let task = {
+            let mut task = task;
+            let _ = controls.send(Control::Signal(Signal::Terminate));
+            match tokio::time::timeout(grace, &mut task).await {
+                Ok(joined) => return result(joined),
+                Err(_) => task,
+            }
+        };
+        let _ = controls.send(Control::Kill);
+
+        result(task.await)
     }
 
     /// Wait for the process to finish and return its result.
@@ -188,14 +251,19 @@ impl RunningProcess {
         self.chunks = None;
 
         match self.outcome.take() {
-            Some(Outcome::Running(task)) => match task.await {
-                Ok(result) => result,
-                Err(error) if error.is_panic() => resume_unwind(error.into_panic()),
-                Err(error) => Err(error.into()),
-            },
-            Some(Outcome::Faked(result)) => Ok(result),
-            None => unreachable!("only `wait` takes the outcome, and it consumes the process"),
+            Some(Outcome::Running(task)) => result(task.await),
+            Some(Outcome::Faked(result)) => result,
+            None => unreachable!("only `wait` and `stop` take the outcome, and they consume the process"),
         }
+    }
+}
+
+/// The driver's result, or its panic resumed here.
+fn result(joined: std::result::Result<Result<ProcessResult>, JoinError>) -> Result<ProcessResult> {
+    match joined {
+        Ok(result) => result,
+        Err(error) if error.is_panic() => resume_unwind(error.into_panic()),
+        Err(error) => Err(error.into()),
     }
 }
 

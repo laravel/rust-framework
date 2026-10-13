@@ -105,6 +105,8 @@ Process::new(["bash", "import.sh"]).timeout(5.minutes()).run().await?;
 Process::new(["bash", "import.sh"]).forever().run().await?;
 ```
 
+A zero timeout means no limit too, as in PHP Laravel, so `timeout(0.seconds())` behaves like `forever`. A negative span is treated as zero.
+
 `idle_timeout` stops a process that goes too long without writing anything. `is_idle()` tells you which limit was hit:
 
 ```rust
@@ -275,7 +277,15 @@ use laravel::console::Signal;
 import.signal(Signal::Terminate)?;
 ```
 
-Dropping a `RunningProcess` stops the process. So does dropping a `run` that hasn't finished, which happens when a client disconnects mid-request or the server's shutdown deadline cuts a handler off.
+To stop a process gracefully, call `stop` with a grace period. On Unix, the process is sent `Signal::Terminate` so it can clean up, and it's killed if it's still running when the grace period ends. On Windows, it's killed straight away. `stop` returns the process's result, like `wait`:
+
+```rust
+use laravel::time::ToSpan;
+
+let result = server.stop(10.seconds()).await?;
+```
+
+Dropping a `RunningProcess` kills the process immediately. So does dropping a `run` that hasn't finished, which happens when a client disconnects mid-request or the server's shutdown deadline cuts a handler off.
 
 > [!WARNING]
 > Only the process itself is stopped. Programs that a shell command started may keep running, so prefer `Process::new` for long-running work.
@@ -332,7 +342,22 @@ let processes = process::fake()
     });
 ```
 
-Once a sequence runs out, the next run fails. Faked output reaches `on_output`, `chunks` and `wait_until` one line per chunk, standard output first, so your tests see the same chunks every time. A started fake has already finished when `start` returns, and its `id()` is `0`.
+Once a sequence runs out, the next run fails.
+
+To test how your code handles a process that fails to run, a fake result can time out or fail to start. `timed_out` makes the run fail with `ProcessTimedOut`, whose result holds the fake's output. `failed_to_start` makes it fail with the `io::Error` a missing or unusable program would cause:
+
+```rust
+use std::io;
+
+let processes = process::fake()
+    .with("ffmpeg *", process::result().output("frame=120\n").timed_out())
+    .with("convert *", process::result().failed_to_start(io::ErrorKind::NotFound))
+    .with("rsync *", process::sequence([process::result().timed_out(), process::result()]));
+```
+
+These processes are still recorded, so you can assert that your code tried to run them. Combined with a sequence, as with `rsync` above, you can test retries.
+
+Faked output reaches `on_output`, `chunks` and `wait_until` one line per chunk, standard output first, so your tests see the same chunks every time. A started fake has already finished when `start` returns, and its `id()` is `0`.
 
 <a name="preventing-stray-processes"></a>
 ### Preventing Stray Processes

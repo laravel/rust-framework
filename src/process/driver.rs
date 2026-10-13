@@ -19,6 +19,15 @@ pub(super) use crate::console::Signal;
 #[cfg(not(unix))]
 pub(super) type Signal = std::convert::Infallible;
 
+/// What a [`RunningProcess`](super::RunningProcess) asks of its driver.
+pub(super) enum Control {
+    /// Send the process a signal.
+    #[cfg_attr(not(unix), allow(dead_code, reason = "signals are Unix-only"))]
+    Signal(Signal),
+    /// Kill the process, and finish reading what it wrote.
+    Kill,
+}
+
 /// How long a process may run, in total and without output.
 pub(super) struct Limits {
     timeout: Option<Duration>,
@@ -40,7 +49,7 @@ pub(super) async fn drive(
     input: Option<Vec<u8>>,
     mut sink: Sink,
     limits: Limits,
-    mut signals: Option<mpsc::UnboundedReceiver<Signal>>,
+    mut controls: Option<mpsc::UnboundedReceiver<Control>>,
     command: String,
 ) -> Result<ProcessResult> {
     let started = Instant::now();
@@ -89,9 +98,11 @@ pub(super) async fn drive(
             exited = child.wait(), if status.is_none() => {
                 status = Some(exited.with_context(|| format!("Failed to wait for `{command}`"))?);
             }
-            signal = receive(&mut signals), if signals.is_some() => match signal {
-                Some(signal) => send(&child, signal),
-                None => signals = None,
+            control = receive(&mut controls), if controls.is_some() => match control {
+                Some(Control::Signal(signal)) => send(&child, signal),
+                // Killing fails only when the process has already exited...
+                Some(Control::Kill) => drop(child.start_kill()),
+                None => controls = None,
             },
             () = sleep_until(deadline.unwrap_or(started)), if deadline.is_some() => {
                 let timeout = limits.timeout.unwrap_or_default();
@@ -132,9 +143,9 @@ async fn read(pipe: &mut Option<impl AsyncRead + Unpin>, buffer: &mut [u8]) -> s
     }
 }
 
-async fn receive(signals: &mut Option<mpsc::UnboundedReceiver<Signal>>) -> Option<Signal> {
-    match signals {
-        Some(signals) => signals.recv().await,
+async fn receive(controls: &mut Option<mpsc::UnboundedReceiver<Control>>) -> Option<Control> {
+    match controls {
+        Some(controls) => controls.recv().await,
         None => pending().await,
     }
 }
@@ -224,7 +235,7 @@ impl Sink {
     }
 
     /// The result of a faked process, its output passed on one line per chunk.
-    pub(super) fn replay(mut self, command: &str, faked: &FakeResult) -> ProcessResult {
+    pub(super) fn replay(mut self, process: &Invocation, faked: &FakeResult) -> Result<ProcessResult> {
         for (kind, output) in [
             (OutputKind::Stdout, &faked.output),
             (OutputKind::Stderr, &faked.error_output),
@@ -235,7 +246,17 @@ impl Sink {
             self.finish(kind);
         }
 
-        self.into_result(command.to_owned(), Some(faked.exit_code))
+        if !faked.times_out() {
+            return Ok(self.into_result(process.command.clone(), Some(faked.exit_code)));
+        }
+        let idle = process.timeout.is_none() && process.idle_timeout.is_some();
+
+        Err(ProcessTimedOut {
+            result: Box::new(self.into_result(process.command.clone(), None)),
+            timeout: process.timeout.or(process.idle_timeout).unwrap_or_default(),
+            idle,
+        }
+        .into())
     }
 
     fn into_result(self, command: String, exit_code: Option<i32>) -> ProcessResult {
@@ -284,6 +305,20 @@ mod tests {
         );
 
         (sink, chunks)
+    }
+
+    fn invocation() -> Invocation {
+        Invocation {
+            command: "example".into(),
+            program: "example".into(),
+            arguments: Vec::new(),
+            path: ".".into(),
+            timeout: Some(Duration::from_secs(60)),
+            idle_timeout: None,
+            env: std::collections::BTreeMap::new(),
+            inherit_env: true,
+            input: None,
+        }
     }
 
     fn chunk(kind: OutputKind, text: &str) -> Output {
@@ -342,7 +377,7 @@ mod tests {
         let (sink, chunks) = collecting();
         let faked = super::super::result().output("one\ntwo\nthree").error_output("oops\n");
 
-        let result = sink.replay("example", &faked);
+        let result = sink.replay(&invocation(), &faked).unwrap();
 
         assert_eq!(
             *chunks.lock().unwrap(),
