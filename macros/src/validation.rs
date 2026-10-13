@@ -161,7 +161,10 @@ impl Parse for Entry {
             if let Some(entry) = Self::parse_setting(&ident, input)? {
                 return Ok(entry);
             }
-            if let Some(alternative) = rule_alternative(&name) {
+            // A call such as `unique("users")` may be an application's own rule constructor...
+            if let Some(alternative) = rule_alternative(&name)
+                && (name == "in" || !lookahead.peek(syn::token::Paren))
+            {
                 return Err(syn::Error::new(
                     ident.span(),
                     format!("unknown validation rule `{name}`; {alternative}"),
@@ -951,7 +954,7 @@ mod tests {
     fn custom_rules_are_paths_and_expressions_including_names_starting_with_builtins() {
         let result = expand(syn::parse_quote!(
             struct Input {
-                #[validate(ascii::Identifier, Slug, slug(50), rules::slug, Slug::new().max_length(5))]
+                #[validate(ascii::Identifier, Slug, slug(50), rules::slug, Slug::new().max_length(5), unique("users"))]
                 name: String,
             }
         ))
@@ -963,6 +966,7 @@ mod tests {
             "Rule :: custom (slug (50))",
             "Rule :: custom (rules :: slug)",
             "Rule :: custom (Slug :: new () . max_length (5))",
+            "Rule :: custom (unique (\"users\"))",
         ] {
             assert!(result.contains(expected), "{expected}");
         }
@@ -994,6 +998,10 @@ mod tests {
             (
                 quote!(#[validate(nullable)]),
                 "unknown validation rule `nullable`; declare the field as `Option<T>`",
+            ),
+            (
+                quote!(#[validate(unique)]),
+                "unknown validation rule `unique`; check the database in a custom `ValidationRule`",
             ),
             (
                 quote!(#[validate(foo)]),
