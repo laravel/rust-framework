@@ -8,7 +8,7 @@ use axum::routing::{any, get};
 use laravel::Application;
 use laravel::config::Env;
 use laravel::http::Json;
-use laravel::http::client::{self, Backoff, Client, Error};
+use laravel::http::client::{self, Backoff, Client, Error, Request};
 use laravel::testing::MakesHttpRequests;
 use serde_json::{Value, json};
 
@@ -394,25 +394,26 @@ async fn factories_and_boot_hooks_send_requests() {
 }
 
 #[tokio::test]
-async fn a_swapped_client_sends_from_then_on() {
+async fn a_swapped_client_sends_from_then_on_and_fakes_survive_it() {
     let (url, _) = server().await;
     let app = application();
     app.scope(async {
+        let http = client::fake().with("*/faked", "faked");
         app.swap(Client::new().user_agent("Swapped/1.0"));
+
+        assert_eq!(client::get(format!("{url}/faked")).await.unwrap().text(), "faked");
+        http.assert_sent(|request| request.has_header("user-agent", "Swapped/1.0"));
+        drop(http);
 
         let echoed: Value = client::get(format!("{url}/swapped")).await.unwrap().json().unwrap();
         assert_eq!(echoed["user_agent"], "Swapped/1.0");
-
-        let http = client::fake().stub("*", "faked");
-        assert_eq!(client::get(format!("{url}/faked")).await.unwrap().text(), "faked");
-        http.assert_sent_count(1);
     })
     .await;
 }
 
 #[tokio::test]
 #[should_panic(
-    expected = "`laravel::http::client::fake()` needs `laravel::http::client::Client` registered with \
+    expected = "`laravel::http::client` needs `laravel::http::client::Client` registered with \
                            `app.instance(..)`"
 )]
 async fn a_client_built_by_a_factory_names_the_registration_to_use() {
@@ -423,7 +424,11 @@ async fn a_client_built_by_a_factory_names_the_registration_to_use() {
         })
         .create();
 
-    app.scope(async { drop(client::fake()) }).await;
+    app.scope(async {
+        let _http = client::fake();
+        let _ = client::get("https://example.com").await;
+    })
+    .await;
 }
 
 /// The handler under test: it calls GitHub's API.
@@ -457,7 +462,7 @@ fn github_application() -> Application {
 async fn fakes_answer_the_applications_requests_and_record_them() {
     let app = github_application();
     app.scope(async {
-        let http = client::fake().stub(
+        let http = client::fake().with(
             "api.github.com/users/*",
             json!({ "login": "taylor", "name": "Taylor Otwell" }),
         );
@@ -482,7 +487,7 @@ async fn fakes_answer_the_applications_requests_and_record_them() {
 async fn failures_from_fakes_reach_the_exception_handler() {
     let app = github_application();
     app.scope(async {
-        let _http = client::fake().stub("api.github.com/*", client::response().status(500).body("down"));
+        let _http = client::fake().with("api.github.com/*", client::response().status(500).body("down"));
 
         app.get("/profile")
             .await
@@ -512,12 +517,29 @@ async fn an_empty_fake_answers_everything_with_an_empty_ok() {
 }
 
 #[tokio::test]
-async fn unmatched_requests_are_refused_unless_allowed() {
+async fn unmatched_requests_get_an_empty_ok_by_default() {
+    let app = application();
+    app.scope(async {
+        let http = client::fake().with("github.com/*", "ok");
+
+        assert_eq!(client::get("https://github.com/laravel").await.unwrap().text(), "ok");
+        let unmatched = client::get("https://laravel.com/docs").await.unwrap();
+        assert_eq!(unmatched.status(), 200);
+        assert!(unmatched.bytes().is_empty());
+
+        http.assert_sent_count(2);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn prevented_stray_requests_are_refused_unless_allowed() {
     let (url, _) = server().await;
     let app = application();
     app.scope(async {
         let http = client::fake()
-            .stub("github.com/*", "ok")
+            .with("github.com/*", "ok")
+            .prevent_stray_requests()
             .allow_stray_requests([format!("{url}/*")]);
 
         assert_eq!(client::get("https://github.com/laravel").await.unwrap().text(), "ok");
@@ -538,17 +560,17 @@ async fn unmatched_requests_are_refused_unless_allowed() {
 }
 
 #[tokio::test]
-async fn stubs_give_sequences_callbacks_and_failed_connections() {
+async fn fakes_give_sequences_callbacks_and_failed_connections() {
     let app = application();
     app.scope(async {
         let http = client::fake()
-            .stub(
+            .with(
                 "example.com/sequence",
                 client::sequence().push("first").push(json!({ "n": 2 })).push(404),
             )
-            .stub("example.com/fallback", client::sequence().push(201).when_empty(204))
-            .stub("example.com/down", client::failed_connection())
-            .stub_with("example.com/echo", |request| {
+            .with("example.com/fallback", client::sequence().push(201).when_empty(204))
+            .with("example.com/down", client::failed_connection())
+            .with("example.com/echo", |request: &Request| {
                 request.data()["reply"].as_str().unwrap_or("none").to_owned()
             });
 
@@ -591,7 +613,7 @@ async fn stubs_give_sequences_callbacks_and_failed_connections() {
 async fn faked_retries_run_without_waiting() {
     let app = application();
     app.scope(async {
-        let http = client::fake().stub(
+        let http = client::fake().with(
             "example.com/*",
             client::sequence()
                 .push(client::failed_connection())
@@ -618,9 +640,9 @@ async fn nested_fakes_restore_the_enclosing_one_and_dropping_restores_the_networ
     let (url, _) = server().await;
     let app = application();
     app.scope(async {
-        let outer = client::fake().stub("*", "outer");
+        let outer = client::fake().with("*", "outer");
         {
-            let inner = client::fake().stub("*", "inner");
+            let inner = client::fake().with("*", "inner");
             assert_eq!(client::get(format!("{url}/a")).await.unwrap().text(), "inner");
             inner.assert_sent_count(1);
         }
@@ -642,7 +664,7 @@ async fn fakes_belong_to_one_application() {
 
     faked
         .scope(async {
-            let http = client::fake().stub("*", "faked");
+            let http = client::fake().with("*", "faked");
 
             let echoed: Value = other
                 .scope(client::get(format!("{url}/other")).send())

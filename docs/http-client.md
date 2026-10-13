@@ -238,7 +238,7 @@ client::get("https://example.com")
     .await?;
 ```
 
-An invalid request is never retried, and neither is a [stray request in a test](#stray-requests).
+An invalid request is never retried, and neither is a [prevented stray request](#stray-requests) in a test.
 
 <a name="error-handling"></a>
 ### Error Handling
@@ -317,9 +317,9 @@ Application::configure()
 `before_sending` hooks may change every request before it's sent, and run in the order you added them. `after_response` hooks see every response, including each retried attempt's and faked ones.
 
 > [!NOTE]
-> Register the client with `instance`, not `singleton`. `client::fake()` needs to reach it right away, without waiting for a factory.
+> Register the client with `instance`, not `singleton`. Requests reach it right away, without waiting for a factory, so they work in other services' factories too.
 
-In a test, you may [swap](testing.md#swapping-services) the client to change its settings, such as with `app.swap(Client::new().timeout(..))`. Swap it before you fake any requests, since a fake belongs to the client that was registered when you created it.
+In a test, you may [swap](testing.md#swapping-services) the client to change its settings, such as with `app.swap(Client::new().timeout(..))`. Fakes belong to the application, not the client, so they keep working after a swap.
 
 <a name="concurrent-requests"></a>
 ## Concurrent Requests
@@ -366,7 +366,7 @@ To see these lines, enable the target, such as with `RUST_LOG=laravel::http::cli
 <a name="faking-responses"></a>
 ### Faking Responses
 
-Your tests shouldn't depend on another service being up, or charge a real card. `client::fake()` answers your application's outgoing requests with fake responses instead of the network, and records each request for your assertions. With no stubs, every request gets an empty `200`:
+Your tests shouldn't depend on another service being up, or charge a real card. `client::fake()` answers your application's outgoing requests with fake responses instead of the network, and records each request for your assertions. Unless you say otherwise, every request gets an empty `200`:
 
 ```rust
 use laravel::http::client;
@@ -382,22 +382,22 @@ async fn shows_a_github_profile(app: laravel::Application) {
 }
 ```
 
-To fake specific URLs, `stub` URL patterns. A pattern may match anywhere in the URL, and `*` matches anything. Each request gets the first stub that matches it. A response may be a status number, a string body, a JSON value, or one built with `client::response()`:
+To fake specific URLs, pass URL patterns to `with`. A pattern may match anywhere in the URL, and `*` matches anything. Each request gets the first pattern that matches it. A fake may be a status number, a string body, a JSON value, or a response built with `client::response()`:
 
 ```rust
 use serde_json::json;
 
 let http = client::fake()
-    .stub("api.github.com/users/*", json!({ "login": "taylor", "name": "Taylor Otwell" }))
-    .stub("api.stripe.com/*", client::response().status(402).json(json!({ "error": "card_declined" })))
-    .stub("example.com/health", 503)
-    .stub("*", "Hello World");
+    .with("api.github.com/users/*", json!({ "login": "taylor", "name": "Taylor Otwell" }))
+    .with("api.stripe.com/*", client::response().status(402).json(json!({ "error": "card_declined" })))
+    .with("example.com/health", 503)
+    .with("*", "Hello World");
 ```
 
-To test what happens when a host can't be reached, stub `client::failed_connection()`. Requests to it return an `Error::Connection`:
+To test what happens when a host can't be reached, use `client::failed_connection()`. Requests to it return an `Error::Connection`:
 
 ```rust
-let http = client::fake().stub("api.github.com/*", client::failed_connection());
+let http = client::fake().with("api.github.com/*", client::failed_connection());
 ```
 
 Faked requests run through the client's hooks and retries, just as real ones do. They don't wait between retries, though, so retries never slow your tests down.
@@ -405,10 +405,10 @@ Faked requests run through the client's hooks and retries, just as real ones do.
 <a name="response-sequences"></a>
 ### Response Sequences
 
-Sometimes a URL should give different responses in turn, such as failing twice and then succeeding. Stub a `client::sequence()`, and each request gets the next response:
+Sometimes a URL should give different responses in turn, such as failing twice and then succeeding. Give it a `client::sequence()`, and each request gets the next response:
 
 ```rust
-let http = client::fake().stub(
+let http = client::fake().with(
     "api.github.com/*",
     client::sequence()
         .push(client::failed_connection())
@@ -426,10 +426,12 @@ client::sequence().push("Hello World").when_empty(404)
 <a name="fake-callbacks"></a>
 ### Fake Callbacks
 
-When the response depends on the request, use `stub_with`. Your callback receives the request and returns any response `stub` accepts:
+When the response depends on the request, pass a closure. It receives the request and returns any fake `with` accepts:
 
 ```rust
-let http = client::fake().stub_with("api.example.com/*", |request| {
+use laravel::http::client::Request;
+
+let http = client::fake().with("api.example.com/*", |request: &Request| {
     if request.has_header("authorization", "Bearer secret") { 200 } else { 401 }
 });
 ```
@@ -464,13 +466,19 @@ assert_eq!(response.status(), 500);
 <a name="stray-requests"></a>
 ### Stray Requests
 
-A test should never call a real API by accident. So once a fake has stubs, a request that none of them match fails with an `Error::Invalid` naming its method and URL, instead of reaching the network. Since the request is never sent, it isn't recorded.
-
-To let some requests through, such as to a service your test starts, allow their URL patterns. Allowed requests are recorded with their real responses:
+A faked request never reaches the network: one that no pattern matches gets an empty `200`. To make sure your test fakes every request it expects, call `prevent_stray_requests`. A request no pattern matches then fails with an `Error::Invalid` naming its method and URL. Since the request is never sent, it isn't recorded:
 
 ```rust
 let http = client::fake()
-    .stub("api.github.com/*", json!({ "login": "taylor" }))
+    .with("api.github.com/*", json!({ "login": "taylor" }))
+    .prevent_stray_requests();
+```
+
+To let some requests through to the network, such as to a service your test starts, allow their URL patterns. Allowed requests are recorded with their real responses:
+
+```rust
+let http = client::fake()
+    .with("api.github.com/*", json!({ "login": "taylor" }))
     .allow_stray_requests(["http://127.0.0.1:5000/*"]);
 ```
 

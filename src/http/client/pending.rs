@@ -310,7 +310,10 @@ impl PendingRequest {
         // Resolve on first poll, so `app.scope(request.send())` uses that application...
         let caller = Location::caller();
 
-        async move { Client::current("laravel::http::client", caller).send(self).await }
+        async move {
+            let (client, fakes) = Client::current("laravel::http::client", caller);
+            client.send(self, &fakes).await
+        }
     }
 
     fn invalid(mut self, reason: String) -> Self {

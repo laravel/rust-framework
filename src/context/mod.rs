@@ -115,6 +115,8 @@ pub(crate) struct Shared {
     pub(crate) shutdown: Shutdown,
     pub(crate) clock: Clock,
     pub(crate) process_fakes: Arc<crate::process::Fakes>,
+    #[cfg(feature = "http-client")]
+    pub(crate) http_client_fakes: Arc<crate::http::client::Fakes>,
 }
 
 /// What only a request's context has.
@@ -343,6 +345,11 @@ impl Context {
         &self.state.app.process_fakes
     }
 
+    #[cfg(feature = "http-client")]
+    pub(crate) fn http_client_fakes(&self) -> &Arc<crate::http::client::Fakes> {
+        &self.state.app.http_client_fakes
+    }
+
     pub(crate) fn config(&self) -> &Arc<Config> {
         &self.state.app.config
     }
@@ -479,6 +486,8 @@ impl Shared {
             shutdown: Shutdown::new(),
             clock: Clock::default(),
             process_fakes: Arc::default(),
+            #[cfg(feature = "http-client")]
+            http_client_fakes: Arc::default(),
             config,
         })
     }

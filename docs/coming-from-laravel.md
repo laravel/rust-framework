@@ -383,7 +383,7 @@ See [HTTP Tests](testing.md).
 | `Http::post($url, [...])`, `Http::asForm()->post(...)` | `client::post(url).json(..)`, `.form(..)` |
 | `Http::macro('github', fn () => Http::baseUrl(...))` | A function or service holding `client::base_url(..)`, started with `.get(..)` |
 | `$response->throw()->json()` | `response.throw()?.json::<T>()?` |
-| `Http::fake([...])`, `Http::assertSent(...)` | `client::fake().stub(..)`, `http.assert_sent(..)` |
+| `Http::fake([...])`, `Http::assertSent(...)` | `client::fake().with(..)`, `http.assert_sent(..)` |
 | `dd($value)` | `dbg!(value)` |
 
 <a name="behavior-that-differs"></a>
@@ -481,9 +481,9 @@ The [HTTP client](http-client.md) keeps Laravel Classic's request methods, `thro
 | Each response check has a method: `notFound()`, `tooManyRequests()` | Compare the status: `response.status() == 404`; `successful`, `failed`, `client_error`, `server_error` and `redirect` remain |
 | `$response['name']` | `response.json::<Value>()?["name"]`, or decode into your own type |
 | Faked requests sleep between retries, unless `Sleep` is faked | Faked requests never wait between retries |
-| Once faked, unmatched URLs reach the network unless `preventStrayRequests` is called | Once a fake has stubs, unmatched URLs fail with `Error::Invalid`, unless `allow_stray_requests` lets them through |
+| Once faked, unmatched URLs reach the network unless `preventStrayRequests` is called | Unmatched URLs get an empty `200`, as unmatched faked processes get empty results. `prevent_stray_requests()` fails them, and `allow_stray_requests` lets chosen URLs reach the network |
 | `Http::fake()` lasts until the test ends | A fake lasts while its handle is alive, and belongs to one application |
-| `Http::response(...)`, `Http::sequence()`, `Http::failedConnection()` | `client::response()`, `client::sequence()`, `client::failed_connection()`; a stub may also be a status number, a string or a JSON value |
+| `Http::response(...)`, `Http::sequence()`, `Http::failedConnection()` | `client::response()`, `client::sequence()`, `client::failed_connection()`; a fake may also be a status number, a string, a JSON value or a closure |
 | `Http::pool`, `Http::batch` | `task::try_join!`, or a stream's `buffered(n)` |
 | `RequestSending`, `ResponseReceived` and `ConnectionFailed` events | A `debug` log line and tracing span for each request, and the client's `before_sending` and `after_response` hooks |
 | Guzzle options and middleware, `withUrlParameters`, `attach`, `connectTimeout` per request, `withoutRedirecting`, `withoutVerifying`, cookies, `sink` and digest authentication | Not yet implemented; `connect_timeout` is set on the client |

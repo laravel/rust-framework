@@ -1,6 +1,5 @@
 use std::collections::VecDeque;
 use std::fmt;
-use std::panic::Location;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use bytes::Bytes;
@@ -8,16 +7,16 @@ use http::header::{self, HeaderName, HeaderValue};
 use http::{HeaderMap, StatusCode};
 use serde::Serialize;
 
-use super::{Client, ConnectionError, Error, Request, Response};
+use super::{ConnectionError, Error, Request, Response};
+use crate::context::Context;
 use crate::http::IntoStatusCode;
 
 /// Answer this application's outgoing requests with fakes, and record them for assertions.
 ///
-/// With no stubs, every request gets an empty `200`. With stubs, each request gets the first
-/// stub whose URL pattern matches, where `*` matches anything and the pattern may start
-/// anywhere in the URL: `github.com/*` matches `https://api.github.com/user`. A request no
-/// stub matches fails with [`Error::Invalid`], unless it's [allowed](HttpFake::allow_stray_requests)
-/// to reach the network.
+/// Every request gets an empty `200` unless a [`with`](HttpFake::with) pattern matches its URL.
+/// Patterns may match anywhere in the URL, and `*` matches anything: `github.com/*` matches
+/// `https://api.github.com/user`. To fail unmatched requests instead, call
+/// [`prevent_stray_requests`](HttpFake::prevent_stray_requests).
 ///
 /// Keep the returned handle alive while exercising the application; dropping it removes this
 /// fake, and an enclosing fake becomes active again. HTTP requests, console commands and
@@ -26,8 +25,7 @@ use crate::http::IntoStatusCode;
 ///
 /// # Panics
 ///
-/// Panics outside an application context, or when its [`Client`] isn't registered as an
-/// instance.
+/// Panics outside a request, command or [`Application::scope`](crate::Application::scope).
 ///
 /// ```
 /// use laravel::{Application, config::Env, http::client};
@@ -35,7 +33,7 @@ use crate::http::IntoStatusCode;
 ///
 /// let app = Application::configure().with_env(Env::default()).create();
 /// laravel::testing::__run(app.scope(async {
-///     let http = client::fake().stub("api.github.com/*", json!({ "login": "taylor" }));
+///     let http = client::fake().with("api.github.com/*", json!({ "login": "taylor" }));
 ///
 ///     let user: Value = client::get("https://api.github.com/users/taylor")
 ///         .await
@@ -49,17 +47,15 @@ use crate::http::IntoStatusCode;
 /// ```
 #[track_caller]
 pub fn fake() -> HttpFake {
-    let client = Client::current("laravel::http::client::fake()", Location::caller());
+    let context = Context::expect("laravel::http::client::fake()");
+    let fakes = Arc::clone(context.http_client_fakes());
     let recording = Arc::new(Recording::default());
-    client.fakes.lock().push(Arc::clone(&recording));
+    fakes.lock().push(Arc::clone(&recording));
 
-    HttpFake {
-        fakes: Arc::clone(&client.fakes),
-        recording,
-    }
+    HttpFake { fakes, recording }
 }
 
-/// A fake response to stub: an empty `200` to start from.
+/// A fake response, for [`HttpFake::with`]: an empty `200` to start from.
 ///
 /// ```
 /// use laravel::http::client;
@@ -73,7 +69,8 @@ pub fn response() -> FakeResponse {
     FakeResponse::default()
 }
 
-/// Fake responses to give in order, one for each request the stub matches.
+/// Fake responses to give in order, for [`HttpFake::with`]: one for each request the pattern
+/// matches.
 ///
 /// ```
 /// use laravel::http::client;
@@ -88,12 +85,12 @@ pub fn sequence() -> Sequence {
     Sequence::default()
 }
 
-/// A stub that fails to connect, as an unreachable host would.
-pub fn failed_connection() -> Stub {
-    Stub(Kind::FailedConnection)
+/// A fake that fails to connect, as an unreachable host would.
+pub fn failed_connection() -> FakeHandler {
+    FakeHandler(Kind::FailedConnection)
 }
 
-/// An active HTTP fake: its stubs, and the requests it answered.
+/// An active HTTP fake: its patterns, and the requests it answered.
 ///
 /// The handle isn't cloneable: its lifetime determines when the fake is active.
 #[must_use = "Keep the HTTP fake alive while exercising the application; dropping it restores real requests."]
@@ -103,49 +100,41 @@ pub struct HttpFake {
 }
 
 impl HttpFake {
-    /// Answer requests whose URL matches `pattern` with this response: a status number, a
-    /// string body, a JSON value, a [`response`], a [`sequence`] or a [`failed_connection`].
+    /// Answer requests whose URL matches `pattern` with this fake: a status number, a string
+    /// body, a JSON value, a [`response`], a [`sequence`], a [`failed_connection`], or a closure
+    /// that receives the [`Request`] and returns any of these. The first matching pattern wins.
     ///
     /// ```
     /// # use laravel::{Application, config::Env, http::client};
-    /// # use serde_json::json;
+    /// use laravel::http::client::Request;
+    /// use serde_json::json;
     /// # let app = Application::configure().with_env(Env::default()).create();
     /// # laravel::testing::__run(app.scope(async {
+    ///
     /// let http = client::fake()
-    ///     .stub("github.com/*", json!({ "login": "taylor" }))
-    ///     .stub("stripe.com/*", client::sequence().push(500).push(200))
-    ///     .stub("example.com/*", client::failed_connection())
-    ///     .stub("*", "Hello World");
+    ///     .with("github.com/*", json!({ "login": "taylor" }))
+    ///     .with("stripe.com/*", client::sequence().push(500).push(200))
+    ///     .with("example.com/*", client::failed_connection())
+    ///     .with("api.example.com/*", |request: &Request| {
+    ///         if request.has_header("authorization", "Bearer secret") { 200 } else { 401 }
+    ///     })
+    ///     .with("*", "Hello World");
     /// # }));
     /// ```
-    pub fn stub(self, pattern: impl Into<String>, response: impl Into<Stub>) -> Self {
-        let stub = (pattern.into(), response.into());
-        self.recording.lock().stubs.push(stub);
+    pub fn with(self, pattern: &str, fake: impl Into<FakeHandler>) -> Self {
+        let handler = (pattern.to_owned(), fake.into());
+        self.recording.lock().handlers.push(handler);
         self
     }
 
-    /// Answer requests whose URL matches `pattern` by calling `respond` with each one.
-    ///
-    /// ```
-    /// # use laravel::{Application, config::Env, http::client};
-    /// # let app = Application::configure().with_env(Env::default()).create();
-    /// # laravel::testing::__run(app.scope(async {
-    /// let http = client::fake().stub_with("api.example.com/*", |request| {
-    ///     if request.has_header("authorization", "Bearer secret") { 200 } else { 401 }
-    /// });
-    /// # }));
-    /// ```
-    pub fn stub_with<F, R>(self, pattern: impl Into<String>, respond: F) -> Self
-    where
-        F: Fn(&Request) -> R + Send + Sync + 'static,
-        R: Into<Stub>,
-    {
-        let respond = Arc::new(move |request: &Request| respond(request).into());
-
-        self.stub(pattern, Stub(Kind::Callback(respond)))
+    /// Fail requests no pattern matches with [`Error::Invalid`], instead of giving them an
+    /// empty `200`.
+    pub fn prevent_stray_requests(self) -> Self {
+        self.recording.lock().prevent_stray_requests = true;
+        self
     }
 
-    /// Let requests no stub matches reach the network when their URL matches one of these
+    /// Let requests no pattern matches reach the network when their URL matches one of these
     /// patterns, such as a local service's.
     pub fn allow_stray_requests<S: Into<String>>(self, patterns: impl IntoIterator<Item = S>) -> Self {
         let patterns: Vec<String> = patterns.into_iter().map(Into::into).collect();
@@ -271,7 +260,7 @@ fn describe(requests: &[Request]) -> String {
 
 /// A fake response: its status, headers and body.
 #[derive(Debug, Clone)]
-#[must_use = "a fake response does nothing unless it's stubbed"]
+#[must_use = "a fake response does nothing unless it's given to a fake's `with`"]
 pub struct FakeResponse {
     status: StatusCode,
     headers: HeaderMap,
@@ -339,25 +328,25 @@ impl Default for FakeResponse {
 
 /// Fake responses given in order. Clones share their place in the sequence.
 #[derive(Clone, Default)]
-#[must_use = "a sequence does nothing unless it's stubbed"]
+#[must_use = "a sequence does nothing unless it's given to a fake's `with`"]
 pub struct Sequence(Arc<Mutex<SequenceState>>);
 
 #[derive(Default)]
 struct SequenceState {
-    responses: VecDeque<Stub>,
-    when_empty: Option<Stub>,
+    responses: VecDeque<FakeHandler>,
+    when_empty: Option<FakeHandler>,
 }
 
 impl Sequence {
     /// Give this response next, after those already pushed.
-    pub fn push(self, response: impl Into<Stub>) -> Self {
+    pub fn push(self, response: impl Into<FakeHandler>) -> Self {
         let response = response.into();
         self.lock().responses.push_back(response);
         self
     }
 
     /// Give this response once every pushed one is used, rather than failing.
-    pub fn when_empty(self, response: impl Into<Stub>) -> Self {
+    pub fn when_empty(self, response: impl Into<FakeHandler>) -> Self {
         let response = response.into();
         self.lock().when_empty = Some(response);
         self
@@ -368,7 +357,7 @@ impl Sequence {
         self.lock().responses.is_empty()
     }
 
-    fn next(&self) -> Option<Stub> {
+    fn next(&self) -> Option<FakeHandler> {
         let mut state = self.lock();
 
         state.responses.pop_front().or_else(|| state.when_empty.clone())
@@ -387,12 +376,12 @@ impl fmt::Debug for Sequence {
     }
 }
 
-/// What a fake answers a request with. Status numbers, strings, JSON values, [`FakeResponse`]s
-/// and [`Sequence`]s convert into it.
+/// A fake for [`HttpFake::with`]. Status numbers, strings, JSON values, [`FakeResponse`]s,
+/// [`Sequence`]s and closures receiving the [`Request`] convert into it.
 #[derive(Clone)]
-pub struct Stub(Kind);
+pub struct FakeHandler(Kind);
 
-type Respond = Arc<dyn Fn(&Request) -> Stub + Send + Sync>;
+type Respond = Arc<dyn Fn(&Request) -> FakeHandler + Send + Sync>;
 
 #[derive(Clone)]
 enum Kind {
@@ -402,7 +391,7 @@ enum Kind {
     Callback(Respond),
 }
 
-impl Stub {
+impl FakeHandler {
     /// Answer the request. It's called without holding any fake's lock, so callbacks may reenter.
     fn respond(self, request: &Request) -> Result<Response, Error> {
         match self.0 {
@@ -410,7 +399,7 @@ impl Stub {
             Kind::FailedConnection => Err(Error::Connection(ConnectionError::faked(&request.url))),
             Kind::Callback(respond) => respond(request).respond(request),
             Kind::Sequence(sequence) => match sequence.next() {
-                Some(stub) => stub.respond(request),
+                Some(handler) => handler.respond(request),
                 None => Err(Error::Invalid(format!(
                     "The fake response sequence for {} {} has no responses left: add more, or one \
                      to give `when_empty`",
@@ -422,31 +411,31 @@ impl Stub {
     }
 }
 
-impl fmt::Debug for Stub {
+impl fmt::Debug for FakeHandler {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.0 {
-            Kind::Response(response) => f.debug_tuple("Stub").field(response).finish(),
-            Kind::Sequence(sequence) => f.debug_tuple("Stub").field(sequence).finish(),
-            Kind::FailedConnection => f.write_str("Stub(FailedConnection)"),
-            Kind::Callback(_) => f.write_str("Stub(Callback)"),
+            Kind::Response(response) => f.debug_tuple("FakeHandler").field(response).finish(),
+            Kind::Sequence(sequence) => f.debug_tuple("FakeHandler").field(sequence).finish(),
+            Kind::FailedConnection => f.write_str("FakeHandler(FailedConnection)"),
+            Kind::Callback(_) => f.write_str("FakeHandler(Callback)"),
         }
     }
 }
 
-impl From<FakeResponse> for Stub {
+impl From<FakeResponse> for FakeHandler {
     fn from(response: FakeResponse) -> Self {
         Self(Kind::Response(response))
     }
 }
 
-impl From<Sequence> for Stub {
+impl From<Sequence> for FakeHandler {
     fn from(sequence: Sequence) -> Self {
         Self(Kind::Sequence(sequence))
     }
 }
 
 /// An empty response with this status.
-impl From<u16> for Stub {
+impl From<u16> for FakeHandler {
     #[track_caller]
     fn from(status: u16) -> Self {
         response().status(status).into()
@@ -454,36 +443,47 @@ impl From<u16> for Stub {
 }
 
 /// An empty response with this status.
-impl From<StatusCode> for Stub {
+impl From<StatusCode> for FakeHandler {
     fn from(status: StatusCode) -> Self {
         response().status(status).into()
     }
 }
 
 /// A `200` with this body.
-impl From<&str> for Stub {
+impl From<&str> for FakeHandler {
     fn from(body: &str) -> Self {
         response().body(body.to_owned()).into()
     }
 }
 
 /// A `200` with this body.
-impl From<String> for Stub {
+impl From<String> for FakeHandler {
     fn from(body: String) -> Self {
         response().body(body).into()
     }
 }
 
 /// A `200` with this JSON body.
-impl From<serde_json::Value> for Stub {
+impl From<serde_json::Value> for FakeHandler {
     fn from(body: serde_json::Value) -> Self {
         response().json(body).into()
     }
 }
 
-/// The fakes of one application's client, newest last.
+/// A closure that receives the request and returns a fake.
+impl<F, R> From<F> for FakeHandler
+where
+    F: Fn(&Request) -> R + Send + Sync + 'static,
+    R: Into<FakeHandler>,
+{
+    fn from(respond: F) -> Self {
+        Self(Kind::Callback(Arc::new(move |request| respond(request).into())))
+    }
+}
+
+/// The HTTP fakes of one application, newest last.
 #[derive(Default)]
-pub(super) struct Fakes(Mutex<Vec<Arc<Recording>>>);
+pub(crate) struct Fakes(Mutex<Vec<Arc<Recording>>>);
 
 impl Fakes {
     /// The fake answering requests now, if any.
@@ -496,13 +496,20 @@ impl Fakes {
     }
 }
 
-/// One fake's stubs and the requests it saw.
+impl fmt::Debug for Fakes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Fakes").field("active", &self.lock().len()).finish()
+    }
+}
+
+/// One fake's patterns and the requests it saw.
 #[derive(Default)]
 pub(super) struct Recording(Mutex<State>);
 
 #[derive(Default)]
 struct State {
-    stubs: Vec<(String, Stub)>,
+    handlers: Vec<(String, FakeHandler)>,
+    prevent_stray_requests: bool,
     allowed: Vec<String>,
     sent: Vec<(Request, Option<Response>)>,
 }
@@ -518,28 +525,28 @@ pub(super) enum Answer {
 
 impl Recording {
     pub(super) fn answer(&self, request: &Request) -> Answer {
-        let (stub, stubbed, allowed) = {
+        let (handler, allowed, prevent_stray_requests) = {
             let state = self.lock();
-            let stub = state
-                .stubs
+            let handler = state
+                .handlers
                 .iter()
                 .find(|(pattern, _)| matches(pattern, request.url()))
-                .map(|(_, stub)| stub.clone());
+                .map(|(_, handler)| handler.clone());
             let allowed = state.allowed.iter().any(|pattern| matches(pattern, request.url()));
 
-            (stub, !state.stubs.is_empty(), allowed)
+            (handler, allowed, state.prevent_stray_requests)
         };
 
-        match stub {
-            Some(stub) => Answer::Faked(stub.respond(request)),
+        match handler {
+            Some(handler) => Answer::Faked(handler.respond(request)),
             None if allowed => Answer::Allowed,
-            None if !stubbed => Answer::Faked(Ok(response().into_response(request))),
-            None => Answer::Stray(Error::Invalid(format!(
-                "No fake matches the request {} {}: stub it, or allow it to reach the network \
-                 with `allow_stray_requests`",
+            None if prevent_stray_requests => Answer::Stray(Error::Invalid(format!(
+                "No fake matches the request {} {}, and stray requests are prevented: fake it with \
+                 `with`, or allow it to reach the network with `allow_stray_requests`",
                 request.method(),
                 request.url()
             ))),
+            None => Answer::Faked(Ok(response().into_response(request))),
         }
     }
 

@@ -42,7 +42,8 @@ mod service;
 use http::Method;
 
 pub use self::error::{ConnectionError, DecodeError, Error};
-pub use self::fake::{FakeResponse, HttpFake, Sequence, Stub, failed_connection, fake, response, sequence};
+pub(crate) use self::fake::Fakes;
+pub use self::fake::{FakeHandler, FakeResponse, HttpFake, Sequence, failed_connection, fake, response, sequence};
 pub use self::pending::PendingRequest;
 pub use self::request::Request;
 pub use self::response::Response;

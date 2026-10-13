@@ -57,7 +57,6 @@ pub struct Client {
     after_response: Vec<AfterResponse>,
     /// Built on first use, so applications that never send a request never load certificates.
     transport: OnceLock<Result<reqwest::Client, String>>,
-    pub(super) fakes: Arc<Fakes>,
 }
 
 impl Client {
@@ -70,7 +69,6 @@ impl Client {
             before_sending: Vec::new(),
             after_response: Vec::new(),
             transport: OnceLock::new(),
-            fakes: Arc::default(),
         }
     }
 
@@ -117,9 +115,10 @@ impl Client {
         self
     }
 
-    /// The current application's client, for a helper called at `caller`. It's registered as
-    /// an instance, so `fake()` can reach it without waiting for a build.
-    pub(super) fn current(helper: &str, caller: &Location<'_>) -> Inject<Self> {
+    /// The current application's client and HTTP fakes, for a helper called at `caller`. The
+    /// client is registered as an instance, so requests reach it without waiting for a build,
+    /// including from factories.
+    pub(super) fn current(helper: &str, caller: &Location<'_>) -> (Inject<Self>, Arc<Fakes>) {
         let Some(context) = Context::current() else {
             panic!(
                 "`{helper}` can only be used inside the application: while it handles a request, \
@@ -133,10 +132,10 @@ impl Client {
             )
         };
 
-        Inject::new(client)
+        (Inject::new(client), Arc::clone(context.http_client_fakes()))
     }
 
-    pub(super) async fn send(&self, pending: PendingRequest) -> Result<Response, Error> {
+    pub(super) async fn send(&self, pending: PendingRequest, fakes: &Fakes) -> Result<Response, Error> {
         let pending = self.before_sending.iter().fold(pending, |pending, hook| hook(pending));
         let request = self.prepare(&pending)?;
         let span = tracing::info_span!(
@@ -147,7 +146,7 @@ impl Client {
             status = tracing::field::Empty,
         );
 
-        self.attempts(&pending, &request).instrument(span).await
+        self.attempts(&pending, &request, fakes).instrument(span).await
     }
 
     /// The request to send: its final URL, with the client's headers.
@@ -177,13 +176,13 @@ impl Client {
     }
 
     /// Send the request until it succeeds, can't be retried or runs out of attempts.
-    async fn attempts(&self, pending: &PendingRequest, request: &Request) -> Result<Response, Error> {
+    async fn attempts(&self, pending: &PendingRequest, request: &Request, fakes: &Fakes) -> Result<Response, Error> {
         let times = pending.retry.map_or(1, |retry| retry.times);
         let timeout = pending.timeout.unwrap_or(self.timeout);
 
         let mut attempt = 1;
         loop {
-            let fake = self.fakes.active();
+            let fake = fakes.active();
             let outcome = self.attempt(request, timeout, fake.as_deref()).await;
 
             if attempt < times
