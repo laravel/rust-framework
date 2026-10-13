@@ -595,7 +595,7 @@ pub(crate) struct CacheServiceProvider;
 impl ServiceProvider for CacheServiceProvider {
     fn register(&self, app: &mut Registrar) {
         // The manager is registered with the drivers once every registration has run...
-        app.commands().add::<Clear>().add::<Forget>().add::<Prune>();
+        app.commands().add::<Clear>().add::<Prune>();
     }
 }
 
@@ -614,31 +614,6 @@ impl Clear {
         store.flush().await?;
 
         console.info(format!("The `{}` cache store was cleared.", store.name()))?;
-        Ok(())
-    }
-}
-
-/// Remove an item from the application cache.
-#[derive(clap::Parser)]
-#[command(name = "cache:forget")]
-struct Forget {
-    /// The key to remove.
-    key: String,
-    /// The store to remove the key from (defaults to the default store).
-    store: Option<String>,
-}
-
-#[crate::console::command]
-impl Forget {
-    async fn handle(self, cache: Inject<CacheManager>, console: &mut Console) -> Result<()> {
-        let store = cache.store(self.store.as_deref().unwrap_or(cache.default_store_name()))?;
-        store.forget(&self.key).await?;
-
-        console.info(format!(
-            "The `{}` key was removed from the `{}` cache store.",
-            self.key,
-            store.name()
-        ))?;
         Ok(())
     }
 }

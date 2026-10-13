@@ -359,29 +359,6 @@ async fn cache_clear_flushes_the_default_or_a_named_store() -> laravel::Result<(
 }
 
 #[tokio::test]
-async fn cache_forget_removes_one_key_from_the_default_or_a_named_store() -> laravel::Result<()> {
-    let app = app();
-    let manager = app.resolve::<CacheManager>().await;
-    manager.store("memory")?.put("user:42", 1, MINUTE).await?;
-    manager.store("memory")?.put("user:43", 1, MINUTE).await?;
-    manager.store("other")?.put("user:42", 1, MINUTE).await?;
-
-    app.command("cache:forget user:42")
-        .await
-        .assert_successful()
-        .assert_error_output_contains("The `user:42` key was removed from the `memory` cache store.");
-    assert!(!manager.store("memory")?.has("user:42").await?);
-    assert!(manager.store("memory")?.has("user:43").await?);
-    assert!(manager.store("other")?.has("user:42").await?);
-
-    app.command("cache:forget user:42 other").await.assert_successful();
-    assert!(!manager.store("other")?.has("user:42").await?);
-
-    app.command("cache:forget user:42 redis").await.assert_failed();
-    Ok(())
-}
-
-#[tokio::test]
 async fn concurrent_counters_and_claims_are_atomic() -> laravel::Result<()> {
     let cache = Arc::new(app().resolve::<CacheManager>().await.default_store()?);
     cache.put("counter", 0, MINUTE).await?;

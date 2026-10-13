@@ -595,17 +595,14 @@ app.cache().extend("redis", |app, definition| async move {
 <a name="clearing-the-cache"></a>
 ## Clearing the Cache
 
-The `cache:clear` command flushes the default store, or a store by name, and `cache:forget` removes one key from either:
+The `cache:clear` command flushes the default store, or a store by name:
 
 ```shell
 cargo run -- cache:clear
 cargo run -- cache:clear reports
-
-cargo run -- cache:forget user:42
-cargo run -- cache:forget monthly reports
 ```
 
-The `memory` store lives in the application's process, so clearing it from a command, or forgetting a key, changes only the command's own, empty store.
+The `memory` store lives in the application's process, so clearing it from a command changes only the command's own, empty store.
 
 <a name="testing"></a>
 ## Testing
