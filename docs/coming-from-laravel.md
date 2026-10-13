@@ -69,10 +69,10 @@ public function show(int $id)
 ```
 
 ```rust
-pub async fn show(inertia: Inertia, users: Inject<Users>, Params(id): Params<u64>) -> laravel::Result<Response> {
+pub async fn show(users: Inject<Users>, Params(id): Params<u64>) -> laravel::Result<Response> {
     let user = users.find(id).await?.or_abort(404)?;   // returns early, and Laravel renders a 404
 
-    Ok(inertia.render("Users/Show", props! { "user" => user }))
+    inertia::render("Users/Show", props! { "user" => user })
 }
 ```
 
@@ -363,7 +363,7 @@ See [HTTP Tests](testing.md).
 | `cookie('remember', '1', 60 * 24 * 30)`, `Cookie::forever(...)` | `Cookie::new("remember", "1").max_age(30.days())`, `.forever()` |
 | `Crypt::encryptString(...)` | `laravel::crypt::encrypt_string(..)` |
 | `once(fn () => ...)` | `laravel::once(\|\| async { .. }).await` |
-| `Inertia::render('Page', [...])` | `inertia.render("Page", props! { .. })` |
+| `Inertia::render('Page', [...])`, `inertia('Page', [...])` | `inertia::render("Page", props! { .. })` |
 | `HandleInertiaRequests::share()` | `inertia::Middleware::share` |
 | `view('users.index', [...])` and Blade | `view("users.index", data! { .. })`, with Jinja templates: see [Coming From Blade](templates.md#coming-from-blade) |
 | `@vite([...])` | `{{ vite(...) }}`, in a view |

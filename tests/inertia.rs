@@ -78,6 +78,19 @@ fn app() -> Application {
                 route.get("/stats/declined", |inertia: Inertia| async move {
                     inertia.render("Stats", props! { "stats" => inertia::try_lazy(charge) })
                 });
+                route.get("/helpers/render", || async {
+                    inertia::render("Home", props! { "greeting" => "Hi" })
+                });
+                route.post("/helpers/flash", || async {
+                    inertia::flash("toast", "Saved with a helper!")?;
+                    Ok::<_, laravel::Error>(laravel::Redirect::back())
+                });
+                route.get("/helpers/location", || async {
+                    inertia::location("https://example.com/pay")
+                });
+            });
+            routing.api(|route: &mut Router| {
+                route.get("/helpers/render", || async { inertia::render("Home", Props::new()) });
             });
         })
         .with_middleware(|middleware, _| {
@@ -437,4 +450,52 @@ async fn failing_to_share_fails_the_request_with_the_plain_error_page() {
         .assert_server_error()
         .assert_header_missing("x-inertia")
         .assert_reported::<CardDeclined>();
+}
+
+#[tokio::test]
+async fn helpers_render_flash_and_redirect_through_the_requests_inertia() {
+    let app = app();
+
+    app.get("/helpers/render")
+        .header("x-inertia", "true")
+        .header("x-inertia-version", "1")
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Home")
+        .equals("greeting", "Hi")
+        .equals("appName", "Test");
+
+    let flashed = app
+        .post("/helpers/flash")
+        .header("x-inertia", "true")
+        .header("referer", "/")
+        .await;
+    flashed.assert_redirect_to("/");
+    app.get("/")
+        .header("x-inertia", "true")
+        .header("x-inertia-version", "1")
+        .with_cookies_from(&flashed)
+        .await
+        .assert_inertia()
+        .flash("toast", "Saved with a helper!");
+
+    app.get("/helpers/location")
+        .header("x-inertia", "true")
+        .header("x-inertia-version", "1")
+        .await
+        .assert_status(409)
+        .assert_header("x-inertia-location", "https://example.com/pay");
+}
+
+#[tokio::test]
+async fn helpers_fail_on_routes_without_inertia() {
+    let response = app().get("/api/helpers/render").await;
+
+    response.assert_server_error();
+    let error = response.error().expect("the request failed").to_string();
+    assert!(
+        error.contains("`laravel::inertia::render()` needs Inertia's middleware"),
+        "{error}"
+    );
 }

@@ -86,17 +86,19 @@ When `share` fails, the request fails with it, and the error renders as the plai
 <a name="rendering-pages"></a>
 ## Rendering Pages
 
-To render a page, take an `Inertia` argument in your handler and render a page component by name, along with its props:
+To render a page, call `inertia::render` with a page component's name and its props:
 
 ```rust
-use laravel::inertia::{Inertia, Response, props};
+use laravel::inertia::{self, Response, props};
 
-pub async fn show(inertia: Inertia, users: Inject<Users>, Params(id): Params<u64>) -> laravel::Result<Response> {
+pub async fn show(users: Inject<Users>, Params(id): Params<u64>) -> laravel::Result<Response> {
     let user = users.find(id).await?.or_abort(404)?;
 
-    Ok(inertia.render("Users/Show", props! { "user" => user }))
+    inertia::render("Users/Show", props! { "user" => user })
 }
 ```
+
+`inertia::render`, `inertia::flash` and `inertia::location` work with the current request's Inertia, so your handler doesn't need to take it as an argument. On a route without Inertia's middleware, such as an `api` route, they return a server error. For Inertia's other options, such as `clear_history` and `encrypt_history`, take the request's `Inertia` as a handler argument.
 
 Page components live in `resources/js/pages`, so `Users/Show` renders `resources/js/pages/Users/Show.tsx`.
 
@@ -112,7 +114,7 @@ struct ShowProps {
     can_edit: bool,
 }
 
-inertia.render("Users/Show", ShowProps { user, can_edit: true })
+inertia::render("Users/Show", ShowProps { user, can_edit: true })
 ```
 
 A struct documents what each page receives, which pairs nicely with the page component's TypeScript types.
@@ -133,7 +135,7 @@ Inertia's prop types let you control when data is loaded and how the client comb
 | `inertia::scroll(paginator)` | A page of results for Inertia's `<InfiniteScroll>`. |
 
 ```rust
-inertia.render("Dashboard", props! {
+inertia::render("Dashboard", props! {
     "user" => user,
     "stats" => inertia::defer(|| async { load_stats().await }),
     "plans" => inertia::once(|| async { load_plans().await }),
@@ -176,7 +178,9 @@ return Ok(Redirect::back().with_errors(errors));
 Flash data is delivered to the next page in its `flash` field rather than its props, so it isn't kept in the browser's history. It's perfect for notifications such as toasts:
 
 ```rust
-inertia.flash("toast", "User created!");
+inertia::flash("toast", "User created!")?;
+
+Ok(Redirect::back())
 ```
 
 <a name="redirects"></a>
@@ -187,7 +191,7 @@ Redirect with [`Redirect`](responses.md#redirects), as you would anywhere else. 
 To send the user to an external URL or force a full page load, use `location`:
 
 ```rust
-inertia.location("https://billing.stripe.com/...")
+inertia::location("https://billing.stripe.com/...")
 ```
 
 <a name="error-pages"></a>
@@ -258,7 +262,7 @@ The first visit to your application renders the root view, the HTML document you
 It's a view like any other. It sees the data [shared with every view](views.md#sharing-data-with-all-views), it may extend a layout, and mistakes in it show on the debug page with their file and line. You may also pass it data for a single response with `with_view_data`:
 
 ```rust
-inertia.render("Dashboard", props! {}).with_view_data("theme", "dark")
+inertia::render("Dashboard", props! {})?.with_view_data("theme", "dark")
 ```
 
 <a name="rendering-the-root-view-yourself"></a>

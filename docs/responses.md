@@ -70,7 +70,7 @@ Redirect::route(reports::index, ())?
     .with_header("x-report-id", report.id.to_string())
     .with("status", "Report saved!")
 
-inertia.render("Reports/Show", props! { report }).with_headers([("x-report-id", "1"), ("x-report-version", "2")])
+inertia::render("Reports/Show", props! { report })?.with_headers([("x-report-id", "1"), ("x-report-version", "2")])
 ```
 
 A header replaces any existing header of the same name, including defaults such as a file's `Content-Type`. Other responses, such as `Json`, strings and tuples, get the same methods from `ResponseExt` in `laravel::prelude`, which turns them into a `laravel::Response`.

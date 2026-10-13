@@ -23,15 +23,18 @@
 //! }
 //! ```
 //!
-//! Handlers then take [`Inertia`] as an argument and render pages:
+//! Handlers then render pages with [`render`]:
 //!
 //! ```no_run
-//! use laravel::inertia::{Inertia, Response, props};
+//! use laravel::inertia::{self, Response, props};
 //!
-//! pub async fn show(inertia: Inertia) -> Response {
-//!     inertia.render("Users/Show", props! { "name" => "Taylor" })
+//! pub async fn show() -> laravel::Result<Response> {
+//!     inertia::render("Users/Show", props! { "name" => "Taylor" })
 //! }
 //! ```
+//!
+//! [`flash`] and [`location`] work the same way. For everything else, take
+//! the request's [`Inertia`] as a handler argument.
 //!
 //! By convention, first visits render the [view](mod@crate::view) `app`, at
 //! `resources/views/app.html`, as the root view, assets come from Vite, and
@@ -187,6 +190,82 @@ pub fn middleware<M: Middleware>(middleware: M) -> Adapter<M> {
     Adapter(middleware)
 }
 
+/// Render a page component with its props, as the current request's page.
+///
+/// ```no_run
+/// use laravel::inertia::{self, Response, props};
+///
+/// pub async fn show() -> laravel::Result<Response> {
+///     inertia::render("Users/Show", props! { "name" => "Taylor" })
+/// }
+/// ```
+///
+/// # Errors
+///
+/// Fails with a server error on routes without Inertia's middleware, such
+/// as those of the `api` group.
+///
+/// # Panics
+///
+/// Panics outside of the application.
+#[track_caller]
+pub fn render(component: impl Into<String>, props: impl IntoProps) -> Result<Response> {
+    Ok(current("laravel::inertia::render()")?.render(component, props))
+}
+
+/// Flash data to the next page, in its `flash` field rather than its props,
+/// so it isn't kept in the browser's history. It suits notifications:
+///
+/// ```no_run
+/// use laravel::Redirect;
+/// use laravel::inertia;
+///
+/// pub async fn store() -> laravel::Result<Redirect> {
+///     inertia::flash("toast", "User created!")?;
+///
+///     Ok(Redirect::back())
+/// }
+/// ```
+///
+/// # Errors
+///
+/// Fails as [`render`] does.
+///
+/// # Panics
+///
+/// Panics outside of the application.
+#[track_caller]
+pub fn flash(key: impl Into<String>, value: impl serde::Serialize) -> Result<()> {
+    current("laravel::inertia::flash()")?.flash(key, value);
+    Ok(())
+}
+
+/// Send the browser to a URL with a full page load, such as an external
+/// payment page, rather than an Inertia visit.
+///
+/// # Errors
+///
+/// Fails as [`render`] does.
+///
+/// # Panics
+///
+/// Panics outside of the application.
+#[track_caller]
+pub fn location(url: impl AsRef<str>) -> Result<HttpResponse> {
+    Ok(current("laravel::inertia::location()")?.location(url))
+}
+
+/// The current request's Inertia.
+#[track_caller]
+fn current(helper: &str) -> Result<Inertia> {
+    Context::expect(helper).inertia().ok_or_else(|| {
+        Error::msg(
+            http::StatusCode::INTERNAL_SERVER_ERROR,
+            format!("`{helper}` needs Inertia's middleware: use it in routes of the `web` group, which has it"),
+        )
+    })
+}
+
 /// An Inertia [`Middleware`], adapted into middleware. Create one with
 /// [`middleware()`].
 // A wrapper avoids a blanket implementation that would prevent adapting closures or other middleware traits...
@@ -230,6 +309,10 @@ impl<M: Middleware> crate::http::Middleware for Handle<M> {
                 request.into_http(),
                 |mut request| async move {
                     if let Some(inertia) = request.extensions().get::<Inertia>().cloned() {
+                        if let Some(context) = Context::current() {
+                            context.set_inertia(Some(inertia.clone()));
+                        }
+
                         for (key, prop) in shared {
                             inertia.share(key, prop);
                         }
@@ -249,6 +332,9 @@ impl<M: Middleware> crate::http::Middleware for Handle<M> {
                 |error| prop_failed(Error::from_boxed(error.into_inner()), handled.get()),
             )
             .await;
+        if let Some(context) = Context::current() {
+            context.set_inertia(None);
+        }
 
         // Inertia's root view can't return an error; defer failures to the normal exception boundary...
         if let Some(error) = failure.lock().unwrap_or_else(PoisonError::into_inner).take() {

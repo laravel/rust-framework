@@ -125,6 +125,9 @@ pub(crate) struct RequestState {
     /// The session, once `StartSession` has started it: the innermost's,
     /// as with the `Session` extractor, should there be two.
     session: Mutex<Option<Session>>,
+    /// The request's Inertia, once Inertia's middleware has started it.
+    #[cfg(feature = "inertia")]
+    inertia: Mutex<Option<crate::inertia::Inertia>>,
     /// Where a test request keeps the errors it reports.
     reports: Option<RecordReports>,
 }
@@ -135,6 +138,8 @@ impl RequestState {
             root,
             referer,
             session: Mutex::default(),
+            #[cfg(feature = "inertia")]
+            inertia: Mutex::default(),
             reports: None,
         }
     }
@@ -380,6 +385,26 @@ impl Context {
     pub(crate) fn set_session(&self, session: Session) {
         if let Some(request) = &self.state.request {
             *request.session.lock().unwrap_or_else(PoisonError::into_inner) = Some(session);
+        }
+    }
+
+    /// The request's Inertia, for helpers such as `inertia::render()`.
+    #[cfg(feature = "inertia")]
+    pub(crate) fn inertia(&self) -> Option<crate::inertia::Inertia> {
+        self.state
+            .request
+            .as_ref()?
+            .inertia
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Remember the request's Inertia while its middleware runs, for helpers such as `inertia::render()`.
+    #[cfg(feature = "inertia")]
+    pub(crate) fn set_inertia(&self, inertia: Option<crate::inertia::Inertia>) {
+        if let Some(request) = &self.state.request {
+            *request.inertia.lock().unwrap_or_else(PoisonError::into_inner) = inertia;
         }
     }
 
