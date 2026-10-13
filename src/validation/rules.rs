@@ -89,7 +89,7 @@ pub enum Rule {
     /// }
     /// ```
     DateTime,
-    /// Require an IANA timezone name recognized by Jiff's bundled database.
+    /// Require an IANA timezone name in Jiff's database: the system's, or the bundled copy without one.
     /// Includes aliases and `UTC`; numeric offsets and POSIX timezone expressions fail.
     ///
     /// ```

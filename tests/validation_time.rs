@@ -125,7 +125,7 @@ async fn nested_references_and_each_rules_keep_their_scopes() {
 }
 
 #[tokio::test]
-async fn timezone_uses_the_bundled_database_and_accepts_aliases() {
+async fn timezone_uses_the_iana_database_and_accepts_aliases() {
     for (value, valid) in [
         (json!("UTC"), true),
         (json!("America/Chicago"), true),

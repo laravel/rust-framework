@@ -312,7 +312,7 @@ Parsing requires ASCII digits, a four-digit positive year, two-digit month and d
 
 Comparisons accept two calendar dates or two [timestamps](#date-times), even without a separate format rule. Mixing the kinds fails: a calendar date has no time or offset from which to determine an instant. References use the [same object-relative paths](#conditional-rules) as other field comparisons, including declared serde aliases and dotted paths. References in typed list entries stay within that entry; scalar `each(...)` rules use the list's enclosing object. Missing, null or malformed references fail the comparison, including when the referenced field is nullable. Parameters always name fields, never literal dates or expressions such as `"tomorrow"`.
 
-Default messages follow Laravel Classic's wording, such as “The departure date field must be a date after or equal to arrival date.” `:date` and `:other` contain the referenced field's friendly label, or its submitted path when no label is declared. Use `messages(after_or_equal = "The :attribute must be on or after :date.")` to customize a comparison. Invalid submitted dates use the `date` key, including on comparison rules. Labels, `bail`, nullable entries and custom messages inside `each(...)` work as with other rules. Identical date errors from multiple rules on one field are reported once.
+Default messages follow Laravel Classic's wording, such as “The departure date field must be a date after or equal to arrival date.” `:date` and `:other` contain the referenced field's friendly label, or its referenced path with underscores replaced by spaces when no label is declared. Use `messages(after_or_equal = "The :attribute must be on or after :date.")` to customize a comparison. Invalid submitted dates use the `date` key, including on comparison rules. Labels, `bail`, nullable entries and custom messages inside `each(...)` work as with other rules. Identical date errors from multiple rules on one field are reported once.
 
 <a name="date-times"></a>
 ### Date-Times
@@ -381,7 +381,7 @@ The default message is “The birthday field must match the format %d/%m/%Y, %Y-
 
 ### Timezones
 
-`timezone`, or `Rule::Timezone`, requires a name recognized by Jiff's bundled IANA timezone database, such as `America/Chicago`, `Europe/Paris` or `UTC`. Database aliases such as `US/Central` and case-insensitive names are accepted. Numeric offsets and POSIX timezone expressions fail. The rule does not rewrite submitted names or restrict them by country or region.
+`timezone`, or `Rule::Timezone`, requires a name in the IANA timezone database Jiff reads, such as `America/Chicago`, `Europe/Paris` or `UTC`. Jiff reads the system's copy of the database, falling back to its bundled copy when the system has none. Database aliases such as `US/Central` and case-insensitive names are accepted. Numeric offsets and POSIX timezone expressions fail. The rule does not rewrite submitted names or restrict them by country or region.
 
 ```rust
 #[derive(serde::Deserialize, laravel::validation::Validate)]

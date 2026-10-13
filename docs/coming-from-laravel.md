@@ -466,7 +466,7 @@ The [cache](cache.md) keeps Laravel Classic's named stores, `CACHE_STORE`, `CACH
 | PHP Laravel | Laravel Omega |
 | --- | --- |
 | `$file->store('avatars')` saves an upload to a disk | Not yet: copy the file from its `path` |
-| Invalid input in a form redirects back with its errors and old input | [`Valid<T>`](validation.md) does; input that `request.parse()` can't decode is a `422` page. JSON requests get the same `422` JSON as PHP Laravel's |
+| Invalid input in a form redirects back with its errors and old input | [`Valid<T>`](validation.md) and `request.validate()` do too; `request.parse()` only decodes, so its errors are a `422` page. JSON requests get the same `422` JSON as PHP Laravel's |
 | A body that isn't valid JSON is ignored | It's a `400`; `application/json` and `+json` media types are parsed as JSON |
 | A JSON body that's a list or a single value is input, keyed `0`, `1`, … | It isn't input: read it with `request.json::<T>()?` |
 | `items[0][name]` is an array | It's an object keyed `"0"` |
@@ -520,7 +520,7 @@ The [cache](cache.md) keeps Laravel Classic's named stores, `CACHE_STORE`, `CACH
 | `date` accepts multiple formats; before/after rules also accept date-time values, literal bounds and relative expressions | `date` requires a real `YYYY-MM-DD` calendar date with a year from `0001` through `9999`. `datetime` requires an RFC 3339 timestamp with an explicit offset, rejecting leap seconds and fractions longer than nine digits. Before/after rules compare scoped field references of the same kind; timestamps compare instants with nanosecond precision. Missing, null or malformed references fail. Typed values use `laravel::time::civil::Date` and `laravel::time::Timestamp` |
 | `date_equals` can compare parsed dates against literal dates or field references | `date_equals` compares scoped field references using the same canonical formats as before/after rules, including nanosecond precision for timestamps |
 | `date_format` uses PHP date-format characters and its default message names the first format | `date_format` uses Jiff strftime directives, checks real components and exact text round-tripping, and lists all accepted formats in the message. Alternate-format input stays `String`; handlers parse it explicitly |
-| `timezone` can filter timezone identifiers by region or country | `timezone` uses Jiff's bundled IANA database, including aliases and case-insensitive names, without region or country filters |
+| `timezone` can filter timezone identifiers by region or country | `timezone` uses the IANA database Jiff reads, including aliases and case-insensitive names, without region or country filters |
 | Custom rules execute synchronously | Custom rules use `async fn validate`, can await services, and separate invalid input from operational errors |
 | RFC email validation with selectable modes, including DNS checks | Single mailbox syntax with Unicode and IDNA domains; display names, comments, domain literals and controls are rejected, with 64/254-byte limits. DNS checks belong in async custom rules |
 | `url` accepts a broad default protocol list | `url` defaults to HTTP and HTTPS; `url("https", "wss")` selects schemes. An explicit `scheme://` and host are required, and malformed syntax is rejected |
