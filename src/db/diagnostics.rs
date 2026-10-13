@@ -8,7 +8,7 @@ use super::{Backend, Connection, DatabaseManager, Entry};
 /// A binding's Rust type and optionally disclosed diagnostic value. Values are redacted by default.
 #[derive(Clone, Debug)]
 pub struct Binding {
-    /// Rust type supplied to the native SQLx encoder.
+    /// Rust type supplied to the native `SQLx` encoder.
     pub type_name: &'static str,
     /// Debug representation, present only for an explicit `bind_visible` call.
     pub value: Option<String>,
@@ -182,12 +182,14 @@ impl<DB: Backend> Connection<DB> {
     }
 }
 
-/// Whether a managed or native SQLx error represents a unique-constraint violation.
+/// Whether a managed or native `SQLx` error represents a unique-constraint violation.
+#[must_use]
 pub fn is_unique_violation(error: &crate::Error) -> bool {
     matches!(error.downcast_ref::<sqlx::Error>(), Some(sqlx::Error::Database(error)) if error.is_unique_violation())
 }
 
 /// Whether native error codes indicate a broken connection. Authentication and SQL errors do not qualify.
+#[must_use]
 pub fn is_lost_connection(error: &crate::Error) -> bool {
     match error.downcast_ref::<sqlx::Error>() {
         Some(sqlx::Error::Io(error)) => matches!(

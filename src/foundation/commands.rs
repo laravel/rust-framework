@@ -43,7 +43,7 @@ impl Serve {
             return Ok(1);
         }
         let host = self.host.unwrap_or_else(|| app.config().server.host.clone());
-        let port = self.port.unwrap_or(app.config().server.port);
+        let port = self.port.unwrap_or_else(|| app.config().server.port);
         app.clone()
             .serve_with_output((host.as_str(), port), console)
             .await
@@ -75,7 +75,7 @@ impl RouteList {
     }
 }
 
-/// Set APP_KEY in .env to a new encryption key.
+/// Set `APP_KEY` in .env to a new encryption key.
 #[derive(clap::Parser)]
 #[command(name = "key:generate")]
 struct KeyGenerate {
@@ -141,20 +141,17 @@ impl Help {
             console.line(definition.render_help().to_string().trim_end())?;
             return Ok(0);
         };
-        match definition.find_subcommand_mut(&name) {
-            Some(command) => {
-                console.line(command.render_long_help().to_string().trim_end())?;
-                Ok(0)
-            }
-            None => {
-                let error = clap::Error::raw(
-                    clap::error::ErrorKind::InvalidSubcommand,
-                    format!("unrecognized subcommand '{name}'"),
-                )
-                .format(&mut definition);
-                console.error(error.to_string().trim_end())?;
-                Ok(2)
-            }
+        if let Some(command) = definition.find_subcommand_mut(&name) {
+            console.line(command.render_long_help().to_string().trim_end())?;
+            Ok(0)
+        } else {
+            let error = clap::Error::raw(
+                clap::error::ErrorKind::InvalidSubcommand,
+                format!("unrecognized subcommand '{name}'"),
+            )
+            .format(&mut definition);
+            console.error(error.to_string().trim_end())?;
+            Ok(2)
         }
     }
 }
@@ -345,7 +342,7 @@ mod tests {
 
         let contents = read_env_file(&directory.join(".env"), &directory.join(".env.example")).unwrap();
 
-        assert!(contents.is_empty());
+        assert_eq!(contents, "");
         let _ = std::fs::remove_dir_all(directory);
     }
 }

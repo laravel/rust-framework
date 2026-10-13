@@ -49,7 +49,7 @@ impl File {
     super::response_headers::header_methods!();
 
     /// The headers to send with the file, which win over its own.
-    pub(crate) fn headers(&self) -> &HeaderMap {
+    pub(crate) const fn headers(&self) -> &HeaderMap {
         self.headers.map()
     }
 
@@ -90,7 +90,7 @@ impl File {
 
     /// Delete a temporary file after sending it or losing the client.
     /// Header-only, not-modified and error responses keep the file.
-    pub fn delete_after_send(mut self) -> Self {
+    pub const fn delete_after_send(mut self) -> Self {
         self.delete_after_send = true;
         self
     }
@@ -198,7 +198,7 @@ impl Drop for DeleteAfterSend {
 /// A file waiting to be served by the nearest boundary, which has the
 /// request it needs for conditional and range requests.
 #[derive(Clone)]
-pub(crate) struct PendingFile(pub(crate) Arc<File>);
+pub struct PendingFile(pub(crate) Arc<File>);
 
 impl IntoResponse for File {
     fn into_response(self) -> Response {
@@ -216,7 +216,7 @@ impl IntoResponse for File {
 ///
 /// The ASCII name is transliterated ("Résumé" is "Resume"), without `%`,
 /// which some browsers decode. Control characters, quotes and path separators become `_`.
-pub(crate) fn content_disposition(kind: &str, name: &str) -> String {
+pub fn content_disposition(kind: &str, name: &str) -> String {
     let fallback: String = deunicode::deunicode(name)
         .chars()
         .filter(|&c| c != '%')

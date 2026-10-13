@@ -70,12 +70,14 @@ impl Lock {
     }
 
     /// The lock's name, without the cache prefix.
+    #[must_use]
     pub fn name(&self) -> &str {
         &self.name
     }
 
     /// The owner token this lock holds the lock with. Pass it to another process, such as
     /// a queued job, to release the lock there with [`restore_lock`](super::Repository::restore_lock).
+    #[must_use]
     pub fn owner(&self) -> &str {
         &self.owner
     }
@@ -326,12 +328,14 @@ pub struct LockTimeout {
 
 impl LockTimeout {
     /// The lock's name, without the cache prefix.
+    #[must_use]
     pub fn name(&self) -> &str {
         &self.name
     }
 
     /// How long [`Lock::block`] waited.
-    pub fn wait(&self) -> Duration {
+    #[must_use]
+    pub const fn wait(&self) -> Duration {
         self.wait
     }
 }

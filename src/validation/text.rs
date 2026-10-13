@@ -34,12 +34,10 @@ impl Rule {
         };
         let choice = |values: &[String]| scalar.as_ref().is_some_and(|text| values.iter().any(|v| v == text));
         match self {
-            Self::MinLength(min) => match string {
-                Some(text) => {
-                    (text.chars().count() < *min).then(|| Message::new("min_length").with("min", min.to_string()))
-                }
-                None => Some(Message::new("string")),
-            },
+            Self::MinLength(min) => string.map_or_else(
+                || Some(Message::new("string")),
+                |text| (text.chars().count() < *min).then(|| Message::new("min_length").with("min", min.to_string())),
+            ),
             Self::Ascii => simple("ascii", string.is_some_and(str::is_ascii)),
             Self::Alpha => simple("alpha", string.is_some_and(|s| ALPHA.is_match(s))),
             Self::AlphaNum => simple(
@@ -110,12 +108,12 @@ impl Rule {
                     .with("min", min.to_string())
                     .with("max", max.to_string())
             }),
-            Self::MinDigits(min) => {
-                (!digits().is_some_and(|n| n >= *min)).then(|| Message::new("min_digits").with("min", min.to_string()))
-            }
-            Self::MaxDigits(max) => {
-                (!digits().is_some_and(|n| n <= *max)).then(|| Message::new("max_digits").with("max", max.to_string()))
-            }
+            Self::MinDigits(min) => digits()
+                .is_none_or(|n| n < *min)
+                .then(|| Message::new("min_digits").with("min", min.to_string())),
+            Self::MaxDigits(max) => digits()
+                .is_none_or(|n| n > *max)
+                .then(|| Message::new("max_digits").with("max", max.to_string())),
             Self::OneOf(values) => (!choice(values)).then(|| Message::new("one_of").with("values", values.join(", "))),
             Self::NotOneOf(values) => {
                 choice(values).then(|| Message::new("not_one_of").with("values", values.join(", ")))

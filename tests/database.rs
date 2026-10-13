@@ -250,7 +250,7 @@ async fn cli_boot_and_pool_lookup_do_not_touch_the_database_and_sqlite_uses_the_
         })
         .create();
     assert!(!path.exists());
-    app.command("route:list --json").await.assert_successful();
+    let _ = app.command("route:list --json").await.assert_successful();
     let manager = app.resolve::<DatabaseManager>().await;
     let connection = manager.connection_for::<Sqlite>()?;
     manager.named_for::<Sqlite>("unused")?.close().await;
@@ -359,9 +359,9 @@ async fn read_write_routing_sticky_and_writer_overrides_match_operation_semantic
             41
         );
         assert!(!connection.has_modified_records());
-        connection.use_write_connection_when_reading(true);
+        let _ = connection.use_write_connection_when_reading(true);
         assert_eq!(value(&db::connection_for::<Sqlite>()?).await?, 41);
-        connection.use_write_connection_when_reading(false);
+        let _ = connection.use_write_connection_when_reading(false);
         assert_eq!(value(&connection).await?, 7);
 
         assert_eq!(
@@ -671,7 +671,7 @@ async fn routing_is_isolated_between_concurrent_scopes_and_shared_with_inherited
     let (writer, reader) = tokio::join!(
         app.scope(async {
             let connection = db::connection_for::<Sqlite>()?;
-            connection.use_write_connection_when_reading(true);
+            let _ = connection.use_write_connection_when_reading(true);
             barrier.wait().await;
             assert_eq!(value(&connection).await?, 41);
             let inherited = laravel::task::spawn(async { value(&db::connection_for::<Sqlite>()?).await });
@@ -713,7 +713,7 @@ async fn disconnect_refreshes_both_pools_without_invalidating_active_transaction
         assert!(connection.has_modified_records());
         assert_eq!(connection.pool().await?.size(), 0);
         assert_eq!(value(&connection).await?, 61);
-        connection.use_write_connection_when_reading(true);
+        let _ = connection.use_write_connection_when_reading(true);
         manager.purge("primary");
         let fresh = db::connection_for::<Sqlite>()?;
         assert!(!fresh.has_modified_records());
@@ -754,7 +754,7 @@ async fn configured_reader_failures_do_not_fall_back_to_the_writer_and_unused_si
             config.database.connections.insert("sqlite".into(), database);
         })
         .create();
-    app.command("route:list --json").await.assert_successful();
+    let _ = app.command("route:list --json").await.assert_successful();
     app.scope(async {
         let connection = db::connection_for::<Sqlite>()?;
         assert_eq!(connection.pool().await?.size(), 0);
@@ -815,7 +815,7 @@ async fn unreachable_postgres_does_not_prevent_boot_or_cli_commands() -> laravel
             ("DATABASE_URL", "postgres://user:password@127.0.0.1:1/app"),
         ]))
         .create();
-    app.command("route:list --json").await.assert_successful();
+    let _ = app.command("route:list --json").await.assert_successful();
     let connection = app.resolve::<DatabaseManager>().await.connection_for::<Postgres>()?;
     assert_eq!(connection.pool().await?.size(), 0);
     assert!(

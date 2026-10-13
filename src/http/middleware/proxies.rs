@@ -37,7 +37,7 @@ enum Proxies {
 
 /// The client's IP address, as reported by a trusted proxy.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct TrustedClient(pub(crate) IpAddr);
+pub struct TrustedClient(pub(crate) IpAddr);
 
 const FORWARDED_HEADERS: [&str; 6] = [
     "forwarded",
@@ -86,7 +86,7 @@ impl TrustProxies {
     }
 
     /// Note whether the application runs on Laravel Cloud.
-    pub(crate) fn on_laravel_cloud(mut self, laravel_cloud: bool) -> Self {
+    pub(crate) const fn on_laravel_cloud(mut self, laravel_cloud: bool) -> Self {
         self.laravel_cloud = laravel_cloud;
         self
     }
@@ -125,7 +125,7 @@ impl TrustProxies {
             .iter()
             .rev()
             .find(|address| !proxies.trust(**address))
-            .or(forwarded.first())
+            .or_else(|| forwarded.first())
             .copied();
 
         if let Some(client) = client {

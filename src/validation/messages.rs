@@ -9,13 +9,13 @@ pub(super) struct Presentation {
 
 /// A failure's identity and parameters, before choosing its wording.
 #[derive(Clone, Debug)]
-pub(crate) struct Message {
+pub struct Message {
     rule: &'static str,
     parameters: Vec<(&'static str, String)>,
 }
 
 impl Message {
-    pub(crate) fn new(rule: &'static str) -> Self {
+    pub(crate) const fn new(rule: &'static str) -> Self {
         Self {
             rule,
             parameters: Vec::new(),
@@ -35,8 +35,7 @@ impl Message {
         let template = presentation
             .messages
             .get(self.rule)
-            .map(String::as_str)
-            .unwrap_or_else(|| default(self.rule));
+            .map_or_else(|| default(self.rule), String::as_str);
         let attribute = presentation.label.clone().unwrap_or_else(|| path.replace('_', " "));
         let index = path.split('.').find_map(|part| part.parse::<usize>().ok());
         let mut parameters = self.parameters.clone();
@@ -140,8 +139,7 @@ fn default(rule: &str) -> &'static str {
         "ends_with" => "The :attribute field must end with one of the following: :values.",
         "doesnt_start_with" => "The :attribute field must not start with one of the following: :values.",
         "doesnt_end_with" => "The :attribute field must not end with one of the following: :values.",
-        "one_of" => "The selected :attribute is invalid.",
-        "not_one_of" => "The selected :attribute is invalid.",
+        "one_of" | "not_one_of" | "selected" => "The selected :attribute is invalid.",
         "required_if_accepted" => "The :attribute field is required when :other is accepted.",
         "required_if_declined" => "The :attribute field is required when :other is declined.",
         "prohibited_if_accepted" => "The :attribute field is prohibited when :other is accepted.",
@@ -172,7 +170,6 @@ fn default(rule: &str) -> &'static str {
         "boolean" => "The :attribute field must be true or false.",
         "character" => "The :attribute field must be a single character.",
         "prohibited" => "The :attribute field is prohibited.",
-        "selected" => "The selected :attribute is invalid.",
         _ => "The :attribute field is invalid.",
     }
 }

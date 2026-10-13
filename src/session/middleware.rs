@@ -70,47 +70,43 @@ impl Middleware for StartSession {
         let secure = shared.app.url.starts_with("https://");
         let lifetime = config.lifetime;
         let resolved;
-        let backend = match &self.store {
-            Some(backend) => backend,
-            None => {
-                resolved = crate::resolve::<Backend>();
-                &resolved
-            }
+        let backend = if let Some(backend) = &self.store {
+            backend
+        } else {
+            resolved = crate::resolve::<Backend>();
+            &resolved
         };
         let store = backend.store.as_deref();
         let incoming = request.cookie(&config.cookie);
 
-        let session = match store {
-            Some(store) => {
-                let id = match incoming.filter(|id| is_valid_id(id)) {
-                    Some(id) => id,
-                    None => random_string(ID_LENGTH)?,
-                };
-                let attributes = match store.read(&id, lifetime).await? {
-                    Some(payload) => decode(&payload, config.encrypt.then(|| request.encrypter()).transpose()?),
-                    None => Map::new(),
-                };
+        let session = if let Some(store) = store {
+            let id = match incoming.filter(|id| is_valid_id(id)) {
+                Some(id) => id,
+                None => random_string(ID_LENGTH)?,
+            };
+            let attributes = match store.read(&id, lifetime).await? {
+                Some(payload) => decode(&payload, config.encrypt.then(|| request.encrypter()).transpose()?),
+                None => Map::new(),
+            };
 
-                if config.lottery.draw()
-                    && let Err(error) = store.collect_garbage(lifetime).await
-                {
-                    tracing::warn!(%error, "cleaning up expired sessions failed");
-                }
-
-                Session::start(id, attributes)?
+            if config.lottery.draw()
+                && let Err(error) = store.collect_garbage(lifetime).await
+            {
+                tracing::warn!(%error, "cleaning up expired sessions failed");
             }
-            None => {
-                // The cookie driver keeps the data in the cookie, so it must be encrypted...
-                if request.extension::<CookiesDecrypted>().is_none() {
-                    crate::abort!(500, "The cookie session driver requires the EncryptCookies middleware");
-                }
 
-                let attributes = incoming
-                    .and_then(|cookie| unexpired(&cookie, now()))
-                    .unwrap_or_default();
-
-                Session::start(random_string(ID_LENGTH)?, attributes)?
+            Session::start(id, attributes)?
+        } else {
+            // The cookie driver keeps the data in the cookie, so it must be encrypted...
+            if request.extension::<CookiesDecrypted>().is_none() {
+                crate::abort!(500, "The cookie session driver requires the EncryptCookies middleware");
             }
+
+            let attributes = incoming
+                .and_then(|cookie| unexpired(&cookie, now()))
+                .unwrap_or_default();
+
+            Session::start(random_string(ID_LENGTH)?, attributes)?
         };
 
         if let Some(SessionSeed(values)) = request.extension::<SessionSeed>().cloned() {
@@ -155,42 +151,38 @@ impl Middleware for StartSession {
             response.extensions_mut().insert(SavedSession(attributes.clone()));
         }
 
-        let value = match store {
-            Some(store) => {
-                if let Some(old) = destroy {
-                    store.destroy(&old).await?;
-                }
-
-                store
-                    .write(&id, encode(&attributes, encrypter.as_ref())?, lifetime)
-                    .await?;
-
-                id
+        let value = if let Some(store) = store {
+            if let Some(old) = destroy {
+                store.destroy(&old).await?;
             }
-            None => {
-                let payload = CookiePayload {
-                    data: attributes,
-                    expires: now().saturating_add(lifetime.as_secs()),
-                };
-                let value = serde_json::to_string(&payload)?;
 
-                if value.len() > COOKIE_SIZE_WARNING {
-                    tracing::warn!(
-                        bytes = value.len(),
-                        "the session cookie is close to browsers' 4 KB limit; consider another session driver"
-                    );
-                }
+            store
+                .write(&id, encode(&attributes, encrypter.as_ref())?, lifetime)
+                .await?;
 
-                value
+            id
+        } else {
+            let payload = CookiePayload {
+                data: attributes,
+                expires: now().saturating_add(lifetime.as_secs()),
+            };
+            let value = serde_json::to_string(&payload)?;
+
+            if value.len() > COOKIE_SIZE_WARNING {
+                tracing::warn!(
+                    bytes = value.len(),
+                    "the session cookie is close to browsers' 4 KB limit; consider another session driver"
+                );
             }
+
+            value
         };
 
         let cookie = session_cookie(config, secure, &config.cookie, value).build();
-        match crate::cookie::to_header(&cookie) {
-            Some(value) => {
-                response.headers_mut().append(header::SET_COOKIE, value);
-            }
-            None => tracing::error!(cookie = cookie.name(), "the session cookie isn't a valid header"),
+        if let Some(value) = crate::cookie::to_header(&cookie) {
+            response.headers_mut().append(header::SET_COOKIE, value);
+        } else {
+            tracing::error!(cookie = cookie.name(), "the session cookie isn't a valid header");
         }
 
         Ok(response)

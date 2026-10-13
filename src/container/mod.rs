@@ -129,7 +129,7 @@ impl Registrar {
 
     /// Attribute what's registered next to a provider, or to the
     /// application with `None`, for error messages.
-    pub(crate) fn provider(&mut self, provider: Option<&'static str>) {
+    pub(crate) const fn provider(&mut self, provider: Option<&'static str>) {
         self.provider = provider;
     }
 
@@ -150,17 +150,18 @@ impl Registrar {
     }
 
     /// The application's configuration, after every config file has run.
+    #[must_use]
     pub fn config(&self) -> &Config {
         &self.config
     }
 
     /// Register event listeners before automatic application discovery and application callbacks.
-    pub fn events(&mut self) -> &mut Dispatcher {
+    pub const fn events(&mut self) -> &mut Dispatcher {
         &mut self.events
     }
 
     /// Register named session factories; only the selected factory runs during boot.
-    pub fn sessions(&mut self) -> &mut Drivers {
+    pub const fn sessions(&mut self) -> &mut Drivers {
         &mut self.sessions
     }
 
@@ -175,32 +176,32 @@ impl Registrar {
     ///     }
     /// }
     /// ```
-    pub fn cache(&mut self) -> &mut crate::cache::Drivers {
+    pub const fn cache(&mut self) -> &mut crate::cache::Drivers {
         &mut self.cache
     }
 
     /// Register routes and package assets before application routing callbacks.
-    pub fn routing(&mut self) -> &mut Routing {
+    pub const fn routing(&mut self) -> &mut Routing {
         &mut self.routing
     }
 
     /// Configure middleware before application middleware callbacks.
-    pub fn middleware(&mut self) -> &mut MiddlewareConfig {
+    pub const fn middleware(&mut self) -> &mut MiddlewareConfig {
         &mut self.middleware
     }
 
     /// Register view engines, namespaces and shared data before application view callbacks.
-    pub fn views(&mut self) -> &mut ViewConfig {
+    pub const fn views(&mut self) -> &mut ViewConfig {
         &mut self.views
     }
 
     /// Register tracing layers before application logging callbacks.
-    pub fn logging(&mut self) -> &mut LogLayers {
+    pub const fn logging(&mut self) -> &mut LogLayers {
         &mut self.logging
     }
 
     /// Register error reporting and rendering before application exception callbacks.
-    pub fn exceptions(&mut self) -> &mut Exceptions {
+    pub const fn exceptions(&mut self) -> &mut Exceptions {
         &mut self.exceptions
     }
 
@@ -221,7 +222,7 @@ impl Registrar {
     ///     }
     /// }
     /// ```
-    pub fn commands(&mut self) -> &mut Commands {
+    pub const fn commands(&mut self) -> &mut Commands {
         &mut self.commands
     }
 
@@ -236,7 +237,7 @@ impl Registrar {
     ///     }
     /// }
     /// ```
-    pub fn schedule(&mut self) -> &mut Schedule {
+    pub const fn schedule(&mut self) -> &mut Schedule {
         &mut self.schedule
     }
 
@@ -420,6 +421,7 @@ impl Resolver {
     }
 
     /// The application's configuration, after every config file has run.
+    #[must_use]
     pub fn config(&self) -> &Config {
         &self.building.config
     }
@@ -517,10 +519,9 @@ impl Resolver {
     fn construct(&self, index: usize) -> BoxFuture<'_, Result<Shared>> {
         Box::pin(async move {
             let slot = &self.building.slots[index];
-            let registered_by = match slot.provider {
-                Some(provider) => format!("`{provider}`"),
-                None => "the application".to_owned(),
-            };
+            let registered_by = slot
+                .provider
+                .map_or_else(|| "the application".to_owned(), |provider| format!("`{provider}`"));
 
             // A missing source means an earlier construction attempt failed or was cancelled...
             let source = slot.source.lock().unwrap_or_else(PoisonError::into_inner).take();
@@ -551,10 +552,9 @@ impl Resolver {
     }
 
     fn missing_service(&self, name: &str) -> Error {
-        let needed_by = match self.dependent {
-            Some(dependent) => format!(", which `{}` needs", self.building.slots[dependent].name),
-            None => String::new(),
-        };
+        let needed_by = self.dependent.map_or_else(String::new, |dependent| {
+            format!(", which `{}` needs", self.building.slots[dependent].name)
+        });
 
         boot_error(format!(
             "There's no `{name}` service{needed_by}: register it with `app.singleton(..)` or `app.instance(..)` \
@@ -639,11 +639,13 @@ pub struct Container {
 
 impl Container {
     /// The application's configuration.
+    #[must_use]
     pub fn config(&self) -> &Config {
         &self.config
     }
 
     /// A shared service, or `None` when no provider registered it.
+    #[must_use]
     pub fn try_resolve<T: ?Sized + Send + Sync + 'static>(&self) -> Option<Arc<T>> {
         self.services.service()
     }
@@ -654,6 +656,7 @@ impl Container {
     ///
     /// Panics when no provider registered it.
     #[track_caller]
+    #[must_use]
     pub fn resolve<T: ?Sized + Send + Sync + 'static>(&self) -> Arc<T> {
         let Some(service) = self.try_resolve() else {
             panic!("{}", missing::<T>())

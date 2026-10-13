@@ -154,7 +154,7 @@ async fn a_store_that_starts_failing_is_announced_once() -> laravel::Result<()> 
         cache::put("a", 1, MINUTE).await?;
         cache::get::<i64>("a").await?;
         cache::forget("a").await?;
-        events.assert_dispatched_times::<CacheFailedOver>(1);
+        let _ = events.assert_dispatched_times::<CacheFailedOver>(1);
         events.assert_dispatched_where::<CacheFailedOver>(|event| {
             event.store == "failover" && event.failed_store == "primary" && event.error.contains("down")
         });
@@ -164,7 +164,7 @@ async fn a_store_that_starts_failing_is_announced_once() -> laravel::Result<()> 
         cache::get::<i64>("a").await?;
         primary.set_down(true);
         cache::get::<i64>("a").await?;
-        events.assert_dispatched_times::<CacheFailedOver>(2);
+        let _ = events.assert_dispatched_times::<CacheFailedOver>(2);
         Ok(())
     })
     .await

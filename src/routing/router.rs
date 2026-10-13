@@ -125,10 +125,8 @@ impl Router {
         T: 'static,
     {
         // An unroutable method gets no handler; validation reports it...
-        let handler = match method_filter(methods) {
-            Some(filter) => axum::routing::on(filter, handler),
-            None => MethodRouter::new(),
-        };
+        let handler =
+            method_filter(methods).map_or_else(MethodRouter::new, |filter| axum::routing::on(filter, handler));
         let mut route = self.route(methods, uri, handler, type_name::<H>());
         route.handler_type = Some(TypeId::of::<H>());
 
@@ -204,7 +202,7 @@ impl Router {
     }
 
     /// Group routes, to share attributes set on the returned [`RouteGroup`].
-    pub fn group(&mut self, routes: impl FnOnce(&mut Router)) {
+    pub fn group(&mut self, routes: impl FnOnce(&mut Self)) {
         RouteGroup::new(self).group(routes);
     }
 
@@ -337,7 +335,7 @@ const ANY_FILTER: MethodFilter = MethodFilter::GET
     .or(MethodFilter::DELETE)
     .or(MethodFilter::OPTIONS);
 
-pub(crate) const ANY: &[Method] = &[
+pub const ANY: &[Method] = &[
     Method::GET,
     Method::HEAD,
     Method::POST,
@@ -349,7 +347,7 @@ pub(crate) const ANY: &[Method] = &[
 
 /// The filter matching every method, or `None` when a method can't be
 /// routed or there are none.
-pub(crate) fn method_filter(methods: &[Method]) -> Option<MethodFilter> {
+pub fn method_filter(methods: &[Method]) -> Option<MethodFilter> {
     methods
         .iter()
         .map(|method| MethodFilter::try_from(method.clone()).ok())
@@ -358,7 +356,7 @@ pub(crate) fn method_filter(methods: &[Method]) -> Option<MethodFilter> {
 }
 
 /// Join a prefix and a URI, without trailing slashes: `/admin` and `/` make `/admin`.
-pub(crate) fn join(prefix: &str, uri: &str) -> String {
+pub fn join(prefix: &str, uri: &str) -> String {
     let joined = format!("{}/{}", prefix.trim_end_matches('/'), uri.trim_start_matches('/'));
     let joined = joined.trim_end_matches('/');
 

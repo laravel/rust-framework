@@ -50,6 +50,7 @@ impl Env {
     /// process's environment too, so libraries that
     /// read it directly see it. Reading it here doesn't, so applications
     /// created in tests leave the environment they share alone.
+    #[must_use]
     pub fn from_process() -> Self {
         Self::from_process_and(Path::new(".env"))
     }
@@ -75,7 +76,7 @@ impl Env {
     }
 
     /// The `.env` file's contents, if it was read.
-    pub(crate) fn take_dotenv(&mut self) -> Option<String> {
+    pub(crate) const fn take_dotenv(&mut self) -> Option<String> {
         self.dotenv.take()
     }
 

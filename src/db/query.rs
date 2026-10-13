@@ -132,7 +132,7 @@ impl<'c, DB: Backend> Query<'c, DB> {
         }
     }
 
-    /// Bind a value using SQLx's native encoders. Never interpolate user input into SQL.
+    /// Bind a value using `SQLx`'s native encoders. Never interpolate user input into SQL.
     pub fn bind<'t, T: Encode<'t, DB> + Type<DB>>(mut self, value: T) -> Self {
         self.bindings.push(Binding {
             type_name: std::any::type_name::<T>(),
@@ -163,9 +163,7 @@ impl<'c, DB: Backend> Query<'c, DB> {
         let arguments = if empty_list {
             Err("SQL expansion requires at least one value or row".into())
         } else {
-            self.query
-                .take_arguments()
-                .map(|arguments| arguments.unwrap_or_default())
+            self.query.take_arguments().map(Option::unwrap_or_default)
         };
         self.sql = sql.into_sql_str();
         self.query = sqlx::__query_with_result(self.sql.clone(), arguments);
@@ -186,14 +184,14 @@ impl<'c, DB: Backend> Query<'c, DB> {
     /// Replay this complete non-streaming query once after a classified lost connection.
     /// Only use for idempotent operations: a disconnected server may already have applied the first attempt.
     /// Transactions and cursors never replay, even when this option is requested.
-    pub fn retry_on_lost_connection(mut self) -> Self {
+    pub const fn retry_on_lost_connection(mut self) -> Self {
         self.replay = true;
         self
     }
 
     /// Use the writer for this query's reads, including locking reads and `INSERT ... RETURNING`.
     /// Writes and transaction queries always use the writer regardless of this setting.
-    pub fn use_write_connection(mut self) -> Self {
+    pub const fn use_write_connection(mut self) -> Self {
         self.force_write = true;
         self
     }

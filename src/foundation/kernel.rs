@@ -171,10 +171,10 @@ async fn trim_trailing_slashes(request: &mut axum::extract::Request, config: &cr
         return;
     }
 
-    let path_and_query = match request.uri().query() {
-        Some(query) => format!("{trimmed}?{query}"),
-        None => trimmed.to_owned(),
-    };
+    let path_and_query = request
+        .uri()
+        .query()
+        .map_or_else(|| trimmed.to_owned(), |query| format!("{trimmed}?{query}"));
     let mut parts = request.uri().clone().into_parts();
     if let Ok(path_and_query) = path_and_query.parse() {
         parts.path_and_query = Some(path_and_query);

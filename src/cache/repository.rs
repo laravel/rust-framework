@@ -56,6 +56,7 @@ impl Repository {
     }
 
     /// The store's name, as configured.
+    #[must_use]
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -515,6 +516,7 @@ impl Repository {
     /// laravel::cache::restore_lock("processing", &owner)?.release().await?;
     /// # Ok(()) }
     /// ```
+    #[must_use]
     pub fn restore_lock(&self, name: &str, owner: &str) -> Lock {
         Lock::new(
             Arc::clone(&self.store),
@@ -732,7 +734,7 @@ impl Repository {
 
 /// A lifetime as an exact duration from now, on the application's clock. Calendar units count
 /// in UTC; a negative lifetime is zero, and one too long to represent is the longest duration.
-pub(crate) fn exact_duration(lifetime: impl Into<ZonedArithmetic>) -> Duration {
+pub fn exact_duration(lifetime: impl Into<ZonedArithmetic>) -> Duration {
     let now = crate::now();
     let Ok(later) = now.checked_add(lifetime) else {
         return Duration::MAX;

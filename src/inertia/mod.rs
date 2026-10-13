@@ -146,7 +146,7 @@ pub trait Middleware: Send + Sync + 'static {
 ///
 /// It's still known by its own type, so `web.remove::<HandleInertiaRequests>()`
 /// finds it, and `route:list` lists it as `HandleInertiaRequests`.
-pub fn middleware<M: Middleware>(middleware: M) -> Adapter<M> {
+pub const fn middleware<M: Middleware>(middleware: M) -> Adapter<M> {
     Adapter(middleware)
 }
 
@@ -272,7 +272,8 @@ pub struct RootPage<'a> {
 
 impl RootPage<'_> {
     /// The page: its component, props, URL and asset version.
-    pub fn page(&self) -> &Page {
+    #[must_use]
+    pub const fn page(&self) -> &Page {
         self.view.page
     }
 
@@ -293,13 +294,15 @@ impl RootPage<'_> {
     }
 
     /// Whether the page was server-side rendered.
-    pub fn ssr(&self) -> bool {
+    #[must_use]
+    pub const fn ssr(&self) -> bool {
         self.view.ssr
     }
 
     /// The data for the root view only, from
     /// [`Response::with_view_data`].
-    pub fn view_data(&self) -> &serde_json::Map<String, serde_json::Value> {
+    #[must_use]
+    pub const fn view_data(&self) -> &serde_json::Map<String, serde_json::Value> {
         self.view.data
     }
 
@@ -385,21 +388,20 @@ fn config<T: Middleware>(middleware: &T, root_view: AppRootView<T>, request: &Re
 /// Inertia keeps its flash data and validation errors in Laravel Omega's session.
 impl ::inertia::Session for crate::session::Session {
     async fn get(&self, key: &str) -> Option<serde_json::Value> {
-        crate::session::Session::get(self, key)
+        Self::get(self, key)
     }
 
     async fn put(&self, key: &str, value: serde_json::Value) {
-        crate::session::Session::put(self, key, value);
+        Self::put(self, key, value);
     }
 
     async fn pull(&self, key: &str) -> Option<serde_json::Value> {
-        let stored: Option<serde_json::Value> = crate::session::Session::pull(self, key);
+        let stored: Option<serde_json::Value> = Self::pull(self, key);
         if key != ::inertia::session::key::ERRORS {
             return stored;
         }
 
-        let Some(errors) = crate::session::Session::pull::<serde_json::Map<String, serde_json::Value>>(self, "errors")
-        else {
+        let Some(errors) = Self::pull::<serde_json::Map<String, serde_json::Value>>(self, "errors") else {
             return stored;
         };
 

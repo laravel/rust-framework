@@ -85,7 +85,7 @@ impl Object for TemplateAttributes {
             }
             _ => return Err(Error::from(ErrorKind::UnknownMethod)),
         };
-        Ok(Value::from_object(TemplateAttributes(attributes)))
+        Ok(Value::from_object(Self(attributes)))
     }
 }
 

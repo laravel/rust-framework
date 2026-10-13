@@ -23,7 +23,7 @@ struct Panicked {
 
 /// Remember where panics happen, keeping whatever the process already does
 /// with them, such as printing them.
-pub(crate) fn capture_locations() {
+pub fn capture_locations() {
     static INSTALLED: Once = Once::new();
 
     INSTALLED.call_once(|| {
@@ -44,7 +44,7 @@ pub(crate) fn capture_locations() {
 
 /// The error a caught panic becomes: a `500` whose message says where it
 /// happened.
-pub(crate) fn into_error(panic: &(dyn Any + Send)) -> Error {
+pub fn into_error(panic: &(dyn Any + Send)) -> Error {
     let message = panic
         .downcast_ref::<String>()
         .map(String::as_str)
@@ -57,10 +57,10 @@ pub(crate) fn into_error(panic: &(dyn Any + Send)) -> Error {
         .map(|latest| latest.location);
 
     let message = message.unwrap_or("the handler panicked");
-    let message = match location {
-        Some(location) => format!("Panic at {location}: {message}"),
-        None => format!("Panic: {message}"),
-    };
+    let message = location.map_or_else(
+        || format!("Panic: {message}"),
+        |location| format!("Panic at {location}: {message}"),
+    );
 
     Error::msg(StatusCode::INTERNAL_SERVER_ERROR, message).without_location()
 }

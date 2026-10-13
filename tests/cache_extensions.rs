@@ -323,7 +323,7 @@ async fn memoized_values_are_announced_when_read_from_the_store() -> laravel::Re
         memo.get::<String>("user").await?;
         memo.get::<String>("user").await?;
 
-        events.assert_dispatched_times::<CacheHit>(1);
+        let _ = events.assert_dispatched_times::<CacheHit>(1);
         Ok(())
     })
     .await

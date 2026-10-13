@@ -184,7 +184,7 @@ async fn multiline_and_menu_values_work_with_defaults_and_scripted_answers() {
         .expects_multiselect("Targets?", ["b", "a"])
         .await;
     for result in [&defaults, &scripted] {
-        result.assert_successful();
+        let _ = result.assert_successful();
         assert_eq!(result.output(), "First line\nSecond line\nstaging: a,b\n");
         assert_eq!(result.error_output(), "Saving configuration...\nConfiguration saved.\n");
     }
@@ -196,7 +196,7 @@ async fn menu_defaults_use_values_and_duplicate_values_are_rejected() {
         ("--label-default", "is not an option"),
         ("--duplicate", "unique option values"),
     ] {
-        app()
+        let _ = app()
             .command(&format!("describe -n {option}"))
             .await
             .assert_failed()
@@ -242,7 +242,7 @@ async fn unsupported_multiline_combinations_return_configuration_errors() {
         })
         .create();
     for kind in ["password", "autocomplete"] {
-        application
+        let _ = application
             .command(&format!("invalid {kind} -n"))
             .await
             .assert_failed()
@@ -258,7 +258,7 @@ async fn groups_capture_concurrent_work_and_explicit_outcomes_without_animation(
         ("fail", "Preparation failed."),
     ] {
         let result = app().command(&format!("present {outcome} --grouped -n")).await;
-        result.assert_successful();
+        let _ = result.assert_successful();
         assert!(
             result
                 .error_output()
@@ -273,28 +273,28 @@ async fn groups_capture_concurrent_work_and_explicit_outcomes_without_animation(
 async fn groups_clean_up_children_and_heading_on_error_panic_or_cancellation() {
     for outcome in ["error", "panic", "drop", "cancel-future"] {
         let result = app().command(&format!("present {outcome} --grouped")).await;
-        result.assert_exit_code(if matches!(outcome, "error" | "panic") { 1 } else { 0 });
-        result.assert_error_output_contains("Cancelled: Assets...\nCancelled: Preparing...\n");
+        let _ = result.assert_exit_code(if matches!(outcome, "error" | "panic") { 1 } else { 0 });
+        let _ = result.assert_error_output_contains("Cancelled: Assets...\nCancelled: Preparing...\n");
     }
 }
 
 #[tokio::test]
 async fn spin_returns_the_value_and_original_error_and_cleans_up_other_exits() {
     let success = app().command("present -n").await;
-    success.assert_successful().assert_output_contains("Value: 42");
+    let _ = success.assert_successful().assert_output_contains("Value: 42");
     assert_eq!(success.error_output(), "Preparing...\nPreparing...\n");
     let failed = app().command("present error").await;
-    failed
+    let _ = failed
         .assert_exit_code(1)
         .assert_error_output_contains("Failed: Preparing...\n");
-    failed.assert_error_output_contains("Build failed.");
+    let _ = failed.assert_error_output_contains("Build failed.");
     let cancelled = app().command("present cancel").await;
-    cancelled.assert_exit_code(130);
+    let _ = cancelled.assert_exit_code(130);
     assert_eq!(cancelled.error_output(), "Preparing...\nCancelled: Preparing...\n");
     for outcome in ["panic", "cancel-future"] {
         let result = app().command(&format!("present {outcome}")).await;
-        result.assert_exit_code(if outcome == "panic" { 1 } else { 0 });
-        result.assert_error_output_contains("Preparing...\nCancelled: Preparing...\n");
+        let _ = result.assert_exit_code(if outcome == "panic" { 1 } else { 0 });
+        let _ = result.assert_error_output_contains("Preparing...\nCancelled: Preparing...\n");
     }
 }
 
@@ -385,11 +385,11 @@ impl ProcessItems {
 #[tokio::test]
 async fn progress_each_maps_in_order_and_advances_only_after_success() {
     let result = app().command("process-items -n").await;
-    result.assert_successful();
+    let _ = result.assert_successful();
     assert_eq!(result.output(), "0,10,20\n");
     assert_eq!(result.error_output(), "Updating users\nUpdating users\n");
     let empty = app().command("process-items --empty").await;
-    empty.assert_successful();
+    let _ = empty.assert_successful();
     assert_eq!(empty.output(), "\n");
     assert_eq!(empty.error_output(), "Updating users\nUpdating users\n");
 }
@@ -400,7 +400,7 @@ async fn progress_each_stops_on_error_or_cancellation_and_returns_the_original_e
         ("error", 1, "Failed: Updating user 1"),
         ("cancel", 130, "Cancelled: Updating user 1"),
     ] {
-        app()
+        let _ = app()
             .command(&format!("process-items {outcome}"))
             .await
             .assert_exit_code(status)
@@ -411,7 +411,7 @@ async fn progress_each_stops_on_error_or_cancellation_and_returns_the_original_e
 #[tokio::test]
 async fn progress_each_cleans_up_after_a_panic_or_dropped_future() {
     for (outcome, status, item) in [("panic", 1, 1), ("cancel-future", 0, 0)] {
-        app()
+        let _ = app()
             .command(&format!("process-items {outcome}"))
             .await
             .assert_exit_code(status)

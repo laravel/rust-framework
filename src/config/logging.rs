@@ -105,6 +105,7 @@ pub struct LogLevel(String);
 
 impl LogLevel {
     /// The filter, as written.
+    #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -211,7 +212,8 @@ pub enum Destination {
 
 impl Destination {
     /// Its name, as `LOG_CHANNEL` lists it.
-    pub fn name(self) -> &'static str {
+    #[must_use]
+    pub const fn name(self) -> &'static str {
         match self {
             Self::Stderr => "stderr",
             Self::Stdout => "stdout",
@@ -222,17 +224,17 @@ impl Destination {
 
 impl LogChannel {
     /// Standard error, where process managers and containers collect logs.
-    pub fn stderr() -> Self {
+    pub const fn stderr() -> Self {
         Self::to(Destination::Stderr)
     }
 
     /// Standard output.
-    pub fn stdout() -> Self {
+    pub const fn stdout() -> Self {
         Self::to(Destination::Stdout)
     }
 
     /// A file per day, in [`Logging::path`], keeping [`Logging::days`] of them.
-    pub fn daily() -> Self {
+    pub const fn daily() -> Self {
         Self::to(Destination::Daily)
     }
 
@@ -245,7 +247,7 @@ impl LogChannel {
         self
     }
 
-    fn to(destination: Destination) -> Self {
+    const fn to(destination: Destination) -> Self {
         Self {
             destination,
             level: None,
@@ -271,7 +273,7 @@ impl LogChannel {
     }
 
     /// Write lines in this format, instead of the default one.
-    pub fn format(mut self, format: LogFormat) -> Self {
+    pub const fn format(mut self, format: LogFormat) -> Self {
         self.format = Some(format);
 
         self

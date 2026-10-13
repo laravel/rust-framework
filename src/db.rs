@@ -1,4 +1,4 @@
-//! Named, lazy SQLx connections with scoped read/write routing.
+//! Named, lazy `SQLx` connections with scoped read/write routing.
 //!
 //! ```no_run
 //! # #[cfg(feature = "database-sqlite")]
@@ -183,7 +183,7 @@ pub use laravel_omega_macros::Json;
 pub use laravel_omega_macros::query;
 #[doc(hidden)]
 pub use serde::Serialize as __Serialize;
-/// SQLx, re-exported so applications use the framework's driver and value types.
+/// `SQLx`, re-exported so applications use the framework's driver and value types.
 pub use sqlx;
 /// Explicit JSON binding and decoding, including arbitrary serializable structs.
 /// `Json(None::<i64>)` represents JSON null; `None::<Json<i64>>` represents SQL NULL.
@@ -530,6 +530,7 @@ impl fmt::Debug for DatabaseManager {
 /// # Panics
 /// Panics outside an application context or when the manager has not been registered.
 #[track_caller]
+#[must_use]
 pub fn manager() -> Inject<DatabaseManager> {
     crate::resolve()
 }

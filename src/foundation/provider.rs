@@ -94,7 +94,7 @@ pub trait ServiceProvider: Send + Sync + 'static {
 
 /// A provider, with its name for error messages.
 #[derive(Clone)]
-pub(crate) struct Provider {
+pub struct Provider {
     pub(crate) name: &'static str,
     pub(crate) provider: Arc<dyn ServiceProvider>,
 }
@@ -255,11 +255,13 @@ mod tests {
             })
             .create();
         assert_eq!(app.providers().names().count(), 1);
-        app.command("inspect")
+        let _ = app
+            .command("inspect")
             .await
             .assert_successful()
             .assert_output_contains("booted");
-        app.command("list")
+        let _ = app
+            .command("list")
             .await
             .assert_successful()
             .assert_output_contains("route:list");
@@ -330,7 +332,8 @@ mod tests {
         builder.framework_providers.add(FailingProvider);
         let app = builder.create();
         for invocation in ["list", "serve --help"] {
-            app.command(invocation)
+            let _ = app
+                .command(invocation)
                 .await
                 .assert_exit_code(1)
                 .assert_error_output_contains("FailingProvider")

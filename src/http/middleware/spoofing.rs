@@ -46,43 +46,42 @@ impl Middleware for SpoofMethods {
 
 /// The method a `POST` asks for, if it's one that can be spoofed.
 async fn spoofed(request: &mut Request) -> Result<Option<Method>> {
-    let method = match request.header("x-http-method-override") {
-        Some(method) => method.to_owned(),
-        None => {
-            let content_type = request.header(header::CONTENT_TYPE).unwrap_or_default().to_owned();
+    let method = if let Some(method) = request.header("x-http-method-override") {
+        method.to_owned()
+    } else {
+        let content_type = request.header(header::CONTENT_TYPE).unwrap_or_default().to_owned();
 
-            // Peek for _method before files, leaving the multipart body for the route to read...
-            if request.media_type().eq_ignore_ascii_case("multipart/form-data") && !request.is_loaded() {
-                let (method, body) = upload::peek_method(request.take_body(), &content_type).await;
-                request.set_body(body);
-                return Ok(method
-                    .or_else(|| request.string("_method").map(str::to_owned))
-                    .and_then(|method| spoofable(&method)));
-            }
+        // Peek for _method before files, leaving the multipart body for the route to read...
+        if request.media_type().eq_ignore_ascii_case("multipart/form-data") && !request.is_loaded() {
+            let (method, body) = upload::peek_method(request.take_body(), &content_type).await;
+            request.set_body(body);
+            return Ok(method
+                .or_else(|| request.string("_method").map(str::to_owned))
+                .and_then(|method| spoofable(&method)));
+        }
 
-            // Only read form bodies for _method; the query string is already input...
-            let is_form = request
-                .media_type()
-                .eq_ignore_ascii_case("application/x-www-form-urlencoded");
+        // Only read form bodies for _method; the query string is already input...
+        let is_form = request
+            .media_type()
+            .eq_ignore_ascii_case("application/x-www-form-urlencoded");
 
-            // Leave bodies known to exceed the global limit for the route, which may allow more...
-            let limit = request
-                .extension::<BodyLimit>()
-                .copied()
-                .unwrap_or(BodyLimit::DEFAULT)
-                .max();
-            let length = request
-                .header(header::CONTENT_LENGTH)
-                .and_then(|length| length.parse::<usize>().ok());
-            let within_limit = !matches!((limit, length), (Some(limit), Some(length)) if length > limit);
+        // Leave bodies known to exceed the global limit for the route, which may allow more...
+        let limit = request
+            .extension::<BodyLimit>()
+            .copied()
+            .unwrap_or(BodyLimit::DEFAULT)
+            .max();
+        let length = request
+            .header(header::CONTENT_LENGTH)
+            .and_then(|length| length.parse::<usize>().ok());
+        let within_limit = !matches!((limit, length), (Some(limit), Some(length)) if length > limit);
 
-            if is_form && within_limit {
-                request.load_input().await?;
-            }
-            match request.string("_method") {
-                Some(method) => method.to_owned(),
-                None => return Ok(None),
-            }
+        if is_form && within_limit {
+            request.load_input().await?;
+        }
+        match request.string("_method") {
+            Some(method) => method.to_owned(),
+            None => return Ok(None),
         }
     };
 

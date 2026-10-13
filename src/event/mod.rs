@@ -759,7 +759,7 @@ mod tests {
                         let events = fake();
                         let error = dispatch_background(()).unwrap_err();
                         assert!(error.to_string().contains("Tokio runtime"));
-                        events.assert_nothing_dispatched();
+                        let _ = events.assert_nothing_dispatched();
                     })
                     .now_or_never()
                     .unwrap();
@@ -771,7 +771,7 @@ mod tests {
             app.begin_shutdown();
             let error = dispatch_background(()).unwrap_err();
             assert!(error.to_string().contains("shutting down"));
-            events.assert_nothing_dispatched();
+            let _ = events.assert_nothing_dispatched();
         })
         .await;
     }

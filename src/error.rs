@@ -148,12 +148,13 @@ impl Error {
 
     /// The HTTP status the error responds with: the status it was given,
     /// or else a `500`, unless the application maps its type to another.
+    #[must_use]
     pub fn status(&self) -> StatusCode {
         self.status.unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
     }
 
     /// The status the error was given, if any.
-    pub(crate) fn given_status(&self) -> Option<StatusCode> {
+    pub(crate) const fn given_status(&self) -> Option<StatusCode> {
         self.status
     }
 
@@ -164,6 +165,7 @@ impl Error {
 
     /// Whether this contains an [`HttpError`] from an abort helper.
     /// Reporting depends on the status: `abort(500)` is still a failure.
+    #[must_use]
     pub fn is_http(&self) -> bool {
         self.is::<HttpError>()
     }
@@ -171,12 +173,14 @@ impl Error {
     /// The error's diagnostic type name as it was converted: an error from
     /// anyhow is an `anyhow::Error`. As with [`std::any::type_name`], the exact
     /// spelling can change between Rust versions; use [`Self::is`] for identity.
-    pub fn type_name(&self) -> &'static str {
+    #[must_use]
+    pub const fn type_name(&self) -> &'static str {
         self.type_name
     }
 
     /// Whether the error is of the given type. Context added with anyhow
     /// doesn't hide it: an `io::Error` with context is still an `io::Error`.
+    #[must_use]
     pub fn is<E>(&self) -> bool
     where
         E: fmt::Display + fmt::Debug + Send + Sync + 'static,
@@ -185,6 +189,7 @@ impl Error {
     }
 
     /// The error as the given type, if it is one, as with [`is`](Self::is).
+    #[must_use]
     pub fn downcast_ref<E>(&self) -> Option<&E>
     where
         E: fmt::Display + fmt::Debug + Send + Sync + 'static,
@@ -215,7 +220,8 @@ impl Error {
     /// [`abort`] or [`Error::new`]. Unlike a [backtrace](Self::backtrace),
     /// it costs nothing to keep. A handler's panic has none, since its
     /// message says where it happened.
-    pub fn location(&self) -> Option<&'static Location<'static>> {
+    #[must_use]
+    pub const fn location(&self) -> Option<&'static Location<'static>> {
         self.location
     }
 
@@ -229,6 +235,7 @@ impl Error {
 
     /// Where the error was created, when backtraces are enabled with the
     /// `RUST_BACKTRACE` or `RUST_LIB_BACKTRACE` environment variables.
+    #[must_use]
     pub fn backtrace(&self) -> Option<&Backtrace> {
         let backtrace = self.inner.backtrace();
 
@@ -317,11 +324,13 @@ pub struct HttpError {
 
 impl HttpError {
     /// The status code.
-    pub fn status(&self) -> StatusCode {
+    #[must_use]
+    pub const fn status(&self) -> StatusCode {
         self.status
     }
 
     /// The custom message, if any.
+    #[must_use]
     pub fn message(&self) -> Option<&str> {
         self.message.as_deref()
     }
@@ -500,11 +509,17 @@ impl<T> OrAbort<T> for Option<T> {
     fn or_abort(self, status: impl IntoStatusCode) -> Result<T> {
         let status = status.into_status_code();
 
-        // Avoid `ok_or_else` so the error points to the caller rather than a closure...
-        match self {
-            Some(value) => Ok(value),
-            None => Err(http_error(status, None)),
-        }
+        // Keep the caller's location when the closure creates the error...
+        let location = Location::caller();
+        self.map_or_else(
+            || {
+                Err(Error {
+                    location: Some(location),
+                    ..http_error(status, None)
+                })
+            },
+            Ok,
+        )
     }
 }
 

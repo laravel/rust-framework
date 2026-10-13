@@ -136,15 +136,17 @@ fn unreadable(filter: &str, value: &str) -> Error {
 
 /// The timezone a filter was given with `tz=`, or UTC.
 fn zone(kwargs: &Kwargs) -> Result<TimeZone, Error> {
-    match kwargs.get::<Option<&str>>("tz")? {
-        Some(name) => TimeZone::get(name).map_err(|_| {
-            Error::new(
-                ErrorKind::InvalidOperation,
-                format!("`{name}` isn't a timezone, such as `UTC` or `America/Chicago`"),
-            )
-        }),
-        None => Ok(TimeZone::UTC),
-    }
+    kwargs.get::<Option<&str>>("tz")?.map_or_else(
+        || Ok(TimeZone::UTC),
+        |name| {
+            TimeZone::get(name).map_err(|_| {
+                Error::new(
+                    ErrorKind::InvalidOperation,
+                    format!("`{name}` isn't a timezone, such as `UTC` or `America/Chicago`"),
+                )
+            })
+        },
+    )
 }
 
 #[cfg(test)]

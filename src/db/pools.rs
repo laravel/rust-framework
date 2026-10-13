@@ -154,7 +154,7 @@ impl Group {
             .get_or_try_init(|| async {
                 let mut config = entry.config.clone();
                 if let Some(url) = endpoint.and_then(|endpoint| endpoint.url.as_ref()) {
-                    config.url = url.clone();
+                    config.url.clone_from(url);
                     config.native_options = None;
                 }
                 if !DB::accepts(&config.url) {
@@ -167,10 +167,10 @@ impl Group {
                     return Err(Error::msg(500, "Database max_connections must be greater than zero"));
                 }
 
-                let mut hosts: Vec<Option<&str>> = endpoint
-                    .filter(|endpoint| !endpoint.hosts.is_empty())
-                    .map(|endpoint| endpoint.hosts.iter().map(|host| Some(host.as_str())).collect())
-                    .unwrap_or_else(|| vec![None]);
+                let mut hosts: Vec<Option<&str>> = endpoint.filter(|endpoint| !endpoint.hosts.is_empty()).map_or_else(
+                    || vec![None],
+                    |endpoint| endpoint.hosts.iter().map(|host| Some(host.as_str())).collect(),
+                );
                 for last in (1..hosts.len()).rev() {
                     hosts.swap(last, random_index(last + 1)?);
                 }

@@ -140,6 +140,7 @@ impl Redirect {
     }
 
     /// The URL being redirected to.
+    #[must_use]
     pub fn target(&self) -> &str {
         &self.target
     }

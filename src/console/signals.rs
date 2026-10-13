@@ -42,8 +42,8 @@ pub enum Signal {
 
 impl Signal {
     #[cfg(unix)]
-    fn number(self) -> i32 {
-        use signal_hook::consts::signal::*;
+    const fn number(self) -> i32 {
+        use signal_hook::consts::signal::{SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGUSR1, SIGUSR2};
         match self {
             Self::Interrupt => SIGINT,
             Self::Terminate => SIGTERM,
@@ -55,10 +55,10 @@ impl Signal {
         }
     }
 
-    fn canonical(self) -> Self {
+    const fn canonical(self) -> Self {
         #[cfg(unix)]
         {
-            use signal_hook::consts::signal::*;
+            use signal_hook::consts::signal::{SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGUSR1, SIGUSR2};
             match self.number() {
                 SIGINT => Self::Interrupt,
                 SIGTERM => Self::Terminate,
@@ -141,7 +141,7 @@ struct Registration {
 
 /// Send registrations to the runner without retaining callbacks in the context.
 #[derive(Clone)]
-pub(crate) struct Callbacks {
+pub struct Callbacks {
     sender: mpsc::UnboundedSender<Registration>,
     captured: bool,
 }
@@ -187,7 +187,7 @@ impl Callbacks {
 type Received = io::Result<(Signal, Listener)>;
 
 #[derive(Clone, Debug, Default)]
-pub(crate) struct ScriptedSignals(Arc<Mutex<VecDeque<Signal>>>);
+pub struct ScriptedSignals(Arc<Mutex<VecDeque<Signal>>>);
 
 impl ScriptedSignals {
     pub(crate) fn expect(&self, signals: Vec<Signal>) {
@@ -212,7 +212,7 @@ impl ScriptedSignals {
     }
 }
 
-pub(crate) struct SignalScope {
+pub struct SignalScope {
     receiver: mpsc::UnboundedReceiver<Registration>,
     callbacks: Vec<Registration>,
     listening: HashSet<Signal>,
@@ -299,7 +299,7 @@ impl SignalScope {
 }
 
 /// A Tokio receiver whose lifetime also controls the untrapped signal fallback.
-pub(crate) struct Listener {
+pub struct Listener {
     signal: Signal,
     #[cfg(unix)]
     receiver: tokio::signal::unix::Signal,

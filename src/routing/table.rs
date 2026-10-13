@@ -27,7 +27,7 @@ use crate::http::middleware::{MiddlewareConfig, MiddlewareGroup};
 /// The middleware group a route file's routes belong to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum Group {
+pub enum Group {
     Web,
     Api,
 }
@@ -52,6 +52,7 @@ struct RouteIdentity {
 
 impl CurrentRoute {
     /// The path of the route's handler, such as `app::http::handlers::users::show`.
+    #[must_use]
     pub fn handler(&self) -> &str {
         &self.route.handler
     }
@@ -65,6 +66,7 @@ impl CurrentRoute {
     }
 
     /// The URI pattern, such as `/users/{user}`.
+    #[must_use]
     pub fn uri(&self) -> &str {
         &self.route.uri
     }
@@ -78,11 +80,13 @@ impl CurrentRoute {
     ///     request.current_route().and_then(|route| route.domain()).unwrap_or("any host").to_owned()
     /// }
     /// ```
+    #[must_use]
     pub fn domain(&self) -> Option<&str> {
         self.route.domain.as_deref()
     }
 
     /// A parameter value.
+    #[must_use]
     pub fn param(&self, name: &str) -> Option<&str> {
         self.params
             .iter()
@@ -91,6 +95,7 @@ impl CurrentRoute {
     }
 
     /// All parameters, in order.
+    #[must_use]
     pub fn params(&self) -> &[(String, String)] {
         &self.params
     }
@@ -131,12 +136,14 @@ impl RouteTable {
     }
 
     /// The number of routes.
-    pub fn len(&self) -> usize {
+    #[must_use]
+    pub const fn len(&self) -> usize {
         self.routes.len()
     }
 
     /// Whether there are no routes.
-    pub fn is_empty(&self) -> bool {
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
         self.routes.is_empty()
     }
 
@@ -236,10 +243,9 @@ impl RouteTable {
                  or make the others redirects with `route.redirect(..)`",
                         destinations
                             .iter()
-                            .map(|(uri, domain)| match domain {
-                                Some(domain) => format!("{domain}{uri}"),
-                                None => (*uri).clone(),
-                            })
+                            .map(|(uri, domain)| domain
+                                .as_ref()
+                                .map_or_else(|| (*uri).clone(), |domain| format!("{domain}{uri}")))
                             .collect::<Vec<_>>()
                             .join(", ")
                     ),
@@ -259,7 +265,7 @@ impl RouteTable {
 }
 
 #[derive(Debug)]
-pub(crate) struct Destination {
+pub struct Destination {
     pub(crate) root: String,
     pub(crate) path: String,
 }
@@ -282,7 +288,7 @@ impl Destination {
 /// # Errors
 ///
 /// Fails with the name of the first parameter without a value.
-pub(crate) fn fill(uri: &str, params: Params) -> std::result::Result<String, &str> {
+pub fn fill(uri: &str, params: Params) -> std::result::Result<String, &str> {
     let mut params = params;
     let mut path = String::new();
     let mut omitted = None;
@@ -335,7 +341,7 @@ pub(crate) fn fill(uri: &str, params: Params) -> std::result::Result<String, &st
 /// filled in where it names them:
 /// `/old/{id}` to `/new/{id}`. Destinations with a scheme are left as they
 /// are.
-pub(crate) fn redirect_destination(destination: &str, params: &[(String, String)]) -> String {
+pub fn redirect_destination(destination: &str, params: &[(String, String)]) -> String {
     if destination.contains("://") || !destination.contains('{') {
         return destination.to_owned();
     }
@@ -393,7 +399,7 @@ impl<'a> Segment<'a> {
 
 /// The routes of the application's route files.
 #[derive(Default)]
-pub(crate) struct RouteFiles {
+pub struct RouteFiles {
     pub(crate) routes: Vec<(Option<Group>, Route)>,
     /// Fallback routes, at `{prefix}/{fallback}`, in the order they were added.
     pub(crate) fallbacks: Vec<(Option<Group>, Route)>,
@@ -407,7 +413,7 @@ struct DomainRoutes {
 }
 
 /// Validate the routes and compile them into an Axum router.
-pub(crate) fn compile(
+pub fn compile(
     files: RouteFiles,
     middleware: &MiddlewareConfig,
     boundary: &ResponseBoundary,
@@ -717,7 +723,7 @@ fn validate(routes: &[(Option<Group>, Route)], domain: Option<&Domain>) -> std::
             let seen = methods_by_uri.entry(uri.clone()).or_default();
 
             if seen.is_empty()
-                && let Err(error) = matcher.insert(uri.clone(), ())
+                && let Err(error) = matcher.insert(uri, ())
             {
                 problems.push(format!(
                     "`{}` ({}) can't be registered: {error}",

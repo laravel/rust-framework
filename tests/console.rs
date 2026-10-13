@@ -102,7 +102,8 @@ async fn command_introspection_is_scoped_and_returns_detached_complete_metadata(
             commands.add::<InspectCommands>();
         })
         .create();
-    app.command("inspect:commands")
+    let _ = app
+        .command("inspect:commands")
         .await
         .assert_successful()
         .assert_output_contains("mail:send")
@@ -132,7 +133,7 @@ async fn concurrent_applications_have_separate_command_definitions() {
                     .find_subcommand("inspect:commands")
                     .is_some()
             );
-            first.command("inspect:commands").await.assert_successful();
+            let _ = first.command("inspect:commands").await.assert_successful();
         }),
         second.scope(async {
             tokio::task::yield_now().await;
@@ -141,7 +142,7 @@ async fn concurrent_applications_have_separate_command_definitions() {
                     .find_subcommand("inspect:commands")
                     .is_none()
             );
-            second.command("list").await.assert_successful();
+            let _ = second.command("list").await.assert_successful();
         }),
     );
 }
@@ -175,7 +176,7 @@ async fn http_handlers_can_inspect_their_applications_commands() {
 #[test]
 #[should_panic(expected = "laravel::console::commands()")]
 fn command_introspection_requires_application_context() {
-    laravel::console::commands();
+    let _ = laravel::console::commands();
 }
 
 async fn next_number() -> usize {
@@ -201,7 +202,7 @@ fn configure() -> laravel::foundation::ApplicationBuilder {
 
 #[tokio::test]
 async fn typed_input_and_injected_services_run_after_boot() {
-    configure()
+    let _ = configure()
         .with_config(|config, _| {
             config.app.name = "Marketing".to_owned();
         })
@@ -215,11 +216,13 @@ async fn typed_input_and_injected_services_run_after_boot() {
 #[tokio::test]
 async fn defaults_aliases_and_fresh_contexts_share_the_booted_application() {
     let app = configure().create();
-    app.command("email:send 1")
+    let _ = app
+        .command("email:send 1")
         .await
         .assert_successful()
         .assert_error_output_contains("1: user=1 queue=default");
-    app.command("mail:send 2")
+    let _ = app
+        .command("mail:send 2")
         .await
         .assert_successful()
         .assert_error_output_contains("2: user=2 queue=default");
@@ -239,7 +242,8 @@ async fn help_uses_descriptions_and_argument_docs_and_boots_without_resolving_ha
             commands.add::<SendEmails>();
         })
         .create();
-    app.command("mail:send --help")
+    let _ = app
+        .command("mail:send --help")
         .await
         .assert_successful()
         .assert_output_contains("Send marketing emails to a user")
@@ -263,7 +267,7 @@ async fn missing_services_are_errors_and_are_reported() {
         })
         .create();
     let result = app.command("mail:send 42").await;
-    result
+    let _ = result
         .assert_exit_code(1)
         .assert_error_output_contains("Mailer")
         .assert_error_output_contains("register it");
@@ -303,7 +307,7 @@ async fn boot_failures_prevent_execution_and_help() {
         "mail:send '",
     ] {
         let result = app.command(command).await;
-        result
+        let _ = result
             .assert_exit_code(1)
             .assert_error_output_contains("database unavailable");
         assert!(result.output().is_empty());
@@ -316,7 +320,7 @@ async fn builtins_and_custom_commands_share_help_and_listings() {
     let app = configure().create();
     for invocation in ["list", "help", "--help", "-h"] {
         let result = app.command(invocation).await;
-        result
+        let _ = result
             .assert_successful()
             .assert_output_contains("mail:send")
             .assert_output_contains("Send marketing emails to a user")
@@ -336,15 +340,16 @@ async fn builtins_and_custom_commands_share_help_and_listings() {
         "help",
     ] {
         let help = app.command_args(["help", name]).await;
-        help.assert_successful();
+        let _ = help.assert_successful();
         let direct = app.command_args([name, "--help"]).await;
-        direct.assert_successful();
+        let _ = direct.assert_successful();
         assert_eq!(
             help.output().split_whitespace().collect::<Vec<_>>(),
             direct.output().split_whitespace().collect::<Vec<_>>()
         );
     }
-    app.command("help missing")
+    let _ = app
+        .command("help missing")
         .await
         .assert_exit_code(2)
         .assert_error_output_contains("missing");
@@ -368,7 +373,7 @@ async fn builtin_arguments_are_typed_and_validated() {
         "unknown",
     ] {
         let result = app.command(command).await;
-        result.assert_exit_code(2);
+        let _ = result.assert_exit_code(2);
         assert!(result.output().is_empty(), "{command}");
         assert!(!result.error_output().is_empty(), "{command}");
     }
@@ -394,16 +399,17 @@ async fn routes_are_listed_and_filtered_through_the_command_client() {
         })
         .create();
     let result = app.command("route:list --json").await;
-    result.assert_successful();
+    let _ = result.assert_successful();
     let routes: Vec<serde_json::Value> = serde_json::from_str(result.output()).unwrap();
     assert_eq!(routes.len(), 2);
     let result = app.command("route:list --json --path=users --handler=users").await;
-    result.assert_successful();
+    let _ = result.assert_successful();
     let routes: Vec<serde_json::Value> = serde_json::from_str(result.output()).unwrap();
     assert_eq!(routes.len(), 1);
     assert_eq!(routes[0]["uri"], "/api/users");
     assert_eq!(routes[0]["methods"], serde_json::json!(["GET", "HEAD"]));
-    app.command("route:list -v --path=posts")
+    let _ = app
+        .command("route:list -v --path=posts")
         .await
         .assert_successful()
         .assert_output_contains("POST")
@@ -414,12 +420,14 @@ async fn routes_are_listed_and_filtered_through_the_command_client() {
         "route:list --verbose --path=posts",
         "route:list -vvv --path=posts",
     ] {
-        app.command(command)
+        let _ = app
+            .command(command)
             .await
             .assert_successful()
             .assert_output_contains("⇂");
     }
-    app.command("route:list --path=missing")
+    let _ = app
+        .command("route:list --path=missing")
         .await
         .assert_successful()
         .assert_output_contains("doesn't have any routes matching");
@@ -439,7 +447,7 @@ async fn keys_can_be_generated_with_captured_output() {
         // Invalid keys remain errors for encryption, not for unrelated commands.
         assert!(app.encrypter().is_err());
         let result = app.command("key:generate --show").await;
-        result.assert_successful();
+        let _ = result.assert_successful();
         assert!(result.error_output().is_empty());
         let mut config = app.config().app.clone();
         config.key = Some(result.output().trim().to_owned());
@@ -467,13 +475,14 @@ async fn application_commands_replace_builtins_in_dispatch_and_help() {
         })
         .create();
     for command in ["", "serve", "help serve", "serve --help"] {
-        app.command(command)
+        let _ = app
+            .command(command)
             .await
             .assert_successful()
             .assert_output_contains("Application serve replacement");
     }
     let result = app.command("list").await;
-    result
+    let _ = result
         .assert_successful()
         .assert_output_contains("Application serve replacement");
     assert_eq!(result.output().matches("Application serve replacement").count(), 1);
@@ -482,11 +491,13 @@ async fn application_commands_replace_builtins_in_dispatch_and_help() {
 #[tokio::test]
 async fn in_process_commands_do_not_install_server_signal_handlers() {
     let app = configure().create();
-    app.command("serve")
+    let _ = app
+        .command("serve")
         .await
         .assert_exit_code(1)
         .assert_error_output_contains("application's binary");
-    app.command("serve --help")
+    let _ = app
+        .command("serve --help")
         .await
         .assert_successful()
         .assert_output_contains("--port");
@@ -503,7 +514,7 @@ async fn invalid_arguments_and_unknown_commands_have_status_two() {
         "mail:send '",
     ] {
         let result = app.command(command).await;
-        result.assert_exit_code(2);
+        let _ = result.assert_exit_code(2);
         assert!(!result.error_output().is_empty());
         assert!(result.output().is_empty());
     }
@@ -541,7 +552,7 @@ impl ServiceProvider for MailProvider {
 
 #[tokio::test]
 async fn provider_commands_see_final_config_and_application_registration_runs_last() {
-    Application::configure()
+    let _ = Application::configure()
         .with_env(Env::default())
         .with_providers(|providers| {
             providers.add(MailProvider);
@@ -568,11 +579,12 @@ async fn provider_commands_see_final_config_and_application_registration_runs_la
             config.app.name = "Final configuration".to_owned();
         })
         .create();
-    app.command("mail:send")
+    let _ = app
+        .command("mail:send")
         .await
         .assert_successful()
         .assert_output_contains("Application replacement");
-    app.command("email:send 1").await.assert_exit_code(2);
+    let _ = app.command("email:send 1").await.assert_exit_code(2);
 }
 
 #[tokio::test]
@@ -594,10 +606,10 @@ async fn concurrent_commands_share_boot_and_have_separate_contexts() {
         app.command("mail:send 1").into_future(),
         app.command("mail:send 2").into_future()
     );
-    first
+    let _ = first
         .assert_successful()
         .assert_error_output_contains("user=1 queue=default from=factory@example.com");
-    second
+    let _ = second
         .assert_successful()
         .assert_error_output_contains("user=2 queue=default from=factory@example.com");
     assert_ne!(
@@ -659,10 +671,11 @@ async fn explicit_exit_statuses_and_foreign_errors_keep_streams_separate() {
         })
         .create();
     let result = app.command("outcome 7").await;
-    result.assert_exit_code(7).assert_failed();
+    let _ = result.assert_exit_code(7).assert_failed();
     assert_eq!(result.output(), "stdout\n");
     assert_eq!(result.error_output(), "stderr\n");
-    app.command("outcome 0 --fail")
+    let _ = app
+        .command("outcome 0 --fail")
         .await
         .assert_exit_code(1)
         .assert_error_output_contains("invalid utf-8");
@@ -696,8 +709,8 @@ async fn handlers_can_return_unit_or_a_status_without_console_arguments() {
             commands.add::<Status>().add::<Empty>();
         })
         .create();
-    app.command("status").await.assert_exit_code(9);
-    app.command("empty").await.assert_successful();
+    let _ = app.command("status").await.assert_exit_code(9);
+    let _ = app.command("empty").await.assert_successful();
 }
 
 #[derive(clap::Parser)]
@@ -726,7 +739,8 @@ async fn panics_become_reported_command_failures() {
             });
         })
         .create();
-    app.command("panic")
+    let _ = app
+        .command("panic")
         .await
         .assert_exit_code(1)
         .assert_error_output_contains("command panicked");
@@ -755,7 +769,8 @@ async fn command_strings_support_quoting_without_shell_expansion() {
             commands.add::<Echo>();
         })
         .create();
-    app.command("echo 'hello $HOME $(whoami)'")
+    let _ = app
+        .command("echo 'hello $HOME $(whoami)'")
         .await
         .assert_successful()
         .assert_output_contains("hello $HOME $(whoami)");
@@ -782,7 +797,7 @@ async fn exact_arguments_preserve_non_utf8_paths() {
         }
     }
 
-    Application::configure()
+    let _ = Application::configure()
         .with_env(Env::default())
         .with_commands(|commands, _| {
             commands.add::<Path>();
@@ -848,7 +863,7 @@ async fn scripted_prompts_drive_the_real_handler_without_terminal_output() {
         .expects_choice("Queue?", "high")
         .expects_confirmation("Send?", true)
         .await;
-    result
+    let _ = result
         .assert_successful()
         .assert_asked("Queue?")
         .assert_output_contains("Taylor Otwell")
@@ -867,7 +882,7 @@ async fn a_declined_confirmation_keeps_warnings_on_stderr() {
         .expects_choice("Queue?", "high")
         .expects_confirmation("Send?", false)
         .await;
-    result.assert_successful().assert_error_output_contains("Not sent.");
+    let _ = result.assert_successful().assert_error_output_contains("Not sent.");
     assert!(result.output().is_empty());
     assert_eq!(result.error_output(), "Not sent.\n");
 }
@@ -876,9 +891,10 @@ async fn a_declined_confirmation_keeps_warnings_on_stderr() {
 async fn noninteractive_prompts_use_explicit_defaults_or_fail_without_waiting() {
     let app = prompting_app();
     let result = app.command("setup --defaults").await;
-    result.assert_successful().assert_error_output_contains("Not sent.");
+    let _ = result.assert_successful().assert_error_output_contains("Not sent.");
     assert_eq!(result.questions(), ["Name?", "Queue?", "Send?"]);
-    app.command("setup")
+    let _ = app
+        .command("setup")
         .await
         .assert_exit_code(1)
         .assert_error_output_contains("Cannot ask \"Name?\"")
@@ -888,17 +904,20 @@ async fn noninteractive_prompts_use_explicit_defaults_or_fail_without_waiting() 
         "--no-interaction setup --defaults",
         "setup --defaults -n",
     ] {
-        app.command(command)
+        let _ = app
+            .command(command)
             .await
             .assert_successful()
             .assert_error_output_contains("Not sent.");
     }
-    app.command("setup --help")
+    let _ = app
+        .command("setup --help")
         .await
         .assert_successful()
         .assert_output_contains("--no-interaction");
     // The global option must also preserve implicit server arguments.
-    app.command("-n --port=invalid")
+    let _ = app
+        .command("-n --port=invalid")
         .await
         .assert_exit_code(2)
         .assert_error_output_contains("invalid digit");
@@ -907,7 +926,7 @@ async fn noninteractive_prompts_use_explicit_defaults_or_fail_without_waiting() 
 #[tokio::test]
 #[should_panic(expected = "Unexpected prompt")]
 async fn incorrect_prompt_expectations_fail_even_when_command_errors_are_expected() {
-    prompting_app()
+    let _ = prompting_app()
         .command("setup")
         .expects_confirmation("Name?", true)
         .await
@@ -917,7 +936,7 @@ async fn incorrect_prompt_expectations_fail_even_when_command_errors_are_expecte
 #[tokio::test]
 #[should_panic(expected = "Unexpected prompt")]
 async fn extra_questions_fail_after_expected_answers_are_used() {
-    prompting_app()
+    let _ = prompting_app()
         .command("setup")
         .expects_question("Name?", "Taylor")
         .await
@@ -927,7 +946,7 @@ async fn extra_questions_fail_after_expected_answers_are_used() {
 #[tokio::test]
 #[should_panic(expected = "did not ask these expected prompts")]
 async fn unused_prompt_expectations_fail_even_when_a_command_succeeds() {
-    prompting_app()
+    let _ = prompting_app()
         .command("list")
         .expects_question("Name?", "Taylor")
         .await
@@ -937,7 +956,7 @@ async fn unused_prompt_expectations_fail_even_when_a_command_succeeds() {
 #[tokio::test]
 #[should_panic(expected = "is not an option")]
 async fn a_scripted_choice_must_be_one_of_the_presented_options() {
-    prompting_app()
+    let _ = prompting_app()
         .command("setup")
         .expects_question("Name?", "Taylor")
         .expects_choice("Queue?", "missing")
@@ -971,11 +990,13 @@ async fn empty_choices_and_invalid_defaults_are_errors_in_every_mode() {
             commands.add::<InvalidChoice>();
         })
         .create();
-    app.command("invalid-choice")
+    let _ = app
+        .command("invalid-choice")
         .await
         .assert_exit_code(1)
         .assert_error_output_contains("is not an option");
-    app.command("invalid-choice --empty -n")
+    let _ = app
+        .command("invalid-choice --empty -n")
         .await
         .assert_exit_code(1)
         .assert_error_output_contains("at least one option");
@@ -1007,7 +1028,7 @@ async fn cancelled_prompts_exit_without_reporting_an_application_failure() {
         })
         .create();
     let result = app.command("cancel").await;
-    result.assert_exit_code(130);
+    let _ = result.assert_exit_code(130);
     assert!(result.output().is_empty());
     assert!(result.error_output().is_empty());
     assert_eq!(reports.load(Ordering::SeqCst), 0);

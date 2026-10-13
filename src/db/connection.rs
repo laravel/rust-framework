@@ -33,17 +33,20 @@ impl<DB: Backend> Connection<DB> {
     }
 
     /// The name this handle was registered under, or `on-demand` for an unregistered connection.
+    #[must_use]
     pub fn name(&self) -> &str {
         &self.entry.name
     }
 
     /// The native driver's name, without opening a physical connection.
-    pub fn driver_name(&self) -> &'static str {
+    #[must_use]
+    pub const fn driver_name(&self) -> &'static str {
         DB::NAME
     }
 
     /// This handle's immutable definition, including any runtime registration overrides.
     /// The URL/native options may contain credentials; do not serialize or log their contents.
+    #[must_use]
     pub fn configuration(&self) -> &crate::config::database::ConnectionConfig {
         &self.entry.config
     }
@@ -188,6 +191,7 @@ impl<DB: Backend> Connection<DB> {
     /// # Panics
     /// Panics outside application context. Use a query's `use_write_connection` outside a scope.
     #[track_caller]
+    #[must_use]
     pub fn use_write_connection_when_reading(&self, value: bool) -> &Self {
         let state = crate::context::Context::expect("db::Connection::use_write_connection_when_reading")
             .database_routing(self.entry.id);
@@ -197,13 +201,14 @@ impl<DB: Backend> Connection<DB> {
 
     /// Whether a write has marked this logical connection modified in the current scope.
     /// Returns `false` outside application context.
+    #[must_use]
     pub fn has_modified_records(&self) -> bool {
         self.entry
             .routing()
             .is_some_and(|state| state.modified.load(Ordering::Acquire))
     }
 
-    /// Set the current scope's modification state, for native SQLx writes or explicitly clearing sticky state.
+    /// Set the current scope's modification state, for native `SQLx` writes or explicitly clearing sticky state.
     ///
     /// # Panics
     /// Panics outside application context.
@@ -227,7 +232,7 @@ impl<DB: Backend> Connection<DB> {
     }
 
     /// Prepare raw SQL with positional bindings. Routing is chosen when the terminal method executes.
-    /// Dynamic SQL requires SQLx's `AssertSqlSafe` after auditing it for injection vulnerabilities.
+    /// Dynamic SQL requires `SQLx`'s `AssertSqlSafe` after auditing it for injection vulnerabilities.
     pub fn query(&self, sql: impl sqlx::SqlSafeStr) -> Query<'static, DB> {
         Query::new(Source::Connection(self.clone()), sql)
     }

@@ -179,6 +179,7 @@ pub trait Command: clap::Parser + Send + 'static {
 ///
 /// Panics outside the application, like other application context helpers.
 #[track_caller]
+#[must_use]
 pub fn commands() -> clap::Command {
     Context::expect("laravel::console::commands()").console_definition()
 }

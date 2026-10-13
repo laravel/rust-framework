@@ -6,7 +6,7 @@ use std::path::Path;
 
 /// The variables a `.env` file's contents set, in order, as dotenvy reads
 /// them: quotes, `export` prefixes and a leading byte order mark included.
-pub(crate) fn parse(contents: &str) -> Result<Vec<(String, String)>, dotenvy::Error> {
+pub fn parse(contents: &str) -> Result<Vec<(String, String)>, dotenvy::Error> {
     // dotenvy only skips the byte order mark when loading, not when iterating...
     let contents = contents.strip_prefix('\u{feff}').unwrap_or(contents);
 
@@ -15,25 +15,25 @@ pub(crate) fn parse(contents: &str) -> Result<Vec<(String, String)>, dotenvy::Er
 
 /// The value the contents give a variable: its first assignment, which is
 /// the one dotenvy loads.
-pub(crate) fn value<'a>(vars: &'a [(String, String)], key: &str) -> Option<&'a str> {
+pub fn value<'a>(vars: &'a [(String, String)], key: &str) -> Option<&'a str> {
     vars.iter()
         .find_map(|(name, value)| (name == key).then_some(value.as_str()))
 }
 
 /// Whether a line, on its own, assigns the variable.
-pub(crate) fn assigns(line: &str, key: &str) -> bool {
+pub fn assigns(line: &str, key: &str) -> bool {
     matches!(parse(line).as_deref(), Ok([(name, _)]) if name == key)
 }
 
 /// A `.env` file, read whole.
-pub(crate) struct DotEnv {
+pub struct DotEnv {
     pub(crate) contents: String,
     /// The variables it sets, in order.
     pub(crate) vars: Vec<(String, String)>,
 }
 
 /// Read a `.env` file whole, or `None` for a missing file, which is fine.
-pub(crate) fn read(path: &Path) -> Result<Option<DotEnv>, String> {
+pub fn read(path: &Path) -> Result<Option<DotEnv>, String> {
     let contents = match std::fs::read_to_string(path) {
         Ok(contents) => contents,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -51,7 +51,7 @@ pub(crate) fn read(path: &Path) -> Result<Option<DotEnv>, String> {
 /// It's dotenvy's `set_var`, which Rust 2024 marks `unsafe`: C code may read
 /// the environment unlocked from another thread. So it's only done while
 /// the process has one, from `Application::run`, before the runtime starts.
-pub(crate) fn export(contents: &str) {
+pub fn export(contents: &str) {
     let contents = contents.strip_prefix('\u{feff}').unwrap_or(contents);
     let _ = dotenvy::from_read(contents.as_bytes());
 }

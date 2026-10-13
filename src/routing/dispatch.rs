@@ -38,15 +38,14 @@ async fn dispatch(mut request: Request, routes: Arc<Vec<HostRoutes>>) -> Result<
     let mut generic = None;
     let mut selected = None;
     for routes in routes.iter() {
-        let params = match &routes.domain {
-            Some(domain) => match domain.captures(host) {
+        let params = if let Some(domain) = &routes.domain {
+            match domain.captures(host) {
                 Some(params) => params,
                 None => continue,
-            },
-            None => {
-                generic = Some(routes);
-                Vec::new()
             }
+        } else {
+            generic = Some(routes);
+            Vec::new()
         };
         if let Ok(matched) = routes.paths.at(request.uri().path()) {
             let methods = matched.value;
@@ -103,9 +102,10 @@ async fn dispatch(mut request: Request, routes: Arc<Vec<HostRoutes>>) -> Result<
         );
         return Ok(response);
     }
-    let (selected, params) = fallback
-        .map(|(_, selected, params)| (selected, params))
-        .unwrap_or_else(|| (generic.expect("a generic router is always compiled"), Vec::new()));
+    let (selected, params) = fallback.map_or_else(
+        || (generic.expect("a generic router is always compiled"), Vec::new()),
+        |(_, selected, params)| (selected, params),
+    );
     request.extensions_mut().insert(DomainParams(params));
     selected.router.clone().oneshot(request).await
 }

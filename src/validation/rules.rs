@@ -346,7 +346,8 @@ impl Rule {
     /// }
     /// let rule = Rule::uuid(7);
     /// ```
-    pub fn uuid(version: u8) -> Self {
+    #[must_use]
+    pub const fn uuid(version: u8) -> Self {
         Self::UuidVersion(version)
     }
 
@@ -599,7 +600,8 @@ impl Rule {
     /// }
     /// let rules = Rules::new().field("price", [Rule::decimal(2)]);
     /// ```
-    pub fn decimal(places: usize) -> Self {
+    #[must_use]
+    pub const fn decimal(places: usize) -> Self {
         Self::Decimal(places)
     }
 
@@ -611,7 +613,8 @@ impl Rule {
     /// use laravel::validation::{Rule, Rules};
     /// let rules = Rules::new().field("measurement", [Rule::decimal_between(2, 4)]);
     /// ```
-    pub fn decimal_between(min: usize, max: usize) -> Self {
+    #[must_use]
+    pub const fn decimal_between(min: usize, max: usize) -> Self {
         Self::DecimalBetween(min, max)
     }
 
@@ -908,12 +911,10 @@ impl ValidationRule for Rule {
         let failure = match self {
             Self::Bail => None,
             Self::String => (!field.value.is_some_and(Value::is_string)).then(|| Message::new("string")),
-            Self::MaxLength(max) => match field.value.and_then(Value::as_str) {
-                Some(text) => {
-                    (text.chars().count() > *max).then(|| Message::new("max_length").with("max", max.to_string()))
-                }
-                None => Some(Message::new("string")),
-            },
+            Self::MaxLength(max) => field.value.and_then(Value::as_str).map_or_else(
+                || Some(Message::new("string")),
+                |text| (text.chars().count() > *max).then(|| Message::new("max_length").with("max", max.to_string())),
+            ),
             Self::MinValue(_)
             | Self::MaxValue(_)
             | Self::Between { .. }
@@ -933,14 +934,14 @@ impl ValidationRule for Rule {
             | Self::AfterOrEqual(_)
             | Self::Before(_)
             | Self::BeforeOrEqual(_) => self.date_failure(field),
-            Self::MinItems(min) => match collection_len(field.value) {
-                Some(len) => (len < *min).then(|| Message::new("min_items").with("min", min.to_string())),
-                None => Some(Message::new("array")),
-            },
-            Self::MaxItems(max) => match collection_len(field.value) {
-                Some(len) => (len > *max).then(|| Message::new("max_items").with("max", max.to_string())),
-                None => Some(Message::new("array")),
-            },
+            Self::MinItems(min) => collection_len(field.value).map_or_else(
+                || Some(Message::new("array")),
+                |len| (len < *min).then(|| Message::new("min_items").with("min", min.to_string())),
+            ),
+            Self::MaxItems(max) => collection_len(field.value).map_or_else(
+                || Some(Message::new("array")),
+                |len| (len > *max).then(|| Message::new("max_items").with("max", max.to_string())),
+            ),
             Self::List => (!match field.value {
                 Some(Value::Array(_)) => true,
                 Some(Value::Object(items)) => items.keys().enumerate().all(|(index, key)| *key == index.to_string()),
@@ -955,7 +956,7 @@ impl ValidationRule for Rule {
                         submitted
                             .iter()
                             .filter(|key| !keys.iter().any(|allowed| allowed == key.as_ref()))
-                            .map(|key| key.as_ref())
+                            .map(AsRef::as_ref)
                             .collect()
                     })
                     .unwrap_or_default();
@@ -998,16 +999,16 @@ impl ValidationRule for Rule {
                             .join(", "),
                     )
                 }),
-            Self::Distinct => match collection(field.value) {
-                Some(items) => {
+            Self::Distinct => collection(field.value).map_or_else(
+                || Some(Message::new("array")),
+                |items| {
                     let mut seen = HashSet::with_capacity(items.len());
                     items
                         .into_iter()
                         .any(|value| !seen.insert(JsonKey(value)))
                         .then(|| Message::new("distinct"))
-                }
-                None => Some(Message::new("array")),
-            },
+                },
+            ),
             Self::Confirmed => {
                 let confirmation = crate::http::input::get(field.input, &format!("{}_confirmation", field.name))
                     .unwrap_or(&Value::Null);

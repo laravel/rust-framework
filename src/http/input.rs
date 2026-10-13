@@ -11,7 +11,7 @@ type Transform = Arc<dyn Fn(&mut Map<String, Value>) + Send + Sync>;
 /// in the order they were asked for. Kept in the request's extensions, so
 /// they follow it through the middleware stack.
 #[derive(Clone, Default)]
-pub(crate) struct Transforms(Vec<Transform>);
+pub struct Transforms(Vec<Transform>);
 
 impl Transforms {
     /// The transforms a request has, if any.
@@ -38,7 +38,7 @@ impl fmt::Debug for Transforms {
 
 /// Call `visit` with every string in the input, and its dot-notation path,
 /// such as `user.name` or `tags.0`.
-pub(crate) fn each_string(input: &mut Map<String, Value>, visit: &impl Fn(&str, &mut Value)) {
+pub fn each_string(input: &mut Map<String, Value>, visit: &impl Fn(&str, &mut Value)) {
     for (key, value) in input.iter_mut() {
         walk(value, key, visit);
     }
@@ -63,14 +63,14 @@ fn walk(value: &mut Value, path: &str, visit: &impl Fn(&str, &mut Value)) {
 
 /// Parse an `application/x-www-form-urlencoded` string, supporting the
 /// bracket syntax of HTML forms: `tags[]=a&tags[]=b` and `user[name]=Taylor`.
-pub(crate) fn parse_form(query: &str) -> Map<String, Value> {
+pub fn parse_form(query: &str) -> Map<String, Value> {
     let pairs: Vec<(String, String)> = serde_urlencoded::from_str(query).unwrap_or_default();
     parse_pairs(pairs)
 }
 
 /// Input from a form's fields, by name: `user[name]` nests, and `tags[]`
 /// is a list.
-pub(crate) fn parse_pairs(pairs: impl IntoIterator<Item = (String, String)>) -> Map<String, Value> {
+pub fn parse_pairs(pairs: impl IntoIterator<Item = (String, String)>) -> Map<String, Value> {
     let mut input = Value::Object(Map::new());
 
     for (key, value) in pairs {
@@ -93,7 +93,7 @@ const MAX_NESTING: usize = 64;
 /// `user[address][city]` becomes `["user", "address", "city"]`, `tags[]`
 /// becomes `["tags", ""]`. Keys nested deeper than [`MAX_NESTING`] are
 /// `None`, and dropped.
-pub(crate) fn key_segments(key: &str) -> Option<Vec<String>> {
+pub fn key_segments(key: &str) -> Option<Vec<String>> {
     let Some(bracket) = key.find('[') else {
         return Some(vec![key.to_owned()]);
     };
@@ -151,7 +151,7 @@ fn insert(target: &mut Value, segment: String, mut rest: impl Iterator<Item = St
 }
 
 /// Look up a dot-notation path (`user.name`, `items.0.id`) in the input.
-pub(crate) fn get<'a>(input: &'a Map<String, Value>, path: &str) -> Option<&'a Value> {
+pub fn get<'a>(input: &'a Map<String, Value>, path: &str) -> Option<&'a Value> {
     let mut segments = path.split('.');
     let mut value = input.get(segments.next()?)?;
 

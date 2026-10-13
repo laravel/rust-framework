@@ -25,17 +25,20 @@ pub struct Embedded {
 
 impl Embedded {
     #[doc(hidden)]
+    #[must_use]
     pub const fn __new(directory: &'static str, files: &'static [(&'static str, &'static [u8])]) -> Self {
         Self { directory, files }
     }
 
     /// The directory the files were embedded from, on the machine that
     /// built the binary.
+    #[must_use]
     pub fn directory(&self) -> &Path {
         Path::new(self.directory)
     }
 
     /// An embedded file, by its path in the directory, such as `css/app.css`.
+    #[must_use]
     pub fn get(&self, path: &str) -> Option<&'static [u8]> {
         self.files
             .binary_search_by(|(name, _)| (*name).cmp(path))

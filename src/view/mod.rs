@@ -95,6 +95,7 @@ pub fn view(name: impl Into<String>, data: impl IntoViewData) -> View {
 /// # Panics
 ///
 /// Panics outside of the application.
+#[must_use]
 #[track_caller]
 pub fn exists(name: &str) -> bool {
     Context::expect("laravel::view::exists()")
@@ -187,12 +188,14 @@ impl View {
     }
 
     /// The view's name.
+    #[must_use]
     pub fn name(&self) -> &str {
         &self.name
     }
 
     /// The view's own data, without what's shared with every view.
-    pub fn data(&self) -> &ViewData {
+    #[must_use]
+    pub const fn data(&self) -> &ViewData {
         &self.data
     }
 
@@ -293,6 +296,7 @@ pub struct ViewData {
 
 impl ViewData {
     /// No data.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -316,6 +320,7 @@ impl ViewData {
     }
 
     /// A value, by its name.
+    #[must_use]
     pub fn get(&self, name: &str) -> Option<&Value> {
         self.values.get(name)
     }
@@ -326,16 +331,16 @@ impl ViewData {
     }
 
     /// Whether there's no data.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.values.is_empty()
     }
 
     /// The values, or why they can't be rendered.
     pub(crate) fn values(&self) -> Result<&Map<String, Value>> {
-        match &self.error {
-            Some(error) => Err(Error::msg(500, &**error)),
-            None => Ok(&self.values),
-        }
+        self.error
+            .as_ref()
+            .map_or_else(|| Ok(&self.values), |error| Err(Error::msg(500, &**error)))
     }
 }
 
@@ -343,10 +348,10 @@ impl ViewData {
 /// value that couldn't be serialized fails the serialization.
 impl Serialize for ViewData {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-        match &self.error {
-            Some(error) => Err(serde::ser::Error::custom(error)),
-            None => self.values.serialize(serializer),
-        }
+        self.error.as_ref().map_or_else(
+            || self.values.serialize(serializer),
+            |error| Err(serde::ser::Error::custom(error)),
+        )
     }
 }
 
@@ -429,6 +434,7 @@ pub use crate::__view_data as data;
 #[doc(hidden)]
 pub mod __private {
     /// A name from an identifier, without the `r#` of a raw one.
+    #[must_use]
     pub fn name(identifier: &str) -> &str {
         identifier.strip_prefix("r#").unwrap_or(identifier)
     }
@@ -528,7 +534,7 @@ pub(crate) fn assets(config: &Config) -> ::vite::Vite {
 /// own with [`Html::raw`].
 ///
 /// In a view's data, it's a string, so a template escapes it unless it's
-/// marked safe, as with MiniJinja's `|safe`.
+/// marked safe, as with `MiniJinja`'s `|safe`.
 #[must_use = "rendered markup does nothing unless it's sent or used"]
 #[derive(Clone, Default, PartialEq, Eq, Hash, Serialize)]
 #[serde(transparent)]
@@ -542,11 +548,13 @@ impl Html {
     }
 
     /// The markup.
+    #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
 
     /// The markup, as a `String`.
+    #[must_use]
     pub fn into_string(self) -> String {
         self.0
     }

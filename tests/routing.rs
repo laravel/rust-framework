@@ -445,12 +445,13 @@ async fn route_listing_includes_domains_and_logical_optional_patterns() {
     })
     .create();
     let result = app.command("route:list --json").await;
-    result.assert_successful();
+    let _ = result.assert_successful();
     let routes: serde_json::Value = serde_json::from_str(result.output()).unwrap();
     assert_eq!(routes.as_array().unwrap().len(), 1);
     assert_eq!(routes[0]["domain"], "{account}.example.com");
     assert_eq!(routes[0]["uri"], "/posts/{page?}");
-    app.command("route:list")
+    let _ = app
+        .command("route:list")
         .await
         .assert_successful()
         .assert_output_contains("{account}.example.com");

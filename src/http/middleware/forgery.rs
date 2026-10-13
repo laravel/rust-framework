@@ -36,6 +36,7 @@ pub struct PreventRequestForgery {
 
 impl PreventRequestForgery {
     /// The default protection.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -54,14 +55,14 @@ impl PreventRequestForgery {
     /// Only check the origin, without the CSRF token fallback. Browsers only
     /// send `Sec-Fetch-Site` over HTTPS.
     #[must_use]
-    pub fn origin_only(mut self) -> Self {
+    pub const fn origin_only(mut self) -> Self {
         self.origin_only = true;
         self
     }
 
     /// Also allow requests from the same site, such as other subdomains.
     #[must_use]
-    pub fn allow_same_site(mut self) -> Self {
+    pub const fn allow_same_site(mut self) -> Self {
         self.allow_same_site = true;
         self
     }

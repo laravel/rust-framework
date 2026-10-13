@@ -5,7 +5,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// Each store's remembered values in one context, by prefixed key. A remembered `None` is a miss.
 #[derive(Debug, Default)]
-pub(crate) struct Memos(Mutex<HashMap<u64, HashMap<String, Option<String>>>>);
+pub struct Memos(Mutex<HashMap<u64, HashMap<String, Option<String>>>>);
 
 impl Memos {
     fn stores(&self) -> MutexGuard<'_, HashMap<u64, HashMap<String, Option<String>>>> {

@@ -31,12 +31,12 @@ const HELPERS: &[&str] = &[
     "old",
 ];
 
-pub(crate) type Configure = Arc<dyn Fn(&mut Environment<'static>) + Send + Sync>;
+pub type Configure = Arc<dyn Fn(&mut Environment<'static>) + Send + Sync>;
 
 /// The application's and its packages' configuration of the engine, from
 /// [`ViewConfig::minijinja`](super::ViewConfig::minijinja).
 #[derive(Clone, Default)]
-pub(crate) struct Configures(pub(crate) Arc<[Configure]>);
+pub struct Configures(pub(crate) Arc<[Configure]>);
 
 impl fmt::Debug for Configures {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -44,7 +44,7 @@ impl fmt::Debug for Configures {
     }
 }
 
-/// Renders views in Jinja's syntax with MiniJinja: Laravel Omega's default engine,
+/// Renders views in Jinja's syntax with `MiniJinja`: Laravel Omega's default engine,
 /// for `.html` files.
 ///
 /// Templates find each other with view names, as in
@@ -84,6 +84,7 @@ struct Prepared {
 
 impl MiniJinja {
     /// The engine, with Laravel Omega's helpers.
+    #[must_use]
     pub fn new() -> Self {
         Self {
             configure: Vec::new(),
@@ -235,8 +236,10 @@ impl MiniJinja {
             Context::current()
                 .and_then(|context| context.session())
                 .and_then(|session| crate::http::request::old(&session, name))
-                .map(|value| json_value(&value))
-                .unwrap_or_else(|| default.unwrap_or_else(|| Value::from(())))
+                .map_or_else(
+                    || default.unwrap_or_else(|| Value::from(())),
+                    |value| json_value(&value),
+                )
         });
 
         // ViewConfig callbacks run after the engine's callbacks and have the last word...
@@ -320,17 +323,20 @@ fn json_value(value: &serde_json::Value) -> Value {
         serde_json::Value::Array(values) => values.iter().map(json_value).collect(),
         serde_json::Value::Object(map) => json_map(map),
         // Convert numbers directly instead of exposing their private serialization representation...
-        serde_json::Value::Number(number) => {
-            if let Some(value) = number.as_i64() {
-                Value::from(value)
-            } else if let Some(value) = number.as_u64() {
-                Value::from(value)
-            } else if let Some(value) = number.as_f64().filter(|value| value.is_finite()) {
-                Value::from(value)
-            } else {
-                Value::from(number.to_string())
-            }
-        }
+        serde_json::Value::Number(number) => number.as_i64().map_or_else(
+            || {
+                number.as_u64().map_or_else(
+                    || {
+                        number
+                            .as_f64()
+                            .filter(|value| value.is_finite())
+                            .map_or_else(|| Value::from(number.to_string()), Value::from)
+                    },
+                    Value::from,
+                )
+            },
+            Value::from,
+        ),
     }
 }
 
@@ -375,7 +381,7 @@ fn escape_filter(value: &Value) -> Result<Value, minijinja::Error> {
     Ok(Value::from_safe_string(escaped))
 }
 
-/// A MiniJinja error, at the file and line of the template it's in.
+/// A `MiniJinja` error, at the file and line of the template it's in.
 ///
 /// Calling a helper that view data hides fails as calling a string does,
 /// which doesn't say why: then the message names the data.
@@ -412,7 +418,7 @@ fn template_error(error: &minijinja::Error, template: &Template<'_>, hidden: &[&
     located.into()
 }
 
-/// An error of one of Laravel Omega's helpers, for MiniJinja to report with the
+/// An error of one of Laravel Omega's helpers, for `MiniJinja` to report with the
 /// template's name and line.
 fn helper_error(error: &crate::Error) -> minijinja::Error {
     minijinja::Error::new(ErrorKind::InvalidOperation, error.to_string())

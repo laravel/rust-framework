@@ -170,10 +170,7 @@ impl Rule {
                 && (min..=max.unwrap_or(min)).contains(&fraction.len())
         });
         (!valid).then(|| {
-            let places = match max {
-                None => min.to_string(),
-                Some(max) => format!("{min}-{max}"),
-            };
+            let places = max.map_or_else(|| min.to_string(), |max| format!("{min}-{max}"));
             Message::new("decimal").with("decimal", places)
         })
     }

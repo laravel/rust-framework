@@ -179,13 +179,15 @@ pub struct StoreDefinition {
 
 impl StoreDefinition {
     /// The store's name, as configured.
+    #[must_use]
     pub fn name(&self) -> &str {
         &self.name
     }
 
     /// The store's configuration, such as a built-in driver's settings when its factory
     /// was replaced.
-    pub fn config(&self) -> &StoreConfig {
+    #[must_use]
+    pub const fn config(&self) -> &StoreConfig {
         &self.config
     }
 

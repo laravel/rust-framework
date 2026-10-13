@@ -81,17 +81,17 @@ async fn one_server_elects_one_invocation_per_minute_and_keeps_claims_after_fail
         .create();
     at(&first, "2026-10-05T12:00:03Z");
     at(&second, "2026-10-05T12:00:47Z");
-    first.command("schedule:run").await.assert_exit_code(1);
-    second.command("schedule:run").await.assert_successful();
-    first.command("schedule:run").await.assert_successful();
+    let _ = first.command("schedule:run").await.assert_exit_code(1);
+    let _ = second.command("schedule:run").await.assert_successful();
+    let _ = first.command("schedule:run").await.assert_successful();
     assert_eq!(records(&first).await, ["first"]);
     assert_eq!(records(&second).await, ["skipped"]);
 
     at(&second, "2026-10-05T12:01:00Z");
-    second.command("schedule:run").await.assert_successful();
+    let _ = second.command("schedule:run").await.assert_successful();
     assert_eq!(records(&second).await, ["skipped", "second"]);
     let listing = second.command("schedule:list --json").await;
-    listing.assert_successful();
+    let _ = listing.assert_successful();
     let listing: serde_json::Value = serde_json::from_str(listing.output()).unwrap();
     assert_eq!(listing[0]["on_one_server"], true);
     assert_eq!(listing[0]["has_mutex"], false);
@@ -118,13 +118,13 @@ async fn one_server_concurrent_invocations_keep_all_repeats_on_the_winner() {
         at(app, "2026-10-05T12:00:57.250Z");
     }
     futures_util::future::join_all(apps.iter().map(|app| async {
-        app.command("schedule:run").await.assert_successful();
+        let _ = app.command("schedule:run").await.assert_successful();
     }))
     .await;
     let mut counts = Vec::new();
     for app in &apps {
         counts.push(records(app).await.len());
-        app.command("schedule:run").await.assert_successful();
+        let _ = app.command("schedule:run").await.assert_successful();
         assert_eq!(records(app).await.len(), *counts.last().unwrap());
     }
     counts.sort();
@@ -153,8 +153,8 @@ async fn one_server_filters_do_not_claim_a_minute_and_cache_failures_fail_closed
         .create();
     at(&skipped, "2026-10-05T12:00:00Z");
     at(&winner, "2026-10-05T12:00:00Z");
-    skipped.command("schedule:run").await.assert_successful();
-    winner.command("schedule:run").await.assert_successful();
+    let _ = skipped.command("schedule:run").await.assert_successful();
+    let _ = winner.command("schedule:run").await.assert_successful();
     assert_eq!(records(&winner).await, ["winner"]);
 
     let failed = configure()
@@ -173,8 +173,8 @@ async fn one_server_filters_do_not_claim_a_minute_and_cache_failures_fail_closed
         })
         .create();
     at(&failed, "2026-10-05T12:00:00Z");
-    failed.command("schedule:list --json").await.assert_successful();
-    failed.command("schedule:run").await.assert_exit_code(1);
+    let _ = failed.command("schedule:list --json").await.assert_successful();
+    let _ = failed.command("schedule:run").await.assert_exit_code(1);
     let mut log = records(&failed).await;
     log.sort();
     assert_eq!(log, ["failed", "unprotected"]);
@@ -256,8 +256,8 @@ async fn one_server_uses_shared_database_locks_and_distinguishes_process_definit
         at(app, "2026-10-05T12:00:00Z");
     }
     let (first, second) = tokio::join!(apps[0].command("schedule:run"), apps[1].command("schedule:run"));
-    first.assert_successful();
-    second.assert_successful();
+    let _ = first.assert_successful();
+    let _ = second.assert_successful();
     let mut log = records(&apps[0]).await;
     log.extend(records(&apps[1]).await);
     log.sort();
@@ -266,8 +266,8 @@ async fn one_server_uses_shared_database_locks_and_distinguishes_process_definit
     connection.query("DROP TABLE cache_locks").statement().await?;
     for app in &apps {
         at(app, "2026-10-05T13:00:00Z");
-        app.command("schedule:list --json").await.assert_successful();
-        app.command("schedule:run").await.assert_exit_code(1);
+        let _ = app.command("schedule:list --json").await.assert_successful();
+        let _ = app.command("schedule:run").await.assert_exit_code(1);
     }
     let mut after = records(&apps[0]).await;
     after.extend(records(&apps[1]).await);
@@ -312,7 +312,7 @@ async fn provider_and_application_tasks_use_final_config_and_execute_in_registra
                 .name("application");
         })
         .create();
-    app.command("schedule:run").await.assert_successful();
+    let _ = app.command("schedule:run").await.assert_successful();
     assert_eq!(records(&app).await, ["package:Configured", "application"]);
 }
 
@@ -332,11 +332,12 @@ async fn minute_matching_ignores_seconds_and_neither_replays_nor_deduplicates() 
         })
         .create();
     at(&app, "2026-10-05T09:05:47Z");
-    app.command("schedule:run").await.assert_successful();
-    app.command("schedule:run").await.assert_successful();
+    let _ = app.command("schedule:run").await.assert_successful();
+    let _ = app.command("schedule:run").await.assert_successful();
     assert_eq!(count.load(Ordering::SeqCst), 2);
     at(&app, "2026-10-05T09:11:00Z");
-    app.command("schedule:run")
+    let _ = app
+        .command("schedule:run")
         .await
         .assert_successful()
         .assert_error_output_contains("No scheduled tasks");
@@ -363,7 +364,7 @@ async fn restricted_day_fields_use_union_even_with_wildcard_steps() {
         ("2026-10-07T12:01:00Z", 3),
     ] {
         at(&app, time);
-        app.command("schedule:run").await.assert_successful();
+        let _ = app.command("schedule:run").await.assert_successful();
         assert_eq!(records(&app).await.len(), expected, "{time}");
     }
     at(&app, "2026-10-06T12:00:00Z");
@@ -405,7 +406,7 @@ async fn tasks_have_fresh_contexts_and_once_memos() {
                 .name("second");
         })
         .create();
-    tokio::time::timeout(std::time::Duration::from_secs(2), app.command("schedule:run"))
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), app.command("schedule:run"))
         .await
         .expect("both concurrent tasks must reach the barrier")
         .assert_successful();
@@ -442,7 +443,7 @@ async fn due_selection_is_frozen_even_if_a_task_crosses_the_minute_boundary() {
         .create();
     *app.resolve::<Advance>().await.0.lock().unwrap() = Some(app.clone());
     at(&app, "2026-10-05T09:00:00Z");
-    app.command("schedule:run").await.assert_successful();
+    let _ = app.command("schedule:run").await.assert_successful();
     assert_eq!(records(&app).await, ["snapshot"]);
 }
 
@@ -488,7 +489,7 @@ async fn filters_use_utc_inclusive_overnight_windows_and_injected_services() {
         ("2026-10-06T04:00:01Z", "day"),
     ] {
         at(&app, time);
-        app.command("schedule:run").await.assert_successful();
+        let _ = app.command("schedule:run").await.assert_successful();
         assert_eq!(records(&app).await.last().unwrap(), expected);
     }
     assert_eq!(records(&app).await, ["day", "night", "night", "day"]);
@@ -543,7 +544,8 @@ async fn failures_and_panics_do_not_stop_later_tasks_or_completion_hooks() {
                 .name("last");
         })
         .create();
-    app.command("schedule:run")
+    let _ = app
+        .command("schedule:run")
         .await
         .assert_exit_code(1)
         .assert_error_output_contains("callback panic")
@@ -608,7 +610,7 @@ async fn lifecycle_events_observe_execution_and_listener_failures_do_not_prevent
             );
         })
         .create();
-    app.command("schedule:run").await.assert_exit_code(1);
+    let _ = app.command("schedule:run").await.assert_exit_code(1);
     assert_eq!(
         records(&app).await,
         [
@@ -665,7 +667,7 @@ async fn application_commands_preserve_exact_arguments_and_write_or_append_outpu
         })
         .create();
     for _ in 0..2 {
-        app.command("schedule:run").await.assert_successful();
+        let _ = app.command("schedule:run").await.assert_successful();
         assert_eq!(
             std::fs::read_to_string(directory.path().join("greetings.txt")).unwrap(),
             "Hello, Taylor; $HOME!\nHello, -Jess!\n"
@@ -703,7 +705,8 @@ async fn external_processes_use_base_path_merge_output_and_report_nonzero_exit_c
             });
         })
         .create();
-    app.command("schedule:run")
+    let _ = app
+        .command("schedule:run")
         .await
         .assert_exit_code(1)
         .assert_error_output_contains("status 7");
@@ -743,7 +746,7 @@ async fn definitions_and_listings_stay_in_utc_across_local_dst_transitions() {
         "2026-03-08T07:30:00Z",
     ] {
         at(&app, time);
-        app.command("schedule:run").await.assert_successful();
+        let _ = app.command("schedule:run").await.assert_successful();
     }
     assert_eq!(records(&app).await, ["fall", "spring"]);
     at(&app, "2026-11-01T05:31:00Z");
@@ -769,19 +772,19 @@ async fn listing_respects_composed_frequencies_leap_days_and_empty_schedules() {
         .create();
     at(&app, "2027-02-01T00:00:00Z");
     let listing = app.command("schedule:list --json").await;
-    listing.assert_successful();
+    let _ = listing.assert_successful();
     let listing: serde_json::Value = serde_json::from_str(listing.output()).unwrap();
     assert_eq!(listing[0]["expression"], "17 13 * * 1");
     assert_eq!(listing[0]["next_due_date"], "2027-02-01 13:17:00 +00:00");
     assert_eq!(listing[1]["next_due_date"], "2027-02-28 15:00:00 +00:00");
     assert_eq!(listing[2]["next_due_date"], "2028-02-29 09:00:00 +00:00");
     let empty = configure().create();
-    empty
+    let _ = empty
         .command("schedule:list --json")
         .await
         .assert_successful()
         .assert_output_contains("[]");
-    empty
+    let _ = empty
         .command("schedule:list")
         .await
         .assert_successful()
@@ -816,7 +819,7 @@ async fn json_listing_matches_classic_fixtures_without_evaluating_tasks_or_filte
             .create();
         at(&app, fixture["now"].as_str().unwrap());
         let listing = app.command("schedule:list --json").await;
-        listing.assert_successful();
+        let _ = listing.assert_successful();
         let listing: serde_json::Value = serde_json::from_str(listing.output()).unwrap();
         assert_eq!(
             listing, fixture["rows"],
@@ -841,7 +844,7 @@ async fn json_listing_preserves_command_arguments_and_nullable_descriptions() {
         })
         .create();
     let listing = app.command("schedule:list --json").await;
-    listing.assert_successful();
+    let _ = listing.assert_successful();
     let rows: serde_json::Value = serde_json::from_str(listing.output()).unwrap();
     assert_eq!(rows[0]["command"], "app greet 'O'\\''Neil'");
     assert_eq!(rows[0]["description"], serde_json::Value::Null);
@@ -856,7 +859,7 @@ async fn json_listing_preserves_command_arguments_and_nullable_descriptions() {
             schedule.call(|| async {}).name("impossible").cron("0 0 31 2 *");
         })
         .create();
-    impossible.command("schedule:list --json").await.assert_exit_code(1);
+    let _ = impossible.command("schedule:list --json").await.assert_exit_code(1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -881,7 +884,7 @@ async fn sub_minute_tasks_start_immediately_repeat_in_order_and_reset_each_invoc
         })
         .create();
     at(&app, "2026-10-05T12:00:43.250Z");
-    app.command("schedule:run").await.assert_successful();
+    let _ = app.command("schedule:run").await.assert_successful();
     assert_eq!(
         records(&app).await,
         ["five:0", "ten:0", "minute", "five:5", "five:10", "ten:10", "five:15"]
@@ -890,13 +893,13 @@ async fn sub_minute_tasks_start_immediately_repeat_in_order_and_reset_each_invoc
 
     app.resolve::<Records>().await.0.lock().unwrap().clear();
     at(&app, "2026-10-05T12:00:59.900Z");
-    app.command("schedule:run").await.assert_successful();
+    let _ = app.command("schedule:run").await.assert_successful();
     assert_eq!(records(&app).await, ["five:16", "ten:16", "minute"]);
 
     app.resolve::<Records>().await.0.lock().unwrap().clear();
     at(&app, "2026-10-06T12:00:00Z");
     let before = tokio::time::Instant::now();
-    app.command("schedule:run").await.assert_successful();
+    let _ = app.command("schedule:run").await.assert_successful();
     assert_eq!(records(&app).await, ["minute"]);
     assert_eq!(before.elapsed(), std::time::Duration::ZERO);
 }
@@ -936,7 +939,7 @@ async fn slow_repeats_skip_missed_ticks_and_drain_hooks_without_admitting_after_
         })
         .create();
     at(&app, "2026-10-05T12:00:50Z");
-    app.command("schedule:run").await.assert_successful();
+    let _ = app.command("schedule:run").await.assert_successful();
     assert_eq!(
         records(&app).await,
         [
@@ -980,7 +983,7 @@ async fn repeat_filters_recheck_injected_services_and_continue_after_skips_and_e
         })
         .create();
     at(&app, "2026-10-05T12:00:53Z");
-    app.command("schedule:run").await.assert_exit_code(1);
+    let _ = app.command("schedule:run").await.assert_exit_code(1);
     assert_eq!(
         records(&app).await,
         ["check:0", "check:1", "check:2", "check:3", "ran", "success"]
@@ -1014,7 +1017,7 @@ async fn task_failures_allow_later_repeats_but_no_attempt_starts_at_the_minute_b
         })
         .create();
     at(&app, "2026-10-05T12:00:56Z");
-    app.command("schedule:run").await.assert_exit_code(1);
+    let _ = app.command("schedule:run").await.assert_exit_code(1);
     assert_eq!(records(&app).await, ["attempt:0", "failure", "attempt:1", "success"]);
 }
 
@@ -1056,7 +1059,7 @@ async fn sequential_tasks_block_later_admission_through_hooks_without_waiting_fo
             );
         })
         .create();
-    tokio::time::timeout(std::time::Duration::from_secs(10), app.command("schedule:run"))
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(10), app.command("schedule:run"))
         .await
         .expect("sequential tasks must not wait for earlier concurrent tasks")
         .assert_successful();
@@ -1100,7 +1103,7 @@ async fn concurrent_repeats_skip_occupied_ticks_through_hooks_and_drain_beyond_t
         })
         .create();
     at(&app, "2026-10-05T12:00:53Z");
-    app.command("schedule:run").await.assert_successful();
+    let _ = app.command("schedule:run").await.assert_successful();
     let records = records(&app).await;
     assert_eq!(
         records
@@ -1142,7 +1145,7 @@ async fn slow_sequential_repeats_admit_later_due_definitions_before_starting_aga
         })
         .create();
     at(&app, "2026-10-05T12:00:53Z");
-    app.command("schedule:run").await.assert_successful();
+    let _ = app.command("schedule:run").await.assert_successful();
     assert_eq!(
         records(&app).await,
         ["slow:0", "fast:2", "slow:2", "fast:4", "slow:4", "fast:6", "slow:6"]
@@ -1163,10 +1166,10 @@ async fn concurrent_failures_preserve_all_console_diagnostics_and_quiet_suppress
     let result = tokio::time::timeout(std::time::Duration::from_secs(5), app.command("schedule:run --quiet"))
         .await
         .expect("console messages must drain while concurrent tasks run");
-    result.assert_exit_code(1);
+    let _ = result.assert_exit_code(1);
     assert!(!result.error_output().contains("Running ["));
     for index in 0..80 {
-        result.assert_error_output_contains(&format!("task-{index}: failure-{index}"));
+        let _ = result.assert_error_output_contains(&format!("task-{index}: failure-{index}"));
     }
 }
 

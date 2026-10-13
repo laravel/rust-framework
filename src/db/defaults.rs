@@ -3,13 +3,13 @@ use std::sync::Arc;
 use super::diagnostics::Diagnostics;
 
 #[derive(Clone, Default)]
-pub(crate) struct Defaults(Vec<(Arc<Diagnostics>, String)>);
+pub struct Defaults(Vec<(Arc<Diagnostics>, String)>);
 
 tokio::task_local! {
     static CURRENT: Defaults;
 }
 
-pub(crate) fn current() -> Defaults {
+pub fn current() -> Defaults {
     CURRENT.try_with(Clone::clone).unwrap_or_default()
 }
 
@@ -33,10 +33,10 @@ pub(super) async fn using<F: Future>(manager: Arc<Diagnostics>, name: String, fu
     scope(defaults, future).await
 }
 
-pub(crate) fn scope<F: Future>(defaults: Defaults, future: F) -> impl Future<Output = F::Output> {
+pub fn scope<F: Future>(defaults: Defaults, future: F) -> impl Future<Output = F::Output> {
     CURRENT.scope(defaults, future)
 }
 
-pub(crate) fn sync_scope<T>(defaults: Defaults, function: impl FnOnce() -> T) -> T {
+pub fn sync_scope<T>(defaults: Defaults, function: impl FnOnce() -> T) -> T {
     CURRENT.sync_scope(defaults, function)
 }

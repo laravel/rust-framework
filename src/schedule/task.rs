@@ -68,7 +68,7 @@ impl Task {
     /// Give this task a readable name for listings, events and diagnostics.
     pub fn name(&mut self, name: impl Into<String>) -> &mut Self {
         let name = name.into();
-        self.description = name.clone();
+        self.description.clone_from(&name);
         self.name = Some(name);
         self
     }
@@ -81,7 +81,7 @@ impl Task {
     ///     schedule.call(|| async {}).hourly().sequential();
     /// });
     /// ```
-    pub fn sequential(&mut self) -> &mut Self {
+    pub const fn sequential(&mut self) -> &mut Self {
         self.sequential = true;
         self
     }
@@ -96,7 +96,7 @@ impl Task {
     ///     schedule.call(|| async {}).name("heartbeat").every_ten_seconds().on_one_runner();
     /// });
     /// ```
-    pub fn on_one_runner(&mut self) -> &mut Self {
+    pub const fn on_one_runner(&mut self) -> &mut Self {
         self.on_one_runner = true;
         self
     }
@@ -435,7 +435,7 @@ impl Task {
                 if code != Some(0) {
                     result.error = Some(format!(
                         "Process exited with {}",
-                        code.map_or("a signal".to_owned(), |code| format!("status {code}"))
+                        code.map_or_else(|| "a signal".to_owned(), |code| format!("status {code}"))
                     ));
                     Context::expect("scheduled process failure").report(crate::Error::msg(
                         500,
@@ -482,8 +482,9 @@ impl Task {
                     .run_command(OsString::from("app"), Ok(arguments), &mut captured)
                     .await;
                 if let Some(mut file) = file {
-                    let (stdout, stderr) = captured.into_output();
                     use tokio::io::AsyncWriteExt;
+
+                    let (stdout, stderr) = captured.into_output();
                     file.write_all(stdout.as_bytes()).await?;
                     file.write_all(stderr.as_bytes()).await?;
                     file.flush().await?;

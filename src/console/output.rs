@@ -40,11 +40,12 @@ impl Console {
     /// }
     /// # Ok(()) }
     /// ```
+    #[must_use]
     pub fn is_interactive(&self) -> bool {
         !self.is_captured() && !self.no_interaction && io::stdin().is_terminal() && io::stderr().is_terminal()
     }
 
-    pub(crate) fn is_captured(&self) -> bool {
+    pub(crate) const fn is_captured(&self) -> bool {
         matches!(self.output, Output::Captured { .. })
     }
 
@@ -73,11 +74,11 @@ impl Console {
         }
     }
 
-    pub(crate) fn disable_interaction(&mut self) {
+    pub(crate) const fn disable_interaction(&mut self) {
         self.no_interaction = true;
     }
 
-    pub(super) fn set_verbosity(&mut self, verbosity: Verbosity) {
+    pub(super) const fn set_verbosity(&mut self, verbosity: Verbosity) {
         self.verbosity = verbosity;
     }
 
@@ -91,26 +92,31 @@ impl Console {
     /// }
     /// # }
     /// ```
-    pub fn verbosity(&self) -> Verbosity {
+    #[must_use]
+    pub const fn verbosity(&self) -> Verbosity {
         self.verbosity
     }
 
     /// Whether ordinary output and progress are suppressed (`-q` or `--quiet`).
+    #[must_use]
     pub fn is_quiet(&self) -> bool {
         self.verbosity == Verbosity::Quiet
     }
 
     /// Whether verbose details are enabled (`-v`, `-vv` or `-vvv`).
+    #[must_use]
     pub fn is_verbose(&self) -> bool {
         self.verbosity >= Verbosity::Verbose
     }
 
     /// Whether very verbose details are enabled (`-vv` or `-vvv`).
+    #[must_use]
     pub fn is_very_verbose(&self) -> bool {
         self.verbosity >= Verbosity::VeryVerbose
     }
 
     /// Whether debugging details are enabled (`-vvv` or higher).
+    #[must_use]
     pub fn is_debug(&self) -> bool {
         self.verbosity >= Verbosity::Debug
     }

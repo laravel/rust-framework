@@ -123,14 +123,14 @@ impl<'a, T: Clone + Eq + Send + 'static> ChoicePrompt<'a, T> {
 
     /// Enable filtering menu labels by typing.
     #[must_use = "use the returned builder"]
-    pub fn searchable(mut self) -> Self {
+    pub const fn searchable(mut self) -> Self {
         self.0.options.searchable = true;
         self
     }
 
     /// Require a nonempty value for string menus. Typed values are always present.
     #[must_use = "use the returned builder"]
-    pub fn required(mut self, required: bool) -> Self {
+    pub const fn required(mut self, required: bool) -> Self {
         self.0.options.required = required;
         self
     }
@@ -167,14 +167,14 @@ impl<'a, T: Clone + Eq + Send + 'static> MultiselectPrompt<'a, T> {
 
     /// Enable filtering menu labels by typing.
     #[must_use = "use the returned builder"]
-    pub fn searchable(mut self) -> Self {
+    pub const fn searchable(mut self) -> Self {
         self.0.options.searchable = true;
         self
     }
 
     /// Require at least one selection. Defaults to false.
     #[must_use = "use the returned builder"]
-    pub fn required(mut self, required: bool) -> Self {
+    pub const fn required(mut self, required: bool) -> Self {
         self.0.options.required = required;
         self
     }
@@ -211,7 +211,7 @@ impl<'a, T: Clone + Eq + Send + 'static> IntoFuture for MultiselectPrompt<'a, T>
 }
 
 // Only scripted selections need erasure: one invocation may ask unrelated typed menus...
-pub(crate) struct ChoiceAnswer {
+pub struct ChoiceAnswer {
     value: Box<dyn Any + Send>,
     name: &'static str,
 }
@@ -264,10 +264,10 @@ impl<T: Clone + Eq + 'static> Menu<T> {
             }
         }
         for (index, value) in values.iter().enumerate() {
-            let description = match string_value(value) {
-                Some(value) => format!("{value:?}"),
-                None => format!("value of type {}", type_name::<T>()),
-            };
+            let description = string_value(value).map_or_else(
+                || format!("value of type {}", type_name::<T>()),
+                |value| format!("{value:?}"),
+            );
             if !self.choices.iter().any(|choice| &choice.value == value) {
                 return Err(invalid(&format!("{description} is not an option")));
             }
@@ -290,10 +290,7 @@ impl<T: Clone + Eq + 'static> Menu<T> {
         }
         self.choices
             .iter()
-            .find(|choice| match typed {
-                Some(value) => &choice.value == value,
-                None => string_value(&choice.value) == text,
-            })
+            .find(|choice| typed.map_or_else(|| string_value(&choice.value) == text, |value| &choice.value == value))
             .map(|choice| choice.value.clone())
             .ok_or_else(|| PromptError::InvalidChoice(question.to_owned(), format!("{answer:?} is not an option")))
     }

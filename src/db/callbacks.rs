@@ -12,15 +12,15 @@ tokio::task_local! {
     static CURRENT: Option<Arc<Frame>>;
 }
 
-pub(crate) fn current() -> Option<Arc<Frame>> {
+pub fn current() -> Option<Arc<Frame>> {
     CURRENT.try_with(Clone::clone).ok().flatten()
 }
 
-pub(crate) fn scope<F: Future>(frame: Option<Arc<Frame>>, future: F) -> impl Future<Output = F::Output> {
+pub fn scope<F: Future>(frame: Option<Arc<Frame>>, future: F) -> impl Future<Output = F::Output> {
     CURRENT.scope(frame, future)
 }
 
-pub(crate) fn sync_scope<T>(frame: Option<Arc<Frame>>, function: impl FnOnce() -> T) -> T {
+pub fn sync_scope<T>(frame: Option<Arc<Frame>>, function: impl FnOnce() -> T) -> T {
     CURRENT.sync_scope(frame, function)
 }
 
@@ -39,8 +39,8 @@ struct State {
     children: Vec<Arc<Frame>>,
 }
 
-pub(crate) struct Frame {
-    parent: Option<Weak<Frame>>,
+pub struct Frame {
+    parent: Option<Weak<Self>>,
     state: Mutex<State>,
 }
 
@@ -210,6 +210,7 @@ pub struct AfterRollbackError {
 }
 
 /// Register work for an awaited rollback of the active callback context or one of its ancestors.
+///
 /// With no pending transaction this is a no-op. Successful savepoints retain their registrations
 /// until root completion. Callbacks run deepest-first, FIFO within each frame, outside transaction context.
 /// Drop/cancellation and uncertain commit outcomes discard callbacks rather than claiming rollback succeeded.
@@ -243,6 +244,7 @@ where
 }
 
 /// Register async work with the active transaction context, or execute immediately when none exists.
+///
 /// Nested callbacks wait for the outermost commit. Rollback and failed attempts discard their callbacks.
 /// Callback errors stop the drain after a confirmed commit; cancellation may skip remaining callbacks.
 ///
@@ -277,13 +279,15 @@ where
 }
 
 /// Run synchronous work when `frame` commits, or now if it already has.
-pub(crate) fn defer_sync(frame: Arc<Frame>, work: impl FnOnce() -> Result<()> + Send + 'static) -> Result<()> {
-    match defer(Some(frame), move || std::future::ready(work()), false)? {
-        Some(callback) => callback()
-            .now_or_never()
-            .unwrap_or_else(|| unreachable!("synchronous work completes on its first poll")),
-        None => Ok(()),
-    }
+pub fn defer_sync(frame: Arc<Frame>, work: impl FnOnce() -> Result<()> + Send + 'static) -> Result<()> {
+    defer(Some(frame), move || std::future::ready(work()), false)?.map_or_else(
+        || Ok(()),
+        |callback| {
+            callback()
+                .now_or_never()
+                .unwrap_or_else(|| unreachable!("synchronous work completes on its first poll"))
+        },
+    )
 }
 
 fn defer<F, Fut>(frame: Option<Arc<Frame>>, callback: F, rollback: bool) -> Result<Option<Callback>>
@@ -291,7 +295,7 @@ where
     F: FnOnce() -> Fut + Send + 'static,
     Fut: Future<Output = Result<()>> + Send + 'static,
 {
-    let context = Context::current().map(|context| context.without_database_transaction());
+    let context = Context::current().map(Context::without_database_transaction);
     let callback: Callback = Box::new(move || {
         Box::pin(async move {
             match context {

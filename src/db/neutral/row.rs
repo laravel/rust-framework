@@ -17,6 +17,7 @@ use super::super::Json;
 use super::temporal;
 
 /// Map a driver-neutral row to an owned value without an ORM or Serde requirement.
+///
 /// Deriving this trait maps named fields by column name; `#[db(rename = "column")]`
 /// overrides a field's name. Extra columns are ignored; missing columns still fail for `Option` fields.
 /// `#[db(json)]` deserializes a non-NULL JSON column into a field implementing
@@ -122,7 +123,7 @@ impl AnyRow {
 
     /// Names of columns in their native result order, without decoding values.
     pub fn column_names(&self) -> Vec<&str> {
-        dispatch!(self, AnyRow, row => row.columns().iter().map(|column| column.name()).collect())
+        dispatch!(self, AnyRow, row => row.columns().iter().map(sqlx::Column::name).collect())
     }
 }
 
@@ -163,15 +164,15 @@ impl Decode for i64 {
         match row {
             #[cfg(feature = "database-postgres")]
             AnyRow::Postgres(row) => match row.try_get_raw(index)?.type_info().name() {
-                "INT2" => row.try_get::<i16, _>(index).map(i64::from).map_err(Into::into),
-                "INT4" => row.try_get::<i32, _>(index).map(i64::from).map_err(Into::into),
+                "INT2" => row.try_get::<i16, _>(index).map(Self::from).map_err(Into::into),
+                "INT4" => row.try_get::<i32, _>(index).map(Self::from).map_err(Into::into),
                 _ => row.try_get(index).map_err(Into::into),
             },
             #[cfg(feature = "database-mysql")]
             AnyRow::MySql(row) => {
                 if row.try_get_raw(index)?.type_info().name().contains("UNSIGNED") {
                     let value = row.try_get::<u64, _>(index)?;
-                    return i64::try_from(value).map_err(|error| conversion_error(index, error));
+                    return Self::try_from(value).map_err(|error| conversion_error(index, error));
                 }
                 row.try_get(index).map_err(Into::into)
             }
@@ -226,7 +227,7 @@ impl Decode for f64 {
         match row {
             #[cfg(feature = "database-postgres")]
             AnyRow::Postgres(row) if row.try_get_raw(index)?.type_info().name() == "FLOAT4" => {
-                row.try_get::<f32, _>(index).map(f64::from).map_err(Into::into)
+                row.try_get::<f32, _>(index).map(Self::from).map_err(Into::into)
             }
             _ => dispatch!(row, AnyRow, row => row.try_get(index).map_err(Into::into)),
         }

@@ -53,7 +53,7 @@ where
 /// as `posts::show`: templates' `route(..)`, since they can't name the
 /// handler itself.
 #[cfg(feature = "minijinja")]
-pub(crate) fn route_named(name: &str, params: Params) -> Result<String> {
+pub fn route_named(name: &str, params: Params) -> Result<String> {
     let context = Context::expect("route()");
     let destination = context.routes().destination_named(name, params, context.root())?;
 
@@ -71,6 +71,7 @@ pub(crate) fn route_named(name: &str, params: Params) -> Result<String> {
 ///
 /// Panics outside of the application: see [`Context`](crate::context::Context).
 #[track_caller]
+#[must_use]
 pub fn to(path: &str) -> String {
     let context = Context::expect("laravel::url::to()");
 
@@ -120,6 +121,7 @@ fn is_url(path: &str) -> bool {
 ///
 /// Panics outside of the application: see [`Context`](crate::context::Context).
 #[track_caller]
+#[must_use]
 pub fn vendor_asset(namespace: &str, path: &str) -> String {
     let context = Context::expect("laravel::url::vendor_asset()");
     let url = format!("{}/vendor/{namespace}/{}", context.root(), path.trim_start_matches('/'));
@@ -237,7 +239,7 @@ fn named<K: AsRef<str>, V: RouteParam>(pairs: impl IntoIterator<Item = (K, V)>) 
 }
 
 /// Percent-encode a path segment.
-pub(crate) fn encode_segment(segment: &str) -> String {
+pub fn encode_segment(segment: &str) -> String {
     let mut encoded = String::with_capacity(segment.len());
 
     for byte in segment.bytes() {

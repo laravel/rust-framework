@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 #[derive(Default)]
-pub(crate) struct States(Mutex<HashMap<u64, Arc<RoutingState>>>);
+pub struct States(Mutex<HashMap<u64, Arc<RoutingState>>>);
 
 impl States {
     pub(crate) fn get(&self, id: u64) -> Arc<RoutingState> {
@@ -18,7 +18,7 @@ impl States {
 }
 
 #[derive(Default)]
-pub(crate) struct RoutingState {
+pub struct RoutingState {
     pub(super) modified: AtomicBool,
     pub(super) force_write: AtomicBool,
     pub(super) transactions: AtomicUsize,

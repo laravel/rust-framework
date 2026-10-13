@@ -89,7 +89,7 @@ impl EventStream {
 
     /// Send a comment this often on a quiet stream, so proxies don't close
     /// it: every 15 seconds by default.
-    pub fn keep_alive(mut self, every: Duration) -> Self {
+    pub const fn keep_alive(mut self, every: Duration) -> Self {
         self.keep_alive = every;
         self
     }

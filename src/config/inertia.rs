@@ -18,7 +18,7 @@ impl Inertia {
     /// Read the section from the environment, over its defaults.
     pub fn from_env(env: &Env) -> Self {
         Self {
-            ssr: env.get("INERTIA_SSR").unwrap_or(Self::default().ssr),
+            ssr: env.get("INERTIA_SSR").unwrap_or_else(|| Self::default().ssr),
         }
     }
 }

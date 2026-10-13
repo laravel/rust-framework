@@ -1,7 +1,7 @@
 //! Escaping text for HTML.
 
 /// Escape text for HTML content and quoted attributes.
-pub(crate) fn escape(text: &str) -> String {
+pub fn escape(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
     escape_into(text, &mut escaped);
 
@@ -9,7 +9,7 @@ pub(crate) fn escape(text: &str) -> String {
 }
 
 /// Escape text onto the end of some markup.
-pub(crate) fn escape_into(text: &str, markup: &mut String) {
+pub fn escape_into(text: &str, markup: &mut String) {
     // Copy runs of characters that need no escaping at once...
     let mut start = 0;
     for (index, byte) in text.bytes().enumerate() {

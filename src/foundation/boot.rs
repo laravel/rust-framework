@@ -43,13 +43,13 @@ mod sealed {
 }
 
 /// A [`booted`](super::ApplicationBuilder::booted) callback.
-pub(crate) type Booted = Box<dyn FnOnce(&Container) -> Result<()> + Send>;
+pub type Booted = Box<dyn FnOnce(&Container) -> Result<()> + Send>;
 
 /// How booting went: the services, or why it failed.
 type Outcome = Result<Arc<Services>>;
 
 /// The application's services, booted on first use.
-pub(crate) struct Boot {
+pub struct Boot {
     /// The one boot, which every caller awaits. It's kept here rather than
     /// owned by the first caller, so a caller that stops waiting, such as
     /// on a timeout, doesn't take the boot with it: the next one resumes it.

@@ -98,7 +98,7 @@ async fn store(app: &Application, name: &str) -> laravel::Result<Repository> {
 
 /// The behavior every database the driver supports shares.
 async fn store_contract(app: &Application) -> laravel::Result<()> {
-    app.freeze_time();
+    let _ = app.freeze_time();
     let cache = store(app, "database").await?;
     let reports = store(app, "reports").await?;
 
@@ -151,7 +151,7 @@ async fn store_contract(app: &Application) -> laravel::Result<()> {
     lock_contract(app, &cache, &reports).await?;
     flexible_contract(app, &cache).await?;
 
-    app.travel_back();
+    let _ = app.travel_back();
     Ok(())
 }
 
@@ -463,7 +463,7 @@ async fn database_stores_open_nothing_until_used() -> laravel::Result<()> {
         })
         .create();
 
-    app.command("route:list --json").await.assert_successful();
+    let _ = app.command("route:list --json").await.assert_successful();
     let cache = store(&app, "database").await?;
 
     assert!(cache.get::<i64>("key").await.is_err());
@@ -545,7 +545,7 @@ async fn cache_prune_deletes_expired_values_and_locks() -> laravel::Result<()> {
     let app = server(&directory, DatabaseStore::new().without_pruning());
     let connection = app.resolve::<DatabaseManager>().await.connection()?;
     recreate_tables(&connection, &["omega_cache", "omega_cache_locks"]).await?;
-    app.freeze_time();
+    let _ = app.freeze_time();
 
     app.scope(async {
         let cache = laravel::cache::store("database")?;
@@ -558,7 +558,8 @@ async fn cache_prune_deletes_expired_values_and_locks() -> laravel::Result<()> {
     .await?;
     app.travel(Duration::from_secs(2));
 
-    app.command("cache:prune database")
+    let _ = app
+        .command("cache:prune database")
         .await
         .assert_successful()
         .assert_error_output_contains("Expired entries were pruned from the `database` cache store.");
@@ -626,7 +627,7 @@ async fn stores_without_pruning_leave_expired_rows() -> laravel::Result<()> {
     let app = server(&directory, DatabaseStore::new().without_pruning());
     let connection = app.resolve::<DatabaseManager>().await.connection()?;
     recreate_tables(&connection, &["omega_cache", "omega_cache_locks"]).await?;
-    app.freeze_time();
+    let _ = app.freeze_time();
 
     app.scope(laravel::cache::put("old", 1, Duration::from_secs(1))).await?;
     app.travel(Duration::from_secs(2));

@@ -58,7 +58,7 @@ impl Database {
     }
 }
 
-/// A SQLx connection definition and pool settings. Debug output redacts credentials and initialization SQL.
+/// A `SQLx` connection definition and pool settings. Debug output redacts credentials and initialization SQL.
 ///
 /// Native options replace the main URL completely, rather than merging with it. An endpoint URL
 /// replaces both the main URL and native options; endpoint hosts then override only the host.
@@ -71,7 +71,7 @@ pub struct ConnectionConfig {
     pub native_options: Option<NativeOptions>,
     /// Trusted session initialization, executed in order on every newly opened physical connection.
     /// This is not run on each checkout and does not undo session changes made by application queries.
-    /// Failures discard the connection; SQLx retries within the acquisition timeout.
+    /// Failures discard the connection; `SQLx` retries within the acquisition timeout.
     /// Never construct these statements from request input. Dynamic trusted configuration requires
     /// an explicit `sqlx::AssertSqlSafe`; ordinary runtime strings are not accepted.
     #[cfg(feature = "database")]
@@ -103,14 +103,14 @@ impl ConnectionConfig {
             max_connections: 5,
             acquire_timeout: Duration::from_secs(30),
             idle_timeout: Some(Duration::from_secs(600)),
-            max_lifetime: Some(Duration::from_secs(1800)),
+            max_lifetime: Some(Duration::from_mins(30)),
             write: None,
             read: None,
             sticky: false,
         }
     }
 
-    /// Define a lazy SQLite connection using SQLx's typed options.
+    /// Define a lazy SQLite connection using `SQLx`'s typed options.
     ///
     /// ```
     /// # #[cfg(feature = "database-sqlite")] {
@@ -120,13 +120,14 @@ impl ConnectionConfig {
     /// # }
     /// ```
     #[cfg(feature = "database-sqlite")]
+    #[must_use]
     pub fn sqlite(options: sqlx::sqlite::SqliteConnectOptions) -> Self {
         let mut config = Self::new("sqlite:");
         config.native_options = Some(NativeOptions::Sqlite(options));
         config
     }
 
-    /// Define a lazy PostgreSQL connection using SQLx's typed options (including TLS and startup options).
+    /// Define a lazy PostgreSQL connection using `SQLx`'s typed options (including TLS and startup options).
     ///
     /// ```
     /// # #[cfg(feature = "database-postgres")] {
@@ -136,13 +137,14 @@ impl ConnectionConfig {
     /// # }
     /// ```
     #[cfg(feature = "database-postgres")]
+    #[must_use]
     pub fn postgres(options: sqlx::postgres::PgConnectOptions) -> Self {
         let mut config = Self::new("postgres://");
         config.native_options = Some(NativeOptions::Postgres(options));
         config
     }
 
-    /// Define a lazy MySQL connection using SQLx's typed options (including TLS, charset and collation).
+    /// Define a lazy MySQL connection using `SQLx`'s typed options (including TLS, charset and collation).
     ///
     /// ```
     /// # #[cfg(feature = "database-mysql")] {
@@ -152,6 +154,7 @@ impl ConnectionConfig {
     /// # }
     /// ```
     #[cfg(feature = "database-mysql")]
+    #[must_use]
     pub fn mysql(options: sqlx::mysql::MySqlConnectOptions) -> Self {
         let mut config = Self::new("mysql://");
         config.native_options = Some(NativeOptions::MySql(options));
@@ -174,7 +177,7 @@ impl ConnectionConfig {
     }
 }
 
-/// Built-in SQLx connect options. Variants are available only with their driver feature.
+/// Built-in `SQLx` connect options. Variants are available only with their driver feature.
 /// Use `ConnectionConfig::sqlite`, `postgres`, or `mysql` to keep the driver scheme consistent.
 /// Debug never exposes driver credentials or session settings.
 #[derive(Clone)]

@@ -118,7 +118,7 @@ async fn temporary_urls_expire_when_tests_travel_past_them() {
     app.travel(Duration::from_secs(2));
     app.get(path(&url)).await.assert_forbidden();
 
-    app.travel_back();
+    let _ = app.travel_back();
     app.get(path(&url)).await.assert_ok();
 }
 

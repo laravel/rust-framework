@@ -22,6 +22,8 @@
 
 mod builder;
 
+use std::borrow::Cow;
+
 pub use self::builder::Cookie;
 pub use crate::config::session::SameSite;
 use hmac::{Hmac, KeyInit, Mac};
@@ -164,16 +166,12 @@ impl Middleware for EncryptCookies {
 pub(crate) fn attach(target: &mut impl crate::http::response_headers::HeaderTarget, cookie: Cookie, removal: bool) {
     let mut cookie = ::cookie::Cookie::from(cookie);
     let context = crate::context::Context::current();
-    let defaults;
-    let config = match &context {
-        Some(context) => context.config().as_ref(),
-        None => {
-            defaults = crate::config::Config::default();
-            &defaults
-        }
-    };
+    let config = context.as_ref().map_or_else(
+        || Cow::Owned(crate::config::Config::default()),
+        |context| Cow::Borrowed(context.config().as_ref()),
+    );
 
-    apply_defaults(&mut cookie, config);
+    apply_defaults(&mut cookie, &config);
 
     if removal {
         cookie.make_removal();

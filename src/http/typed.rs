@@ -27,17 +27,17 @@ use crate::validation::{InvalidInput, messages::Message};
 const MAX_READINGS: usize = 256;
 
 /// Read all input into a type.
-pub(crate) fn deserialize_input<T: DeserializeOwned>(input: &Map<String, Value>) -> Result<T, InvalidInput> {
+pub fn deserialize_input<T: DeserializeOwned>(input: &Map<String, Value>) -> Result<T, InvalidInput> {
     read(Slot::Object(input), &[], &default_message)
 }
 
 /// Read a value, at the given path in the input (`[]` for a body that's all
 /// one value), into a type.
-pub(crate) fn deserialize<T: DeserializeOwned>(value: &Value, path: &[String]) -> Result<T, InvalidInput> {
+pub fn deserialize<T: DeserializeOwned>(value: &Value, path: &[String]) -> Result<T, InvalidInput> {
     read(Slot::Value(value), path, &default_message)
 }
 
-pub(crate) fn deserialize_input_with<T: DeserializeOwned>(
+pub fn deserialize_input_with<T: DeserializeOwned>(
     input: &Map<String, Value>,
     format: &dyn Fn(&[String], &Message) -> String,
 ) -> Result<T, InvalidInput> {
@@ -153,7 +153,7 @@ struct Input<'a, 's> {
     state: &'s State<'s>,
 }
 
-impl<'a, 's> Input<'a, 's> {
+impl<'a> Input<'a, '_> {
     fn child(&self, segment: impl Into<String>, slot: Slot<'a>) -> Self {
         let mut path = self.path.clone();
         path.push(segment.into());
@@ -517,7 +517,7 @@ struct Items<'p, 'a, 's, I> {
 }
 
 impl<'p, 'a, 's, I> Items<'p, 'a, 's, I> {
-    fn new(parent: &'p Input<'a, 's>, items: I) -> Self {
+    const fn new(parent: &'p Input<'a, 's>, items: I) -> Self {
         Self { parent, items }
     }
 }
@@ -556,7 +556,7 @@ struct Placeholders<'p, 'a, 's> {
 }
 
 impl<'p, 'a, 's> Placeholders<'p, 'a, 's> {
-    fn new(parent: &'p Input<'a, 's>, len: usize) -> Self {
+    const fn new(parent: &'p Input<'a, 's>, len: usize) -> Self {
         Self { parent, index: 0, len }
     }
 }
@@ -748,31 +748,29 @@ impl<'a> de::VariantAccess<'a> for Content<'a, '_> {
     }
 
     fn newtype_variant_seed<T: DeserializeSeed<'a>>(self, seed: T) -> Result<T::Value, Failure> {
-        match self.0 {
-            Some(content) => seed.deserialize(content),
-            None => Err(Failure::new(Kind::Invalid)),
-        }
+        self.0
+            .map_or_else(|| Err(Failure::new(Kind::Invalid)), |content| seed.deserialize(content))
     }
 
     fn tuple_variant<V: Visitor<'a>>(self, len: usize, visitor: V) -> Result<V::Value, Failure> {
-        match self.0 {
-            Some(content) => de::Deserializer::deserialize_tuple(content, len, visitor),
-            None => Err(Failure::new(Kind::Invalid)),
-        }
+        self.0.map_or_else(
+            || Err(Failure::new(Kind::Invalid)),
+            |content| de::Deserializer::deserialize_tuple(content, len, visitor),
+        )
     }
 
     fn struct_variant<V: Visitor<'a>>(self, fields: &'static [&'static str], visitor: V) -> Result<V::Value, Failure> {
-        match self.0 {
-            Some(content) => de::Deserializer::deserialize_struct(content, "", fields, visitor),
-            None => Err(Failure::new(Kind::Invalid)),
-        }
+        self.0.map_or_else(
+            || Err(Failure::new(Kind::Invalid)),
+            |content| de::Deserializer::deserialize_struct(content, "", fields, visitor),
+        )
     }
 }
 
 /// Why a type couldn't be read from a field, as the type's `Deserialize`
 /// says it: the field it was reading, once known, and what went wrong.
 #[derive(Debug)]
-pub(crate) struct Failure {
+pub struct Failure {
     path: Option<Vec<String>>,
     kind: Kind,
 }
@@ -791,7 +789,7 @@ enum Kind {
 }
 
 impl Failure {
-    fn new(kind: Kind) -> Self {
+    const fn new(kind: Kind) -> Self {
         Self { path: None, kind }
     }
 

@@ -97,7 +97,7 @@ where
             }
         };
         match result {
-            Err(error) if attempt < attempts && retryable(&error) => continue,
+            Err(error) if attempt < attempts && retryable(&error) => {}
             result => return result,
         }
     }

@@ -12,7 +12,7 @@ use futures_util::future::BoxFuture;
 
 type Factory = Box<dyn FnOnce(Resolver) -> BoxFuture<'static, Result<Backend>> + Send>;
 
-pub(crate) struct Backend {
+pub struct Backend {
     pub(super) store: Option<Box<dyn ErasedStore>>,
 }
 

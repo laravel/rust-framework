@@ -6,12 +6,12 @@ use std::fmt;
 use std::sync::Arc;
 
 /// A value of any type, shared by its consumers.
-pub(crate) type Shared = Arc<dyn Any + Send + Sync>;
+pub type Shared = Arc<dyn Any + Send + Sync>;
 
 /// Shared values keyed by their type, at most one per type, with the type's
 /// name for messages.
 #[derive(Clone, Default)]
-pub(crate) struct TypeMap(HashMap<TypeId, (&'static str, Shared)>);
+pub struct TypeMap(HashMap<TypeId, (&'static str, Shared)>);
 
 impl TypeMap {
     /// The value of type `T`.

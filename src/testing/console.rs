@@ -236,6 +236,7 @@ pub struct TestCommandResult {
 impl TestCommandResult {
     /// Questions requested by the command, in invocation order.
     /// Includes prompts answered by defaults or rejected as noninteractive.
+    #[must_use]
     pub fn questions(&self) -> &[String] {
         &self.questions
     }
@@ -245,6 +246,7 @@ impl TestCommandResult {
     /// # Panics
     /// Panics when the question was never requested.
     #[track_caller]
+    #[must_use]
     pub fn assert_asked(&self, question: &str) -> &Self {
         assert!(
             self.questions.iter().any(|asked| asked == question),
@@ -255,16 +257,19 @@ impl TestCommandResult {
     }
 
     /// The command's numeric exit status.
-    pub fn exit_code(&self) -> u8 {
+    #[must_use]
+    pub const fn exit_code(&self) -> u8 {
         self.exit_code
     }
 
     /// The command's stdout, without terminal styling.
+    #[must_use]
     pub fn output(&self) -> &str {
         &self.output
     }
 
     /// The command's stderr, without terminal styling.
+    #[must_use]
     pub fn error_output(&self) -> &str {
         &self.error_output
     }
@@ -275,6 +280,7 @@ impl TestCommandResult {
     ///
     /// Panics when the status differs, including both output streams in the message.
     #[track_caller]
+    #[must_use]
     pub fn assert_exit_code(&self, expected: u8) -> &Self {
         assert_eq!(
             self.exit_code, expected,
@@ -290,6 +296,7 @@ impl TestCommandResult {
     ///
     /// Panics when the command failed.
     #[track_caller]
+    #[must_use]
     pub fn assert_successful(&self) -> &Self {
         self.assert_exit_code(0)
     }
@@ -300,6 +307,7 @@ impl TestCommandResult {
     ///
     /// Panics when the command succeeded.
     #[track_caller]
+    #[must_use]
     pub fn assert_failed(&self) -> &Self {
         assert_ne!(self.exit_code, 0, "expected the command to fail:\n{}", self.output);
         self
@@ -311,6 +319,7 @@ impl TestCommandResult {
     ///
     /// Panics when the text is absent.
     #[track_caller]
+    #[must_use]
     pub fn assert_output_contains(&self, expected: &str) -> &Self {
         assert!(
             self.output.contains(expected),
@@ -326,6 +335,7 @@ impl TestCommandResult {
     ///
     /// Panics when the text is absent.
     #[track_caller]
+    #[must_use]
     pub fn assert_error_output_contains(&self, expected: &str) -> &Self {
         assert!(
             self.error_output.contains(expected),

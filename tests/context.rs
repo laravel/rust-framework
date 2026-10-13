@@ -172,7 +172,7 @@ async fn once_computes_a_value_once_per_scope() {
 #[test]
 #[should_panic(expected = "`laravel::url::to()` can only be used inside the application")]
 fn helpers_need_the_application() {
-    laravel::url::to("/");
+    let _ = laravel::url::to("/");
 }
 
 #[tokio::test]

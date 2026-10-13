@@ -75,11 +75,13 @@ impl ProgressUpdate {
     }
 
     /// The current completed count. At callback entry, this excludes the current item.
+    #[must_use]
     pub fn position(&self) -> u64 {
         self.state.position.load(Ordering::Relaxed)
     }
 
     /// The total number of items, or `None` for a spinner.
+    #[must_use]
     pub fn length(&self) -> Option<u64> {
         self.state.length
     }

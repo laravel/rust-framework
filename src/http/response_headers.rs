@@ -17,7 +17,7 @@ use crate::error::Error;
 ///
 /// Panics when the name or value isn't a valid header.
 #[track_caller]
-pub(crate) fn header<K, V>(name: K, value: V) -> (HeaderName, HeaderValue)
+pub fn header<K, V>(name: K, value: V) -> (HeaderName, HeaderValue)
 where
     K: TryInto<HeaderName>,
     K::Error: fmt::Debug,
@@ -31,7 +31,7 @@ where
 }
 
 /// Send `headers` in `target`, replacing any of the same names it has.
-pub(crate) fn apply(target: &mut HeaderMap, headers: &HeaderMap) {
+pub fn apply(target: &mut HeaderMap, headers: &HeaderMap) {
     for name in headers.keys() {
         target.remove(name);
     }
@@ -44,17 +44,17 @@ pub(crate) fn apply(target: &mut HeaderMap, headers: &HeaderMap) {
 /// the first that couldn't be sent, which fails the response, as data a
 /// view can't serialize does.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct PendingHeaders {
+pub struct PendingHeaders {
     map: HeaderMap,
     failure: Option<Arc<str>>,
 }
 
 impl PendingHeaders {
-    pub(crate) fn map(&self) -> &HeaderMap {
+    pub(crate) const fn map(&self) -> &HeaderMap {
         &self.map
     }
 
-    pub(crate) fn map_mut(&mut self) -> &mut HeaderMap {
+    pub(crate) const fn map_mut(&mut self) -> &mut HeaderMap {
         &mut self.map
     }
 
@@ -82,7 +82,7 @@ impl PendingHeaders {
 
 /// A response type's headers, written by the methods [`header_methods`]
 /// gives it.
-pub(crate) trait HeaderTarget {
+pub trait HeaderTarget {
     /// The headers to send.
     fn header_map(&mut self) -> &mut HeaderMap;
 

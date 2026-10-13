@@ -126,6 +126,7 @@ pub struct Field<'a> {
 
 impl<'a> Field<'a> {
     /// The friendly label, or the submitted path with underscores replaced by spaces.
+    #[must_use]
     pub fn label(&self) -> String {
         self.presentation
             .label
@@ -289,6 +290,7 @@ impl Validation {
 
 impl Rules {
     /// No rules yet.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -561,7 +563,7 @@ impl Rules {
             if let Some(rules) = definition.nested {
                 match value {
                     Value::Object(object) => {
-                        Box::pin(rules().validate_object(object, &path, input, validation)).await?
+                        Box::pin(rules().validate_object(object, &path, input, validation)).await?;
                     }
                     _ => add_error(&mut validation.errors, &path, field.message(&shape_message(value))),
                 }
@@ -603,7 +605,7 @@ impl Rules {
                                     .expect("nonempty list")
                                     .validate_object(object, &path, input, validation),
                             )
-                            .await?
+                            .await?;
                         }
                         _ => add_error(
                             &mut validation.errors,
@@ -649,10 +651,9 @@ async fn validate_rules(
     for rule in rules {
         let implicit = rule.implicit();
         if !implicit
-            && (field.value.is_none()
-                || field
-                    .value
-                    .is_some_and(|value| (nullable && value.is_null()) || value.as_str().is_some_and(blank)))
+            && field
+                .value
+                .is_none_or(|value| (nullable && value.is_null()) || value.as_str().is_some_and(blank))
         {
             continue;
         }

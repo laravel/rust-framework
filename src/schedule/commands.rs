@@ -22,7 +22,7 @@ use crate::context::Context;
 use crate::event;
 use crate::{Application, Result};
 
-pub(crate) fn register(commands: &mut Commands) {
+pub fn register(commands: &mut Commands) {
     commands.add::<Run>().add::<List>().add::<Work>();
 }
 

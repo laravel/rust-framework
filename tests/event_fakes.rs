@@ -72,13 +72,13 @@ async fn fake_records_http_commands_and_scopes_without_running_listeners() {
     let app = application();
     app.scope(async {
         let events = event::fake();
-        events.assert_nothing_dispatched();
+        let _ = events.assert_nothing_dispatched();
         app.post("/orders").await.assert_ok();
-        app.command("place-order").await.assert_successful();
+        let _ = app.command("place-order").await.assert_successful();
         app.scope(event::dispatch(OrderPlaced { id: 13 })).await.unwrap();
         event::dispatch(OtherEvent).await.unwrap();
 
-        events
+        let _ = events
             .assert_dispatched::<OrderPlaced>()
             .assert_dispatched_where::<OrderPlaced>(|event| event.id == 42)
             .assert_dispatched_times::<OrderPlaced>(3)
@@ -103,12 +103,12 @@ async fn selection_adds_exact_types_and_does_not_record_or_suppress_other_events
     app.scope(async {
         let events = event::fake().only::<OrderCancelled>().only::<OtherEvent>();
         app.post("/orders").await.assert_ok();
-        events
+        let _ = events
             .assert_nothing_dispatched()
             .assert_not_dispatched::<OrderPlaced>();
         event::dispatch(OrderCancelled).await.unwrap();
         event::dispatch(OtherEvent).await.unwrap();
-        events
+        let _ = events
             .assert_dispatched_times::<OrderCancelled>(1)
             .assert_dispatched_times::<OtherEvent>(1);
         assert_eq!(*app.resolve::<Receipts>().await.0.lock().unwrap(), [42]);
@@ -122,21 +122,21 @@ async fn nested_fakes_have_fresh_recordings_and_restore_the_enclosing_fake() {
     app.scope(async {
         event::dispatch(OrderPlaced { id: 0 }).await.unwrap();
         let outer = event::fake();
-        outer.assert_nothing_dispatched();
+        let _ = outer.assert_nothing_dispatched();
         event::dispatch(OrderPlaced { id: 1 }).await.unwrap();
         {
             let inner = event::fake().only::<OtherEvent>();
             event::dispatch(OrderPlaced { id: 2 }).await.unwrap();
             event::dispatch(OtherEvent).await.unwrap();
-            inner
+            let _ = inner
                 .assert_not_dispatched::<OrderPlaced>()
                 .assert_dispatched::<OtherEvent>();
-            outer
+            let _ = outer
                 .assert_dispatched_times::<OrderPlaced>(1)
                 .assert_not_dispatched::<OtherEvent>();
         }
         event::dispatch(OrderPlaced { id: 3 }).await.unwrap();
-        outer.assert_dispatched_times::<OrderPlaced>(2);
+        let _ = outer.assert_dispatched_times::<OrderPlaced>(2);
         assert_eq!(outer.dispatched::<OrderPlaced>()[1].id, 3);
         assert_eq!(*app.resolve::<Receipts>().await.0.lock().unwrap(), [0, 2]);
     })
@@ -151,7 +151,7 @@ async fn dropping_guards_out_of_order_never_restores_a_finished_fake() {
         let inner = event::fake();
         drop(outer);
         event::dispatch(OrderPlaced { id: 1 }).await.unwrap();
-        inner.assert_dispatched_times::<OrderPlaced>(1);
+        let _ = inner.assert_dispatched_times::<OrderPlaced>(1);
         drop(inner);
         event::dispatch(OrderPlaced { id: 2 }).await.unwrap();
         assert_eq!(*app.resolve::<Receipts>().await.0.lock().unwrap(), [2]);
@@ -165,11 +165,11 @@ async fn accepted_background_events_are_recorded_immediately_and_unpolled_future
     app.scope(async {
         let events = event::fake();
         drop(event::dispatch(OrderPlaced { id: 0 }));
-        events.assert_nothing_dispatched();
+        let _ = events.assert_nothing_dispatched();
         event::dispatch_background(OrderPlaced { id: 1 }).unwrap();
-        events.assert_dispatched_times::<OrderPlaced>(1);
+        let _ = events.assert_dispatched_times::<OrderPlaced>(1);
         app.post("/background-orders").await.assert_ok();
-        events.assert_dispatched_times::<OrderPlaced>(2);
+        let _ = events.assert_dispatched_times::<OrderPlaced>(2);
         drop(events);
         tokio::task::yield_now().await;
         assert!(app.resolve::<Receipts>().await.0.lock().unwrap().is_empty());
@@ -188,7 +188,7 @@ async fn background_work_keeps_the_policy_it_was_admitted_with() {
             .await
             .unwrap();
         assert_eq!(*app.resolve::<Receipts>().await.0.lock().unwrap(), [1]);
-        events.assert_nothing_dispatched();
+        let _ = events.assert_nothing_dispatched();
     })
     .await;
 }
@@ -203,7 +203,7 @@ async fn concurrent_applications_have_independent_fakes_and_recordings() {
         barrier.wait().await;
         first.post("/orders").await.assert_ok();
         barrier.wait().await;
-        events.assert_dispatched_times::<OrderPlaced>(1);
+        let _ = events.assert_dispatched_times::<OrderPlaced>(1);
         assert!(first.resolve::<Receipts>().await.0.lock().unwrap().is_empty());
     });
     let two = second.scope(async {
@@ -211,7 +211,7 @@ async fn concurrent_applications_have_independent_fakes_and_recordings() {
         barrier.wait().await;
         second.post("/orders").await.assert_ok();
         barrier.wait().await;
-        events.assert_nothing_dispatched();
+        let _ = events.assert_nothing_dispatched();
         assert_eq!(*second.resolve::<Receipts>().await.0.lock().unwrap(), [42]);
     });
     tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(one, two) })
@@ -273,7 +273,7 @@ async fn concurrent_requests_share_their_applications_recording() {
         })
         .await
         .unwrap();
-        events.assert_dispatched_times::<OrderPlaced>(32);
+        let _ = events.assert_dispatched_times::<OrderPlaced>(32);
         assert!(app.resolve::<Receipts>().await.0.lock().unwrap().is_empty());
     })
     .await;
@@ -328,8 +328,8 @@ async fn fakes_suppress_listener_errors_panics_and_dependency_resolution() {
         event::dispatch_background(OrderPlaced { id: 2 }).unwrap();
         event::dispatch(OrderCancelled).await.unwrap();
         event::dispatch(OtherEvent).await.unwrap();
-        events.assert_dispatched_times::<OrderPlaced>(2);
-        events
+        let _ = events.assert_dispatched_times::<OrderPlaced>(2);
+        let _ = events
             .assert_dispatched::<OrderCancelled>()
             .assert_dispatched::<OtherEvent>();
         drop(events);
@@ -347,7 +347,7 @@ fn predicates_and_payload_cleanup_can_reenter_without_holding_framework_locks() 
             let events = event::fake();
             event::dispatch(OrderPlaced { id: 42 }).await.unwrap();
             events.assert_dispatched_where::<OrderPlaced>(|event| {
-                events.assert_dispatched_times::<OrderPlaced>(1);
+                let _ = events.assert_dispatched_times::<OrderPlaced>(1);
                 let _nested = event::fake();
                 event.id == 42
             });

@@ -95,7 +95,7 @@ async fn callbacks_run_in_context_and_finish_the_current_item_before_cleanup() {
     )
     .await
     .unwrap();
-    result
+    let _ = result
         .assert_successful()
         .assert_error_output_contains("Stopped cleanly.");
     let worker = app.resolve::<Worker>().await;
@@ -107,7 +107,7 @@ async fn callbacks_run_in_context_and_finish_the_current_item_before_cleanup() {
 #[tokio::test]
 async fn repeated_signals_call_mutable_callbacks_in_registration_order() {
     let app = application("Repeated");
-    tokio::time::timeout(
+    let _ = tokio::time::timeout(
         Duration::from_secs(5),
         app.command("work --wait-for-signals=2")
             .sends_signal(Signal::Interrupt)
@@ -134,8 +134,8 @@ async fn concurrent_invocations_receive_only_their_own_scripted_signals() {
     })
     .await
     .unwrap();
-    first_result.assert_successful();
-    second_result.assert_successful();
+    let _ = first_result.assert_successful();
+    let _ = second_result.assert_successful();
     assert_eq!(first.resolve::<Worker>().await.completed.load(Ordering::Relaxed), 1);
     assert_eq!(second.resolve::<Worker>().await.completed.load(Ordering::Relaxed), 3);
     assert!(second.resolve::<Worker>().await.events.lock().unwrap().is_empty());
@@ -159,7 +159,8 @@ async fn callback_panics_are_reported_as_command_failures() {
             });
         })
         .create();
-    app.command("work --panic-callback")
+    let _ = app
+        .command("work --panic-callback")
         .sends_signal(Signal::Interrupt)
         .await
         .assert_exit_code(1)
@@ -229,7 +230,7 @@ async fn callbacks_and_captured_contexts_are_released_on_success_error_and_panic
     for ending in ["ok", "error", "panic"] {
         let app = lifetime_application();
         let expected = u8::from(ending != "ok");
-        app.command_args(["lifetime", ending]).await.assert_exit_code(expected);
+        let _ = app.command_args(["lifetime", ending]).await.assert_exit_code(expected);
         let lifetime = app.resolve::<Lifetime>().await;
         assert_eq!(lifetime.dropped.load(Ordering::Relaxed), 1);
         let context = lifetime.context.lock().unwrap().take().unwrap();
@@ -268,7 +269,8 @@ impl Nested {
         self.trap(Signal::Interrupt, move |_| {
             worker.events.lock().unwrap().push("parent".into())
         })?;
-        app.command("work")
+        let _ = app
+            .command("work")
             .sends_signal(Signal::Interrupt)
             .await
             .assert_successful();
@@ -287,7 +289,7 @@ async fn nested_commands_own_their_signal_registrations() {
             commands.add::<Work>().add::<Nested>();
         })
         .create();
-    tokio::time::timeout(Duration::from_secs(5), app.command("nested"))
+    let _ = tokio::time::timeout(Duration::from_secs(5), app.command("nested"))
         .await
         .unwrap()
         .assert_successful();
@@ -349,7 +351,7 @@ fn unix_application() -> Application {
 #[tokio::test]
 async fn multiple_unix_signals_and_raw_numbers_reach_the_same_callback() {
     let app = unix_application();
-    tokio::time::timeout(
+    let _ = tokio::time::timeout(
         Duration::from_secs(5),
         app.command("unix-signals")
             .sends_signal(Signal::Hangup)
@@ -376,7 +378,8 @@ async fn unsupported_and_forbidden_signals_are_errors_even_in_captured_tests() {
         signal_hook::consts::SIGSTOP,
         signal_hook::consts::SIGSEGV,
     ] {
-        app.command_args(["unix-signals", &format!("--invalid={number}")])
+        let _ = app
+            .command_args(["unix-signals", &format!("--invalid={number}")])
             .await
             .assert_exit_code(1)
             .assert_error_output_contains("Cannot trap signal");
@@ -423,7 +426,7 @@ async fn callbacks_can_register_additional_traps_without_reentrancy_locks() {
             commands.add::<Reentrant>();
         })
         .create();
-    tokio::time::timeout(
+    let _ = tokio::time::timeout(
         Duration::from_secs(5),
         app.command("reentrant")
             .sends_signal(Signal::Interrupt)
@@ -452,7 +455,7 @@ impl InvalidTrap {
 
 #[tokio::test]
 async fn empty_traps_are_registration_errors() {
-    Application::configure()
+    let _ = Application::configure()
         .with_env(Env::default())
         .with_commands(|commands, _| {
             commands.add::<InvalidTrap>();
@@ -483,7 +486,7 @@ async fn application_scopes_do_not_allow_command_traps() {
 #[tokio::test]
 #[should_panic(expected = "did not trap these scripted signals")]
 async fn unused_signals_fail_tests_even_when_the_command_succeeds() {
-    application("Unused")
+    let _ = application("Unused")
         .command("list")
         .sends_signal(Signal::Interrupt)
         .await

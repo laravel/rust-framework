@@ -265,7 +265,7 @@ async fn fakes_record_marked_events_when_the_transaction_commits() -> laravel::R
             })
             .await;
         assert!(rejected.is_err());
-        events.assert_nothing_dispatched();
+        let _ = events.assert_nothing_dispatched();
 
         connection
             .transaction({
@@ -274,7 +274,7 @@ async fn fakes_record_marked_events_when_the_transaction_commits() -> laravel::R
                     Box::pin(async move {
                         insert_and_dispatch(tx, 11).await?;
                         event::dispatch_background(OrderPlaced { id: 12 })?;
-                        events.assert_nothing_dispatched();
+                        let _ = events.assert_nothing_dispatched();
                         Ok(())
                     })
                 }

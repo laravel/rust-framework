@@ -87,16 +87,19 @@ impl ViewFile {
     ///
     /// Fails when the file can't be read, or isn't UTF-8.
     pub fn contents(&self) -> io::Result<Cow<'static, str>> {
-        match self.embedded {
-            Some(bytes) => std::str::from_utf8(bytes)
-                .map(Cow::Borrowed)
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error)),
-            None => std::fs::read_to_string(&self.path).map(Cow::Owned),
-        }
+        self.embedded.map_or_else(
+            || std::fs::read_to_string(&self.path).map(Cow::Owned),
+            |bytes| {
+                std::str::from_utf8(bytes)
+                    .map(Cow::Borrowed)
+                    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+            },
+        )
     }
 
     /// Whether the file is embedded in the binary, rather than read from disk.
-    pub fn is_embedded(&self) -> bool {
+    #[must_use]
+    pub const fn is_embedded(&self) -> bool {
         self.embedded.is_some()
     }
 }
@@ -271,18 +274,15 @@ impl ViewFinder {
             Some((stem, *extension))
         });
 
-        let candidates: Vec<(String, &str)> = match explicit {
-            Some((stem, extension)) => {
-                let relative = relative_path(stem, '/').ok_or_else(invalid)?;
-                vec![(format!("{relative}.{extension}"), extension)]
-            }
-            None => {
-                let relative = relative_path(view, '.').ok_or_else(invalid)?;
-                extensions
-                    .iter()
-                    .map(|extension| (format!("{relative}.{extension}"), *extension))
-                    .collect()
-            }
+        let candidates: Vec<(String, &str)> = if let Some((stem, extension)) = explicit {
+            let relative = relative_path(stem, '/').ok_or_else(invalid)?;
+            vec![(format!("{relative}.{extension}"), extension)]
+        } else {
+            let relative = relative_path(view, '.').ok_or_else(invalid)?;
+            extensions
+                .iter()
+                .map(|extension| (format!("{relative}.{extension}"), *extension))
+                .collect()
         };
 
         let mut tried = Vec::new();
@@ -291,13 +291,14 @@ impl ViewFinder {
                 let (path, embedded) = match location {
                     Location::Directory(directory) => (directory.join(relative), None),
                     Location::Embedded(files) if files.on_disk(self.debug) => (files.path(relative), None),
-                    Location::Embedded(files) => match files.get(relative) {
-                        Some(contents) => (files.path(relative), Some(contents)),
-                        None => {
+                    Location::Embedded(files) => {
+                        if let Some(contents) = files.get(relative) {
+                            (files.path(relative), Some(contents))
+                        } else {
                             tried.push(files.path(relative));
                             continue;
                         }
-                    },
+                    }
                 };
 
                 if embedded.is_some() || path.is_file() {

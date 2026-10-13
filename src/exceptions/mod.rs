@@ -110,7 +110,7 @@ impl Exceptions {
     #[track_caller]
     pub fn status<E: StdError + Send + Sync + 'static>(&mut self, status: impl IntoStatusCode) -> &mut Self {
         let status = status.into_status_code();
-        self.statuses.push((Arc::new(|error| error.is::<E>()), status));
+        self.statuses.push((Arc::new(Error::is::<E>), status));
         self
     }
 
@@ -187,7 +187,7 @@ impl Exceptions {
     /// Never report errors of a type: they're neither logged nor passed to
     /// the reporters.
     pub fn dont_report<E: StdError + Send + Sync + 'static>(&mut self) -> &mut Self {
-        self.ignored.push(Arc::new(|error| error.is::<E>()));
+        self.ignored.push(Arc::new(Error::is::<E>));
         self
     }
 
@@ -221,7 +221,7 @@ pub(crate) struct ExceptionHandler {
 }
 
 impl ExceptionHandler {
-    pub(crate) fn new(exceptions: Exceptions, debug: bool) -> Self {
+    pub(crate) const fn new(exceptions: Exceptions, debug: bool) -> Self {
         Self { exceptions, debug }
     }
 
@@ -354,10 +354,10 @@ impl ExceptionHandler {
             return (pages.0)(status, &message);
         }
 
-        match error_view(status, &message) {
-            Some(page) => (status, page).into_response(),
-            None => (status, Html(page::simple(status, &message))).into_response(),
-        }
+        error_view(status, &message).map_or_else(
+            || (status, Html(page::simple(status, &message))).into_response(),
+            |page| (status, page).into_response(),
+        )
     }
 }
 
@@ -488,7 +488,7 @@ pub(crate) struct ResponseBoundary {
 }
 
 impl ResponseBoundary {
-    pub(crate) fn new(handler: Arc<ExceptionHandler>) -> Self {
+    pub(crate) const fn new(handler: Arc<ExceptionHandler>) -> Self {
         Self { handler }
     }
 }

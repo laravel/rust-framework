@@ -174,16 +174,19 @@ impl Application {
     }
 
     /// The explicitly registered service providers, in order, excluding internal providers.
-    pub fn providers(&self) -> &Providers {
+    #[must_use]
+    pub const fn providers(&self) -> &Providers {
         &self.providers
     }
 
     /// The application's routes.
+    #[must_use]
     pub fn routes(&self) -> &RouteTable {
         &self.shared.routes
     }
 
     /// The application's configuration.
+    #[must_use]
     pub fn config(&self) -> &Config {
         &self.shared.config
     }
@@ -220,7 +223,7 @@ impl Application {
         self.router
     }
 
-    pub(crate) fn router(&self) -> &axum::Router {
+    pub(crate) const fn router(&self) -> &axum::Router {
         &self.router
     }
 

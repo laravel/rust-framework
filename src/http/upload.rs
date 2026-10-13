@@ -50,11 +50,13 @@ impl UploadedFile {
     /// sent after its last `/` or `\`, so it's
     /// never a path to somewhere else. It's still the user's choice, such as
     /// `..`, so never use it as a file name as it is.
+    #[must_use]
     pub fn client_name(&self) -> &str {
         &self.client_name
     }
 
     /// The extension of the file's name on the user's computer, if it has one.
+    #[must_use]
     pub fn client_extension(&self) -> Option<&str> {
         Path::new(&self.client_name)
             .extension()
@@ -63,6 +65,7 @@ impl UploadedFile {
 
     /// The content type the browser sent, which is the user's claim, not
     /// a fact about the file.
+    #[must_use]
     pub fn client_content_type(&self) -> Option<&str> {
         self.client_content_type.as_deref()
     }
@@ -70,22 +73,26 @@ impl UploadedFile {
     /// The file's content type, as its bytes show it, such as `image/png`,
     /// when they're a format that's recognized: images, audio, video,
     /// archives, documents and the like, but not plain text.
+    #[must_use]
     pub fn content_type(&self) -> Option<&str> {
         self.detected.map(|detected| detected.mime_type())
     }
 
     /// The extension for the file's content, as its bytes show it, such as
     /// `png`, whatever the user named it.
+    #[must_use]
     pub fn extension(&self) -> Option<&str> {
         self.detected.map(|detected| detected.extension())
     }
 
     /// The file's size, in bytes.
-    pub fn size(&self) -> u64 {
+    #[must_use]
+    pub const fn size(&self) -> u64 {
         self.size
     }
 
     /// Where the uploaded file is, until the request is done with it.
+    #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -120,7 +127,7 @@ fn base_name(name: &str) -> String {
 /// A request's uploaded files, by their input path: `avatar`, or
 /// `photos.0` for the first of `photos[]`.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Files(Arc<Vec<(String, UploadedFile)>>);
+pub struct Files(Arc<Vec<(String, UploadedFile)>>);
 
 impl Files {
     /// The file at a path.
@@ -154,7 +161,7 @@ const SNIFFED: usize = 8192;
 
 /// Read a `multipart/form-data` body: its text fields as input, as a form's
 /// would be, and its files into temporary files.
-pub(crate) async fn read(
+pub async fn read(
     body: Body,
     content_type: &str,
     limit: usize,
@@ -281,7 +288,7 @@ fn multipart_error(error: &multer::Error) -> Error {
             std::iter::successors(Some(&**source as &(dyn std::error::Error + 'static)), |&error| {
                 error.source()
             })
-            .any(|error| error.is::<http_body_util::LengthLimitError>())
+            .any(<dyn std::error::Error>::is::<http_body_util::LengthLimitError>)
         }
         _ => false,
     };
@@ -303,7 +310,7 @@ const PEEKED: usize = 64 * 1024;
 ///
 /// One parser reads the body as it arrives, so each byte is parsed once,
 /// however the client splits it up.
-pub(crate) async fn peek_method(body: Body, content_type: &str) -> (Option<String>, Body) {
+pub async fn peek_method(body: Body, content_type: &str) -> (Option<String>, Body) {
     let Ok(boundary) = multer::parse_boundary(content_type) else {
         return (None, body);
     };
