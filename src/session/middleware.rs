@@ -146,8 +146,7 @@ impl Middleware for StartSession {
         }
 
         let value = backend.save(saved, config, encrypter.as_ref()).await?;
-        let secure = shared.app.url.starts_with("https://");
-        let cookie = session_cookie(config, secure, &config.cookie, value).build();
+        let cookie = session_cookie(&shared, &config.cookie, value).build();
         match crate::cookie::to_header(&cookie) {
             Some(value) => {
                 response.headers_mut().append(header::SET_COOKIE, value);

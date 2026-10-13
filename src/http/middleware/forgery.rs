@@ -125,12 +125,11 @@ impl Middleware for PreventRequestForgery {
         }
 
         let config = request.shared_config();
-        let secure = config.app.url.starts_with("https://");
         let mut response = next.run(request).await;
 
         // JavaScript reads this non-HttpOnly cookie and sends its token back in X-XSRF-TOKEN...
         if !self.origin_only {
-            let cookie = session_cookie(&config.session, secure, XSRF_COOKIE, session.token())
+            let cookie = session_cookie(&config, XSRF_COOKIE, session.token())
                 .http_only(false)
                 .build();
 

@@ -222,6 +222,15 @@ pub(crate) fn attach(target: &mut impl crate::http::response_headers::HeaderTarg
     target_headers.append(header::SET_COOKIE, value);
 }
 
+/// Whether the application's cookies are only sent over HTTPS: as the
+/// session section says, or else when `APP_URL` is `https://`.
+pub(crate) fn secure(config: &crate::config::Config) -> bool {
+    config
+        .session
+        .secure
+        .unwrap_or_else(|| config.app.url.starts_with("https://"))
+}
+
 fn apply_defaults(cookie: &mut ::cookie::Cookie<'_>, config: &crate::config::Config) {
     let session = &config.session;
 
@@ -236,7 +245,7 @@ fn apply_defaults(cookie: &mut ::cookie::Cookie<'_>, config: &crate::config::Con
     }
 
     if cookie.secure().is_none() {
-        cookie.set_secure(session.secure.unwrap_or_else(|| config.app.url.starts_with("https://")));
+        cookie.set_secure(secure(config));
     }
 
     if cookie.http_only().is_none() {

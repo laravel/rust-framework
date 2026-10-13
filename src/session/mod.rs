@@ -33,7 +33,7 @@ use serde_json::{Map, Value};
 pub use self::drivers::Drivers;
 pub use self::middleware::StartSession;
 pub use self::store::{FileStore, MemoryStore, SessionStore};
-use crate::config::session::Session as SessionConfig;
+use crate::config::Config;
 use crate::error::{Error, Result};
 
 /// Data a response asks to flash to the session, such as with
@@ -327,16 +327,12 @@ impl fmt::Debug for Session {
 }
 
 /// A cookie with the session's attributes: path, domain, `Secure` and `SameSite`.
-pub(crate) fn session_cookie(
-    config: &SessionConfig,
-    secure: bool,
-    name: &str,
-    value: String,
-) -> CookieBuilder<'static> {
+pub(crate) fn session_cookie(app: &Config, name: &str, value: String) -> CookieBuilder<'static> {
+    let config = &app.session;
     let mut cookie = Cookie::build((name.to_owned(), value))
         .path(config.path.clone())
         .http_only(config.http_only)
-        .secure(config.secure.unwrap_or(secure))
+        .secure(crate::cookie::secure(app))
         .same_site(config.same_site.into());
 
     if !config.expire_on_close {
@@ -650,10 +646,10 @@ mod tests {
 
     #[test]
     fn session_cookies_last_the_lifetime_unless_they_expire_on_close() {
-        let mut config = SessionConfig::default();
-        let lasting = session_cookie(&config, false, "s", String::new()).build();
-        config.expire_on_close = true;
-        let closing = session_cookie(&config, false, "s", String::new()).build();
+        let mut config = Config::default();
+        let lasting = session_cookie(&config, "s", String::new()).build();
+        config.session.expire_on_close = true;
+        let closing = session_cookie(&config, "s", String::new()).build();
 
         assert_eq!(lasting.max_age(), Some(cookie::time::Duration::minutes(120)));
         assert_eq!(closing.max_age(), None);
@@ -760,17 +756,18 @@ mod tests {
 
     #[test]
     fn session_cookies_are_secure_as_configured_or_as_the_app_url_is() {
-        let mut config = SessionConfig::default();
-        let secure =
-            |config: &SessionConfig, https: bool| session_cookie(config, https, "s", String::new()).build().secure();
+        let secure = |url: &str, secure: Option<bool>| {
+            let mut config = Config::default();
+            config.app.url = url.to_owned();
+            config.session.secure = secure;
 
-        assert_eq!(secure(&config, true), Some(true));
-        assert_eq!(secure(&config, false), Some(false));
+            session_cookie(&config, "s", String::new()).build().secure()
+        };
 
-        config.secure = Some(false);
-        assert_eq!(secure(&config, true), Some(false));
-        config.secure = Some(true);
-        assert_eq!(secure(&config, false), Some(true));
+        assert_eq!(secure("https://example.com", None), Some(true));
+        assert_eq!(secure("http://localhost", None), Some(false));
+        assert_eq!(secure("https://example.com", Some(false)), Some(false));
+        assert_eq!(secure("http://localhost", Some(true)), Some(true));
     }
 
     #[test]
