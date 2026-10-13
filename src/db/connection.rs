@@ -223,7 +223,7 @@ impl<DB: Backend> Connection<DB> {
     /// Close both pools and await checked-out connections without initializing unused pools.
     /// All clones stay closed until `disconnect` or the manager's `reconnect` refreshes their pools.
     pub async fn close(&self) {
-        self.entry.pools().close::<DB>().await;
+        self.entry.pools().close().await;
     }
 
     /// Prepare raw SQL with positional bindings. Routing is chosen when the terminal method executes.

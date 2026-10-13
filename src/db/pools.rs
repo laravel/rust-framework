@@ -15,17 +15,12 @@ use super::routing::RoutingState;
 use super::{Backend, Entry};
 
 trait ManagedPools: Any + Send + Sync {
-    fn as_any(&self) -> &dyn Any;
     fn retire(&self);
     fn close(&self) -> BoxFuture<'_, ()>;
     fn drained(&self) -> bool;
 }
 
 impl<DB: Backend> ManagedPools for Vec<Pool<DB>> {
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-
     fn retire(&self) {
         for pool in self {
             let closing = pool.is_closed();
@@ -110,17 +105,11 @@ impl Pools {
         self.reader.retire();
     }
 
-    pub(super) async fn close<DB: Backend>(&self) {
+    pub(super) async fn close(&self) {
         self.retire();
         for group in [&self.writer, &self.reader] {
-            if let Some(pools) = group
-                .pools
-                .get()
-                .and_then(|pools| pools.as_any().downcast_ref::<Vec<Pool<DB>>>())
-            {
-                for pool in pools {
-                    pool.close().await;
-                }
+            if let Some(pools) = group.pools.get() {
+                pools.close().await;
             }
         }
     }
@@ -206,8 +195,7 @@ impl Group {
             return Err(sqlx::Error::PoolClosed.into());
         }
 
-        pools
-            .as_any()
+        (&**pools as &dyn Any)
             .downcast_ref::<Vec<Pool<DB>>>()
             .ok_or_else(|| Error::msg(500, "Database pool backend mismatch"))
     }

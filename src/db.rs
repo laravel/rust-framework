@@ -246,6 +246,7 @@ struct Registry {
 
 /// Application-owned connection definitions. Registration and lookup never open a database.
 pub struct DatabaseManager {
+    id: u64,
     base_path: PathBuf,
     registry: Mutex<Registry>,
     diagnostics: Arc<Diagnostics>,
@@ -255,7 +256,10 @@ pub struct DatabaseManager {
 impl DatabaseManager {
     /// Build a manager from configuration, without parsing URLs or constructing pools.
     pub fn new(config: &DatabaseConfig, base_path: impl Into<PathBuf>) -> Self {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
         let manager = Self {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             base_path: base_path.into(),
             diagnostics: Arc::default(),
             lifecycle: Arc::default(),
@@ -305,7 +309,7 @@ impl DatabaseManager {
     /// # }
     /// ```
     pub fn default_connection(&self) -> String {
-        defaults::name(&self.diagnostics).unwrap_or_else(|| {
+        defaults::name(self.id).unwrap_or_else(|| {
             self.registry
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -389,7 +393,7 @@ impl DatabaseManager {
     /// # Ok(()) }
     /// ```
     pub async fn using_connection<F: Future>(&self, name: impl Into<String>, future: F) -> F::Output {
-        defaults::using(Arc::clone(&self.diagnostics), name.into(), future).await
+        defaults::using(self.id, name.into(), future).await
     }
 
     /// Get the default connection without opening it.
@@ -409,7 +413,7 @@ impl DatabaseManager {
     }
 
     fn default_entry(&self) -> Result<Arc<Entry>> {
-        let scoped = defaults::name(&self.diagnostics);
+        let scoped = defaults::name(self.id);
         let (name, entry) = {
             let registry = self.registry.lock().unwrap_or_else(PoisonError::into_inner);
             let name = scoped.as_deref().unwrap_or(&registry.default);

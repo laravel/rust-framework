@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use crate::Result;
@@ -56,87 +56,57 @@ struct Hooks {
 pub(super) struct Diagnostics(Mutex<Hooks>);
 
 impl Diagnostics {
+    fn hooks(&self) -> MutexGuard<'_, Hooks> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn listen(&self, callback: impl Fn(&QueryInfo) + Send + Sync + 'static) {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .listeners
-            .push(Arc::new(callback));
+        self.hooks().listeners.push(Arc::new(callback));
     }
 
     fn before(&self, callback: impl Fn(&QueryInfo) -> Result<()> + Send + Sync + 'static) {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .before
-            .push(Arc::new(callback));
+        self.hooks().before.push(Arc::new(callback));
+    }
+
+    fn before_transaction(&self, callback: impl Fn(&str, usize) -> Result<()> + Send + Sync + 'static) {
+        self.hooks().before_transaction.push(Arc::new(callback));
     }
 }
 
 impl Entry {
     pub(super) fn before_transaction(&self, level: usize) -> Result<()> {
-        let callbacks = [&self.global_diagnostics, &self.diagnostics]
-            .into_iter()
-            .flat_map(|diagnostics| {
-                diagnostics
-                    .0
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .before_transaction
-                    .clone()
-            })
-            .collect::<Vec<_>>();
-        for callback in callbacks {
+        for callback in self.hooks(|hooks| &hooks.before_transaction) {
             callback(&self.name, level)?;
         }
         Ok(())
     }
 
     pub(super) fn before_query(&self, info: &QueryInfo) -> Result<()> {
-        let callbacks = [&self.global_diagnostics, &self.diagnostics]
-            .into_iter()
-            .flat_map(|diagnostics| {
-                diagnostics
-                    .0
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .before
-                    .clone()
-            })
-            .collect::<Vec<_>>();
-        for callback in callbacks {
+        for callback in self.hooks(|hooks| &hooks.before) {
             callback(info)?;
         }
         Ok(())
     }
 
     pub(super) fn record_query(&self, info: &QueryInfo) {
-        let listeners = [&self.global_diagnostics, &self.diagnostics]
-            .into_iter()
-            .flat_map(|diagnostics| {
-                diagnostics
-                    .0
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .listeners
-                    .clone()
-            })
-            .collect::<Vec<_>>();
-        for listener in listeners {
+        for listener in self.hooks(|hooks| &hooks.listeners) {
             listener(info);
         }
+    }
+
+    fn hooks<T: Clone>(&self, select: impl Fn(&Hooks) -> &Vec<T>) -> Vec<T> {
+        // Clone the manager's and then the connection's hooks out, so a hook can register another...
+        [&self.global_diagnostics, &self.diagnostics]
+            .into_iter()
+            .flat_map(|diagnostics| select(&diagnostics.hooks()).clone())
+            .collect()
     }
 }
 
 impl DatabaseManager {
     /// Guard begins/savepoints on all connections, receiving the name and current physical nesting level.
     pub fn before_starting_transaction(&self, callback: impl Fn(&str, usize) -> Result<()> + Send + Sync + 'static) {
-        self.diagnostics
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .before_transaction
-            .push(Arc::new(callback));
+        self.diagnostics.before_transaction(callback);
     }
 
     /// Observe successful managed queries on every connection, without exposing binding values by default.
@@ -162,13 +132,7 @@ impl DatabaseManager {
 impl<DB: Backend> Connection<DB> {
     /// Guard each begin/savepoint before SQL is sent, receiving the name and current physical nesting level.
     pub fn before_starting_transaction(&self, callback: impl Fn(&str, usize) -> Result<()> + Send + Sync + 'static) {
-        self.entry
-            .diagnostics
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .before_transaction
-            .push(Arc::new(callback));
+        self.entry.diagnostics.before_transaction(callback);
     }
 
     /// Observe successful managed queries on this logical connection.

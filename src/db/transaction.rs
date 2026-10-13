@@ -348,20 +348,24 @@ struct Physical<'c, DB: Backend> {
 
 impl<DB: Backend> Physical<'_, DB> {
     fn ensure_valid(&self) -> Result<()> {
-        if self.invalidated.is_set() {
-            return Err(Error::msg(
-                500,
-                "This physical transaction is no longer usable; discard it before continuing",
-            ));
-        }
-        if self.failed.load(Ordering::Acquire) {
-            return Err(Error::msg(
-                500,
-                "This transaction scope failed; roll it back before continuing",
-            ));
-        }
-        Ok(())
+        ensure_usable(&self.invalidated, &self.failed)
     }
+}
+
+pub(super) fn ensure_usable(invalidated: &Invalidation, failed: &AtomicBool) -> Result<()> {
+    if invalidated.is_set() {
+        return Err(Error::msg(
+            500,
+            "This physical transaction is no longer usable; discard it before continuing",
+        ));
+    }
+    if failed.load(Ordering::Acquire) {
+        return Err(Error::msg(
+            500,
+            "This transaction scope failed; roll it back before continuing",
+        ));
+    }
+    Ok(())
 }
 
 impl<DB: Backend> Deref for Physical<'_, DB> {

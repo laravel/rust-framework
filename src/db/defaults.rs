@@ -1,9 +1,5 @@
-use std::sync::Arc;
-
-use super::diagnostics::Diagnostics;
-
 #[derive(Clone, Default)]
-pub(crate) struct Defaults(Vec<(Arc<Diagnostics>, String)>);
+pub(crate) struct Defaults(Vec<(u64, String)>);
 
 tokio::task_local! {
     static CURRENT: Defaults;
@@ -13,22 +9,22 @@ pub(crate) fn current() -> Defaults {
     CURRENT.try_with(Clone::clone).unwrap_or_default()
 }
 
-pub(super) fn name(manager: &Arc<Diagnostics>) -> Option<String> {
+pub(super) fn name(manager: u64) -> Option<String> {
     CURRENT
         .try_with(|defaults| {
             defaults
                 .0
                 .iter()
-                .find(|(id, _)| Arc::ptr_eq(id, manager))
+                .find(|(id, _)| *id == manager)
                 .map(|(_, name)| name.clone())
         })
         .ok()
         .flatten()
 }
 
-pub(super) async fn using<F: Future>(manager: Arc<Diagnostics>, name: String, future: F) -> F::Output {
+pub(super) async fn using<F: Future>(manager: u64, name: String, future: F) -> F::Output {
     let mut defaults = current();
-    defaults.0.retain(|(id, _)| !Arc::ptr_eq(id, &manager));
+    defaults.0.retain(|(id, _)| *id != manager);
     defaults.0.push((manager, name));
     scope(defaults, future).await
 }
