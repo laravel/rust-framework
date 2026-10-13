@@ -20,8 +20,6 @@ const METADATA_KEY: &str = "LARAVEL_PACKAGE";
 #[serde(rename_all = "kebab-case")]
 struct Laravel {
     #[serde(default)]
-    package: bool,
-    #[serde(default)]
     dont_discover: Vec<String>,
 }
 
@@ -35,10 +33,9 @@ struct Descriptor {
 
 /// Publish this package's provider to its direct dependents.
 ///
-/// Set `package.metadata.laravel.package = true` and a unique `package.links`
-/// value in `Cargo.toml`. Declare the provider with `laravel::foundation::package!`
-/// at the library root. If the metadata flag is missing or false, this function
-/// emits a Cargo warning and publishes no provider.
+/// Set a unique `package.links` value in `Cargo.toml` and declare the provider
+/// with `laravel::foundation::package!` at the library root. Calling this function
+/// from `build.rs` enables discovery; no package metadata flag is needed.
 ///
 /// ```no_run
 /// fn main() -> anyhow::Result<()> {
@@ -48,18 +45,10 @@ struct Descriptor {
 ///
 /// # Errors
 ///
-/// Returns an error if Cargo metadata cannot be read, the metadata is invalid,
-/// or an opted-in package has no `links` value or Rust library.
+/// Returns an error if Cargo metadata cannot be read, or the package has no
+/// `links` value or Rust library.
 pub fn package() -> Result<()> {
     let package = manifest()?;
-    if !settings(&package)?.package {
-        println!(
-            "cargo::warning={} will not be discovered. Set package.metadata.laravel.package = true in Cargo.toml.",
-            package.name
-        );
-        return Ok(());
-    }
-
     ensure!(
         package.links.is_some(),
         "{}: package discovery requires package.links",

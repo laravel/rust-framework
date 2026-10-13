@@ -1,9 +1,8 @@
 /// Declare this package's provider at the library root.
 ///
 /// Pass a constant expression whose value implements [`ServiceProvider`](super::ServiceProvider).
-/// The provider type can be private. Use one declaration per package, together with
-/// `package.metadata.laravel.package = true` and `laravel_omega_build::package()`
-/// in the package's build script.
+/// The provider type can be private. Use one declaration per package, set a unique
+/// `package.links` value, and call `laravel_omega_build::package()` in `build.rs`.
 ///
 /// ```
 /// use laravel::foundation::{ServiceProvider, package};

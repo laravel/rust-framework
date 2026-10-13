@@ -339,7 +339,7 @@ The error message names your provider, so it's clear where the problem came from
 <a name="package-discovery"></a>
 ## Package Discovery
 
-A package can register one provider automatically. Add a unique `links` value and the discovery flag to its `Cargo.toml`:
+A package can register one provider automatically. Add a unique `links` value and the build helper to its `Cargo.toml`:
 
 ```toml
 [package]
@@ -348,16 +348,13 @@ version = "0.1.0"
 edition = "2024"
 links = "laravel_my_package"
 
-[package.metadata.laravel]
-package = true
-
 [build-dependencies]
 laravel-omega-build = { path = "../omega-framework/build" }
 ```
 
 These paths apply to this workspace. Published packages use a version for the build dependency. Keep an existing `links` value if the package already has one. Cargo permits only one package with a given `links` value in a dependency graph. A fixed value thus prevents two versions of the same package from being used together.
 
-Call the build helper from the package's `build.rs`:
+Call the build helper from the package's `build.rs` to enable discovery. No `[package.metadata.laravel]` section is needed in the package:
 
 ```rust
 fn main() {
@@ -380,7 +377,7 @@ The provider type can be private. The macro generates the hidden constant factor
 
 The build helper publishes a versioned descriptor through [Cargo's `links` metadata](https://doc.rust-lang.org/cargo/reference/build-scripts.html#the-links-manifest-key). The application reads the descriptors from active direct dependencies and generates Rust code in its `OUT_DIR`. It does not search a shared target directory. The deployed application needs neither Cargo nor package source files.
 
-Discovery includes only normal dependencies with `package = true`. It excludes dependencies of dependencies, build dependencies, dev dependencies, disabled optional dependencies, and dependencies for other targets. Renamed dependencies, custom library names, and workspace dependencies are supported. An application can make a transitive package discoverable by adding it as a direct dependency.
+Discovery includes only normal dependencies that publish a provider descriptor through the build helper. It excludes dependencies of dependencies, build dependencies, dev dependencies, disabled optional dependencies, and dependencies for other targets. Renamed dependencies, custom library names, and workspace dependencies are supported. An application can make a transitive package discoverable by adding it as a direct dependency.
 
 Providers run in this order in each phase:
 

@@ -24,7 +24,7 @@ fn run(root: &Path, arguments: &[&str], expected: &str) {
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), expected);
 }
 
-fn package(root: &Path, name: &str, metadata: &str, library: &str, extra: &str) {
+fn package(root: &Path, name: &str, discoverable: bool, library: &str, extra: &str) {
     let helper = env!("CARGO_MANIFEST_DIR");
     write(
         root,
@@ -36,7 +36,6 @@ name = "{name}"
 version = "0.1.0"
 edition = "2024"
 links = "{name}"
-{metadata}
 [lib]
 name = "{library}"
 [build-dependencies]
@@ -52,7 +51,11 @@ special = []
     write(
         root,
         &format!("{name}/build.rs"),
-        "fn main() { laravel_omega_build::package().unwrap(); }",
+        if discoverable {
+            "fn main() { laravel_omega_build::package().unwrap(); }"
+        } else {
+            "fn main() {}"
+        },
     );
     write(
         root,
@@ -91,7 +94,6 @@ renamed = {{ package = "z-last", path = "../z-last" }}
 a-first.workspace = true
 optional = {{ path = "../optional", optional = true }}
 unmarked = {{ path = "../unmarked" }}
-disabled = {{ path = "../disabled" }}
 [target.'cfg(unix)'.dependencies]
 type = {{ package = "targeted", path = "../targeted" }}
 [target.'cfg(windows)'.dependencies]
@@ -138,11 +140,10 @@ pub mod foundation {{
         ),
     );
 
-    let enabled = "[package.metadata.laravel]\npackage = true";
     package(
         root,
         "a-first",
-        enabled,
+        true,
         "custom_library",
         "transitive = { path = \"../transitive\" }",
     );
@@ -155,16 +156,9 @@ pub mod foundation {{
         "dev-only",
         "build-only",
     ] {
-        package(root, name, enabled, &name.replace('-', "_"), "");
+        package(root, name, true, &name.replace('-', "_"), "");
     }
-    package(root, "unmarked", "", "unmarked", "");
-    package(
-        root,
-        "disabled",
-        "[package.metadata.laravel]\npackage = false",
-        "disabled",
-        "",
-    );
+    package(root, "unmarked", false, "unmarked", "");
     write(root, "app/Cargo.toml", app_manifest("[]"));
     write(
         root,
@@ -211,14 +205,7 @@ fn dev_dependencies_are_not_discovered() {
     write(root, "app/Cargo.toml", app_manifest("[]"));
     run(root, &["run", "-q", "-p", "app"], "a-first,targeted,z-last");
 
-    let manifest = root.join("a-first/Cargo.toml");
-    fs::write(
-        &manifest,
-        fs::read_to_string(&manifest)
-            .unwrap()
-            .replace("package = true", "package = false"),
-    )
-    .unwrap();
+    write(root, "a-first/build.rs", "fn main() {}");
     run(root, &["run", "-q", "-p", "app"], "targeted,z-last");
 
     write(

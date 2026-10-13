@@ -2,7 +2,7 @@
 
 This crate connects Cargo dependencies to Laravel Omega service providers. It has no dependency on the framework runtime.
 
-A package sets `package.metadata.laravel.package = true`, sets a unique `package.links` value, and calls `laravel_omega_build::package()` from `build.rs`. Its library declares one provider with `laravel::foundation::package!(MyServiceProvider)`. The macro generates the constant factory.
+A package sets a unique `package.links` value and calls `laravel_omega_build::package()` from `build.rs` to enable discovery. Its library declares one provider with `laravel::foundation::package!(MyServiceProvider)`. The macro generates the constant factory.
 
 An application calls `laravel_omega_build::discover()` from `build.rs`, then uses:
 
