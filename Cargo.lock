@@ -1650,6 +1650,7 @@ dependencies = [
  "jiff",
  "laravel-omega-macros",
  "laravel-omega-vite",
+ "libc",
  "matchit",
  "mime_guess",
  "minijinja",

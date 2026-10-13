@@ -1,0 +1,366 @@
+# Processes
+
+- [Introduction](#introduction)
+- [Running Processes](#running-processes)
+    - [Failed Processes](#failed-processes)
+- [Process Options](#process-options)
+    - [Working Directory](#working-directory)
+    - [Timeouts](#timeouts)
+    - [Environment Variables](#environment-variables)
+    - [Input](#input)
+    - [Shell Commands](#shell-commands)
+- [Process Output](#process-output)
+- [Starting Processes](#starting-processes)
+    - [Reading Output Line by Line](#reading-output-line-by-line)
+    - [Waiting for Output](#waiting-for-output)
+    - [Signals and Stopping](#signals-and-stopping)
+- [Concurrent Processes](#concurrent-processes)
+- [Testing](#testing)
+    - [Faking Results](#faking-results)
+    - [Preventing Stray Processes](#preventing-stray-processes)
+    - [Available Assertions](#available-assertions)
+    - [Fake Lifetime](#fake-lifetime)
+
+<a name="introduction"></a>
+## Introduction
+
+Sometimes your application needs to run another program, such as `git`, `ffmpeg` or a build script. `laravel::process` gives you a small, friendly API for it. You get the output, exit code and errors back as values, and the details that are easy to get wrong are taken care of: timeouts, feeding input while reading output, stopping a process when the request that started it goes away, and faking processes in your tests.
+
+<a name="running-processes"></a>
+## Running Processes
+
+`process::run` runs a command and waits for it to finish. A command is a list of arguments, handed to the program exactly as written, without a shell:
+
+```rust
+use laravel::process;
+
+let result = process::run(["ls", "-la"]).await?;
+
+println!("{}", result.output());
+```
+
+The result tells you what happened:
+
+```rust
+result.command();       // "ls -la"
+result.successful();    // exited with code 0
+result.failed();        // exited with another code, or was killed
+result.exit_code();     // Some(0), or None when killed by a signal
+result.output();        // standard output, as text
+result.error_output();  // standard error, as text
+result.see_in_output("Cargo.toml");
+result.see_in_error_output("warning");
+```
+
+`output()` and `error_output()` replace invalid UTF-8. When a program writes binary data, use `output_bytes()` and `error_output_bytes()` instead.
+
+<a name="failed-processes"></a>
+### Failed Processes
+
+A non-zero exit code is a result, not an error, because for some programs it's an answer. `grep` exits with `1` when nothing matches, for example. When failure should stop your code, chain `ensure_successful`. It returns the result when the process succeeded, and a `ProcessFailed` error when it didn't:
+
+```rust
+let result = process::run(["git", "pull"]).await?.ensure_successful()?;
+```
+
+The error's message names the command and exit code, followed by the end of its output. Returned from a handler, it becomes a `500` response like any other error, with the details shown only in debug mode. Use `error.is::<ProcessFailed>()` to recognize it, and its `result()` to read the output.
+
+`run` itself fails when the program can't be started, such as when it isn't installed, when the process [times out](#timeouts), or when its output can't be read.
+
+<a name="process-options"></a>
+## Process Options
+
+To change how a command runs, build a `Process`, then call `run`:
+
+```rust
+use laravel::process::Process;
+use std::time::Duration;
+
+let result = Process::new(["bash", "import.sh"])
+    .path("scripts")
+    .timeout(Duration::from_secs(120))
+    .env("IMPORT_PATH", "storage/imports")
+    .input(csv)
+    .run()
+    .await?;
+```
+
+<a name="working-directory"></a>
+### Working Directory
+
+Processes start in your application's base path, wherever the application itself was started from. `path` picks another directory, and a relative path is resolved against the base path:
+
+```rust
+Process::new(["npm", "run", "build"]).path("frontend").run().await?;
+```
+
+<a name="timeouts"></a>
+### Timeouts
+
+A process that runs for more than 60 seconds is stopped, and `run` returns a `ProcessTimedOut` error. Its `result()` holds whatever the process wrote before it was stopped. Change the limit with `timeout`, or remove it with `forever`:
+
+```rust
+Process::new(["bash", "import.sh"]).timeout(Duration::from_secs(300)).run().await?;
+
+Process::new(["bash", "import.sh"]).forever().run().await?;
+```
+
+`idle_timeout` stops a process that goes too long without writing anything. `is_idle()` tells you which limit was hit:
+
+```rust
+Process::new(["bash", "import.sh"])
+    .timeout(Duration::from_secs(600))
+    .idle_timeout(Duration::from_secs(30))
+    .run()
+    .await?;
+```
+
+<a name="environment-variables"></a>
+### Environment Variables
+
+Processes inherit your application's environment. `env` and `envs` add variables, and `env_remove` takes an inherited one away:
+
+```rust
+Process::new(["bash", "import.sh"])
+    .env("IMPORT_PATH", "storage/imports")
+    .envs([("BATCH_SIZE", "500"), ("DRY_RUN", "1")])
+    .env_remove("AWS_SECRET_ACCESS_KEY")
+    .run()
+    .await?;
+```
+
+Your application's environment includes the values from its `.env` file, such as `APP_KEY`. To give a process only the variables you choose, call `inherit_env(false)`. It doesn't matter where it appears in the chain:
+
+```rust
+Process::new(["node", "render.js"])
+    .inherit_env(false)
+    .env("NODE_ENV", "production")
+    .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+    .run()
+    .await?;
+```
+
+Without an inherited `PATH`, Unix systems look for the program in a short default list of directories, so pass `PATH` yourself when the program relies on it.
+
+<a name="input"></a>
+### Input
+
+`input` writes to the process's standard input, then closes it. Laravel Omega reads the output at the same time, so large input won't leave the two processes stuck waiting on each other:
+
+```rust
+let result = Process::new(["sort"]).input("pear\napple\n").run().await?;
+```
+
+Without `input`, a process's standard input is empty.
+
+<a name="shell-commands"></a>
+### Shell Commands
+
+When you need pipes, redirects or globs, `Process::shell` runs a command line with the system's shell, `sh -c` on Unix and `cmd /C` on Windows:
+
+```rust
+let result = Process::shell("cat storage/logs/*.log | grep -c ERROR").run().await?;
+```
+
+> [!WARNING]
+> Never build a shell command from user input. `format!("convert {name} out.png")` lets a crafted file name run commands of its own. Pass input to `Process::new` as an argument instead, where it's always exactly one argument, whatever it contains.
+
+If you pass a whole command line as one argument by mistake, such as `Process::new(["node report.js"])`, the process fails to start with a hint to split its arguments.
+
+<a name="process-output"></a>
+## Process Output
+
+To act on output while the process is still running, pass a callback to `on_output`. It receives each line as it's written, without its line ending, from standard output and standard error in the order they arrive:
+
+```rust
+use laravel::process::{OutputKind, Process};
+
+Process::new(["bash", "import.sh"])
+    .on_output(|output| match output.kind {
+        OutputKind::Stdout => tracing::info!("{}", output.line),
+        OutputKind::Stderr => tracing::warn!("{}", output.line),
+    })
+    .run()
+    .await?;
+```
+
+The callback is synchronous, which suits logging, counting or progress. For async work with each line, [start the process](#starting-processes) and read its `lines`.
+
+If a process writes more output than you'd like to keep in memory, `quietly` leaves it out of the result. `on_output` and `lines` still receive every line:
+
+```rust
+Process::new(["bash", "import.sh"]).quietly().run().await?.ensure_successful()?;
+```
+
+<a name="starting-processes"></a>
+## Starting Processes
+
+`start` starts a process and hands back a `RunningProcess` right away, so your code can carry on while it runs. The output is read in the background, so the process never stalls waiting for you. When you need the result, `wait` for it:
+
+```rust
+let mut import = Process::new(["bash", "import.sh"]).forever().start()?;
+
+// ...
+
+let result = import.wait().await?.ensure_successful()?;
+```
+
+`id()` returns the operating system's process ID, and `running()` tells you whether it's still going.
+
+<a name="reading-output-line-by-line"></a>
+### Reading Output Line by Line
+
+`lines` gives you the process's output as a stream of lines, starting from when the process started. The loop is ordinary async code, so you can await other work for each line:
+
+```rust
+use laravel::stream::StreamExt;
+
+let mut import = Process::new(["bash", "import.sh"]).forever().start()?;
+let mut lines = import.lines();
+
+while let Some(output) = lines.next().await {
+    progress.record(&output.line).await?;
+}
+
+let result = import.wait().await?;
+```
+
+The stream ends when the process closes its output. It works with `tokio::select!` too, when you need to react to something else while the process runs:
+
+```rust
+loop {
+    tokio::select! {
+        output = lines.next() => match output {
+            Some(output) => progress.record(&output.line).await?,
+            None => break,
+        },
+        () = cancelled.notified() => {
+            import.signal(Signal::Terminate)?;
+            break;
+        }
+    }
+}
+```
+
+You can take `lines` once. Lines wait in memory until you read them, so for a long-running process whose output you'll never read, start it `quietly` and drop its lines: `drop(server.lines())`.
+
+<a name="waiting-for-output"></a>
+### Waiting for Output
+
+`wait_until` reads lines until one matches, such as a server announcing that it's ready. It returns `true` when a line matches, or `false` if the output ends first:
+
+```rust
+let mut server = Process::new(["node", "bootstrap/ssr/app.js"]).forever().start()?;
+
+if !server.wait_until(|output| output.line.contains("Listening")).await {
+    server.wait().await?.ensure_successful()?;
+}
+```
+
+<a name="signals-and-stopping"></a>
+### Signals and Stopping
+
+On Unix, `signal` sends a [console `Signal`](console.md#trapping-signals) to the process:
+
+```rust
+use laravel::console::Signal;
+
+import.signal(Signal::Terminate)?;
+```
+
+Dropping a `RunningProcess` stops the process. So does dropping a `run` that hasn't finished, which happens when a client disconnects mid-request or the server's shutdown deadline cuts a handler off.
+
+> [!WARNING]
+> Only the process itself is stopped. Programs that a shell command started may keep running, so prefer `Process::new` for long-running work.
+
+<a name="concurrent-processes"></a>
+## Concurrent Processes
+
+To run several processes at once, run them concurrently with [`task::try_join!`](tasks.md):
+
+```rust
+use laravel::task;
+
+let (images, videos) = task::try_join!(
+    process::run(["optimize", "images"]),
+    process::run(["optimize", "videos"]),
+)?;
+```
+
+<a name="testing"></a>
+## Testing
+
+`process::fake()` records processes instead of running them, so your tests can check what ran without running it. Every process gets an empty, successful result unless you give it another:
+
+```rust
+use laravel::Application;
+use laravel::process;
+use laravel::testing::MakesHttpRequests;
+
+#[laravel::test]
+async fn importing_runs_the_script(app: Application) {
+    let processes = process::fake();
+
+    app.post("/imports").await.assert_ok();
+
+    processes.assert_ran("bash import.sh");
+}
+```
+
+<a name="faking-results"></a>
+### Faking Results
+
+`with` fakes the commands matching a pattern, where `*` matches anything. Patterns match the command line, such as `git status` for `["git", "status"]`, and the first match wins. Give it a string of output, a `process::result()`, a `process::sequence` of results for successive runs, or a closure:
+
+```rust
+use laravel::process::{self, Invocation};
+
+let processes = process::fake()
+    .with("git rev-parse *", "a1b2c3\n")
+    .with("bash import.sh", process::result().output("Importing...\n").error_output("No such file\n").exit_code(1))
+    .with("ls *", process::sequence(["first\n", "second\n"]))
+    .with("wc -l", |process: &Invocation| {
+        let lines = process.input().unwrap_or_default().split(|byte| *byte == b'\n').count();
+        process::result().output(format!("{lines}\n"))
+    });
+```
+
+Once a sequence runs out, the next run fails. Faked output reaches `on_output`, `lines` and `wait_until` just like real output, so the code that reads it gets tested too. A started fake has already finished when `start` returns, and its `id()` is `0`.
+
+<a name="preventing-stray-processes"></a>
+### Preventing Stray Processes
+
+To make sure nothing runs that you didn't expect, call `prevent_stray_processes`. A process that no pattern matches then fails instead of succeeding with no output:
+
+```rust
+let processes = process::fake()
+    .with("git *", "")
+    .prevent_stray_processes();
+```
+
+<a name="available-assertions"></a>
+### Available Assertions
+
+Assertions match exact command lines, and you can chain them:
+
+```rust
+processes
+    .assert_ran("git pull")
+    .assert_ran_times("git pull", 1)
+    .assert_not_ran("git push")
+    .assert_ran_in_order(["git pull", "bash import.sh"])
+    .assert_ran_where(|process| {
+        process.command() == "bash import.sh" && process.timeout() == Some(Duration::from_secs(300))
+    });
+
+processes.assert_nothing_ran();
+```
+
+The `Invocation` that `assert_ran_where` receives has the process's `command`, `path`, `timeout`, `idle_timeout`, `env` variables, `inherits_env` and `input`. `ran()` returns every invocation, in order.
+
+<a name="fake-lifetime"></a>
+### Fake Lifetime
+
+A process fake works like an [event fake](events.md#testing-events). It belongs to the application and covers its requests, commands and application scopes. Keep its handle alive while you exercise the application, and processes run again once you drop it. Fakes can be nested: the newest one is active, and dropping it brings back the one before.
+
+Scheduled `exec` and `shell` tasks are run by the [scheduler](scheduling.md), not `laravel::process`, so a process fake doesn't cover them.

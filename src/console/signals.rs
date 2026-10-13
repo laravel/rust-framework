@@ -42,7 +42,7 @@ pub enum Signal {
 
 impl Signal {
     #[cfg(unix)]
-    fn number(self) -> i32 {
+    pub(crate) fn number(self) -> i32 {
         use signal_hook::consts::signal::*;
         match self {
             Self::Interrupt => SIGINT,

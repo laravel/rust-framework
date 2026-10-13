@@ -286,6 +286,8 @@ See [HTTP Tests](testing.md).
 | `$this->info('Sent.')` | `console.info("Sent.")?` |
 | `$this->secret('Password?')` | `console.password("Password?").await?` |
 | `$this->anticipate('Language?', [...])` | `console.ask("Language?").autocomplete([...]).await?` |
+| `Process::run('ls -la')` | `process::run(["ls", "-la"]).await?` |
+| `Process::run(...)->throw()` | `process::run(...).await?.ensure_successful()?` |
 | `Route::get('/', ...)` | `route.get("/", ...)`, in a route file |
 | `->name('users.show')` | Not needed: routes are identified by their handlers |
 | `route('users.show', $user)` | `laravel::url::route(users::show, user.id)?`, or `{{ route("users::show", user) }}` in a template |
@@ -632,6 +634,7 @@ The [scheduler](scheduling.md) keeps the one-minute `schedule:run` cron entry, r
 | `defer` callbacks run when an Artisan command finishes successfully, or always with `always()`, without a time limit | [`task::background`](tasks.md#managed-background-work) work starts immediately and runs alongside the command. [When the command finishes](console.md#background-work), whatever its exit status, the binary waits for that work up to `SERVER_SHUTDOWN_TIMEOUT`, then cuts it off; Ctrl+C or `SIGTERM` during the wait cuts it off immediately. Nested invocations don't wait |
 | Events can use string names, wildcards and propagation controls | [Events](events.md) are typed structs with async listeners. Tagged listeners in `app` are discovered automatically, other crates opt in, and an error stops dispatch |
 | Events implementing `ShouldDispatchAfterCommit` wait for the transaction; listeners implementing `ShouldHandleEventsAfterCommit` wait individually | Event types marked [`#[after_commit]`](events.md#database-transactions) hold their whole dispatch until commit; listeners marked `#[listener(after_commit)]` or registered with `listen_after_commit` wait individually |
+| `Process::run('ls -la')` runs a string with a shell, from the current directory, and `Process::fake([...])` runs unmatched commands for real | [Processes](processes.md) are argument lists, run without a shell unless you use `Process::shell`. They start in the base path, and a fake gives unmatched commands empty results. There are no pools, so run processes concurrently with `task::try_join!` |
 | Event facade fakes stay active until replaced or a scoped callback ends | [Event fakes](events.md#testing-events) belong to one application and last while their handle is alive; assertions inspect typed payloads |
 | `Event::fake([OrderPlaced::class])` and `Event::fakeExcept([OrderShipped::class])` | `event::fake().only::<OrderPlaced>()` and `event::fake().except::<OrderShipped>()`, chained once per type |
 | The container autowires classes, resolves interfaces, and has `bind`, `scoped`, `extend` and tags | Services are registered instances and singletons, found by type and built on first resolution. A factory that throws is called again on the next resolution, as in PHP Laravel |

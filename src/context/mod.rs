@@ -114,6 +114,7 @@ pub(crate) struct Shared {
     pub(crate) exceptions: Arc<ExceptionHandler>,
     pub(crate) shutdown: Shutdown,
     pub(crate) clock: Clock,
+    pub(crate) process_fakes: Arc<crate::process::Fakes>,
 }
 
 /// What only a request's context has.
@@ -332,6 +333,10 @@ impl Context {
         &self.state.app.clock
     }
 
+    pub(crate) fn process_fakes(&self) -> &Arc<crate::process::Fakes> {
+        &self.state.app.process_fakes
+    }
+
     pub(crate) fn config(&self) -> &Arc<Config> {
         &self.state.app.config
     }
@@ -447,6 +452,7 @@ impl Shared {
             exceptions: Arc::new(ExceptionHandler::new(crate::exceptions::Exceptions::default(), false)),
             shutdown: Shutdown::new(),
             clock: Clock::default(),
+            process_fakes: Arc::default(),
             config,
         })
     }

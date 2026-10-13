@@ -1,0 +1,479 @@
+//! External processes: running and starting them, their options, and fakes.
+
+// The commands are Unix tools...
+#![cfg(unix)]
+
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use laravel::Application;
+use laravel::config::Env;
+use laravel::console::Signal;
+use laravel::process::{self, Invocation, Output, OutputKind, Process, ProcessFailed, ProcessTimedOut};
+use laravel::stream::StreamExt;
+use laravel::testing::MakesHttpRequests;
+
+use crate::support::TempDir;
+
+fn app(base_path: &Path) -> Application {
+    Application::configure()
+        .with_env(Env::from_iter([("APP_BASE_PATH", base_path.to_str().unwrap())]))
+        .with_routing(|routing, _| {
+            routing.routes(|routes| {
+                routes.get("/branch", || async {
+                    let result = process::run(["git", "branch", "--show-current"])
+                        .await?
+                        .ensure_successful()?;
+                    Ok::<_, laravel::Error>(result.output().trim().to_owned())
+                });
+            });
+        })
+        .create()
+}
+
+fn lines(lines: &[(OutputKind, &str)]) -> Vec<Output> {
+    lines
+        .iter()
+        .map(|(kind, line)| Output {
+            kind: *kind,
+            line: (*line).into(),
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn running_returns_output_and_exit_codes_without_failing() {
+    let root = TempDir::new("process-run");
+    let app = app(&root);
+
+    app.scope(async {
+        let result = process::run(["sh", "-c", "echo out; echo err >&2; exit 3"])
+            .await
+            .unwrap();
+
+        assert_eq!(result.command(), "sh -c 'echo out; echo err >&2; exit 3'");
+        assert_eq!(result.output(), "out\n");
+        assert_eq!(result.error_output(), "err\n");
+        assert_eq!(result.exit_code(), Some(3));
+        assert!(result.failed());
+        assert!(result.see_in_error_output("err"));
+
+        let error = laravel::Error::from(result.ensure_successful().unwrap_err());
+        assert!(error.is::<ProcessFailed>());
+        assert!(error.to_string().contains("failed with exit code 3"));
+
+        let shell = Process::shell("echo laravel | tr a-z A-Z").run().await.unwrap();
+        assert_eq!(shell.command(), "echo laravel | tr a-z A-Z");
+        assert_eq!(shell.ensure_successful().unwrap().output(), "LARAVEL\n");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn processes_start_in_the_base_path_and_resolve_relative_paths_against_it() {
+    let root = TempDir::with_files("process-paths", &[("scripts/import.sh", "echo imported")]);
+    let app = app(&root);
+    let root = root.canonicalize().unwrap();
+
+    app.scope(async {
+        let base = process::run(["pwd", "-P"]).await.unwrap();
+        assert_eq!(base.output().trim(), root.to_str().unwrap());
+
+        let scripts = Process::new(["sh", "import.sh"]).path("scripts").run().await.unwrap();
+        assert_eq!(scripts.output(), "imported\n");
+
+        let absolute = Process::new(["pwd", "-P"])
+            .path(root.join("scripts"))
+            .run()
+            .await
+            .unwrap();
+        assert_eq!(absolute.output().trim(), root.join("scripts").to_str().unwrap());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn input_larger_than_a_pipe_is_written_while_output_is_read() {
+    let root = TempDir::new("process-input");
+    let app = app(&root);
+    let input = "a line of input\n".repeat(100_000);
+
+    app.scope(async {
+        let result = Process::new(["cat"]).input(input.clone()).run().await.unwrap();
+        assert_eq!(result.output(), input);
+
+        let ignored = Process::new(["true"]).input(input.clone()).run().await.unwrap();
+        assert!(ignored.successful());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn processes_inherit_the_environment_unless_told_not_to() {
+    let root = TempDir::new("process-env");
+    let app = app(&root);
+
+    app.scope(async {
+        let inherited = Process::new(["env"])
+            .env("GREETING", "hello")
+            .envs([("FIRST", "1"), ("SECOND", "2")])
+            .run()
+            .await
+            .unwrap();
+        assert!(inherited.see_in_output("GREETING=hello\n"));
+        assert!(inherited.see_in_output("SECOND=2\n"));
+        let has_path = |output: &str| output.lines().any(|line| line.starts_with("PATH="));
+        assert!(has_path(&inherited.output()));
+
+        let removed = Process::new(["env"]).env_remove("PATH").run().await.unwrap();
+        assert!(!has_path(&removed.output()));
+
+        // Set anywhere in the chain, only the given variables are passed...
+        let isolated = Process::new(["env"])
+            .env("GREETING", "hello")
+            .inherit_env(false)
+            .run()
+            .await
+            .unwrap();
+        assert_eq!(isolated.output(), "GREETING=hello\n");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn timeouts_kill_the_process_and_keep_its_output() {
+    let root = TempDir::new("process-timeouts");
+    let app = app(&root);
+
+    app.scope(async {
+        let started = Instant::now();
+        let error = Process::new(["sh", "-c", "echo started; sleep 5"])
+            .timeout(Duration::from_millis(300))
+            .run()
+            .await
+            .unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(3));
+        let timed_out = error.downcast_ref::<ProcessTimedOut>().unwrap();
+        assert!(!timed_out.is_idle());
+        assert_eq!(timed_out.timeout(), Duration::from_millis(300));
+        assert_eq!(timed_out.result().output(), "started\n");
+        assert_eq!(timed_out.result().exit_code(), None);
+
+        let error = Process::new(["sh", "-c", "echo tick; sleep 0.1; echo tick; sleep 5"])
+            .idle_timeout(Duration::from_millis(400))
+            .run()
+            .await
+            .unwrap_err();
+        let timed_out = error.downcast_ref::<ProcessTimedOut>().unwrap();
+        assert!(timed_out.is_idle());
+        assert_eq!(timed_out.result().output(), "tick\ntick\n");
+
+        let forever = Process::new(["sleep", "0.2"])
+            .timeout(Duration::from_millis(50))
+            .forever()
+            .run()
+            .await
+            .unwrap();
+        assert!(forever.successful());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn output_callbacks_receive_lines_as_they_are_written() {
+    let root = TempDir::new("process-callbacks");
+    let app = app(&root);
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let collected = Arc::clone(&received);
+
+    app.scope(async {
+        let result = Process::new([
+            "sh",
+            "-c",
+            "echo one; sleep 0.05; echo two >&2; sleep 0.05; printf three",
+        ])
+        .quietly()
+        .on_output(move |output| collected.lock().unwrap().push(output.clone()))
+        .run()
+        .await
+        .unwrap();
+
+        assert!(result.output().is_empty());
+    })
+    .await;
+
+    assert_eq!(
+        *received.lock().unwrap(),
+        lines(&[
+            (OutputKind::Stdout, "one"),
+            (OutputKind::Stderr, "two"),
+            (OutputKind::Stdout, "three"),
+        ])
+    );
+}
+
+#[tokio::test]
+async fn started_processes_stream_lines_and_return_their_result() {
+    let root = TempDir::new("process-start");
+    let app = app(&root);
+
+    app.scope(async {
+        let mut process = Process::new(["sh", "-c", "echo booting; sleep 0.1; echo ready; echo done"])
+            .start()
+            .unwrap();
+        assert!(process.id() > 0);
+        assert!(process.running());
+
+        assert!(process.wait_until(|output| output.line == "ready").await);
+        let rest: Vec<Output> = process.lines().collect().await;
+        assert_eq!(rest, lines(&[(OutputKind::Stdout, "done")]));
+
+        let result = process.wait().await.unwrap();
+        assert_eq!(result.output(), "booting\nready\ndone\n");
+
+        let mut quick = Process::new(["echo", "bye"]).start().unwrap();
+        assert!(!quick.wait_until(|output| output.line == "never").await);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn started_processes_can_be_signalled() {
+    let root = TempDir::new("process-signals");
+    let app = app(&root);
+
+    app.scope(async {
+        let process = Process::new(["sleep", "5"]).start().unwrap();
+        process.signal(Signal::Terminate).unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(3), process.wait())
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(result.exit_code(), None);
+        assert!(result.failed());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn dropping_a_process_kills_it() {
+    let root = TempDir::new("process-drops");
+    let app = app(&root);
+
+    app.scope(async {
+        let running = Process::shell("touch started; sleep 1; touch finished")
+            .start()
+            .unwrap();
+        appears(&root.join("started")).await;
+        drop(running);
+
+        let run = Process::shell("touch ran; sleep 1; touch completed").run();
+        let ran = root.join("ran");
+        tokio::select! {
+            _ = run => panic!("the process should still be running"),
+            () = appears(&ran) => {}
+        }
+    })
+    .await;
+
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(!root.join("finished").exists());
+    assert!(!root.join("completed").exists());
+}
+
+/// Wait for a process to create a file.
+async fn appears(path: &Path) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !path.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the process should create the file");
+}
+
+#[tokio::test]
+async fn missing_programs_fail_to_start() {
+    let root = TempDir::new("process-missing");
+    let app = app(&root);
+
+    app.scope(async {
+        let error = process::run(["laravel-omega-no-such-program"]).await.unwrap_err();
+
+        assert!(error.is::<std::io::Error>());
+        assert!(
+            error
+                .to_string()
+                .starts_with("Failed to start `laravel-omega-no-such-program`")
+        );
+        assert!(process::run(Vec::<String>::new()).await.is_err());
+
+        let joined = process::run(["laravel-omega-no-such-program --force"])
+            .await
+            .unwrap_err();
+        assert!(joined.to_string().contains("pass its arguments as separate items"));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn fakes_cover_requests_and_record_what_ran() {
+    let root = TempDir::new("process-fake-requests");
+    let app = app(&root);
+
+    app.scope(async {
+        let processes = process::fake().with("git branch *", "main\n");
+
+        app.get("/branch").await.assert_ok().assert_see("main");
+
+        processes
+            .assert_ran("git branch --show-current")
+            .assert_ran_times("git branch --show-current", 1)
+            .assert_not_ran("git status")
+            .assert_ran_where(|process| process.path() == &*root && process.timeout() == Some(Duration::from_secs(60)));
+
+        drop(processes);
+        let real = process::run(["echo", "real"]).await.unwrap();
+        assert_eq!(real.output(), "real\n");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn fakes_return_results_sequences_and_callbacks() {
+    let root = TempDir::new("process-fake-results");
+    let app = app(&root);
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let collected = Arc::clone(&received);
+
+    app.scope(async {
+        let processes = process::fake()
+            .with(
+                "bash import.sh",
+                process::result()
+                    .output("partial\n")
+                    .error_output("boom\n")
+                    .exit_code(1),
+            )
+            .with("ls *", process::sequence(["first\n", "second\n"]))
+            .with("cat *", |process: &Invocation| {
+                process::result().output(process.input().unwrap_or_default())
+            });
+
+        let failed = Process::new(["bash", "import.sh"])
+            .on_output(move |output| collected.lock().unwrap().push(output.clone()))
+            .run()
+            .await
+            .unwrap();
+        assert_eq!(failed.exit_code(), Some(1));
+        assert_eq!(failed.error_output(), "boom\n");
+        assert!(failed.ensure_successful().is_err());
+
+        assert_eq!(process::run(["ls", "a"]).await.unwrap().output(), "first\n");
+        assert_eq!(process::run(["ls", "b"]).await.unwrap().output(), "second\n");
+        let exhausted = process::run(["ls", "c"]).await.unwrap_err();
+        assert!(exhausted.to_string().contains("no results left for `ls c`"));
+
+        let echoed = Process::new(["cat", "-"]).input("piped").run().await.unwrap();
+        assert_eq!(echoed.output(), "piped");
+
+        let unmatched = process::run(["rm", "-rf", "storage"]).await.unwrap();
+        assert!(unmatched.successful() && unmatched.output().is_empty());
+
+        processes.assert_ran_in_order(["bash import.sh", "ls a", "ls b", "cat -", "rm -rf storage"]);
+    })
+    .await;
+
+    assert_eq!(
+        *received.lock().unwrap(),
+        lines(&[(OutputKind::Stdout, "partial"), (OutputKind::Stderr, "boom")])
+    );
+}
+
+#[tokio::test]
+async fn stray_processes_fail_when_prevented() {
+    let root = TempDir::new("process-fake-strays");
+    let app = app(&root);
+
+    app.scope(async {
+        let processes = process::fake().prevent_stray_processes();
+
+        app.get("/branch").await.assert_server_error();
+
+        let error = process::run(["git", "status"]).await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Attempted to run `git status` without a matching process fake"
+        );
+        assert!(Process::new(["git", "status"]).start().is_err());
+        processes.assert_nothing_ran();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn started_fakes_stream_their_output() {
+    let root = TempDir::new("process-fake-start");
+    let app = app(&root);
+
+    app.scope(async {
+        let processes = process::fake().with("node *", "booting\nListening on 13714\n");
+
+        let mut server = Process::new(["node", "server.js"]).start().unwrap();
+        assert_eq!(server.id(), 0);
+        assert!(!server.running());
+        server.signal(Signal::Terminate).unwrap();
+        assert!(server.wait_until(|output| output.line.starts_with("Listening")).await);
+        assert_eq!(server.wait().await.unwrap().output(), "booting\nListening on 13714\n");
+
+        processes.assert_ran("node server.js");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn nested_fakes_take_over_until_dropped() {
+    let root = TempDir::new("process-fake-nesting");
+    let first = app(&root);
+
+    first
+        .scope(async {
+            let outer = process::fake().with("*", "outer");
+            {
+                let inner = process::fake().with("*", "inner");
+                assert_eq!(process::run(["anything"]).await.unwrap().output(), "inner");
+                inner.assert_ran("anything");
+            }
+            assert_eq!(process::run(["anything"]).await.unwrap().output(), "outer");
+            outer.assert_ran_times("anything", 1);
+        })
+        .await;
+
+    let other = app(&root);
+    other
+        .scope(async {
+            assert_eq!(process::run(["echo", "real"]).await.unwrap().output(), "real\n");
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn boot_hooks_can_run_processes_in_the_base_path() {
+    let root = TempDir::with_files("process-boot", &[("VERSION", "1.2.3")]);
+    let version = Arc::new(Mutex::new(String::new()));
+    let booted = Arc::clone(&version);
+    let app = Application::configure()
+        .with_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
+        .booted(move |_| async move {
+            let result = process::run(["cat", "VERSION"]).await?.ensure_successful()?;
+            *booted.lock().unwrap() = result.output().into_owned();
+            Ok::<_, laravel::Error>(())
+        })
+        .create();
+
+    app.boot().await.unwrap();
+
+    assert_eq!(*version.lock().unwrap(), "1.2.3");
+}

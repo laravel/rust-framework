@@ -51,6 +51,7 @@ mod logging;
 #[cfg(all(feature = "database-sqlite", feature = "database-postgres"))]
 #[path = "fixtures/postgres_proxy.rs"]
 mod postgres_proxy;
+mod processes;
 mod requests;
 mod root_views;
 mod routing;

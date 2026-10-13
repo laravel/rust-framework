@@ -60,6 +60,7 @@ pub mod http;
 pub mod inertia;
 pub mod numeric;
 pub mod prelude;
+pub mod process;
 pub mod routing;
 pub mod schedule;
 pub mod session;
