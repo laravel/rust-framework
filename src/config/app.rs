@@ -7,6 +7,7 @@ use std::str::FromStr;
 
 use super::Env;
 use crate::crypt::Cipher;
+use crate::str::Str;
 
 /// The application: its name, environment, URL and encryption key.
 ///
@@ -187,20 +188,13 @@ impl fmt::Display for Environment {
     }
 }
 
-/// A name in snake case, for names derived from the app's: `My App!` is `my_app`.
-pub(super) fn snake(name: &str) -> String {
-    let snake: String = name
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() {
-                c.to_ascii_lowercase()
-            } else {
-                '_'
-            }
-        })
-        .collect();
+/// The app's name as a slug with underscores, for the names of its cookies
+/// and keys: `My App!` is `my_app`.
+pub(super) fn slug(name: &str) -> String {
+    // Cookie names are ASCII, so other letters are left out...
+    let ascii: String = name.chars().filter(char::is_ascii).collect();
 
-    snake.trim_matches('_').to_owned()
+    ascii.slug_with("_")
 }
 
 /// A comma-separated list: `a, b,c` is `["a", "b", "c"]`.

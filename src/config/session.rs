@@ -115,7 +115,7 @@ impl FromStr for Minutes {
 
 /// The session cookie named after the application: `My App` uses `my_app_session`.
 fn cookie_name(app_name: &str) -> String {
-    format!("{}_session", super::app::snake(app_name))
+    format!("{}_session", super::app::slug(app_name))
 }
 
 /// The odds of something happening on a request, such as cleaning up
@@ -230,8 +230,9 @@ mod tests {
     }
 
     #[test]
-    fn cookie_names_are_the_app_name_in_snake_case() {
+    fn cookie_names_are_the_app_names_slug() {
         assert_eq!(cookie_name("Laravel"), "laravel_session");
         assert_eq!(cookie_name("My App!"), "my_app_session");
+        assert_eq!(cookie_name("Café Olé"), "caf_ol_session");
     }
 }

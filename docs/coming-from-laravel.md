@@ -262,6 +262,7 @@ See [HTTP Tests](testing.md).
 | `config('app.name')` | `laravel::config().app.name` |
 | `env('KEY', $default)` | `env.get("KEY").unwrap_or(default)`, in a config file |
 | `Env::getOrFail('KEY')` | `env.require("KEY")`, which stops startup when it's missing |
+| `Str::snake($value)`, `Str::slug($value)` | `value.snake()`, `value.slug()`, from the [`Str`](strings.md) trait in the prelude |
 | `App\` namespace | the `app` crate |
 | `base_path()`, `storage_path(..)` | `config.app.base_path`, `config.app.storage_path(..)` |
 | `php artisan serve` | `cargo run`, which stops gracefully on `SIGTERM` |
@@ -387,7 +388,7 @@ Laravel Omega isn't a copy of PHP Laravel: it aims to feel like it, with the sam
 | `APP_NAME=` is an empty string | An empty value is no value, so the default applies |
 | `.env.testing` is read when `APP_ENV=testing`, and `--env` picks another | Startup reads `.env` in the working directory; the skeleton's test factory supplies an independent environment |
 | A broken setting fails when it's used | A broken setting or route stops the application, and every command, from starting, including `key:generate`; a missing or invalid `APP_KEY` only fails what needs encryption |
-| The session cookie is named `Str::snake(APP_NAME)`, or `laravel-session` in a new application | `laravel_session`, from a simpler snake case: `MyApp` is `myapp_session` |
+| The session cookie is named `Str::slug(APP_NAME)` and `-session`, as `laravel-session` | The app's name as `slug_with("_")`, without letters outside ASCII, and `_session`, as `laravel_session` |
 | Cookies are `Secure` when the request is HTTPS, unless `SESSION_SECURE_COOKIE` says | When `APP_URL` is `https://`, unless `SESSION_SECURE_COOKIE` says |
 | CORS also covers `sanctum/csrf-cookie`, sends `Max-Age: 0`, and answers preflights with `204` | `api/*` only, no `Max-Age`, and `200` |
 | CORS origin patterns match anywhere in the origin, unless they say otherwise | They match the whole origin |

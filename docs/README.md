@@ -15,7 +15,7 @@ use laravel::prelude::*;
 
 Examples focus on the API being explained and assume your application's types, such as `User` and `Users`. Where needed, import `serde::{Deserialize, Serialize}` and `serde_json::json` from your application's dependencies.
 
-The prelude brings in `Application`, `Request`, `Redirect`, `Router`, `Json`, `StatusCode`, `Middleware`, `Session`, the service provider and container types, and the `OrAbort` trait, among others. It leaves out `Result` and `Error`, which would shadow the standard library's, so write those as `laravel::Result` and `laravel::Error`.
+The prelude brings in `Application`, `Request`, `Redirect`, `Router`, `Json`, `StatusCode`, `Middleware`, `Session`, the service provider and container types, and the `OrAbort` and [`Str`](strings.md) traits, among others. It leaves out `Result` and `Error`, which would shadow the standard library's, so write those as `laravel::Result` and `laravel::Error`.
 
 ## Getting Started
 
@@ -61,6 +61,7 @@ The prelude brings in `Application`, `Request`, `Redirect`, `Router`, `Json`, `S
 - [Console](console.md)
 - [Task Scheduling](scheduling.md)
 - [Dates and Time](time.md)
+- [Strings](strings.md)
 - [Package Development](packages.md)
 
 ## Security
