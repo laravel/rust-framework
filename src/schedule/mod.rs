@@ -60,7 +60,7 @@ pub struct Schedule {
 }
 
 impl Schedule {
-    /// Choose the cache store used for scheduler elections. Defaults to the application's default store.
+    /// Choose the cache store used for scheduler locks and elections. Defaults to the application's default store.
     /// All scheduler hosts must use the same shared store and cache prefix.
     ///
     /// ```
@@ -211,14 +211,14 @@ pub struct ScheduledTaskFinished {
     pub result: TaskResult,
 }
 
-/// Dispatched when an otherwise due task fails a runtime filter or loses its runner election.
+/// Dispatched when an otherwise due task is filtered, loses an election or has an occupied overlap lock.
 #[derive(Clone, Debug)]
 pub struct ScheduledTaskSkipped {
     /// The task that was skipped.
     pub task: TaskInfo,
 }
 
-/// Dispatched when task execution, a filter, a runner election or a hook fails.
+/// Dispatched when task execution, a filter, a cache lock operation or a hook fails.
 #[derive(Clone, Debug)]
 pub struct ScheduledTaskFailed {
     /// The task's completion information, including the failure.

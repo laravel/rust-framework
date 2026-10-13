@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use jiff::civil::Time;
-use jiff::{Timestamp, Zoned};
+use jiff::{Timestamp, Zoned, ZonedArithmetic};
 use sha2::{Digest, Sha256};
 use tokio::process::Command;
 
@@ -30,6 +30,7 @@ pub struct Task {
     pub(super) repeat_seconds: Option<u8>,
     pub(super) sequential: bool,
     pub(super) on_one_runner: bool,
+    pub(super) overlap_expiration: Option<Duration>,
     action: Action,
     arguments: Vec<OsString>,
     expression: Option<Expression>,
@@ -53,6 +54,7 @@ impl Task {
             repeat_seconds: None,
             sequential: false,
             on_one_runner: false,
+            overlap_expiration: None,
             arguments: Vec::new(),
             expression: None,
             environments: Vec::new(),
@@ -98,6 +100,33 @@ impl Task {
     /// ```
     pub fn on_one_runner(&mut self) -> &mut Self {
         self.on_one_runner = true;
+        self
+    }
+
+    /// Skip execution while another invocation holds this definition's overlap lock.
+    /// The lock expires after 24 hours if it cannot be released. Callbacks require an explicit name.
+    ///
+    /// ```
+    /// laravel::Application::configure().with_schedule(|schedule, _| {
+    ///     schedule.call(|| async {}).name("sync").without_overlapping();
+    /// });
+    /// ```
+    pub fn without_overlapping(&mut self) -> &mut Self {
+        self.without_overlapping_for(Duration::from_secs(86_400))
+    }
+
+    /// Prevent overlapping executions with an explicit positive lock duration.
+    /// Holds the lock through completion hooks, then releases it. There is no automatic renewal;
+    /// expiration while work is still running allows another invocation to execute.
+    ///
+    /// ```
+    /// use laravel::time::ToSpan;
+    /// laravel::Application::configure().with_schedule(|schedule, _| {
+    ///     schedule.call(|| async {}).name("sync").without_overlapping_for(10.minutes());
+    /// });
+    /// ```
+    pub fn without_overlapping_for(&mut self, duration: impl Into<ZonedArithmetic>) -> &mut Self {
+        self.overlap_expiration = Some(crate::cache::exact_duration(duration));
         self
     }
 
@@ -250,11 +279,14 @@ impl Task {
         if let Some(error) = &self.invalid {
             return Err(error.clone());
         }
-        if self.on_one_runner
+        if (self.on_one_runner || self.overlap_expiration.is_some())
             && matches!(self.action, Action::Call(_))
             && self.name.as_deref().is_none_or(str::is_empty)
         {
-            return Err("on_one_runner callbacks require a nonempty explicit name".to_owned());
+            return Err("coordinated callbacks require a nonempty explicit name".to_owned());
+        }
+        if self.overlap_expiration.is_some_and(|duration| duration.is_zero()) {
+            return Err("overlap lock duration must be longer than zero".to_owned());
         }
         if matches!(self.action, Action::Call(_) | Action::Shell(_)) && !self.arguments.is_empty() {
             return Err("args are only supported for application commands and external programs".to_owned());
@@ -267,7 +299,10 @@ impl Task {
             let command = definition
                 .find_subcommand(name)
                 .ok_or_else(|| format!("application command `{name}` is not registered"))?;
-            if matches!(command.get_name(), "schedule:run" | "schedule:work" | "schedule:list") {
+            if matches!(
+                command.get_name(),
+                "schedule:run" | "schedule:work" | "schedule:list" | "schedule:clear-cache"
+            ) {
                 return Err("scheduler commands cannot schedule themselves".to_owned());
             }
         }
@@ -343,6 +378,22 @@ impl Task {
     }
 
     pub(super) async fn runner_should_run(&self, minute: Timestamp, store: Option<&str>) -> Result<bool> {
+        let key = format!("{}:{}", self.mutex_name(), minute.as_second().div_euclid(60));
+
+        // Keep the claim after completion so late invocations cannot win the same minute...
+        cache_store(store)?
+            .lock(&key, Duration::from_secs(3_600))
+            .acquire()
+            .await
+    }
+
+    pub(super) fn overlap_lock(&self, store: Option<&str>) -> Result<Option<crate::cache::Lock>> {
+        self.overlap_expiration
+            .map(|duration| Ok(cache_store(store)?.lock(&format!("{}:overlap", self.mutex_name()), duration)))
+            .transpose()
+    }
+
+    fn mutex_name(&self) -> String {
         let mut hash = Sha256::new();
         let mut field = |value: &[u8]| {
             hash.update((value.len() as u64).to_be_bytes());
@@ -369,18 +420,7 @@ impl Task {
         for argument in &self.arguments {
             field(argument.as_encoded_bytes());
         }
-        let key = format!(
-            "framework/schedule-{}:{}",
-            hex::encode(hash.finalize()),
-            minute.as_second().div_euclid(60)
-        );
-        let cache = match store {
-            Some(store) => crate::cache::store(store)?,
-            None => crate::cache::manager().default_store()?,
-        };
-
-        // Keep the claim after completion so late invocations cannot win the same minute...
-        cache.lock(&key, Duration::from_secs(3_600)).acquire().await
+        format!("framework/schedule-{}", hex::encode(hash.finalize()))
     }
 
     pub(super) async fn filters_pass(&self) -> Result<bool> {
@@ -523,6 +563,13 @@ impl Task {
             command.stdout(Stdio::null()).stderr(Stdio::null());
         }
         Ok(command.status().await?.code())
+    }
+}
+
+fn cache_store(store: Option<&str>) -> Result<crate::cache::Repository> {
+    match store {
+        Some(store) => crate::cache::store(store),
+        None => crate::cache::manager().default_store(),
     }
 }
 

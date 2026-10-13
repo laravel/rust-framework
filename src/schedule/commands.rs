@@ -23,7 +23,7 @@ use crate::event;
 use crate::{Application, Result};
 
 pub(crate) fn register(commands: &mut Commands) {
-    commands.add::<Run>().add::<List>().add::<Work>();
+    commands.add::<Run>().add::<List>().add::<Work>().add::<ClearCache>();
 }
 
 /// Execute tasks due in the current minute.
@@ -186,16 +186,32 @@ async fn run_task(
 ) -> Result<bool> {
     app.scope(async {
         crate::context::add("scheduled_task", &task.description);
+        let mut overlap = None;
         match catch(async {
             if !task.filters_pass().await? {
                 return Ok(false);
             }
+            let lock = task.overlap_lock(cache_store)?;
+            if let Some(lock) = &lock
+                && lock.is_locked().await?
+            {
+                return Ok(false);
+            }
             if task.on_one_runner {
                 // Reuse the minute's election for repeats, including a losing decision...
-                return election
+                if !*election
                     .get_or_try_init(|| task.runner_should_run(minute, cache_store))
-                    .await
-                    .copied();
+                    .await?
+                {
+                    return Ok(false);
+                }
+            }
+            if let Some(lock) = lock {
+                // The earlier check avoids claiming a busy minute; acquisition closes the race...
+                if !lock.acquire().await? {
+                    return Ok(false);
+                }
+                overlap = Some(lock);
             }
             Ok(true)
         })
@@ -223,11 +239,33 @@ async fn run_task(
             }
             Ok(true) => {}
         }
-        output
-            .send(Progress::Info(format!("Running [{}]", task.description)))
-            .await?;
-        let mut failed = emit(ScheduledTaskStarting { task: task.info() }).await?;
-        let result = task.execute(app, captured).await;
+        let outcome = catch(async {
+            output
+                .send(Progress::Info(format!("Running [{}]", task.description)))
+                .await?;
+            let failed = emit(ScheduledTaskStarting { task: task.info() }).await?;
+            Ok((failed, task.execute(app, captured).await))
+        })
+        .await;
+        let release_error = match catch(async {
+            if let Some(lock) = overlap {
+                lock.release().await?;
+            }
+            Ok(())
+        })
+        .await
+        {
+            Ok(()) => None,
+            Err(error) => {
+                let message = error.to_string();
+                Context::expect("scheduled overlap lock release").report(error);
+                Some(message)
+            }
+        };
+        let (mut failed, mut result) = outcome?;
+        if let Some(error) = release_error {
+            result.error.get_or_insert(error);
+        }
         failed |= emit(ScheduledTaskFinished { result: result.clone() }).await?;
         if !result.succeeded() {
             failed = true;
@@ -258,6 +296,7 @@ struct Listing {
     task: TaskInfo,
     next_run: Option<String>,
     repeat_seconds: Option<u8>,
+    has_mutex: bool,
 }
 
 #[derive(Serialize)]
@@ -324,28 +363,43 @@ impl List {
     async fn handle(self, schedule: Inject<Schedule>, console: &mut Console) -> Result<()> {
         let now = crate::now().timestamp();
         if self.json {
-            let tasks = schedule
-                .tasks
-                .iter()
-                .map(|task| JsonListing::new(task, now))
-                .collect::<Result<Vec<_>>>()?;
+            let mut tasks = Vec::with_capacity(schedule.tasks.len());
+            for task in &schedule.tasks {
+                let mut listing = JsonListing::new(task, now)?;
+                if let Some(lock) = task.overlap_lock(schedule.cache_store.as_deref())? {
+                    listing.has_mutex = lock.is_locked().await?;
+                }
+                tasks.push(listing);
+            }
             console.line(serde_json::to_string(&tasks)?)?;
             return Ok(());
         }
-        let tasks: Vec<_> = schedule
-            .tasks
-            .iter()
-            .map(|task| Listing {
+        let mut tasks = Vec::with_capacity(schedule.tasks.len());
+        for task in &schedule.tasks {
+            let has_mutex = match task.overlap_lock(schedule.cache_store.as_deref())? {
+                Some(lock) => lock.is_locked().await?,
+                None => false,
+            };
+            tasks.push(Listing {
                 task: task.info(),
                 next_run: task.next_run(now).map(|time| time.to_string()),
                 repeat_seconds: task.repeat_seconds,
-            })
-            .collect();
+                has_mutex,
+            });
+        }
         if tasks.is_empty() {
             console.info("Your application has no scheduled tasks.")?;
         } else {
             console.table(
-                ["Task", "Command", "Expression", "Repeat", "Timezone", "Next Run"],
+                [
+                    "Task",
+                    "Command",
+                    "Expression",
+                    "Repeat",
+                    "Timezone",
+                    "Mutex",
+                    "Next Run",
+                ],
                 tasks.iter().map(|task| {
                     [
                         task.task.name.clone(),
@@ -359,12 +413,42 @@ impl List {
                         task.repeat_seconds
                             .map_or(String::new(), |seconds| format!("{seconds}s")),
                         task.task.timezone.clone(),
+                        if task.has_mutex {
+                            "Locked".to_owned()
+                        } else {
+                            String::new()
+                        },
                         task.next_run
                             .clone()
                             .unwrap_or_else(|| "No occurrence within four years".to_owned()),
                     ]
                 }),
             )?;
+        }
+        Ok(())
+    }
+}
+
+/// Clear overlap locks for the currently registered schedule, without touching other cache keys.
+#[derive(clap::Parser)]
+#[command(name = "schedule:clear-cache")]
+struct ClearCache;
+
+#[crate::console::command]
+impl ClearCache {
+    async fn handle(self, schedule: Inject<Schedule>, console: &mut Console) -> Result<()> {
+        let mut cleared = false;
+        for task in &schedule.tasks {
+            if let Some(lock) = task.overlap_lock(schedule.cache_store.as_deref())?
+                && lock.is_locked().await?
+            {
+                lock.force_release().await?;
+                console.info(format!("Cleared overlap lock for [{}]", task.description))?;
+                cleared = true;
+            }
+        }
+        if !cleared {
+            console.info("No scheduled overlap locks were found.")?;
         }
         Ok(())
     }

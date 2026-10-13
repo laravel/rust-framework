@@ -5,6 +5,7 @@
 - [Running the Scheduler](#running-the-scheduler)
 - [Concurrent Tasks](#concurrent-tasks)
 - [Running on One Runner](#running-on-one-runner)
+- [Preventing Overlap](#preventing-overlap)
 - [Sub-Minute Tasks](#sub-minute-tasks)
 - [Output and Hooks](#output-and-hooks)
 - [Lifecycle Events](#lifecycle-events)
@@ -129,7 +130,7 @@ cargo run -- schedule:work
 
 `description` is the explicit `name(...)`, or `null` for unnamed tasks. Application commands use a portable `app` prefix, such as `app emails:send 'Taylor' '--force'`; arguments are quoted for display only. External programs and shell scripts retain their command text. Callbacks use their explicit name, or the Rust callback type/function name, rather than PHP closure locations.
 
-`next_due_date` uses `YYYY-MM-DD HH:MM:SS +00:00`, and `next_due_date_human` uses English calendar-relative text like Classic's default Carbon output. For minute-only definitions, the next occurrence is strictly after the current minute, including when invoked exactly on a due minute; [sub-minute definitions](#sub-minute-tasks) also predict repeat boundaries. Every row uses the original UTC expression, without timezone conversion or splitting. `on_one_server` reflects the definition's election setting; `has_mutex` remains `false` because overlap prevention is deferred. Listing does not contact the cache or acquire elections. `repeat_seconds` is an integer for repeating definitions, otherwise `null`. `environments` contains the configured environment names, with an empty array meaning unrestricted. Execution concurrency does not add fields to the compatible JSON format.
+`next_due_date` uses `YYYY-MM-DD HH:MM:SS +00:00`, and `next_due_date_human` uses English calendar-relative text like Classic's default Carbon output. For minute-only definitions, the next occurrence is strictly after the current minute; [sub-minute definitions](#sub-minute-tasks) also predict repeat boundaries. Every row uses the original UTC expression. `on_one_server` reflects the definition's election setting. `has_mutex` reports whether its overlap lock currently exists, not whether overlap prevention is configured. Listing reads the cache only for overlap-protected definitions, never acquires a lock or election, and fails if those lock reads fail. The human table's Mutex column shows `Locked` for occupied locks. `repeat_seconds` is an integer for repeating definitions, otherwise `null`. `environments` contains the configured environment names, with an empty array meaning unrestricted. Execution concurrency does not add fields to the compatible JSON format.
 
 An empty schedule emits `[]`. If any definition has no occurrence within the next four years, JSON listing fails with a nonzero exit code instead of emitting a nullable next-due date. The human-readable table still describes that definition as having no occurrence.
 
@@ -178,7 +179,7 @@ pub(crate) fn schedule(schedule: &mut Schedule, _: &Config) {
 
 `on_one_runner` works with callbacks, application commands, external programs and shell scripts. A runner is one `schedule:run` invocation, whether competing invocations run on the same host or different hosts. The first eligible invocation acquires an atomic cache lock for that definition and starting minute. Its sub-minute repeats reuse the winning decision; losing invocations reuse their losing decision. Runtime predicates are checked before attempting election and again on each repeat. A skipped predicate does not claim the minute. Losing an election emits `ScheduledTaskSkipped` without running before or completion hooks. The Classic-compatible JSON field remains `on_one_server`.
 
-The claim expires one hour after acquisition and is deliberately not released when the task completes, fails or is interrupted. This prevents a late invocation from executing the same definition again for that minute. If the winner crashes, another host does not take over its remaining repeats. A subsequent minute has a different claim and can elect another host. **This is not overlap prevention:** a task still running from the previous minute can overlap the next minute's winner. `without_overlapping` is not implemented yet. Cache loss, manual lock removal or expiration can also permit another election; this is not an exactly-once delivery guarantee.
+The claim expires one hour after acquisition and is deliberately not released when the task completes, fails or is interrupted. This prevents a late invocation from executing the same definition again for that minute. If the winner crashes, another host does not take over its remaining repeats. A subsequent minute has a different claim and can elect another host. **This is not overlap prevention:** use `without_overlapping` to prevent a previous minute's task from overlapping the next minute's winner. Cache loss, manual lock removal or expiration can permit another election; this is not an exactly-once delivery guarantee.
 
 ### Shared cache requirements
 
@@ -186,7 +187,7 @@ By default, elections use `config.cache.default`. `schedule.use_cache("name")` s
 
 Every scheduler host must use the same shared backend, lock table and cache prefix, with synchronized UTC clocks and matching definitions. Configure the [database cache lock table](cache.md#atomic-locks), or use a custom shared driver implementing atomic locks. The default `memory` store coordinates only invocations within one application instance; `null` does not coordinate at all. Neither is suitable for production elections. Do not use failover between independent backends: hosts choosing different backends can both win.
 
-A missing store, unsupported lock operation or backend error fails the attempt closed: it emits `ScheduledTaskFailed`, runs no execution hooks, and makes `schedule:run` exit with status `1`. Other definitions still run. Errors are not cached as winning or losing decisions, so a later repeat can retry. Unprotected definitions and discovery do not access the election store.
+A missing store, unsupported lock operation or backend error fails the attempt closed: it emits `ScheduledTaskFailed`, runs no execution hooks, and makes `schedule:run` exit with status `1`. Other definitions still run. Errors are not cached as winning or losing decisions, so a later repeat can retry. Unprotected definitions do not access the coordination store; discovery only reads existing overlap locks.
 
 ### Stable definition identities
 
@@ -201,6 +202,47 @@ for account in [42, 84] {
 ```
 
 Election identity includes the explicit name (if any), cron expression, repeat interval, action kind, and exact process command/arguments. Callback implementation type, executable location, definition order, filters, hooks and output paths are not included. Names can also distinguish otherwise identical process definitions. Identical definitions share a claim; changing identity during deployment permits a separate election. Keep names and schedules consistent between hosts. These internal keys are not shared with a Classic scheduler.
+
+## Preventing Overlap
+
+Use `without_overlapping()` to skip an occurrence while an earlier execution of the same definition is still running, including across minutes and scheduler hosts:
+
+```rust
+schedule.command("reports:generate").every_minute().without_overlapping();
+
+use laravel::time::ToSpan;
+schedule.call(sync_accounts)
+    .name("sync-accounts")
+    .every_minute()
+    .without_overlapping_for(10.minutes());
+```
+
+The default lock lease is **24 hours**, matching Classic. `without_overlapping_for` accepts a duration or fixed span instead of Classic's integer minutes; zero or negative durations fail application creation. Callbacks require a nonempty explicit name. Locks use the same definition identity and selected cache store as runner elections, but a separate overlap key without a minute suffix. Expiration is not part of the identity, so changing the lease does not bypass an existing lock.
+
+Runtime filters run first. An occupied overlap lock skips the attempt before election and emits `ScheduledTaskSkipped`, without running execution hooks. After election, atomic acquisition closes the race with other invocations. The acquired lock covers before hooks, execution and completion hooks. It is released before finished/failed lifecycle events, including after ordinary errors and caught panics. SIGINT/SIGTERM drain admitted work and hooks before release. Cache errors fail closed; a release error is reported and makes the invocation unsuccessful. Release checks the owner token, so an expired or manually cleared execution cannot remove another execution's replacement lock.
+
+Combine the policies when needed:
+
+```rust
+schedule.command("reports:generate")
+    .every_minute()
+    .on_one_runner()
+    .without_overlapping();
+```
+
+`on_one_runner` elects an invocation for the minute; `without_overlapping` guards each actual execution. Sub-minute attempts reacquire and release the overlap lock independently. Occupied attempts are skipped, not queued, and do not claim an election. Identical definitions share an overlap key; use different names for independent work. All processes must use the same shared backend and cache prefix. Memory coordinates only one application instance; null and failover across independent backends cannot provide cross-process exclusion.
+
+There is **no automatic renewal**. Choose a lease longer than the longest expected execution including hooks. If it expires while the task is still running, another invocation can run concurrently. Crashes, process aborts and hard cancellation can leave a lock until its lease expires. This is coordination, not an exactly-once guarantee.
+
+### Clearing stale locks
+
+```sh
+cargo run -- schedule:clear-cache
+```
+
+This command force-releases overlap keys for the **currently registered overlap-protected definitions**, using the schedule's configured cache store. It neither scans nor flushes the cache. Ordinary cached values, unrelated locks and per-minute runner-election claims remain untouched. Environment restrictions, cron due times and callbacks are not evaluated. Locks for removed or renamed definitions expire naturally.
+
+**Use this for recovery, not routine deployment cleanup.** It can clear a lock belonging to a live execution and permit overlap. It does not stop running tasks. Backend errors return a nonzero exit status; any locks already cleared stay cleared.
 
 ## Sub-Minute Tasks
 
@@ -218,7 +260,7 @@ Execution is best-effort. A slow concurrent attempt skips its own occupied ticks
 
 UTC selects the minute; monotonic timers measure intervals and the captured remaining duration of that minute. Changing the system clock during an invocation does not change its repeat cadence or extend its lifetime. SIGINT/SIGTERM wake an idle runner immediately and stop admitting work; an active attempt drains normally.
 
-Keep sub-minute work short. Dispatch durable queued jobs for substantial work once a queue integration is available; there is no background-execution option. Separate minute invocations can still overlap. Use `on_one_runner` with a shared cache for elections across hosts, and account for overlap across minutes yourself until overlap prevention is available.
+Keep sub-minute work short. Dispatch durable queued jobs for substantial work once a queue integration is available; there is no background-execution option. Use `on_one_runner` with a shared cache for elections across hosts and `without_overlapping` to guard execution across minutes.
 
 `schedule:list --json` retains Laravel Classic's format and reports `repeat_seconds` as an integer. Within an eligible minute, `next_due_date` predicts the next whole repeat boundary, including rollover into the next minute; outside it, the next cron occurrence is reported. This prediction matches Classic's discovery output, not the invocation's elapsed-time execution history. The human table also shows each repeat interval.
 
@@ -255,8 +297,8 @@ Listen with the existing event APIs to types in `laravel::schedule`:
 
 - `ScheduledTaskStarting`, with `task: TaskInfo`.
 - `ScheduledTaskFinished`, with `result: TaskResult`, after completion hooks.
-- `ScheduledTaskSkipped`, for due tasks excluded by runtime filters or a lost election.
-- `ScheduledTaskFailed`, for execution, filter, election or hook failures.
+- `ScheduledTaskSkipped`, for due tasks excluded by runtime filters, a lost election or an occupied overlap lock.
+- `ScheduledTaskFailed`, for execution, filter, cache lock or hook failures.
 
 Execution failures emit finished and then failed; filter and election failures emit failed without starting or finished. Environment or calendar exclusions are not selected and emit no events. Listener errors are reported, make the invocation unsuccessful and do not prevent task execution or later tasks. Scheduled scopes include a `scheduled_task` logging context value.
 
@@ -278,6 +320,6 @@ Callbacks and external programs execute normally. In captured console tests, sch
 
 ## Current Scope
 
-The scheduler provides single-runner election through `on_one_runner`, but not overlap prevention, shared pause/interrupt controls, maintenance integration or a queue API. Account for overlapping minute invocations yourself until overlap prevention is available.
+The scheduler provides single-runner elections and overlap prevention. Shared pause/interrupt controls, maintenance integration and a queue API remain deferred.
 
 There is deliberately no `run_in_background`, URL-ping or email-output API. For long-running work, dispatch a durable queued job from a scheduled callback once a queue integration is available. `task::background` and `event::dispatch_background` are best-effort in-process work, not durable queues: `schedule:run` [waits for them](console.md#background-work) after its tasks finish, up to `SERVER_SHUTDOWN_TIMEOUT`, then cuts them off.
