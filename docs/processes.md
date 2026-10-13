@@ -342,6 +342,18 @@ let processes = process::fake()
     });
 ```
 
+`process::result()` starts as a successful run with no output. `output` and `error_output` set what the process writes, and `exit_code` sets how it exits. A faked failure behaves just like a real one. The run still returns its result, `failed()` is `true`, and `ensure_successful` returns a `ProcessFailed` error:
+
+```rust
+let processes = process::fake()
+    .with("bash import.sh", process::result().output("Importing users...\n").exit_code(1));
+
+let result = process::run(["bash", "import.sh"]).await?;
+
+assert_eq!(result.exit_code(), Some(1));
+assert!(result.ensure_successful().is_err());
+```
+
 Once a sequence runs out, the next run fails.
 
 To test how your code handles a process that fails to run, a fake result can time out or fail to start. `timed_out` makes the run fail with `ProcessTimedOut`, whose result holds the fake's output. `failed_to_start` makes it fail with the `io::Error` a missing or unusable program would cause:

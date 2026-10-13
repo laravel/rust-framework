@@ -52,9 +52,15 @@ pub fn fake() -> ProcessFake {
 
 /// A faked process's result, for [`ProcessFake::with`]. Succeeds with no output unless changed.
 ///
+/// A non-zero exit code makes the run's result [failed](super::ProcessResult::failed),
+/// as a real process's would.
+///
 /// ```
 /// use laravel::process;
-/// let failed = process::result().error_output("No such file\n").exit_code(1);
+/// let failed = process::result()
+///     .output("Importing users...\n")
+///     .error_output("No such file\n")
+///     .exit_code(1);
 /// ```
 pub fn result() -> FakeResult {
     FakeResult::default()
