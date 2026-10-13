@@ -777,7 +777,7 @@ impl ServiceProvider for Diamond {
             Ok(Notifier)
         });
         app.singleton(|_| async move {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            tokio::task::yield_now().await;
             built.fetch_add(1, Ordering::SeqCst);
             Ok(Pool)
         });
@@ -837,28 +837,35 @@ async fn cycles_through_services_resolved_at_once_fail_the_boot() {
     assert!(error.contains("depends on itself"), "{error}");
 }
 
-/// Registers a service that takes a while to build.
-struct Slow;
-
-impl ServiceProvider for Slow {
-    fn register(&self, app: &mut Registrar) {
-        app.singleton(|_| async {
-            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
-            Ok(Pool)
-        });
-    }
-}
-
 #[tokio::test]
 async fn a_boot_that_stops_being_awaited_is_resumed() {
-    let app = app(|providers| {
-        providers.add(Slow);
-    });
+    use tokio::sync::Notify;
 
-    let cancelled = tokio::time::timeout(std::time::Duration::from_millis(5), app.boot()).await;
-    assert!(cancelled.is_err());
+    let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let builds = Arc::new(AtomicUsize::new(0));
+    let app = Application::configure()
+        .with_env(Env::default())
+        .with_services({
+            let (entered, release, builds) = (Arc::clone(&entered), Arc::clone(&release), Arc::clone(&builds));
+            move |services| {
+                services.singleton(move |_| async move {
+                    builds.fetch_add(1, Ordering::SeqCst);
+                    entered.notify_one();
+                    release.notified().await;
+                    Ok(Pool)
+                });
+            }
+        })
+        .create();
+
+    tokio::select! {
+        _ = app.boot() => panic!("the factory is still waiting"),
+        () = entered.notified() => {}
+    }
+    release.notify_one();
 
     app.boot().await.unwrap();
+    assert_eq!(builds.load(Ordering::SeqCst), 1);
 }
 
 /// Registers a service whose factory panics.

@@ -140,15 +140,10 @@ impl Registrar {
         self.bindings.iter().any(|binding| binding.type_id == TypeId::of::<T>())
     }
 
+    /// Register the configured listeners as the application's dispatcher.
     pub(crate) fn register_events(&mut self) {
         let events = std::mem::take(&mut self.events);
-        if !self
-            .bindings
-            .iter()
-            .any(|binding| binding.type_id == TypeId::of::<Dispatcher>())
-        {
-            self.instance(events);
-        }
+        self.instance(events);
     }
 
     /// The application's configuration, after every config file has run.
@@ -763,6 +758,26 @@ impl<T: ?Sized> Deref for Inject<T> {
 impl<T: ?Sized> Clone for Inject<T> {
     fn clone(&self) -> Self {
         Self(Arc::clone(&self.0))
+    }
+}
+
+/// The shared handle, for storing the service in something that keeps it, such as another
+/// value's `Arc<T>` field.
+///
+/// ```
+/// use std::sync::Arc;
+/// use laravel::container::Inject;
+///
+/// pub struct Mailer;
+/// pub struct Receipt { mailer: Arc<Mailer> }
+///
+/// async fn send(mailer: Inject<Mailer>) {
+///     let receipt = Receipt { mailer: mailer.into() };
+/// }
+/// ```
+impl<T: ?Sized> From<Inject<T>> for Arc<T> {
+    fn from(service: Inject<T>) -> Self {
+        service.0
     }
 }
 

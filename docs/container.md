@@ -430,7 +430,7 @@ app.singleton(|app| async move {
 });
 ```
 
-Cloning an `Arc<T>` creates another handle to the same service, not a copy of its fields. Register the service itself with `app.instance(Rules::default())`, not an extra `Arc`, and resolve `Rules` directly.
+Cloning an `Arc<T>` creates another handle to the same service, not a copy of its fields. A handler can store its `Inject<T>` argument the same way: `.into()` converts it to the `Arc<T>` it holds. Register the service itself with `app.instance(Rules::default())`, not an extra `Arc`, and resolve `Rules` directly.
 
 Service structs still need explicit registration. An `Arc<Mailer>` field describes ownership; it doesn't instruct the container to construct `Checkout` automatically.
 

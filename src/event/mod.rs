@@ -460,6 +460,11 @@ fn admit(context: &Context) -> Result<(tokio::runtime::Handle, crate::foundation
 ///
 /// Implemented automatically for supported signatures. `Args` lets Rust infer
 /// the argument types; applications register listeners through [`Dispatcher::listen`].
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` isn't an event listener",
+    label = "expected an async function taking `Event<T>` and `Inject<T>` services",
+    note = "a listener takes `Event<T>`, then up to fifteen `Inject<T>` services, and returns `()` or `laravel::Result<()>`"
+)]
 pub trait Listener<E, Args>: Send + Sync + 'static {
     /// Invoke this listener, resolving its service arguments in the current context.
     fn call(&self, event: Event<E>) -> impl Future<Output = Result<()>> + Send;

@@ -1,7 +1,7 @@
 use std::any::{TypeId, type_name};
 use std::collections::HashSet;
 use std::fmt;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::{Dispatcher, Event, Payload};
 use crate::container;
@@ -83,9 +83,7 @@ impl EventFake {
     #[must_use = "Keep the selected event fake alive while exercising the application."]
     pub fn only<E: Send + Sync + 'static>(self) -> Self {
         self.recording
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .state()
             .only
             .get_or_insert_with(HashSet::new)
             .insert(TypeId::of::<E>());
@@ -97,25 +95,12 @@ impl EventFake {
     /// Clones the shared handles, never their payloads. The snapshot remains valid
     /// after the fake is dropped. Use it for assertions beyond the built-in ones.
     pub fn dispatched<E: Send + Sync + 'static>(&self) -> Vec<Event<E>> {
-        let events: Vec<_> = self
-            .recording
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        self.recording
+            .state()
             .events
             .iter()
-            .filter(|(_, event)| event.is::<E>())
-            .map(|(_, event)| Arc::clone(event))
-            .collect();
-        events
-            .into_iter()
-            .map(|event| {
-                Event(
-                    event
-                        .downcast()
-                        .unwrap_or_else(|_| unreachable!("recorded event type was checked")),
-                )
-            })
+            .filter_map(|(_, event)| Arc::clone(event).downcast().ok())
+            .map(Event)
             .collect()
     }
 
@@ -201,9 +186,7 @@ impl EventFake {
 
     fn count<E: 'static>(&self) -> usize {
         self.recording
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .state()
             .events
             .iter()
             .filter(|(_, event)| event.is::<E>())
@@ -211,14 +194,7 @@ impl EventFake {
     }
 
     fn recorded_names(&self) -> Vec<&'static str> {
-        self.recording
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .events
-            .iter()
-            .map(|(name, _)| *name)
-            .collect()
+        self.recording.state().events.iter().map(|(name, _)| *name).collect()
     }
 }
 
@@ -246,40 +222,49 @@ pub(super) struct Fakes(Mutex<Vec<Arc<Recording>>>);
 impl Fakes {
     /// Whether the active fake records `E`.
     pub(super) fn records<E: 'static>(&self) -> bool {
-        let recording = self.0.lock().unwrap_or_else(PoisonError::into_inner).last().cloned();
-
-        recording.is_some_and(|recording| {
-            let state = recording.0.lock().unwrap_or_else(PoisonError::into_inner);
-            state
-                .only
-                .as_ref()
-                .is_none_or(|types| types.contains(&TypeId::of::<E>()))
-        })
+        self.active().is_some_and(|recording| recording.state().records::<E>())
     }
 
+    /// Record the event with the active fake, or hand it back when no fake records its type.
     pub(super) fn intercept<E: Send + Sync + 'static>(&self, event: E) -> Result<(), E> {
-        let recording = self.0.lock().unwrap_or_else(PoisonError::into_inner).last().cloned();
-        let Some(recording) = recording else {
+        let Some(recording) = self.active() else {
             return Err(event);
         };
-        let mut state = recording.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if state
-            .only
-            .as_ref()
-            .is_some_and(|types| !types.contains(&TypeId::of::<E>()))
-        {
+        let mut state = recording.state();
+        if !state.records::<E>() {
             return Err(event);
         }
+
         state.events.push((type_name::<E>(), Arc::new(event)));
         Ok(())
+    }
+
+    /// The newest fake, which controls dispatch.
+    fn active(&self) -> Option<Arc<Recording>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).last().cloned()
     }
 }
 
 #[derive(Default)]
 struct Recording(Mutex<State>);
 
+impl Recording {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 #[derive(Default)]
 struct State {
     only: Option<HashSet<TypeId>>,
     events: Vec<(&'static str, Payload)>,
+}
+
+impl State {
+    /// Whether this fake records events of type `E`: every type, or only the selected ones.
+    fn records<E: 'static>(&self) -> bool {
+        self.only
+            .as_ref()
+            .is_none_or(|types| types.contains(&TypeId::of::<E>()))
+    }
 }
