@@ -32,6 +32,19 @@ pub struct Telemetry {
     pub headers: String,
     /// Fraction of new traces to sample, from zero to one. Incoming sampling decisions win.
     pub sample_ratio: f64,
+    /// Methods reported verbatim in HTTP spans; others become `_OTHER` with the original recorded separately.
+    /// Defaults to the standard methods, including `PATCH` and `QUERY`. The environment variable
+    /// `OTEL_INSTRUMENTATION_HTTP_KNOWN_METHODS` replaces this list, rather than extending it.
+    ///
+    /// ```
+    /// use laravel::config::{Env, telemetry::Telemetry};
+    ///
+    /// let config = Telemetry::from_env(&Env::from_iter([
+    ///     ("OTEL_INSTRUMENTATION_HTTP_KNOWN_METHODS", "GET,POST,PURGE"),
+    /// ]));
+    /// assert_eq!(config.known_methods.len(), 3);
+    /// ```
+    pub known_methods: Vec<http::Method>,
     /// Transform HTTP paths before exporting `url.path`. Defaults to the concrete request path.
     /// Return `None` to omit the attribute. Routing, span names and ordinary logs are unaffected.
     ///
@@ -59,6 +72,18 @@ impl Default for Telemetry {
             endpoint: url::Url::parse("http://localhost:4318/v1/traces").expect("a valid OTLP endpoint"),
             headers: String::new(),
             sample_ratio: 1.0,
+            known_methods: vec![
+                http::Method::GET,
+                http::Method::HEAD,
+                http::Method::POST,
+                http::Method::PUT,
+                http::Method::DELETE,
+                http::Method::CONNECT,
+                http::Method::OPTIONS,
+                http::Method::TRACE,
+                http::Method::PATCH,
+                http::Method::from_bytes(b"QUERY").expect("a valid HTTP method"),
+            ],
             path_filter: |path| Some(path.to_owned()),
         }
     }
@@ -97,6 +122,9 @@ impl Telemetry {
             sample_ratio: env
                 .get::<SampleRatio>("OTEL_TRACES_SAMPLER_ARG")
                 .map_or(default.sample_ratio, |ratio| ratio.0),
+            known_methods: env
+                .get::<KnownMethods>("OTEL_INSTRUMENTATION_HTTP_KNOWN_METHODS")
+                .map_or(default.known_methods, |methods| methods.0),
             path_filter: default.path_filter,
         }
     }
@@ -114,6 +142,25 @@ impl fmt::Debug for Telemetry {
 }
 
 struct SampleRatio(f64);
+
+struct KnownMethods(Vec<http::Method>);
+
+impl FromStr for KnownMethods {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        value
+            .split(',')
+            .map(|method| {
+                method
+                    .trim()
+                    .parse()
+                    .map_err(|_| "expected comma-separated HTTP methods")
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(Self)
+    }
+}
 
 impl FromStr for SampleRatio {
     type Err = &'static str;

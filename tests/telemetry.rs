@@ -72,6 +72,7 @@ fn app() -> Application {
                     };
                 }
                 Ok("http-no-path") => config.telemetry.path_filter = |_| None,
+                Ok("server") => config.server.shutdown_timeout = Duration::from_secs(1),
                 _ => {}
             }
             #[cfg(feature = "database-sqlite")]
@@ -91,6 +92,11 @@ fn app() -> Application {
         })
         .with_commands(|commands, _| {
             commands.add::<Probe>();
+        })
+        .with_middleware(|middleware, _| {
+            if std::env::var("OMEGA_OTEL_TEST").as_deref() == Ok("http-metadata") {
+                middleware.trust_proxies(["127.0.0.1"]);
+            }
         })
         .with_routing(|routing, _| {
             routing.health("/up");
@@ -121,7 +127,23 @@ fn app() -> Application {
                     }))
                 });
                 route.get("/disconnect", || async {
-                    Body::from_stream(futures_util::stream::pending::<Result<Bytes, std::io::Error>>())
+                    use futures_util::StreamExt;
+
+                    Body::from_stream(
+                        futures_util::stream::once(async { Ok(Bytes::from_static(b"started")) })
+                            .chain(futures_util::stream::pending::<Result<Bytes, std::io::Error>>()),
+                    )
+                });
+                route.get("/drain", || async {
+                    use futures_util::StreamExt;
+
+                    Body::from_stream(
+                        futures_util::stream::once(async { Ok::<_, std::io::Error>(Bytes::from_static(b"started")) })
+                            .chain(futures_util::stream::once(async {
+                                tokio::time::sleep(Duration::from_millis(400)).await;
+                                Ok(Bytes::from_static(b"finished"))
+                            })),
+                    )
                 });
                 route.get("/body-error", || async {
                     Body::from_stream(futures_util::stream::once(async {
@@ -233,7 +255,7 @@ async fn database() -> laravel::Result<()> {
 fn main() -> ExitCode {
     if let Ok(mode) = std::env::var("OMEGA_OTEL_TEST") {
         let app = app();
-        if matches!(mode.as_str(), "command" | "database-command") {
+        if matches!(mode.as_str(), "command" | "database-command" | "server") {
             return app.run();
         }
 
@@ -283,6 +305,56 @@ fn main() -> ExitCode {
                 }
                 .instrument(ambient)
                 .await;
+            } else if mode == "http-metadata" {
+                for (uri, proto, peer, version) in [
+                    ("/users/plain", None, "127.0.0.1:80", http::Version::HTTP_09),
+                    ("/users/forged", Some("https"), "10.0.0.1:80", http::Version::HTTP_10),
+                    (
+                        "/users/trusted",
+                        Some("HTTPS, http"),
+                        "127.0.0.1:80",
+                        http::Version::HTTP_11,
+                    ),
+                    (
+                        "/users/invalid",
+                        Some("javascript"),
+                        "127.0.0.1:80",
+                        http::Version::HTTP_2,
+                    ),
+                    (
+                        "https://localhost/users/absolute",
+                        None,
+                        "127.0.0.1:80",
+                        http::Version::HTTP_3,
+                    ),
+                ] {
+                    let mut request = http::Request::get(uri)
+                        .version(version)
+                        .extension(axum::extract::ConnectInfo(
+                            peer.parse::<std::net::SocketAddr>().unwrap(),
+                        ))
+                        .body(Body::empty())
+                        .unwrap();
+                    if let Some(proto) = proto {
+                        request
+                            .headers_mut()
+                            .insert("x-forwarded-proto", proto.parse().unwrap());
+                    }
+                    let response = app.clone().into_router().oneshot(request).await.unwrap();
+                    assert_eq!(response.status(), StatusCode::OK);
+                    response.into_body().collect().await.unwrap();
+                }
+                app.request("PURGE".parse().unwrap(), "/missing")
+                    .await
+                    .assert_status(404);
+                app.request("QUERY".parse().unwrap(), "/missing")
+                    .await
+                    .assert_status(404);
+            } else if mode == "http-methods" {
+                app.get("/users/override").await.assert_ok();
+                app.request("PURGE".parse().unwrap(), "/missing")
+                    .await
+                    .assert_status(404);
             } else if mode == "database" {
                 app.get("/database").await.assert_ok();
             } else {
@@ -335,6 +407,8 @@ fn configuration() {
         ("OTEL_TRACES_SAMPLER_ARG", "-0.1"),
         ("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc"),
         ("OTEL_TRACES_SAMPLER", "always_on"),
+        ("OTEL_INSTRUMENTATION_HTTP_KNOWN_METHODS", "GET,not a method"),
+        ("OTEL_INSTRUMENTATION_HTTP_KNOWN_METHODS", "GET,"),
     ] {
         let env = Env::from_iter([(key, value)]);
         Telemetry::from_env(&env);
@@ -354,14 +428,7 @@ async fn receive(
     StatusCode::OK
 }
 
-async fn child(
-    endpoint: &str,
-    mode: &str,
-    enabled: bool,
-    ratio: &str,
-    arguments: &[&str],
-    expected: i32,
-) -> std::process::Output {
+fn process(endpoint: &str, mode: &str, enabled: bool, ratio: &str) -> tokio::process::Command {
     let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
     command
         .kill_on_drop(true)
@@ -373,18 +440,37 @@ async fn child(
         .env("OTEL_SERVICE_NAME", "otel-test")
         .env("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", endpoint)
         .env("OTEL_EXPORTER_OTLP_HEADERS", "authorization=Bearer%20test-token")
-        .env("OTEL_TRACES_SAMPLER_ARG", ratio)
-        .args(arguments);
+        .env("OTEL_TRACES_SAMPLER_ARG", ratio);
     if mode == "headers" {
         command.env("OTEL_EXPORTER_OTLP_HEADERS", "authorization=wrong,x-stale-secret=wrong");
     }
     if matches!(mode, "http" | "http-redacted" | "http-no-path") {
         command.env("LOG_LEVEL", "info").env("LOG_FORMAT", "json");
     }
-    let output = tokio::time::timeout(Duration::from_secs(15), command.output())
-        .await
-        .expect("application export and shutdown must be bounded")
-        .unwrap();
+    if mode == "http-methods" {
+        command.env("OTEL_INSTRUMENTATION_HTTP_KNOWN_METHODS", "POST,PURGE");
+    }
+    if mode == "server" {
+        command.env("APP_URL", "http://127.0.0.1");
+    }
+    command
+}
+
+async fn child(
+    endpoint: &str,
+    mode: &str,
+    enabled: bool,
+    ratio: &str,
+    arguments: &[&str],
+    expected: i32,
+) -> std::process::Output {
+    let output = tokio::time::timeout(
+        Duration::from_secs(15),
+        process(endpoint, mode, enabled, ratio).args(arguments).output(),
+    )
+    .await
+    .expect("application export and shutdown must be bounded")
+    .unwrap();
     assert_eq!(
         output.status.code(),
         Some(expected),
@@ -392,6 +478,139 @@ async fn child(
         String::from_utf8_lossy(&output.stderr)
     );
     output
+}
+
+#[cfg(unix)]
+async fn server_lifecycle(endpoint: &str, receiver: &mut mpsc::UnboundedReceiver<ExportTraceServiceRequest>) {
+    use std::process::Stdio;
+    use std::time::SystemTime;
+    use tokio::io::AsyncBufReadExt;
+
+    let mut server = process(endpoint, "server", true, "1")
+        .args(["serve", "--host", "127.0.0.1", "--port", "0"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = tokio::io::BufReader::new(server.stderr.take().unwrap()).lines();
+    let address = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(line) = lines.next_line().await.unwrap() {
+            if let Some((_, address)) = line.split_once("http://") {
+                return address.trim().parse::<std::net::SocketAddr>().unwrap();
+            }
+        }
+        panic!("server exited before listening");
+    })
+    .await
+    .expect("server starts promptly");
+    server.stderr = Some(lines.into_inner().into_inner());
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let mut disconnected = client.get(format!("http://{address}/disconnect")).send().await.unwrap();
+    assert_eq!(disconnected.chunk().await.unwrap().unwrap(), "started");
+    drop(disconnected);
+
+    assert_eq!(
+        client
+            .get(format!("http://{address}/retained"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap(),
+        "ok"
+    );
+    let mut drain = client.get(format!("http://{address}/drain")).send().await.unwrap();
+    assert_eq!(drain.chunk().await.unwrap().unwrap(), "started");
+    let mut cutoff = client
+        .get(format!("http://{address}/disconnect"))
+        .header("traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cutoff.chunk().await.unwrap().unwrap(), "started");
+
+    let stopping = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos() as u64;
+    assert!(
+        tokio::process::Command::new("kill")
+            .args(["-TERM", &server.id().unwrap().to_string()])
+            .status()
+            .await
+            .unwrap()
+            .success()
+    );
+    assert_eq!(drain.text().await.unwrap(), "finished");
+    assert!(
+        cutoff.chunk().await.is_err(),
+        "shutdown cuts off an unfinished response body"
+    );
+    let output = tokio::time::timeout(Duration::from_secs(5), server.wait_with_output())
+        .await
+        .expect("server drains and flushes traces before exiting")
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+
+    let exported = spans(receiver);
+    assert_eq!(exported.len(), 4, "each request exports exactly once: {exported:#?}");
+    for span in &exported {
+        assert_eq!(span.kind, SpanKind::Server as i32);
+        assert_eq!(
+            attribute(&span.attributes, "http.response.status_code"),
+            any_value::Value::IntValue(200)
+        );
+        assert_eq!(
+            attribute(&span.attributes, "network.protocol.version"),
+            any_value::Value::StringValue("1.1".into())
+        );
+        assert_eq!(
+            attribute(&span.attributes, "url.scheme"),
+            any_value::Value::StringValue("http".into())
+        );
+        assert!(span.end_time_unix_nano > span.start_time_unix_nano);
+        if !span.parent_span_id.is_empty() {
+            assert_eq!(span.parent_span_id, hex::decode("00f067aa0ba902b7").unwrap());
+            assert_eq!(span.trace_id, hex::decode("4bf92f3577b34da6a3ce929d0e0e4736").unwrap());
+            assert_eq!(
+                attribute(&span.attributes, "error.type"),
+                any_value::Value::StringValue("shutdown".into())
+            );
+            assert_eq!(span.status.as_ref().unwrap().code, TraceStatus::Error as i32);
+            assert!(span.end_time_unix_nano >= stopping + 900_000_000);
+        } else {
+            assert_ne!(
+                span.status.as_ref().map(|status| status.code),
+                Some(TraceStatus::Error as i32)
+            );
+            assert!(!span.attributes.iter().any(|attribute| attribute.key == "error.type"));
+            if span.name == "GET /disconnect" {
+                assert!(
+                    span.end_time_unix_nano < stopping,
+                    "disconnect ends the span before shutdown"
+                );
+            }
+            if span.name == "GET /drain" {
+                assert!(
+                    span.end_time_unix_nano > stopping,
+                    "the response finishes during graceful shutdown"
+                );
+                assert!(span.end_time_unix_nano - span.start_time_unix_nano >= 350_000_000);
+            }
+        }
+    }
+    assert_eq!(
+        exported.iter().filter(|span| !span.parent_span_id.is_empty()).count(),
+        1
+    );
+    assert!(exported.iter().any(|span| span.name == "GET /retained"));
+    assert!(exported.iter().any(|span| span.name == "GET /drain"));
+    println!("Server OTLP passed: socket disconnect, graceful drain, shutdown cutoff and final flush");
 }
 
 fn spans(receiver: &mut mpsc::UnboundedReceiver<ExportTraceServiceRequest>) -> Vec<Span> {
@@ -448,6 +667,78 @@ async fn exports() {
         .await
         .unwrap();
     });
+
+    #[cfg(unix)]
+    server_lifecycle(&endpoint, &mut receiver).await;
+
+    child(&endpoint, "http-metadata", true, "1", &[], 0).await;
+    let exported = spans(&mut receiver);
+    for (path, scheme, version) in [
+        ("/users/plain", "http", "0.9"),
+        ("/users/forged", "http", "1.0"),
+        ("/users/trusted", "https", "1.1"),
+        ("/users/invalid", "http", "2"),
+        ("/users/absolute", "https", "3"),
+    ] {
+        let span = exported
+            .iter()
+            .find(|span| {
+                span.kind == SpanKind::Server as i32
+                    && attribute(&span.attributes, "url.path") == any_value::Value::StringValue(path.into())
+            })
+            .unwrap();
+        assert_eq!(
+            attribute(&span.attributes, "url.scheme"),
+            any_value::Value::StringValue(scheme.into())
+        );
+        assert_eq!(
+            attribute(&span.attributes, "network.protocol.version"),
+            any_value::Value::StringValue(version.into())
+        );
+    }
+    let unknown = exported.iter().find(|span| span.name == "HTTP").unwrap();
+    assert_eq!(
+        attribute(&unknown.attributes, "http.request.method"),
+        any_value::Value::StringValue("_OTHER".into())
+    );
+    assert_eq!(
+        attribute(&unknown.attributes, "http.request.method_original"),
+        any_value::Value::StringValue("PURGE".into())
+    );
+    let query = exported.iter().find(|span| span.name == "QUERY").unwrap();
+    assert_eq!(
+        attribute(&query.attributes, "http.request.method"),
+        any_value::Value::StringValue("QUERY".into())
+    );
+    assert!(
+        !query
+            .attributes
+            .iter()
+            .any(|attribute| attribute.key == "http.request.method_original")
+    );
+
+    child(&endpoint, "http-methods", true, "1", &[], 0).await;
+    let exported = spans(&mut receiver);
+    let get = exported.iter().find(|span| span.name == "HTTP /users/{user}").unwrap();
+    assert_eq!(
+        attribute(&get.attributes, "http.request.method"),
+        any_value::Value::StringValue("_OTHER".into())
+    );
+    assert_eq!(
+        attribute(&get.attributes, "http.request.method_original"),
+        any_value::Value::StringValue("GET".into())
+    );
+    let purge = exported.iter().find(|span| span.name == "PURGE").unwrap();
+    assert_eq!(
+        attribute(&purge.attributes, "http.request.method"),
+        any_value::Value::StringValue("PURGE".into())
+    );
+    assert!(
+        !purge
+            .attributes
+            .iter()
+            .any(|attribute| attribute.key == "http.request.method_original")
+    );
 
     let output = child(&endpoint, "http", true, "1", &[], 0).await;
     let logs = String::from_utf8_lossy(&output.stderr);

@@ -34,6 +34,7 @@ The feature adds `config.telemetry`, a `laravel::config::telemetry::Telemetry` s
 | `endpoint` | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, else `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://localhost:4318/v1/traces` |
 | `headers` | `OTEL_EXPORTER_OTLP_TRACES_HEADERS`, else `OTEL_EXPORTER_OTLP_HEADERS` | none |
 | `sample_ratio` | `OTEL_TRACES_SAMPLER_ARG` | `1.0` |
+| `known_methods` | `OTEL_INSTRUMENTATION_HTTP_KNOWN_METHODS` | `GET,HEAD,POST,PUT,DELETE,CONNECT,OPTIONS,TRACE,PATCH,QUERY` |
 
 The generic endpoint is a base URL: Omega appends `/v1/traces`, preserving any base path. The traces-specific endpoint is a complete URL and is used unchanged. HTTP and HTTPS are supported. This integration supports only OTLP HTTP/protobuf, not gRPC or JSON. If set, `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL` (or the generic `OTEL_EXPORTER_OTLP_PROTOCOL`) must be `http/protobuf`.
 
@@ -54,6 +55,10 @@ Completed spans enter a bounded 2,048-span queue. Export runs on a background th
 Each non-health request creates a server span. A valid W3C `traceparent` header supplies its remote parent; `tracestate` is preserved. Missing or malformed context starts a new trace, independent of ambient work. Baggage is not extracted.
 
 Matched requests use names such as `GET /users/{user}`, with `http.request.method`, `http.route`, and `http.response.status_code` attributes. The concrete request path is exported separately as `url.path`, such as `/users/123`, without its query string. Unmatched requests use the method alone as their span name but retain `url.path` for diagnosis. Server failures mark the span as an error; ordinary `4xx` responses do not. Request IDs stay in ordinary logging context, not exported spans.
+
+`url.scheme` uses the same scheme as application URLs: a valid `X-Forwarded-Proto` from a [trusted proxy](middleware.md#trusting-proxies), otherwise the request URI's scheme or `http`. Untrusted forwarding headers cannot change it. `network.protocol.version` describes the incoming connection's HTTP version (`0.9`, `1.0`, `1.1`, `2` or `3`), not a proxy's connection to the original client.
+
+Unknown methods become `http.request.method=_OTHER`, with their original value in `http.request.method_original` and `HTTP` in the span name (for example, `HTTP /users/{user}`). Methods are case-sensitive. Set `config.telemetry.known_methods` or the comma-separated `OTEL_INSTRUMENTATION_HTTP_KNOWN_METHODS` to replace the known-method list completely, not extend it. This affects telemetry only; it does not add methods to the router.
 
 Applications can redact sensitive paths before export using `config.telemetry.path_filter`. It receives only the path, not the query string, and does not change routing, span names or ordinary logs:
 

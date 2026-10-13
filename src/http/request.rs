@@ -1020,21 +1020,8 @@ fn object(value: impl Serialize) -> Result<Map<String, Value>> {
 /// [`TrustHosts`](crate::http::middleware::TrustHosts) while every URL built
 /// from it pointed at `evil.com`.
 pub(crate) fn root(headers: &HeaderMap, uri: &Uri) -> String {
-    let forwarded = |name: &str| {
-        headers
-            .get(name)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.split(',').next())
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-    };
-
-    let scheme = forwarded("x-forwarded-proto")
-        .filter(|scheme| scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
-        .or_else(|| uri.scheme_str())
-        .unwrap_or("http")
-        .to_ascii_lowercase();
-    let host = forwarded("x-forwarded-host")
+    let scheme = scheme(headers, uri);
+    let host = forwarded(headers, "x-forwarded-host")
         .filter(|host| is_valid_host(host))
         .or_else(|| {
             headers
@@ -1050,6 +1037,23 @@ pub(crate) fn root(headers: &HeaderMap, uri: &Uri) -> String {
         .unwrap_or("localhost");
 
     format!("{scheme}://{host}")
+}
+
+pub(crate) fn scheme(headers: &HeaderMap, uri: &Uri) -> String {
+    forwarded(headers, "x-forwarded-proto")
+        .filter(|scheme| scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+        .or_else(|| uri.scheme_str())
+        .unwrap_or("http")
+        .to_ascii_lowercase()
+}
+
+fn forwarded<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(',').next())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
 }
 
 /// Whether a `Host` value is a name or IP address with an optional numeric

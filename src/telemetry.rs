@@ -110,7 +110,7 @@ pub(crate) fn parent(span: &Span, headers: &HeaderMap) {
     let _ = span.set_parent(context);
 }
 
-pub(crate) fn route(span: &Span, method: &http::Method, route: &str) {
+pub(crate) fn route(span: &Span, method: &str, route: &str) {
     span.set_attribute("http.route", route.to_owned());
     span.context().span().update_name(format!("{method} {route}"));
 }

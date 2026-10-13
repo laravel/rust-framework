@@ -670,7 +670,7 @@ fn compile_route(
                     tracing::Span::current().record("route", route.uri.as_str());
                     #[cfg(feature = "otel")]
                     if let Some(span) = parts.extensions.get::<crate::foundation::RequestSpan>() {
-                        crate::telemetry::route(&span.0, &parts.method, route.uri.as_str());
+                        crate::telemetry::route(&span.span, &span.method, route.uri.as_str());
                     }
                     parts.extensions.insert(CurrentRoute { route, params });
                     if let Some(body_limit) = body_limit {

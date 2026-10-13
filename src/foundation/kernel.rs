@@ -96,21 +96,48 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
     let span = if kernel.app.config.telemetry.enabled && !is_health_check {
         use tracing_opentelemetry::OpenTelemetrySpanExt;
 
+        let known = kernel.app.config.telemetry.known_methods.contains(&method);
+        let name = if known { method.as_str() } else { "HTTP" };
+
         // Keep logging fields separate from the HTTP attributes selected for export...
         let server = tracing::info_span!(
             target: "laravel::telemetry",
             parent: &span,
             "http.server",
-            otel.name = %method,
+            otel.name = name,
             otel.kind = "server",
             route = tracing::field::Empty,
         );
-        server.set_attribute("http.request.method", method.to_string());
+        server.set_attribute(
+            "http.request.method",
+            if known { method.as_str() } else { "_OTHER" }.to_owned(),
+        );
+        if !known {
+            server.set_attribute("http.request.method_original", method.to_string());
+        }
+        server.set_attribute(
+            "url.scheme",
+            crate::http::request::scheme(request.headers(), request.uri()),
+        );
+        let version = match request.version() {
+            http::Version::HTTP_09 => Some("0.9"),
+            http::Version::HTTP_10 => Some("1.0"),
+            http::Version::HTTP_11 => Some("1.1"),
+            http::Version::HTTP_2 => Some("2"),
+            http::Version::HTTP_3 => Some("3"),
+            _ => None,
+        };
+        if let Some(version) = version {
+            server.set_attribute("network.protocol.version", version);
+        }
         if let Some(path) = (kernel.app.config.telemetry.path_filter)(&path) {
             server.set_attribute("url.path", path);
         }
         crate::telemetry::parent(&server, request.headers());
-        request.extensions_mut().insert(RequestSpan(server.clone()));
+        request.extensions_mut().insert(RequestSpan {
+            span: server.clone(),
+            method: name.to_owned(),
+        });
         server
     } else {
         span
@@ -181,7 +208,10 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
 
 #[cfg(feature = "otel")]
 #[derive(Clone)]
-pub(crate) struct RequestSpan(pub(crate) tracing::Span);
+pub(crate) struct RequestSpan {
+    pub(crate) span: tracing::Span,
+    pub(crate) method: String,
+}
 
 /// Route `/users/` as `/users`, and everything after
 /// routing sees the path without the slash. A directory in `public/` keeps
