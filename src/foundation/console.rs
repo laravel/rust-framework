@@ -131,6 +131,15 @@ impl Application {
         ) {
             return 130;
         }
+
+        // A reader that stopped reading, such as `head`, isn't a failure to report; 141 is SIGPIPE's status...
+        if error
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|error| error.kind() == std::io::ErrorKind::BrokenPipe)
+        {
+            return 141;
+        }
+
         self.shared.exceptions.report(error);
         let _ = console.error(error.to_string());
         1
@@ -514,6 +523,18 @@ mod tests {
 
         assert_eq!(code, 0);
         assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
+    }
+
+    #[test]
+    fn output_nobody_reads_ends_the_command_quietly() {
+        let app = Application::configure()
+            .with_env(crate::config::Env::default())
+            .create();
+        let mut console = Console::captured();
+        let error = crate::Error::from(std::io::Error::from(std::io::ErrorKind::BrokenPipe));
+
+        assert_eq!(app.command_failed(&error, &mut console), 141);
+        assert_eq!(console.into_output(), (String::new(), String::new()));
     }
 
     #[test]

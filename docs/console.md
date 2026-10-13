@@ -105,7 +105,7 @@ console.line(format!("Status: {}", console::style("ready").green()))?;
 
 The `console` crate detects stdout color support. Styling you supply is controlled by that crate rather than Omega's message formatting; literal ANSI sequences are also preserved in captured tests.
 
-A handler returning `()` or `Ok(())` succeeds with status `0`. Return `u8` or `laravel::Result<u8>` to choose another status. Returned errors and caught panics produce status `1`, print their message to stderr, and follow the application's [exception reporting](errors.md#reporting-errors) policy. Invalid input to a registered command produces status `2`. Help produces status `0` without invoking `handle`, but still boots the application.
+A handler returning `()` or `Ok(())` succeeds with status `0`. Return `u8` or `laravel::Result<u8>` to choose another status. Returned errors and caught panics produce status `1`, print their message to stderr, and follow the application's [exception reporting](errors.md#reporting-errors) policy. Invalid input to a registered command produces status `2`. Output nobody reads, such as `cargo run -- route:list | head`, ends the command quietly with status `141`, as `SIGPIPE` would, without reporting an error. Help produces status `0` without invoking `handle`, but still boots the application.
 
 Use `console.table` to format headers and rows, including Unicode and multiline cells. Each row must have as many cells as the header. Tables wrap to terminal width; redirected and captured output uses the full content width:
 
