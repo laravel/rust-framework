@@ -53,6 +53,7 @@ pub(crate) mod signals;
 mod verbosity;
 
 pub use output::Console;
+pub(crate) use output::OutputClosed;
 pub use progress::{Progress, ProgressGroup, ProgressUpdate};
 pub(crate) use prompt::{Answer, ChoiceAnswer, ExpectedKind, ExpectedPrompt};
 pub use prompt::{Choice, ChoicePrompt, MultiselectPrompt, Prompt, PromptError, Suggest};

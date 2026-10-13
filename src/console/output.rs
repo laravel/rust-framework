@@ -26,6 +26,31 @@ enum Output {
     Captured { stdout: Vec<u8>, stderr: Vec<u8> },
 }
 
+/// Why a write failed when the terminal's output stopped being read, such as
+/// by `head` once it has its lines: the command can end quietly.
+#[derive(Debug, thiserror::Error)]
+#[error("the console's output was closed")]
+pub(crate) struct OutputClosed;
+
+impl OutputClosed {
+    /// Whether an error is the console's own output being closed, rather than
+    /// another pipe, such as a child process's input.
+    pub(crate) fn is(error: &crate::Error) -> bool {
+        error
+            .downcast_ref::<io::Error>()
+            .and_then(io::Error::get_ref)
+            .is_some_and(|inner| inner.is::<Self>())
+    }
+
+    /// The error a write to the terminal fails with once its reader has gone.
+    fn mark(error: io::Error) -> io::Error {
+        match error.kind() {
+            io::ErrorKind::BrokenPipe => io::Error::new(io::ErrorKind::BrokenPipe, Self),
+            _ => error,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Stream {
     Stdout,
@@ -284,8 +309,12 @@ impl Console {
             return Ok(());
         }
         match (&mut self.output, stream) {
-            (Output::Terminal, Stream::Stdout) => writeln!(io::stdout().lock(), "{message}"),
-            (Output::Terminal, Stream::Stderr) => writeln!(io::stderr().lock(), "{message}"),
+            (Output::Terminal, Stream::Stdout) => {
+                writeln!(io::stdout().lock(), "{message}").map_err(OutputClosed::mark)
+            }
+            (Output::Terminal, Stream::Stderr) => {
+                writeln!(io::stderr().lock(), "{message}").map_err(OutputClosed::mark)
+            }
             (Output::Captured { stdout, .. }, Stream::Stdout) => writeln!(stdout, "{message}"),
             (Output::Captured { stderr, .. }, Stream::Stderr) => writeln!(stderr, "{message}"),
         }

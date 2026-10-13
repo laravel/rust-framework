@@ -132,11 +132,8 @@ impl Application {
             return 130;
         }
 
-        // A reader that stopped reading, such as `head`, isn't a failure to report; 141 is SIGPIPE's status...
-        if error
-            .downcast_ref::<std::io::Error>()
-            .is_some_and(|error| error.kind() == std::io::ErrorKind::BrokenPipe)
-        {
+        // A reader of the console that stopped reading, such as `head`, isn't a failure; 141 is SIGPIPE's status...
+        if crate::console::OutputClosed::is(error) {
             return 141;
         }
 
@@ -531,10 +528,23 @@ mod tests {
             .with_env(crate::config::Env::default())
             .create();
         let mut console = Console::captured();
-        let error = crate::Error::from(std::io::Error::from(std::io::ErrorKind::BrokenPipe));
+        let closed = std::io::Error::new(std::io::ErrorKind::BrokenPipe, crate::console::OutputClosed);
 
-        assert_eq!(app.command_failed(&error, &mut console), 141);
+        assert_eq!(app.command_failed(&crate::Error::from(closed), &mut console), 141);
         assert_eq!(console.into_output(), (String::new(), String::new()));
+    }
+
+    #[test]
+    fn other_broken_pipes_are_failures() {
+        let app = Application::configure()
+            .with_env(crate::config::Env::default())
+            .create();
+        let mut console = Console::captured();
+        // Such as a child process that exits before reading its input...
+        let child = std::io::Error::from(std::io::ErrorKind::BrokenPipe);
+
+        assert_eq!(app.command_failed(&crate::Error::from(child), &mut console), 1);
+        assert!(console.into_output().1.to_lowercase().contains("broken pipe"));
     }
 
     #[test]
