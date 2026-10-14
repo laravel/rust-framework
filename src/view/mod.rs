@@ -241,7 +241,7 @@ impl View {
             .engine(&file.extension)
             .expect("every extension the finder knows has an engine");
 
-        let html = engine.render(&Template {
+        engine.render(&Template {
             name: &self.name,
             file: &file,
             shared: &views.shared,
@@ -254,9 +254,7 @@ impl View {
             config: context.config(),
             #[cfg(feature = "minijinja")]
             minijinja: &views.minijinja,
-        })?;
-
-        Ok(html)
+        })
     }
 }
 
