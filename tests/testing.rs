@@ -6,9 +6,11 @@ use std::panic::AssertUnwindSafe;
 use bytes::Bytes;
 use laravel::axum::body::Body;
 use laravel::config::Env;
+use laravel::cookie::Cookie;
 use laravel::crypt::{Cipher, Encrypter};
 use laravel::http::{Json, Response};
 use laravel::testing::MakesHttpRequests;
+use laravel::time::{Timestamp, ToSpan};
 use laravel::{Application, Redirect, Request};
 use rstest::rstest;
 use serde_json::{Value, json};
@@ -82,6 +84,9 @@ fn app() -> Application {
                     });
                     route.get("/cookies/forget", || async {
                         Response::new("forgotten").without_cookie("theme")
+                    });
+                    route.get("/cookies/until-tomorrow", || async {
+                        Response::new("set").with_cookie(Cookie::new("theme", "dark").expires(laravel::now() + 1.day()))
                     });
                     route.get("/cookies/theme", |request: Request| async move {
                         request.cookie("theme").unwrap_or_else(|| "none".to_owned())
@@ -424,6 +429,20 @@ async fn removed_cookies_are_expired() {
 
     assert!(removed.contains("but the response removes it"), "{removed}");
     assert!(kept.contains("but it sets it"), "{kept}");
+}
+
+#[tokio::test]
+async fn cookies_expire_at_the_applications_time() {
+    let app = app();
+    app.travel_to(Timestamp::from_second(1_704_067_200).unwrap());
+
+    let set = app.get("/api/cookies/until-tomorrow").await;
+
+    set.assert_cookie("theme", "dark");
+    app.get("/api/cookies/theme")
+        .with_cookies_from(&set)
+        .await
+        .assert_see("dark");
 }
 
 #[tokio::test]

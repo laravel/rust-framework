@@ -480,7 +480,7 @@ async fn invitations_expire_after_a_day(app: laravel::Application) {
 - `freeze_time()` stops time where it is.
 - `travel_back()` returns to the present.
 
-Each application has its own clock, so tests running in parallel don't affect each other. Signed URLs and sessions use this clock, and your own code should read the time with [`laravel::now()`](time.md#the-current-time), rather than `Zoned::now()` or `SystemTime::now()`, so your tests can move it too.
+Each application has its own clock, so tests running in parallel don't affect each other. Signed URLs, sessions and the expiry of cookies your tests receive use this clock, and your own code should read the time with [`laravel::now()`](time.md#the-current-time), rather than `Zoned::now()` or `SystemTime::now()`, so your tests can move it too.
 
 <a name="testing-without-requests"></a>
 ## Testing Without Requests

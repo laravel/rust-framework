@@ -308,7 +308,7 @@ impl TestRequest {
 
     fn keep_cookies_from(&mut self, response: &TestResponse) {
         for cookie in response.set_cookies() {
-            if is_removal(&cookie) {
+            if response.removes(&cookie) {
                 self.cookies.retain(|(name, _)| name != cookie.name());
             } else {
                 self.put_cookie(cookie.name(), cookie.value());
@@ -677,16 +677,6 @@ impl TestRequest {
 /// How many redirects [`TestRequest::follow_redirects`] follows.
 const MAX_REDIRECTS: usize = 10;
 
-/// Whether a cookie a response sets removes it from the browser.
-fn is_removal(cookie: &cookie::Cookie<'_>) -> bool {
-    match cookie.max_age() {
-        Some(age) => !age.is_positive(),
-        None => cookie
-            .expires_datetime()
-            .is_some_and(|expires| expires <= cookie::time::OffsetDateTime::now_utc()),
-    }
-}
-
 impl IntoFuture for TestRequest {
     type Output = TestResponse;
     type IntoFuture = Pin<Box<dyn Future<Output = TestResponse> + Send>>;
@@ -760,6 +750,16 @@ impl TestResponse {
             .filter_map(crate::cookie::parse_set_cookie)
     }
 
+    /// Whether a cookie the response sets removes it from the browser, at the application's time.
+    fn removes(&self, cookie: &cookie::Cookie<'_>) -> bool {
+        match cookie.max_age() {
+            Some(age) => !age.is_positive(),
+            None => cookie
+                .expires_datetime()
+                .is_some_and(|expires| expires <= cookie::time::OffsetDateTime::from(self.application.clock().now())),
+        }
+    }
+
     /// Assert the value of a cookie the response sets, as the application
     /// gave it: decrypted, if it's encrypted.
     ///
@@ -778,7 +778,7 @@ impl TestResponse {
         let cookie = self.set_cookies().find(|cookie| cookie.name() == name);
         let actual = cookie
             .as_ref()
-            .filter(|cookie| !is_removal(cookie))
+            .filter(|cookie| !self.removes(cookie))
             .map(|cookie| self.plaintext(cookie));
 
         if actual.as_deref() != Some(expected) {
@@ -805,7 +805,7 @@ impl TestResponse {
     pub fn assert_cookie_expired(&self, name: &str) -> &Self {
         let cookie = self.set_cookies().find(|cookie| cookie.name() == name);
         assert!(
-            cookie.as_ref().is_some_and(is_removal),
+            cookie.as_ref().is_some_and(|cookie| self.removes(cookie)),
             "expected the response to remove the `{name}` cookie, but {}.\n\n{}",
             if cookie.is_some() {
                 "it sets it"
