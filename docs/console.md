@@ -623,7 +623,7 @@ app.command("mail:send")
     .assert_error_output_contains("Sent.");
 ```
 
-Expectations match the question, prompt type and order. Unused expectations, unexpected prompts, answers outside a menu's options, answers that fail validation and other prompt errors, such as an invalid default, all fail the test, even if the command handles the error. The failure message includes the exit status and both output streams, so you can see when a bad argument or boot failure kept the command from asking. Without scripted answers, prompts use their defaults. `questions()` returns every question asked, in order.
+Expectations match the question, prompt type and order. Unused expectations, unexpected prompts, answers outside a menu's options, answers that fail validation and other prompt errors, such as an invalid default, all fail the test, even if the command handles the error. The failure message includes the exit status and both output streams, so you can see when a bad argument or boot failure kept the command from asking. Without scripted answers, prompts use their defaults. An empty scripted answer to a text or password prompt also uses its default, as pressing Enter does. `questions()` returns every question asked, in order.
 
 Use `expects_password` and `expects_multiselect` for the other prompt types. Autocomplete uses `expects_question`, and searchable menus use `expects_choice`:
 

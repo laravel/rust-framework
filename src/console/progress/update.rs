@@ -1,10 +1,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use cliclack::Theme;
-
-struct ProgressTheme;
-impl Theme for ProgressTheme {}
 
 /// Updates the presentation of an automatically advanced progress bar.
 ///
@@ -88,11 +85,7 @@ impl ProgressUpdate {
 
     fn update(&self, message: Option<String>, hint: Option<String>) {
         let (message, hint) = {
-            let mut presentation = self
-                .state
-                .presentation
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut presentation = self.presentation();
             if !presentation.active {
                 return;
             }
@@ -104,25 +97,36 @@ impl ProgressUpdate {
             }
             (presentation.message.clone(), presentation.hint.clone())
         };
+
         if let Some(display) = &self.state.display {
-            // Hints are literal template text; braces must not become indicatif fields...
-            let mut template = match self.state.length {
-                Some(_) => ProgressTheme.default_progress_template(),
-                None => ProgressTheme.default_spinner_template(),
-            };
-            if !hint.is_empty() {
-                let hint = console::Style::new().dim().apply_to(hint).to_string();
-                let hint = hint.replace('{', "{{").replace('}', "}}");
-                let hint = hint
-                    .lines()
-                    .map(|line| format!("│  {line}"))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                template.push('\n');
-                template.push_str(&hint);
-            }
-            display.clone().with_template(&template).start(message);
+            display.clone().with_template(&self.template(&hint)).start(message);
         }
+    }
+
+    fn template(&self, hint: &str) -> String {
+        let mut template = match self.state.length {
+            Some(_) => ProgressTheme.default_progress_template(),
+            None => ProgressTheme.default_spinner_template(),
+        };
+
+        if !hint.is_empty() {
+            let hint = console::Style::new().dim().apply_to(hint).to_string();
+            // Hints are literal template text; braces must not become indicatif fields...
+            let hint = hint.replace('{', "{{").replace('}', "}}");
+            let hint = hint
+                .lines()
+                .map(|line| format!("│  {line}"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            template.push('\n');
+            template.push_str(&hint);
+        }
+
+        template
+    }
+
+    fn presentation(&self) -> MutexGuard<'_, Presentation> {
+        self.state.presentation.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(super) fn advance(&self, amount: u64) {
@@ -136,33 +140,25 @@ impl ProgressUpdate {
     }
 
     pub(super) fn message(&self) -> String {
-        self.state
-            .presentation
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .message
-            .clone()
+        self.presentation().message.clone()
     }
 
     pub(super) fn close(&self) {
-        self.state
-            .presentation
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .active = false;
+        self.presentation().active = false;
     }
 }
+
+struct ProgressTheme;
+
+impl Theme for ProgressTheme {}
 
 impl std::fmt::Debug for ProgressUpdate {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let (message, hint) = {
-            let presentation = self
-                .state
-                .presentation
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let presentation = self.presentation();
             (presentation.message.clone(), presentation.hint.clone())
         };
+
         f.debug_struct("ProgressUpdate")
             .field("message", &message)
             .field("hint", &hint)

@@ -1,7 +1,7 @@
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote, quote_spanned};
 use syn::spanned::Spanned;
-use syn::{FnArg, ImplItem, ItemImpl, ReturnType, Type};
+use syn::{FnArg, ImplItem, ImplItemFn, ItemImpl, ReturnType, Type};
 
 pub(crate) fn expand(implementation: ItemImpl) -> syn::Result<TokenStream> {
     if implementation.trait_.is_some()
@@ -14,34 +14,8 @@ pub(crate) fn expand(implementation: ItemImpl) -> syn::Result<TokenStream> {
         ));
     }
 
-    let handler = implementation
-        .items
-        .iter()
-        .find_map(|item| match item {
-            ImplItem::Fn(method) if method.sig.ident == "handle" => Some(method),
-            _ => None,
-        })
-        .ok_or_else(|| syn::Error::new_spanned(&implementation, "a command requires an async `handle` method"))?;
+    let handler = handler(&implementation)?;
     let signature = &handler.sig;
-    if signature.asyncness.is_none()
-        || signature.unsafety.is_some()
-        || signature.constness.is_some()
-        || signature.abi.is_some()
-        || !signature.generics.params.is_empty()
-        || signature.generics.where_clause.is_some()
-    {
-        return Err(syn::Error::new_spanned(
-            signature,
-            "`handle` must be a safe async method without generic parameters",
-        ));
-    }
-    if !matches!(signature.inputs.first(), Some(FnArg::Receiver(receiver)) if receiver.reference.is_none() && receiver.colon_token.is_none())
-    {
-        return Err(syn::Error::new_spanned(
-            &signature.inputs,
-            "`handle` must consume `self`",
-        ));
-    }
 
     let mut console = false;
     let mut application = false;
@@ -111,14 +85,53 @@ pub(crate) fn expand(implementation: ItemImpl) -> syn::Result<TokenStream> {
     })
 }
 
+/// The impl's `handle` method, which must be a safe, non-generic async method consuming `self`.
+fn handler(implementation: &ItemImpl) -> syn::Result<&ImplItemFn> {
+    let handler = implementation
+        .items
+        .iter()
+        .find_map(|item| match item {
+            ImplItem::Fn(method) if method.sig.ident == "handle" => Some(method),
+            _ => None,
+        })
+        .ok_or_else(|| syn::Error::new_spanned(implementation, "a command requires an async `handle` method"))?;
+
+    let signature = &handler.sig;
+    if signature.asyncness.is_none()
+        || signature.unsafety.is_some()
+        || signature.constness.is_some()
+        || signature.abi.is_some()
+        || !signature.generics.params.is_empty()
+        || signature.generics.where_clause.is_some()
+    {
+        return Err(syn::Error::new_spanned(
+            signature,
+            "`handle` must be a safe async method without generic parameters",
+        ));
+    }
+
+    if !matches!(signature.inputs.first(), Some(FnArg::Receiver(receiver)) if receiver.reference.is_none() && receiver.colon_token.is_none())
+    {
+        return Err(syn::Error::new_spanned(
+            &signature.inputs,
+            "`handle` must consume `self`",
+        ));
+    }
+
+    Ok(handler)
+}
+
 fn is_console(ty: &Type) -> bool {
-    matches!(ty, Type::Reference(reference) if reference.mutability.is_some()
-        && matches!(&*reference.elem, Type::Path(path) if path.path.segments.last().is_some_and(|segment| segment.ident == "Console")))
+    is_reference_to(ty, true, "Console")
 }
 
 fn is_application(ty: &Type) -> bool {
-    matches!(ty, Type::Reference(reference) if reference.mutability.is_none()
-        && matches!(&*reference.elem, Type::Path(path) if path.path.segments.last().is_some_and(|segment| segment.ident == "Application")))
+    is_reference_to(ty, false, "Application")
+}
+
+fn is_reference_to(ty: &Type, mutable: bool, name: &str) -> bool {
+    matches!(ty, Type::Reference(reference) if reference.mutability.is_some() == mutable
+        && matches!(&*reference.elem, Type::Path(path) if path.path.segments.last().is_some_and(|segment| segment.ident == name)))
 }
 
 #[cfg(test)]

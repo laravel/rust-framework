@@ -89,6 +89,14 @@ impl Console {
         Progress::new(self, None, message.into())
     }
 
+    /// Start a progress bar with a known total. See [`Progress`] for an example.
+    ///
+    /// # Errors
+    /// Fails when the initial plain message cannot be written.
+    pub fn progress(&mut self, total: u64, message: impl Into<String>) -> io::Result<Progress<'_>> {
+        Progress::new(self, Some(total), message.into())
+    }
+
     /// Run an asynchronous operation while displaying a spinner.
     ///
     /// The closure runs on the command's task, preserving application context.
@@ -197,14 +205,6 @@ impl Console {
     /// Fails when the initial plain heading cannot be written.
     pub fn progress_group(&mut self, message: impl Into<String>) -> io::Result<ProgressGroup<'_>> {
         ProgressGroup::new(self, message.into())
-    }
-
-    /// Start a progress bar with a known total. See [`Progress`] for an example.
-    ///
-    /// # Errors
-    /// Fails when the initial plain message cannot be written.
-    pub fn progress(&mut self, total: u64, message: impl Into<String>) -> io::Result<Progress<'_>> {
-        Progress::new(self, Some(total), message.into())
     }
 }
 
@@ -408,6 +408,7 @@ impl<'a> ProgressGroup<'a> {
             console.write_status(&message)?;
             None
         };
+
         Ok(Self {
             console: Mutex::new(console),
             display,
@@ -443,6 +444,7 @@ impl<'a> ProgressGroup<'a> {
             self.write(&message)?;
             None
         };
+
         Ok(Progress {
             output: ProgressOutput::Group(self),
             updates: ProgressUpdate::new(display.clone(), length, message),
@@ -479,6 +481,7 @@ impl<'a> ProgressGroup<'a> {
     fn end(&mut self, message: &str, end: End) -> io::Result<()> {
         self.finished = true;
         self.record(end);
+
         if let Some(display) = &self.display {
             let terminal = console::Term::stderr();
             let outcome = *self.outcome.get_mut().unwrap_or_else(PoisonError::into_inner);

@@ -58,28 +58,6 @@ enum Stream {
 }
 
 impl Console {
-    /// Whether a real interactive terminal is available for custom terminal UI.
-    ///
-    /// Returns false for captured tests, `--no-interaction`, or redirected stdin
-    /// or stderr. Scripted answers to the built-in prompt helpers still work in
-    /// tests even when this returns false.
-    ///
-    /// ```no_run
-    /// # fn example(console: &mut laravel::console::Console) -> std::io::Result<()> {
-    /// if console.is_interactive() {
-    ///     console.info("Interactive terminal available.")?;
-    /// }
-    /// # Ok(()) }
-    /// ```
-    #[must_use]
-    pub fn is_interactive(&self) -> bool {
-        !self.is_captured() && !self.no_interaction && io::stdin().is_terminal() && io::stderr().is_terminal()
-    }
-
-    pub(crate) const fn is_captured(&self) -> bool {
-        matches!(self.output, Output::Captured { .. })
-    }
-
     pub(crate) fn terminal() -> Self {
         Self {
             output: Output::Terminal,
@@ -105,12 +83,44 @@ impl Console {
         }
     }
 
+    pub(crate) const fn is_captured(&self) -> bool {
+        matches!(self.output, Output::Captured { .. })
+    }
+
+    pub(crate) fn into_output(self) -> (String, String) {
+        match self.output {
+            Output::Captured { stdout, stderr } => (
+                String::from_utf8_lossy(&stdout).into_owned(),
+                String::from_utf8_lossy(&stderr).into_owned(),
+            ),
+            Output::Terminal => (String::new(), String::new()),
+        }
+    }
+
     pub(crate) const fn disable_interaction(&mut self) {
         self.no_interaction = true;
     }
 
     pub(super) const fn set_verbosity(&mut self, verbosity: Verbosity) {
         self.verbosity = verbosity;
+    }
+
+    /// Whether a real interactive terminal is available for custom terminal UI.
+    ///
+    /// Returns false for captured tests, `--no-interaction`, or redirected stdin
+    /// or stderr. Scripted answers to the built-in prompt helpers still work in
+    /// tests even when this returns false.
+    ///
+    /// ```no_run
+    /// # fn example(console: &mut laravel::console::Console) -> std::io::Result<()> {
+    /// if console.is_interactive() {
+    ///     console.info("Interactive terminal available.")?;
+    /// }
+    /// # Ok(()) }
+    /// ```
+    #[must_use]
+    pub fn is_interactive(&self) -> bool {
+        !self.is_captured() && !self.no_interaction && io::stdin().is_terminal() && io::stderr().is_terminal()
     }
 
     /// The exact output level selected by the global quiet and verbose flags.
@@ -184,16 +194,6 @@ impl Console {
         self.write_line(Stream::Stderr, message.as_ref(), Verbosity::Debug)
     }
 
-    pub(crate) fn into_output(self) -> (String, String) {
-        match self.output {
-            Output::Captured { stdout, stderr } => (
-                String::from_utf8_lossy(&stdout).into_owned(),
-                String::from_utf8_lossy(&stderr).into_owned(),
-            ),
-            Output::Terminal => (String::new(), String::new()),
-        }
-    }
-
     /// Write a line to stdout, without adding styling or changing supplied escape sequences.
     ///
     /// Applications can format custom colors with the `console` crate:
@@ -264,25 +264,6 @@ impl Console {
         self.message(message.as_ref(), |message| cliclack::log::step(message))
     }
 
-    fn message(&mut self, message: &str, styled: fn(&str) -> io::Result<()>) -> io::Result<()> {
-        self.message_at(message, styled, Verbosity::Normal)
-    }
-
-    fn message_at(&mut self, message: &str, styled: fn(&str) -> io::Result<()>, minimum: Verbosity) -> io::Result<()> {
-        if self.verbosity < minimum {
-            return Ok(());
-        }
-        if self.styles_stderr() {
-            styled(message)
-        } else {
-            self.write_line(Stream::Stderr, message, minimum)
-        }
-    }
-
-    fn styles_stderr(&self) -> bool {
-        !self.is_captured() && io::stderr().is_terminal() && color_allowed()
-    }
-
     /// Display a warning on stderr, using Cliclack's warning marker.
     /// Captured, redirected and color-disabled output is a plain line.
     ///
@@ -305,6 +286,48 @@ impl Console {
         )
     }
 
+    /// Display a titled note on stderr. Redirected and captured output is plain text.
+    ///
+    /// ```no_run
+    /// # fn example(console: &mut laravel::console::Console) -> std::io::Result<()> {
+    /// console.note("Next steps", "Review your configuration, then run the import.")?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    /// Fails when the note cannot be written.
+    pub fn note(&mut self, title: impl AsRef<str>, message: impl AsRef<str>) -> io::Result<()> {
+        if self.is_quiet() {
+            return Ok(());
+        }
+
+        if self.styles_stderr() {
+            cliclack::note(title.as_ref(), message.as_ref())
+        } else {
+            self.write_status(&format!("{}\n{}", title.as_ref(), message.as_ref()))
+        }
+    }
+
+    fn message(&mut self, message: &str, styled: fn(&str) -> io::Result<()>) -> io::Result<()> {
+        self.message_at(message, styled, Verbosity::Normal)
+    }
+
+    fn message_at(&mut self, message: &str, styled: fn(&str) -> io::Result<()>, minimum: Verbosity) -> io::Result<()> {
+        if self.verbosity < minimum {
+            return Ok(());
+        }
+
+        if self.styles_stderr() {
+            styled(message)
+        } else {
+            self.write_line(Stream::Stderr, message, minimum)
+        }
+    }
+
+    fn styles_stderr(&self) -> bool {
+        !self.is_captured() && io::stderr().is_terminal() && color_allowed()
+    }
+
     /// Write a plain status line to stderr, unless quiet.
     pub(super) fn write_status(&mut self, message: &str) -> io::Result<()> {
         self.write_line(Stream::Stderr, message, Verbosity::Normal)
@@ -314,6 +337,7 @@ impl Console {
         if self.verbosity < minimum {
             return Ok(());
         }
+
         match (&mut self.output, stream) {
             (Output::Terminal, Stream::Stdout) => {
                 writeln!(io::stdout().lock(), "{message}").map_err(OutputClosed::mark)
@@ -366,14 +390,17 @@ impl Console {
         table
             .load_preset(UTF8_FULL_CONDENSED)
             .set_header(headers.map(|cell| cell.as_ref().to_owned()));
+
         if !self.is_captured() && io::stdout().is_terminal() {
             table
                 .set_content_arrangement(ContentArrangement::Dynamic)
                 .set_width(console::Term::stdout().size().1);
         }
+
         for row in rows {
             table.add_row(row.map(|cell| cell.as_ref().to_owned()));
         }
+
         self.line(table.to_string())
     }
 
@@ -399,27 +426,6 @@ impl Console {
     /// ```
     pub fn password(&mut self, question: impl Into<String>) -> Prompt<'_, String> {
         Prompt::text(self, question.into(), true)
-    }
-
-    /// Display a titled note on stderr. Redirected and captured output is plain text.
-    ///
-    /// ```no_run
-    /// # fn example(console: &mut laravel::console::Console) -> std::io::Result<()> {
-    /// console.note("Next steps", "Review your configuration, then run the import.")?;
-    /// # Ok(()) }
-    /// ```
-    ///
-    /// # Errors
-    /// Fails when the note cannot be written.
-    pub fn note(&mut self, title: impl AsRef<str>, message: impl AsRef<str>) -> io::Result<()> {
-        if self.is_quiet() {
-            return Ok(());
-        }
-        if self.styles_stderr() {
-            cliclack::note(title.as_ref(), message.as_ref())
-        } else {
-            self.write_status(&format!("{}\n{}", title.as_ref(), message.as_ref()))
-        }
     }
 
     /// Ask for a yes/no answer. An explicit default is required without interaction.

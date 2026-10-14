@@ -149,10 +149,9 @@ pub struct Callbacks {
 impl Callbacks {
     pub(crate) fn register(&self, signals: Signals, callback: impl FnMut(Signal) + Send + 'static) -> io::Result<()> {
         if self.sender.is_closed() {
-            return Err(io::Error::other(
-                "Cannot register a trap after the command has finished.",
-            ));
+            return Err(finished());
         }
+
         let mut unique = HashSet::new();
         let signals: Vec<_> = signals
             .0
@@ -166,22 +165,29 @@ impl Callbacks {
                 "A trap requires at least one signal.",
             ));
         }
+
         for signal in &signals {
             signal.validate()?;
         }
+
         let listeners = if self.captured {
             Vec::new()
         } else {
             signals.iter().copied().map(Listener::new).collect::<io::Result<_>>()?
         };
+
         self.sender
             .send(Registration {
                 signals,
                 listeners,
                 callback: Box::new(callback),
             })
-            .map_err(|_| io::Error::other("Cannot register a trap after the command has finished."))
+            .map_err(|_| finished())
     }
+}
+
+fn finished() -> io::Error {
+    io::Error::other("Cannot register a trap after the command has finished.")
 }
 
 type Received = io::Result<(Signal, Listener)>;
@@ -241,28 +247,12 @@ impl SignalScope {
         }
     }
 
-    fn add(&mut self, mut registration: Registration) {
-        for listener in registration.listeners.drain(..) {
-            if self.listening.insert(listener.signal) {
-                self.listeners.push(Box::pin(listener.receive()));
-            }
-        }
-        self.callbacks.push(registration);
-    }
-
-    fn call(&mut self, signal: Signal) {
-        for registration in &mut self.callbacks {
-            if registration.signals.contains(&signal) {
-                (registration.callback)(signal);
-            }
-        }
-    }
-
     async fn dispatch(&mut self) -> io::Error {
         loop {
             while let Ok(registration) = self.receiver.try_recv() {
                 self.add(registration);
             }
+
             if let Some(signal) = self.scripted.front()
                 && self
                     .callbacks
@@ -275,6 +265,7 @@ impl SignalScope {
                 tokio::task::yield_now().await;
                 continue;
             }
+
             tokio::select! {
                 registration = self.receiver.recv() => {
                     let Some(registration) = registration else {
@@ -291,6 +282,23 @@ impl SignalScope {
                         Err(error) => return error,
                     }
                 }
+            }
+        }
+    }
+
+    fn add(&mut self, mut registration: Registration) {
+        for listener in registration.listeners.drain(..) {
+            if self.listening.insert(listener.signal) {
+                self.listeners.push(Box::pin(listener.receive()));
+            }
+        }
+        self.callbacks.push(registration);
+    }
+
+    fn call(&mut self, signal: Signal) {
+        for registration in &mut self.callbacks {
+            if registration.signals.contains(&signal) {
+                (registration.callback)(signal);
             }
         }
     }
