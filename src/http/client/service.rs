@@ -35,7 +35,7 @@ type AfterResponse = Arc<dyn Fn(&Response) + Send + Sync>;
 /// | [`user_agent`](Self::user_agent) | `Laravel-Omega/` and the framework's version |
 ///
 /// The framework registers one with these defaults. Register your own, as an instance, to change
-/// them; [`fake`](super::fake) reaches it without waiting for a build:
+/// them; requests reach it without waiting for a build, so they work in other services' factories:
 ///
 /// ```
 /// use laravel::Application;

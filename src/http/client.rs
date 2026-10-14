@@ -24,8 +24,7 @@
 //!
 //! Awaiting a request returns its [`Response`] with the body already read, whatever its status,
 //! unless the request asked to [`ensure_successful`](PendingRequest::ensure_successful). Errors
-//! are [`Error`]s, which
-//! convert into [`laravel::Error`](crate::Error) with `?`.
+//! are [`Error`]s, which convert into [`laravel::Error`](crate::Error) with `?`.
 //!
 //! Requests are sent by the application's [`Client`], which they find when they're sent, so
 //! they work wherever the application's other helpers do. In tests, [`fake`] answers them
