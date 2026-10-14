@@ -31,6 +31,7 @@
 //! they work wherever the application's other helpers do. In tests, [`fake`] answers them
 //! instead of the network.
 
+mod body;
 mod error;
 mod fake;
 mod pending;
@@ -47,7 +48,7 @@ pub use self::error::{ConnectionError, DecodeError, Error};
 pub(crate) use self::fake::Fakes;
 pub use self::fake::{FakeHandler, FakeResponse, HttpFake, Sequence, failed_connection, fake, response, sequence};
 pub use self::pending::PendingRequest;
-pub use self::request::Request;
+pub use self::request::{Attachment, Request};
 pub use self::response::Response;
 pub use self::retry::Backoff;
 pub use self::service::Client;

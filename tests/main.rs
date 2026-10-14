@@ -47,6 +47,7 @@ mod files;
 mod headers;
 mod http;
 mod http_client;
+mod http_client_uploads;
 mod inertia;
 mod logging;
 #[cfg(all(feature = "database-sqlite", feature = "database-postgres"))]

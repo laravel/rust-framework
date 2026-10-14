@@ -87,8 +87,8 @@ laravel-omega-macros = { path = "macros", version = "0.1.0" }
 num-bigint = "0.5"
 percent-encoding = "2"
 regex = "1"
-# The same version and TLS as Inertia's SSR gateway, so the client adds no crates of its own.
-reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+# The same version and TLS as Inertia's SSR gateway; `multipart` and `stream` send files from disk.
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "multipart", "stream"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
 serde_urlencoded = "0.7"

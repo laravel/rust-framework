@@ -4,6 +4,7 @@
 - [Making Requests](#making-requests)
     - [Responses](#responses)
     - [Request Data](#request-data)
+    - [Attaching Files](#attaching-files)
     - [Headers](#headers)
     - [Authentication](#authentication)
     - [Base URLs and Reusable Requests](#base-urls-and-reusable-requests)
@@ -136,6 +137,45 @@ client::post("https://example.com/users")
 
 client::put("https://example.com/photo").body(photo, "image/jpeg").await?;
 ```
+
+A large file doesn't need to fit in memory. `body_file` streams it from disk as the request is sent, with its length, as storage services such as S3 expect. A relative path is in your application's base path:
+
+```rust
+client::put(upload_url).body_file("storage/app/backup.zip", "application/zip").await?;
+```
+
+<a name="attaching-files"></a>
+### Attaching Files
+
+To upload files as a multipart form, use `attach` with the form field's name, the file's name and its contents. Any `form` fields are sent alongside the files:
+
+```rust
+client::post("https://example.com/photos")
+    .attach("photo", "taylor.png", png)
+    .form([("caption", "At Laracon")])
+    .await?;
+```
+
+For a file on disk, use `attach_file`, which streams it as the request is sent instead of reading it into memory first. You give it the file name to send separately from the path, so you can forward a file your application just received, whose temporary path has a random name:
+
+```rust
+client::post("https://example.com/reports")
+    .attach_file("report", "q3.pdf", "storage/app/reports/q3.pdf")
+    .await?;
+
+async fn store(request: Request) -> laravel::Result<Redirect> {
+    let photo = request.file("photo").or_abort(422)?;
+
+    client::post(storage_url)
+        .attach_file("photo", photo.client_name(), photo.path())
+        .ensure_successful()
+        .await?;
+
+    // ...
+}
+```
+
+Each file's content type is guessed from its name, such as `image/png` for `taylor.png`. Call `attach` or `attach_file` again for more files, using the same field name to send several under it. Files are read again for each [retry](#retries), and a file that can't be read fails the request with an `Error::Invalid` naming it. Files can't be attached alongside a `json` or raw `body`, so give other fields to `form`.
 
 <a name="headers"></a>
 ### Headers
@@ -593,7 +633,15 @@ http.assert_sent_count(5);
 http.assert_nothing_sent();
 ```
 
-A request's `url` is the full URL, with its base URL and query string. `data` returns a JSON or form body as a `serde_json::Value`, or `Null` when there's no body. To decode the body as your own type, use `json::<T>()`, and for its raw bytes, use `body`.
+A request's `url` is the full URL, with its base URL and query string. `data` returns a JSON or form body, including a multipart form's text fields, as a `serde_json::Value`, or `Null` when there's no body. To decode the body as your own type, use `json::<T>()`, and for its raw bytes, use `body`.
+
+To check attached files, use `has_file` with the field and file name, or `files()`, which gives each file's `name`, `file_name`, `content_type` and `contents`. Files attached from disk are read, so their contents are there too:
+
+```rust
+http.assert_sent(|request| {
+    request.has_file("photo", "taylor.png") && request.files()[0].contents() == png.as_slice()
+});
+```
 
 For anything else, `sent()` returns every request that was sent. `recorded()` returns the requests that got a response, paired with their responses:
 

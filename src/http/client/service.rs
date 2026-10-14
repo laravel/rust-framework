@@ -1,5 +1,6 @@
 use std::fmt;
 use std::panic::Location;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -10,6 +11,7 @@ use jiff::ZonedArithmetic;
 use tracing::Instrument;
 use url::Url;
 
+use super::body::Outgoing;
 use super::error::redact;
 use super::fake::{Answer, Fakes, Recording};
 use super::stream::{Body, StreamedResponse, within};
@@ -121,10 +123,10 @@ impl Client {
         self
     }
 
-    /// The current application's client and HTTP fakes, for a helper called at `caller`. The
-    /// client is registered as an instance, so requests reach it without waiting for a build,
-    /// including from factories.
-    pub(super) fn current(helper: &str, caller: &Location<'_>) -> (Inject<Self>, Arc<Fakes>) {
+    /// What sending a request needs from the current application, for a helper called at
+    /// `caller`. The client is registered as an instance, so requests reach it without waiting
+    /// for a build, including from factories.
+    pub(super) fn current(helper: &str, caller: &Location<'_>) -> Sender {
         let Some(context) = Context::current() else {
             panic!(
                 "`{helper}` can only be used inside the application: while it handles a request, \
@@ -138,46 +140,33 @@ impl Client {
             )
         };
 
-        (Inject::new(client), Arc::clone(context.http_client_fakes()))
-    }
-
-    pub(super) async fn send(&self, pending: PendingRequest, fakes: &Fakes) -> Result<Response, Error> {
-        let opened = self.open(pending, fakes, false).await?;
-
-        Ok(opened.into_response())
-    }
-
-    pub(super) async fn stream(&self, pending: PendingRequest, fakes: &Fakes) -> Result<StreamedResponse, Error> {
-        let Opened {
-            status,
-            headers,
-            url,
-            body,
-        } = self.open(pending, fakes, true).await?;
-
-        Ok(StreamedResponse::new(status, headers, url, body))
+        Sender {
+            client: Inject::new(client),
+            fakes: Arc::clone(context.http_client_fakes()),
+            base_path: context.config().app.base_path.clone(),
+        }
     }
 
     /// Send the request, through its hooks, fakes and retries, until its response begins: with
     /// `streaming`, a successful response's body is left to arrive.
-    async fn open(&self, pending: PendingRequest, fakes: &Fakes, streaming: bool) -> Result<Opened, Error> {
+    async fn open(&self, pending: PendingRequest, sender: &Sender, streaming: bool) -> Result<Opened, Error> {
         let pending = self.before_sending.iter().fold(pending, |pending, hook| hook(pending));
-        let request = self.prepare(&pending)?;
+        let request = self.prepare(&pending, &sender.base_path)?;
         let span = tracing::info_span!(
             target: "laravel::http::client",
             "http_client",
-            method = %request.method,
-            url = %redact(&request.url),
+            method = %request.head.method,
+            url = %redact(&request.head.url),
             status = tracing::field::Empty,
         );
 
-        self.attempts(&pending, &request, fakes, streaming)
+        self.attempts(&pending, &request, &sender.fakes, streaming)
             .instrument(span)
             .await
     }
 
-    /// The request to send: its final URL, with the client's headers.
-    fn prepare(&self, pending: &PendingRequest) -> Result<Request, Error> {
+    /// The request to send: its final URL and body, with the client's headers.
+    fn prepare(&self, pending: &PendingRequest, base_path: &Path) -> Result<Prepared, Error> {
         if let Some(reason) = &pending.invalid {
             return Err(Error::Invalid(format!("The HTTP request is invalid: {reason}")));
         }
@@ -193,12 +182,18 @@ impl Client {
         headers
             .entry(header::USER_AGENT)
             .or_insert_with(|| self.user_agent.clone());
+        let body = Outgoing::prepare(&pending.payload, &pending.attachments, &mut headers, base_path)?;
 
-        Ok(Request {
-            method: pending.method.clone(),
-            url,
-            headers,
-            body: pending.body.clone(),
+        Ok(Prepared {
+            head: Request {
+                method: pending.method.clone(),
+                url,
+                headers,
+                body: Bytes::new(),
+                fields: Vec::new(),
+                files: Vec::new(),
+            },
+            body,
         })
     }
 
@@ -206,7 +201,7 @@ impl Client {
     async fn attempts(
         &self,
         pending: &PendingRequest,
-        request: &Request,
+        request: &Prepared,
         fakes: &Fakes,
         streaming: bool,
     ) -> Result<Opened, Error> {
@@ -241,7 +236,7 @@ impl Client {
 
     async fn attempt(
         &self,
-        request: &Request,
+        request: &Prepared,
         timeout: Duration,
         fake: Option<&Recording>,
         streaming: bool,
@@ -250,16 +245,17 @@ impl Client {
         let outcome = match fake {
             None => self.dispatch(request, timeout, streaming).await,
             Some(recording) => {
-                let outcome = match recording.answer(request) {
+                let sent = request.body.snapshot(request.head.clone()).await?;
+                let outcome = match recording.answer(&sent) {
                     Answer::Faked(outcome) => outcome.map(Opened::from),
                     Answer::Allowed => self.dispatch(request, timeout, streaming).await,
                     Answer::Stray(error) => return Err(error),
                 };
-                recording.record(request, outcome.as_ref().ok().map(Opened::so_far));
+                recording.record(&sent, outcome.as_ref().ok().map(Opened::so_far));
                 outcome
             }
         };
-        log(request, outcome.as_ref().map(|opened| opened.status), started);
+        log(&request.head, outcome.as_ref().map(|opened| opened.status), started);
 
         if let Ok(opened) = &outcome
             && !self.after_response.is_empty()
@@ -274,22 +270,20 @@ impl Client {
     }
 
     /// Send the request over the network. The body is read, unless it's streaming and successful.
-    async fn dispatch(&self, request: &Request, timeout: Duration, streaming: bool) -> Result<Opened, Error> {
-        let url = &request.url;
+    async fn dispatch(&self, request: &Prepared, timeout: Duration, streaming: bool) -> Result<Opened, Error> {
+        let url = &request.head.url;
         let transport = self
             .transport()
             .map_err(|reason| Error::Connection(ConnectionError::unavailable(url, reason)))?;
 
         let mut builder = transport
-            .request(request.method.clone(), url.clone())
-            .headers(request.headers.clone());
+            .request(request.head.method.clone(), url.clone())
+            .headers(request.head.headers.clone());
         // A buffered response's timeout covers its whole body; a stream's covers each wait instead...
         if !streaming && !timeout.is_zero() {
             builder = builder.timeout(timeout);
         }
-        if !request.body.is_empty() {
-            builder = builder.body(request.body.clone());
-        }
+        let builder = request.body.apply(builder).await?;
 
         let response = within(timeout, url, builder.send()).await?;
         let status = response.status();
@@ -374,6 +368,39 @@ fn append_query(url: &mut Url, query: &[String]) {
         .chain(query.iter().map(String::as_str))
         .collect();
     url.set_query(Some(&query.join("&")));
+}
+
+/// What sending a request needs from its application.
+pub(super) struct Sender {
+    client: Inject<Client>,
+    fakes: Arc<Fakes>,
+    base_path: PathBuf,
+}
+
+impl Sender {
+    pub(super) async fn send(self, pending: PendingRequest) -> Result<Response, Error> {
+        let opened = self.client.open(pending, &self, false).await?;
+
+        Ok(opened.into_response())
+    }
+
+    pub(super) async fn stream(self, pending: PendingRequest) -> Result<StreamedResponse, Error> {
+        let Opened {
+            status,
+            headers,
+            url,
+            body,
+        } = self.client.open(pending, &self, true).await?;
+
+        Ok(StreamedResponse::new(status, headers, url, body))
+    }
+}
+
+/// A request ready to send: its method, URL and headers, and its body, whose files are only
+/// read as each attempt sends it.
+struct Prepared {
+    head: Request,
+    body: Outgoing,
 }
 
 /// A response as it begins, whose body may still be arriving.

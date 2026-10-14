@@ -1,6 +1,7 @@
 use std::fmt;
 use std::future::{Future, IntoFuture};
 use std::panic::Location;
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,6 +14,7 @@ use jiff::ZonedArithmetic;
 use serde::Serialize;
 use serde_json::Value;
 
+use super::body::{FilePart, Payload, Source, encode};
 use super::retry::{Backoff, Retry, RetryWhen};
 use super::{Client, Error, Response, StreamedResponse};
 use crate::cache::exact_duration;
@@ -35,7 +37,8 @@ pub struct PendingRequest {
     /// Values for the URL's `{name}` placeholders; later values win.
     pub(super) url_parameters: Vec<(String, String)>,
     pub(super) headers: HeaderMap,
-    pub(super) body: Bytes,
+    pub(super) payload: Payload,
+    pub(super) attachments: Vec<FilePart>,
     pub(super) timeout: Option<Duration>,
     pub(super) retry: Option<Retry>,
     pub(super) retry_when: Option<RetryWhen>,
@@ -54,7 +57,8 @@ impl PendingRequest {
             query: Vec::new(),
             url_parameters: Vec::new(),
             headers: HeaderMap::new(),
-            body: Bytes::new(),
+            payload: Payload::Empty,
+            attachments: Vec::new(),
             timeout: None,
             retry: None,
             retry_when: None,
@@ -255,12 +259,14 @@ impl PendingRequest {
     }
 
     /// Send a form body, `application/x-www-form-urlencoded`: pairs, a struct or a map, as
-    /// for [`query`](Self::query).
-    pub fn form(self, body: impl Serialize) -> Self {
-        match url_encode(body) {
-            Ok(form) => self.body(form, "application/x-www-form-urlencoded"),
-            Err(error) => self.invalid(format!("the form body can't be encoded: {error}")),
+    /// for [`query`](Self::query). With [attachments](Self::attach), the fields are sent in a
+    /// multipart form alongside the files.
+    pub fn form(mut self, body: impl Serialize) -> Self {
+        match text_pairs(body) {
+            Ok(fields) => self.payload = Payload::Form(fields),
+            Err(error) => self.invalidate(format!("the form body can't be encoded: {error}")),
         }
+        self
     }
 
     /// Send a raw body of the given content type.
@@ -273,8 +279,64 @@ impl PendingRequest {
     /// # Ok(()) }
     /// ```
     pub fn body(mut self, body: impl Into<Bytes>, content_type: impl AsRef<str>) -> Self {
-        self.body = body.into();
+        self.payload = Payload::Bytes(body.into());
         self.header(header::CONTENT_TYPE.as_str(), content_type)
+    }
+
+    /// Send a file's contents as the raw body, streamed from disk as the request is sent rather
+    /// than read into memory first. A relative path is in the application's base path.
+    ///
+    /// ```no_run
+    /// # async fn example() -> laravel::Result<()> {
+    /// laravel::http::client::put("https://example.com/backups/latest")
+    ///     .body_file("storage/app/backup.zip", "application/zip")
+    ///     .await?;
+    /// # Ok(()) }
+    /// ```
+    pub fn body_file(mut self, path: impl AsRef<Path>, content_type: impl AsRef<str>) -> Self {
+        self.payload = Payload::File(path.as_ref().to_owned());
+        self.header(header::CONTENT_TYPE.as_str(), content_type)
+    }
+
+    /// Attach a file, sending the request as a multipart form, with any [`form`](Self::form)
+    /// fields alongside. Its content type is guessed from its file name.
+    ///
+    /// ```no_run
+    /// # async fn example(png: Vec<u8>) -> laravel::Result<()> {
+    /// laravel::http::client::post("https://example.com/photos")
+    ///     .attach("photo", "taylor.png", png)
+    ///     .form([("caption", "At Laracon")])
+    ///     .await?;
+    /// # Ok(()) }
+    /// ```
+    pub fn attach(mut self, name: &str, file_name: &str, contents: impl Into<Bytes>) -> Self {
+        let part = FilePart::new(name, file_name, Source::Bytes(contents.into()));
+        self.attachments.push(part);
+        self
+    }
+
+    /// Attach a file from disk, streamed as the request is sent rather than read into memory
+    /// first. A relative path is in the application's base path. Its content type is guessed
+    /// from `file_name`, which is sent as the file's name.
+    ///
+    /// ```no_run
+    /// use laravel::http::UploadedFile;
+    ///
+    /// # async fn example(photo: UploadedFile) -> laravel::Result<()> {
+    /// laravel::http::client::post("https://example.com/reports")
+    ///     .attach_file("report", "q3.pdf", "storage/app/reports/q3.pdf")
+    ///     .await?;
+    ///
+    /// // Forward a file the application received...
+    /// laravel::http::client::post("https://example.com/photos")
+    ///     .attach_file("photo", photo.client_name(), photo.path())
+    ///     .await?;
+    /// # Ok(()) }
+    /// ```
+    pub fn attach_file(mut self, name: &str, file_name: &str, path: impl AsRef<Path>) -> Self {
+        let part = FilePart::new(name, file_name, Source::Path(path.as_ref().to_owned()));
+        self.attachments.push(part);
+        self
     }
 
     /// Wait this long for the whole response, including its body, instead of the
@@ -359,10 +421,7 @@ impl PendingRequest {
         // Resolve on first poll, so `app.scope(request.send())` uses that application...
         let caller = Location::caller();
 
-        async move {
-            let (client, fakes) = Client::current("laravel::http::client", caller);
-            client.send(self, &fakes).await
-        }
+        async move { Client::current("laravel::http::client", caller).send(self).await }
     }
 
     /// Send the request, and return its response once it begins, to read its body as it
@@ -384,10 +443,7 @@ impl PendingRequest {
     pub fn stream(self) -> impl Future<Output = Result<StreamedResponse, Error>> + Send + 'static {
         let caller = Location::caller();
 
-        async move {
-            let (client, fakes) = Client::current("laravel::http::client", caller);
-            client.stream(self, &fakes).await
-        }
+        async move { Client::current("laravel::http::client", caller).stream(self).await }
     }
 
     fn invalid(mut self, reason: String) -> Self {
@@ -402,12 +458,7 @@ impl PendingRequest {
 
 /// Encode pairs, a struct or a map as `application/x-www-form-urlencoded`.
 fn url_encode(value: impl Serialize) -> Result<String, String> {
-    let mut encoded = url::form_urlencoded::Serializer::new(String::new());
-    for (key, value) in text_pairs(value)? {
-        encoded.append_pair(&key, &value);
-    }
-
-    Ok(encoded.finish())
+    Ok(encode(&text_pairs(value)?))
 }
 
 /// Pairs, a struct or a map as text pairs, without `None` values. Values are converted
@@ -482,7 +533,8 @@ impl fmt::Debug for PendingRequest {
             .field("query", &self.query)
             .field("url_parameters", &self.url_parameters)
             .field("headers", &self.headers)
-            .field("body", &format_args!("{} bytes", self.body.len()))
+            .field("payload", &self.payload)
+            .field("attachments", &self.attachments.len())
             .field("timeout", &self.timeout)
             .field("retry", &self.retry)
             .field("ensure_successful", &self.ensure_successful)

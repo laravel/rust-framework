@@ -17,7 +17,7 @@ use laravel::time::ToSpan;
 use serde_json::{Value, json};
 
 /// Serve a router on a free local port, returning its URL.
-async fn serve(router: axum::Router) -> String {
+pub(crate) async fn serve(router: axum::Router) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });

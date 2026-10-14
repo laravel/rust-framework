@@ -489,7 +489,10 @@ The [HTTP client](http-client.md) keeps Laravel Classic's request methods, retri
 | `RequestSending`, `ResponseReceived` and `ConnectionFailed` events | A `debug` log line and tracing span for each request, and the client's `before_sending` and `after_response` hooks |
 | `withUrlParameters([...])` with RFC 6570 templates | `url_parameters(..)` with `{name}`, encoded as one path segment, and `{+name}`, inserted as it is. Other template forms aren't supported, and a missing value or a `..` segment is an error |
 | A Guzzle `stream` option and `toPsrResponse()->getBody()` to read a body as it arrives | `.stream()` returns a `StreamedResponse` with `chunks()` and parsed server-sent `events()`. Its timeout limits each wait, not the whole stream |
-| Guzzle options and middleware, `attach`, `connectTimeout` per request, `withoutRedirecting`, `withoutVerifying`, cookies, `sink` and digest authentication | Not yet implemented; `connect_timeout` is set on the client |
+| `attach($name, $contents, $filename, $headers)`, with contents or a stream resource | `attach(name, file_name, contents)`, in the same order as the test client's `attach`, or `attach_file(name, file_name, path)` to stream from disk. Content types are guessed from the file name, and there are no per-file headers |
+| `withBody($contents, 'image/jpeg')` with a stream resource | `body(contents, "image/jpeg")`, or `body_file(path, "image/jpeg")` to stream from disk |
+| `$request->hasFile('photo', ...)` in assertions | `request.has_file("photo", "taylor.png")`, and `files()` for each file's contents |
+| Guzzle options and middleware, `connectTimeout` per request, `withoutRedirecting`, `withoutVerifying`, cookies, `sink` and digest authentication | Not yet implemented; `connect_timeout` is set on the client |
 
 <a name="differs-routing"></a>
 ### Routing and URLs
