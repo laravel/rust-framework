@@ -909,10 +909,6 @@ impl ValidationRule for Rule {
         let failure = match self {
             Self::Bail => None,
             Self::String => (!field.value.is_some_and(Value::is_string)).then(|| Message::new("string")),
-            Self::MaxLength(max) => field.value.and_then(Value::as_str).map_or_else(
-                || Some(Message::new("string")),
-                |text| (text.chars().count() > *max).then(|| Message::new("max_length").with("max", max.to_string())),
-            ),
             Self::MinValue(_)
             | Self::MaxValue(_)
             | Self::Between { .. }
@@ -1000,6 +996,7 @@ impl ValidationRule for Rule {
             | Self::NotRegex(_)
             | Self::Base64
             | Self::MinLength(_)
+            | Self::MaxLength(_)
             | Self::Digits(_)
             | Self::MinDigits(_)
             | Self::MaxDigits(_)

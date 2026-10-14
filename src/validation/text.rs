@@ -38,6 +38,10 @@ impl Rule {
                 || Some(Message::new("string")),
                 |text| (text.chars().count() < *min).then(|| Message::new("min_length").with("min", min.to_string())),
             ),
+            Self::MaxLength(max) => string.map_or_else(
+                || Some(Message::new("string")),
+                |text| (text.chars().count() > *max).then(|| Message::new("max_length").with("max", max.to_string())),
+            ),
             Self::Ascii => simple("ascii", string.is_some_and(str::is_ascii)),
             Self::Alpha => simple("alpha", string.is_some_and(|s| ALPHA.is_match(s))),
             Self::AlphaNum => simple(
