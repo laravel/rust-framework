@@ -88,20 +88,14 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
         let _ = recorded.set(root.clone());
     }
 
-    let context = Context::new(
-        Arc::clone(&kernel.app),
-        Some(
-            RequestState::new(
-                root,
-                request
-                    .headers()
-                    .get(header::REFERER)
-                    .and_then(|value| value.to_str().ok())
-                    .map(str::to_owned),
-            )
-            .recording_reports(request.extensions().get::<RecordReports>().cloned()),
-        ),
-    );
+    let referer = request
+        .headers()
+        .get(header::REFERER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let state =
+        RequestState::new(root, referer).recording_reports(request.extensions().get::<RecordReports>().cloned());
+    let context = Context::new(Arc::clone(&kernel.app), Some(state));
 
     // Answer GET and HEAD probes before middleware so TrustHosts cannot reject probes by IP address...
     let is_health_check =
