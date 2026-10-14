@@ -40,6 +40,7 @@ mod validation_error;
 pub use validation_error::ValidationError;
 
 mod addresses;
+mod collections;
 mod dates;
 pub(crate) mod messages;
 mod numeric;
