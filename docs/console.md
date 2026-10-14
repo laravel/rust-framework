@@ -105,7 +105,7 @@ Options for the command itself follow its name, such as an alias, a hidden comma
 #[command("mail:send", visible_alias = "mail", after_help = "Emails are queued.")]
 ```
 
-Any of clap's [command options](https://docs.rs/clap/latest/clap/_derive/#command-attributes) work there, and `#[group(..)]` attributes after `#[command]` define [argument groups](https://docs.rs/clap/latest/clap/_derive/#arggroup-attributes). Import `clap` from `laravel::console` when you derive its traits; you don't need your own clap dependency.
+Any of clap's [command options](https://docs.rs/clap/latest/clap/_derive/#command-attributes) work there. For options that can't be used together, add `conflicts_with = "other"` to one of them. Import `clap` from `laravel::console` when you derive its traits; you don't need your own clap dependency.
 
 <a name="command-dependencies"></a>
 ### Command Dependencies

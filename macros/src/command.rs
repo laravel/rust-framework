@@ -163,17 +163,13 @@ pub(crate) fn expand_function(options: Options, mut function: ItemFn) -> syn::Re
     let visibility = &function.vis;
     let visibility = quote!(#visibility);
 
-    // The struct takes the function's documentation, and the clap attributes written after `#[command]`...
+    // The struct takes the function's documentation, which clap reads as the command's description...
     let documentation: Vec<TokenStream> = function
         .attrs
         .iter()
         .filter(|attribute| attribute.path().is_ident("doc"))
         .map(|attribute| quote!(#attribute))
         .collect();
-    let (groups, attributes): (Vec<_>, Vec<_>) = std::mem::take(&mut function.attrs)
-        .into_iter()
-        .partition(|attribute| attribute.path().is_ident("group"));
-    function.attrs = attributes;
     let conditions: Vec<TokenStream> = function
         .attrs
         .iter()
@@ -288,7 +284,6 @@ pub(crate) fn expand_function(options: Options, mut function: ItemFn) -> syn::Re
             #(#documentation)*
             #[derive(clap::Parser)]
             #[command(#(#command_name,)* #(#rest),*)]
-            #(#groups)*
             #[allow(non_camel_case_types)]
             pub struct #name {
                 #(#fields,)*

@@ -93,11 +93,10 @@ struct Output {
 
 /// List the queues.
 #[command("queue:list")]
-#[group(id = "source", required = false, multiple = false)]
 async fn list_queues(
     #[command(flatten)] output: Output,
-    #[arg(long, group = "source")] redis: bool,
-    #[arg(long, group = "source")] database: bool,
+    #[arg(long, conflicts_with = "database")] redis: bool,
+    #[arg(long)] database: bool,
     console: &mut Console,
 ) -> laravel::Result<()> {
     let source = if redis {
@@ -205,7 +204,7 @@ async fn function_commands_return_exit_statuses() {
 }
 
 #[tokio::test]
-async fn flattened_options_and_argument_groups_work() {
+async fn flattened_and_conflicting_options_work() {
     let app = configure().create();
 
     app.command("queue:list --json --redis")
