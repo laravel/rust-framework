@@ -590,64 +590,45 @@ impl Rules {
             }
 
             let Some(each) = &definition.each else { continue };
-            let entries: Vec<(String, &Value)> = match value {
-                Value::Array(items) => items
-                    .iter()
-                    .enumerate()
-                    .map(|(i, value)| (i.to_string(), value))
-                    .collect(),
-                Value::Object(items) if items.keys().all(|key| key.parse::<usize>().is_ok()) => {
-                    items.iter().map(|(key, value)| (key.clone(), value)).collect()
-                }
-                _ => {
-                    add_error(&mut validation.errors, &path, field.message(&shape_message(value)));
-                    continue;
-                }
+            let Some(entries) = list_entries(value) else {
+                add_error(&mut validation.errors, &path, field.message(&shape_message(value)));
+                continue;
             };
-            // Build once per submitted list, not while declaring a recursive schema...
-            let rules = match each {
-                Each::Typed(rules) if !entries.is_empty() => Some(rules()),
-                _ => None,
-            };
-            for (key, value) in entries {
-                let path = format!("{path}.{key}");
-                validation.remember_presentation(&path, &definition.item_presentation);
+            match each {
+                Each::Typed(rules) => {
+                    // Build once per submitted list, not while declaring a recursive schema...
+                    let rules = rules();
+                    for (key, value) in entries {
+                        let path = format!("{path}.{key}");
+                        validation.remember_presentation(&path, &definition.item_presentation);
 
-                if matches!(each, Each::Typed(_)) && value.is_null() && definition.nullable_items {
-                    continue;
-                }
-                match each {
-                    Each::Typed(_) => match value {
-                        Value::Object(object) => {
-                            Box::pin(
-                                rules
-                                    .as_ref()
-                                    .expect("nonempty list")
-                                    .validate_object(object, &path, input, validation),
-                            )
-                            .await?;
+                        match value {
+                            Value::Null if definition.nullable_items => {}
+                            Value::Object(object) => {
+                                Box::pin(rules.validate_object(object, &path, input, validation)).await?;
+                            }
+                            _ => add_error(
+                                &mut validation.errors,
+                                &path,
+                                shape_message(value).render(&path, &definition.item_presentation),
+                            ),
                         }
-                        _ => add_error(
-                            &mut validation.errors,
-                            &path,
-                            shape_message(value).render(&path, &definition.item_presentation),
-                        ),
-                    },
-                    Each::Values(rules) => {
-                        validate_rules(
-                            rules,
-                            definition.nullable_items,
-                            &Field {
-                                name: &path,
-                                value: Some(value),
-                                input,
-                                scope: prefix,
-                                rules: self,
-                                presentation: &definition.item_presentation,
-                            },
-                            validation,
-                        )
-                        .await?;
+                    }
+                }
+                Each::Values(rules) => {
+                    for (key, value) in entries {
+                        let path = format!("{path}.{key}");
+                        validation.remember_presentation(&path, &definition.item_presentation);
+
+                        let item = Field {
+                            name: &path,
+                            value: Some(value),
+                            input,
+                            scope: prefix,
+                            rules: self,
+                            presentation: &definition.item_presentation,
+                        };
+                        validate_rules(rules, definition.nullable_items, &item, validation).await?;
                     }
                 }
             }
@@ -661,6 +642,23 @@ fn child_path(prefix: &str, name: &str) -> String {
         name.to_owned()
     } else {
         format!("{prefix}.{name}")
+    }
+}
+
+// List entries keep their submitted keys, so sparse form lists report their original indices...
+fn list_entries(value: &Value) -> Option<Vec<(String, &Value)>> {
+    match value {
+        Value::Array(items) => Some(
+            items
+                .iter()
+                .enumerate()
+                .map(|(i, value)| (i.to_string(), value))
+                .collect(),
+        ),
+        Value::Object(items) if items.keys().all(|key| key.parse::<usize>().is_ok()) => {
+            Some(items.iter().map(|(key, value)| (key.clone(), value)).collect())
+        }
+        _ => None,
     }
 }
 
