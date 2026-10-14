@@ -57,6 +57,9 @@ fn app() -> Application {
                     Redirect::back().with_errors(InvalidInput::new().with("name", "Already used."))
                 });
             });
+            routing.routes(|route: &mut Router| {
+                route.post("/sessionless", store);
+            });
         })
         .create()
 }
@@ -162,6 +165,17 @@ async fn extractor_forms_and_manual_errors_use_the_same_session_contract() {
         .await
         .assert_redirect()
         .assert_session_has_errors(&["name"]);
+}
+
+#[tokio::test]
+async fn browser_forms_without_a_session_receive_the_error_page() {
+    app()
+        .post("/sessionless")
+        .form([("name", "longer")])
+        .await
+        .assert_status(422)
+        .assert_header("content-type", "text/html; charset=utf-8")
+        .assert_see("The name field must not be greater than 5 characters.");
 }
 
 #[tokio::test]
