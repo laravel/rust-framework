@@ -494,7 +494,7 @@ impl<T: ?Sized + Send + Sync + 'static> __Dependency for Inject<T> {
         let context = Context::expect("event listener injection");
 
         async move {
-            container::inject(context.services())
+            container::inject_in(&context)
                 .await
                 .map_err(|error| error.for_boot(format!("Injecting event listener `{listener}` failed")))
         }

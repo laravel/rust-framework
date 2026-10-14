@@ -555,7 +555,7 @@ impl Services {
             services: Arc::downgrade(&self.0),
             dependent: Some(slot.type_id),
         };
-        let (name, registered_by) = (slot.name, slot.registered_by());
+        let (type_id, name, registered_by) = (slot.type_id, slot.name, slot.registered_by());
         let slot = Arc::downgrade(slot);
         let app = self.0.app.clone();
 
@@ -566,7 +566,7 @@ impl Services {
 
             // A panicking factory fails like an erring one, naming the service and where it panicked...
             let build = async move { factory(resolver).await };
-            let built = Context::building(app)
+            let built = Context::building(app, type_id)
                 .scope(AssertUnwindSafe(build).catch_unwind())
                 .await
                 .unwrap_or_else(|panic| Err(panic::into_error(&*panic)))
@@ -788,7 +788,7 @@ pub fn resolve<T: ?Sized + Send + Sync + 'static>() -> impl Future<Output = Resu
     let context = Context::expect("laravel::resolve()");
 
     async move {
-        if context.is_building() {
+        if context.service_being_built().is_some() {
             return Err(boot_error(
                 "`laravel::resolve()` can't be used while a service is built: factories resolve services \
                  from their `Resolver`",
@@ -886,6 +886,16 @@ where
 /// A service, built first if it isn't yet, as [`Inject`] holds it.
 pub(crate) async fn inject<T: ?Sized + Send + Sync + 'static>(services: &Services) -> Result<Inject<T>> {
     services.resolve().await.map(Inject)
+}
+
+/// A service for code running in `context`, such as an event listener.
+pub(crate) async fn inject_in<T: ?Sized + Send + Sync + 'static>(context: &Context) -> Result<Inject<T>> {
+    // Inside a factory, wait as the factory would, so a cycle back to its service fails rather than hangs...
+    context
+        .services()
+        .resolve_for(context.service_being_built())
+        .await
+        .map(Inject)
 }
 
 /// A service the framework registers as an instance, for helpers that can't wait for one

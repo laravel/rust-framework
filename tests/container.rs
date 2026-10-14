@@ -1324,6 +1324,81 @@ async fn resolving_from_the_context_in_a_factory_points_to_its_resolver() {
 }
 
 #[tokio::test]
+async fn cycles_through_listeners_a_factory_dispatches_to_fail_their_resolution() {
+    use laravel::event::{self, Event};
+
+    struct Warmed;
+    async fn warm(_: Event<Warmed>, _: Inject<Pool>) {}
+
+    let app = Application::configure()
+        .with_env(Env::default())
+        .with_services(|services| {
+            services.singleton(|_| async {
+                event::dispatch(Warmed).await?;
+                Ok(Pool)
+            });
+        })
+        .with_events(|events, _| {
+            events.listen(warm);
+        })
+        .create();
+
+    let error = tokio::time::timeout(std::time::Duration::from_secs(5), resolve_error::<Pool>(&app))
+        .await
+        .expect("the cycle is found, rather than waited on forever")
+        .to_string();
+
+    assert!(
+        error.contains("`integration::container::Pool` depends on itself"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn listeners_a_factory_dispatches_in_the_background_may_need_its_service() {
+    use laravel::event::{self, Event};
+    use tokio::sync::Notify;
+
+    #[derive(Default)]
+    struct Gate {
+        entered: Notify,
+        finished: Notify,
+    }
+    struct Warmed;
+    async fn warm(_: Event<Warmed>, _: Inject<Exports>, gate: Inject<Gate>) {
+        gate.finished.notify_one();
+    }
+
+    let app = Application::configure()
+        .with_env(Env::default())
+        .with_services(|services| {
+            services.instance(Gate::default());
+            services.singleton(|app| async move {
+                event::dispatch_background(Warmed)?;
+                app.resolve::<Gate>().await?.entered.notified().await;
+                Ok(Pool)
+            });
+            services.singleton(|app| async move {
+                app.resolve::<Gate>().await?.entered.notify_one();
+                app.resolve::<Pool>().await?;
+                Ok(Exports)
+            });
+        })
+        .with_events(|events, _| {
+            events.listen(warm);
+        })
+        .create();
+
+    app.resolve::<Pool>().await;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        app.resolve::<Gate>().await.finished.notified(),
+    )
+    .await
+    .expect("the listener gets the service once its factory finishes");
+}
+
+#[tokio::test]
 async fn boot_hooks_may_resolve_from_the_context() {
     let app = Application::configure()
         .with_env(Env::default())
