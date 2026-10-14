@@ -81,7 +81,10 @@ impl PreventRequestForgery {
     /// field, or else its `X-CSRF-TOKEN` header, or else its `X-XSRF-TOKEN`
     /// header, in that order.
     async fn tokens_match(request: &mut Request, session: &Session) -> Result<bool> {
-        request.load_input().await?;
+        // Leave other bodies unread, so a route that streams one doesn't have it buffered first...
+        if has_input_body(request) {
+            request.load_input().await?;
+        }
 
         let field = request.string("_token").filter(|token| !token.is_empty());
         let header = || request.header("x-csrf-token").filter(|token| !token.is_empty());
@@ -141,4 +144,15 @@ impl Middleware for PreventRequestForgery {
 
         Ok(response)
     }
+}
+
+/// Whether the body is a form or JSON, the bodies with input that may
+/// hold a `_token` field.
+fn has_input_body(request: &Request) -> bool {
+    let media_type = request.media_type().to_ascii_lowercase();
+
+    matches!(
+        media_type.as_str(),
+        "application/x-www-form-urlencoded" | "multipart/form-data" | "application/json"
+    ) || media_type.ends_with("+json")
 }

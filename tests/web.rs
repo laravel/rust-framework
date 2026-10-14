@@ -8,7 +8,7 @@ use std::time::Duration;
 use laravel::config::session::Driver;
 use laravel::config::{Config, Env};
 use laravel::crypt::{Cipher, Encrypter};
-use laravel::http::middleware::{Middleware, Next, PreventRequestForgery, TrimStrings};
+use laravel::http::middleware::{LimitBody, Middleware, Next, PreventRequestForgery, TrimStrings};
 use laravel::http::{HeaderValue, Json, Response, header};
 use laravel::routing::Router;
 use laravel::session::{Identity, MemoryStore, SessionStore, StartSession};
@@ -116,6 +116,9 @@ fn routes(route: &mut Router) {
         Ok::<_, laravel::Error>(request.session()?.token())
     });
     route.post("/webhooks/stripe", || async { "received" });
+    route
+        .post("/stream", || async { "streamed" })
+        .middleware(LimitBody::bytes(10));
     route.get("/url", || async { laravel::url::to("/home") });
     route.post("/saved", || async {
         Redirect::to("/show").with("status", "Saved with the redirect!")
@@ -851,6 +854,23 @@ async fn the_token_field_comes_before_the_headers() {
         .form([("_token", "")])
         .await
         .assert_ok();
+}
+
+#[tokio::test]
+async fn raw_bodies_are_left_for_the_route_to_read() {
+    // Only forms and JSON hold a `_token`, so a body the route streams isn't read into memory first...
+    let app = app(Driver::Memory);
+    let page = app.get("/token").await;
+
+    app.post("/stream")
+        .header("sec-fetch-site", "cross-site")
+        .with_cookies_from(&page)
+        .header("x-csrf-token", &page.text())
+        .json(json!({ "chunk": "over the route's ten-byte limit" }))
+        .header("content-type", "application/octet-stream")
+        .await
+        .assert_ok()
+        .assert_see("streamed");
 }
 
 #[tokio::test]

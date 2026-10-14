@@ -57,7 +57,7 @@ An HTML form sends the token in a hidden `_token` field. In a [view](templates.m
 
 You usually don't need to do anything for JavaScript requests. Laravel Omega includes the token in an `XSRF-TOKEN` cookie on each response, and popular HTTP clients, including Axios and the [Inertia](inertia.md) client, automatically send it back in an `X-XSRF-TOKEN` header.
 
-You may also send the token yourself in an `X-CSRF-TOKEN` header. If a request carries more than one, the `_token` field wins, then `X-CSRF-TOKEN`, then `X-XSRF-TOKEN`. Read the token each time you send a request, rather than once when the page loads, since logging in regenerates it.
+You may also send the token yourself in an `X-CSRF-TOKEN` header. If a request carries more than one, the `_token` field wins, then `X-CSRF-TOKEN`, then `X-XSRF-TOKEN`. The `_token` field is only looked for in form and JSON bodies; any other body, such as a file your route streams, is left for the route to read, so send the token in a header. Read the token each time you send a request, rather than once when the page loads, since logging in regenerates it.
 
 <a name="excluding-uris-from-protection"></a>
 ## Excluding URIs From Protection
