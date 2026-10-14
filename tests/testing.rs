@@ -498,6 +498,21 @@ async fn cookies_are_sent_encrypted_for_global_cookie_encryption() {
 }
 
 #[tokio::test]
+#[should_panic(expected = "Set `APP_KEY` first")]
+async fn cookies_cant_be_encrypted_without_a_key() {
+    let app = Application::configure()
+        .with_env(Env::from_iter([("APP_ENV", "testing")]))
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route.get("/cookies/theme", theme);
+            });
+        })
+        .create();
+
+    app.get("/cookies/theme").cookie("theme", "dark").await;
+}
+
+#[tokio::test]
 async fn followed_redirects_send_back_every_cookie_set_on_the_way() {
     let app = app();
     let welcome = app.post("/cookies/login").follow_redirects().await;

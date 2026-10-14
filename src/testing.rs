@@ -686,7 +686,7 @@ impl TestRequest {
             .and_then(|encrypter| encryption.encrypt_value(&cookie.name, &cookie.value, encrypter))
             .unwrap_or_else(|error| {
                 panic!(
-                    "The `{}` cookie can't be encrypted, so send it with `unencrypted_cookie`: {error}",
+                    "The `{}` cookie can't be encrypted. {error} Set `APP_KEY` first, or, for a route that doesn't decrypt cookies, send it with `unencrypted_cookie`.",
                     cookie.name
                 )
             })
