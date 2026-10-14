@@ -28,38 +28,28 @@ pub(super) enum Control {
     Kill,
 }
 
-/// How long a process may run, in total and without output.
-pub(super) struct Limits {
-    timeout: Option<Duration>,
-    idle_timeout: Option<Duration>,
-}
-
-impl Limits {
-    pub(super) fn of(invocation: &Invocation) -> Self {
-        Self {
-            timeout: invocation.timeout,
-            idle_timeout: invocation.idle_timeout,
-        }
-    }
-}
-
 /// How long to keep reading after a process exits, for output still in its pipes...
 const DRAIN: Duration = Duration::from_millis(100);
 
 /// Run the process until it exits, or until it times out.
 pub(super) async fn drive(
     mut child: Child,
-    input: Option<Vec<u8>>,
+    invocation: Invocation,
     mut sink: Sink,
-    limits: Limits,
     mut controls: Option<mpsc::UnboundedReceiver<Control>>,
-    command: String,
-    program: String,
 ) -> Result<ProcessResult> {
+    let Invocation {
+        command,
+        program,
+        timeout,
+        idle_timeout,
+        input,
+        ..
+    } = invocation;
     let started = Instant::now();
     // A limit too far away to represent is no limit...
-    let deadline = limits.timeout.and_then(|timeout| started.checked_add(timeout));
-    let mut idle_deadline = limits.idle_timeout.and_then(|timeout| started.checked_add(timeout));
+    let deadline = timeout.and_then(|timeout| started.checked_add(timeout));
+    let mut idle_deadline = idle_timeout.and_then(|timeout| started.checked_add(timeout));
     let mut stdout = child.stdout.take();
     let mut stderr = child.stderr.take();
     let mut stdout_buffer = vec![0; 8192];
@@ -81,13 +71,13 @@ pub(super) async fn drive(
             read = read(&mut stdout, &mut stdout_buffer), if stdout.is_some() => {
                 let read = read.with_context(|| format!("Failed to read the output of `{command}`"))?;
                 if received(&mut sink, OutputKind::Stdout, &mut stdout, &stdout_buffer[..read]) {
-                    idle_deadline = limits.idle_timeout.and_then(|timeout| Instant::now().checked_add(timeout));
+                    idle_deadline = idle_timeout.and_then(|timeout| Instant::now().checked_add(timeout));
                 }
             }
             read = read(&mut stderr, &mut stderr_buffer), if stderr.is_some() => {
                 let read = read.with_context(|| format!("Failed to read the error output of `{command}`"))?;
                 if received(&mut sink, OutputKind::Stderr, &mut stderr, &stderr_buffer[..read]) {
-                    idle_deadline = limits.idle_timeout.and_then(|timeout| Instant::now().checked_add(timeout));
+                    idle_deadline = idle_timeout.and_then(|timeout| Instant::now().checked_add(timeout));
                 }
             }
             () = &mut write_input, if writing => writing = false,
@@ -101,11 +91,11 @@ pub(super) async fn drive(
                 None => controls = None,
             },
             () = sleep_until(deadline.unwrap_or(started)), if deadline.is_some() => {
-                let timeout = limits.timeout.unwrap_or_default();
+                let timeout = timeout.unwrap_or_default();
                 return Err(kill(child, sink, command, timeout, false).await.into());
             }
             () = sleep_until(idle_deadline.unwrap_or(started)), if idle_deadline.is_some() => {
-                let timeout = limits.idle_timeout.unwrap_or_default();
+                let timeout = idle_timeout.unwrap_or_default();
                 return Err(kill(child, sink, command, timeout, true).await.into());
             }
         }
@@ -134,7 +124,8 @@ pub(super) async fn drive(
 
     // Arguments may hold secrets, so only the program is logged...
     let exit_code = status.and_then(|status| status.code());
-    tracing::debug!(program, exit_code, elapsed = ?started.elapsed(), "Process finished");
+    let program = program.to_string_lossy();
+    tracing::debug!(program = &*program, exit_code, elapsed = ?started.elapsed(), "Process finished");
 
     Ok(sink.into_result(command, exit_code))
 }

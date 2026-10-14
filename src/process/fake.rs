@@ -332,7 +332,7 @@ impl FakeResult {
     }
 
     /// The error a fake that fails to start fails with.
-    pub(super) fn start_failure(&self, process: &Invocation) -> Option<crate::Error> {
+    fn start_failure(&self, process: &Invocation) -> Option<crate::Error> {
         match self.failure {
             Some(Failure::FailedToStart(kind)) => Some(super::failed_to_start(process, kind.into())),
             _ => None,
@@ -426,6 +426,8 @@ pub(crate) struct Fakes(Mutex<Vec<Arc<Recording>>>);
 
 impl Fakes {
     /// The faked result of a process, or `None` to run it for real.
+    ///
+    /// Fails for a stray process, an exhausted sequence, or a fake that fails to start.
     pub(super) fn intercept(&self, process: &Invocation) -> Option<Result<FakeResult>> {
         let recording = self.0.lock().unwrap_or_else(PoisonError::into_inner).last().cloned()?;
         let (handler, prevent_stray_processes) = {
@@ -451,7 +453,10 @@ impl Fakes {
             recording.lock().ran.push(process.clone());
         }
 
-        Some(result)
+        Some(result.and_then(|faked| match faked.start_failure(process) {
+            Some(error) => Err(error),
+            None => Ok(faked),
+        }))
     }
 }
 
