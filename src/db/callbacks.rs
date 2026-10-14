@@ -194,6 +194,7 @@ impl Drop for Callbacks {
 ///     tracing::error!("Data committed; deferred work needs separate recovery");
 /// }
 /// # }
+/// ```
 #[derive(Debug, thiserror::Error)]
 #[error("Database transaction committed, but an after-commit callback failed: {source}")]
 pub struct AfterCommitError {
