@@ -187,11 +187,11 @@ impl AnyConnection {
         super::transaction::run_once(|| self.begin(), callback).await
     }
 
-    /// Retry the complete outermost transaction after a classified concurrency failure.
+    /// Retry the complete transaction after a classified concurrency failure.
     /// Attempts include the first; confirmed commits and deferred callback failures never retry.
     ///
     /// # Errors
-    /// Returns invalid attempt counts, nested retry requests, exhaustion or non-retryable errors.
+    /// Returns invalid attempt counts, exhaustion or non-retryable errors.
     pub async fn transaction_with_attempts<T, F>(&self, attempts: u32, callback: F) -> Result<T>
     where
         F: for<'tx> FnMut(&'tx mut AnyTransaction<'static>) -> BoxFuture<'tx, Result<T>>,

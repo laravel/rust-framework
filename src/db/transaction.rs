@@ -80,11 +80,8 @@ where
     BeginFuture: Future<Output = Result<Tx>>,
     F: for<'tx> FnMut(&'tx mut Tx) -> BoxFuture<'tx, Result<T>>,
 {
-    if attempts == 0 || (attempts > 1 && callbacks::current().is_some()) {
-        return Err(Error::msg(
-            500,
-            "Transaction attempts must be positive; only outermost transactions may retry",
-        ));
+    if attempts == 0 {
+        return Err(Error::msg(500, "Transaction attempts must be positive"));
     }
     for attempt in 1..=attempts {
         let mut transaction = begin().await?;

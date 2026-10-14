@@ -1223,7 +1223,7 @@ async fn postgres_commit_failure_retries_without_retaining_failed_attempt_callba
 }
 
 #[tokio::test]
-async fn released_contexts_forward_to_the_parent_but_pending_children_cannot_run_on_parent_commit()
+async fn released_savepoint_contexts_forward_to_the_parent_and_other_connections_finish_on_their_own()
 -> laravel::Result<()> {
     let app = application();
     app.scope(async {
@@ -1262,8 +1262,81 @@ async fn released_contexts_forward_to_the_parent_but_pending_children_cannot_run
             })
             .await?;
         assert_eq!(*records.lock().unwrap(), [2, 1, 3]);
-        assert!(child.commit().await.unwrap_err().is::<db::AfterCommitError>());
-        assert_eq!(*records.lock().unwrap(), [2, 1, 3]);
+        child.commit().await?;
+        assert_eq!(*records.lock().unwrap(), [2, 1, 3, 4]);
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn transactions_begun_inside_another_transactions_closure_keep_their_own_callbacks() -> laravel::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut shared = ConnectionConfig::new(format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("shared.sqlite").display()
+    ));
+    shared.max_connections = 2;
+    let app = application();
+    app.resolve::<DatabaseManager>().await.add_connection("shared", shared);
+    app.scope(async {
+        let records = Arc::new(Mutex::new(Vec::new()));
+        let rollback = |records: Arc<Mutex<Vec<i64>>>, value| {
+            db::after_rollback(move || async move {
+                records.lock().unwrap().push(value);
+                Ok(())
+            })
+        };
+        let reporting = db::named_for::<Sqlite>("reporting")?;
+        let shared = db::named_for::<Sqlite>("shared")?;
+        let result: laravel::Result<()> = db::connection_for::<Sqlite>()?
+            .transaction({
+                let records = Arc::clone(&records);
+                let reporting = reporting.clone();
+                move |_| {
+                    Box::pin(async move {
+                        record_after_commit(Arc::clone(&records), 1).await?;
+                        reporting
+                            .transaction({
+                                let records = Arc::clone(&records);
+                                move |tx| {
+                                    Box::pin(async move {
+                                        tx.query("CREATE TABLE notes (body TEXT)").statement().await?;
+                                        record_after_commit(Arc::clone(&records), 2).await?;
+                                        rollback(records, -2).await
+                                    })
+                                }
+                            })
+                            .await?;
+                        assert_eq!(*records.lock().unwrap(), [2]);
+
+                        reporting
+                            .transaction_with_attempts(2, {
+                                let records = Arc::clone(&records);
+                                move |_| Box::pin(record_after_commit(Arc::clone(&records), 3))
+                            })
+                            .await?;
+                        shared
+                            .transaction({
+                                let records = Arc::clone(&records);
+                                move |_| Box::pin(record_after_commit(records, 4))
+                            })
+                            .await?;
+                        assert_eq!(*records.lock().unwrap(), [2, 3, 4]);
+
+                        record_after_commit(Arc::clone(&records), 5).await?;
+                        rollback(Arc::clone(&records), -1).await?;
+                        Err(laravel::Error::msg(409, "Roll back the outer transaction"))
+                    })
+                }
+            })
+            .await;
+        assert_eq!(result.unwrap_err().status().as_u16(), 409);
+        assert_eq!(*records.lock().unwrap(), [2, 3, 4, -1]);
+        assert_eq!(
+            reporting.query("SELECT COUNT(*) FROM notes").scalar::<i64>().await?,
+            Some(0)
+        );
         Ok::<_, laravel::Error>(())
     })
     .await

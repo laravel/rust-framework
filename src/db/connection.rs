@@ -116,6 +116,8 @@ impl<DB: Backend> Connection<DB> {
     }
 
     /// Begin a transaction pinned to one writer connection. Use `transaction.query` for participating queries.
+    /// It is always a separate physical transaction, even inside another transaction's closure, so its
+    /// after-commit and after-rollback callbacks follow its own outcome. Use `Transaction::begin` to nest.
     /// Canceling its creation discards the physical connection instead of returning uncertain state to the pool.
     ///
     /// # Errors
@@ -126,7 +128,7 @@ impl<DB: Backend> Connection<DB> {
             let result = Transaction::new(
                 self.clone(),
                 super::transaction::Lease::Owned(self.acquire().await?),
-                super::callbacks::current(),
+                None,
                 Arc::default(),
             )
             .await;
@@ -163,7 +165,8 @@ impl<DB: Backend> Connection<DB> {
     }
 
     /// Retry the complete transaction after a database deadlock, serialization failure or SQLite busy error.
-    /// `attempts` counts the initial attempt and must be positive. Only outermost callbacks may retry.
+    /// `attempts` counts the initial attempt and must be positive. This works inside another transaction's
+    /// closure too, since this transaction commits independently of it.
     /// Each failed attempt rolls back and discards callbacks before another attempt begins.
     ///
     /// ```no_run

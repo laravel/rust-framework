@@ -219,10 +219,11 @@ pub struct AfterRollbackError {
     source: Box<dyn std::error::Error + Send + Sync>,
 }
 
-/// Register work for an awaited rollback of the active callback context or one of its ancestors.
+/// Register work for an awaited rollback of the active callback context or one of its savepoint ancestors.
 ///
-/// With no pending transaction this is a no-op. Successful savepoints retain their registrations
-/// until root completion. Callbacks run deepest-first, FIFO within each frame, outside transaction context.
+/// The active context is chosen as for [`after_commit`]. With no pending transaction this is a no-op.
+/// Successful savepoints retain their registrations until root completion. Callbacks run deepest-first,
+/// FIFO within each frame, outside transaction context.
 /// Drop/cancellation and uncertain commit outcomes discard callbacks rather than claiming rollback succeeded.
 ///
 /// ```no_run
@@ -255,7 +256,10 @@ where
 
 /// Register async work with the active transaction context, or execute immediately when none exists.
 ///
-/// Nested callbacks wait for the outermost commit. Rollback and failed attempts discard their callbacks.
+/// The active context is the innermost transaction whose closure or `scope` this task is running, whatever
+/// its connection. A savepoint's callbacks wait for the outermost commit of its physical transaction; a
+/// transaction begun on a connection inside another's closure runs them at its own commit.
+/// Rollback and failed attempts discard their callbacks.
 /// Callback errors stop the drain after a confirmed commit; cancellation may skip remaining callbacks.
 ///
 /// ```no_run

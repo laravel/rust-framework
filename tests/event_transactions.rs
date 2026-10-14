@@ -24,6 +24,11 @@ struct OrderAudited {
     id: i64,
 }
 
+#[after_commit]
+struct ReportFiled {
+    id: i64,
+}
+
 #[derive(Default)]
 struct Records {
     values: Mutex<Vec<String>>,
@@ -145,6 +150,46 @@ async fn marked_events_dispatch_immediately_without_a_transaction() -> laravel::
     })
     .await?;
     assert_eq!(app.resolve::<Records>().await.all(), ["placed 3 (0 stored)"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn events_held_by_another_connections_transaction_dispatch_when_it_commits() -> laravel::Result<()> {
+    let app = Application::configure()
+        .with_env(Env::default())
+        .with_config(|config, _| {
+            config.database.default = "primary".into();
+            for name in ["primary", "reporting"] {
+                let connection = ConnectionConfig::new("sqlite::memory:");
+                config.database.connections.insert(name.into(), connection);
+            }
+        })
+        .with_services(|services| {
+            services.instance(Records::default());
+        })
+        .with_events(|events, _| {
+            events.listen(|event: Event<ReportFiled>, records: Inject<Records>| async move {
+                records.push(format!("filed {}", event.id));
+            });
+        })
+        .create();
+    let result: laravel::Result<()> = app
+        .scope(async {
+            db::connection_for::<Sqlite>()?
+                .transaction(|_| {
+                    Box::pin(async move {
+                        db::named_for::<Sqlite>("reporting")?
+                            .transaction(|_| Box::pin(event::dispatch(ReportFiled { id: 1 })))
+                            .await?;
+                        event::dispatch(ReportFiled { id: 2 }).await?;
+                        Err(laravel::Error::msg(409, "Roll back the outer transaction"))
+                    })
+                })
+                .await
+        })
+        .await;
+    assert!(result.is_err());
+    assert_eq!(app.resolve::<Records>().await.all(), ["filed 1"]);
     Ok(())
 }
 
