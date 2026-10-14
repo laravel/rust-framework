@@ -87,6 +87,11 @@ fn app() -> Application {
                     inertia::flash("toast", "Saved with a helper!")?;
                     Ok::<_, laravel::Error>(laravel::Redirect::back())
                 });
+                route.post("/helpers/flash/unserializable", || async {
+                    let positions = std::collections::HashMap::from([((1, 2), "a")]);
+                    inertia::flash("positions", positions)?;
+                    Ok::<_, laravel::Error>(laravel::Redirect::back())
+                });
                 route.get("/helpers/location", || async {
                     inertia::location("https://example.com/pay")
                 });
@@ -488,6 +493,22 @@ async fn helpers_render_flash_and_redirect_through_the_requests_inertia() {
         .await
         .assert_status(409)
         .assert_header("x-inertia-location", "https://example.com/pay");
+}
+
+#[tokio::test]
+async fn flash_data_that_cant_be_serialized_fails_the_request() {
+    let response = app()
+        .post("/helpers/flash/unserializable")
+        .header("x-inertia", "true")
+        .header("referer", "/")
+        .await;
+
+    response.assert_server_error();
+    let error = response.error().expect("the request failed").to_string();
+    assert!(
+        error.contains("The Inertia flash data `positions` can't be serialized"),
+        "{error}"
+    );
 }
 
 #[tokio::test]

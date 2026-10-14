@@ -230,14 +230,23 @@ pub fn render(component: impl Into<String>, props: impl IntoProps) -> Result<Res
 ///
 /// # Errors
 ///
-/// Fails as [`render`] does.
+/// Fails as [`render`] does, or when the value can't be serialized to JSON.
 ///
 /// # Panics
 ///
 /// Panics outside of the application.
 #[track_caller]
 pub fn flash(key: impl Into<String>, value: impl serde::Serialize) -> Result<()> {
-    current("laravel::inertia::flash()")?.flash(key, value);
+    let inertia = current("laravel::inertia::flash()")?;
+    let key = key.into();
+    let value = serde_json::to_value(value).map_err(|error| {
+        Error::msg(
+            500,
+            format!("The Inertia flash data `{key}` can't be serialized: {error}"),
+        )
+    })?;
+
+    inertia.flash(key, value);
     Ok(())
 }
 
