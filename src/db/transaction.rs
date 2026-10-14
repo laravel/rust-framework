@@ -300,7 +300,6 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
     /// Fails when the database cannot roll back.
     pub async fn rollback(mut self) -> Result<()> {
         if self.inner.invalidated.is_set() && !self.inner.invalidated.rollback_confirmed() {
-            // Discard uncertain state without claiming that rollback-dependent work is safe to run...
             return Ok(());
         }
         if !self.inner.invalidated.is_set() {

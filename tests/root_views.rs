@@ -98,7 +98,6 @@ async fn the_root_view_is_the_app_view_by_default() {
         "{html}"
     );
     assert!(html.contains(r#"<body data-component="Home">"#), "{html}");
-    // The page is markup, displayed as it is, with its props in it.
     assert!(html.contains(r#"<div id="app""#), "{html}");
     assert!(html.contains("Hello"), "{html}");
 }

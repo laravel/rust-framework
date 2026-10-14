@@ -229,7 +229,6 @@ impl Lock {
         let result = callback().await;
         let released = self.release().await;
 
-        // The callback's error explains more than a failure to release afterwards...
         let value = result?;
         released?;
 
@@ -348,7 +347,6 @@ impl std::error::Error for LockTimeout {}
 pub(super) fn owner_token() -> String {
     let mut bytes = [0_u8; 16];
     if getrandom::fill(&mut bytes).is_err() {
-        // Without the OS's randomness, the time, process and a counter are still unique...
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)

@@ -58,7 +58,6 @@ impl Rule {
             Self::HexColor => simple(
                 "hex_color",
                 string.is_some_and(|s| {
-                    // Hex colors permit a single final newline...
                     let s = s.strip_suffix('\n').unwrap_or(s);
                     s.strip_prefix('#')
                         .is_some_and(|s| matches!(s.len(), 3 | 4 | 6 | 8) && s.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -170,7 +169,6 @@ fn scalar_text(value: &Value) -> Option<Cow<'_, str>> {
     }
 }
 
-// Scalar conversion uses fourteen significant digits for choice, prefix, digit and JSON rules...
 fn float_text(value: f64) -> String {
     let formatted = format!("{value:.13e}");
     let (mantissa, exponent) = formatted.split_once('e').expect("formatted float has an exponent");

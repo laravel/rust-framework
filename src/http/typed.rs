@@ -83,7 +83,6 @@ fn read<T: DeserializeOwned>(
             Err(failure) => failure,
         };
 
-        // Retain errors collected before deserialization stopped...
         let mut errors = state.errors.into_inner();
         let (path, message) = failure.resolve();
         let under_skipped = failed
@@ -98,7 +97,6 @@ fn read<T: DeserializeOwned>(
             }
             Some(entry) if !entry.skip => entry.skip = true,
             entry => {
-                // Report the current reading's errors, including fields that failed in earlier readings...
                 let message = entry.map_or(message, |entry| entry.message.clone());
                 let reported = (0..=path.len()).any(|len| errors.errors().contains_key(&key(&path[..len])));
                 if !reported {
@@ -426,7 +424,6 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
                 let items = items.iter().enumerate().map(|(index, item)| (index.to_string(), item));
                 self.at(visitor.visit_seq(Items::new(&self, items)))
             }
-            // Forms encode indexed lists as objects, such as items[0]=a&items[1]=b...
             Slot::Value(Value::Object(map)) | Slot::Object(map)
                 if map.keys().all(|key| key.parse::<usize>().is_ok()) =>
             {
@@ -480,7 +477,6 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
             Slot::Placeholder => self.at(visitor.visit_map(Fields::placeholder(&self, fields))),
             Slot::Value(_) => {
                 self.mismatch(Message::new("array"));
-                // Read placeholder fields quietly because only the enclosing value has the wrong shape...
                 let placeholder = self.placeholder();
                 placeholder.at(visitor.visit_map(Fields::placeholder(&placeholder, fields)))
             }
@@ -655,7 +651,6 @@ impl<'a> de::MapAccess<'a> for Fields<'_, 'a, '_> {
             match self.entries.next() {
                 None => return Ok(None),
                 Some((key, Some(slot))) => break (key, slot),
-                // Report skipped fields where they would have been read...
                 Some((key, None)) => {
                     let path = path_of(self.parent, key);
                     if let Some(failed) = self.parent.state.failed(&path)
@@ -668,7 +663,6 @@ impl<'a> de::MapAccess<'a> for Fields<'_, 'a, '_> {
         };
         self.value = Some((key, slot));
 
-        // An unknown field names itself; any other key's failure is its own...
         seed.deserialize(Key(key))
             .map(Some)
             .map_err(|failure| match failure.kind {
@@ -681,13 +675,11 @@ impl<'a> de::MapAccess<'a> for Fields<'_, 'a, '_> {
         let (key, slot) = self.value.take().expect("a key before its value");
         let child = self.parent.child(key, slot);
 
-        // Inside a placeholder struct, only the struct is reported...
         if let Some(failed) = self.parent.state.failed(&child.path)
             && !matches!(self.parent.slot, Slot::Placeholder)
         {
             self.parent.state.record(&child.path, &failed.message);
         }
-        // A type may reject its parsed value after returning from the deserializer...
         let path = child.path.clone();
         seed.deserialize(child).map_err(|failure| failure.at(&path))
     }
@@ -943,7 +935,6 @@ mod tests {
 
     #[test]
     fn null_is_missing() {
-        // As `ConvertEmptyStringsToNull` leaves an empty field...
         let invalid = read::<NewUser>(&json!({ "name": null, "age": 40, "nickname": null })).unwrap_err();
 
         assert_eq!(errors(&invalid), [("name", "The name field is required.")]);
@@ -971,7 +962,6 @@ mod tests {
 
     #[test]
     fn nested_fields_are_named_by_their_path() {
-        // `items[0][sku]=A&items[1][quantity]=0`, as a form sends it...
         let invalid = read::<Order>(&json!({
             "customer": {},
             "items": { "0": { "sku": "A", "quantity": "2" }, "1": { "quantity": "0" } },
@@ -1035,7 +1025,6 @@ mod tests {
             quantity: u32,
         }
 
-        // A long list whose last lines miss fields, each of which would cost another full reading...
         let lines = (0..10_000).map(|_| json!({ "sku": "A", "quantity": 1 }));
         let lines: Vec<Value> = lines.chain((0..10).map(|_| json!({}))).collect();
 

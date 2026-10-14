@@ -146,7 +146,6 @@ async fn identity_contract(app: &Application) -> laravel::Result<()> {
         (None, Some("203.0.113.7".into()), Some("Mozilla/5.0 (Macintosh)".into()))
     );
 
-    // Long user agents are cut to 500 characters, not bytes...
     app.get("/show")
         .with_cookies_from(&first)
         .header("user-agent", &"é".repeat(600))
@@ -172,7 +171,6 @@ async fn session_contract(app: &Application) -> laravel::Result<()> {
         .await
         .assert_json(json!({ "id": id, "name": "Taylor" }));
 
-    // Each request is activity, so a session lasts its lifetime after the last one...
     app.travel(Duration::from_secs(100 * 60));
     let second = app
         .post("/remember")
@@ -194,7 +192,6 @@ async fn session_contract(app: &Application) -> laravel::Result<()> {
         .await
         .assert_json(json!({ "id": id, "name": null }));
 
-    // Invalidating destroys the stored session, leaving only the new one...
     let third = app
         .post("/remember")
         .with_cookies_from(&second)
@@ -253,7 +250,6 @@ async fn garbage_collection_deletes_only_expired_sessions() -> laravel::Result<(
     let kept = app.post("/remember").json(json!({ "name": "Kept" })).await.text();
     app.travel(Duration::from_secs(60 * 60 + 1));
 
-    // The new session's request collects the garbage...
     let new = app.post("/remember").json(json!({ "name": "New" })).await.text();
 
     let mut expected = vec![kept, new];

@@ -71,7 +71,6 @@ fn app(reported: Arc<Mutex<Vec<String>>>) -> WithDir {
                 route.get("/endless", || async {
                     EventStream::new(stream::iter(["only"])).without_end_event()
                 });
-                // Axum's own `Sse`, read after the handler has returned.
                 route.get("/axum", || async {
                     let events = stream::iter(["Write docs", "Ship it"]).map(|task| {
                         let row = view("tasks", data! { task })
@@ -107,7 +106,6 @@ async fn event_streams_send_named_events_with_rendered_views() {
             "event: task-added\ndata: <li>Write docs</li>\n\n",
             "event: count\ndata: <b>1</b>\nid: 1\n\n",
             "data: hello\n\n",
-            // One line break each, however the data wrote it.
             "event: lines\ndata: one\ndata: two\n\n",
             // Browsers drop events without data.
             "event: done\ndata: \ndata: \n\n",

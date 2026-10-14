@@ -186,7 +186,6 @@ pub(crate) async fn read(
         let client_content_type = field.content_type().map(ToString::to_string);
         let mut chunk = next_chunk(&mut field).await?;
 
-        // A file input left empty still sends a part, without a name or content...
         if client_name.is_empty() && chunk.is_none() {
             continue;
         }
@@ -284,7 +283,6 @@ fn file_path(name: &str, files: &[(String, UploadedFile)]) -> String {
 }
 
 fn multipart_error(error: &multer::Error) -> Error {
-    // The limit may be this read's, or the route's, around the body...
     let too_large = match error {
         multer::Error::StreamReadFailed(source) => {
             std::iter::successors(Some(&**source as &(dyn std::error::Error + 'static)), |&error| {
@@ -331,7 +329,6 @@ pub(crate) async fn peek_method(body: Body, content_type: &str) -> (Option<Strin
         });
         let mut multipart = multer::Multipart::new(stream, boundary);
 
-        // Stop at the first file, the peek limit or invalid multipart data without consuming the remaining body...
         loop {
             match multipart.next_field().await {
                 Ok(Some(field)) if field.file_name().is_none() => {
@@ -380,7 +377,6 @@ impl Peeking {
 
             match Pin::new(&mut self.body).poll_frame(cx) {
                 Poll::Ready(Some(Ok(frame))) => {
-                    // Trailers carry no form data...
                     if let Ok(data) = frame.into_data() {
                         self.length += data.len();
                         self.read.push(data.clone());

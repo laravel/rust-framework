@@ -444,7 +444,6 @@ impl Repository {
         Fut: Future<Output = Result<T>> + Send + 'static,
     {
         let (fresh, stale) = (exact_duration(fresh), exact_duration(stale));
-        // The time it was computed is internal, so only the value's key is announced...
         let keys = [key.to_owned(), flexible_created_key(key)];
         let mut found = self.read_many(&keys, |read| read == key).await?.into_iter();
         let (value, created) = (found.next().flatten(), found.next().flatten());
@@ -727,7 +726,6 @@ impl Repository {
             Ok(())
         };
 
-        // Once the server is shutting down, the stale value is still served without a refresh...
         let _ = crate::task::background(refresh);
 
         Ok(())

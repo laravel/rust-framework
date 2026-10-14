@@ -417,7 +417,6 @@ async fn requests_expose_form_input() {
 async fn middleware_transform_input_whenever_its_read() {
     let app = app(false, &Trace::default());
 
-    // Trimmed by the global `TrimStrings`, then lowercased by the route's.
     app.post("/echo/lowercase")
         .json(json!({ "name": "  TAYLOR  " }))
         .await
@@ -708,7 +707,6 @@ fn configured() -> Application {
     Application::configure()
         .with_env(Env::default())
         .with_config(|config, _| {
-            // Debug mode shows server errors' messages.
             config.app.debug = true;
             config.set(Services {
                 stripe_key: "sk_test".to_owned(),

@@ -116,7 +116,6 @@ impl FromStr for Minutes {
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         let minutes: u64 = value.parse().map_err(|error: ParseIntError| error.to_string())?;
 
-        // Converting minutes to seconds can exceed the range of a `Duration`...
         u64::checked_mul(minutes, 60)
             .map(|seconds| Self(Duration::from_secs(seconds)))
             .ok_or_else(|| "it's too many minutes".to_owned())

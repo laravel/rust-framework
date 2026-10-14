@@ -11,7 +11,6 @@ pub(crate) fn expand(event: DeriveInput) -> syn::Result<TokenStream> {
     }
     let name = &event.ident;
 
-    // The compiler evaluates `cfg` and `cfg_attr` before expanding this, so an excluded event never arrives...
     Ok(quote! {
         #event
         ::laravel::event::__inventory::submit! {

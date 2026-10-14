@@ -299,7 +299,6 @@ impl<'a> Progress<'a> {
             _ => ("Failed", End::Failed),
         };
 
-        // Keep the operation's original error even if its final message cannot be written...
         let _ = self.end(&format!("{label}: {message}"), end);
     }
 
@@ -333,7 +332,6 @@ impl Drop for Progress<'_> {
     }
 }
 
-// Ordered by precedence: a group's final outcome is the most severe one recorded...
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum End {
     Success,

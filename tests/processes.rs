@@ -138,7 +138,6 @@ async fn processes_inherit_the_environment_unless_told_not_to() {
         let removed = Process::new(["env"]).env_remove("PATH").run().await.unwrap();
         assert!(!has_path(&removed.output()));
 
-        // Set anywhere in the chain, only the given variables are passed...
         let isolated = Process::new(["env"])
             .env("GREETING", "hello")
             .inherit_env(false)
@@ -194,7 +193,6 @@ async fn timeouts_kill_the_process_and_keep_its_output() {
             .unwrap();
         assert!(forever.successful());
 
-        // Zero, or less, means no limit...
         for unlimited in [
             Process::new(["sleep", "0.1"]).timeout(Duration::ZERO),
             Process::new(["sleep", "0.1"]).timeout((-5).seconds()),

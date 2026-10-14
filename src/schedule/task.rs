@@ -369,7 +369,6 @@ impl Task {
                 .expect("task expression was validated")
                 .matches(timestamp)
         {
-            // Listings predict the next whole interval boundary, independently of execution history...
             let seconds = i64::from(seconds);
             let next = (timestamp.as_second().div_euclid(seconds) + 1) * seconds;
             return Timestamp::from_second(next)
@@ -501,7 +500,6 @@ impl Task {
                 return Ok(Some(0));
             }
             Action::Command(name) if captured => {
-                // Captured command tests dispatch the registered command without launching the test binary...
                 let file = match &self.output {
                     Some((path, append)) => Some(output_file(&app.config().app.base_path.join(path), *append).await?),
                     None => None,
@@ -566,7 +564,6 @@ struct Window {
 
 impl Window {
     fn admits(&self, minute: Timestamp) -> bool {
-        // Compare whole minutes so a run starting just after a boundary minute still matches it...
         let time = minute.to_zoned(TimeZone::UTC).time();
         let time = civil::time(time.hour(), time.minute(), 0, 0);
         let within = if self.start <= self.end {

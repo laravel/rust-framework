@@ -179,7 +179,6 @@ impl Request {
         let body = std::mem::take(self.body.get_mut());
         let media_type = self.media_type().to_ascii_lowercase();
 
-        // Multipart files go to disk; later readers reuse the parsed input and files instead of the body...
         if media_type == "multipart/form-data" {
             let content_type = self.header(header::CONTENT_TYPE).unwrap_or_default().to_owned();
             let server = &config_of(&self.parts.extensions).server;
@@ -516,7 +515,6 @@ impl Request {
             })
             .collect();
 
-        // A stable sort keeps the header's order among equal qualities...
         types.sort_by(|a, b| b.1.total_cmp(&a.1));
         types.into_iter().map(|(kind, _)| kind).collect()
     }
@@ -569,7 +567,6 @@ impl Request {
     /// XMLHttpRequest preferring no type in particular, such as with
     /// `Accept: */*`.
     pub fn expects_json(&self) -> bool {
-        // API routes return JSON errors even without an Accept header...
         if self
             .current_route()
             .is_some_and(|route| route.group() == Some(Group::Api))
@@ -744,7 +741,6 @@ impl Request {
             }
         };
 
-        // Malformed JSON is a bad request; a valid value that doesn't fit the type is a validation error...
         let value: Value = serde_json::from_slice(bytes)
             .map_err(|error| Error::msg(StatusCode::BAD_REQUEST, format!("Invalid JSON body: {error}")))?;
 
@@ -961,7 +957,6 @@ impl Request {
             if let Err(invalid) = &decoded {
                 for (field, messages) in invalid.errors() {
                     let field = validation.submitted_path(field);
-                    // Failed requirements and bail suppress child decoding errors; other rules still collect them...
                     if !errors.errors().contains_key(&field)
                         && !validation
                             .stopped
@@ -975,7 +970,6 @@ impl Request {
                 }
             }
             if errors.is_empty() {
-                // An unsuccessful decode always contributes at least one error...
                 decoded.map_err(ValidationError::Invalid)
             } else {
                 errors.input = Some(Box::new(crate::validation::old_input(input)));
@@ -1341,7 +1335,6 @@ mod tests {
         let mut request = request_with_body();
         request.transform_input(exclaim);
 
-        // The next middleware, then the handler, wrap the request again...
         let mut request = Request::from_http(Request::from_http(request.into_http()).into_http());
         request.load_input().await.unwrap();
 

@@ -104,7 +104,6 @@ pub(crate) fn parse_pairs(pairs: impl IntoIterator<Item = (String, String)>) -> 
     for (key, value) in pairs {
         let Some(segments) = key_segments(&key) else { continue };
         let mut segments = segments.into_iter();
-        // A field without a name, such as `=x` or `[role]=admin`, has nowhere to go...
         let Some(first) = segments.next().filter(|first| !first.is_empty()) else {
             continue;
         };
@@ -147,7 +146,6 @@ pub(crate) fn key_segments(key: &str) -> Option<Vec<String>> {
 fn insert(target: &mut Value, segment: String, mut rest: impl Iterator<Item = String>, value: String) {
     let next = rest.next();
 
-    // `[]` appends to an array...
     if segment.is_empty() {
         if !target.is_array() {
             *target = Value::Array(Vec::new());
@@ -238,7 +236,6 @@ mod tests {
 
     #[test]
     fn a_very_deep_key_does_not_overflow_the_stack() {
-        // Use a small stack to catch an overflow here rather than only on a production worker...
         let query = format!("a{}=1", "[b]".repeat(20_000));
         let input = std::thread::Builder::new()
             .stack_size(256 * 1024)

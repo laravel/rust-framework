@@ -1,7 +1,6 @@
 //! Streamed responses and event streams pass through the `web` group,
 //! including Inertia, as they're produced: nothing buffers them.
 
-// Its application uses Inertia, as most do.
 #![cfg(feature = "inertia")]
 
 use std::convert::Infallible;
@@ -100,7 +99,6 @@ async fn next_chunk(body: &mut Body) -> String {
 async fn streamed_responses_arrive_as_they_are_produced() {
     let (router, sender) = app().await;
 
-    // The headers arrive while the stream is still open.
     let response = timeout(PATIENCE, router.oneshot(get("/stream")))
         .await
         .expect("the response should start before the stream ends")

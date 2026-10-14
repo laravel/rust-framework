@@ -276,7 +276,6 @@ impl RouteTable {
         let path = fill(uri, &mut params)
             .map_err(|param| Error::msg(500, format!("Missing parameter `{param}` for `{handler_name}` ({uri})")))?;
 
-        // A value left over was meant for a placeholder the route doesn't have, so the link would be wrong...
         if let Some(unused) = params.positional.first() {
             return Err(Error::msg(
                 500,
@@ -334,7 +333,6 @@ pub(crate) fn fill<'a>(uri: &'a str, params: &mut Params) -> std::result::Result
             omitted.get_or_insert(name);
             continue;
         }
-        // An omitted segment cannot be skipped: `/a/{b?}/{c?}` cannot link to `c` alone...
         if let Some(name) = omitted {
             return Err(name);
         }
@@ -369,7 +367,6 @@ pub(crate) fn redirect_destination(destination: &str, params: &[(String, String)
         return destination.to_owned();
     }
 
-    // Keep an absolute destination's scheme and host as they are...
     let path_start = destination.find("://").map_or(0, |scheme| {
         let authority = scheme + "://".len();
         destination[authority..]
@@ -414,7 +411,6 @@ impl<'a> Segment<'a> {
         while let Some((index, character)) = characters.next() {
             match character {
                 '{' | '}' if characters.next_if(|(_, next)| *next == character).is_some() => text.push(character),
-                // The router only accepts a parameter at the segment's end...
                 '{' => {
                     let parameter = segment[index + 1..].strip_suffix('}');
                     return Self { text, parameter };
@@ -465,7 +461,6 @@ pub(crate) fn compile(
         return Err(problems);
     }
 
-    // The generic router also owns the final file/404 fallback when no domain applies...
     if hosts.iter().all(|host| host.domain.is_some()) {
         let no_routes = DomainRoutes::default();
         let generic = compile_host(None, no_routes, middleware, boundary, public_path, assets);
@@ -595,7 +590,6 @@ fn compile_paths(
         let uri = route.uri.clone();
         let compiled = compile_route(route, group, &group_middleware, boundary);
 
-        // Routes for other methods on the same URI share one method router...
         for uri in super::pattern::paths(&uri).expect("validated route") {
             let method_router = by_uri.entry(uri).or_default();
             *method_router = std::mem::take(method_router).merge(compiled.clone());

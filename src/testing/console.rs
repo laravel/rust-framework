@@ -223,7 +223,6 @@ impl IntoFuture for TestCommand {
                 questions,
             };
 
-            // Show why the command missed its expectations, such as an invalid argument or a failed boot...
             assert!(unmet.is_empty(), "{}\n\n{}", unmet.join("\n"), result.diagnostics());
 
             result

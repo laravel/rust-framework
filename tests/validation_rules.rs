@@ -221,7 +221,6 @@ async fn malformed_lists_and_items_report_shapes_without_descendant_errors() {
             });
         })
         .create();
-    // Exact error maps: malformed containers and entries add no errors for synthetic descendants...
     for body in [json!({"entries":42}), json!({"entries":{"named":{"name":"ok"}}})] {
         let response = app.post("/api/nodes").json(&body).await;
         assert_eq!(

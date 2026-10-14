@@ -191,7 +191,6 @@ impl fmt::Display for Environment {
 /// The app's name as a slug with underscores, for the names of its cookies
 /// and keys: `My App!` is `my_app`.
 pub(super) fn slug(name: &str) -> String {
-    // Cookie names are ASCII, so other letters are left out...
     let ascii: String = name.chars().filter(char::is_ascii).collect();
 
     ascii.slug_with("_")

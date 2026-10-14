@@ -243,7 +243,6 @@ impl Invocation {
             return Ok(Admission::Skipped);
         }
 
-        // Reuse the minute's election for repeats, including a losing decision...
         if task.on_one_runner
             && !*self.elections[index]
                 .get_or_try_init(|| task.runner_should_run(self.minute, store))
@@ -252,7 +251,6 @@ impl Invocation {
             return Ok(Admission::Skipped);
         }
 
-        // Acquiring closes the race with other invocations that found the lock free...
         if let Some(lock) = &overlap
             && !lock.acquire().await?
         {
@@ -391,7 +389,6 @@ fn due_date(time: &Zoned) -> String {
 /// Describe a future time in the largest whole calendar unit, such as `3 days from now`.
 fn from_now(now: Timestamp, next: &Zoned) -> Result<String> {
     let current = now.to_zoned(jiff::tz::TimeZone::UTC);
-    // Whole months require reaching the same day and time, without month-end clamping...
     let months = (i64::from(next.year()) - i64::from(current.year())) * 12 + i64::from(next.month())
         - i64::from(current.month())
         - i64::from((next.day(), next.time()) < (current.day(), current.time()));

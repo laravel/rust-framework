@@ -39,7 +39,6 @@ fn input_values_are_read_as_types() {
     );
     assert_eq!(request.get::<u32>("empty").unwrap(), None);
     assert_eq!(request.get::<u32>("missing").unwrap(), None);
-    // Text that happens to look like a number stays text for a `String`.
     assert_eq!(request.get::<String>("page").unwrap().as_deref(), Some("2"));
 }
 
@@ -288,7 +287,6 @@ mod bodies {
                     });
                     route
                         .post("/webhook", |request: Request| async move {
-                            // The handler still has the body, and its input.
                             format!(
                                 "{}:{}",
                                 request.content().unwrap().len(),

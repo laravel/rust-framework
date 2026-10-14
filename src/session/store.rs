@@ -166,7 +166,6 @@ impl SessionStore for FileStore {
     async fn read(&self, id: &str, lifetime: Duration) -> Result<Option<String>> {
         let path = self.directory.join(id);
 
-        // A session that was never written, or can't be read, starts fresh...
         let Ok(metadata) = tokio::fs::metadata(&path).await else {
             return Ok(None);
         };
@@ -213,7 +212,6 @@ impl SessionStore for FileStore {
         };
 
         while let Some(entry) = entries.next_entry().await? {
-            // Preserve dotfiles except this store's temporary session files...
             let name = entry.file_name();
             let name = name.to_string_lossy();
             if name.starts_with('.') && !name.ends_with(".tmp") {

@@ -115,7 +115,6 @@ pub trait Store: Send + Sync + 'static {
     /// Fails when the store can't be written, when the value isn't an integer, or on overflow.
     fn increment_or_add(&self, key: &str, by: i64, ttl: Duration) -> impl Future<Output = Result<i64>> + Send {
         async move {
-            // The key can expire, or be added, between the two steps...
             for _ in 0..3 {
                 if let Some(value) = self.increment(key, by).await? {
                     return Ok(value);

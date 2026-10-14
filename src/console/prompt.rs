@@ -366,7 +366,6 @@ impl<'a, T: Send + 'static> IntoFuture for Prompt<'a, T> {
 
             let answer = answer(console, &question, input, default, options).await;
 
-            // Scripted prompts fail the test even when the command handles the error...
             if let Err(error) = &answer
                 && !console.no_interaction
                 && let Interaction::Scripted { failures, .. } = &mut console.interaction
@@ -396,7 +395,6 @@ async fn answer<T: Send + 'static>(
             Some(input.decode(question, next_expected(expected, question, kind)?)?)
         }
         Interaction::Terminal if io::stdin().is_terminal() && io::stderr().is_terminal() => {
-            // Terminal prompts validate answers themselves, so the user can correct them before submitting...
             return ask_terminal(question.to_owned(), input, default, options).await;
         }
         Interaction::Terminal | Interaction::Disabled => default,
@@ -539,7 +537,6 @@ impl Input<bool> for Confirmation {
         }
     }
 
-    // A required confirmation must be accepted...
     fn is_missing(&self, value: &bool) -> bool {
         !value
     }

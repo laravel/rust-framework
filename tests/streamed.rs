@@ -37,7 +37,6 @@ fn app(reported: Arc<Mutex<Vec<String>>>) -> Application {
                         for word in ["one", "two"] {
                             sender.send(format!("{word}\n")).await?;
                         }
-                        // In the request's context, so helpers work.
                         sender.send(laravel::url::to("/done")).await?;
                         Ok(())
                     })

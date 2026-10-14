@@ -302,7 +302,6 @@ impl Encrypter {
         let iv = BASE64.encode(iv);
         let value = BASE64.encode(ciphertext);
 
-        // AEAD ciphers authenticate with their tag instead of a MAC...
         let mac = if self.cipher.is_aead() {
             String::new()
         } else {

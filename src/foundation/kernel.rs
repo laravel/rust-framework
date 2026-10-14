@@ -73,7 +73,6 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
     let id = RequestId::of(request.headers());
     request.extensions_mut().insert(id.clone());
 
-    // Attach request fields to every log event, including the route once routing records it...
     let span = tracing::info_span!(
         target: "laravel::request",
         "request",
@@ -143,7 +142,6 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
     let elapsed = started.elapsed();
     let duration_ms = (elapsed.as_secs_f64() * 1_000_000.0).round() / 1000.0;
 
-    // Frequent health probes should not drown out other request logs...
     if is_health_check {
         tracing::debug!(target: "laravel::request", status, duration_ms, "{method} {path} {status} {elapsed:.1?}");
     } else {

@@ -128,7 +128,6 @@ impl FromStr for LogLevel {
     fn from_str(filter: &str) -> Result<Self, Self::Err> {
         const LEVELS: [&str; 6] = ["trace", "debug", "info", "warn", "error", "off"];
 
-        // Map conventional severity names to the levels supported by `tracing`...
         let filter = match filter.to_ascii_lowercase().as_str() {
             "notice" => "info",
             "warning" => "warn",

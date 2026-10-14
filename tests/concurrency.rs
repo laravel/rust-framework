@@ -89,8 +89,6 @@ async fn one_session_survives_many_requests_at_once(#[case] driver: Driver) {
     login.assert_ok();
     let before = app.get("/whoami").with_cookies_from(&login).await;
 
-    // Each request saves the whole session it read, so the last one wins,
-    // as in PHP Laravel. Whichever it is, what every request read is kept.
     let responses = all_at_once(|index| {
         let request = app.get(&format!("/touch/{index}")).with_cookies_from(&login);
         async move { request.await }
@@ -187,8 +185,6 @@ async fn requests_at_once_each_see_their_own_context() {
                     // run in between on the same threads.
                     laravel::view::share("index", index.0);
                     tokio::task::yield_now().await;
-                    // Memos are the request's own: computed once in it, and
-                    // again in every other.
                     let first = computation().await;
                     tokio::task::yield_now().await;
                     let again = computation().await;

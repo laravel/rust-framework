@@ -56,7 +56,6 @@ impl HttpBody for InContext {
                 let polled = panic::catch_unwind(AssertUnwindSafe(|| Pin::new(&mut this.body).poll_frame(cx)));
 
                 polled.unwrap_or_else(|panicked| {
-                    // A body that panicked can't be read again, so the response ends here...
                     this.body = Body::empty();
                     this.context.report(crate::exceptions::panic::into_error(&*panicked));
 

@@ -211,7 +211,6 @@ impl MakesHttpRequests for Application {
     fn request(&self, method: Method, uri: &str) -> TestRequest {
         let mut headers = HeaderMap::new();
         headers.insert(header::HOST, host(uri, &self.config().app.url));
-        // Simulate a browser on the application's own pages for forgery protection...
         headers.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
 
         TestRequest {
@@ -223,7 +222,6 @@ impl MakesHttpRequests for Application {
             body: Bytes::new(),
             attachments: Vec::new(),
             session: None,
-            // Test requests originate from the local machine unless explicitly overridden...
             ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
             follow_redirects: false,
         }
@@ -515,7 +513,6 @@ impl TestRequest {
             }
 
             let mut next = self.dispatch().await;
-            // Errors reported on the way, including one rendered as this redirect, still happened...
             let mut reported = std::mem::take(&mut response.reports);
             if let Some(handled) = response.handled.take().filter(|handled| handled.reported) {
                 reported.insert(0, handled.error);
@@ -533,7 +530,6 @@ impl TestRequest {
         if !self.cookies.is_empty() {
             headers.insert(header::COOKIE, self.cookie_header());
         }
-        // Send the body length as an HTTP client would...
         if !self.body.is_empty() && !headers.contains_key(header::CONTENT_LENGTH) {
             headers.insert(header::CONTENT_LENGTH, HeaderValue::from(self.body.len()));
         }
@@ -550,7 +546,6 @@ impl TestRequest {
             .map_or("/", http::uri::PathAndQuery::as_str)
             .to_owned();
 
-        // Supply the peer address in the server's extension; the unused client port is zero...
         request
             .extensions_mut()
             .insert(axum::extract::ConnectInfo(SocketAddr::new(self.ip, 0)));
@@ -616,7 +611,6 @@ impl TestRequest {
             .map(|(name, value)| cookie::Cookie::new(name.as_str(), value.as_str()).encoded().to_string());
         let header = own.map(str::to_owned).into_iter().chain(cookies).collect::<Vec<_>>();
 
-        // Encoded cookies are visible ASCII, which is always a valid header...
         HeaderValue::try_from(header.join("; ")).expect("encoded cookies are a valid header")
     }
 
@@ -637,7 +631,6 @@ impl TestRequest {
             return false;
         }
 
-        // Only these repeat the request; others are followed as a page visit...
         if !matches!(status, 307 | 308) {
             if self.method != Method::HEAD {
                 self.method = Method::GET;
@@ -646,7 +639,6 @@ impl TestRequest {
             self.headers.remove(header::CONTENT_TYPE);
             self.headers.remove(header::CONTENT_LENGTH);
         }
-        // The whole URL, so the next request keeps its scheme, as signed URLs and `url::to` need...
         self.uri = location[..::url::Position::AfterQuery].to_owned();
         self.keep_cookies_from(response);
 
@@ -1204,7 +1196,6 @@ impl TestResponse {
     #[track_caller]
     pub fn assert_inertia(&self) -> crate::inertia::AssertablePage {
         let body = self.text();
-        // A visit's page is JSON marked by its header; a first visit's is the document's page script...
         let has_page = self.header("x-inertia").is_some() || body.contains(r#"type="application/json">"#);
         assert!(has_page, "expected an Inertia page.\n\n{}", self.summary());
 
@@ -1518,7 +1509,6 @@ impl TestResponse {
             return body.to_owned();
         }
 
-        // Truncate at a character boundary so a slicing panic doesn't hide the assertion failure...
         format!("{}…", &body[..body.floor_char_boundary(SUMMARY_LENGTH)])
     }
 
@@ -1639,7 +1629,6 @@ impl TestResponse {
 
 impl Drop for TestResponse {
     fn drop(&mut self) {
-        // A broken body fails the test like a broken response would, unless the test expects it...
         if let Some(error) = &self.failed_body
             && !*self.asserted_failed_body.get_mut()
             && !std::thread::panicking()
@@ -1795,7 +1784,6 @@ mod tests {
 
     #[test]
     fn summaries_cut_long_bodies_at_a_character_boundary() {
-        // `é` is two bytes, so after the `a` the limit falls inside one...
         let summary = response(format!("a{}", "é".repeat(SUMMARY_LENGTH))).summary();
 
         assert!(summary.ends_with("é…"));

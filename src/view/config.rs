@@ -20,7 +20,6 @@ impl crate::foundation::ServiceProvider for ViewServiceProvider {
         #[cfg(feature = "minijinja")]
         views.engine("html", super::MiniJinja::new());
 
-        // Templates can check individual errors without testing for the map...
         views.share("errors", Map::<String, Value>::new());
     }
 }

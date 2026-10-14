@@ -256,13 +256,11 @@ async fn redirects_to_another_host_dont_match_paths() {
 async fn redirect_paths_are_where_the_application_saw_the_request() {
     let app = app();
 
-    // An untrusted client's forwarded host is ignored, so a path is still at the request's own host...
     app.get("/redirect/url")
         .header("x-forwarded-host", "evil.example.com")
         .await
         .assert_redirect_to("/dashboard")
         .assert_redirect_to("http://localhost/dashboard");
-    // A trusted proxy's forwarded scheme and host are where the browser is...
     app.get("/redirect/url")
         .with_ip([10, 0, 0, 1])
         .header("x-forwarded-proto", "https")

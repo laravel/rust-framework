@@ -158,7 +158,6 @@ async fn shutdown_closes_all_generations_and_native_handles_without_opening_unus
         assert!(connection.pool().await.unwrap_err().is::<db::sqlx::Error>());
     }
 
-    // Closing admission must not interrupt a transaction that already owns its connection...
     assert_eq!(transaction.query("SELECT 42").scalar::<i64>().await?, Some(42));
     transaction.commit().await?;
     let mut waiting = Box::pin(manager.shutdown());

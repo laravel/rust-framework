@@ -293,8 +293,6 @@ fn form_of(bytes: usize) -> Value {
 
 #[tokio::test]
 async fn a_routes_limit_applies_when_middleware_read_the_body_first() {
-    // The global `SpoofMethods` reads form bodies, and the group's
-    // middleware may too, before the route's `LimitBody` runs.
     let app = limited_app(|middleware| {
         middleware.remove::<laravel::http::middleware::PreventRequestForgery>();
         middleware.web(|group| {
@@ -365,7 +363,6 @@ fn sized_app() -> Application {
 
 #[tokio::test]
 async fn bodies_read_into_memory_are_limited_to_2_mb() {
-    // Parsed JSON takes many times its size, so a few large bodies would take the server's memory...
     let app = sized_app();
     let body = form_of(3 * MB);
 
@@ -393,12 +390,10 @@ async fn multipart_forms_may_be_up_to_16_mb() {
 async fn body_and_upload_limits_are_raised_separately() {
     let app = sized_app();
 
-    // A route that takes larger JSON still takes uploads of the usual size...
     app.post("/imports")
         .attach("video", "clip.mp4", vec![0; 17 * MB])
         .await
         .assert_status(413);
-    // ...and one that takes larger uploads still takes JSON of the usual size.
     app.post("/films")
         .attach("video", "clip.mp4", vec![0; 17 * MB])
         .await
@@ -409,7 +404,6 @@ async fn body_and_upload_limits_are_raised_separately() {
 
 #[tokio::test]
 async fn a_global_limit_applies_before_any_global_middleware() {
-    // `SpoofMethods` reads the form before the appended limit runs...
     let app = Application::configure()
         .with_env(Env::default())
         .with_routing(|routing, _| {

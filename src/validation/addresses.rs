@@ -41,7 +41,6 @@ pub(super) fn valid_url(value: &str, schemes: &[impl AsRef<str>]) -> bool {
         return false;
     }
 
-    // Credentials are valid syntax; repairs and malformed percent escapes are not...
     let violation = Cell::new(false);
     let on_violation = |kind| {
         if kind != SyntaxViolation::EmbeddedCredentials {

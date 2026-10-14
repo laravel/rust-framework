@@ -42,7 +42,6 @@ where
     type Rejection = Error;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
-        // A value that isn't UTF-8 can't be any type's, so there's no such page...
         if let Err(RawPathParamsRejection::InvalidUtf8InPathParam(_)) =
             RawPathParams::from_request_parts(parts, state).await
         {

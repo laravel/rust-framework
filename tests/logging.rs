@@ -243,7 +243,6 @@ async fn the_logger_writes_to_every_channel_and_layer() {
     assert!(file.contains("a warning"));
     assert!(!file.contains("an info line"), "the daily channel only takes warnings");
 
-    // The extra layer has no filter of its own, so it gets both.
     layer.find("an info line");
     layer.find("a warning");
     for message in ["async task log", "blocking task log", "background task log"] {

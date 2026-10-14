@@ -127,7 +127,6 @@ mod tests {
         assert_eq!(files.read("css/app.css", true).as_deref(), Some(&b"edited"[..]));
         assert_eq!(files.read("css/app.css", false).as_deref(), Some(&b"embedded"[..]));
 
-        // The source directory is absent on a server that only receives the binary...
         std::fs::remove_dir_all(&directory).unwrap();
         assert_eq!(files.read("css/app.css", true).as_deref(), Some(&b"embedded"[..]));
     }

@@ -471,7 +471,6 @@ async fn keys_can_be_generated_with_captured_output() {
                 config.app.key = key.map(str::to_owned);
             })
             .create();
-        // Invalid keys remain errors for encryption, not for unrelated commands.
         assert!(app.encrypter().is_err());
         let result = app.command("key:generate --show").await;
         result.assert_successful();
@@ -681,7 +680,6 @@ impl Outcome {
         console.line("stdout")?;
         console.warn("stderr")?;
         if self.fail {
-            // A foreign error converts through `?` without annotating its error type.
             std::str::from_utf8(&[self.code | 0x80])?;
         }
         Ok(self.code)
@@ -935,7 +933,6 @@ async fn noninteractive_prompts_use_explicit_defaults_or_fail_without_waiting() 
         .await
         .assert_successful()
         .assert_output_contains("--no-interaction");
-    // The global option must also preserve implicit server arguments.
     app.command("-n --port=invalid")
         .await
         .assert_exit_code(2)

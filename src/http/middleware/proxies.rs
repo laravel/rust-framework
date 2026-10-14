@@ -120,7 +120,6 @@ impl TrustProxies {
             .filter_map(forwarded_address)
             .collect();
 
-        // Use the last untrusted address, or the furthest when all are trusted, including with wildcard trust...
         let client = forwarded
             .iter()
             .rev()
@@ -316,7 +315,6 @@ mod tests {
 
     #[test]
     fn ipv4_addresses_written_as_ipv6_are_ipv4() {
-        // A server listening on `::` sees an IPv4 proxy this way...
         assert_eq!(
             client(&["10.0.0.0/8"], "::ffff:10.0.0.1", "::ffff:203.0.113.7, 10.0.0.2").as_deref(),
             Some("203.0.113.7")

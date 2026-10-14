@@ -192,7 +192,6 @@ async fn malformed_dates_use_date_messages_and_preserve_nullable_and_required_ch
         response.assert_status(422);
         response.assert_nothing_reported();
         let expected = if value == "2024-02-29T00:00:00Z" {
-            // A timestamp fails date, then fails the mixed-kind comparison without bail.
             json!({"ends_on": [
                 "The departure date field must be a valid date.",
                 "The departure date field must be a date after or equal to arrival date."

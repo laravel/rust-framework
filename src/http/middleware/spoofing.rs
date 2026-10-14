@@ -52,7 +52,6 @@ async fn spoofed(request: &mut Request) -> Result<Option<Method>> {
 
     let media_type = request.media_type().to_ascii_lowercase();
 
-    // Peek for _method before files, leaving the multipart body for the route to read...
     if media_type == "multipart/form-data" && !request.is_loaded() {
         let content_type = request.header(header::CONTENT_TYPE).unwrap_or_default().to_owned();
         let (method, body) = upload::peek_method(request.take_body(), &content_type).await;

@@ -59,7 +59,6 @@ impl Env {
             .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
             .collect();
 
-        // A missing `.env` is fine: the environment may be configured directly...
         match super::dotenv::read(dotenv) {
             Ok(Some(dotenv)) => {
                 for (key, value) in dotenv.vars {
@@ -168,7 +167,6 @@ impl Env {
     fn record(&self, key: &str, message: String) {
         let mut problems = self.problems.lock().unwrap_or_else(PoisonError::into_inner);
 
-        // Sections and config files often read the same variable...
         if !problems.iter().any(|problem| problem.key == key) {
             problems.push(Problem {
                 key: key.to_owned(),

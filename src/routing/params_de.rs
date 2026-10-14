@@ -32,7 +32,6 @@ impl de::Error for Failure {
         }
     }
 
-    // Fields that don't match the route's parameters are a mistake in the handler's type, not the URL...
     fn missing_field(field: &'static str) -> Self {
         Self::programmer(format!("missing field `{field}`"))
     }
@@ -236,7 +235,6 @@ impl<'de> de::Deserializer<'de> for Value<'de> {
     }
 
     fn deserialize_tuple<V: Visitor<'de>>(self, length: usize, visitor: V) -> Result<V::Value, Failure> {
-        // A sequence can collect the named parameters as (name, value) pairs...
         match (length, self.1) {
             (2, Some(name)) => visitor.visit_seq(SeqDeserializer::new(
                 [Value(name, None), Value(self.0, None)].into_iter(),

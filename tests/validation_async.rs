@@ -31,7 +31,6 @@ impl Directory {
                 laravel::Error::new(503, std::io::Error::other("directory offline")).with_header("retry-after", "30")
             );
         }
-        // Read both the original value and a sibling after yielding.
         Ok(field.value.and_then(Value::as_str) != Some("taken")
             && field.get("tenant").and_then(Value::as_str) == Some("omega"))
     }
@@ -215,7 +214,6 @@ async fn async_field_errors_redirect_and_flash_original_input() {
 async fn operational_failure_aborts_validation_and_keeps_the_service_error() {
     let (app, calls) = app(true);
     for path in ["/api/users", "/api/manual", "/users"] {
-        // The earlier max-length failure must not hide the later service failure.
         let response = app
             .post(path)
             .json(json!({"tenant":"omega", "name":"too-long", "age":42}))

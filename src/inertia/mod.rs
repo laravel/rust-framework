@@ -302,7 +302,6 @@ impl<M: Middleware> crate::http::Middleware for Handle<M> {
         let shared = middleware.share(&request).await?;
         let error_page = middleware.error_page().map(str::to_owned);
 
-        // Keep the handler's request so prop failures use the same error rendering context...
         let handled = OnceLock::new();
         let handled = &handled;
 
@@ -360,7 +359,6 @@ fn prop_failed(error: Error, request: Option<&Arc<http::request::Parts>>) -> axu
             let request = Request::from_http(http::Request::from_parts(Parts::clone(parts), Body::empty()));
             context.exceptions().respond(Arc::new(error), &request)
         }
-        // Without request context, the kernel's boundary renders it...
         _ => error.into_response(),
     }
 }

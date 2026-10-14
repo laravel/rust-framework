@@ -212,7 +212,6 @@ async fn a_failing_prop_renders_as_any_error_does() {
 
 #[tokio::test]
 async fn panics_render_as_the_error_page() {
-    // Its group's middleware see a panic as a response, like any failure.
     app()
         .get("/explode")
         .header("x-inertia", "true")
@@ -309,7 +308,6 @@ async fn renderers_render_json_for_json_requests_and_api_routes() {
         .assert_status(402)
         .assert_json(expected.clone());
 
-    // No `Accept` header, as from `curl`: API routes expect JSON regardless.
     billing_app()
         .post("/api/charges")
         .await

@@ -267,7 +267,6 @@ impl SessionStore for CountingStore {
 async fn sessions_can_be_kept_in_a_store_of_the_apps_own() {
     let store = CountingStore::default();
     let app = Application::configure()
-        // The file driver is configured, but the app's store wins.
         .with_config(|config, _| configure(config, Driver::File))
         .with_routing(|routing, _| {
             routing.web(routes);
@@ -503,7 +502,6 @@ async fn redirects_flash_nothing_without_a_session() {
         })
         .create();
 
-    // The data has nowhere to go: the redirect still happens, and the kernel logs a warning.
     app.get("/api/saved").await.assert_redirect_to("/");
 }
 
@@ -563,7 +561,6 @@ async fn the_previous_url_is_the_page_before_this_one() {
     let second = app.get("/previous").with_cookies_from(&first).await;
     second.assert_see("http://localhost/show");
 
-    // Without a `Referer`, back goes to the last page the session saw.
     app.post("/go-back")
         .with_cookies_from(&second)
         .await
@@ -597,7 +594,6 @@ async fn tests_start_sessions_with_values_and_assert_what_they_saved(#[case] dri
         .assert_json(json!({ "name": "Abigail", "status": null }))
         .assert_session_has("cart.items.1", 2);
 
-    // Flashed for the next request, as a redirect's status message is.
     remember_taylor(&app)
         .await
         .assert_session_has("name", "Taylor")
@@ -719,7 +715,6 @@ async fn cookies_added_by_outer_middleware_are_sent_unencrypted() {
     assert!(deleted.starts_with("tour=;"));
     assert!(deleted.contains("Max-Age=0"));
 
-    // Without the `web` group, cookies are sent as they are...
     assert_eq!(
         app.get("/api/response-cookie").await.cookie("theme").as_deref(),
         Some("light")

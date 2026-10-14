@@ -46,5 +46,4 @@ async function highlightSources() {
     }
 }
 
-// Keep server-rendered source readable when optional highlighting fails or JavaScript is blocked...
 highlightSources().catch(() => {});

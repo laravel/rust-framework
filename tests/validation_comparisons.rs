@@ -266,7 +266,6 @@ async fn dotted_references_resolve_parent_aliases_labels_and_primary_name_preced
         json!({"amount": ["amount must meet Price floor (10)."]})
     );
 
-    // A primary name wins even when its alias contains a stricter bound.
     let input = json!({"minimum": 1, "low": 10, "maximum": 5});
     assert_eq!(errors(PriceRange::rules(), input).await, json!({}));
     let input = json!({"limits": {"floor": 1}, "prices": {"floor": 10}, "amount": 5});
@@ -299,7 +298,6 @@ async fn invalid_references_fail_without_becoming_zero_lengths_or_literal_bounds
                 .message("value", rule, format!("{rule} requires :value."));
             assert_eq!(errors(rules, input).await, json!({"value": [message]}));
         }
-        // A numeric-looking reference is a field path, never an inline bound.
         let input = json!({"value": 5});
         assert_ne!(
             errors(Rules::new().field("value", [comparison(rule, "1")]), input).await,

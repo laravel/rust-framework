@@ -50,7 +50,6 @@ pub(crate) fn expand(args: Args, function: ItemFn) -> syn::Result<TokenStream> {
         quote!(listen)
     };
 
-    // The compiler evaluates `cfg` and `cfg_attr` before expanding this, so an excluded listener never arrives...
     Ok(quote! {
         #function
         ::laravel::event::__inventory::submit! {

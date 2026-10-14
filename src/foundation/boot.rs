@@ -30,7 +30,6 @@ impl BootResult for () {
     }
 }
 
-// Support one Result type so closures using `?` and `Ok(())` need no type annotations...
 impl BootResult for Result<()> {
     fn into_result(self) -> Result<()> {
         self
@@ -68,7 +67,6 @@ impl Boot {
     pub(crate) fn new(app: Weak<context::Shared>, providers: Providers, booted: Vec<Booted>) -> Self {
         let pending = Pending { app, providers, booted };
 
-        // Convert boot panics to errors so later callers receive the same failure without panicking...
         let boot = AssertUnwindSafe(pending.boot())
             .catch_unwind()
             .map(|booted| match booted {
@@ -108,7 +106,6 @@ impl Pending {
             .ok_or_else(|| boot_error("The application was dropped before it booted"))?;
         let container = Container::new(app.services.clone());
 
-        // Hooks get a context without a request, whether a request, a health check or a test boots first...
         Context::new(app, None).scope(self.run_hooks(container)).await
     }
 

@@ -86,7 +86,6 @@ impl HeaderTarget for Response {
         self.0.headers_mut()
     }
 
-    // A response is built as it goes, so an invalid header replaces it with an error immediately...
     fn fail(&mut self, failure: String) {
         self.0 = Error::msg(500, failure).into_response();
     }

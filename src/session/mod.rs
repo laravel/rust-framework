@@ -640,7 +640,6 @@ mod tests {
         let session = session();
         session.flash("status", "First");
         let next = next_request(&session);
-        // Flashed again while it's old: it's new again, so it lasts...
         next.flash("status", "Second");
         let after = next_request(&next);
 
@@ -684,7 +683,6 @@ mod tests {
 
         assert_eq!(string.len(), 400);
         assert!(string.bytes().all(|byte| byte.is_ascii_alphanumeric()));
-        // A long string exercises digits and both letter cases in the 62-character alphabet...
         assert!(string.contains(|c: char| c.is_ascii_digit()));
         assert!(string.contains(|c: char| c.is_ascii_uppercase()));
         assert!(string.contains(|c: char| c.is_ascii_lowercase()));

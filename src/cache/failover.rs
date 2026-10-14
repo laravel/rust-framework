@@ -71,7 +71,6 @@ impl FailoverStore {
         }
 
         tracing::warn!(store = %self.name, failed_store, %error, "The cache failed over to its next store");
-        // A listener's failure mustn't stop the cache from failing over...
         let _ = crate::event::dispatch_observed(|| CacheFailedOver {
             store: self.name.clone(),
             failed_store: failed_store.to_owned(),

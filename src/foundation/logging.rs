@@ -198,7 +198,6 @@ fn channel_layer(channel: &LogChannel, config: &Logging, writer: NonBlocking, an
                 Destination::Daily => layer.fmt_fields(ChannelFields::<2>).with_filter(filter).boxed(),
             }
         }
-        // Include all spans so events nested in application spans retain the outer request's fields...
         LogFormat::Json => layer
             .fmt_fields(JsonFields::new())
             .event_format(WithContext {
@@ -230,7 +229,6 @@ where
     F: FormatEvent<S, N>,
 {
     fn format_event(&self, ctx: &FmtContext<'_, S, N>, mut writer: Writer<'_>, event: &Event<'_>) -> fmt::Result {
-        // Formatting runs on the logging caller's thread, where its application context is available...
         let values = Context::current().map(|context| context.values());
         let Some(values) = values.filter(|values| !values.logged.is_empty()) else {
             return self.format.format_event(ctx, writer, event);
@@ -248,7 +246,6 @@ where
 
         writer.write_str(line)?;
         for (key, value) in &values.logged {
-            // JSON-quoted values cannot break the log line; style names and separators as tracing does...
             let key = if key.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.')) {
                 key.clone()
             } else {

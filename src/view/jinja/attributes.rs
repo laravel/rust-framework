@@ -168,7 +168,6 @@ fn classes(value: &Value) -> Result<Vec<String>, Error> {
 fn classes_of(item: &Value) -> Result<Vec<String>, Error> {
     match item.kind() {
         ValueKind::Map => classes(item),
-        // Missing classes are omitted, as in ["btn", extra]...
         ValueKind::Undefined | ValueKind::None => Ok(Vec::new()),
         ValueKind::Bool if !item.is_true() => Ok(Vec::new()),
         ValueKind::String | ValueKind::Number => Ok(vec![item.to_string()]),

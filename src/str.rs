@@ -98,7 +98,6 @@ fn delimited(value: &str, delimiter: char) -> String {
             continue;
         }
 
-        // A word's first letter is a capital, as is any capital letter, so each starts a new word...
         let c = if word_starts { c.to_ascii_uppercase() } else { c };
         if c.is_ascii_uppercase() && !words.is_empty() {
             words.push(delimiter);
@@ -132,7 +131,6 @@ fn lower_first(word: &str) -> String {
 
 /// A slug: letters and digits, in lowercase, in words joined by the separator.
 fn slug(value: &str, separator: &str) -> String {
-    // The other of `-` and `_` separates words too, as does `@`, which reads as `at`...
     let flip = if separator == "-" { '_' } else { '-' };
     let value = value.replace('@', &format!("{separator}at{separator}")).to_lowercase();
 

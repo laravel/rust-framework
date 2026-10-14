@@ -169,7 +169,6 @@ impl MiddlewareGroup {
         let is_replaced = |entry: &Entry| replacement.iter().any(|new| new.ids[0] == entry.ids[0]);
 
         if let Some(index) = self.entries.iter().position(is_replaced) {
-            // Nothing before `index` is replaced, so it's still in bounds after removing...
             self.entries.retain(|entry| !is_replaced(entry));
             self.entries.splice(index..index, replacement);
         }

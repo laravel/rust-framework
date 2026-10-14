@@ -256,7 +256,6 @@ struct Definition {
 #[derive(Debug, Default)]
 pub struct Rules(IndexMap<String, Definition>);
 
-// Retain selected presentations so decoding failures and replays do not rebuild child rules...
 #[derive(Default)]
 pub(crate) struct Validation {
     pub errors: InvalidInput,
@@ -383,7 +382,6 @@ impl Rules {
         self
     }
 
-    // Resolve presentation lazily, including submitted aliases and sparse list keys...
     fn label_for(&self, path: &str) -> Option<String> {
         for (name, definition) in &self.0 {
             for name in std::iter::once(name).chain(definition.aliases.iter()) {
@@ -533,7 +531,6 @@ impl Rules {
         }
     }
 
-    // Failed requirements and bail tell the decoder merge which child errors to suppress...
     pub(crate) async fn validate_input(&self, input: &Map<String, Value>) -> crate::Result<Validation> {
         let mut validation = Validation::default();
         self.validate_object(input, "", input, &mut validation).await?;
@@ -663,7 +660,6 @@ fn shape_message(value: &Value) -> Message {
     Message::new(if value.is_null() { "required" } else { "array" })
 }
 
-// Failed requirements and bail stop this field and its children...
 async fn validate_rules(
     rules: &[Rule],
     nullable: bool,
@@ -706,7 +702,6 @@ fn add_error(errors: &mut InvalidInput, path: &str, message: String) {
     }
 }
 
-// Blank input uses this ASCII set rather than broader Unicode whitespace...
 fn blank(value: &str) -> bool {
     value.trim_matches([' ', '\t', '\n', '\r', '\0', '\u{b}']).is_empty()
 }

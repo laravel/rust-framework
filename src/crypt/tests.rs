@@ -241,6 +241,5 @@ fn invalid_previous_keys_are_named_without_blaming_the_current_key(#[case] previ
             position: 2
         }
     );
-    // Regenerating `APP_KEY`, as the current key's errors advise, would lose the valid current key...
     assert!(!error.to_string().contains("key:generate"), "{error}");
 }

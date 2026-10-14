@@ -161,7 +161,6 @@ impl Parse for Entry {
             if let Some(entry) = Self::parse_setting(&ident, input)? {
                 return Ok(entry);
             }
-            // A call such as `unique("users")` may be an application's own rule constructor...
             if let Some(alternative) = rule_alternative(&name)
                 && (name == "in" || !lookahead.peek(syn::token::Paren))
             {
@@ -188,7 +187,6 @@ impl Parse for Entry {
 }
 
 impl Entry {
-    // Settings shape the field's rules and messages rather than adding a rule...
     fn parse_setting(ident: &syn::Ident, input: ParseStream<'_>) -> syn::Result<Option<Self>> {
         let usage = |message: &str| syn::Error::new(ident.span(), message);
         let bare = |input: ParseStream<'_>| input.is_empty() || input.peek(Token![,]);
@@ -239,7 +237,6 @@ impl Entry {
     }
 }
 
-// A lowercase single name is a misspelled or missing built-in rule, never a custom rule type...
 fn unknown_rule_name(expression: &Expr) -> Option<&syn::Ident> {
     let Expr::Path(path) = expression else {
         return None;
@@ -257,7 +254,6 @@ fn unknown_rule(ident: &syn::Ident) -> syn::Error {
     syn::Error::new(ident.span(), format!("unknown validation rule `{name}`; {help}"))
 }
 
-// Rule names that Omega spells differently point to the attribute or field type to use instead...
 fn rule_alternative(name: &str) -> Option<&'static str> {
     Some(match name {
         "min" => "use `min_length`, `min_items` or `min_value`",
@@ -520,7 +516,6 @@ fn check_scheme(scheme: &LitStr) -> syn::Result<()> {
     Ok(())
 }
 
-// Settings that are not rules but share the attribute's syntax...
 const SETTINGS: [&str; 4] = ["nested", "each", "label", "messages"];
 
 fn builtin(name: &str) -> Option<(&'static str, Arguments, bool)> {
@@ -634,7 +629,6 @@ struct MessageEntry {
     text: LitStr,
 }
 
-// Decoding failures that can be customized alongside the built-in rule messages...
 const DECODING_MESSAGES: [&str; 9] = [
     "array",
     "integer",
@@ -898,7 +892,6 @@ fn names(attrs: &[Attribute]) -> syn::Result<Names> {
             } else if meta.input.peek(Token![=]) {
                 let _: Expr = meta.value()?.parse()?;
             } else if meta.input.peek(syn::token::Paren) {
-                // Serde's bound syntax doesn't change the submitted field names.
                 meta.parse_nested_meta(|meta| {
                     let _: Expr = meta.value()?.parse()?;
                     Ok(())

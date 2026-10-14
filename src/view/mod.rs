@@ -216,7 +216,6 @@ impl View {
         let data = self.data.values()?;
         let shared_with_request = context.view_data();
         let mut request = Cow::Borrowed(shared_with_request.values()?);
-        // The errors flashed to the session are the request's, unless it shares errors of its own...
         if !request.contains_key("errors")
             && let Some(errors) = session.as_ref().and_then(|session| session.get::<Value>("errors"))
         {
@@ -230,7 +229,6 @@ impl View {
             .into());
         }
         let file = views.finder.find(&self.name)?;
-        // The finder only searches extensions with registered engines...
         let engine = views
             .engine(&file.extension)
             .expect("every extension the finder knows has an engine");
@@ -370,7 +368,6 @@ impl<T: Serialize> IntoViewData for T {
                 error: Some(format!("a view's data must be a struct or a map, not `{other}`").into()),
             },
             Err(error) => {
-                // Data built by data! already identifies the value that failed serialization...
                 let error = error.to_string();
                 let error = if error.starts_with("the view data `") {
                     error

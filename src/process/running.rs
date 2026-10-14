@@ -222,7 +222,6 @@ impl RunningProcess {
             unreachable!("a started process has its controls")
         };
 
-        // Sending fails only when the driver has finished, and the task has the result...
         #[cfg(unix)]
         let task = {
             let mut task = task;
@@ -247,7 +246,6 @@ impl RunningProcess {
     ///
     /// Resumes a panic from the [`on_output`](super::Process::on_output) callback.
     pub async fn wait(mut self) -> Result<ProcessResult> {
-        // Unread chunks are no longer wanted...
         self.chunks = None;
 
         match self.outcome.take() {
@@ -269,7 +267,6 @@ fn result(joined: std::result::Result<Result<ProcessResult>, JoinError>) -> Resu
 
 impl Drop for RunningProcess {
     fn drop(&mut self) {
-        // Cancelling the task drops the child, which kills it...
         if let Some(Outcome::Running(task)) = &self.outcome {
             task.abort();
         }

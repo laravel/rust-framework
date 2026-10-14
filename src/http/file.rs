@@ -112,7 +112,6 @@ impl File {
             }
         }
 
-        // Relative paths are in the application's base path; absolute ones replace it...
         let path = config_of(request.extensions()).app.base_path.join(&self.path);
 
         let is_file = tokio::fs::metadata(&path)

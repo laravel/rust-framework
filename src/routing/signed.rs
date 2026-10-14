@@ -115,7 +115,6 @@ impl Expiration for SystemTime {
 /// UTC.
 impl Expiration for jiff::Span {
     fn expires_at(self) -> SystemTime {
-        // A span too long to add uses the maximum timestamp rather than an already-expired one...
         crate::now()
             .checked_add(self)
             .map_or(jiff::Timestamp::MAX, |expires| expires.timestamp())

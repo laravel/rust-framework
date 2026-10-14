@@ -10,7 +10,6 @@ pub(crate) fn escape(text: &str) -> String {
 
 /// Escape text onto the end of some markup.
 pub(crate) fn escape_into(text: &str, markup: &mut String) {
-    // Copy runs of characters that need no escaping at once...
     let mut start = 0;
     for (index, byte) in text.bytes().enumerate() {
         let entity = match byte {

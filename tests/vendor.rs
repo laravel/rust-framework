@@ -38,7 +38,6 @@ fn root(name: &str, files: &[(&str, &str)]) -> TempDir {
 }
 
 fn app(root: &Path) -> Application {
-    // Not in debug mode, so the embedded files are served, as in production.
     Application::configure()
         .with_env(Env::from_iter([
             ("APP_BASE_PATH", root.to_str().unwrap()),
@@ -129,7 +128,6 @@ async fn views_are_rendered_from_the_binary_and_link_to_versioned_assets() {
     let response = app.get("/greeting").await;
     response.assert_ok().assert_see("Hello, Taylor!");
 
-    // The page links to the stylesheet with its hash, which may be cached for good.
     let page = response.text();
     let href = page
         .split("href=\"")

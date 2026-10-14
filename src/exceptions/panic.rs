@@ -120,7 +120,6 @@ mod tests {
     fn a_panic_that_skipped_the_hook_has_no_location() {
         capture_locations();
 
-        // Leave a stale location, as Tokio does when catching a spawned task's panic...
         let _ = panic::catch_unwind(|| panic!("the first"));
         let resumed =
             panic::catch_unwind(AssertUnwindSafe(|| panic::resume_unwind(Box::new("the second")))).unwrap_err();

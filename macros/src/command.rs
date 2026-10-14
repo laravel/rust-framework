@@ -86,7 +86,6 @@ pub(crate) fn expand(implementation: ItemImpl) -> syn::Result<TokenStream> {
         .chain(&handler.attrs)
         .filter(|attribute| attribute.path().is_ident("cfg") || attribute.path().is_ident("cfg_attr"));
 
-    // Report an unsupported return type at the handler's signature rather than at the attribute...
     let output = match &signature.output {
         ReturnType::Type(_, output) => output.span(),
         ReturnType::Default => signature.ident.span(),

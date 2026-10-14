@@ -120,7 +120,6 @@ impl IntoResponse for EventStream {
         let mut response = Sse::new(events)
             .keep_alive(KeepAlive::new().interval(self.keep_alive))
             .into_response();
-        // Disable proxy buffering so events reach the client as they are sent...
         response
             .headers_mut()
             .insert("x-accel-buffering", HeaderValue::from_static("no"));

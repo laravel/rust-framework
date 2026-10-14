@@ -107,7 +107,6 @@ impl MiniJinja {
             })
         };
 
-        // Fresh environments pick up template edits without a restart...
         if template.debug() {
             return prepare();
         }
@@ -141,16 +140,13 @@ impl MiniJinja {
         let mut environment = Environment::new();
         environment.set_debug(template.debug());
 
-        // A weak reference prevents the cached environment from keeping its application's finder alive...
         let finder = Arc::downgrade(template.finder());
         let extension = template.extension().to_owned();
         environment.set_loader(move |name| load(&finder, &extension, name));
 
-        // Treat every template as HTML and preserve slashes so URLs remain readable in the page source...
         environment.set_auto_escape_callback(|_| AutoEscape::Html);
         environment.set_formatter(|output, state, value| {
             if value.is_none() {
-                // Null renders as empty output rather than "None"...
                 return Ok(());
             }
             if let Some(attributes) = value.downcast_object_ref::<attributes::TemplateAttributes>() {
@@ -173,7 +169,6 @@ impl MiniJinja {
             }
         });
 
-        // Undefined variables fail when printed or iterated, but remain usable in conditions...
         environment.set_undefined_behavior(UndefinedBehavior::SemiStrict);
 
         environment.add_filter("date", dates::date);
@@ -239,7 +234,6 @@ impl MiniJinja {
                 .unwrap_or_else(|| default.unwrap_or_else(|| Value::from(())))
         });
 
-        // ViewConfig callbacks run after the engine's callbacks and have the last word...
         for configure in self.configure.iter().chain(template.minijinja.0.iter()) {
             configure(&mut environment);
         }
@@ -259,7 +253,6 @@ impl Engine for MiniJinja {
         let layers = template.data_layers();
         let prepared = self.prepared(template);
 
-        // Precedence is shared data, request data, view data, then trusted markup...
         let markup: std::collections::BTreeMap<&str, Value> = layers
             .markup
             .iter()
@@ -309,7 +302,6 @@ fn json_value(value: &serde_json::Value) -> Value {
         serde_json::Value::String(value) => Value::from(value.clone()),
         serde_json::Value::Array(values) => values.iter().map(json_value).collect(),
         serde_json::Value::Object(map) => json_map(map),
-        // Convert numbers directly instead of exposing their private serialization representation...
         serde_json::Value::Number(number) => {
             if let Some(value) = number.as_i64() {
                 Value::from(value)
@@ -383,7 +375,6 @@ fn template_error(error: minijinja::Error, template: &Template<'_>) -> crate::Er
         }
     };
 
-    // The error may belong to another template, such as the layout...
     let (path, contents) = match error
         .name()
         .filter(|name| *name != template.name())

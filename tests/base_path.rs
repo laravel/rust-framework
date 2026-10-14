@@ -1,6 +1,5 @@
 //! The base path: where the application's files are, wherever it's started.
 
-// Its application uses Inertia, as most do.
 #![cfg(feature = "inertia")]
 
 use std::path::Path;
@@ -93,7 +92,6 @@ async fn static_files_are_in_its_public_directory() {
         .assert_see("User-agent: *");
 }
 
-// Its root view is in Jinja's syntax.
 #[cfg(feature = "minijinja")]
 #[tokio::test]
 async fn the_root_view_is_in_its_resources_directory() {

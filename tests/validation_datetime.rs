@@ -385,7 +385,6 @@ async fn datetime_has_its_own_message_key_and_bail_stops_later_service_rules() {
     );
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 
-    // Comparisons retain the existing date failure key for malformed submitted values.
     let rules =
         Rules::new()
             .field("value", [Rule::after("other")])

@@ -171,7 +171,6 @@ async fn once_computes_a_value_once_per_scope() {
         .await;
     let next = app.scope(async { (current_team().await, lookups().await) }).await;
 
-    // One lookup in the first scope, and a fresh one in the next.
     assert_eq!(saved, 1);
     assert_eq!(next, ("Team 1".to_owned(), 2));
 }

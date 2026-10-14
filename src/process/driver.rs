@@ -57,7 +57,6 @@ pub(super) async fn drive(
     program: String,
 ) -> Result<ProcessResult> {
     let started = Instant::now();
-    // A limit too far away to represent is no limit...
     let deadline = limits.timeout.and_then(|timeout| started.checked_add(timeout));
     let mut idle_deadline = limits.idle_timeout.and_then(|timeout| started.checked_add(timeout));
     let mut stdout = child.stdout.take();
@@ -96,7 +95,6 @@ pub(super) async fn drive(
             }
             control = receive(&mut controls), if controls.is_some() => match control {
                 Some(Control::Signal(signal)) => send(&child, signal),
-                // Killing fails only when the process has already exited...
                 Some(Control::Kill) => drop(child.start_kill()),
                 None => controls = None,
             },
@@ -153,7 +151,6 @@ fn received<T>(sink: &mut Sink, kind: OutputKind, pipe: &mut Option<T>, bytes: &
 
 /// Kill a process that ran too long, keeping what it wrote.
 async fn kill(mut child: Child, mut sink: Sink, command: String, timeout: Duration, idle: bool) -> ProcessTimedOut {
-    // Killing fails only when the process has already exited, which is fine...
     let _ = child.start_kill();
     let _ = child.wait().await;
     sink.finish(OutputKind::Stdout);
@@ -259,7 +256,6 @@ impl Sink {
         if let Some(chunks) = &self.chunks
             && chunks.send(output).is_err()
         {
-            // No one can read the chunks any more, so stop queueing them...
             self.chunks = None;
         }
     }

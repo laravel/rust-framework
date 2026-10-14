@@ -243,7 +243,6 @@ impl<E> From<E> for Error
 where
     E: Into<anyhow::Error>,
 {
-    // `?` passes its own location to `from`, so the error points to the conversion site...
     #[track_caller]
     fn from(error: E) -> Self {
         Self::from_error(error)

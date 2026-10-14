@@ -33,7 +33,6 @@ fn app() -> WithDir {
                         .with_header("cache-control", "no-store")
                         .with_cookie(("theme", "dark"))
                 });
-                // Flash data and headers, in either order.
                 route.get("/redirect", || async {
                     Redirect::to("/view")
                         .with("status", "Saved!")

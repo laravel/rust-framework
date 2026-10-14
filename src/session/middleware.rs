@@ -89,7 +89,6 @@ impl Middleware for StartSession {
         };
         let encrypter = config.encrypt.then(|| request.encrypter().cloned()).transpose()?;
 
-        // The cookie driver keeps the data in the cookie, so it must be encrypted...
         if matches!(backend, Backend::Cookie) {
             match request.extension::<CookiesDecrypted>() {
                 None => crate::abort!(500, "The cookie session driver requires the EncryptCookies middleware"),
@@ -116,7 +115,6 @@ impl Middleware for StartSession {
             context.set_session(session.clone());
         }
 
-        // Save the URL after handling, so redirects still see the previous page...
         let remember = *request.method() == Method::GET
             && request.current_route().is_some()
             && !request.ajax()
@@ -298,7 +296,6 @@ mod tests {
         let encrypter = Encrypter::new(&[7; 32][..cipher.key_size()], cipher).unwrap();
         let name = "laravel_session";
 
-        // Encrypt the largest session that doesn't warn as EncryptCookies does...
         let plaintext = format!(
             "{}{}",
             crate::cookie::prefix(name, encrypter.key()),
@@ -324,7 +321,6 @@ mod tests {
     fn only_ids_this_store_could_have_made_are_valid() {
         assert!(is_valid_id(&"aZ9".repeat(13).chars().chain(['x']).collect::<String>()));
 
-        // An ID names the session's file, so nothing else may reach the store...
         for id in [
             "../../../../../../../../../../../etc/passwd",
             &format!("{}/", "a".repeat(ID_LENGTH - 1)),

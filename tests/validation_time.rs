@@ -48,7 +48,6 @@ fn app() -> Application {
         .with_routing(|routing, _| {
             routing.api(|route: &mut Router| {
                 route.post("/appointments", |Valid(input): Valid<Appointment>| async {
-                    // Alternate formats retain their submitted text and can be parsed explicitly.
                     let _date = Date::strptime("%d/%m/%Y", &input.birthday)
                         .or_else(|_| Date::strptime("%Y-%m-%d", &input.birthday))
                         .unwrap();

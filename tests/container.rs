@@ -103,7 +103,6 @@ async fn services_are_handler_arguments() {
 
 #[tokio::test]
 async fn services_are_built_in_dependency_order() {
-    // The mailer is registered before the database it depends on.
     let app = app(|providers| {
         providers.add(DatabaseProvider);
     });
@@ -410,7 +409,6 @@ async fn the_application_gives_out_the_services_its_handlers_get() {
             .add(AppProvider);
     });
 
-    // The first call boots, so providers' `boot` has run.
     assert_eq!(app.resolve::<Mailer>().await.from, "taylor@laravel.com");
 
     app.resolve::<Counter>().await;
@@ -474,7 +472,6 @@ async fn every_resolution_path_shares_the_same_service() {
     let visits = app.resolve::<Visits>().await;
     assert_eq!(visits.0.fetch_add(1, Ordering::SeqCst), 10);
 
-    // Cloning the handle works even though the service isn't Clone.
     let cloned = visits.clone();
     tokio::spawn(async move { cloned.0.fetch_add(1, Ordering::SeqCst) })
         .await
@@ -573,7 +570,6 @@ async fn providers_configure_services_before_they_are_built() {
 
 #[tokio::test]
 async fn the_applications_services_replace_every_providers() {
-    // Registered before the provider is added, and still last.
     Application::configure()
         .with_env(Env::default())
         .with_config(testing)
@@ -1475,7 +1471,6 @@ impl ServiceProvider for FallbackProvider {
 
 #[tokio::test]
 async fn the_applications_routes_are_added_after_every_providers() {
-    // Routing is configured before the provider is added, and still last.
     Application::configure()
         .with_env(Env::default())
         .with_config(testing)

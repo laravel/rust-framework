@@ -95,7 +95,6 @@ pub(super) fn sqlite_timestamp(
         });
     }
 
-    // Floor keeps the fractional seconds nonnegative, including before the Unix epoch...
     let nanos = ((timestamp - seconds) * 1_000_000_000.0) as u32;
     let seconds = (seconds as i64).checked_add(i64::from(nanos / 1_000_000_000));
     seconds

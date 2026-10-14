@@ -548,7 +548,6 @@ impl ApplicationBuilder {
         let mut providers = self.framework_providers;
         providers.extend(self.providers.clone());
 
-        // Apply provider defaults before application overrides; registration hooks receive the final config...
         let mut env = self.env.unwrap_or_else(Env::from_process);
         let mut config = Config::from_env(&env);
         for provider in providers.iter() {
@@ -558,7 +557,6 @@ impl ApplicationBuilder {
             configure(&mut config, &env);
         }
 
-        // Validate after the framework, providers and config files have read their environment values...
         env.validate()?;
         let dotenv = env.take_dotenv().map(Arc::from);
         if let Some(destination) = config.logging.duplicate_destination() {

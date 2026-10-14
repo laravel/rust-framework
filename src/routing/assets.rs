@@ -70,7 +70,6 @@ impl Assets {
     }
 
     fn embedded_hashes(&self) -> &HashMap<String, String> {
-        // A later registration of a namespace replaces an earlier one's...
         self.hashes.get_or_init(|| {
             self.namespaces
                 .iter()
@@ -95,7 +94,6 @@ impl Assets {
         let asset = self.find(namespace, &path)?;
 
         let etag = HeaderValue::from_str(&format!("\"{}\"", asset.hash)).expect("a hash is a valid header");
-        // A matching content hash makes the URL immutable; otherwise clients must revalidate...
         let versioned = request
             .uri()
             .query()

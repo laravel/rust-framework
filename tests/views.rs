@@ -223,7 +223,6 @@ async fn fragments_render_their_block_alone_with_the_templates_imports_and_varia
         .await
         .unwrap();
 
-    // The rest of the page isn't rendered, so the block is the first thing that is...
     assert_eq!(html, "<b>Orders</b> 1");
 }
 
@@ -738,7 +737,6 @@ async fn view_data_may_share_a_helpers_name() {
         .unwrap();
     assert_eq!(html, r#"<a href="https://example.com">Docs</a>"#);
 
-    // Calling the helper the data hides says why it fails.
     let error = render(&root, view("both", data! { url => "https://example.com" }))
         .await
         .unwrap_err();
@@ -899,7 +897,6 @@ async fn packages_and_the_application_configure_minijinja_together() {
             views.engine("jinja", laravel::view::MiniJinja::new());
             views.minijinja(|environment| {
                 environment.add_filter("money", |cents: i64| format!("${}.{:02}", cents / 100, cents % 100));
-                // The application's run last, so its filter of the same name wins.
                 environment.add_filter("whisper", |text: &str| format!("({text})"));
             });
         })
@@ -917,7 +914,6 @@ async fn packages_and_the_application_configure_minijinja_together() {
         .await;
 
     assert_eq!(greeting.as_str(), "TAYLOR! (Taylor) $19.99");
-    // Every MiniJinja engine has them, whatever its extension.
     assert_eq!(note.as_str(), "TAYLOR!");
 }
 
@@ -1555,7 +1551,6 @@ async fn error_pages_are_the_apps_views_when_it_has_them() {
         .assert_server_error()
         .assert_see("<h1>Sorry: Server Error</h1>");
 
-    // JSON clients still receive JSON errors.
     app.get("/missing")
         .header("accept", "application/json")
         .await
@@ -1571,7 +1566,6 @@ async fn failures_show_the_debug_page_in_debug_mode_whatever_the_views() {
     broken.assert_server_error().assert_dont_see("Sorry");
     assert!(broken.text().contains("the disk is full"), "{}", broken.text());
 
-    // An expected outcome has nothing to debug, so it gets the app's page.
     app.get("/missing").await.assert_see("Lost? 404");
 }
 

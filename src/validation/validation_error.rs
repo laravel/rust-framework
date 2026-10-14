@@ -50,7 +50,6 @@ impl fmt::Display for ValidationError {
     }
 }
 
-// Convert contents directly so the exception handler retains InvalidInput's type and original error metadata...
 impl From<ValidationError> for crate::Error {
     #[track_caller]
     fn from(error: ValidationError) -> Self {

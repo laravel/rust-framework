@@ -68,7 +68,6 @@ impl Streamed {
         F: FnOnce(Sender) -> Fut,
         Fut: Future<Output = Result<()>> + Send + 'static,
     {
-        // A few chunks may wait for a slow client before the producer does...
         let (sender, receiver) = mpsc::channel::<std::result::Result<Bytes, StreamFailed>>(16);
         let failures = sender.clone();
         let produced = produce(Sender(sender));
@@ -121,7 +120,6 @@ impl IntoResponse for Streamed {
             header::CONTENT_TYPE,
             HeaderValue::from_static("text/plain; charset=utf-8"),
         );
-        // Disable proxy buffering so chunks reach the client as they are sent...
         headers.insert("x-accel-buffering", HeaderValue::from_static("no"));
         self.headers.finish(response)
     }

@@ -34,7 +34,6 @@ struct Entry {
 
 impl Entry {
     fn new(value: String, ttl: Duration, now: SystemTime) -> Self {
-        // A TTL too long to represent never expires...
         let expires_at = now.checked_add(ttl);
 
         Self { value, expires_at }

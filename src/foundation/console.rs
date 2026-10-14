@@ -51,7 +51,6 @@ impl Application {
             dotenv::export(contents);
         }
 
-        // Hold the logging guard until the command ends so buffered lines are written...
         let _logs = match self.init_logging() {
             Ok(logs) => Some(logs),
             Err(LoggingError::AlreadyInstalled) => None,
@@ -204,7 +203,6 @@ impl Application {
             let _ = stopping.send(());
         });
 
-        // Cut off unfinished requests at the deadline rather than holding up deployment...
         let deadline = async move {
             if stopped.await.is_ok() {
                 tokio::time::sleep(grace).await;
@@ -262,7 +260,6 @@ fn close_database(shared: &Shared) -> impl Future<Output = ()> + Send + use<> {
 /// Stop admitting background work and let admitted work finish, cutting it off at the
 /// grace period's end or when interrupted, then close the database.
 async fn finish(shared: &Shared, interrupted: impl Future<Output = ()>) {
-    // Serving has already finished its work within the grace period...
     if shared.shutdown.is_stopping() {
         return;
     }
@@ -539,7 +536,6 @@ mod tests {
             .with_env(crate::config::Env::default())
             .create();
         let mut console = Console::captured();
-        // Such as a child process that exits before reading its input...
         let child = std::io::Error::from(std::io::ErrorKind::BrokenPipe);
 
         assert_eq!(app.command_failed(&crate::Error::from(child), &mut console), 1);
@@ -593,7 +589,6 @@ mod tests {
 
     #[test]
     fn the_process_exits_without_waiting_for_blocking_work_that_never_returns() {
-        // The runtime and logger are the process's own, so the command runs in a child process...
         if std::env::var_os("OMEGA_TEST_BLOCKING_EXIT").is_some() {
             std::thread::spawn(|| {
                 std::thread::sleep(Duration::from_secs(30));

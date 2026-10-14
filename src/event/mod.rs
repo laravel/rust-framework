@@ -127,7 +127,6 @@ type Call = Box<dyn Fn(Payload) -> BoxFuture<'static, Result<()>> + Send + Sync>
 
 struct Registered {
     call: Call,
-    // Without database support there is no transaction to wait for...
     #[cfg_attr(not(feature = "database"), allow(dead_code))]
     after_commit: bool,
 }
@@ -407,7 +406,6 @@ fn spawn<E: Send + Sync + 'static>(context: Context, dispatcher: Inject<Dispatch
     if let Some(frame) = crate::db::callbacks::current()
         && dispatcher.holds_listeners::<E>()
     {
-        // After-commit listeners get their own background task, admitted at commit...
         let held = {
             let context = context.clone().without_database_transaction();
             let dispatcher = dispatcher.clone();
