@@ -1399,6 +1399,52 @@ async fn listeners_a_factory_dispatches_in_the_background_may_need_its_service()
 }
 
 #[tokio::test]
+async fn work_a_factory_spawns_may_inject_its_service_once_built() {
+    use laravel::event::{self, Event};
+    use tokio::sync::Notify;
+
+    #[derive(Default)]
+    struct Gate(Notify);
+    struct Worker(Mutex<Option<tokio::task::JoinHandle<laravel::Result<()>>>>);
+    struct Ticked;
+    async fn tick(_: Event<Ticked>, _: Inject<Exports>, _: Inject<Pool>) {}
+
+    let app = Application::configure()
+        .with_env(Env::default())
+        .with_services(|services| {
+            services.instance(Gate::default());
+            services.instance(Worker(Mutex::new(None)));
+            services.singleton(|app| async move {
+                let gate = app.resolve::<Gate>().await?;
+                let worker = laravel::task::spawn(async move {
+                    gate.0.notified().await;
+                    event::dispatch(Ticked).await
+                });
+                *app.resolve::<Worker>().await?.0.lock().unwrap() = Some(worker);
+                Ok(Pool)
+            });
+            services.singleton(|app| async move {
+                app.resolve::<Pool>().await?;
+                Ok(Exports)
+            });
+        })
+        .with_events(|events, _| {
+            events.listen(tick);
+        })
+        .create();
+
+    app.resolve::<Pool>().await;
+    app.resolve::<Gate>().await.0.notify_one();
+    let worker = app.resolve::<Worker>().await.0.lock().unwrap().take().unwrap();
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), worker)
+        .await
+        .expect("the listener doesn't hang")
+        .unwrap()
+        .expect("a built service isn't part of a cycle");
+}
+
+#[tokio::test]
 async fn boot_hooks_may_resolve_from_the_context() {
     let app = Application::configure()
         .with_env(Env::default())

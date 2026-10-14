@@ -464,6 +464,14 @@ impl Services {
             return Err(self.missing(type_name::<T>(), dependent));
         };
 
+        // Work spawned by a factory keeps its context after the build finishes, and a built service can't be part of a cycle...
+        if let Some(service) = slot.built() {
+            return service
+                .downcast_ref::<Arc<T>>()
+                .cloned()
+                .ok_or_else(|| self.missing(type_name::<T>(), dependent));
+        }
+
         let _waiting = match dependent {
             Some(dependent) => Some(self.wait_for(dependent.clone(), Product::Service(slot.type_id))?),
             None => None,
