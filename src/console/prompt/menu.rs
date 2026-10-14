@@ -249,20 +249,25 @@ fn is_string_type<T: 'static>() -> bool {
 struct Menu<T> {
     choices: Vec<Choice<T>>,
 }
+
 struct Single<T>(Menu<T>);
+
 struct Multiple<T>(Menu<T>);
 
 impl<T: Clone + Eq + 'static> Menu<T> {
     fn validate(&self, question: &str, values: &[T]) -> Result<(), PromptError> {
         let invalid = |message: &str| PromptError::InvalidChoice(question.to_owned(), message.to_owned());
+
         if self.choices.is_empty() {
             return Err(invalid("provide at least one option"));
         }
+
         for (index, choice) in self.choices.iter().enumerate() {
             if self.choices[..index].iter().any(|other| other.value == choice.value) {
                 return Err(invalid("provide unique option values"));
             }
         }
+
         for (index, value) in values.iter().enumerate() {
             let description = string_value(value).map_or_else(
                 || format!("value of type {}", type_name::<T>()),
@@ -275,6 +280,7 @@ impl<T: Clone + Eq + 'static> Menu<T> {
                 return Err(invalid(&format!("{description} was selected more than once")));
             }
         }
+
         Ok(())
     }
 
@@ -282,12 +288,14 @@ impl<T: Clone + Eq + 'static> Menu<T> {
         let typed = answer.value.downcast_ref::<T>();
         let text = string_value(&*answer.value);
         let string_menu = is_string_type::<T>();
+
         if typed.is_none() && !(string_menu && text.is_some()) {
             return Err(PromptError::InvalidChoice(
                 question.to_owned(),
                 format!("expected value type {}, received {}", type_name::<T>(), answer.name),
             ));
         }
+
         self.choices
             .iter()
             .find(|choice| typed.map_or_else(|| string_value(&choice.value) == text, |value| &choice.value == value))
@@ -308,15 +316,18 @@ impl<T: Clone + Eq + Send + 'static> Input<T> for Single<T> {
     fn kind(&self) -> ExpectedKind {
         ExpectedKind::Choice
     }
+
     fn decode(&self, question: &str, answer: Answer) -> Result<T, PromptError> {
         match answer {
             Answer::Choice(answer) => self.0.decode(question, &answer),
             _ => unreachable!("the prompt checks answer types"),
         }
     }
+
     fn validate(&self, question: &str, value: Option<&T>) -> Result<(), PromptError> {
         self.0.validate(question, value.map_or(&[], std::slice::from_ref))
     }
+
     fn normalize(&self, value: T) -> T {
         self.0
             .choices
@@ -325,9 +336,11 @@ impl<T: Clone + Eq + Send + 'static> Input<T> for Single<T> {
             .map(|choice| choice.value.clone())
             .unwrap_or(value)
     }
+
     fn is_missing(&self, value: &T) -> bool {
         string_value(value).is_some_and(|value| value.trim().is_empty())
     }
+
     fn interact(&self, question: &str, default: Option<&T>, options: &Options<T>) -> io::Result<T> {
         let mut prompt = cliclack::select(question).max_rows(menu_height());
         if options.searchable {
@@ -347,6 +360,7 @@ impl<T: Clone + Eq + Send + 'static> Input<Vec<T>> for Multiple<T> {
     fn kind(&self) -> ExpectedKind {
         ExpectedKind::Multiselect
     }
+
     fn decode(&self, question: &str, answer: Answer) -> Result<Vec<T>, PromptError> {
         match answer {
             Answer::Multiple(answer) => {
@@ -378,15 +392,19 @@ impl<T: Clone + Eq + Send + 'static> Input<Vec<T>> for Multiple<T> {
             _ => unreachable!("the prompt checks answer types"),
         }
     }
+
     fn validate(&self, question: &str, value: Option<&Vec<T>>) -> Result<(), PromptError> {
         self.0.validate(question, value.map_or(&[], Vec::as_slice))
     }
+
     fn normalize(&self, values: Vec<T>) -> Vec<T> {
         self.0.normalize(&values)
     }
+
     fn is_missing(&self, value: &Vec<T>) -> bool {
         value.is_empty()
     }
+
     fn interact(&self, question: &str, default: Option<&Vec<T>>, options: &Options<Vec<T>>) -> io::Result<Vec<T>> {
         let mut prompt = cliclack::multiselect(question)
             .max_rows(menu_height())
