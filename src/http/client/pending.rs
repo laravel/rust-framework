@@ -13,9 +13,11 @@ use http::{HeaderMap, Method};
 use jiff::ZonedArithmetic;
 use serde::Serialize;
 use serde_json::Value;
+use url::Url;
 
 use super::body::{FilePart, Payload, encode};
 use super::retry::{Backoff, Retry, RetryWhen};
+use super::template;
 use super::{Attachment, Client, Error, Response, StreamedResponse};
 use crate::clock::exact_duration;
 
@@ -64,6 +66,95 @@ impl PendingRequest {
             retry_when: None,
             ensure_successful: false,
             invalid: None,
+        }
+    }
+
+    /// The request's method, for inspecting it in a [`Client::before_sending`] hook.
+    pub fn method(&self) -> &Method {
+        &self.method
+    }
+
+    /// The resolved URL, with its base URL, placeholders and query parameters applied.
+    ///
+    /// # Errors
+    ///
+    /// Fails when no URL was given, it isn't absolute, or its parameters can't be expanded.
+    ///
+    /// ```
+    /// use laravel::http::client;
+    ///
+    /// let request = client::base_url("https://example.com/v1").get("/users").query([("page", 2)]);
+    /// assert_eq!(request.url()?.as_str(), "https://example.com/v1/users?page=2");
+    /// # Ok::<(), laravel::http::client::Error>(())
+    /// ```
+    pub fn url(&self) -> Result<Url, Error> {
+        let Some(url) = &self.url else {
+            return Err(Error::Invalid(
+                "The HTTP request has no URL: start it with a verb, such as `get(url)`".to_owned(),
+            ));
+        };
+        let joined = match &self.base_url {
+            Some(base_url) if !url.starts_with("http://") && !url.starts_with("https://") => {
+                format!("{}/{}", base_url.trim_end_matches('/'), url.trim_start_matches('/'))
+            }
+            _ => url.to_owned(),
+        };
+        let expanded = template::expand(&joined, &self.url_parameters).map_err(Error::Invalid)?;
+        let mut url = Url::parse(&expanded).map_err(|error| match error {
+            url::ParseError::RelativeUrlWithoutBase => Error::Invalid(format!(
+                "The HTTP request's URL `{expanded}` isn't absolute, and the request has no base URL"
+            )),
+            error => Error::Invalid(format!("The HTTP request's URL `{expanded}` isn't valid: {error}")),
+        })?;
+        if !self.query.is_empty() {
+            let query: Vec<&str> = url
+                .query()
+                .filter(|existing| !existing.is_empty())
+                .into_iter()
+                .chain(self.query.iter().map(String::as_str))
+                .collect();
+            url.set_query(Some(&query.join("&")));
+        }
+
+        Ok(url)
+    }
+
+    /// A configured header's value, if it's text. Client defaults and generated body headers
+    /// are applied when sending, so they aren't included here.
+    pub fn header_value(&self, name: &str) -> Option<&str> {
+        self.headers.get(name).and_then(|value| value.to_str().ok())
+    }
+
+    /// The configured headers, before client defaults and generated body headers are applied.
+    pub fn header_map(&self) -> &HeaderMap {
+        &self.headers
+    }
+
+    /// The buffered body, for inspecting or signing JSON, raw bytes or URL-encoded forms.
+    /// Returns empty bytes when no body was given, and `None` for file or multipart bodies,
+    /// which are streamed rather than buffered.
+    ///
+    /// ```
+    /// use laravel::http::{Method, client};
+    ///
+    /// let request = client::post("https://example.com/users")
+    ///     .header("x-version", "v2")
+    ///     .form([("name", "Taylor Otwell")]);
+    /// assert_eq!(request.method(), Method::POST);
+    /// assert_eq!(request.header_value("x-version"), Some("v2"));
+    /// assert_eq!(request.header_map()["x-version"], "v2");
+    /// assert_eq!(request.body_bytes().unwrap(), "name=Taylor+Otwell");
+    /// ```
+    pub fn body_bytes(&self) -> Option<Bytes> {
+        if !self.attachments.is_empty() {
+            return None;
+        }
+
+        match &self.payload {
+            Payload::Empty => Some(Bytes::new()),
+            Payload::Bytes(body) => Some(body.clone()),
+            Payload::Form(fields) => Some(encode(fields).into()),
+            Payload::File(_) => None,
         }
     }
 
@@ -416,12 +507,14 @@ impl PendingRequest {
     /// server-sent events. See [`StreamedResponse`].
     ///
     /// Retries, [`ensure_successful`](Self::ensure_successful) and fakes work as for
-    /// [`send`](Self::send). A failed response's body is read straight away, so errors can
-    /// show it.
+    /// [`send`](Self::send). Without status enforcement, every status leaves its body unread.
+    /// For status errors, up to 8 KiB of the body is read for diagnostics. If that read fails
+    /// or times out, the error keeps the status, headers and body read so far.
     ///
     /// # Errors
     ///
-    /// Fails as [`send`](Self::send) does, before any of the body is read.
+    /// Fails as [`send`](Self::send) does, before handing the body to the caller. Status errors
+    /// may include a diagnostic prefix rather than the whole body.
     ///
     /// # Panics
     ///

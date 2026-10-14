@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use http::header::{self, HeaderValue};
 use http::{HeaderMap, StatusCode};
 use jiff::ZonedArithmetic;
@@ -15,7 +15,6 @@ use super::body::Outgoing;
 use super::error::redact;
 use super::fake::{Answer, Fakes, Recording};
 use super::stream::{Body, StreamedResponse, within};
-use super::template;
 use super::{ConnectionError, Error, PendingRequest, Request, Response};
 use crate::clock::exact_duration;
 use crate::container::{Inject, Registrar};
@@ -24,6 +23,10 @@ use crate::foundation::ServiceProvider;
 
 type BeforeSending = Arc<dyn Fn(PendingRequest) -> PendingRequest + Send + Sync>;
 type AfterResponse = Arc<dyn Fn(&Response) + Send + Sync>;
+type ConfigureTransport = Arc<dyn Fn(reqwest::ClientBuilder) -> reqwest::ClientBuilder + Send + Sync>;
+
+/// The most a streamed status error retains of its response body.
+const ERROR_BODY_LIMIT: usize = 8 * 1024;
 
 /// The application's HTTP client: the defaults every outgoing request starts from, hooks that
 /// see each one, and the connections they share.
@@ -62,6 +65,7 @@ pub struct Client {
     user_agent: HeaderValue,
     before_sending: Vec<BeforeSending>,
     after_response: Vec<AfterResponse>,
+    configure_transport: Vec<ConfigureTransport>,
     /// Built on first use, so applications that never send a request never load certificates.
     transport: OnceLock<Result<reqwest::Client, String>>,
 }
@@ -75,6 +79,7 @@ impl Client {
             user_agent: HeaderValue::from_static(concat!("Laravel-Omega/", env!("CARGO_PKG_VERSION"))),
             before_sending: Vec::new(),
             after_response: Vec::new(),
+            configure_transport: Vec::new(),
             transport: OnceLock::new(),
         }
     }
@@ -95,6 +100,26 @@ impl Client {
         self
     }
 
+    /// Configure the underlying reqwest transport, such as its certificates, proxy or redirect
+    /// policy. Callbacks run in order when the transport is built, after the client's connect
+    /// timeout is set. Concurrent first requests may run them concurrently; keep them free of
+    /// side effects. Request timeouts, hooks, retries and fakes still apply.
+    ///
+    /// ```
+    /// use laravel::http::client::Client;
+    ///
+    /// let client = Client::new()
+    ///     .configure_transport(|transport| transport.redirect(reqwest::redirect::Policy::none()));
+    /// ```
+    #[must_use]
+    pub fn configure_transport(
+        mut self,
+        configure: impl Fn(reqwest::ClientBuilder) -> reqwest::ClientBuilder + Send + Sync + 'static,
+    ) -> Self {
+        self.configure_transport.push(Arc::new(configure));
+        self
+    }
+
     /// Send this `User-Agent` with requests that don't set their own.
     ///
     /// # Panics
@@ -108,7 +133,22 @@ impl Client {
     }
 
     /// Change every request before it's sent, such as to add a header. Hooks run in the order
-    /// they were added, once for each request, before its URL is resolved.
+    /// they were added, once for each request, before client defaults and body headers are applied.
+    /// Inspect the request's [`url`](PendingRequest::url), [`method`](PendingRequest::method),
+    /// [`header_value`](PendingRequest::header_value) or [`body_bytes`](PendingRequest::body_bytes)
+    /// to limit a hook to one API or sign its buffered body.
+    ///
+    /// ```
+    /// use laravel::http::client::Client;
+    ///
+    /// let client = Client::new().before_sending(|request| {
+    ///     if request.url().is_ok_and(|url| url.host_str() == Some("api.example.com")) {
+    ///         request.with_token("secret")
+    ///     } else {
+    ///         request
+    ///     }
+    /// });
+    /// ```
     #[must_use]
     pub fn before_sending(mut self, hook: impl Fn(PendingRequest) -> PendingRequest + Send + Sync + 'static) -> Self {
         self.before_sending.push(Arc::new(hook));
@@ -117,7 +157,8 @@ impl Client {
 
     /// See every response, including each retried attempt's and faked ones, such as to
     /// record metrics. A [streamed](PendingRequest::stream) response from the network is seen
-    /// as it begins, without its body.
+    /// as it begins, without its body, unless its status fails the request, in which case the
+    /// hook sees its diagnostic body.
     #[must_use]
     pub fn after_response(mut self, hook: impl Fn(&Response) + Send + Sync + 'static) -> Self {
         self.after_response.push(Arc::new(hook));
@@ -148,8 +189,8 @@ impl Client {
         }
     }
 
-    /// Send the request, through its hooks, fakes and retries, until its response begins: with
-    /// `streaming`, a successful response's body is left to arrive.
+    /// Send the request through its hooks, fakes and retries. Streamed bodies are left to arrive,
+    /// unless their status fails the request.
     async fn open(&self, pending: PendingRequest, sender: &Sender, streaming: bool) -> Result<Opened, Error> {
         let pending = self.before_sending.iter().fold(pending, |pending, hook| hook(pending));
         let request = self.prepare(&pending, &sender.base_path)?;
@@ -171,14 +212,7 @@ impl Client {
         if let Some(reason) = &pending.invalid {
             return Err(Error::Invalid(format!("The HTTP request is invalid: {reason}")));
         }
-        let Some(url) = &pending.url else {
-            return Err(Error::Invalid(
-                "The HTTP request has no URL: start it with a verb, such as `get(url)`".to_owned(),
-            ));
-        };
-
-        let mut url = resolve(pending.base_url.as_deref(), url, &pending.url_parameters)?;
-        append_query(&mut url, &pending.query);
+        let url = pending.url()?;
         let mut headers = pending.headers.clone();
         headers
             .entry(header::USER_AGENT)
@@ -208,11 +242,14 @@ impl Client {
     ) -> Result<Opened, Error> {
         let times = pending.retry.map_or(1, |retry| retry.times);
         let timeout = pending.timeout.unwrap_or(self.timeout);
+        let check_status = pending.ensure_successful || pending.retry.is_some();
 
         let mut attempt = 1;
         loop {
             let fake = fakes.active();
-            let outcome = self.attempt(request, timeout, fake.as_deref(), streaming).await;
+            let outcome = self
+                .attempt(request, timeout, fake.as_deref(), streaming, check_status)
+                .await;
 
             if attempt < times
                 && let Some(retry) = pending.retry
@@ -227,7 +264,7 @@ impl Client {
             }
 
             return match outcome {
-                Ok(opened) if (pending.ensure_successful || times > 1) && !opened.status.is_success() => {
+                Ok(opened) if check_status && !opened.status.is_success() => {
                     Err(Error::Status(Box::new(opened.so_far())))
                 }
                 outcome => outcome,
@@ -241,15 +278,26 @@ impl Client {
         timeout: Duration,
         fake: Option<&Recording>,
         streaming: bool,
+        check_status: bool,
     ) -> Result<Opened, Error> {
         let started = Instant::now();
         let outcome = match fake {
-            None => self.dispatch(request, timeout, streaming).await,
+            None => self.dispatch(request, timeout, streaming, check_status).await,
             Some(recording) => {
                 let sent = request.body.snapshot(request.head.clone()).await?;
                 let outcome = match recording.answer(&sent) {
-                    Answer::Faked(outcome) => outcome.map(Opened::from),
-                    Answer::Allowed => self.dispatch(request, timeout, streaming).await,
+                    Answer::Faked(outcome) => outcome.map(|response| {
+                        let mut opened = Opened::from(response);
+                        if streaming
+                            && check_status
+                            && !opened.status.is_success()
+                            && let Body::Read(body) = &mut opened.body
+                        {
+                            body.truncate(ERROR_BODY_LIMIT);
+                        }
+                        opened
+                    }),
+                    Answer::Allowed => self.dispatch(request, timeout, streaming, check_status).await,
                     Answer::Stray(error) => return Err(error),
                 };
                 recording.record(&sent, outcome.as_ref().ok().map(Opened::so_far));
@@ -270,8 +318,14 @@ impl Client {
         outcome
     }
 
-    /// Send the request over the network. The body is read, unless it's streaming and successful.
-    async fn dispatch(&self, request: &Prepared, timeout: Duration, streaming: bool) -> Result<Opened, Error> {
+    /// Send the request over the network, leaving streamed bodies unread unless their status fails.
+    async fn dispatch(
+        &self,
+        request: &Prepared,
+        timeout: Duration,
+        streaming: bool,
+        check_status: bool,
+    ) -> Result<Opened, Error> {
         let url = &request.head.url;
         let transport = self
             .transport()
@@ -286,11 +340,26 @@ impl Client {
         }
         let builder = request.body.apply(builder).await?;
 
-        let response = within(timeout, url, builder.send()).await?;
+        let mut response = within(timeout, url, builder.send()).await?;
         let status = response.status();
         let headers = response.headers().clone();
         let final_url = response.url().clone();
-        let body = if streaming && status.is_success() {
+        let body = if streaming && check_status && !status.is_success() {
+            let mut body = BytesMut::new();
+            // A diagnostic body mustn't hide a known status, or grow without a bound...
+            let _ = within(timeout, url, async {
+                while body.len() < ERROR_BODY_LIMIT {
+                    let Some(chunk) = response.chunk().await? else {
+                        break;
+                    };
+                    let length = chunk.len().min(ERROR_BODY_LIMIT - body.len());
+                    body.extend_from_slice(&chunk[..length]);
+                }
+                Ok(())
+            })
+            .await;
+            Body::Read(body.freeze())
+        } else if streaming {
             Body::Network(response, timeout)
         } else {
             Body::Read(within(timeout, url, response.bytes()).await?)
@@ -305,18 +374,23 @@ impl Client {
     }
 
     fn transport(&self) -> Result<&reqwest::Client, String> {
-        self.transport
-            .get_or_init(|| {
-                let mut builder = reqwest::Client::builder();
-                if !self.connect_timeout.is_zero() {
-                    builder = builder.connect_timeout(self.connect_timeout);
-                }
-                builder
-                    .build()
-                    .map_err(|error| format!("the HTTP client couldn't be created: {error}"))
-            })
-            .as_ref()
-            .map_err(Clone::clone)
+        if let Some(transport) = self.transport.get() {
+            return transport.as_ref().map_err(Clone::clone);
+        }
+
+        // Configure outside the initialization lock, then share the first transport published...
+        let mut builder = reqwest::Client::builder();
+        if !self.connect_timeout.is_zero() {
+            builder = builder.connect_timeout(self.connect_timeout);
+        }
+        for configure in &self.configure_transport {
+            builder = configure(builder);
+        }
+        let transport = builder
+            .build()
+            .map_err(|error| format!("the HTTP client couldn't be created: {error}"));
+
+        self.transport.get_or_init(|| transport).as_ref().map_err(Clone::clone)
     }
 }
 
@@ -336,39 +410,6 @@ impl fmt::Debug for Client {
             .field("after_response", &self.after_response.len())
             .finish_non_exhaustive()
     }
-}
-
-/// Resolve a request's URL: absolute URLs are used as they are, others join the base URL, and
-/// then its placeholders are filled.
-fn resolve(base_url: Option<&str>, url: &str, parameters: &[(String, String)]) -> Result<Url, Error> {
-    let joined = match base_url {
-        Some(base_url) if !url.starts_with("http://") && !url.starts_with("https://") => {
-            format!("{}/{}", base_url.trim_end_matches('/'), url.trim_start_matches('/'))
-        }
-        _ => url.to_owned(),
-    };
-    let url = template::expand(&joined, parameters).map_err(Error::Invalid)?;
-
-    Url::parse(&url).map_err(|error| match error {
-        url::ParseError::RelativeUrlWithoutBase => Error::Invalid(format!(
-            "The HTTP request's URL `{url}` isn't absolute, and the request has no base URL"
-        )),
-        error => Error::Invalid(format!("The HTTP request's URL `{url}` isn't valid: {error}")),
-    })
-}
-
-fn append_query(url: &mut Url, query: &[String]) {
-    if query.is_empty() {
-        return;
-    }
-
-    let query: Vec<&str> = url
-        .query()
-        .filter(|existing| !existing.is_empty())
-        .into_iter()
-        .chain(query.iter().map(String::as_str))
-        .collect();
-    url.set_query(Some(&query.join("&")));
 }
 
 /// What sending a request needs from its application.

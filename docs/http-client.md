@@ -15,6 +15,7 @@
 - [Streaming Responses](#streaming-responses)
     - [Server-Sent Events](#server-sent-events)
 - [Configuring the Client](#configuring-the-client)
+    - [Transport Options](#transport-options)
 - [Concurrent Requests](#concurrent-requests)
 - [Logging](#logging)
 - [Testing](#testing)
@@ -299,7 +300,7 @@ client::get("https://example.com")
     .await?;
 ```
 
-If every attempt fails, the request returns the last attempt's error. That's a status error holding the last response, or the connection error.
+If every attempt fails, the request returns the last attempt's error. That's a status error holding the last response, or the connection error. This also applies with one attempt; zero is treated as one attempt.
 
 > [!WARNING]
 > Retries resend the same request, so only retry requests that are safe to repeat, such as a payment with an idempotency key.
@@ -381,7 +382,9 @@ while let Some(chunk) = chunks.next().await {
 
 `StreamedResponse` has the same `status`, `header` and status checks as `Response`. Read its body once, with `chunks()` for raw bytes, `events()` for [server-sent events](#server-sent-events), or `into_response()` to read the rest into an ordinary `Response`.
 
-Retries, `ensure_successful` and fakes work just as they do for other requests. A failed response's body is read straight away, so `Error::Status` can show it. When streaming, the [timeout](#timeouts) limits each wait for more of the body, not the whole body, so a long stream that keeps sending is never cut off. If nothing arrives in time, the stream ends with an `Error::Connection` whose `is_timeout()` is `true`.
+Without `ensure_successful` or `retry`, every status returns as soon as the headers arrive, including `4xx` and `5xx`. This lets you inspect a status or `Retry-After` header without waiting for the body. When streaming, the [timeout](#timeouts) limits each wait for more of the body, not the whole body, so a long stream that keeps sending is never cut off. If nothing arrives in time, the stream ends with an `Error::Connection` whose `is_timeout()` is `true`.
+
+With `ensure_successful` or `retry`, a status outside `2xx` collects up to 8 KiB of its body for diagnostics, waiting at most the request's timeout for this read. If the body breaks or times out, `Error::Status` still holds the known status, headers and bytes read so far, rather than becoming a connection error. The body may therefore be incomplete. Faked status errors have the same size limit; ordinary buffered responses aren't truncated.
 
 <a name="server-sent-events"></a>
 ### Server-Sent Events
@@ -464,12 +467,41 @@ Application::configure()
     })
 ```
 
-`before_sending` hooks may change every request before it's sent, and run in the order you added them. `after_response` hooks see every response, including each retried attempt's and faked ones. They see a [streamed](#streaming-responses) response from the network as it begins, without its body.
+`before_sending` hooks may change every request before it's sent, and run in the order you added them, once per request. To limit credentials or other headers to one API, inspect the resolved `url()`:
+
+```rust
+Client::new().before_sending(|request| {
+    if request.url().is_ok_and(|url| url.host_str() == Some("api.example.com")) {
+        request.with_token("secret")
+    } else {
+        request
+    }
+})
+```
+
+Hooks can also inspect `method()`, `header_value(name)`, `header_map()` and `body_bytes()`, such as to sign a request. The URL includes its base URL, expanded placeholders and query parameters, and `url()` returns an error if it can't resolve them. Header inspection shows the explicitly configured headers, before client defaults and generated body headers are applied. `body_bytes()` returns JSON, raw bytes or encoded form data; it returns `None` for file and multipart bodies so inspecting them never reads files into memory. Later hooks can still change the request, so put signing hooks last.
+
+`after_response` hooks see every response, including each retried attempt's and faked ones. They see a streamed response from the network as it begins, without its body, unless its status fails the request, in which case they see the diagnostic body described in [Streaming Responses](#streaming-responses).
 
 > [!NOTE]
 > Register the client with `instance`, not `singleton`. Requests reach it right away, without waiting for a factory, so they work in other services' factories too.
 
 In a test, you may [swap](testing.md#swapping-services) the client to change its settings, such as with `app.swap(Client::new().timeout(5.seconds()))`. Fakes belong to the application, not the client, so they keep working after a swap.
+
+<a name="transport-options"></a>
+### Transport Options
+
+For options such as a private CA, mutual TLS, an explicit proxy or a redirect policy, use `configure_transport`. It receives reqwest's `ClientBuilder`, so you don't need to bypass Omega to configure the connection:
+
+```rust
+Client::new().configure_transport(|transport| {
+    transport.redirect(reqwest::redirect::Policy::none())
+})
+```
+
+Add `reqwest = { version = "0.13", default-features = false, features = ["rustls"] }` to your application's dependencies when naming reqwest types in your configuration. Enable any additional reqwest features your options need.
+
+The transport is still built lazily on the first network request. Configuration callbacks run in order after Omega sets the connect timeout; concurrent first requests may run them concurrently, so keep them free of side effects. Hooks, fakes, retries and request timeouts still apply. Prefer Omega's `timeout` methods for response deadlines: a timeout set directly on the transport also limits streamed responses, even when Omega's timeout is zero.
 
 <a name="concurrent-requests"></a>
 ## Concurrent Requests
