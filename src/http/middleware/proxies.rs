@@ -37,7 +37,7 @@ enum Proxies {
 
 /// The client's IP address, as reported by a trusted proxy.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct TrustedClient(pub(crate) IpAddr);
+pub struct TrustedClient(pub(crate) IpAddr);
 
 const FORWARDED_HEADERS: [&str; 6] = [
     "forwarded",
@@ -56,7 +56,7 @@ impl TrustProxies {
     ///
     /// Panics when a proxy isn't an IP address or network.
     #[track_caller]
-    pub fn at<I, S>(proxies: I) -> Self
+    pub(crate) fn at<I, S>(proxies: I) -> Self
     where
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
@@ -86,7 +86,7 @@ impl TrustProxies {
     }
 
     /// Note whether the application runs on Laravel Cloud.
-    pub(crate) fn on_laravel_cloud(mut self, laravel_cloud: bool) -> Self {
+    pub(crate) const fn on_laravel_cloud(mut self, laravel_cloud: bool) -> Self {
         self.laravel_cloud = laravel_cloud;
         self
     }
@@ -125,7 +125,7 @@ impl TrustProxies {
             .iter()
             .rev()
             .find(|address| !proxies.trust(**address))
-            .or(forwarded.first())
+            .or_else(|| forwarded.first())
             .copied();
 
         if let Some(client) = client {
@@ -219,6 +219,13 @@ mod tests {
         );
     }
 
+    fn reported_client(request: &http::Request<Body>) -> Option<String> {
+        request
+            .extensions()
+            .get::<TrustedClient>()
+            .map(|client| client.0.to_string())
+    }
+
     fn client(proxies: &[&str], peer: &str, forwarded_for: &str) -> Option<String> {
         let mut request = request(peer);
         request
@@ -226,10 +233,7 @@ mod tests {
             .insert("x-forwarded-for", forwarded_for.parse().unwrap());
         TrustProxies::at(proxies).apply(&mut request);
 
-        request
-            .extensions()
-            .get::<TrustedClient>()
-            .map(|client| client.0.to_string())
+        reported_client(&request)
     }
 
     #[test]
@@ -263,13 +267,6 @@ mod tests {
             client(&["10.0.0.0/8"], "10.0.0.1", "10.0.0.9, 10.0.0.2").as_deref(),
             Some("10.0.0.9")
         );
-    }
-
-    fn reported_client(request: &http::Request<Body>) -> Option<String> {
-        request
-            .extensions()
-            .get::<TrustedClient>()
-            .map(|client| client.0.to_string())
     }
 
     #[test]

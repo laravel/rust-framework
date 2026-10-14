@@ -2,23 +2,21 @@
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::sync::Arc;
 
-use super::store::ErasedStore;
+use futures_util::future::BoxFuture;
+
+use super::middleware::Backend;
 use super::{FileStore, MemoryStore, SessionStore};
 use crate::config::session::Driver;
 use crate::container::{Registrar, Resolver};
 use crate::error::Result;
-use futures_util::future::BoxFuture;
 
-type Factory = Box<dyn FnOnce(Resolver) -> BoxFuture<'static, Result<Backend>> + Send>;
-
-pub(crate) struct Backend {
-    pub(super) store: Option<Box<dyn ErasedStore>>,
-}
+type Factory = Arc<dyn Fn(Resolver) -> BoxFuture<'static, Result<Backend>> + Send + Sync>;
 
 /// Session driver factories, configured before the application's middleware.
 ///
-/// Only the selected factory runs, once during asynchronous application boot. Later
+/// Only the selected factory runs, when a request first uses the session. Later
 /// registrations replace earlier ones, including the built-in drivers.
 ///
 /// ```
@@ -38,21 +36,19 @@ pub struct Drivers {
 impl Drivers {
     /// Register a store factory under a case-insensitive driver name.
     /// The factory receives the container resolver, with final configuration
-    /// and asynchronous service resolution. A failure stops application boot.
+    /// and asynchronous service resolution. A failure fails the request, and
+    /// the next request calls the factory again.
     pub fn extend<S, F, Fut>(&mut self, name: &str, factory: F) -> &mut Self
     where
         S: SessionStore,
-        F: FnOnce(Resolver) -> Fut + Send + 'static,
+        F: Fn(Resolver) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<S>> + Send + 'static,
     {
         self.factories.insert(
             name.to_ascii_lowercase(),
-            Box::new(|app| {
-                Box::pin(async move {
-                    Ok(Backend {
-                        store: Some(Box::new(factory(app).await?)),
-                    })
-                })
+            Arc::new(move |app| {
+                let store = factory(app);
+                Box::pin(async move { Ok(Backend::Store(Box::new(store.await?))) })
             }),
         );
         self
@@ -62,22 +58,24 @@ impl Drivers {
         let config = app.config();
         let name = match &config.session.driver {
             Driver::File => "file",
+            Driver::Database => "database",
             Driver::Cookie => "cookie",
             Driver::Memory => "memory",
             Driver::Custom(name) => name,
         };
 
         if let Some(factory) = self.factories.remove(&name.to_ascii_lowercase()) {
-            app.singleton(factory);
+            app.singleton(move |app| factory(app));
             return Ok(());
         }
 
-        let store: Option<Box<dyn ErasedStore>> = match &config.session.driver {
-            Driver::File => Some(Box::new(FileStore::new(
+        let backend = match &config.session.driver {
+            Driver::File => Backend::Store(Box::new(FileStore::new(
                 config.app.base_path.join(&config.session.files),
             ))),
-            Driver::Memory => Some(Box::new(MemoryStore::default())),
-            Driver::Cookie => None,
+            Driver::Database => return register_database(app),
+            Driver::Memory => Backend::Store(Box::new(MemoryStore::default())),
+            Driver::Cookie => Backend::Cookie,
             Driver::Custom(name) if name == "array" => {
                 return Err(anyhow::anyhow!(
                     "The session driver `array` is not registered: the in-memory driver is `memory`"
@@ -86,8 +84,29 @@ impl Drivers {
             }
             Driver::Custom(name) => return Err(anyhow::anyhow!("The session driver `{name}` is not registered").into()),
         };
-        app.instance(Backend { store });
+        app.instance(backend);
 
         Ok(())
     }
+}
+
+#[cfg(any(
+    feature = "database-sqlite",
+    feature = "database-postgres",
+    feature = "database-mysql"
+))]
+fn register_database(app: &mut Registrar) -> Result<()> {
+    super::database::register(app)
+}
+
+#[cfg(not(any(
+    feature = "database-sqlite",
+    feature = "database-postgres",
+    feature = "database-mysql"
+)))]
+fn register_database(_app: &mut Registrar) -> Result<()> {
+    Err(anyhow::anyhow!(
+        "The database session driver needs a database driver feature: `database-sqlite`, `database-postgres` or `database-mysql`"
+    )
+    .into())
 }

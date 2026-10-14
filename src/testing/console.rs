@@ -49,14 +49,11 @@ pub trait MakesConsoleRequests {
 
 impl MakesConsoleRequests for Application {
     fn command(&self, command: &str) -> TestCommand {
-        TestCommand {
-            application: self.clone(),
-            arguments: shlex::split(command)
-                .map(|arguments| arguments.into_iter().map(OsString::from).collect())
-                .ok_or_else(|| "The command line contains an unmatched quote or escape.".to_owned()),
-            prompts: Vec::new(),
-            signals: Vec::new(),
-        }
+        let arguments = shlex::split(command)
+            .map(|arguments| arguments.into_iter().map(OsString::from).collect())
+            .ok_or_else(|| "The command line contains an unmatched quote or escape.".to_owned());
+
+        TestCommand::new(self, arguments)
     }
 
     fn command_args<I, S>(&self, arguments: I) -> TestCommand
@@ -64,12 +61,7 @@ impl MakesConsoleRequests for Application {
         I: IntoIterator<Item = S>,
         S: Into<OsString>,
     {
-        TestCommand {
-            application: self.clone(),
-            arguments: Ok(arguments.into_iter().map(Into::into).collect()),
-            prompts: Vec::new(),
-            signals: Vec::new(),
-        }
+        TestCommand::new(self, Ok(arguments.into_iter().map(Into::into).collect()))
     }
 }
 
@@ -84,68 +76,13 @@ pub struct TestCommand {
 }
 
 impl TestCommand {
-    /// Deliver a simulated signal once a matching trap is registered and the handler yields.
-    ///
-    /// Signals are delivered in the supplied order, to this invocation only.
-    /// No OS handlers are installed and no real process signals are sent.
-    /// Unused signals fail the test after the command ends.
-    ///
-    /// ```no_run
-    /// # async fn example(app: laravel::Application) {
-    /// use laravel::console::Signal;
-    /// use laravel::testing::MakesConsoleRequests;
-    /// app.command("work").sends_signal(Signal::Interrupt).await.assert_successful();
-    /// # }
-    /// ```
-    #[must_use = "use the returned builder"]
-    pub fn sends_signal(mut self, signal: Signal) -> Self {
-        self.signals.push(signal);
-        self
-    }
-
-    /// Expect masked password input and supply its answer in invocation order.
-    /// The answer is redacted from expectation diagnostics and debug output.
-    ///
-    /// ```no_run
-    /// # async fn example(app: laravel::Application) {
-    /// use laravel::testing::MakesConsoleRequests;
-    /// app.command("login").expects_password("Password?", "test-secret").await.assert_successful();
-    /// # }
-    /// ```
-    #[must_use = "use the returned builder"]
-    pub fn expects_password(mut self, question: impl Into<String>, answer: impl Into<String>) -> Self {
-        self.prompts.push(ExpectedPrompt {
-            question: question.into(),
-            kind: ExpectedKind::Password,
-            answer: Answer::Secret(answer.into()),
-        });
-        self
-    }
-
-    /// Expect a multiselect and supply its values in invocation order.
-    /// Every answer must appear in the command's options, without duplicates.
-    /// Use the menu's stored value type, including for an empty iterator. String
-    /// literals also work with owned string menus; dynamically borrowed text
-    /// must be converted to an owned `String`.
-    ///
-    /// ```no_run
-    /// # async fn example(app: laravel::Application) {
-    /// use laravel::testing::MakesConsoleRequests;
-    /// app.command("setup").expects_multiselect("Roles?", ["editor"]).await.assert_successful();
-    /// # }
-    /// ```
-    #[must_use = "use the returned builder"]
-    pub fn expects_multiselect<I, S>(mut self, question: impl Into<String>, answers: I) -> Self
-    where
-        I: IntoIterator<Item = S>,
-        S: Send + 'static,
-    {
-        self.prompts.push(ExpectedPrompt {
-            question: question.into(),
-            kind: ExpectedKind::Multiselect,
-            answer: Answer::Multiple(ChoiceAnswer::new(answers.into_iter().collect::<Vec<S>>())),
-        });
-        self
+    fn new(application: &Application, arguments: Result<Vec<OsString>, String>) -> Self {
+        Self {
+            application: application.clone(),
+            arguments,
+            prompts: Vec::new(),
+            signals: Vec::new(),
+        }
     }
 
     /// Expect a text question and supply its answer, in invocation order.
@@ -195,6 +132,70 @@ impl TestCommand {
         });
         self
     }
+
+    /// Expect a multiselect and supply its values in invocation order.
+    /// Every answer must appear in the command's options, without duplicates.
+    /// Use the menu's stored value type, including for an empty iterator. String
+    /// literals also work with owned string menus; dynamically borrowed text
+    /// must be converted to an owned `String`.
+    ///
+    /// ```no_run
+    /// # async fn example(app: laravel::Application) {
+    /// use laravel::testing::MakesConsoleRequests;
+    /// app.command("setup").expects_multiselect("Roles?", ["editor"]).await.assert_successful();
+    /// # }
+    /// ```
+    #[must_use = "use the returned builder"]
+    pub fn expects_multiselect<I, S>(mut self, question: impl Into<String>, answers: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Send + 'static,
+    {
+        self.prompts.push(ExpectedPrompt {
+            question: question.into(),
+            kind: ExpectedKind::Multiselect,
+            answer: Answer::Multiple(ChoiceAnswer::new(answers.into_iter().collect::<Vec<S>>())),
+        });
+        self
+    }
+
+    /// Expect masked password input and supply its answer in invocation order.
+    /// The answer is redacted from expectation diagnostics and debug output.
+    ///
+    /// ```no_run
+    /// # async fn example(app: laravel::Application) {
+    /// use laravel::testing::MakesConsoleRequests;
+    /// app.command("login").expects_password("Password?", "test-secret").await.assert_successful();
+    /// # }
+    /// ```
+    #[must_use = "use the returned builder"]
+    pub fn expects_password(mut self, question: impl Into<String>, answer: impl Into<String>) -> Self {
+        self.prompts.push(ExpectedPrompt {
+            question: question.into(),
+            kind: ExpectedKind::Password,
+            answer: Answer::Secret(answer.into()),
+        });
+        self
+    }
+
+    /// Deliver a simulated signal once a matching trap is registered and the handler yields.
+    ///
+    /// Signals are delivered in the supplied order, to this invocation only.
+    /// No OS handlers are installed and no real process signals are sent.
+    /// Unused signals fail the test after the command ends.
+    ///
+    /// ```no_run
+    /// # async fn example(app: laravel::Application) {
+    /// use laravel::console::Signal;
+    /// use laravel::testing::MakesConsoleRequests;
+    /// app.command("work").sends_signal(Signal::Interrupt).await.assert_successful();
+    /// # }
+    /// ```
+    #[must_use = "use the returned builder"]
+    pub fn sends_signal(mut self, signal: Signal) -> Self {
+        self.signals.push(signal);
+        self
+    }
 }
 
 impl IntoFuture for TestCommand {
@@ -206,20 +207,27 @@ impl IntoFuture for TestCommand {
             let mut console = Console::captured();
             console.expect_prompts(self.prompts);
             console.signals.expect(self.signals);
+
             let exit_code = self
                 .application
                 .run_command(OsString::from("app"), self.arguments, &mut console)
                 .await;
-            console.verify_prompts();
-            console.signals.assert_used();
-            let questions = console.questions.clone();
+
+            let mut unmet = console.unmet_prompts();
+            unmet.extend(console.signals.unmet());
+            let questions = std::mem::take(&mut console.questions);
             let (output, error_output) = console.into_output();
-            TestCommandResult {
+            let result = TestCommandResult {
                 exit_code,
                 output,
                 error_output,
                 questions,
-            }
+            };
+
+            // Show why the command missed its expectations, such as an invalid argument or a failed boot...
+            assert!(unmet.is_empty(), "{}\n\n{}", unmet.join("\n"), result.diagnostics());
+
+            result
         })
     }
 }
@@ -234,39 +242,29 @@ pub struct TestCommandResult {
 }
 
 impl TestCommandResult {
-    /// Questions requested by the command, in invocation order.
-    /// Includes prompts answered by defaults or rejected as noninteractive.
-    pub fn questions(&self) -> &[String] {
-        &self.questions
-    }
-
-    /// Assert that the command requested a question with this exact text.
-    ///
-    /// # Panics
-    /// Panics when the question was never requested.
-    #[track_caller]
-    pub fn assert_asked(&self, question: &str) -> &Self {
-        assert!(
-            self.questions.iter().any(|asked| asked == question),
-            "expected question {question:?}; asked: {:?}",
-            self.questions
-        );
-        self
-    }
-
     /// The command's numeric exit status.
-    pub fn exit_code(&self) -> u8 {
+    #[must_use]
+    pub const fn exit_code(&self) -> u8 {
         self.exit_code
     }
 
     /// The command's stdout, without terminal styling.
+    #[must_use]
     pub fn output(&self) -> &str {
         &self.output
     }
 
     /// The command's stderr, without terminal styling.
+    #[must_use]
     pub fn error_output(&self) -> &str {
         &self.error_output
+    }
+
+    /// Questions requested by the command, in invocation order.
+    /// Includes prompts answered by defaults or rejected as noninteractive.
+    #[must_use]
+    pub fn questions(&self) -> &[String] {
+        &self.questions
     }
 
     /// Assert the exact exit status.
@@ -276,11 +274,7 @@ impl TestCommandResult {
     /// Panics when the status differs, including both output streams in the message.
     #[track_caller]
     pub fn assert_exit_code(&self, expected: u8) -> &Self {
-        assert_eq!(
-            self.exit_code, expected,
-            "command output:\n{}\nstderr:\n{}",
-            self.output, self.error_output
-        );
+        assert_eq!(self.exit_code, expected, "{}", self.diagnostics());
         self
     }
 
@@ -298,10 +292,15 @@ impl TestCommandResult {
     ///
     /// # Panics
     ///
-    /// Panics when the command succeeded.
+    /// Panics when the command succeeded, including both output streams in the message.
     #[track_caller]
     pub fn assert_failed(&self) -> &Self {
-        assert_ne!(self.exit_code, 0, "expected the command to fail:\n{}", self.output);
+        assert_ne!(
+            self.exit_code,
+            0,
+            "expected the command to fail\n{}",
+            self.diagnostics()
+        );
         self
     }
 
@@ -333,5 +332,26 @@ impl TestCommandResult {
             self.error_output
         );
         self
+    }
+
+    /// Assert that the command requested a question with this exact text.
+    ///
+    /// # Panics
+    /// Panics when the question was never requested.
+    #[track_caller]
+    pub fn assert_asked(&self, question: &str) -> &Self {
+        assert!(
+            self.questions.iter().any(|asked| asked == question),
+            "expected question {question:?}; asked: {:?}",
+            self.questions
+        );
+        self
+    }
+
+    fn diagnostics(&self) -> String {
+        format!(
+            "exit code: {}\nstdout:\n{}\nstderr:\n{}",
+            self.exit_code, self.output, self.error_output
+        )
     }
 }

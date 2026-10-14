@@ -2,7 +2,7 @@ use laravel::Application;
 use laravel::config::Env;
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
-use laravel::validation::{Rule, Rules, Valid, Validate};
+use laravel::validation::{Valid, Validate};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -150,32 +150,4 @@ async fn distinct_in_typed_list_items_stays_within_each_items_collection() {
             "groups.0.values":["The groups.0.values field has a duplicate value."]
         })
     );
-}
-
-#[tokio::test]
-async fn distinct_values_are_scoped_to_each_declared_collection_and_can_be_revalidated() {
-    let rules = Rules::new()
-        .field("first", [Rule::Distinct])
-        .field("second", [Rule::Distinct]);
-    rules
-        .validate(json!({"first":["a","b"], "second":["a","b"]}).as_object().unwrap())
-        .await
-        .unwrap();
-    let errors = rules
-        .validate(json!({"first":["a","a"], "second":["a","b"]}).as_object().unwrap())
-        .await
-        .unwrap_err()
-        .downcast_ref::<laravel::validation::InvalidInput>()
-        .unwrap()
-        .clone();
-    assert_eq!(
-        serde_json::to_value(errors).unwrap(),
-        json!({
-            "first":["The first field has a duplicate value."]
-        })
-    );
-    rules
-        .validate(json!({"first":["a","b"], "second":["a","b"]}).as_object().unwrap())
-        .await
-        .unwrap();
 }

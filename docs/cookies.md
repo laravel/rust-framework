@@ -11,10 +11,14 @@
 <a name="introduction"></a>
 ## Introduction
 
-Read cookies from the incoming `Request` and attach cookies to the `Response` you return. `laravel::cookie` contains the `Cookie` builder and encryption middleware. The `web` group encrypts cookies unless you exclude them, so clients can't read or forge their values. Routes outside it, such as your API's, send theirs as they are.
+Cookies let your application keep small pieces of data in the user's browser, such as a preferred theme. You read them from the incoming `Request` and attach them to the response you return.
+
+Routes in the `web` group encrypt their cookies, so clients can't read or tamper with the values. Routes outside it, such as your API's, send cookies as they are. The `Cookie` builder and encryption middleware live in `laravel::cookie`.
 
 <a name="reading-cookies"></a>
 ## Reading Cookies
+
+To read a cookie from the request, use `cookie`:
 
 ```rust
 let theme = request.cookie("theme"); // Option<String>
@@ -24,12 +28,12 @@ if request.cookie("theme").is_some() {
 }
 ```
 
-With the `web` group, values are already decrypted. Setting or deleting a response cookie does not change what `request.cookie` returns: it reads what the browser sent on this request.
+In the `web` group, values are already decrypted for you. `request.cookie` always returns what the browser sent, so cookies you set or delete on the response don't change it.
 
 <a name="sending-cookies"></a>
 ## Sending Cookies
 
-Attach a cookie with `with_cookie`. A `(name, value)` pair is a cookie that lasts until the browser closes:
+To send a cookie, attach it with `with_cookie`. A `(name, value)` pair makes a cookie that lasts until the browser closes:
 
 ```rust
 use laravel::Response;
@@ -37,7 +41,7 @@ use laravel::Response;
 Response::new("Saved").with_cookie(("theme", "dark"))
 ```
 
-Redirects, views, files and streams have the same methods. Other response types, such as `Json`, get them from `ResponseExt`, which is in `laravel::prelude`:
+Redirects, views, files and streams have the same method. Other response types, such as `Json`, get it from the `ResponseExt` trait, which is in `laravel::prelude`:
 
 ```rust
 use laravel::Redirect;
@@ -48,14 +52,15 @@ let redirect = Redirect::to("/").with_cookie(("theme", "dark"));
 let response = Json(["saved"]).with_cookie(("theme", "dark"));
 ```
 
-Cookies with different names, paths or domains are sent together. Attaching another cookie with the same name, path and domain replaces the earlier one.
+Attaching a cookie with the same name, path and domain as an earlier one replaces it. Middleware can attach cookies to the response it gets from `next.run(request)`, too.
 
-A cookie belongs to the response carrying it. If you discard that response, return an error or panic before returning it, its cookies are not sent. An error response you explicitly return can carry cookies like any other response. Middleware can attach cookies to the response it gets from `next.run(request)`.
+> [!NOTE]
+> Cookies belong to the response carrying them. If your handler returns an error or panics instead of returning that response, its cookies aren't sent.
 
 <a name="cookie-attributes"></a>
 ### Cookie Attributes
 
-For anything more, build a cookie with `Cookie`. Its lifetime is a [span](time.md), such as `30.days()`:
+For more control, build the cookie with `Cookie`. Its lifetime is a [span](time.md), such as `30.days()`:
 
 ```rust
 use laravel::cookie::{Cookie, SameSite};
@@ -79,12 +84,12 @@ Response::new("Saved")
 | `http_only(bool)` | `HttpOnly` | Kept from JavaScript. `false` lets scripts read it. |
 | `same_site(SameSite)` | `SameSite` | `Lax`, `Strict` or `None`: when it's sent with requests from other sites. |
 
-Without `max_age`, `expires` or `forever`, a cookie lasts until the browser closes. Unless a cookie sets its own, it gets your session cookie's `Path`, `Domain`, `Secure` and `SameSite` attributes, and is `HttpOnly`, so JavaScript can't read it. These defaults are applied when you attach the cookie, using the current application's configuration. Outside an application context, the defaults are `Path=/`, no domain, `SameSite=Lax`, `HttpOnly` and no `Secure`.
+Without `max_age`, `expires` or `forever`, a cookie lasts until the browser closes. Unless you set them yourself, a cookie gets your session cookie's `Path`, `Domain`, `Secure` and `SameSite` attributes, and is `HttpOnly`. Outside an application context, the defaults are `Path=/`, `SameSite=Lax` and `HttpOnly`.
 
 <a name="deleting-cookies"></a>
 ### Deleting Cookies
 
-Use `without_cookie` to send an expired cookie, asking the browser to remove it:
+To remove a cookie from the browser, use `without_cookie`, which sends an expired one in its place:
 
 ```rust
 let response = Response::new("Deleted").without_cookie("tour");
@@ -92,23 +97,22 @@ let response = Response::new("Deleted").without_cookie("tour");
 let redirect = Redirect::to("/").without_cookie("remember");
 ```
 
-A name uses the default path and domain. To delete a cookie set with a custom path or domain, pass a `Cookie` with that same scope:
+Given just a name, it uses the default path and domain. To delete a cookie you set with a custom path or domain, pass a `Cookie` with the same ones:
 
 ```rust
 Response::new("Deleted")
     .without_cookie(Cookie::new("tour", "").path("/admin").domain("example.com"))
 ```
 
-Deleting a cookie replaces any cookie already attached with the same name, path and domain. It leaves incoming request values unchanged.
+Deleting a cookie also replaces any cookie already attached with the same name, path and domain.
 
 <a name="cookies-and-encryption"></a>
 ## Cookies and Encryption
 
-The `EncryptCookies` middleware, in the `web` [middleware group](middleware.md#middleware-groups), decrypts incoming cookies and encrypts cookies present on the response as it returns through the middleware, except excluded cookies.
+The `EncryptCookies` middleware, part of the `web` [middleware group](middleware.md#middleware-groups), decrypts incoming cookies and encrypts the cookies on the outgoing response. Each value is bound to its cookie's name, so it can't be copied into another cookie. A value that doesn't decrypt is dropped, as if the browser hadn't sent it.
 
-Cookies attached by outer middleware after `EncryptCookies` returns are sent unencrypted, whether attached with `with_cookie`, `without_cookie`, or a raw `Set-Cookie` header. Place middleware inside `EncryptCookies` if its outgoing cookies should be encrypted.
-
-Each value is bound to its cookie's name, so an encrypted value can't be moved to another cookie, and a value that doesn't decrypt is dropped, as if the browser hadn't sent it.
+> [!WARNING]
+> Only cookies on the response as it passes back through `EncryptCookies` are encrypted. Cookies attached by middleware outside it are sent as they are, so place middleware inside `EncryptCookies` if its cookies should be encrypted.
 
 <a name="excluding-cookies-from-encryption"></a>
 ### Excluding Cookies From Encryption

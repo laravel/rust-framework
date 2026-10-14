@@ -1,4 +1,4 @@
-//! Values keyed by their type: config sections and services.
+//! Values keyed by their type, such as config sections.
 
 use std::any::{Any, TypeId, type_name};
 use std::collections::HashMap;
@@ -6,12 +6,12 @@ use std::fmt;
 use std::sync::Arc;
 
 /// A value of any type, shared by its consumers.
-pub(crate) type Shared = Arc<dyn Any + Send + Sync>;
+pub type Shared = Arc<dyn Any + Send + Sync>;
 
 /// Shared values keyed by their type, at most one per type, with the type's
 /// name for messages.
 #[derive(Clone, Default)]
-pub(crate) struct TypeMap(HashMap<TypeId, (&'static str, Shared)>);
+pub struct TypeMap(HashMap<TypeId, (&'static str, Shared)>);
 
 impl TypeMap {
     /// The value of type `T`.
@@ -35,11 +35,6 @@ impl TypeMap {
     /// The value of type `T`, to keep.
     pub(crate) fn shared<T: Send + Sync + 'static>(&self) -> Option<Arc<T>> {
         Arc::clone(&self.0.get(&TypeId::of::<T>())?.1).downcast().ok()
-    }
-
-    /// The service handle keyed by `T`, including an unsized trait object.
-    pub(crate) fn service<T: ?Sized + Send + Sync + 'static>(&self) -> Option<Arc<T>> {
-        self.0.get(&TypeId::of::<T>())?.1.downcast_ref::<Arc<T>>().cloned()
     }
 
     /// The value of type `T`, to change, as `Arc::make_mut` gives it: in

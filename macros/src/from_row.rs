@@ -1,6 +1,6 @@
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{Data, DeriveInput, Fields, LitStr, parse_quote};
+use syn::{Data, DataStruct, DeriveInput, Field, Fields, LitStr, Type, parse_quote};
 
 pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     for attr in &input.attrs {
@@ -11,13 +11,11 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             ));
         }
     }
-    let Data::Struct(data) = input.data else {
-        return Err(syn::Error::new_spanned(
-            input.ident,
-            "FromRow requires a named-field struct",
-        ));
-    };
-    let Fields::Named(fields) = data.fields else {
+    let Data::Struct(DataStruct {
+        fields: Fields::Named(fields),
+        ..
+    }) = input.data
+    else {
         return Err(syn::Error::new_spanned(
             input.ident,
             "FromRow requires a named-field struct",
@@ -28,8 +26,52 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let mut assignments = Vec::new();
     for field in fields.named {
         let ident = field.ident.as_ref().unwrap();
+        let column = Column::of(&field)?;
+        let ty = &field.ty;
+        let decoded = if column.nullable {
+            let inner = option_inner(ty)
+                .ok_or_else(|| syn::Error::new_spanned(ty, "json(nullable) requires an Option<T> field"))?;
+            quote!(::core::option::Option<::laravel::db::Json<#inner>>)
+        } else if column.json {
+            quote!(::laravel::db::Json<#ty>)
+        } else {
+            quote!(#ty)
+        };
+        generics
+            .make_where_clause()
+            .predicates
+            .push(parse_quote!(#decoded: ::laravel::db::Decode));
+        let unwrap = if column.nullable {
+            Some(quote!(.map(|value| value.0)))
+        } else {
+            column.json.then(|| quote!(.0))
+        };
+        let column_name = &column.name;
+        assignments.push(quote!(#ident: row.try_get::<#decoded>(#column_name)? #unwrap));
+    }
+    let (implementation, types, constraints) = generics.split_for_impl();
+
+    Ok(quote! {
+        impl #implementation ::laravel::db::FromRow for #name #types #constraints {
+            fn from_row(row: &::laravel::db::AnyRow) -> ::laravel::Result<Self> {
+                Ok(Self { #(#assignments),* })
+            }
+        }
+    })
+}
+
+/// A field's column, from its name and `#[db(...)]` attributes.
+struct Column {
+    name: LitStr,
+    json: bool,
+    nullable: bool,
+}
+
+impl Column {
+    fn of(field: &Field) -> syn::Result<Self> {
+        let ident = field.ident.as_ref().unwrap();
         let field_name = ident.to_string();
-        let mut column = LitStr::new(field_name.strip_prefix("r#").unwrap_or(&field_name), ident.span());
+        let mut name = LitStr::new(field_name.strip_prefix("r#").unwrap_or(&field_name), ident.span());
         let mut renamed = false;
         let mut json = false;
         let mut nullable = false;
@@ -44,7 +86,7 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                     if renamed {
                         return Err(meta.error("duplicate FromRow rename"));
                     }
-                    column = meta.value()?.parse()?;
+                    name = meta.value()?.parse()?;
                     renamed = true;
                 } else if meta.path.is_ident("json") {
                     if json {
@@ -72,52 +114,27 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                 return Err(syn::Error::new_spanned(attr, "expected rename or json"));
             }
         }
-        let ty = &field.ty;
-        let decoded = if nullable {
-            let inner = match ty {
-                syn::Type::Path(path) => path.path.segments.last().and_then(|segment| {
-                    if segment.ident != "Option" {
-                        return None;
-                    }
-                    match &segment.arguments {
-                        syn::PathArguments::AngleBracketed(arguments) if arguments.args.len() == 1 => {
-                            match arguments.args.first() {
-                                Some(syn::GenericArgument::Type(inner)) => Some(inner),
-                                _ => None,
-                            }
-                        }
-                        _ => None,
-                    }
-                }),
-                _ => None,
-            }
-            .ok_or_else(|| syn::Error::new_spanned(ty, "json(nullable) requires an Option<T> field"))?;
-            quote!(::core::option::Option<::laravel::db::Json<#inner>>)
-        } else if json {
-            quote!(::laravel::db::Json<#ty>)
-        } else {
-            quote!(#ty)
-        };
-        generics
-            .make_where_clause()
-            .predicates
-            .push(parse_quote!(#decoded: ::laravel::db::Decode));
-        let unwrap = if nullable {
-            Some(quote!(.map(|value| value.0)))
-        } else {
-            json.then(|| quote!(.0))
-        };
-        assignments.push(quote!(#ident: row.try_get::<#decoded>(#column)? #unwrap));
-    }
-    let (implementation, types, constraints) = generics.split_for_impl();
 
-    Ok(quote! {
-        impl #implementation ::laravel::db::FromRow for #name #types #constraints {
-            fn from_row(row: &::laravel::db::AnyRow) -> ::laravel::Result<Self> {
-                Ok(Self { #(#assignments),* })
-            }
-        }
-    })
+        Ok(Self { name, json, nullable })
+    }
+}
+
+/// The `T` in an `Option<T>` field type.
+fn option_inner(ty: &Type) -> Option<&Type> {
+    let Type::Path(path) = ty else {
+        return None;
+    };
+    let segment = path.path.segments.last()?;
+    if segment.ident != "Option" {
+        return None;
+    }
+    match &segment.arguments {
+        syn::PathArguments::AngleBracketed(arguments) if arguments.args.len() == 1 => match arguments.args.first() {
+            Some(syn::GenericArgument::Type(inner)) => Some(inner),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 #[cfg(test)]

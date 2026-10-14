@@ -2,7 +2,7 @@
 
 use http::Method;
 
-use super::{BodyLimit, Middleware, Next};
+use super::{Middleware, Next};
 use crate::error::Result;
 use crate::http::upload;
 use crate::http::{Request, Response, header};
@@ -25,10 +25,10 @@ use crate::http::{Request, Response, header};
 /// This runs before routing, so it only peeks at a form that uploads files:
 /// it reads the fields before the first file, then leaves the whole body for
 /// the route, which reads the upload under its own
-/// [`BodyLimit`](super::BodyLimit). So `_method` must come before the
-/// form's file inputs. A URL-encoded
-/// form over the global limit isn't read for `_method`: send the header, or
-/// `_method` in the query string, instead.
+/// [`LimitUploads`](super::LimitUploads). So `_method` must come before the
+/// form's file inputs. A URL-encoded form over the global limit, 2 MB
+/// unless the global middleware set another, isn't read for `_method`:
+/// send the header, or `_method` in the query string, instead.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SpoofMethods;
 
@@ -46,47 +46,43 @@ impl Middleware for SpoofMethods {
 
 /// The method a `POST` asks for, if it's one that can be spoofed.
 async fn spoofed(request: &mut Request) -> Result<Option<Method>> {
-    let method = match request.header("x-http-method-override") {
-        Some(method) => method.to_owned(),
-        None => {
-            let content_type = request.header(header::CONTENT_TYPE).unwrap_or_default().to_owned();
+    if let Some(method) = request.header("x-http-method-override") {
+        return Ok(spoofable(method));
+    }
 
-            // Peek for _method before files, leaving the multipart body for the route to read...
-            if request.media_type().eq_ignore_ascii_case("multipart/form-data") && !request.is_loaded() {
-                let (method, body) = upload::peek_method(request.take_body(), &content_type).await;
-                request.set_body(body);
-                return Ok(method
-                    .or_else(|| request.string("_method").map(str::to_owned))
-                    .and_then(|method| spoofable(&method)));
-            }
+    let media_type = request.media_type().to_ascii_lowercase();
 
-            // Only read form bodies for _method; the query string is already input...
-            let is_form = request
-                .media_type()
-                .eq_ignore_ascii_case("application/x-www-form-urlencoded");
+    // Peek for _method before files, leaving the multipart body for the route to read...
+    if media_type == "multipart/form-data" && !request.is_loaded() {
+        let content_type = request.header(header::CONTENT_TYPE).unwrap_or_default().to_owned();
+        let (method, body) = upload::peek_method(request.take_body(), &content_type).await;
+        request.set_body(body);
 
-            // Leave bodies known to exceed the global limit for the route, which may allow more...
-            let limit = request
-                .extension::<BodyLimit>()
-                .copied()
-                .unwrap_or(BodyLimit::DEFAULT)
-                .max();
-            let length = request
-                .header(header::CONTENT_LENGTH)
-                .and_then(|length| length.parse::<usize>().ok());
-            let within_limit = !matches!((limit, length), (Some(limit), Some(length)) if length > limit);
+        return Ok(method
+            .as_deref()
+            .or_else(|| request.string("_method"))
+            .and_then(spoofable));
+    }
 
-            if is_form && within_limit {
-                request.load_input().await?;
-            }
-            match request.string("_method") {
-                Some(method) => method.to_owned(),
-                None => return Ok(None),
-            }
-        }
-    };
+    // Only read form bodies for _method, leaving one over the limit for the route, which may allow more...
+    if media_type == "application/x-www-form-urlencoded" && is_within_limit(request) {
+        request.load_input().await?;
+    }
 
-    Ok(spoofable(&method))
+    Ok(request.string("_method").and_then(spoofable))
+}
+
+/// Whether the body's declared length is within the limit known before
+/// routing.
+fn is_within_limit(request: &Request) -> bool {
+    let length = request
+        .header(header::CONTENT_LENGTH)
+        .and_then(|length| length.parse::<usize>().ok());
+
+    match (request.max_body(), length) {
+        (Some(max), Some(length)) => length <= max,
+        _ => true,
+    }
 }
 
 /// The method a `_method` asks for, if it's one that can be spoofed.

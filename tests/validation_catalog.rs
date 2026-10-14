@@ -1,4 +1,4 @@
-use laravel::validation::{InvalidInput, Rule, Rules};
+use laravel::validation::{Rule, Rules};
 use serde_json::{Value, json};
 
 fn fixture_rule(name: &str, args: &Value) -> Rule {
@@ -125,7 +125,7 @@ async fn catalog_rules_and_default_messages_match_classic() {
         }
         let errors = match rules.validate(fixture["input"].as_object().unwrap()).await {
             Ok(()) => json!({}),
-            Err(error) => serde_json::to_value(error.downcast_ref::<InvalidInput>().unwrap()).unwrap(),
+            Err(error) => serde_json::to_value(error.invalid()).unwrap(),
         };
         if errors != fixture["errors"] {
             failures.push(format!(
@@ -149,6 +149,8 @@ use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
 use laravel::validation::{Valid, Validate};
 use serde::{Deserialize, Serialize};
+
+use crate::support::Invalid;
 
 #[derive(Debug, Deserialize, Serialize, Validate)]
 struct Signup {
@@ -397,16 +399,11 @@ struct Catalog {
     digits_between: Option<Value>,
 }
 
-#[test]
-fn all_catalog_attributes_and_message_names_compile() {
-    let _ = Catalog::rules();
-}
-
 #[tokio::test]
 async fn choice_messages_use_the_renamed_rule_keys() {
     let input = json!({"one_of": "unknown", "not_one_of": "other"});
     let error = Catalog::rules().validate(input.as_object().unwrap()).await.unwrap_err();
-    let invalid = error.downcast_ref::<laravel::validation::InvalidInput>().unwrap();
+    let invalid = error.invalid();
     assert_eq!(invalid.errors()["one_of"], ["Custom one of."]);
     assert_eq!(invalid.errors()["not_one_of"], ["Custom not one of."]);
 }

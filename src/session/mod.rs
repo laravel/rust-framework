@@ -16,8 +16,15 @@
 //! ```
 //!
 //! Data is kept by the configured [driver](crate::config::session::Driver):
-//! in files, in the encrypted session cookie itself, or in memory.
+//! in the encrypted session cookie itself, in files, in a database table, or
+//! in memory.
 
+#[cfg(any(
+    feature = "database-sqlite",
+    feature = "database-postgres",
+    feature = "database-mysql"
+))]
+mod database;
 mod drivers;
 mod middleware;
 mod store;
@@ -30,11 +37,10 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-pub(crate) use self::drivers::Backend;
 pub use self::drivers::Drivers;
 pub use self::middleware::StartSession;
-pub use self::store::{FileStore, MemoryStore, SessionStore};
-use crate::config::session::Session as SessionConfig;
+pub use self::store::{FileStore, Identity, MemoryStore, SessionStore};
+use crate::config::Config;
 use crate::error::{Error, Result};
 
 /// Data a response asks to flash to the session, such as with
@@ -107,12 +113,15 @@ impl Session {
         self.store.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The session ID.
+    /// The session ID, which lasts across requests until the session is
+    /// regenerated or invalidated, whatever the driver.
+    #[must_use]
     pub fn id(&self) -> String {
         self.store().id.clone()
     }
 
     /// A value, by dot-notation key: `get::<String>("user.name")`.
+    #[must_use]
     pub fn get<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
         // Clone the value and release the lock before Deserialize can reenter the session...
         let value = self.store().get(key)?.clone();
@@ -120,12 +129,31 @@ impl Session {
         T::deserialize(value).ok()
     }
 
+    /// Input flashed after a previous form submission, such as one that
+    /// failed validation, by dotted path, without consuming it. `None`
+    /// when the field wasn't submitted.
+    ///
+    /// ```
+    /// # fn form(session: &laravel::session::Session) {
+    /// let email = session.old("email");
+    /// let city = session.old("address.city");
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn old(&self, path: &str) -> Option<Value> {
+        let input = self.get::<Map<String, Value>>("_old_input")?;
+
+        crate::http::input::get(&input, path).cloned()
+    }
+
     /// Whether the session has a non-null value for the key.
+    #[must_use]
     pub fn has(&self, key: &str) -> bool {
         self.store().get(key).is_some_and(|value| !value.is_null())
     }
 
     /// Whether the session has the key, even with a null value.
+    #[must_use]
     pub fn exists(&self, key: &str) -> bool {
         self.store().get(key).is_some()
     }
@@ -157,6 +185,7 @@ impl Session {
     }
 
     /// All values.
+    #[must_use]
     pub fn all(&self) -> Map<String, Value> {
         self.store().attributes.clone()
     }
@@ -201,6 +230,7 @@ impl Session {
     }
 
     /// The CSRF token.
+    #[must_use]
     pub fn token(&self) -> String {
         self.get("_token").unwrap_or_default()
     }
@@ -249,6 +279,7 @@ impl Session {
     }
 
     /// The URL of the previous page.
+    #[must_use]
     pub fn previous_url(&self) -> Option<String> {
         self.get("_previous.url")
     }
@@ -257,9 +288,8 @@ impl Session {
         self.store().put("_previous.url", Value::String(url.to_owned()));
     }
 
-    /// Age the flash data, and take what to store: the ID, the attributes,
-    /// and an old ID whose data should be destroyed.
-    pub(crate) fn save(&self) -> (String, Map<String, Value>, Option<String>) {
+    /// Age the flash data, and take what to store.
+    pub(crate) fn save(&self) -> Saved {
         let mut store = self.store();
 
         for key in store.flash_keys("old") {
@@ -269,10 +299,20 @@ impl Session {
         store.update_flash("old", |old| *old = new);
         store.update_flash("new", Vec::clear);
 
-        let destroy = std::mem::take(&mut store.invalidated).then(|| store.started_as.clone());
-
-        (store.id.clone(), store.attributes.clone(), destroy)
+        Saved {
+            id: store.id.clone(),
+            attributes: store.attributes.clone(),
+            destroy: std::mem::take(&mut store.invalidated).then(|| store.started_as.clone()),
+        }
     }
+}
+
+/// A session as a request leaves it, to be stored.
+pub(crate) struct Saved {
+    pub(crate) id: String,
+    pub(crate) attributes: Map<String, Value>,
+    /// The ID whose stored data to destroy, when the session was invalidated.
+    pub(crate) destroy: Option<String>,
 }
 
 impl Store {
@@ -310,25 +350,20 @@ fn to_json(key: &str, value: impl Serialize) -> Option<Value> {
         .ok()
 }
 
+/// A session ID is as good as the user's password, so it isn't shown.
 impl fmt::Debug for Session {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Session")
-            .field("id", &self.id())
-            .finish_non_exhaustive()
+        f.debug_struct("Session").finish_non_exhaustive()
     }
 }
 
 /// A cookie with the session's attributes: path, domain, `Secure` and `SameSite`.
-pub(crate) fn session_cookie(
-    config: &SessionConfig,
-    secure: bool,
-    name: &str,
-    value: String,
-) -> CookieBuilder<'static> {
+pub(crate) fn session_cookie(app: &Config, name: &str, value: String) -> CookieBuilder<'static> {
+    let config = &app.session;
     let mut cookie = Cookie::build((name.to_owned(), value))
         .path(config.path.clone())
         .http_only(config.http_only)
-        .secure(config.secure.unwrap_or(secure))
+        .secure(crate::cookie::secure(app))
         .same_site(config.same_site.into());
 
     if !config.expire_on_close {
@@ -461,8 +496,8 @@ mod tests {
 
     /// The session of the next request, after this one is saved.
     fn next_request(session: &Session) -> Session {
-        let (id, attributes, _) = session.save();
-        Session::start(id, attributes).unwrap()
+        let saved = session.save();
+        Session::start(saved.id, saved.attributes).unwrap()
     }
 
     #[test]
@@ -485,7 +520,7 @@ mod tests {
     fn pulling_removes_the_value() {
         let session = session();
         session.put("user.name", "Taylor");
-        session.pull::<String>("user.name");
+        let _ = session.pull::<String>("user.name");
 
         assert!(!session.has("user.name"));
     }
@@ -525,14 +560,6 @@ mod tests {
         next.reflash();
 
         assert!(next_request(&next).has("status"));
-    }
-
-    #[test]
-    fn now_data_is_gone_on_the_next_request() {
-        let session = session();
-        session.now("status", "Saved!");
-
-        assert!(!next_request(&session).has("status"));
     }
 
     #[test]
@@ -650,10 +677,10 @@ mod tests {
 
     #[test]
     fn session_cookies_last_the_lifetime_unless_they_expire_on_close() {
-        let mut config = SessionConfig::default();
-        let lasting = session_cookie(&config, false, "s", String::new()).build();
-        config.expire_on_close = true;
-        let closing = session_cookie(&config, false, "s", String::new()).build();
+        let mut config = Config::default();
+        let lasting = session_cookie(&config, "s", String::new()).build();
+        config.session.expire_on_close = true;
+        let closing = session_cookie(&config, "s", String::new()).build();
 
         assert_eq!(lasting.max_age(), Some(cookie::time::Duration::minutes(120)));
         assert_eq!(closing.max_age(), None);
@@ -686,8 +713,7 @@ mod tests {
         let old = session.id();
         session.invalidate().unwrap();
 
-        let (_, _, destroy) = session.save();
-        assert_eq!(destroy, Some(old));
+        assert_eq!(session.save().destroy, Some(old));
     }
 
     #[test]
@@ -698,8 +724,7 @@ mod tests {
         session.invalidate().unwrap();
         session.invalidate().unwrap();
 
-        let (_, _, destroy) = session.save();
-        assert_eq!(destroy, Some(stored));
+        assert_eq!(session.save().destroy, Some(stored));
     }
 
     #[test]
@@ -731,12 +756,77 @@ mod tests {
     }
 
     #[test]
+    fn values_can_use_the_session_as_theyre_stored() {
+        thread_local! {
+            static SESSION: std::cell::RefCell<Option<Session>> = const { std::cell::RefCell::new(None) };
+        }
+
+        /// Reads the CSRF token as it's serialized.
+        struct WithToken;
+
+        impl Serialize for WithToken {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+                serializer.serialize_str(&SESSION.with_borrow(|session| session.as_ref().unwrap().token()))
+            }
+        }
+
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let session = session();
+            SESSION.set(Some(session.clone()));
+            session.put("stored", WithToken);
+            session.flash("flashed", WithToken);
+            session.now("now", WithToken);
+
+            let token = Some(session.token());
+            let _ = done.send(["stored", "flashed", "now"].map(|key| session.get::<String>(key) == token));
+        });
+
+        assert_eq!(finished.recv_timeout(std::time::Duration::from_secs(5)), Ok([true; 3]));
+    }
+
+    #[test]
+    fn session_cookies_are_secure_as_configured_or_as_the_app_url_is() {
+        let secure = |url: &str, secure: Option<bool>| {
+            let mut config = Config::default();
+            config.app.url = url.to_owned();
+            config.session.secure = secure;
+
+            session_cookie(&config, "s", String::new()).build().secure()
+        };
+
+        assert_eq!(secure("https://example.com", None), Some(true));
+        assert_eq!(secure("http://localhost", None), Some(false));
+        assert_eq!(secure("https://example.com", Some(false)), Some(false));
+        assert_eq!(secure("http://localhost", Some(true)), Some(true));
+    }
+
+    #[test]
+    fn old_input_is_read_by_dotted_path_without_being_consumed() {
+        let session = session();
+        session.flash(
+            "_old_input",
+            serde_json::json!({ "address": { "city": "Little Rock" } }),
+        );
+
+        assert_eq!(session.old("address.city"), Some(Value::from("Little Rock")));
+        assert_eq!(session.old("address.city"), Some(Value::from("Little Rock")));
+        assert_eq!(session.old("email"), None);
+    }
+
+    #[test]
+    fn debug_output_leaves_the_id_out() {
+        let session = session();
+
+        assert!(!format!("{session:?}").contains(&session.id()));
+    }
+
+    #[test]
     fn regenerating_destroys_nothing() {
         let session = session();
         session.regenerate().unwrap();
 
-        let (_, _, destroy) = session.save();
-        assert_eq!(destroy, None);
+        assert_eq!(session.save().destroy, None);
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //! locations, and the daily channel.
 
 use std::io;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use laravel::config::Env;
 use laravel::config::logging::LogChannel;
@@ -11,6 +11,7 @@ use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
 use laravel::{Application, Request};
 use serde_json::Value;
+use tracing::Dispatch;
 use tracing_subscriber::fmt::MakeWriter;
 
 use crate::support;
@@ -19,11 +20,21 @@ use support::TempDir;
 
 /// Log lines, written to memory.
 #[derive(Clone, Default)]
-struct Lines(Arc<Mutex<Vec<u8>>>);
+pub(crate) struct Lines(Arc<Mutex<Vec<u8>>>);
 
 impl Lines {
     /// Capture this thread's log lines, as JSON, until the guard drops.
-    fn capture() -> (Self, tracing::subscriber::DefaultGuard) {
+    pub(crate) fn capture() -> (Self, tracing::subscriber::DefaultGuard) {
+        // With one live thread-local subscriber, tracing decides whether a log line is enabled from
+        // whichever thread reaches it first: a test thread without one caches the kernel's request
+        // line as disabled. A second subscriber kept registered for the whole run prevents that...
+        static REGISTERED: LazyLock<Dispatch> = LazyLock::new(|| {
+            let dispatch = Dispatch::new(tracing::subscriber::NoSubscriber::default());
+            drop(tracing::dispatcher::set_default(&dispatch));
+            dispatch
+        });
+        LazyLock::force(&REGISTERED);
+
         let lines = Self::default();
         let subscriber = tracing_subscriber::fmt()
             .with_max_level(tracing::Level::TRACE)
@@ -44,7 +55,7 @@ impl Lines {
     }
 
     /// The line whose message starts with the given text.
-    fn find(&self, message: &str) -> Value {
+    pub(crate) fn find(&self, message: &str) -> Value {
         self.json()
             .into_iter()
             .find(|line| {

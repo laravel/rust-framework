@@ -45,7 +45,7 @@ pub struct Logging {
     /// Where the `daily` channel keeps its files, in the application's
     /// [base path](super::App::base_path) unless absolute.
     pub path: PathBuf,
-    /// How many days of files the `daily` channel keeps.
+    /// How many days of files the `daily` channel keeps, or `0` to keep every day's.
     pub days: usize,
 }
 
@@ -105,6 +105,7 @@ pub struct LogLevel(String);
 
 impl LogLevel {
     /// The filter, as written.
+    #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -128,12 +129,15 @@ impl FromStr for LogLevel {
     fn from_str(filter: &str) -> Result<Self, Self::Err> {
         const LEVELS: [&str; 6] = ["trace", "debug", "info", "warn", "error", "off"];
 
+        // `tracing` reads spaces around a comma as part of a module's name, which matches nothing...
+        let filter = filter.split(',').map(str::trim).collect::<Vec<_>>().join(",");
+
         // Map conventional severity names to the levels supported by `tracing`...
         let filter = match filter.to_ascii_lowercase().as_str() {
             "notice" => "info",
             "warning" => "warn",
             "critical" | "alert" | "emergency" => "error",
-            _ => filter,
+            _ => &filter,
         };
 
         let is_level = LEVELS.iter().any(|level| level.eq_ignore_ascii_case(filter));
@@ -211,7 +215,8 @@ pub enum Destination {
 
 impl Destination {
     /// Its name, as `LOG_CHANNEL` lists it.
-    pub fn name(self) -> &'static str {
+    #[must_use]
+    pub const fn name(self) -> &'static str {
         match self {
             Self::Stderr => "stderr",
             Self::Stdout => "stdout",
@@ -222,17 +227,17 @@ impl Destination {
 
 impl LogChannel {
     /// Standard error, where process managers and containers collect logs.
-    pub fn stderr() -> Self {
+    pub const fn stderr() -> Self {
         Self::to(Destination::Stderr)
     }
 
     /// Standard output.
-    pub fn stdout() -> Self {
+    pub const fn stdout() -> Self {
         Self::to(Destination::Stdout)
     }
 
     /// A file per day, in [`Logging::path`], keeping [`Logging::days`] of them.
-    pub fn daily() -> Self {
+    pub const fn daily() -> Self {
         Self::to(Destination::Daily)
     }
 
@@ -245,7 +250,7 @@ impl LogChannel {
         self
     }
 
-    fn to(destination: Destination) -> Self {
+    const fn to(destination: Destination) -> Self {
         Self {
             destination,
             level: None,
@@ -271,7 +276,7 @@ impl LogChannel {
     }
 
     /// Write lines in this format, instead of the default one.
-    pub fn format(mut self, format: LogFormat) -> Self {
+    pub const fn format(mut self, format: LogFormat) -> Self {
         self.format = Some(format);
 
         self
@@ -298,7 +303,12 @@ impl FromStr for Channels {
     type Err = UnknownValue;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        value.split(',').map(str::parse).collect::<Result<_, _>>().map(Self)
+        value
+            .split(',')
+            .filter(|channel| !channel.trim().is_empty())
+            .map(str::parse)
+            .collect::<Result<_, _>>()
+            .map(Self)
     }
 }
 
@@ -352,13 +362,24 @@ mod tests {
     }
 
     #[test]
+    fn filters_may_have_spaces_around_their_commas() {
+        for filter in ["info ,my_app=debug", "info, my_app=debug", " info , my_app=debug "] {
+            assert_eq!(
+                filter.parse::<LogLevel>().unwrap().as_str(),
+                "info,my_app=debug",
+                "{filter:?}"
+            );
+        }
+    }
+
+    #[test]
     fn filters_that_dont_parse_are_invalid() {
         assert!("info,my_app=loud".parse::<LogLevel>().is_err());
     }
 
     #[test]
     fn channels_are_listed() {
-        let env = Env::from_iter([("LOG_CHANNEL", "daily, stderr")]);
+        let env = Env::from_iter([("LOG_CHANNEL", "daily, stderr,")]);
 
         assert_eq!(
             Logging::from_env(&env).channels,

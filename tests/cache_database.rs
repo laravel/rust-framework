@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use laravel::Application;
-use laravel::cache::{CacheManager, Repository};
+use laravel::cache::{self, CacheManager, Repository};
 use laravel::config::Env;
 use laravel::config::cache::DatabaseStore;
 use laravel::config::database::ConnectionConfig;
@@ -330,7 +330,7 @@ async fn concurrency_contract(app: &Application) -> laravel::Result<()> {
 
     let tasks = (0..20).map(|_| {
         let cache = Arc::clone(&cache);
-        tokio::spawn(async move {
+        laravel::task::spawn(async move {
             cache.increment("counter", 1).await?;
             cache.add("claim", "mine", MINUTE).await
         })
@@ -344,7 +344,7 @@ async fn concurrency_contract(app: &Application) -> laravel::Result<()> {
 
     let tasks = (0..20).map(|_| {
         let cache = Arc::clone(&cache);
-        tokio::spawn(async move { cache.increment_or_add("first-hits", 1, MINUTE).await })
+        laravel::task::spawn(async move { cache.increment_or_add("first-hits", 1, MINUTE).await })
     });
     for task in tasks {
         task.await.expect("the task doesn't panic")?;
@@ -358,7 +358,7 @@ async fn concurrency_contract(app: &Application) -> laravel::Result<()> {
 
     let tasks = (0..20).map(|_| {
         let lock = cache.lock("concurrent", MINUTE);
-        tokio::spawn(async move { lock.acquire().await })
+        laravel::task::spawn(async move { lock.acquire().await })
     });
     let mut acquired = 0;
     for task in tasks {
@@ -381,7 +381,7 @@ async fn sqlite_counters_and_claims_are_atomic() -> laravel::Result<()> {
     let directory = TempDir::new("cache-sqlite-concurrency");
     let app = application(sqlite(&directory)).await?;
 
-    concurrency_contract(&app).await
+    app.scope(concurrency_contract(&app)).await
 }
 
 #[tokio::test]
@@ -434,21 +434,24 @@ async fn the_connection_is_chosen_for_each_operation() -> laravel::Result<()> {
     manager.add_connection("tenant", sqlite(&tenant));
     recreate_tables(&manager.named("tenant")?, &["omega_report_cache"]).await?;
 
-    let reports = store(&app, "reports").await?;
-    reports.put("key", "default", MINUTE).await?;
-    manager
-        .using_connection("tenant", reports.put("key", "tenant", MINUTE))
-        .await?;
-
-    assert_eq!(reports.get::<String>("key").await?.as_deref(), Some("default"));
-    assert_eq!(
+    app.scope(async {
+        let reports = store(&app, "reports").await?;
+        reports.put("key", "default", MINUTE).await?;
         manager
-            .using_connection("tenant", reports.get::<String>("key"))
-            .await?
-            .as_deref(),
-        Some("tenant")
-    );
-    Ok(())
+            .using_connection("tenant", reports.put("key", "tenant", MINUTE))
+            .await?;
+
+        assert_eq!(reports.get::<String>("key").await?.as_deref(), Some("default"));
+        assert_eq!(
+            manager
+                .using_connection("tenant", reports.get::<String>("key"))
+                .await?
+                .as_deref(),
+            Some("tenant")
+        );
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]
@@ -464,9 +467,8 @@ async fn database_stores_open_nothing_until_used() -> laravel::Result<()> {
         .create();
 
     app.command("route:list --json").await.assert_successful();
-    let cache = store(&app, "database").await?;
 
-    assert!(cache.get::<i64>("key").await.is_err());
+    assert!(app.scope(cache::get::<i64>("key")).await.is_err());
     Ok(())
 }
 
@@ -483,10 +485,8 @@ async fn missing_tables_and_invalid_table_names_are_errors() -> laravel::Result<
                 .add_store("invalid", DatabaseStore::new().table("cache; DROP TABLE users"));
         })
         .create();
-    let manager = app.resolve::<CacheManager>().await;
-
-    assert!(manager.default_store()?.get::<i64>("key").await.is_err());
-    let invalid = manager.store("invalid").unwrap_err();
+    assert!(app.scope(cache::get::<i64>("key")).await.is_err());
+    let invalid = app.resolve::<CacheManager>().await.store("invalid").unwrap_err();
     assert!(invalid.to_string().contains("must be letters, digits and underscores"));
     Ok(())
 }
@@ -499,7 +499,7 @@ async fn postgres_stores_values_in_their_tables() -> laravel::Result<()> {
     let app = application(ConnectionConfig::new(url)).await?;
 
     app.scope(store_contract(&app)).await?;
-    concurrency_contract(&app).await
+    app.scope(concurrency_contract(&app)).await
 }
 
 #[cfg(feature = "database-mysql")]
@@ -510,7 +510,7 @@ async fn mysql_stores_values_in_their_tables() -> laravel::Result<()> {
     let app = application(ConnectionConfig::new(url)).await?;
 
     app.scope(store_contract(&app)).await?;
-    concurrency_contract(&app).await
+    app.scope(concurrency_contract(&app)).await
 }
 
 /// An application sharing `directory`'s database, standing in for one of several servers.
@@ -581,20 +581,27 @@ async fn servers_sharing_the_tables_prune_once_per_interval() -> laravel::Result
         second.travel_to(start + offset);
     };
 
-    // The first write prunes, finding nothing, and holds the prune lock for an hour...
-    travel(Duration::ZERO);
-    first
-        .scope(laravel::cache::put("old", 1, Duration::from_secs(1)))
+    // Another server pruned at the start, and holds the prune lock for an hour...
+    let started = start.as_second();
+    connection
+        .query(db::sqlx::AssertSqlSafe(format!(
+            "INSERT INTO omega_cache VALUES ('laravel_cache_old', '1', {})",
+            started + 1
+        )))
+        .statement()
         .await?;
-    assert!(
-        eventually(async || Ok(count_rows(&first, "omega_cache_locks").await? == 1)).await?,
-        "the prune lock is taken"
-    );
+    connection
+        .query(db::sqlx::AssertSqlSafe(format!(
+            "INSERT INTO omega_cache_locks VALUES ('laravel:cache:prune:omega_cache', 'elsewhere', {})",
+            started + 3600
+        )))
+        .statement()
+        .await?;
 
     // Neither server prunes again within the hour...
     travel(Duration::from_secs(2));
-    second.scope(laravel::cache::put("new", 1, HOUR)).await?;
-    first.scope(laravel::cache::put("newer", 1, HOUR)).await?;
+    second.scope(laravel::cache::put("new", 1, HOUR * 2)).await?;
+    first.scope(laravel::cache::put("newer", 1, HOUR * 2)).await?;
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(
         count_expired(&first, "omega_cache").await?,
@@ -603,7 +610,7 @@ async fn servers_sharing_the_tables_prune_once_per_interval() -> laravel::Result
     );
 
     // After the hour, the next write prunes...
-    travel(HOUR + Duration::from_secs(1));
+    travel(HOUR + Duration::from_secs(3));
     first.scope(laravel::cache::put("latest", 1, HOUR)).await?;
     assert!(
         eventually(async || Ok(count_expired(&first, "omega_cache").await? == 0)).await?,

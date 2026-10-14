@@ -1,6 +1,7 @@
 //! The incoming request.
 
 use std::error::Error as StdError;
+use std::fmt;
 use std::net::SocketAddr;
 use std::sync::{Arc, LazyLock};
 
@@ -13,13 +14,14 @@ use http_body_util::LengthLimitError;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
+use sync_wrapper::SyncWrapper;
 
 use super::input::{self, Transforms};
 use super::upload::{self, Files, UploadedFile};
 use crate::config::Config;
 use crate::crypt::{AppEncrypter, Encrypter, KeyError};
 use crate::error::{Error, Result};
-use crate::http::middleware::{BodyLimit, TrustedClient};
+use crate::http::middleware::TrustedClient;
 use crate::routing::{CurrentRoute, Group, RouteHandler, signed};
 use crate::session::Session;
 use crate::url::InvalidSignature;
@@ -29,7 +31,7 @@ use crate::url::InvalidSignature;
 static DEFAULT_CONFIG: LazyLock<Arc<Config>> = LazyLock::new(Arc::default);
 
 /// The configuration of the application handling a request.
-pub(crate) fn config_of(extensions: &http::Extensions) -> &Arc<Config> {
+pub fn config_of(extensions: &http::Extensions) -> &Arc<Config> {
     extensions.get::<Arc<Config>>().unwrap_or(&DEFAULT_CONFIG)
 }
 
@@ -59,19 +61,36 @@ pub(crate) fn config_of(extensions: &http::Extensions) -> &Arc<Config> {
 #[derive(Debug)]
 pub struct Request {
     parts: Parts,
-    body: Body,
-    /// The body, once it's read: its bytes, or none for a multipart body,
-    /// whose files went to disk, and how long it was.
-    loaded: Option<(Bytes, usize)>,
+    // The body is only reached by value or through `&mut self`, so wrapping it makes `&Request` sendable...
+    body: SyncWrapper<Body>,
+    loaded: Option<Loaded>,
     input: Map<String, Value>,
     files: Files,
+}
+
+/// The body, once it's read into input.
+#[derive(Debug, Clone)]
+enum Loaded {
+    /// The body's bytes, exactly as sent.
+    Bytes(Bytes),
+    /// A multipart body, whose files went to disk rather than memory, and
+    /// how much of it there was.
+    Multipart { length: usize },
+}
+
+impl Loaded {
+    const fn length(&self) -> usize {
+        match self {
+            Self::Bytes(bytes) => bytes.len(),
+            Self::Multipart { length } => *length,
+        }
+    }
 }
 
 /// Body input that was already read, stashed for handlers further down.
 #[derive(Clone)]
 struct LoadedInput {
-    bytes: Bytes,
-    length: usize,
+    body: Loaded,
     input: Map<String, Value>,
     files: Files,
 }
@@ -81,20 +100,19 @@ impl Request {
     pub fn from_http(request: http::Request<Body>) -> Self {
         let (mut parts, body) = request.into_parts();
 
-        let (input, loaded, files) = match parts.extensions.remove::<LoadedInput>() {
-            Some(loaded) => (loaded.input, Some((loaded.bytes, loaded.length)), loaded.files),
-            None => {
-                let mut input = parts.uri.query().map(input::parse_form).unwrap_or_default();
-                if let Some(transforms) = Transforms::of(&parts.extensions) {
-                    transforms.apply(&mut input);
-                }
-                (input, None, Files::default())
+        let (input, loaded, files) = if let Some(loaded) = parts.extensions.remove::<LoadedInput>() {
+            (loaded.input, Some(loaded.body), loaded.files)
+        } else {
+            let mut input = parts.uri.query().map(input::parse_form).unwrap_or_default();
+            if let Some(transforms) = Transforms::of(&parts.extensions) {
+                transforms.apply(&mut input);
             }
+            (input, None, Files::default())
         };
 
         Self {
             parts,
-            body,
+            body: SyncWrapper::new(body),
             loaded,
             input,
             files,
@@ -104,33 +122,44 @@ impl Request {
     /// Turn back into an HTTP request, keeping any body input already read.
     pub fn into_http(mut self) -> http::Request<Body> {
         let body = match self.loaded.take() {
-            Some((bytes, length)) => {
+            Some(loaded) => {
+                let replayed = match &loaded {
+                    Loaded::Bytes(bytes) => Body::from(bytes.clone()),
+                    Loaded::Multipart { .. } => Body::empty(),
+                };
                 self.parts.extensions.insert(LoadedInput {
-                    bytes: bytes.clone(),
-                    length,
+                    body: loaded,
                     input: self.input,
                     files: self.files,
                 });
-                Body::from(bytes)
+                replayed
             }
-            None => self.body,
+            None => self.body.into_inner(),
         };
 
         http::Request::from_parts(self.parts, body)
     }
 
     /// Whether the body has been read into input.
-    pub(crate) fn is_loaded(&self) -> bool {
+    pub(crate) const fn is_loaded(&self) -> bool {
         self.loaded.is_some()
     }
 
     /// The body, for a reader that puts it back with [`Request::set_body`].
     pub(crate) fn take_body(&mut self) -> Body {
-        std::mem::take(&mut self.body)
+        std::mem::take(self.body.get_mut())
     }
 
     pub(crate) fn set_body(&mut self, body: Body) {
-        self.body = body;
+        self.body = SyncWrapper::new(body);
+    }
+
+    /// The most bytes the body may have: the closest
+    /// [`LimitBody`](crate::http::middleware::LimitBody), or
+    /// [`LimitUploads`](crate::http::middleware::LimitUploads) for a
+    /// multipart form, set so far, or the default.
+    pub(crate) fn max_body(&self) -> Option<usize> {
+        crate::http::middleware::limits::max_body(&self.parts.extensions, &self.parts.headers)
     }
 
     /// Read the body and merge its JSON or form input with the query input.
@@ -138,21 +167,23 @@ impl Request {
     /// # Errors
     ///
     /// Fails with `413 Payload Too Large` when the body is over its
-    /// [`BodyLimit`](crate::http::middleware::BodyLimit), 16 MB unless one
-    /// says otherwise, or `400 Bad Request` when it can't be read or isn't
-    /// valid for its content type.
+    /// [`LimitBody`](crate::http::middleware::LimitBody), 2 MB unless one says
+    /// otherwise, or a multipart form is over its
+    /// [`LimitUploads`](crate::http::middleware::LimitUploads), 16 MB, or a form has more fields
+    /// or files than the `server` section allows, or `400 Bad Request` when it
+    /// can't be read or isn't valid for its content type.
     pub async fn load_input(&mut self) -> Result<()> {
-        let limit = BodyLimit::of(&self.parts.extensions).max().unwrap_or(usize::MAX);
+        let limit = self.max_body().unwrap_or(usize::MAX);
 
-        if let Some((_, length)) = &self.loaded {
+        if let Some(loaded) = &self.loaded {
             // Global middleware may have read the body under a larger limit than the route's...
-            if *length > limit {
+            if loaded.length() > limit {
                 return Err(Error::msg(StatusCode::PAYLOAD_TOO_LARGE, "length limit exceeded"));
             }
             return Ok(());
         }
 
-        let body = std::mem::take(&mut self.body);
+        let body = std::mem::take(self.body.get_mut());
         let media_type = self.media_type().to_ascii_lowercase();
 
         // Multipart files go to disk; later readers reuse the parsed input and files instead of the body...
@@ -162,41 +193,23 @@ impl Request {
             let (body, files, length) = upload::read(body, &content_type, limit, server).await?;
             self.merge_body_input(body);
             self.files = files;
-            self.loaded = Some((Bytes::new(), length));
+            self.loaded = Some(Loaded::Multipart { length });
             return Ok(());
         }
 
         let bytes = axum::body::to_bytes(body, limit).await.map_err(|error| {
-            let too_large = std::iter::successors(Some(&error as &(dyn StdError + 'static)), |&error| error.source())
-                .any(|error| error.is::<LengthLimitError>());
-
-            if too_large {
+            if is_over_limit(&error) {
                 Error::msg(StatusCode::PAYLOAD_TOO_LARGE, error.to_string())
             } else {
                 Error::new(StatusCode::BAD_REQUEST, error)
             }
         })?;
 
-        let mut body = Map::new();
-
-        if (media_type == "application/json" || media_type.ends_with("+json")) && !bytes.is_empty() {
-            match serde_json::from_slice(&bytes) {
-                Ok(Value::Object(object)) => body = object,
-                Ok(_) => {}
-                Err(error) => {
-                    return Err(Error::msg(
-                        StatusCode::BAD_REQUEST,
-                        format!("Invalid JSON body: {error}"),
-                    ));
-                }
-            }
-        } else if media_type == "application/x-www-form-urlencoded" {
-            body = input::parse_form(&String::from_utf8_lossy(&bytes));
-        }
+        let max_fields = config_of(&self.parts.extensions).server.max_input_vars;
+        let body = body_input(&media_type, &bytes, max_fields)?;
 
         self.merge_body_input(body);
-
-        self.loaded = Some((bytes.clone(), bytes.len()));
+        self.loaded = Some(Loaded::Bytes(bytes));
         Ok(())
     }
 
@@ -285,12 +298,12 @@ impl Request {
     }
 
     /// The request method.
-    pub fn method(&self) -> &Method {
+    pub const fn method(&self) -> &Method {
         &self.parts.method
     }
 
     /// The request method, to change before routing, as method spoofing does.
-    pub(crate) fn method_mut(&mut self) -> &mut Method {
+    pub(crate) const fn method_mut(&mut self) -> &mut Method {
         &mut self.parts.method
     }
 
@@ -336,17 +349,18 @@ impl Request {
     }
 
     /// The URL with the given query parameters added, replacing any with
-    /// the same names: `full_url_with_query([("sort", "name")])`, for links
-    /// that change one parameter of the current page.
+    /// the same names: `full_url_with_query([("sort", "name")])`, or
+    /// `[("page", page + 1)]`, for links that change one parameter of the
+    /// current page.
     pub fn full_url_with_query<I, K, V>(&self, query: I) -> String
     where
         I: IntoIterator<Item = (K, V)>,
         K: Into<String>,
-        V: Into<String>,
+        V: fmt::Display,
     {
         let added: Vec<(String, String)> = query
             .into_iter()
-            .map(|(key, value)| (key.into(), value.into()))
+            .map(|(key, value)| (key.into(), value.to_string()))
             .collect();
         let mut pairs = self.query_pairs();
         pairs.retain(|(key, _)| !added.iter().any(|(name, _)| is_param(key, name)));
@@ -385,6 +399,23 @@ impl Request {
         wildcard_match(pattern.trim_matches('/'), self.path().trim_matches('/'))
     }
 
+    /// Whether the request's URL is [signed](crate::url::signed_route) by the
+    /// application, and hasn't expired.
+    pub fn has_valid_signature(&self) -> bool {
+        self.validate_signature(&[]).is_ok()
+    }
+
+    pub(crate) fn validate_signature(&self, ignore: &[String]) -> std::result::Result<(), InvalidSignature> {
+        signed::verify(
+            &config_of(&self.parts.extensions).app,
+            &self.root(),
+            self.path(),
+            self.uri().query(),
+            ignore,
+            crate::clock::system_now(),
+        )
+    }
+
     /// A request header.
     pub fn header(&self, name: impl header::AsHeaderName) -> Option<&str> {
         self.parts.headers.get(name).and_then(|value| value.to_str().ok())
@@ -400,18 +431,22 @@ impl Request {
     }
 
     /// All request headers.
-    pub fn headers(&self) -> &HeaderMap {
+    pub const fn headers(&self) -> &HeaderMap {
         &self.parts.headers
     }
 
     /// All request headers, to change them for the rest of the request.
-    pub fn headers_mut(&mut self) -> &mut HeaderMap {
+    pub const fn headers_mut(&mut self) -> &mut HeaderMap {
         &mut self.parts.headers
     }
 
-    /// The token of a `Bearer` `Authorization` header.
+    /// The token of a `Bearer` `Authorization` header, whatever the
+    /// scheme's case.
     pub fn bearer_token(&self) -> Option<&str> {
-        self.header(header::AUTHORIZATION)?.strip_prefix("Bearer ")
+        let (scheme, token) = self.header(header::AUTHORIZATION)?.split_once(' ')?;
+        let token = token.trim_start();
+
+        (scheme.eq_ignore_ascii_case("bearer") && !token.is_empty()).then_some(token)
     }
 
     /// The client's IP address: as reported by a [trusted proxy](crate::http::middleware::TrustProxies),
@@ -444,7 +479,7 @@ impl Request {
         Ok(encrypter.get()?)
     }
 
-    /// Whether this is an XMLHttpRequest (`X-Requested-With`).
+    /// Whether this is an `XMLHttpRequest` (`X-Requested-With`).
     pub fn ajax(&self) -> bool {
         self.header("x-requested-with") == Some("XMLHttpRequest")
     }
@@ -506,8 +541,8 @@ impl Request {
     }
 
     /// Which of the content types the client prefers, in the order its
-    /// `Accept` header gives, for responding in
-    /// the format a client asks for, such as Markdown for an agent.
+    /// `Accept` header gives, for responding in the format a client asks
+    /// for, such as Markdown for an agent.
     ///
     /// ```no_run
     /// # fn markdown() -> String { String::new() }
@@ -521,8 +556,10 @@ impl Request {
     /// # }
     /// ```
     ///
-    /// Types may be short names, such as `"json"`. It's `None` when the
-    /// client accepts none of them, or sent no `Accept` header.
+    /// Types may be short names, such as `"json"`. A client asking for a
+    /// more specific type of one, such as `application/vnd.api+json` for
+    /// `"json"`, prefers it. It's `None` when the client accepts none of
+    /// them, or sent no `Accept` header.
     pub fn prefers<'a>(&self, types: &[&'a str]) -> Option<&'a str> {
         self.acceptable_types().iter().find_map(|accept| {
             if accept == "*/*" || accept == "*" {
@@ -530,14 +567,18 @@ impl Request {
             }
             types
                 .iter()
-                .find(|kind| matches_type(accept, &full_type(kind)))
+                .find(|kind| {
+                    let kind = full_type(kind);
+                    matches_type(accept, &kind) || matches_type(&kind, accept)
+                })
                 .copied()
         })
     }
 
     /// Whether a JSON response is expected: the request is for a route in
     /// the `api` group, the client asked for JSON, or it made an
-    /// XMLHttpRequest without preferring HTML.
+    /// `XMLHttpRequest` preferring no type in particular, such as with
+    /// `Accept: */*`.
     pub fn expects_json(&self) -> bool {
         // API routes return JSON errors even without an Accept header...
         if self
@@ -547,7 +588,10 @@ impl Request {
             return true;
         }
 
-        let accepts_anything = self.header(header::ACCEPT).is_none_or(|accept| accept.contains("*/*"));
+        let accepts_anything = self
+            .acceptable_types()
+            .first()
+            .is_none_or(|preferred| preferred == "*/*" || preferred == "*");
         let is_inertia = self.header("x-inertia").is_some();
 
         self.wants_json() || (self.ajax() && !is_inertia && accepts_anything)
@@ -646,7 +690,7 @@ impl Request {
     }
 
     /// The request extensions.
-    pub fn extensions_mut(&mut self) -> &mut http::Extensions {
+    pub const fn extensions_mut(&mut self) -> &mut http::Extensions {
         &mut self.parts.extensions
     }
 
@@ -667,10 +711,11 @@ impl Request {
     /// Like input, it's read right away in a handler, and in a middleware
     /// once it calls [`Request::load_input`]; it's `None` until then. A
     /// multipart body's files go to disk rather than memory, so it has none.
-    pub fn content(&self) -> Option<&Bytes> {
-        let is_multipart = self.media_type().eq_ignore_ascii_case("multipart/form-data");
-
-        self.loaded.as_ref().map(|(bytes, _)| bytes).filter(|_| !is_multipart)
+    pub const fn content(&self) -> Option<&Bytes> {
+        match &self.loaded {
+            Some(Loaded::Bytes(bytes)) => Some(bytes),
+            Some(Loaded::Multipart { .. }) | None => None,
+        }
     }
 
     /// The body as JSON, deserialized into a type, whatever its shape: an
@@ -690,14 +735,17 @@ impl Request {
     /// Fails with a `400` when the body isn't JSON, and with a `422` naming
     /// the field when it doesn't fit the type, as [`parse`](Request::parse) does.
     pub fn json<T: DeserializeOwned>(&self) -> Result<T> {
-        let Some(bytes) = self.content() else {
-            return Err(match self.loaded {
-                Some(_) => Error::msg(StatusCode::BAD_REQUEST, "A multipart body isn't JSON"),
-                None => Error::msg(
+        let bytes = match &self.loaded {
+            Some(Loaded::Bytes(bytes)) => bytes,
+            Some(Loaded::Multipart { .. }) => {
+                return Err(Error::msg(StatusCode::BAD_REQUEST, "A multipart body isn't JSON"));
+            }
+            None => {
+                return Err(Error::msg(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "The body hasn't been read: call `load_input` first in a middleware",
-                ),
-            });
+                ));
+            }
         };
 
         // Malformed JSON is a bad request; a valid value that doesn't fit the type is a validation error...
@@ -735,7 +783,7 @@ impl Request {
     }
 
     /// All input: query string parameters, merged with the body's.
-    pub fn all(&self) -> &Map<String, Value> {
+    pub const fn all(&self) -> &Map<String, Value> {
         &self.input
     }
 
@@ -755,7 +803,7 @@ impl Request {
     /// # }
     /// ```
     pub fn old(&self, path: &str) -> Option<Value> {
-        old(self.extension::<Session>()?, path)
+        self.extension::<Session>()?.old(path)
     }
 
     /// An input value as a string.
@@ -816,23 +864,6 @@ impl Request {
             .filter(|(key, _)| !keys.contains(&key.as_str()))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect()
-    }
-
-    /// Whether the request's URL is [signed](crate::url::signed_route) by the
-    /// application, and hasn't expired.
-    pub fn has_valid_signature(&self) -> bool {
-        self.validate_signature(&[]).is_ok()
-    }
-
-    pub(crate) fn validate_signature(&self, ignore: &[String]) -> std::result::Result<(), InvalidSignature> {
-        signed::verify(
-            &config_of(&self.parts.extensions).app,
-            &self.root(),
-            self.path(),
-            self.uri().query(),
-            ignore,
-            crate::clock::system_now(),
-        )
     }
 
     /// A query string parameter, ignoring body input.
@@ -906,34 +937,34 @@ impl Request {
     ) -> impl std::future::Future<Output = Result<T, crate::validation::ValidationError>> + Send + '_ {
         use crate::validation::ValidationError;
 
-        // Borrow only normalized input: the request body itself is not Sync...
         let input = &self.input;
         async move {
             let rules = T::rules();
-            let mut validation = rules
-                .validate_input(input)
-                .await
-                .map_err(|error| ValidationError::Failed(error.into()))?;
+            let mut validation = rules.validate_input(input).await.map_err(ValidationError::Failed)?;
             let decoded = super::typed::deserialize_input_with::<T>(input, &|path, message| {
                 validation.decoding_message(path, message)
             });
+
             let mut errors = std::mem::take(&mut validation.errors);
             if let Err(invalid) = &decoded {
                 for (field, messages) in invalid.errors() {
                     let field = validation.submitted_path(field);
+                    let has_rule_errors = errors.errors().contains_key(&field);
+                    let has_stopped_parent = validation
+                        .stopped
+                        .iter()
+                        .any(|parent| field.strip_prefix(parent).is_some_and(|rest| rest.starts_with('.')));
+
                     // Failed requirements and bail suppress child decoding errors; other rules still collect them...
-                    if !errors.errors().contains_key(&field)
-                        && !validation
-                            .stopped
-                            .iter()
-                            .any(|parent| field.strip_prefix(parent).is_some_and(|rest| rest.starts_with('.')))
-                    {
-                        for message in messages {
-                            errors.add(&field, message);
-                        }
+                    if has_rule_errors || has_stopped_parent {
+                        continue;
+                    }
+                    for message in messages {
+                        errors.add(&field, message);
                     }
                 }
             }
+
             if errors.is_empty() {
                 // An unsuccessful decode always contributes at least one error...
                 decoded.map_err(ValidationError::Invalid)
@@ -969,6 +1000,34 @@ impl<S: Send + Sync> FromRequest<S> for Request {
     }
 }
 
+/// A body's input, by its media type: a JSON object's fields, or a form's.
+/// Other bodies, and JSON that isn't an object, have none.
+fn body_input(media_type: &str, bytes: &[u8], max_fields: usize) -> Result<Map<String, Value>> {
+    let is_json = media_type == "application/json" || media_type.ends_with("+json");
+
+    if is_json && !bytes.is_empty() {
+        return match serde_json::from_slice(bytes) {
+            Ok(Value::Object(object)) => Ok(object),
+            Ok(_) => Ok(Map::new()),
+            Err(error) => Err(Error::msg(
+                StatusCode::BAD_REQUEST,
+                format!("Invalid JSON body: {error}"),
+            )),
+        };
+    }
+    if media_type == "application/x-www-form-urlencoded" {
+        return input::parse_form_body(bytes, max_fields);
+    }
+
+    Ok(Map::new())
+}
+
+/// Whether reading a body failed because it's over its limit, perhaps
+/// beneath other errors.
+pub(crate) fn is_over_limit(error: &(dyn StdError + 'static)) -> bool {
+    std::iter::successors(Some(error), |&error| error.source()).any(<dyn StdError>::is::<LengthLimitError>)
+}
+
 /// Whether a query parameter's name is the given one, or one of its
 /// nested or list values: `page`, or `filters[status]` for `filters`.
 fn is_param(key: &str, name: &str) -> bool {
@@ -993,8 +1052,7 @@ fn matches_type(accept: &str, kind: &str) -> bool {
     let (accept_type, accept_subtype) = accept.split_once('/').unwrap_or((accept, ""));
     let (kind_type, kind_subtype) = kind.split_once('/').unwrap_or((kind, ""));
 
-    (accept_subtype == "*" && accept_type == kind_type)
-        || (accept_type == kind_type && kind_subtype.ends_with(&format!("+{accept_subtype}")))
+    accept_type == kind_type && (accept_subtype == "*" || kind_subtype.ends_with(&format!("+{accept_subtype}")))
 }
 
 /// A value as input: a JSON object, or nothing.
@@ -1019,7 +1077,7 @@ fn object(value: impl Serialize) -> Result<Map<String, Value>> {
 /// such as `example.com:@evil.com` would otherwise pass for `example.com` in
 /// [`TrustHosts`](crate::http::middleware::TrustHosts) while every URL built
 /// from it pointed at `evil.com`.
-pub(crate) fn root(headers: &HeaderMap, uri: &Uri) -> String {
+pub fn root(headers: &HeaderMap, uri: &Uri) -> String {
     let scheme = scheme(headers, uri);
     let host = forwarded(headers, "x-forwarded-host")
         .filter(|host| is_valid_host(host))
@@ -1031,7 +1089,7 @@ pub(crate) fn root(headers: &HeaderMap, uri: &Uri) -> String {
         })
         .or_else(|| {
             uri.authority()
-                .map(|authority| authority.as_str())
+                .map(http::uri::Authority::as_str)
                 .filter(|host| is_valid_host(host))
         })
         .unwrap_or("localhost");
@@ -1069,10 +1127,9 @@ fn is_valid_host(value: &str) -> bool {
             }
             None => return false,
         },
-        None => match value.rfind(':') {
-            Some(colon) => (Some(&value[..colon]), &value[colon..]),
-            None => (Some(value), ""),
-        },
+        None => value
+            .rfind(':')
+            .map_or((Some(value), ""), |colon| (Some(&value[..colon]), &value[colon..])),
     };
 
     let host_is_valid = host.is_none_or(|host| {
@@ -1111,12 +1168,6 @@ fn wildcard_match(pattern: &str, value: &str) -> bool {
     }
 
     rest.ends_with(last)
-}
-
-// Shared with the template helper, which reaches the session through context...
-pub(crate) fn old(session: &Session, path: &str) -> Option<Value> {
-    let input = session.get::<Map<String, Value>>("_old_input")?;
-    input::get(&input, path).cloned()
 }
 
 #[cfg(test)]
@@ -1254,7 +1305,13 @@ mod tests {
     async fn bodies_over_the_limit_are_too_large() {
         let request = http::Request::post("/")
             .header("content-type", "application/json")
-            .body(Body::from(vec![b' '; BodyLimit::DEFAULT.max().unwrap() + 1]))
+            .body(Body::from(vec![
+                b' ';
+                crate::http::middleware::LimitBody::DEFAULT
+                    .max()
+                    .unwrap()
+                    + 1
+            ]))
             .unwrap();
 
         let error = Request::from_request(request, &()).await.unwrap_err();

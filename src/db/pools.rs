@@ -1,4 +1,5 @@
 use std::any::Any;
+use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -7,24 +8,19 @@ use sqlx::Pool;
 use sqlx::pool::{PoolConnection, PoolOptions};
 use tokio::sync::OnceCell;
 
-use crate::config::database::Endpoint;
+use crate::config::database::{Endpoint, Source};
 use crate::{Error, Result};
 
 use super::routing::RoutingState;
 use super::{Backend, Entry};
 
 trait ManagedPools: Any + Send + Sync {
-    fn as_any(&self) -> &dyn Any;
     fn retire(&self);
     fn close(&self) -> BoxFuture<'_, ()>;
     fn drained(&self) -> bool;
 }
 
 impl<DB: Backend> ManagedPools for Vec<Pool<DB>> {
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-
     fn retire(&self) {
         for pool in self {
             let closing = pool.is_closed();
@@ -77,6 +73,14 @@ impl Lifecycle {
         Ok(())
     }
 
+    /// Stop tracking pools whose native clones now belong to the application alone.
+    fn forget(&self, pools: &Arc<dyn ManagedPools>) {
+        let mut resources = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        resources
+            .pools
+            .retain(|tracked| !std::ptr::addr_eq(Arc::as_ptr(tracked), Arc::as_ptr(pools)));
+    }
+
     fn is_closed(&self) -> bool {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).closed
     }
@@ -109,17 +113,17 @@ impl Pools {
         self.reader.retire();
     }
 
-    pub(super) async fn close<DB: Backend>(&self) {
+    /// Close the pools of a logical connection that no handle can reach anymore.
+    pub(super) fn release(&self, lifecycle: &Lifecycle) {
+        self.writer.release(lifecycle);
+        self.reader.release(lifecycle);
+    }
+
+    pub(super) async fn close(&self) {
         self.retire();
         for group in [&self.writer, &self.reader] {
-            if let Some(pools) = group
-                .pools
-                .get()
-                .and_then(|pools| pools.as_any().downcast_ref::<Vec<Pool<DB>>>())
-            {
-                for pool in pools {
-                    pool.close().await;
-                }
+            if let Some(pools) = group.pools.get() {
+                pools.close().await;
             }
         }
     }
@@ -130,6 +134,7 @@ pub(super) struct Group {
     pools: OnceCell<Arc<dyn ManagedPools>>,
     preferred: AtomicUsize,
     retired: AtomicBool,
+    shared: AtomicBool,
 }
 
 impl Default for Group {
@@ -140,6 +145,7 @@ impl Default for Group {
             pools: OnceCell::new(),
             preferred: AtomicUsize::new(0),
             retired: AtomicBool::new(false),
+            shared: AtomicBool::new(false),
         }
     }
 }
@@ -152,48 +158,7 @@ impl Group {
         let pools = self
             .pools
             .get_or_try_init(|| async {
-                let mut config = entry.config.clone();
-                if let Some(url) = endpoint.and_then(|endpoint| endpoint.url.as_ref()) {
-                    config.url = url.clone();
-                    config.native_options = None;
-                }
-                if !DB::accepts(&config.url) {
-                    return Err(Error::msg(
-                        500,
-                        format!("Database endpoint for `{}` does not use {}", entry.name, DB::NAME),
-                    ));
-                }
-                if config.max_connections == 0 {
-                    return Err(Error::msg(500, "Database max_connections must be greater than zero"));
-                }
-
-                let mut hosts: Vec<Option<&str>> = endpoint
-                    .filter(|endpoint| !endpoint.hosts.is_empty())
-                    .map(|endpoint| endpoint.hosts.iter().map(|host| Some(host.as_str())).collect())
-                    .unwrap_or_else(|| vec![None]);
-                for last in (1..hosts.len()).rev() {
-                    hosts.swap(last, random_index(last + 1)?);
-                }
-                let pools = hosts
-                    .into_iter()
-                    .map(|host| {
-                        let options = DB::options(&config, &entry.base_path, host)?;
-                        let statements = Arc::new(config.init_sql.clone());
-                        Ok(PoolOptions::<DB>::new()
-                            .max_connections(config.max_connections)
-                            .min_connections(0)
-                            .acquire_timeout(config.acquire_timeout)
-                            .idle_timeout(config.idle_timeout)
-                            .max_lifetime(config.max_lifetime)
-                            .after_connect(move |connection, _| {
-                                let statements = statements.clone();
-                                Box::pin(async move { DB::initialize(connection, &statements).await })
-                            })
-                            .connect_lazy_with(options))
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-
-                let pools = Arc::new(pools) as Arc<dyn ManagedPools>;
+                let pools = Arc::new(lazy_pools::<DB>(entry, endpoint)?) as Arc<dyn ManagedPools>;
                 entry.lifecycle.register(&pools)?;
                 Ok::<_, Error>(pools)
             })
@@ -205,8 +170,7 @@ impl Group {
             return Err(sqlx::Error::PoolClosed.into());
         }
 
-        pools
-            .as_any()
+        (&**pools as &dyn Any)
             .downcast_ref::<Vec<Pool<DB>>>()
             .ok_or_else(|| Error::msg(500, "Database pool backend mismatch"))
     }
@@ -233,6 +197,7 @@ impl Group {
         state: Option<&RoutingState>,
     ) -> Result<Pool<DB>> {
         let pools = self.pools::<DB>(entry, endpoint).await?;
+        self.shared.store(true, Ordering::Release);
         Ok(pools[self.preferred(state, pools.len())?].clone())
     }
 
@@ -272,6 +237,68 @@ impl Group {
             pools.retire();
         }
     }
+
+    fn release(&self, lifecycle: &Lifecycle) {
+        let Some(pools) = self.pools.get() else {
+            return;
+        };
+        if self.shared.load(Ordering::Acquire) {
+            // Closing would fail the application's native clones; they close when it drops the last one...
+            lifecycle.forget(pools);
+        } else {
+            pools.retire();
+        }
+    }
+}
+
+/// One lazy pool per endpoint host, in random order, with the connection's pool settings and initialization SQL.
+fn lazy_pools<DB: Backend>(entry: &Entry, endpoint: Option<&Endpoint>) -> Result<Vec<Pool<DB>>> {
+    let config = &entry.config;
+    let source = match endpoint.and_then(|endpoint| endpoint.url.as_ref()) {
+        Some(url) => Cow::Owned(Source::Url(url.clone())),
+        None => Cow::Borrowed(&config.source),
+    };
+    if !DB::accepts(&source) {
+        return Err(Error::msg(
+            500,
+            format!("Database endpoint for `{}` does not use {}", entry.name, DB::NAME),
+        ));
+    }
+    if config.max_connections == 0 {
+        return Err(Error::msg(500, "Database max_connections must be greater than zero"));
+    }
+
+    shuffled_hosts(endpoint)?
+        .into_iter()
+        .map(|host| {
+            let options = DB::options(&source, &entry.base_path, host)?;
+            let statements = Arc::new(config.init_sql.clone());
+            Ok(PoolOptions::<DB>::new()
+                .max_connections(config.max_connections)
+                .min_connections(0)
+                .acquire_timeout(config.acquire_timeout)
+                .idle_timeout(config.idle_timeout)
+                .max_lifetime(config.max_lifetime)
+                .after_connect(move |connection, _| {
+                    let statements = statements.clone();
+                    Box::pin(async move { DB::initialize(connection, &statements).await })
+                })
+                .connect_lazy_with(options))
+        })
+        .collect()
+}
+
+/// The endpoint's host overrides in random order, or the source's own host.
+fn shuffled_hosts(endpoint: Option<&Endpoint>) -> Result<Vec<Option<&str>>> {
+    let mut hosts: Vec<Option<&str>> = match endpoint {
+        Some(endpoint) if !endpoint.hosts.is_empty() => endpoint.hosts.iter().map(|host| Some(host.as_str())).collect(),
+        _ => vec![None],
+    };
+    for last in (1..hosts.len()).rev() {
+        hosts.swap(last, random_index(last + 1)?);
+    }
+
+    Ok(hosts)
 }
 
 fn random_index(count: usize) -> Result<usize> {

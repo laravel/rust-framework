@@ -27,6 +27,7 @@ pub struct ValidateSignature {
 
 impl ValidateSignature {
     /// Validate the whole URL.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }

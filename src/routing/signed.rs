@@ -11,6 +11,7 @@ use http::StatusCode;
 use sha2::Sha256;
 
 use super::handler::{HandlerId, RouteHandler};
+use super::table::Destination;
 use super::url::RouteParams;
 use crate::config::app::App;
 use crate::context::Context;
@@ -20,8 +21,8 @@ use crate::url::InvalidSignature;
 type HmacSha256 = Hmac<Sha256>;
 
 /// The query parameters signing adds, so routes can't use them for their own.
-pub(crate) const SIGNATURE: &str = "signature";
-pub(crate) const EXPIRES: &str = "expires";
+pub const SIGNATURE: &str = "signature";
+pub const EXPIRES: &str = "expires";
 
 /// The signed absolute URL of the route a handler handles. Changing any
 /// part of it, such as a parameter, invalidates the signature.
@@ -168,10 +169,9 @@ where
             .push((EXPIRES.to_owned(), unix_seconds(expires).to_string()));
     }
 
-    let super::table::Destination { root, path } =
-        context
-            .routes()
-            .destination(HandlerId::of(handler), params, context.root())?;
+    let Destination { root, path } = context
+        .routes()
+        .destination(HandlerId::of(handler), params, context.root())?;
     let (path, query) = path
         .split_once('?')
         .map_or((path.as_str(), None), |(path, query)| (path, Some(query)));
@@ -185,7 +185,9 @@ where
     let signature = hex::encode(mac(key, &payload(&root, path, query)).finalize().into_bytes());
 
     let query = query.map_or_else(String::new, |query| format!("{query}&"));
-    Ok(format!("{}{path}?{query}{SIGNATURE}={signature}", root))
+    let path = format!("{path}?{query}{SIGNATURE}={signature}");
+
+    Ok(Destination { root, path }.url())
 }
 
 /// Check a request's signature: its URL, as it arrived, against the
@@ -196,7 +198,7 @@ where
 /// names parameters that may be added or changed, such as `utm_source`,
 /// along with the application's `signed_url_ignore`;
 /// that list applies to `has_valid_signature()` too, not only the middleware.
-pub(crate) fn verify(
+pub fn verify(
     app: &App,
     root: &str,
     path: &str,
@@ -439,7 +441,7 @@ mod tests {
         };
 
         assert_eq!(signing_key(&retired), None);
-        assert_eq!(signing_key(&rotated), Some("base64:a-new-key".as_bytes()));
+        assert_eq!(signing_key(&rotated), Some(b"base64:a-new-key".as_slice()));
     }
 
     #[test]

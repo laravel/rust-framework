@@ -38,15 +38,14 @@ async fn dispatch(mut request: Request, routes: Arc<Vec<HostRoutes>>) -> Result<
     let mut generic = None;
     let mut selected = None;
     for routes in routes.iter() {
-        let params = match &routes.domain {
-            Some(domain) => match domain.captures(host) {
+        let params = if let Some(domain) = &routes.domain {
+            match domain.captures(host) {
                 Some(params) => params,
                 None => continue,
-            },
-            None => {
-                generic = Some(routes);
-                Vec::new()
             }
+        } else {
+            generic = Some(routes);
+            Vec::new()
         };
         if let Ok(matched) = routes.paths.at(request.uri().path()) {
             let methods = matched.value;
@@ -84,28 +83,39 @@ async fn dispatch(mut request: Request, routes: Arc<Vec<HostRoutes>>) -> Result<
             }
         }
     }
+
     if let Some((_, selected, params)) = selected {
         request.extensions_mut().insert(DomainParams(params));
         return selected.router.clone().oneshot(request).await;
     }
+
     if !allowed.is_empty() {
-        allowed.sort_by(|left, right| left.as_str().cmp(right.as_str()));
-        allowed.dedup();
-        let mut response = if request.method() == Method::OPTIONS {
-            StatusCode::OK.into_response()
-        } else {
-            crate::abort(405).into_response()
-        };
-        let allowed = allowed.iter().map(Method::as_str).collect::<Vec<_>>().join(", ");
-        response.headers_mut().insert(
-            header::ALLOW,
-            allowed.parse().expect("HTTP methods form a valid header"),
-        );
-        return Ok(response);
+        return Ok(method_not_allowed(request.method(), allowed));
     }
-    let (selected, params) = fallback
-        .map(|(_, selected, params)| (selected, params))
-        .unwrap_or_else(|| (generic.expect("a generic router is always compiled"), Vec::new()));
+
+    let (selected, params) = fallback.map_or_else(
+        || (generic.expect("a generic router is always compiled"), Vec::new()),
+        |(_, selected, params)| (selected, params),
+    );
     request.extensions_mut().insert(DomainParams(params));
     selected.router.clone().oneshot(request).await
+}
+
+/// A `405` with an `Allow` header listing the methods the path takes, or a
+/// `200` with it for an `OPTIONS` request.
+fn method_not_allowed(method: &Method, mut allowed: Vec<Method>) -> Response {
+    allowed.sort_by(|left, right| left.as_str().cmp(right.as_str()));
+    allowed.dedup();
+    let allowed = allowed.iter().map(Method::as_str).collect::<Vec<_>>().join(", ");
+
+    let mut response = if method == Method::OPTIONS {
+        StatusCode::OK.into_response()
+    } else {
+        crate::abort(405).into_response()
+    };
+    response.headers_mut().insert(
+        header::ALLOW,
+        allowed.parse().expect("HTTP methods form a valid header"),
+    );
+    response
 }

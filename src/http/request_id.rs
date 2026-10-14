@@ -9,7 +9,7 @@ use http::HeaderMap;
 use http::request::Parts;
 
 /// The header a request ID arrives in, and is returned in.
-pub(crate) const HEADER: &str = "x-request-id";
+pub const HEADER: &str = "x-request-id";
 
 /// The ID of a request. Every log line written while handling the request
 /// carries it, and the response returns it in `X-Request-Id`, so a user's
@@ -48,6 +48,7 @@ impl RequestId {
     }
 
     /// The ID.
+    #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }

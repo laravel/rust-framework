@@ -49,6 +49,7 @@ impl AnyTransaction<'_> {
     }
 
     /// Current physical nesting level, with one for a root transaction.
+    #[must_use]
     pub fn level(&self) -> usize {
         dispatch!(self, AnyTransaction, tx => tx.level())
     }

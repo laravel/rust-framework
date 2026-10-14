@@ -91,3 +91,30 @@ impl Deref for WithDir {
         &self.app
     }
 }
+
+/// Field errors from validating input directly, for asserting on them.
+pub trait Invalid {
+    /// The field errors, panicking on an operational failure.
+    fn invalid(&self) -> &laravel::validation::InvalidInput;
+}
+
+impl Invalid for laravel::validation::ValidationError {
+    fn invalid(&self) -> &laravel::validation::InvalidInput {
+        match self {
+            Self::Invalid(errors) => errors,
+            Self::Failed(error) => panic!("validation failed operationally: {error}"),
+        }
+    }
+}
+
+/// A cookie's value as the browser receives it: encrypted, unless the
+/// cookie is excepted.
+pub fn received_cookie(response: &laravel::testing::TestResponse, name: &str) -> Option<String> {
+    response
+        .headers()
+        .get_all(laravel::http::header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| cookie::Cookie::parse_encoded(value.to_str().ok()?).ok())
+        .find(|cookie| cookie.name() == name)
+        .map(|cookie| cookie.value().to_owned())
+}

@@ -3,14 +3,17 @@
 use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use jiff::ZonedArithmetic;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use super::events::{CacheFlushed, CacheHit, CacheMissed, KeyForgotten, KeyWritten};
 use super::lock::Lock;
 use super::store::ErasedStore;
+use crate::clock::exact_duration;
+use crate::context::Context;
 use crate::error::Result;
 
 /// One named cache store, with typed values: what [`laravel::cache::store`](super::store) returns.
@@ -18,6 +21,10 @@ use crate::error::Result;
 /// Values are encoded as JSON, so anything Serde can serialize can be cached, and reading
 /// it back as another type is an error rather than a miss. Every key is prefixed with the
 /// cache prefix. Repositories are cheap to clone and share their store.
+///
+/// Its operations panic outside the application, where they couldn't be announced as
+/// [events](super::events): take a repository into a task with
+/// [`laravel::task::spawn`](crate::task::spawn), not `tokio::spawn`.
 ///
 /// ```no_run
 /// # #[derive(serde::Serialize, serde::Deserialize)] struct Report;
@@ -37,20 +44,51 @@ pub struct Repository {
     name: Arc<str>,
     prefix: Arc<str>,
     store: Arc<dyn ErasedStore>,
+    /// Identifies the store for the memoized values of each context.
+    id: u64,
+    memoized: bool,
 }
 
 impl Repository {
-    pub(super) fn new(name: &str, prefix: Arc<str>, store: Arc<dyn ErasedStore>) -> Self {
+    pub(super) fn new(name: &str, prefix: Arc<str>, store: Arc<dyn ErasedStore>, id: u64) -> Self {
         Self {
             name: name.into(),
             prefix,
             store,
+            id,
+            memoized: false,
         }
     }
 
     /// The store's name, as configured.
+    #[must_use]
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// This store, remembering the values it reads for the rest of the current request,
+    /// command or [scope](crate::Application::scope), so reading a key again doesn't go back to
+    /// the store. Misses are remembered too.
+    ///
+    /// Writing a key, through any repository for the store, forgets what was remembered for it,
+    /// and flushing forgets everything. Remembered values aren't announced as
+    /// [cache events](super::events) again.
+    ///
+    /// ```no_run
+    /// # #[derive(serde::Deserialize)] struct Settings;
+    /// # async fn example() -> laravel::Result<()> {
+    /// let cache = laravel::cache::memo()?;
+    ///
+    /// let settings: Option<Settings> = cache.get("settings").await?; // Reads the store...
+    /// let settings: Option<Settings> = cache.get("settings").await?; // Doesn't...
+    /// # Ok(()) }
+    /// ```
+    #[must_use]
+    pub fn memo(&self) -> Self {
+        Self {
+            memoized: true,
+            ..self.clone()
+        }
     }
 
     /// The value of a key, or `None` when it's missing or expired.
@@ -59,7 +97,7 @@ impl Repository {
     ///
     /// Fails when the store can't be read, or when the value can't be read as a `T`.
     pub async fn get<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
-        let Some(value) = self.store.get(&self.key(key)).await? else {
+        let Some(value) = self.read(key).await? else {
             return Ok(None);
         };
 
@@ -72,7 +110,7 @@ impl Repository {
     ///
     /// Fails when the store can't be read.
     pub async fn has(&self, key: &str) -> Result<bool> {
-        Ok(self.store.get(&self.key(key)).await?.is_some())
+        Ok(self.read(key).await?.is_some())
     }
 
     /// The values of several keys, in the order of `keys`: `None` for each key that's missing
@@ -92,10 +130,9 @@ impl Repository {
         &self,
         keys: impl IntoIterator<Item = impl AsRef<str>>,
     ) -> Result<Vec<Option<T>>> {
-        let keys: Vec<String> = keys.into_iter().map(|key| self.key(key.as_ref())).collect();
+        let keys: Vec<String> = keys.into_iter().map(|key| key.as_ref().to_owned()).collect();
 
-        self.store
-            .many(&keys)
+        self.read_many(&keys, |_| true)
             .await?
             .into_iter()
             .map(|value| Ok(value.map(|value| serde_json::from_str(&value)).transpose()?))
@@ -129,15 +166,26 @@ impl Repository {
     ///
     /// Fails when the value can't be serialized, or the store can't be written.
     pub async fn put(&self, key: &str, value: impl Serialize, ttl: impl Into<ZonedArithmetic>) -> Result<()> {
+        let context = context();
         let ttl = exact_duration(ttl);
         if ttl.is_zero() {
             self.forget(key).await?;
             return Ok(());
         }
 
-        self.store
-            .put(&self.key(key), serde_json::to_string(&value)?, ttl)
-            .await
+        let value = serde_json::to_string(&value)?;
+        let announced = crate::event::observed::<KeyWritten>().then(|| value.clone());
+
+        let started = Instant::now();
+        let prefixed = self.key(key);
+        self.store.put(&prefixed, value, ttl).await?;
+        self.forget_memoized(&context, [prefixed.as_str()]);
+
+        if let Some(value) = announced {
+            self.written(key, value, ttl, started.elapsed()).await?;
+        }
+
+        Ok(())
     }
 
     /// Store several values for `ttl`. A zero TTL removes the keys instead. The database store
@@ -162,7 +210,7 @@ impl Repository {
         let ttl = exact_duration(ttl);
         let values = values
             .into_iter()
-            .map(|(key, value)| Ok((self.key(key.as_ref()), serde_json::to_string(&value)?)))
+            .map(|(key, value)| Ok((key.as_ref().to_owned(), serde_json::to_string(&value)?)))
             .collect::<Result<Vec<_>>>()?;
 
         self.put_encoded(values, ttl).await
@@ -176,14 +224,25 @@ impl Repository {
     ///
     /// Fails when the value can't be serialized, or the store can't be written.
     pub async fn add(&self, key: &str, value: impl Serialize, ttl: impl Into<ZonedArithmetic>) -> Result<bool> {
+        let context = context();
         let ttl = exact_duration(ttl);
         if ttl.is_zero() {
             return Ok(false);
         }
 
-        self.store
-            .add(&self.key(key), serde_json::to_string(&value)?, ttl)
-            .await
+        let value = serde_json::to_string(&value)?;
+        let announced = crate::event::observed::<KeyWritten>().then(|| value.clone());
+
+        let started = Instant::now();
+        let prefixed = self.key(key);
+        let added = self.store.add(&prefixed, value, ttl).await?;
+        self.forget_memoized(&context, [prefixed.as_str()]);
+
+        if let Some(value) = announced.filter(|_| added) {
+            self.written(key, value, ttl, started.elapsed()).await?;
+        }
+
+        Ok(added)
     }
 
     /// Add `by` to an integer value atomically, keeping its expiry, and return the result.
@@ -204,7 +263,12 @@ impl Repository {
     ///
     /// Fails when the store can't be written, when the value isn't an integer, or on overflow.
     pub async fn increment(&self, key: &str, by: i64) -> Result<Option<i64>> {
-        self.store.increment(&self.key(key), by).await
+        let context = context();
+        let prefixed = self.key(key);
+        let value = self.store.increment(&prefixed, by).await;
+        self.forget_memoized(&context, [prefixed.as_str()]);
+
+        value
     }
 
     /// Add `by` to an integer value atomically, keeping its expiry, or [add](Self::add) the key
@@ -224,12 +288,17 @@ impl Repository {
     ///
     /// Fails when the store can't be written, when the value isn't an integer, or on overflow.
     pub async fn increment_or_add(&self, key: &str, by: i64, ttl: impl Into<ZonedArithmetic>) -> Result<i64> {
+        let context = context();
         let ttl = exact_duration(ttl);
         if ttl.is_zero() {
             return Ok(self.increment(key, by).await?.unwrap_or(by));
         }
 
-        self.store.increment_or_add(&self.key(key), by, ttl).await
+        let prefixed = self.key(key);
+        let value = self.store.increment_or_add(&prefixed, by, ttl).await;
+        self.forget_memoized(&context, [prefixed.as_str()]);
+
+        value
     }
 
     /// Subtract `by` from an integer value atomically. See [`increment`](Self::increment).
@@ -254,7 +323,21 @@ impl Repository {
     ///
     /// Fails when the store can't be written.
     pub async fn forget(&self, key: &str) -> Result<bool> {
-        self.store.forget(&self.key(key)).await
+        let context = context();
+        let started = Instant::now();
+        let prefixed = self.key(key);
+        let removed = self.store.forget(&prefixed).await?;
+        self.forget_memoized(&context, [prefixed.as_str()]);
+
+        let duration = started.elapsed();
+        crate::event::dispatch_observed(|| KeyForgotten {
+            store: self.name.to_string(),
+            key: key.to_owned(),
+            duration,
+        })
+        .await?;
+
+        Ok(removed)
     }
 
     /// Give a value that hasn't expired a new lifetime, `ttl` from now, without rewriting it,
@@ -272,12 +355,17 @@ impl Repository {
     ///
     /// Fails when the store can't be read or written.
     pub async fn touch(&self, key: &str, ttl: impl Into<ZonedArithmetic>) -> Result<bool> {
+        let context = context();
         let ttl = exact_duration(ttl);
         if ttl.is_zero() {
             return self.forget(key).await;
         }
 
-        self.store.touch(&self.key(key), ttl).await
+        let prefixed = self.key(key);
+        let touched = self.store.touch(&prefixed, ttl).await;
+        self.forget_memoized(&context, [prefixed.as_str()]);
+
+        touched
     }
 
     /// The cached value of a key, or the callback's value, which is stored for `ttl`.
@@ -339,8 +427,7 @@ impl Repository {
     /// ```
     ///
     /// The callback may run after the request has finished, so it owns what it uses: clone
-    /// or move values into it. Outside the application, a stale value is refreshed before
-    /// it's returned. Background failures are reported rather than returned.
+    /// or move values into it. Background failures are reported rather than returned.
     ///
     /// # Errors
     ///
@@ -359,10 +446,12 @@ impl Repository {
         Fut: Future<Output = Result<T>> + Send + 'static,
     {
         let (fresh, stale) = (exact_duration(fresh), exact_duration(stale));
-        let keys = [self.key(key), self.key(&flexible_created_key(key))];
-        let mut found = self.store.many(&keys).await?.into_iter();
+        // The time it was computed is internal, so only the value's key is announced...
+        let keys = [key.to_owned(), flexible_created_key(key)];
+        let mut found = self.read_many(&keys, |read| read == key).await?.into_iter();
+        let (value, created) = (found.next().flatten(), found.next().flatten());
 
-        if let (Some(Some(value)), Some(Some(created))) = (found.next(), found.next()) {
+        if let (Some(value), Some(created)) = (value, created) {
             let value: T = serde_json::from_str(&value)?;
             let created: i64 = serde_json::from_str(&created)?;
             if milliseconds_now() < created.saturating_add(milliseconds(fresh)) {
@@ -397,7 +486,17 @@ impl Repository {
     ///
     /// Fails when the store can't be written.
     pub async fn flush(&self) -> Result<()> {
-        self.store.flush().await
+        let context = context();
+        let started = Instant::now();
+        self.store.flush().await?;
+        context.cache_memos().clear(self.id);
+
+        let duration = started.elapsed();
+        crate::event::dispatch_observed(|| CacheFlushed {
+            store: self.name.to_string(),
+            duration,
+        })
+        .await
     }
 
     /// A lock in this store, held for `ttl` once it's taken. Getting it does no I/O.
@@ -426,6 +525,7 @@ impl Repository {
     /// laravel::cache::restore_lock("processing", &owner)?.release().await?;
     /// # Ok(()) }
     /// ```
+    #[must_use]
     pub fn restore_lock(&self, name: &str, owner: &str) -> Lock {
         Lock::new(
             Arc::clone(&self.store),
@@ -440,27 +540,164 @@ impl Repository {
         format!("{}{key}", self.prefix)
     }
 
+    /// Read a key's value, announcing the hit or miss, or the value memoized in this context.
+    async fn read(&self, key: &str) -> Result<Option<String>> {
+        let prefixed = self.key(key);
+        let memos = self.memos(context());
+        if let Some(value) = memos
+            .as_ref()
+            .and_then(|context| context.cache_memos().get(self.id, &prefixed))
+        {
+            return Ok(value);
+        }
+
+        let started = Instant::now();
+        let value = self.store.get(&prefixed).await?;
+        self.retrieved(key, value.as_deref(), started.elapsed()).await?;
+
+        if let Some(context) = memos {
+            context.cache_memos().remember(self.id, prefixed, value.clone());
+        }
+
+        Ok(value)
+    }
+
+    /// Read several keys' values in one store operation, announcing the hits and misses of the
+    /// keys `announce` accepts. Values memoized in this context aren't read again.
+    async fn read_many(&self, keys: &[String], announce: impl Fn(&str) -> bool) -> Result<Vec<Option<String>>> {
+        let prefixed: Vec<String> = keys.iter().map(|key| self.key(key)).collect();
+        let memos = self.memos(context());
+        let mut values: Vec<Option<Option<String>>> = prefixed
+            .iter()
+            .map(|key| {
+                memos
+                    .as_ref()
+                    .and_then(|context| context.cache_memos().get(self.id, key))
+            })
+            .collect();
+
+        let missing: Vec<usize> = (0..keys.len()).filter(|&index| values[index].is_none()).collect();
+        if !missing.is_empty() {
+            let unread: Vec<String> = missing.iter().map(|&index| prefixed[index].clone()).collect();
+            let started = Instant::now();
+            let read = self.store.many(&unread).await?;
+            let duration = started.elapsed();
+
+            for (&index, value) in missing.iter().zip(read) {
+                if announce(&keys[index]) {
+                    self.retrieved(&keys[index], value.as_deref(), duration).await?;
+                }
+                if let Some(context) = &memos {
+                    context
+                        .cache_memos()
+                        .remember(self.id, prefixed[index].clone(), value.clone());
+                }
+                values[index] = Some(value);
+            }
+        }
+
+        Ok(values.into_iter().map(Option::flatten).collect())
+    }
+
+    /// The context, when this repository memoizes what it reads in it.
+    fn memos(&self, context: Context) -> Option<Context> {
+        self.memoized.then_some(context)
+    }
+
+    /// Forget memoized values of keys that changed, whichever repository changed them.
+    fn forget_memoized<'a>(&self, context: &Context, keys: impl IntoIterator<Item = &'a str>) {
+        context.cache_memos().forget(self.id, keys);
+    }
+
+    async fn retrieved(&self, key: &str, value: Option<&str>, duration: Duration) -> Result<()> {
+        match value {
+            Some(value) => {
+                crate::event::dispatch_observed(|| CacheHit {
+                    store: self.name.to_string(),
+                    key: key.to_owned(),
+                    value: value.to_owned(),
+                    duration,
+                })
+                .await
+            }
+            None => {
+                crate::event::dispatch_observed(|| CacheMissed {
+                    store: self.name.to_string(),
+                    key: key.to_owned(),
+                    duration,
+                })
+                .await
+            }
+        }
+    }
+
+    async fn written(&self, key: &str, value: String, ttl: Duration, duration: Duration) -> Result<()> {
+        crate::event::dispatch_observed(|| KeyWritten {
+            store: self.name.to_string(),
+            key: key.to_owned(),
+            value,
+            ttl,
+            duration,
+        })
+        .await
+    }
+
+    /// Store encoded values by their keys without the prefix, announcing each.
     async fn put_encoded(&self, values: Vec<(String, String)>, ttl: Duration) -> Result<()> {
+        let context = context();
         if ttl.is_zero() {
             for (key, _) in &values {
-                self.store.forget(key).await?;
+                self.forget(key).await?;
             }
             return Ok(());
         }
 
-        self.store.put_many(values, ttl).await
+        let announced = crate::event::observed::<KeyWritten>().then(|| values.clone());
+        let prefixed: Vec<(String, String)> = values.into_iter().map(|(key, value)| (self.key(&key), value)).collect();
+        let keys: Vec<String> = prefixed.iter().map(|(key, _)| key.clone()).collect();
+
+        let started = Instant::now();
+        self.store.put_many(prefixed, ttl).await?;
+        self.forget_memoized(&context, keys.iter().map(String::as_str));
+
+        let duration = started.elapsed();
+        for (key, value) in announced.into_iter().flatten() {
+            self.written(&key, value, ttl, duration).await?;
+        }
+
+        Ok(())
     }
 
+    /// Store a flexible value and when it was computed, announcing only the value.
     async fn put_flexible(&self, key: &str, value: String, stale: Duration) -> Result<()> {
+        let context = context();
+        let created_key = self.key(&flexible_created_key(key));
+        if stale.is_zero() {
+            self.store.forget(&created_key).await?;
+            self.forget_memoized(&context, [created_key.as_str()]);
+            self.forget(key).await?;
+            return Ok(());
+        }
+
+        let announced = crate::event::observed::<KeyWritten>().then(|| value.clone());
+        let value_key = self.key(key);
         let values = vec![
-            (self.key(key), value),
-            (self.key(&flexible_created_key(key)), milliseconds_now().to_string()),
+            (value_key.clone(), value),
+            (created_key.clone(), milliseconds_now().to_string()),
         ];
 
-        self.put_encoded(values, stale).await
+        let started = Instant::now();
+        self.store.put_many(values, stale).await?;
+        self.forget_memoized(&context, [value_key.as_str(), created_key.as_str()]);
+
+        if let Some(value) = announced {
+            self.written(key, value, stale, started.elapsed()).await?;
+        }
+
+        Ok(())
     }
 
-    /// Recompute a stale flexible value, in the background inside the application...
+    /// Recompute a stale flexible value in the background.
     async fn refresh_flexible<T, F, Fut>(&self, key: &str, created: i64, stale: Duration, callback: F) -> Result<()>
     where
         T: Serialize + DeserializeOwned + Send + 'static,
@@ -477,7 +714,11 @@ impl Repository {
 
             lock.get(|| async {
                 // Another process may have refreshed the value since it was read...
-                if repository.get::<i64>(&flexible_created_key(&key)).await? != Some(created) {
+                let current = repository
+                    .store
+                    .get(&repository.key(&flexible_created_key(&key)))
+                    .await?;
+                if current.and_then(|current| current.parse::<i64>().ok()) != Some(created) {
                     return Ok(());
                 }
 
@@ -489,10 +730,6 @@ impl Repository {
             Ok(())
         };
 
-        if crate::context::Context::current().is_none() {
-            return refresh.await;
-        }
-
         // Once the server is shutting down, the stale value is still served without a refresh...
         let _ = crate::task::background(refresh);
 
@@ -500,15 +737,10 @@ impl Repository {
     }
 }
 
-/// A lifetime as an exact duration from now, on the application's clock. Calendar units count
-/// in UTC; a negative lifetime is zero, and one too long to represent is the longest duration.
-pub(crate) fn exact_duration(lifetime: impl Into<ZonedArithmetic>) -> Duration {
-    let now = crate::now();
-    let Ok(later) = now.checked_add(lifetime) else {
-        return Duration::MAX;
-    };
-
-    Duration::try_from(later.timestamp().duration_since(now.timestamp())).unwrap_or(Duration::ZERO)
+/// The context an operation runs in, checked before it touches the store.
+#[track_caller]
+pub(super) fn context() -> Context {
+    Context::expect("laravel::cache")
 }
 
 /// The key holding when a flexible value was computed, in milliseconds since the Unix epoch.

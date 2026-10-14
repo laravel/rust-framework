@@ -1,4 +1,4 @@
-//! Named, lazy SQLx connections with scoped read/write routing.
+//! Named, lazy `SQLx` connections with scoped read/write routing.
 //!
 //! ```no_run
 //! # #[cfg(feature = "database-sqlite")]
@@ -28,6 +28,12 @@ mod neutral;
 mod pools;
 mod query;
 pub(crate) mod routing;
+#[cfg(any(
+    feature = "database-sqlite",
+    feature = "database-postgres",
+    feature = "database-mysql"
+))]
+pub(crate) mod template;
 mod transaction;
 
 use std::collections::BTreeMap;
@@ -183,7 +189,7 @@ pub use laravel_omega_macros::Json;
 pub use laravel_omega_macros::query;
 #[doc(hidden)]
 pub use serde::Serialize as __Serialize;
-/// SQLx, re-exported so applications use the framework's driver and value types.
+/// `SQLx`, re-exported so applications use the framework's driver and value types.
 pub use sqlx;
 /// Explicit JSON binding and decoding, including arbitrary serializable structs.
 /// `Json(None::<i64>)` represents JSON null; `None::<Json<i64>>` represents SQL NULL.
@@ -239,6 +245,14 @@ impl Entry {
     }
 }
 
+impl Drop for Entry {
+    fn drop(&mut self) {
+        // Handles, queries and transactions hold the entry, so nothing in flight still needs these pools...
+        let pools = self.pools.get_mut().unwrap_or_else(PoisonError::into_inner);
+        pools.release(&self.lifecycle);
+    }
+}
+
 struct Registry {
     default: String,
     connections: BTreeMap<String, Arc<Entry>>,
@@ -246,6 +260,7 @@ struct Registry {
 
 /// Application-owned connection definitions. Registration and lookup never open a database.
 pub struct DatabaseManager {
+    id: u64,
     base_path: PathBuf,
     registry: Mutex<Registry>,
     diagnostics: Arc<Diagnostics>,
@@ -255,7 +270,10 @@ pub struct DatabaseManager {
 impl DatabaseManager {
     /// Build a manager from configuration, without parsing URLs or constructing pools.
     pub fn new(config: &DatabaseConfig, base_path: impl Into<PathBuf>) -> Self {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
         let manager = Self {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             base_path: base_path.into(),
             diagnostics: Arc::default(),
             lifecycle: Arc::default(),
@@ -272,6 +290,7 @@ impl DatabaseManager {
     }
 
     /// Add or replace a definition. Existing handles retain their original identity and configuration.
+    /// A replaced definition's pools close once no handle, query or transaction still uses them.
     /// This is safe in provider boot hooks, `booted` callbacks, and during requests.
     pub fn add_connection(&self, name: impl Into<String>, config: ConnectionConfig) {
         let name = name.into();
@@ -305,7 +324,7 @@ impl DatabaseManager {
     /// # }
     /// ```
     pub fn default_connection(&self) -> String {
-        defaults::name(&self.diagnostics).unwrap_or_else(|| {
+        defaults::name(self.id).unwrap_or_else(|| {
             self.registry
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -389,13 +408,13 @@ impl DatabaseManager {
     /// # Ok(()) }
     /// ```
     pub async fn using_connection<F: Future>(&self, name: impl Into<String>, future: F) -> F::Output {
-        defaults::using(Arc::clone(&self.diagnostics), name.into(), future).await
+        defaults::using(self.id, name.into(), future).await
     }
 
     /// Get the default connection without opening it.
     ///
     /// # Errors
-    /// Fails when the default name is undefined or its URL uses another backend.
+    /// Fails when the default name is undefined or its source uses another backend.
     pub fn connection_for<DB: Backend>(&self) -> Result<Connection<DB>> {
         Connection::new(self.default_entry()?)
     }
@@ -403,13 +422,13 @@ impl DatabaseManager {
     /// Get a named logical connection without opening it. Clones share lazy reader and writer pools.
     ///
     /// # Errors
-    /// Fails when the name is undefined or its URL uses another backend.
+    /// Fails when the name is undefined or its source uses another backend.
     pub fn named_for<DB: Backend>(&self, name: &str) -> Result<Connection<DB>> {
         Connection::new(self.entry(name)?)
     }
 
     fn default_entry(&self) -> Result<Arc<Entry>> {
-        let scoped = defaults::name(&self.diagnostics);
+        let scoped = defaults::name(self.id);
         let (name, entry) = {
             let registry = self.registry.lock().unwrap_or_else(PoisonError::into_inner);
             let name = scoped.as_deref().unwrap_or(&registry.default);
@@ -432,9 +451,11 @@ impl DatabaseManager {
     }
 
     /// Create an unregistered connection. Keep the handle to reuse its pools; lookup and creation do no I/O.
+    /// Dropping the last handle closes its pools, except a native pool taken from it, which closes with its
+    /// last clone.
     ///
     /// # Errors
-    /// Fails when the URL uses another backend.
+    /// Fails when the source uses another backend.
     pub fn connect_for<DB: Backend>(&self, config: ConnectionConfig) -> Result<Connection<DB>> {
         Connection::new(Entry::new(
             "on-demand".into(),
@@ -463,7 +484,8 @@ impl DatabaseManager {
     }
 
     /// Forget the logical identity, retaining its definition for future lookups.
-    /// Existing handles and transactions remain valid; unknown names are ignored.
+    /// Existing handles and transactions remain valid, and the old identity's pools close once they are
+    /// released. Call `disconnect` first to retire them immediately. Unknown names are ignored.
     pub fn purge(&self, name: &str) {
         let old = {
             let mut registry = self.registry.lock().unwrap_or_else(PoisonError::into_inner);
@@ -481,7 +503,8 @@ impl DatabaseManager {
         drop(old);
     }
 
-    /// Remove a definition from future lookups. Existing handles and transactions remain valid.
+    /// Remove a definition from future lookups. Existing handles and transactions remain valid,
+    /// and its pools close once they are released.
     pub fn remove_connection(&self, name: &str) {
         let old = self
             .registry
@@ -495,7 +518,8 @@ impl DatabaseManager {
     /// Permanently close this manager's initialized pools and wait for checked-out connections.
     /// Closure begins immediately, even if the returned future is dropped. Existing transactions may
     /// finish, but no handle can acquire or reopen a pool afterward. Unused definitions stay unopened.
-    /// Includes ad-hoc connections, removed definitions, native pool clones and retired generations.
+    /// Includes pools that handles can still reach, their native clones, and retired generations. A native
+    /// pool that outlived every handle to its connection belongs to the application and is not closed.
     /// Do not await while retaining a lease yourself; custom runtimes should bound the wait.
     ///
     /// ```no_run
@@ -528,10 +552,11 @@ impl fmt::Debug for DatabaseManager {
 /// Resolve the application's database manager from its context.
 ///
 /// # Panics
-/// Panics outside an application context or when the manager has not been registered.
+/// Panics outside an application context, or when the manager has not been registered.
 #[track_caller]
+#[must_use]
 pub fn manager() -> Inject<DatabaseManager> {
-    crate::resolve()
+    crate::container::built("laravel::db::manager()")
 }
 
 /// Resolve the effective default driver-neutral connection, without opening it.
@@ -539,7 +564,7 @@ pub fn manager() -> Inject<DatabaseManager> {
 /// # Errors
 /// Fails for missing definitions or unsupported/disabled drivers.
 /// # Panics
-/// Panics outside application context.
+/// Panics outside an application context.
 #[cfg(any(
     feature = "database-sqlite",
     feature = "database-postgres",
@@ -555,7 +580,7 @@ pub fn connection() -> Result<AnyConnection> {
 /// # Errors
 /// Fails for missing definitions or unsupported/disabled drivers.
 /// # Panics
-/// Panics outside application context.
+/// Panics outside an application context.
 #[cfg(any(
     feature = "database-sqlite",
     feature = "database-postgres",
@@ -592,7 +617,7 @@ pub fn named_for<DB: Backend>(name: &str) -> Result<Connection<DB>> {
 /// See [`DatabaseManager::using_connection`] for inheritance and restoration behavior.
 ///
 /// # Panics
-/// Panics outside an application context or when the manager is not registered.
+/// Panics outside an application context, or when the manager isn't registered.
 ///
 /// ```no_run
 /// # async fn example() {

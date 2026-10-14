@@ -12,7 +12,7 @@ use super::{Engine, ViewFinder, ViewSource};
 use crate::config::Config;
 
 /// Framework view defaults, installed before package and application hooks.
-pub(crate) struct ViewServiceProvider;
+pub struct ViewServiceProvider;
 
 impl crate::foundation::ServiceProvider for ViewServiceProvider {
     fn register(&self, app: &mut crate::container::Registrar) {
@@ -95,8 +95,8 @@ impl ViewConfig {
     }
 
     /// Share a value with every view the application renders, under the
-    /// given name. A view's own data takes its
-    /// place when they have the same name.
+    /// given name. A view's own data takes its place when they have the
+    /// same name.
     ///
     /// To share data with the views of one request, such as the signed-in
     /// user, call [`view::share`](super::share) from a middleware instead.
@@ -115,7 +115,7 @@ impl ViewConfig {
         self
     }
 
-    /// Configure the built-in MiniJinja engine, such as to add filters and
+    /// Configure the built-in `MiniJinja` engine, such as to add filters and
     /// functions of your own. Each call adds to the engine, whichever
     /// extensions it's registered for, so a package's provider and the
     /// application each configure it without replacing the other's; the
@@ -176,7 +176,7 @@ impl fmt::Debug for ViewConfig {
 }
 
 /// An application's views, as configured.
-pub(crate) struct Views {
+pub struct Views {
     engines: Vec<(String, Arc<dyn Engine>)>,
     pub(super) finder: Arc<ViewFinder>,
     pub(super) shared: Arc<Map<String, Value>>,

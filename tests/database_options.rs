@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use laravel::config::database::{ConnectionConfig, Database, Endpoint};
 use laravel::db::sqlx::{self, Row, Sqlite, sqlite::SqliteConnectOptions};
-use laravel::db::{Backend, DatabaseManager};
+use laravel::db::{Backend, DatabaseManager, Driver};
 
 fn manager() -> DatabaseManager {
     DatabaseManager::new(&Database::default(), "/tmp")
@@ -55,11 +55,25 @@ async fn endpoint_url_replaces_native_options_but_keeps_initialization() -> lara
 
 #[test]
 fn native_paths_are_relative_to_base_and_hosts_are_rejected() -> laravel::Result<()> {
-    let mut config = ConnectionConfig::sqlite(SqliteConnectOptions::new().filename("app.sqlite"));
-    config.url = "sqlite:this-invalid-url-is-not-parsed?mode=invalid".into();
-    let options = Sqlite::options(&config, Path::new("/application"), None)?;
+    let config = ConnectionConfig::sqlite(SqliteConnectOptions::new().filename("app.sqlite"));
+    let options = Sqlite::options(&config.source, Path::new("/application"), None)?;
     assert_eq!(options.get_filename(), Path::new("/application/app.sqlite"));
-    assert!(Sqlite::options(&config, Path::new("/application"), Some("host")).is_err());
+    assert!(Sqlite::options(&config.source, Path::new("/application"), Some("host")).is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn typed_options_select_their_driver() -> laravel::Result<()> {
+    let manager = manager();
+    let connection = manager.connect(ConnectionConfig::sqlite(SqliteConnectOptions::new().in_memory(true)))?;
+    assert_eq!(connection.driver(), Driver::Sqlite);
+    assert_eq!(connection.query("SELECT 1").scalar::<i64>().await?, Some(1));
+    #[cfg(feature = "database-postgres")]
+    assert!(
+        manager
+            .connect_for::<Sqlite>(ConnectionConfig::postgres(Default::default()))
+            .is_err()
+    );
     Ok(())
 }
 
@@ -94,12 +108,12 @@ fn postgres_native_options_inherit_everything_except_host() -> laravel::Result<(
             .password("secret")
             .database("app"),
     );
-    let options = sqlx::Postgres::options(&config, Path::new("/"), Some("replica"))?;
+    let options = sqlx::Postgres::options(&config.source, Path::new("/"), Some("replica"))?;
     assert_eq!(options.get_host(), "replica");
     assert_eq!(options.get_port(), 5433);
     assert_eq!(options.get_username(), "user");
     assert_eq!(options.get_database(), Some("app"));
-    assert!(Sqlite::options(&config, Path::new("/"), None).is_err());
+    assert!(Sqlite::options(&config.source, Path::new("/"), None).is_err());
     assert!(!format!("{config:?}").contains("secret"));
     Ok(())
 }
@@ -116,12 +130,34 @@ fn mysql_native_options_inherit_everything_except_host() -> laravel::Result<()> 
             .password("secret")
             .database("app"),
     );
-    let options = sqlx::MySql::options(&config, Path::new("/"), Some("replica"))?;
+    let options = sqlx::MySql::options(&config.source, Path::new("/"), Some("replica"))?;
     assert_eq!(options.get_host(), "replica");
     assert_eq!(options.get_port(), 3307);
     assert_eq!(options.get_username(), "user");
     assert_eq!(options.get_database(), Some("app"));
-    assert!(Sqlite::options(&config, Path::new("/"), None).is_err());
+    assert!(Sqlite::options(&config.source, Path::new("/"), None).is_err());
     assert!(!format!("{config:?}").contains("secret"));
     Ok(())
+}
+
+#[cfg(feature = "database-mysql")]
+#[tokio::test]
+async fn every_sqlx_url_scheme_selects_its_driver() -> laravel::Result<()> {
+    use laravel::Application;
+    use laravel::config::Env;
+    use laravel::db::{self, sqlx::MySql};
+
+    let app = Application::configure()
+        .with_env(Env::from_iter([
+            ("DB_CONNECTION", "primary"),
+            ("DATABASE_URL", "mariadb://app:secret@127.0.0.1:1/app"),
+        ]))
+        .create();
+
+    app.scope(async {
+        assert_eq!(db::connection()?.driver(), Driver::MySql);
+        assert_eq!(db::connection_for::<MySql>()?.pool().await?.size(), 0);
+        Ok(())
+    })
+    .await
 }

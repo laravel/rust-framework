@@ -1,18 +1,18 @@
 //! Server-sent events: a response that pushes events to the browser over one
 //! long-lived connection, for its `EventSource` API.
 
-use crate::http::response_headers::PendingHeaders;
 use std::convert::Infallible;
 use std::time::Duration;
 
 use axum::response::sse::{self, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
 use futures_util::stream::{BoxStream, Stream, StreamExt};
 use http::HeaderValue;
 
+use super::response_headers::PendingHeaders;
 use crate::context::Context;
 use crate::error::Error;
 use crate::view::{Html, View};
-use axum::response::{IntoResponse, Response};
 
 /// A stream of server-sent events, as a response.
 ///
@@ -29,9 +29,9 @@ use axum::response::{IntoResponse, Response};
 /// }
 /// ```
 ///
-/// Data sent without a name is an `update` event, and
-/// the stream ends with an `update` event of `</stream>`, which the
-/// `@laravel/stream` hooks listen for:
+/// Data sent without a name is an `update` event, and the stream ends with
+/// an `update` event of `</stream>`, which the `@laravel/stream` hooks
+/// listen for:
 ///
 /// ```no_run
 /// use laravel::http::Json;
@@ -47,6 +47,7 @@ use axum::response::{IntoResponse, Response};
 /// Views are rendered as their events are sent. One that fails to render is
 /// reported, like any failure, and skipped: by then the response has begun,
 /// so it can't become an error page.
+///
 /// A comment is sent every 15 seconds on a quiet stream, so proxies don't
 /// close it, and the stream ends when the server begins to stop, so it
 /// doesn't hold up a deploy. It ends without its end event then, so browsers
@@ -89,7 +90,7 @@ impl EventStream {
 
     /// Send a comment this often on a quiet stream, so proxies don't close
     /// it: every 15 seconds by default.
-    pub fn keep_alive(mut self, every: Duration) -> Self {
+    pub const fn keep_alive(mut self, every: Duration) -> Self {
         self.keep_alive = every;
         self
     }

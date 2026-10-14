@@ -28,8 +28,8 @@ pub struct Server {
     /// The body limit caps their size, but not how many there are, and each
     /// is a temporary file. A request with more is a `413`.
     pub max_file_uploads: usize,
-    /// How many fields, other than files, one multipart form may send.
-    /// A request with more is a `413`.
+    /// How many fields, other than files, one form may send, as a
+    /// URL-encoded or multipart body. A request with more is a `413`.
     pub max_input_vars: usize,
 }
 

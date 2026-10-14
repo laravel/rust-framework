@@ -4,14 +4,16 @@ use laravel::http::Json;
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
 use laravel::time::{Timestamp, civil::Date};
-use laravel::validation::{InvalidInput, Rule, Rules, Valid, Validate};
+use laravel::validation::{Rule, Rules, Valid, Validate};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+use crate::support::Invalid;
 
 async fn errors(rules: Rules, input: Value) -> Value {
     match rules.validate(input.as_object().unwrap()).await {
         Ok(()) => json!({}),
-        Err(error) => serde_json::to_value(error.downcast_ref::<InvalidInput>().unwrap().errors()).unwrap(),
+        Err(error) => serde_json::to_value(error.invalid().errors()).unwrap(),
     }
 }
 
@@ -123,7 +125,7 @@ async fn nested_references_and_each_rules_keep_their_scopes() {
 }
 
 #[tokio::test]
-async fn timezone_uses_the_bundled_database_and_accepts_aliases() {
+async fn timezone_uses_the_iana_database_and_accepts_aliases() {
     for (value, valid) in [
         (json!("UTC"), true),
         (json!("America/Chicago"), true),

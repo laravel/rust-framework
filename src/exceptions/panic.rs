@@ -3,6 +3,7 @@
 
 use std::any::Any;
 use std::cell::RefCell;
+use std::fmt;
 use std::sync::Once;
 
 use http::StatusCode;
@@ -17,13 +18,13 @@ thread_local! {
 }
 
 struct Panicked {
-    location: String,
+    location: PanicLocation,
     message: Option<String>,
 }
 
 /// Remember where panics happen, keeping whatever the process already does
 /// with them, such as printing them.
-pub(crate) fn capture_locations() {
+pub fn capture_locations() {
     static INSTALLED: Once = Once::new();
 
     INSTALLED.call_once(|| {
@@ -32,7 +33,11 @@ pub(crate) fn capture_locations() {
         std::panic::set_hook(Box::new(move |info| {
             if let Some(location) = info.location() {
                 let panicked = Panicked {
-                    location: location.to_string(),
+                    location: PanicLocation {
+                        file: location.file().to_owned(),
+                        line: location.line(),
+                        column: location.column(),
+                    },
                     message: info.payload_as_str().map(str::to_owned),
                 };
                 LATEST.with(|latest| *latest.borrow_mut() = Some(panicked));
@@ -44,7 +49,7 @@ pub(crate) fn capture_locations() {
 
 /// The error a caught panic becomes: a `500` whose message says where it
 /// happened.
-pub(crate) fn into_error(panic: &(dyn Any + Send)) -> Error {
+pub fn into_error(panic: &(dyn Any + Send)) -> Error {
     let message = panic
         .downcast_ref::<String>()
         .map(String::as_str)
@@ -56,13 +61,53 @@ pub(crate) fn into_error(panic: &(dyn Any + Send)) -> Error {
         .filter(|latest| latest.message.as_deref() == message)
         .map(|latest| latest.location);
 
-    let message = message.unwrap_or("the handler panicked");
-    let message = match location {
-        Some(location) => format!("Panic at {location}: {message}"),
-        None => format!("Panic: {message}"),
+    let panic = Panic {
+        message: message.unwrap_or("it panicked").to_owned(),
+        location,
     };
 
-    Error::msg(StatusCode::INTERNAL_SERVER_ERROR, message).without_location()
+    Error::new(StatusCode::INTERNAL_SERVER_ERROR, panic).without_location()
+}
+
+/// A caught panic: its message, and where it happened, when the panic hook
+/// saw it.
+#[derive(Debug)]
+pub struct Panic {
+    message: String,
+    location: Option<PanicLocation>,
+}
+
+impl Panic {
+    /// Where the panic happened.
+    pub(crate) const fn location(&self) -> Option<&PanicLocation> {
+        self.location.as_ref()
+    }
+}
+
+impl fmt::Display for Panic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.location {
+            Some(location) => write!(f, "Panic at {location}: {}", self.message),
+            None => write!(f, "Panic: {}", self.message),
+        }
+    }
+}
+
+impl std::error::Error for Panic {}
+
+/// Where a panic happened: a source file, as the compiler recorded it, and
+/// the line and column in it.
+#[derive(Debug)]
+pub struct PanicLocation {
+    pub(crate) file: String,
+    pub(crate) line: u32,
+    column: u32,
+}
+
+impl fmt::Display for PanicLocation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}:{}", self.file, self.line, self.column)
+    }
 }
 
 #[cfg(test)]

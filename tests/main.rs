@@ -7,9 +7,13 @@
 mod support;
 
 mod base_path;
+mod boot;
 mod cache;
 #[cfg(feature = "database-sqlite")]
 mod cache_database;
+mod cache_events;
+mod cache_extensions;
+mod cache_failover;
 mod cache_headers;
 mod concurrency;
 mod config;
@@ -36,25 +40,33 @@ mod database_queries;
 mod defaults;
 mod errors;
 mod event_fakes;
+#[cfg(feature = "database-sqlite")]
+mod event_transactions;
 mod events;
 mod files;
 mod headers;
 mod http;
+mod http_client;
+mod http_client_uploads;
 mod inertia;
 mod logging;
 #[cfg(all(feature = "database-sqlite", feature = "database-postgres"))]
 #[path = "fixtures/postgres_proxy.rs"]
 mod postgres_proxy;
+mod processes;
 mod requests;
 mod root_views;
 mod routing;
 mod schedule;
 mod server;
+#[cfg(feature = "database-sqlite")]
+mod session_database;
 mod signed;
 mod sse;
 mod streamed;
 mod streaming;
 mod tasks;
+mod testing;
 mod time;
 mod uploads;
 mod validation;

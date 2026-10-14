@@ -166,6 +166,9 @@ fn downloads_app(directory: std::path::PathBuf) -> Application {
                 route.get("/report", || async {
                     laravel::http::Download::new("report", "plain").content_type("text/markdown")
                 });
+                route.get("/mistyped", || async {
+                    laravel::http::Download::new("report", "plain").content_type("text/markdown\n")
+                });
                 let stored = directory.join("upload-without-extension");
                 route.get("/stored", move || {
                     let stored = stored.clone();
@@ -217,6 +220,14 @@ async fn files_may_say_their_content_type() {
         .await
         .assert_ok()
         .assert_header("content-type", "image/png");
+}
+
+#[tokio::test]
+async fn content_types_that_arent_headers_fail_the_response() {
+    downloads_app(TempDir::new("mistyped").to_path_buf())
+        .get("/api/mistyped")
+        .await
+        .assert_status(500);
 }
 
 #[tokio::test]

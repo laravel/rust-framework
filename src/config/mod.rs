@@ -71,6 +71,7 @@ pub use self::unknown_value::UnknownValue;
 /// Panics outside of the application: while it's being configured,
 /// providers read it as `app.config()`.
 #[track_caller]
+#[must_use]
 pub fn config() -> std::sync::Arc<Config> {
     std::sync::Arc::clone(crate::context::Context::expect("laravel::config()").config())
 }
@@ -139,7 +140,7 @@ impl Config {
     ///
     /// pub fn configure(config: &mut Config, env: &Env) {
     ///     config.set(Services {
-    ///         stripe_key: env.get("STRIPE_KEY").unwrap_or_default(),
+    ///         stripe_key: env.require("STRIPE_KEY"),
     ///         mailgun_domain: env.get("MAILGUN_DOMAIN"),
     ///     });
     /// }
@@ -151,6 +152,7 @@ impl Config {
     }
 
     /// A section of the application's own, or `None` when it wasn't set.
+    #[must_use]
     pub fn get<T: Send + Sync + 'static>(&self) -> Option<&T> {
         self.sections.get()
     }
@@ -169,6 +171,7 @@ impl Config {
     ///
     /// Panics when the section wasn't [set](Config::set).
     #[track_caller]
+    #[must_use]
     pub fn section<T: Send + Sync + 'static>(&self) -> &T {
         let Some(section) = self.get() else {
             panic!("{}", section::missing::<T>())
@@ -261,7 +264,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "isn't set: add it in your config files with `config.set(..)`")]
     fn reading_a_missing_section_panics() {
-        Config::default().section::<Services>();
+        let _ = Config::default().section::<Services>();
     }
 
     #[test]

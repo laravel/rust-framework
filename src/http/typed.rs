@@ -13,7 +13,7 @@
 //! don't fit their type are caught before the type sees them, so they need
 //! no second reading: a placeholder is read instead.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fmt;
 
 use indexmap::IndexMap;
@@ -26,18 +26,24 @@ use crate::validation::{InvalidInput, messages::Message};
 /// though the type's own fields bound them anyway.
 const MAX_READINGS: usize = 256;
 
+/// The most values read, over every reading. Each reading reads the input
+/// again, so a large input missing many fields would otherwise be read
+/// hundreds of times; past this, the fields found so far are reported. An
+/// input of up to 1,024 values is never cut short.
+const MAX_VALUES_READ: usize = MAX_READINGS * 1024;
+
 /// Read all input into a type.
-pub(crate) fn deserialize_input<T: DeserializeOwned>(input: &Map<String, Value>) -> Result<T, InvalidInput> {
+pub fn deserialize_input<T: DeserializeOwned>(input: &Map<String, Value>) -> Result<T, InvalidInput> {
     read(Slot::Object(input), &[], &default_message)
 }
 
 /// Read a value, at the given path in the input (`[]` for a body that's all
 /// one value), into a type.
-pub(crate) fn deserialize<T: DeserializeOwned>(value: &Value, path: &[String]) -> Result<T, InvalidInput> {
+pub fn deserialize<T: DeserializeOwned>(value: &Value, path: &[String]) -> Result<T, InvalidInput> {
     read(Slot::Value(value), path, &default_message)
 }
 
-pub(crate) fn deserialize_input_with<T: DeserializeOwned>(
+pub fn deserialize_input_with<T: DeserializeOwned>(
     input: &Map<String, Value>,
     format: &dyn Fn(&[String], &Message) -> String,
 ) -> Result<T, InvalidInput> {
@@ -54,12 +60,14 @@ fn read<T: DeserializeOwned>(
     format: &dyn Fn(&[String], &Message) -> String,
 ) -> Result<T, InvalidInput> {
     let mut failed: IndexMap<Vec<String>, Failed> = IndexMap::new();
+    let values_read = Cell::new(0);
 
     loop {
         let state = State {
             errors: RefCell::new(InvalidInput::new()),
             failed: &failed,
             format,
+            values_read: &values_read,
         };
         let input = Input {
             slot,
@@ -81,7 +89,8 @@ fn read<T: DeserializeOwned>(
         let under_skipped = failed
             .iter()
             .any(|(failed, entry)| entry.skip && path.starts_with(failed));
-        let can_read_again = !path.is_empty() && !under_skipped && failed.len() < MAX_READINGS;
+        let can_read_again =
+            !path.is_empty() && !under_skipped && failed.len() < MAX_READINGS && values_read.get() < MAX_VALUES_READ;
 
         match failed.get_mut(&path) {
             None if can_read_again => {
@@ -109,12 +118,14 @@ struct Failed {
     skip: bool,
 }
 
-/// What a reading shares: the errors it finds, and the fields an earlier
-/// reading couldn't carry on from, with their messages.
+/// What a reading shares: the errors it finds, the fields an earlier
+/// reading couldn't carry on from, with their messages, and how many values
+/// every reading so far has read.
 struct State<'f> {
     errors: RefCell<InvalidInput>,
     failed: &'f IndexMap<Vec<String>, Failed>,
     format: &'f dyn Fn(&[String], &Message) -> String,
+    values_read: &'f Cell<usize>,
 }
 
 impl State<'_> {
@@ -153,8 +164,10 @@ struct Input<'a, 's> {
     state: &'s State<'s>,
 }
 
-impl<'a, 's> Input<'a, 's> {
+impl<'a> Input<'a, '_> {
     fn child(&self, segment: impl Into<String>, slot: Slot<'a>) -> Self {
+        self.state.values_read.set(self.state.values_read.get() + 1);
+
         let mut path = self.path.clone();
         path.push(segment.into());
         Input {
@@ -517,7 +530,7 @@ struct Items<'p, 'a, 's, I> {
 }
 
 impl<'p, 'a, 's, I> Items<'p, 'a, 's, I> {
-    fn new(parent: &'p Input<'a, 's>, items: I) -> Self {
+    const fn new(parent: &'p Input<'a, 's>, items: I) -> Self {
         Self { parent, items }
     }
 }
@@ -556,7 +569,7 @@ struct Placeholders<'p, 'a, 's> {
 }
 
 impl<'p, 'a, 's> Placeholders<'p, 'a, 's> {
-    fn new(parent: &'p Input<'a, 's>, len: usize) -> Self {
+    const fn new(parent: &'p Input<'a, 's>, len: usize) -> Self {
         Self { parent, index: 0, len }
     }
 }
@@ -748,31 +761,29 @@ impl<'a> de::VariantAccess<'a> for Content<'a, '_> {
     }
 
     fn newtype_variant_seed<T: DeserializeSeed<'a>>(self, seed: T) -> Result<T::Value, Failure> {
-        match self.0 {
-            Some(content) => seed.deserialize(content),
-            None => Err(Failure::new(Kind::Invalid)),
-        }
+        self.0
+            .map_or_else(|| Err(Failure::new(Kind::Invalid)), |content| seed.deserialize(content))
     }
 
     fn tuple_variant<V: Visitor<'a>>(self, len: usize, visitor: V) -> Result<V::Value, Failure> {
-        match self.0 {
-            Some(content) => de::Deserializer::deserialize_tuple(content, len, visitor),
-            None => Err(Failure::new(Kind::Invalid)),
-        }
+        self.0.map_or_else(
+            || Err(Failure::new(Kind::Invalid)),
+            |content| de::Deserializer::deserialize_tuple(content, len, visitor),
+        )
     }
 
     fn struct_variant<V: Visitor<'a>>(self, fields: &'static [&'static str], visitor: V) -> Result<V::Value, Failure> {
-        match self.0 {
-            Some(content) => de::Deserializer::deserialize_struct(content, "", fields, visitor),
-            None => Err(Failure::new(Kind::Invalid)),
-        }
+        self.0.map_or_else(
+            || Err(Failure::new(Kind::Invalid)),
+            |content| de::Deserializer::deserialize_struct(content, "", fields, visitor),
+        )
     }
 }
 
 /// Why a type couldn't be read from a field, as the type's `Deserialize`
 /// says it: the field it was reading, once known, and what went wrong.
 #[derive(Debug)]
-pub(crate) struct Failure {
+pub struct Failure {
     path: Option<Vec<String>>,
     kind: Kind,
 }
@@ -791,7 +802,7 @@ enum Kind {
 }
 
 impl Failure {
-    fn new(kind: Kind) -> Self {
+    const fn new(kind: Kind) -> Self {
         Self { path: None, kind }
     }
 
@@ -1011,6 +1022,26 @@ mod tests {
                 ("admin", "The admin field is prohibited."),
             ]
         );
+    }
+
+    #[test]
+    fn reading_large_input_again_is_bounded() {
+        #[derive(Debug, Deserialize)]
+        #[expect(dead_code, reason = "only deserialized")]
+        struct Line {
+            sku: String,
+            quantity: u32,
+        }
+
+        // A long list whose last lines miss fields, each of which would cost another full reading...
+        let lines = (0..10_000).map(|_| json!({ "sku": "A", "quantity": 1 }));
+        let lines: Vec<Value> = lines.chain((0..10).map(|_| json!({}))).collect();
+
+        let invalid = deserialize::<Vec<Line>>(&Value::Array(lines), &[]).unwrap_err();
+
+        let errors = errors(&invalid);
+        assert_eq!(errors[0], ("10000.sku", "The 10000.sku field is required."));
+        assert!(errors.len() < 20, "only some missing fields are read again: {errors:?}");
     }
 
     #[test]

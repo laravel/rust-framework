@@ -80,11 +80,8 @@ where
     BeginFuture: Future<Output = Result<Tx>>,
     F: for<'tx> FnMut(&'tx mut Tx) -> BoxFuture<'tx, Result<T>>,
 {
-    if attempts == 0 || (attempts > 1 && callbacks::current().is_some()) {
-        return Err(Error::msg(
-            500,
-            "Transaction attempts must be positive; only outermost transactions may retry",
-        ));
+    if attempts == 0 {
+        return Err(Error::msg(500, "Transaction attempts must be positive"));
     }
     for attempt in 1..=attempts {
         let mut transaction = begin().await?;
@@ -97,7 +94,7 @@ where
             }
         };
         match result {
-            Err(error) if attempt < attempts && retryable(&error) => continue,
+            Err(error) if attempt < attempts && retryable(&error) => {}
             result => return result,
         }
     }
@@ -135,7 +132,7 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
         parent: Option<Arc<Frame>>,
         invalidated: Arc<Invalidation>,
     ) -> Result<Self> {
-        let callbacks = Callbacks::new(parent)?;
+        let callbacks = Callbacks::new(connection.entry.id, parent)?;
         let mut inner = Physical {
             lease,
             open: false,
@@ -143,11 +140,13 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
             failed: Arc::new(AtomicBool::new(false)),
         };
         inner.ensure_valid()?;
+
         // An interrupted begin leaves server state uncertain, including the parent of a savepoint...
         inner.invalidated.uncertain();
         DB::TransactionManager::begin(&mut inner, None).await?;
         inner.open = true;
         inner.invalidated.clear();
+
         let active = ActiveTransaction::new(connection.entry.routing());
         Ok(Self {
             connection,
@@ -271,6 +270,7 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
             }
             return Err(error);
         }
+
         // Interrupted lifecycle commands leave the entire physical transaction's state uncertain...
         self.inner.invalidated.uncertain();
         if let Err(error) = DB::TransactionManager::commit(&mut self.inner).await {
@@ -285,6 +285,7 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
             }
             return Err(error);
         }
+
         self.inner.invalidated.clear();
         self.inner.open = false;
         drop(self.inner);
@@ -308,6 +309,7 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
             DB::TransactionManager::rollback(&mut self.inner).await?;
             self.inner.invalidated.clear();
         }
+
         self.inner.open = false;
         drop(self.inner);
         drop(self.active);
@@ -348,20 +350,24 @@ struct Physical<'c, DB: Backend> {
 
 impl<DB: Backend> Physical<'_, DB> {
     fn ensure_valid(&self) -> Result<()> {
-        if self.invalidated.is_set() {
-            return Err(Error::msg(
-                500,
-                "This physical transaction is no longer usable; discard it before continuing",
-            ));
-        }
-        if self.failed.load(Ordering::Acquire) {
-            return Err(Error::msg(
-                500,
-                "This transaction scope failed; roll it back before continuing",
-            ));
-        }
-        Ok(())
+        ensure_usable(&self.invalidated, &self.failed)
     }
+}
+
+pub(super) fn ensure_usable(invalidated: &Invalidation, failed: &AtomicBool) -> Result<()> {
+    if invalidated.is_set() {
+        return Err(Error::msg(
+            500,
+            "This physical transaction is no longer usable; discard it before continuing",
+        ));
+    }
+    if failed.load(Ordering::Acquire) {
+        return Err(Error::msg(
+            500,
+            "This transaction scope failed; roll it back before continuing",
+        ));
+    }
+    Ok(())
 }
 
 impl<DB: Backend> Deref for Physical<'_, DB> {

@@ -1,18 +1,16 @@
 //! The `database` driver: values in a table, through the application's database connections.
 
 use std::collections::HashMap;
-use std::fmt::Write;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, UNIX_EPOCH};
 
 use super::store::{Store, add_to_integer};
 use crate::config::cache::DatabaseStore as DatabaseStoreConfig;
-use crate::db::sqlx::AssertSqlSafe;
 use crate::db::{AnyConnection, AnyQuery, DatabaseManager, Driver};
 use crate::error::{Error, Result};
 
-/// Keeps values in a table with `key`, `value` and nullable `expiration` columns, and locks
+/// Keeps values in a table with `key`, `value` and `expiration` columns, and locks
 /// in a table with `key`, `owner` and `expiration` columns.
 ///
 /// Connections are looked up for each operation, so scoped default connections and
@@ -30,7 +28,7 @@ pub(super) struct DatabaseStore {
     /// When this process next checks whether a prune is due, in seconds on the application's clock.
     next_prune_check: AtomicI64,
     /// The store itself, for the background prune task to own.
-    this: Weak<DatabaseStore>,
+    this: Weak<Self>,
 }
 
 /// How many expired rows one prune statement deletes, keeping each statement short.
@@ -44,7 +42,7 @@ impl DatabaseStore {
     /// into SQL rather than bound.
     pub(super) fn new(database: Arc<DatabaseManager>, config: &DatabaseStoreConfig) -> Result<Arc<Self>> {
         for table in [&config.table, &config.lock_table] {
-            if !is_identifier_path(table) {
+            if !crate::db::template::is_identifier_path(table) {
                 return Err(Error::msg(
                     500,
                     format!(
@@ -67,41 +65,32 @@ impl DatabaseStore {
     }
 
     fn connection(&self) -> Result<AnyConnection> {
-        match &self.connection {
-            Some(name) => self.database.named(name),
-            None => self.database.connection(),
-        }
+        self.connection
+            .as_ref()
+            .map_or_else(|| self.database.connection(), |name| self.database.named(name))
     }
 
     fn lock_connection(&self) -> Result<AnyConnection> {
-        match &self.lock_connection {
-            Some(name) => self.database.named(name),
-            None => self.connection(),
-        }
+        self.lock_connection
+            .as_ref()
+            .map_or_else(|| self.connection(), |name| self.database.named(name))
     }
 
     /// Prepare SQL written with `{table}` and `{locks}` tables, `{key}`, `{value}`, `{owner}` and
     /// `{expiration}` columns, and `?` placeholders.
     fn query(&self, connection: &AnyConnection, template: &str) -> AnyQuery<'static> {
-        let driver = connection.driver();
-        let quote = |identifier: &str| match driver {
-            Driver::MySql => format!("`{identifier}`"),
-            _ => format!("\"{identifier}\""),
-        };
-        let quote_table = |table: &str| table.split('.').map(quote).collect::<Vec<_>>().join(".");
-
-        let mut sql = template
-            .replace("{table}", &quote_table(&self.table))
-            .replace("{locks}", &quote_table(&self.lock_table))
-            .replace("{key}", &quote("key"))
-            .replace("{value}", &quote("value"))
-            .replace("{owner}", &quote("owner"))
-            .replace("{expiration}", &quote("expiration"));
-        if driver == Driver::Postgres {
-            sql = numbered_placeholders(&sql);
-        }
-
-        connection.query(AssertSqlSafe(sql))
+        crate::db::template::prepare(
+            connection,
+            template,
+            &[
+                ("table", &self.table),
+                ("locks", &self.lock_table),
+                ("key", "key"),
+                ("value", "value"),
+                ("owner", "owner"),
+                ("expiration", "expiration"),
+            ],
+        )
     }
 
     /// Start a background prune when this process's interval has passed. Called after writes.
@@ -370,12 +359,11 @@ impl Store for DatabaseStore {
         let mut unique: Vec<(String, String)> = Vec::with_capacity(values.len());
         let mut positions = HashMap::new();
         for (key, value) in values {
-            match positions.get(&key) {
-                Some(&position) => unique[position] = (key, value),
-                None => {
-                    positions.insert(key.clone(), unique.len());
-                    unique.push((key, value));
-                }
+            if let Some(&position) = positions.get(&key) {
+                unique[position] = (key, value);
+            } else {
+                positions.insert(key.clone(), unique.len());
+                unique.push((key, value));
             }
         }
         if unique.is_empty() {
@@ -515,56 +503,9 @@ fn expiration(ttl: Duration) -> i64 {
     now().saturating_add(i64::try_from(seconds).unwrap_or(i64::MAX))
 }
 
-/// Whether a table name is safe to quote into SQL: identifiers, optionally schema-qualified.
-fn is_identifier_path(table: &str) -> bool {
-    let is_identifier = |part: &str| {
-        part.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-            && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-    };
-
-    table.split('.').count() <= 2 && table.split('.').all(is_identifier)
-}
-
-/// Rewrite `?` placeholders as PostgreSQL's `$1`, `$2`, ...
-fn numbered_placeholders(sql: &str) -> String {
-    let mut numbered = String::with_capacity(sql.len() + 8);
-    let mut count = 0;
-    for c in sql.chars() {
-        if c == '?' {
-            count += 1;
-            let _ = write!(numbered, "${count}");
-        } else {
-            numbered.push(c);
-        }
-    }
-
-    numbered
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn tables_are_identifiers_optionally_qualified_by_a_schema() {
-        assert!(is_identifier_path("cache"));
-        assert!(is_identifier_path("_cache_2"));
-        assert!(is_identifier_path("app.cache"));
-        assert!(!is_identifier_path(""));
-        assert!(!is_identifier_path("2cache"));
-        assert!(!is_identifier_path("cache entries"));
-        assert!(!is_identifier_path("a.b.c"));
-        assert!(!is_identifier_path("cache\"; DROP TABLE users; --"));
-        assert!(!is_identifier_path("app."));
-    }
-
-    #[test]
-    fn postgres_placeholders_are_numbered() {
-        assert_eq!(
-            numbered_placeholders("WHERE key = ? AND expiration <= ?"),
-            "WHERE key = $1 AND expiration <= $2"
-        );
-    }
 
     #[test]
     fn partial_seconds_round_up() {

@@ -1,10 +1,12 @@
 //! Reading the application's configuration from the environment.
 
+use laravel::config::Config;
 use laravel::config::Env;
+use laravel::crypt::{Cipher, Encrypter};
 use laravel::foundation::{ApplicationBuilder, StartupError};
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
-use laravel::{Application, Config};
+use laravel::{Application, Request};
 
 struct Billing {
     currency: String,
@@ -86,6 +88,70 @@ fn invalid_variables_stop_the_application_listing_every_one() {
     assert!(message.starts_with("The environment is invalid:"), "{message}");
     assert!(message.contains("`APP_DEBUG` is set to `maybe`"), "{message}");
     assert!(message.contains("`SESSION_LIFETIME` is set to `forever`"), "{message}");
+}
+
+#[test]
+fn missing_required_variables_stop_the_application_with_the_invalid_ones() {
+    let error = Application::configure()
+        .with_env(Env::from_iter([("APP_DEBUG", "maybe")]))
+        .with_config(|config, env| {
+            config.set(Billing {
+                currency: env.require("BILLING_CURRENCY"),
+            });
+        })
+        .try_create()
+        .expect_err("creating the application should fail");
+
+    let message = error.to_string();
+    assert!(message.contains("`APP_DEBUG` is set to `maybe`"), "{message}");
+    assert!(
+        message.contains("`BILLING_CURRENCY` is required, but isn't set"),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn quotes_a_container_passes_along_are_removed() {
+    let key = Encrypter::generate_key(Cipher::Aes256Cbc);
+    let app = Application::configure()
+        .with_env(Env::from_iter([
+            ("APP_NAME", "\"My App\"".to_owned()),
+            ("APP_URL", "\"https://example.com\"".to_owned()),
+            ("APP_KEY", format!("\"{key}\"")),
+        ]))
+        .with_routing(|routing, _| {
+            routing.web(|route: &mut Router| {
+                route.get("/remember", |request: Request| async move {
+                    request.session()?.put("name", "Taylor");
+                    Ok::<_, laravel::Error>(())
+                });
+            });
+        })
+        .create();
+
+    assert_eq!(app.config().app.name, "My App");
+    assert_eq!(app.config().app.url, "https://example.com");
+    assert!(app.encrypter().is_ok());
+
+    let response = app.get("/remember").await;
+    response.assert_ok();
+    let session = response
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|cookie| cookie.to_str().ok())
+        .find(|cookie| cookie.starts_with("my_app_session="))
+        .expect("the session cookie is set");
+    assert!(session.contains("; Secure"), "{session}");
+}
+
+#[test]
+fn invalid_keys_dont_stop_the_application() {
+    let app = billing(Env::from_iter([("APP_KEY", "base64:not-a-key")]))
+        .try_create()
+        .expect("key:generate can repair the key");
+
+    assert!(app.encrypter().is_err());
 }
 
 #[test]

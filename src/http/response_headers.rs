@@ -1,12 +1,12 @@
 //! Cookies and headers sent with a response: `with_cookie`, `without_cookie`,
-//! `with_header` and `with_headers`, on every response type of Laravel Omega's, and through
-//! [`ResponseExt`] on the rest.
+//! `with_header` and `with_headers`, on every response type of Laravel
+//! Omega's, and through [`ResponseExt`] on the rest.
 
 use std::fmt;
 use std::sync::Arc;
 
 use axum::response::IntoResponse;
-use http::{HeaderMap, HeaderName, HeaderValue};
+use http::{HeaderMap, HeaderName, HeaderValue, header};
 
 use super::{HttpResponse, Response};
 use crate::error::Error;
@@ -17,7 +17,7 @@ use crate::error::Error;
 ///
 /// Panics when the name or value isn't a valid header.
 #[track_caller]
-pub(crate) fn header<K, V>(name: K, value: V) -> (HeaderName, HeaderValue)
+pub fn header<K, V>(name: K, value: V) -> (HeaderName, HeaderValue)
 where
     K: TryInto<HeaderName>,
     K::Error: fmt::Debug,
@@ -31,7 +31,7 @@ where
 }
 
 /// Send `headers` in `target`, replacing any of the same names it has.
-pub(crate) fn apply(target: &mut HeaderMap, headers: &HeaderMap) {
+pub fn apply(target: &mut HeaderMap, headers: &HeaderMap) {
     for name in headers.keys() {
         target.remove(name);
     }
@@ -44,18 +44,29 @@ pub(crate) fn apply(target: &mut HeaderMap, headers: &HeaderMap) {
 /// the first that couldn't be sent, which fails the response, as data a
 /// view can't serialize does.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct PendingHeaders {
+pub struct PendingHeaders {
     map: HeaderMap,
     failure: Option<Arc<str>>,
 }
 
 impl PendingHeaders {
-    pub(crate) fn map(&self) -> &HeaderMap {
+    pub(crate) const fn map(&self) -> &HeaderMap {
         &self.map
     }
 
-    pub(crate) fn map_mut(&mut self) -> &mut HeaderMap {
+    pub(crate) const fn map_mut(&mut self) -> &mut HeaderMap {
         &mut self.map
+    }
+
+    /// Send a `Content-Type` with the response, replacing its own, or fail
+    /// the response when it isn't a valid header.
+    pub(crate) fn content_type(&mut self, content_type: &str) {
+        match HeaderValue::from_str(content_type) {
+            Ok(value) => {
+                self.map.insert(header::CONTENT_TYPE, value);
+            }
+            Err(_) => self.fail(format!("The content type `{content_type}` isn't a valid header")),
+        }
     }
 
     /// Fail the response, unless it failed already.
@@ -82,7 +93,7 @@ impl PendingHeaders {
 
 /// A response type's headers, written by the methods [`header_methods`]
 /// gives it.
-pub(crate) trait HeaderTarget {
+pub trait HeaderTarget {
     /// The headers to send.
     fn header_map(&mut self) -> &mut HeaderMap;
 
@@ -107,10 +118,9 @@ macro_rules! pending_headers {
 
 pub(crate) use pending_headers;
 
-/// Cookie and header methods for a response
-/// type that is a [`HeaderTarget`], so every one of Laravel Omega's has the
-/// same methods, which return the type itself and so chain with its own in
-/// any order.
+/// Cookie and header methods for a response type that is a
+/// [`HeaderTarget`], so every one of Laravel Omega's has the same methods,
+/// which return the type itself and so chain with its own in any order.
 macro_rules! header_methods {
     () => {
         /// Send a cookie with this response. A `(name, value)` pair uses
@@ -146,8 +156,7 @@ macro_rules! header_methods {
         }
 
         /// Send a header with the response, replacing any of the same name,
-        /// including one the response would
-        /// otherwise have:
+        /// including one the response would otherwise have:
         ///
         /// ```
         /// use laravel::view::{View, view};
@@ -198,11 +207,10 @@ macro_rules! header_methods {
 
 pub(crate) use header_methods;
 
-/// Cookie and header methods for responses
-/// that aren't Laravel Omega's, such as `Json`, strings and tuples: each
-/// makes the response a [`Response`], which has the rest of the methods.
-/// Laravel Omega's own responses have these methods themselves, returning
-/// their own type.
+/// Cookie and header methods for responses that aren't Laravel Omega's,
+/// such as `Json`, strings and tuples: each makes the response a
+/// [`Response`], which has the rest of the methods. Laravel Omega's own
+/// responses have these methods themselves, returning their own type.
 ///
 /// ```
 /// use laravel::http::{Json, ResponseExt};

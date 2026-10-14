@@ -7,6 +7,7 @@ use std::str::FromStr;
 
 use super::Env;
 use crate::crypt::Cipher;
+use crate::str::Str;
 
 /// The application: its name, environment, URL and encryption key.
 ///
@@ -145,6 +146,7 @@ pub enum Environment {
 
 impl Environment {
     /// The environment's name, as `APP_ENV` spells it.
+    #[must_use]
     pub fn as_str(&self) -> &str {
         match self {
             Self::Local => "local",
@@ -156,11 +158,13 @@ impl Environment {
     }
 
     /// Whether this is the local environment.
+    #[must_use]
     pub fn is_local(&self) -> bool {
         *self == Self::Local
     }
 
     /// Whether this is production.
+    #[must_use]
     pub fn is_production(&self) -> bool {
         *self == Self::Production
     }
@@ -187,6 +191,15 @@ impl fmt::Display for Environment {
     }
 }
 
+/// The app's name as a slug with underscores, for the names of its cookies
+/// and keys: `My App!` is `my_app`.
+pub(super) fn slug(name: &str) -> String {
+    // Cookie names are ASCII, so other letters are left out...
+    let ascii: String = name.chars().filter(char::is_ascii).collect();
+
+    ascii.slug_with("_")
+}
+
 /// A comma-separated list: `a, b,c` is `["a", "b", "c"]`.
 fn comma_separated(value: &str) -> Vec<String> {
     value
@@ -209,6 +222,7 @@ impl fmt::Debug for App {
             .field("cipher", &self.cipher)
             .field("signed_url_ignore", &self.signed_url_ignore)
             .field("base_path", &self.base_path)
+            .field("laravel_cloud", &self.laravel_cloud)
             .finish()
     }
 }

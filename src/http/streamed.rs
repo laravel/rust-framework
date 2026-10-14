@@ -1,18 +1,20 @@
 //! Streaming text and JSON responses.
 
-use crate::http::response_headers::PendingHeaders;
 use std::fmt;
+use std::panic::AssertUnwindSafe;
 
 use axum::body::{Body, Bytes};
 use axum::response::{IntoResponse, Response};
-use futures_util::{Stream, StreamExt, stream};
+use futures_util::{FutureExt, Stream, StreamExt, stream};
 use http::{HeaderValue, header};
 use serde::Serialize;
 use tokio::sync::mpsc;
 use tracing::Instrument;
 
+use super::response_headers::PendingHeaders;
 use crate::context::Context;
 use crate::error::{Error, Result};
+use crate::exceptions::panic;
 
 /// A response sent as it's made, chunk by chunk, such as an AI model's
 /// answer as it arrives. Compatible with the `useStream` hooks in
@@ -38,7 +40,6 @@ use crate::error::{Error, Result};
 #[must_use = "a streamed response does nothing unless it's returned"]
 pub struct Streamed {
     body: Body,
-    content_type: &'static str,
     headers: PendingHeaders,
 }
 
@@ -60,8 +61,8 @@ impl Streamed {
     ///
     /// [`Sender::send`] fails once the client has gone, so `?` stops the
     /// producer then, without reporting anything. Any other error the
-    /// producer returns is [reported](crate::exceptions), and the response
-    /// ends abruptly, so the client can tell it was cut short.
+    /// producer returns, or a panic, is [reported](crate::exceptions), and
+    /// the response ends abruptly, so the client can tell it was cut short.
     pub fn channel<F, Fut>(produce: F) -> Self
     where
         F: FnOnce(Sender) -> Fut,
@@ -74,16 +75,17 @@ impl Streamed {
 
         let context = Context::current();
         let task = async move {
-            match produced.await {
-                Ok(()) => {}
-                Err(error) if error.is::<ClientGone>() => {}
-                Err(error) => {
-                    if let Some(context) = Context::current() {
-                        context.report(error);
-                    }
-                    let _ = failures.send(Err(StreamFailed)).await;
-                }
+            let error = match AssertUnwindSafe(produced).catch_unwind().await {
+                Ok(Ok(())) => return,
+                Ok(Err(error)) if error.is::<ClientGone>() => return,
+                Ok(Err(error)) => error,
+                Err(panicked) => panic::into_error(&*panicked),
+            };
+
+            if let Some(context) = Context::current() {
+                context.report(error);
             }
+            let _ = failures.send(Err(StreamFailed)).await;
         };
         match context {
             Some(context) => tokio::spawn(context.scope(task).instrument(tracing::Span::current())),
@@ -97,16 +99,15 @@ impl Streamed {
     }
 
     /// The response's content type, such as `text/markdown`, rather than
-    /// `text/plain`.
-    pub fn content_type(mut self, content_type: &'static str) -> Self {
-        self.content_type = content_type;
+    /// `text/plain`. One that isn't a valid header fails the response.
+    pub fn content_type(mut self, content_type: impl Into<String>) -> Self {
+        self.headers.content_type(&content_type.into());
         self
     }
 
     fn with_body(body: Body) -> Self {
         Self {
             body,
-            content_type: "text/plain; charset=utf-8",
             headers: PendingHeaders::default(),
         }
     }
@@ -116,7 +117,10 @@ impl IntoResponse for Streamed {
     fn into_response(self) -> Response {
         let mut response = Response::new(self.body);
         let headers = response.headers_mut();
-        headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(self.content_type));
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/plain; charset=utf-8"),
+        );
         // Disable proxy buffering so chunks reach the client as they are sent...
         headers.insert("x-accel-buffering", HeaderValue::from_static("no"));
         self.headers.finish(response)
@@ -125,9 +129,7 @@ impl IntoResponse for Streamed {
 
 impl fmt::Debug for Streamed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Streamed")
-            .field("content_type", &self.content_type)
-            .finish_non_exhaustive()
+        f.debug_struct("Streamed").finish_non_exhaustive()
     }
 }
 
@@ -231,13 +233,13 @@ impl JsonStream {
 
 impl IntoResponse for JsonStream {
     fn into_response(self) -> Response {
-        let (open, close) = match &self.key {
-            Some(key) => {
+        let (open, close) = self.key.as_ref().map_or_else(
+            || ("[".to_owned(), "]"),
+            |key| {
                 let key = serde_json::to_string(key).unwrap_or_else(|_| "\"data\"".to_owned());
                 (format!("{{{key}:["), "]}")
-            }
-            None => ("[".to_owned(), "]"),
-        };
+            },
+        );
 
         let chunks = stream::once(async move { Ok(Bytes::from(open)) })
             .chain(self.items)

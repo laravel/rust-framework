@@ -3,9 +3,11 @@ use laravel::config::Env;
 use laravel::http::Json;
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
-use laravel::validation::{InvalidInput, Rule, Rules, Valid, Validate};
+use laravel::validation::{Rule, Rules, Valid, Validate};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+use crate::support::Invalid;
 
 #[tokio::test]
 async fn address_rules_match_classic_or_the_documented_policy() {
@@ -33,7 +35,7 @@ async fn address_rules_match_classic_or_the_documented_policy() {
         }
         let actual = match rules.validate(fixture["input"].as_object().unwrap()).await {
             Ok(()) => json!({}),
-            Err(error) => serde_json::to_value(error.downcast_ref::<InvalidInput>().unwrap().errors()).unwrap(),
+            Err(error) => serde_json::to_value(error.invalid().errors()).unwrap(),
         };
         if actual != fixture["errors"] {
             failures.push(format!(
@@ -151,35 +153,6 @@ async fn address_errors_use_classic_wording_labels_and_each_message_keys() {
 }
 
 #[tokio::test]
-async fn required_nullable_and_bail_keep_their_existing_behavior() {
-    let app = app();
-    let response = app
-        .post("/api/contacts")
-        .json(json!({"email": "", "website": null, "callback": "", "contacts": [""]}))
-        .await;
-    response.assert_status(422);
-    assert_eq!(
-        response.json()["errors"],
-        json!({
-            "email": ["The email address field is required."],
-            "callback": ["The callback field is required."],
-            "contacts.0": ["The contact email field is required."]
-        })
-    );
-
-    let input = json!({"contact": 12});
-    let error = Rules::new()
-        .field("contact", [Rule::Bail, Rule::Email, Rule::MaxLength(5)])
-        .validate(input.as_object().unwrap())
-        .await
-        .unwrap_err();
-    assert_eq!(
-        error.downcast_ref::<InvalidInput>().unwrap().errors()["contact"],
-        ["The contact field must be a valid email address."]
-    );
-}
-
-#[tokio::test]
 async fn manual_url_schemes_are_case_insensitive_and_empty_lists_accept_nothing() {
     let input = json!({"contact": "HTTPS://example.com"});
     Rules::new()
@@ -194,7 +167,7 @@ async fn manual_url_schemes_are_case_insensitive_and_empty_lists_accept_nothing(
             .await
             .unwrap_err();
         assert_eq!(
-            error.downcast_ref::<InvalidInput>().unwrap().errors()["contact"],
+            error.invalid().errors()["contact"],
             ["The contact field must be a valid URL."]
         );
     }

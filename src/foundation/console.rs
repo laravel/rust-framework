@@ -6,7 +6,7 @@ use std::panic::AssertUnwindSafe;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use super::Application;
+use super::{Application, LoggingError};
 use crate::config::dotenv;
 use crate::console::Console;
 use crate::context::{Context, Shared};
@@ -27,11 +27,26 @@ impl Application {
     /// that read it directly, so call it from `main` before starting threads
     /// of your own.
     ///
+    /// It installs the application's [logger](Self::init_logging) too, and
+    /// stops with exit status `1` when a log channel can't be written, such
+    /// as a `daily` channel whose directory isn't writable, rather than run
+    /// without logs. A logger installed before `run` is kept.
+    ///
     /// Once a command finishes, admitted [background work](crate::task::background)
     /// gets up to the `server` section's `shutdown_timeout` to finish before
     /// the process exits, and is cut off at that deadline or on Ctrl+C or
-    /// `SIGTERM`. The command's exit code is kept either way.
+    /// `SIGTERM`. The command's exit code is kept either way. Blocking work
+    /// still running a second after that is left behind as the process exits.
+    #[must_use]
     pub fn run(self) -> ExitCode {
+        let mut arguments = std::env::args_os();
+        let program = arguments.next().unwrap_or_else(|| OsString::from("app"));
+
+        self.run_with(program, arguments.collect())
+    }
+
+    /// Run a command as the process's own, as [`run`](Self::run) does.
+    fn run_with(self, program: OsString, arguments: Vec<OsString>) -> ExitCode {
         // Export `.env` for external libraries before the runtime and logging threads can read it...
         if let Some(contents) = &self.dotenv {
             dotenv::export(contents);
@@ -40,19 +55,13 @@ impl Application {
         // Hold the logging guard until the command ends so buffered lines are written...
         let mut logs = match self.init_logging() {
             Ok(logs) => Some(logs),
+            Err(LoggingError::AlreadyInstalled) => None,
             Err(error) => {
                 eprintln!("{error}");
-                #[cfg(feature = "otel")]
-                if matches!(error, super::LoggingError::Telemetry(_)) {
-                    return ExitCode::FAILURE;
-                }
-                None
+                return ExitCode::FAILURE;
             }
         };
 
-        let mut arguments = std::env::args_os();
-        let program = arguments.next().unwrap_or_else(|| OsString::from("app"));
-        let arguments: Vec<OsString> = arguments.collect();
         let runtime = match tokio::runtime::Runtime::new() {
             Ok(runtime) => runtime,
             Err(error) => {
@@ -66,6 +75,10 @@ impl Application {
         if let Some(logs) = &mut logs {
             let _ = logs.shutdown().inspect_err(|error| eprintln!("{error}"));
         }
+
+        // Blocking work can't be cancelled, so stop waiting for it once its deadline has passed...
+        runtime.shutdown_timeout(CLOSING);
+
         ExitCode::from(code)
     }
 
@@ -122,6 +135,12 @@ impl Application {
         ) {
             return 130;
         }
+
+        // A reader of the console that stopped reading, such as `head`, isn't a failure; 141 is SIGPIPE's status...
+        if crate::console::OutputClosed::is(error) {
+            return 141;
+        }
+
         self.shared.exceptions.report(error);
         let _ = console.error(error.to_string());
         1
@@ -231,9 +250,8 @@ impl Application {
 fn close_database(shared: &Shared) -> impl Future<Output = ()> + Send + use<> {
     #[cfg(feature = "database")]
     let closing = shared
-        .boot
-        .get()
-        .and_then(|services| services.service::<crate::db::DatabaseManager>())
+        .services
+        .built::<crate::db::DatabaseManager>()
         .map(|manager| manager.shutdown());
     #[cfg(not(feature = "database"))]
     let _ = shared;
@@ -285,13 +303,11 @@ fn default_to_serve(arguments: &mut Vec<OsString>) {
     let input = arguments
         .iter()
         .position(|argument| !crate::console::is_global_option(argument));
-    if input.is_none()
-        || input.is_some_and(|index| {
-            arguments[index]
-                .to_str()
-                .is_some_and(|argument| argument.starts_with('-') && !matches!(argument, "-h" | "--help"))
-        })
-    {
+    if input.is_none_or(|index| {
+        arguments[index]
+            .to_str()
+            .is_some_and(|argument| argument.starts_with('-') && !matches!(argument, "-h" | "--help"))
+    }) {
         arguments.insert(input.unwrap_or(arguments.len()), OsString::from("serve"));
     }
 }
@@ -300,7 +316,7 @@ fn default_to_serve(arguments: &mut Vec<OsString>) {
 const CLOSING: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Wait to be told to stop: Ctrl+C, or `SIGTERM` where there are signals.
-pub(crate) async fn shutdown_signal() {
+pub async fn shutdown_signal() {
     #[cfg(unix)]
     let interrupt = async {
         if let Ok(interrupt) = crate::console::signals::Listener::new(crate::console::Signal::Interrupt) {
@@ -335,6 +351,7 @@ pub(crate) async fn shutdown_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::logging::LogChannel;
     use crate::event::{self, Event};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
@@ -506,6 +523,107 @@ mod tests {
         assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
     }
 
+    #[test]
+    fn output_nobody_reads_ends_the_command_quietly() {
+        let app = Application::configure()
+            .with_env(crate::config::Env::default())
+            .create();
+        let mut console = Console::captured();
+        let closed = std::io::Error::new(std::io::ErrorKind::BrokenPipe, crate::console::OutputClosed);
+
+        assert_eq!(app.command_failed(&crate::Error::from(closed), &mut console), 141);
+        assert_eq!(console.into_output(), (String::new(), String::new()));
+    }
+
+    #[test]
+    fn other_broken_pipes_are_failures() {
+        let app = Application::configure()
+            .with_env(crate::config::Env::default())
+            .create();
+        let mut console = Console::captured();
+        // Such as a child process that exits before reading its input...
+        let child = std::io::Error::from(std::io::ErrorKind::BrokenPipe);
+
+        assert_eq!(app.command_failed(&crate::Error::from(child), &mut console), 1);
+        assert!(console.into_output().1.to_lowercase().contains("broken pipe"));
+    }
+
+    #[test]
+    fn a_builder_whose_application_cant_start_exits_with_a_failure() {
+        let code = Application::configure()
+            .with_env(crate::config::Env::from_iter([("APP_DEBUG", "maybe")]))
+            .run();
+
+        assert_eq!(code, ExitCode::FAILURE);
+    }
+
+    #[test]
+    fn the_process_stops_when_its_log_files_cant_be_written() {
+        let file = std::env::temp_dir().join(format!("laravel-unwritable-logs-{}", std::process::id()));
+        std::fs::write(&file, "").unwrap();
+        let app = Application::configure()
+            .with_env(crate::config::Env::default())
+            .with_config({
+                let file = file.clone();
+                move |config, _| {
+                    config.app.base_path = file;
+                    config.logging.channels = vec![LogChannel::stderr(), LogChannel::daily()];
+                }
+            })
+            .create();
+
+        let code = app.run_with("app".into(), vec!["route:list".into()]);
+
+        let _ = std::fs::remove_file(file);
+        assert_eq!(code, ExitCode::FAILURE);
+    }
+
+    #[derive(clap::Parser)]
+    #[command(name = "block")]
+    struct BlockCommand;
+
+    #[crate::console::command]
+    impl BlockCommand {
+        async fn handle(self) {
+            drop(tokio::task::spawn_blocking(|| {
+                loop {
+                    std::thread::park();
+                }
+            }));
+        }
+    }
+
+    #[test]
+    fn the_process_exits_without_waiting_for_blocking_work_that_never_returns() {
+        // The runtime and logger are the process's own, so the command runs in a child process...
+        if std::env::var_os("OMEGA_TEST_BLOCKING_EXIT").is_some() {
+            std::thread::spawn(|| {
+                std::thread::sleep(Duration::from_secs(30));
+                std::process::exit(101);
+            });
+            let app = Application::configure()
+                .with_env(crate::config::Env::default())
+                .with_config(|config, _| config.logging.channels = Vec::new())
+                .with_commands(|commands, _| {
+                    commands.add::<BlockCommand>();
+                })
+                .create();
+            assert_eq!(app.run_with("app".into(), vec!["block".into()]), ExitCode::SUCCESS);
+            return;
+        }
+
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "foundation::console::tests::the_process_exits_without_waiting_for_blocking_work_that_never_returns",
+            ])
+            .env("OMEGA_TEST_BLOCKING_EXIT", "1")
+            .output()
+            .unwrap();
+
+        assert!(output.status.success(), "{output:?}");
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn nested_and_test_commands_leave_background_work_running() {
         let release = Arc::new(Notify::new());
@@ -629,7 +747,7 @@ mod tests {
             let release = Arc::clone(&release);
             let finished = Arc::clone(&finished);
             async move {
-                let connection = crate::resolve::<DatabaseManager>().connection_for::<Sqlite>()?;
+                let connection = crate::resolve::<DatabaseManager>().await?.connection_for::<Sqlite>()?;
                 let mut tx = connection.begin().await?;
                 entered.notify_one();
                 release.notified().await;

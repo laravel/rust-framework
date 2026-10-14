@@ -1,5 +1,5 @@
-//! The `date` and `ago` filters: dates as people read them, in
-//! UTC unless explicitly converted for display.
+//! The `date` and `ago` filters: dates as people read them, in UTC unless
+//! explicitly converted for display.
 
 use jiff::civil::{Date, DateTime};
 use jiff::tz::TimeZone;
@@ -34,9 +34,9 @@ pub(super) fn date(value: &Value, format: Option<&str>, kwargs: Kwargs) -> Resul
         })
 }
 
-/// `{{ post.created_at|ago }}`: how long ago, or until, as Carbon's
-/// `diffForHumans` puts it, such as "3 minutes ago" or "in 2 hours", from
-/// `laravel::now()`, which tests may move.
+/// `{{ post.created_at|ago }}`: how long ago, or until, in words, such as
+/// "3 minutes ago" or "in 2 hours", from `laravel::now()`, which tests may
+/// move.
 pub(super) fn ago(value: &Value) -> Result<Value, Error> {
     let zone = TimeZone::UTC;
     let Some(then) = read(value, "ago", &zone)? else {
@@ -136,15 +136,17 @@ fn unreadable(filter: &str, value: &str) -> Error {
 
 /// The timezone a filter was given with `tz=`, or UTC.
 fn zone(kwargs: &Kwargs) -> Result<TimeZone, Error> {
-    match kwargs.get::<Option<&str>>("tz")? {
-        Some(name) => TimeZone::get(name).map_err(|_| {
-            Error::new(
-                ErrorKind::InvalidOperation,
-                format!("`{name}` isn't a timezone, such as `UTC` or `America/Chicago`"),
-            )
-        }),
-        None => Ok(TimeZone::UTC),
-    }
+    kwargs.get::<Option<&str>>("tz")?.map_or_else(
+        || Ok(TimeZone::UTC),
+        |name| {
+            TimeZone::get(name).map_err(|_| {
+                Error::new(
+                    ErrorKind::InvalidOperation,
+                    format!("`{name}` isn't a timezone, such as `UTC` or `America/Chicago`"),
+                )
+            })
+        },
+    )
 }
 
 #[cfg(test)]

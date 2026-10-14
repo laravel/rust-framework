@@ -1,18 +1,17 @@
 //! Redirect responses.
 
-use crate::http::response_headers::PendingHeaders;
 use axum::response::{IntoResponse, Response};
 use http::{HeaderValue, StatusCode, header};
 use serde::Serialize;
 use serde_json::Value;
 
 use super::IntoStatusCode;
+use super::response_headers::PendingHeaders;
 use crate::context::Context;
 use crate::error::{Error, Result};
 use crate::routing::RouteHandler;
 use crate::session::Flash;
-use crate::url::RouteParams;
-use crate::url::route;
+use crate::url::{RouteParams, route};
 use crate::validation::InvalidInput;
 
 /// A redirect, with a `302 Found` status by default.
@@ -54,7 +53,7 @@ impl Redirect {
     /// # Errors
     ///
     /// Fails as [`route`] does: when the handler handles no route, or
-    /// routes with different URIs, or when a parameter is missing.
+    /// routes with different URIs, or when a parameter is missing or has no placeholder.
     ///
     /// # Panics
     ///
@@ -140,6 +139,7 @@ impl Redirect {
     }
 
     /// The URL being redirected to.
+    #[must_use]
     pub fn target(&self) -> &str {
         &self.target
     }

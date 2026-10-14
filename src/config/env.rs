@@ -50,6 +50,7 @@ impl Env {
     /// process's environment too, so libraries that
     /// read it directly see it. Reading it here doesn't, so applications
     /// created in tests leave the environment they share alone.
+    #[must_use]
     pub fn from_process() -> Self {
         Self::from_process_and(Path::new(".env"))
     }
@@ -75,7 +76,7 @@ impl Env {
     }
 
     /// The `.env` file's contents, if it was read.
-    pub(crate) fn take_dotenv(&mut self) -> Option<String> {
+    pub(crate) const fn take_dotenv(&mut self) -> Option<String> {
         self.dotenv.take()
     }
 
@@ -90,6 +91,10 @@ impl Env {
     /// `null` and `empty` (or `(null)` and `(empty)`)
     /// are as good as no value, so `SESSION_DOMAIN=null` is no domain.
     ///
+    /// Matching quotes around a value are removed, as `.env` removes them, so
+    /// `APP_NAME="My App"` is `My App` even where a tool such as
+    /// `docker run --env-file` passes the quotes along.
+    ///
     /// Booleans accept `true` and `false` in any case, `1`, `on` and `yes`,
     /// and `0`, `off` and `no`. A value that isn't valid for the type is
     /// `None` too, and recorded for [`Env::validate`].
@@ -98,7 +103,7 @@ impl Env {
         T: FromStr,
         T::Err: fmt::Display,
     {
-        let value = self.vars.get(key).filter(|value| !is_blank(value))?;
+        let value = self.value(key)?;
 
         match parse(value) {
             Ok(parsed) => Some(parsed),
@@ -107,6 +112,33 @@ impl Env {
                 None
             }
         }
+    }
+
+    /// A variable the application can't run without, parsed into a type.
+    ///
+    /// ```
+    /// use laravel::config::Env;
+    ///
+    /// let env = Env::default();
+    /// let stripe_key: String = env.require("STRIPE_KEY");
+    ///
+    /// let error = env.validate().unwrap_err();
+    /// assert!(error.to_string().contains("`STRIPE_KEY` is required, but isn't set"));
+    /// ```
+    ///
+    /// A missing value is recorded for [`Env::validate`], as an invalid one
+    /// is, so the application refuses to start and lists it with every other
+    /// problem. Until then, the type's default stands in for it.
+    pub fn require<T>(&self, key: &str) -> T
+    where
+        T: FromStr + Default,
+        T::Err: fmt::Display,
+    {
+        if self.value(key).is_none() {
+            self.record(key, format!("`{key}` is required, but isn't set"));
+        }
+
+        self.get(key).unwrap_or_default()
     }
 
     /// Check that every variable read so far was valid.
@@ -125,6 +157,13 @@ impl Env {
                 problems: problems.iter().map(|problem| problem.message.clone()).collect(),
             })
         }
+    }
+
+    /// A variable's value, without the quotes around it, unless it's blank.
+    fn value(&self, key: &str) -> Option<&str> {
+        let value = self.vars.get(key).filter(|value| !is_blank(value))?;
+
+        Some(unquote(value)).filter(|value| !value.is_empty())
     }
 
     fn record(&self, key: &str, message: String) {
@@ -207,6 +246,14 @@ fn is_blank(value: &str) -> bool {
             .any(|word| value.eq_ignore_ascii_case(word))
 }
 
+/// A value without the matching single or double quotes around it: `"My App"` is `My App`.
+fn unquote(value: &str) -> &str {
+    ['"', '\'']
+        .into_iter()
+        .find_map(|quote| value.strip_prefix(quote)?.strip_suffix(quote))
+        .unwrap_or(value)
+}
+
 #[cfg(test)]
 mod tests {
     use rstest::rstest;
@@ -248,6 +295,35 @@ mod tests {
         );
     }
 
+    #[rstest]
+    #[case::double("\"My App\"", "My App")]
+    #[case::single("'My App'", "My App")]
+    #[case::inner("My \"App\"", "My \"App\"")]
+    #[case::mismatched("\"My App'", "\"My App'")]
+    #[case::lone("\"", "\"")]
+    fn matching_quotes_around_values_are_removed(#[case] value: &str, #[case] expected: &str) {
+        assert_eq!(
+            Env::from_iter([("APP_NAME", value)])
+                .get::<String>("APP_NAME")
+                .as_deref(),
+            Some(expected)
+        );
+    }
+
+    #[test]
+    fn quoted_values_parse_as_their_type() {
+        let env = Env::from_iter([
+            ("APP_DEBUG", "\"true\""),
+            ("SESSION_LIFETIME", "'60'"),
+            ("EMPTY", "\"\""),
+        ]);
+
+        assert_eq!(env.get("APP_DEBUG"), Some(true));
+        assert_eq!(env.get::<u64>("SESSION_LIFETIME"), Some(60));
+        assert_eq!(env.get::<String>("EMPTY"), None);
+        assert!(env.validate().is_ok());
+    }
+
     #[test]
     fn numbers_are_not_mistaken_for_booleans() {
         assert_eq!(Env::from_iter([("COUNT", "1")]).get::<u64>("COUNT"), Some(1));
@@ -278,6 +354,40 @@ mod tests {
             env.validate().unwrap_err().to_string(),
             "The environment is invalid:\n  \
              - `APP_DEBUG` is set to `maybe`, which is invalid: provided string was not `true` or `false`\n  \
+             - `SESSION_LIFETIME` is set to `forever`, which is invalid: invalid digit found in string"
+        );
+    }
+
+    #[test]
+    fn required_variables_are_read_like_any_other() {
+        let env = Env::from_iter([("STRIPE_KEY", "sk_test")]);
+
+        assert_eq!(env.require::<String>("STRIPE_KEY"), "sk_test");
+        assert!(env.validate().is_ok());
+    }
+
+    #[test]
+    fn missing_required_variables_are_listed_with_invalid_ones() {
+        let env = Env::from_iter([("STRIPE_KEY", "null"), ("APP_DEBUG", "maybe")]);
+
+        assert_eq!(env.require::<String>("STRIPE_KEY"), "");
+        assert_eq!(env.get::<bool>("APP_DEBUG"), None);
+        assert_eq!(
+            env.validate().unwrap_err().to_string(),
+            "The environment is invalid:\n  \
+             - `STRIPE_KEY` is required, but isn't set\n  \
+             - `APP_DEBUG` is set to `maybe`, which is invalid: provided string was not `true` or `false`"
+        );
+    }
+
+    #[test]
+    fn invalid_required_variables_are_listed_once() {
+        let env = Env::from_iter([("SESSION_LIFETIME", "forever")]);
+
+        assert_eq!(env.require::<u64>("SESSION_LIFETIME"), 0);
+        assert_eq!(
+            env.validate().unwrap_err().to_string(),
+            "The environment is invalid:\n  \
              - `SESSION_LIFETIME` is set to `forever`, which is invalid: invalid digit found in string"
         );
     }

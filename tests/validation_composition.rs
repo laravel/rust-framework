@@ -8,6 +8,8 @@ use laravel::validation::{Field, Rule, RuleError, Rules, Valid, Validate, Valida
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::support::Invalid;
+
 #[derive(Debug, Deserialize, Serialize, Validate)]
 struct Address {
     #[validate(required, max_length = 5)]
@@ -482,16 +484,7 @@ async fn collection_and_conditional_semantics_match_classic_fixtures() {
             );
         } else {
             assert_eq!(
-                serde_json::to_value(
-                    result
-                        .err()
-                        .map(|error| error
-                            .downcast_ref::<laravel::validation::InvalidInput>()
-                            .unwrap()
-                            .clone())
-                        .unwrap_or_default()
-                )
-                .unwrap(),
+                serde_json::to_value(result.err().map(|error| error.invalid().clone()).unwrap_or_default()).unwrap(),
                 fixture["errors"],
                 "{}",
                 fixture["name"]

@@ -123,16 +123,19 @@ struct Pool;
 impl ServiceProvider for SlowService {
     fn register(&self, app: &mut Registrar) {
         let built = Arc::clone(&self.0);
-        app.singleton(move |_| async move {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            built.fetch_add(1, Ordering::SeqCst);
-            Ok(Pool)
+        app.singleton(move |_| {
+            let built = Arc::clone(&built);
+            async move {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                built.fetch_add(1, Ordering::SeqCst);
+                Ok(Pool)
+            }
         });
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_first_requests_boot_the_application_once() {
+async fn the_first_requests_build_a_service_once() {
     let built = Arc::new(AtomicUsize::new(0));
     let provider = SlowService(Arc::clone(&built));
     let app = Application::configure()

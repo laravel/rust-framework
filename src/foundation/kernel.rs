@@ -1,7 +1,7 @@
 //! The HTTP kernel: what wraps every request.
 
 use std::any::Any;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use axum::extract::DefaultBodyLimit;
@@ -41,7 +41,7 @@ pub(super) fn wrap(router: axum::Router, kernel: Kernel, boundary: ResponseBound
             move |request: axum::extract::Request, next: Next| with_services(request, next, Arc::clone(&app)),
         ))
         .layer(CatchPanicLayer::custom(panic_response))
-        // Enforce BodyLimit for both framework input and Axum extractors without Axum's default limit...
+        // Enforce LimitBody and LimitUploads for framework input and Axum extractors, not Axum's default limit...
         .layer(DefaultBodyLimit::disable())
         .layer(boundary)
         .layer(axum::middleware::from_fn(
@@ -51,9 +51,9 @@ pub(super) fn wrap(router: axum::Router, kernel: Kernel, boundary: ResponseBound
 
 /// Give the request the application's services, booting it first if needed.
 async fn with_services(mut request: axum::extract::Request, next: Next, app: Arc<Shared>) -> Response {
-    match app.boot.services().await {
-        Ok(services) => {
-            request.extensions_mut().insert(services);
+    match app.boot.run().await {
+        Ok(()) => {
+            request.extensions_mut().insert(app.services.clone());
             next.run(request).await
         }
         Err(error) => error.into_response(),
@@ -143,20 +143,19 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
         span
     };
 
-    let context = Context::new(
-        Arc::clone(&kernel.app),
-        Some(
-            RequestState::new(
-                root(request.headers(), request.uri()),
-                request
-                    .headers()
-                    .get(header::REFERER)
-                    .and_then(|value| value.to_str().ok())
-                    .map(str::to_owned),
-            )
-            .recording_reports(request.extensions().get::<RecordReports>().cloned()),
-        ),
-    );
+    let root = root(request.headers(), request.uri());
+    if let Some(RecordRoot(recorded)) = request.extensions().get::<RecordRoot>() {
+        let _ = recorded.set(root.clone());
+    }
+
+    let referer = request
+        .headers()
+        .get(header::REFERER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let state =
+        RequestState::new(root, referer).recording_reports(request.extensions().get::<RecordReports>().cloned());
+    let context = Context::new(Arc::clone(&kernel.app), Some(state));
 
     let mut response = if is_health_check {
         health(&kernel.app).instrument(span.clone()).await
@@ -213,6 +212,11 @@ pub(crate) struct RequestSpan {
     pub(crate) method: String,
 }
 
+/// Marks a test request, whose scheme and host, as the application sees
+/// them behind trusted proxies, are kept for the test client's redirect assertions.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RecordRoot(pub(crate) Arc<OnceLock<String>>);
+
 /// Route `/users/` as `/users`, and everything after
 /// routing sees the path without the slash. A directory in `public/` keeps
 /// its slash: the file server sends `/docs` to `/docs/`, to serve its
@@ -236,10 +240,10 @@ async fn trim_trailing_slashes(request: &mut axum::extract::Request, config: &cr
         return;
     }
 
-    let path_and_query = match request.uri().query() {
-        Some(query) => format!("{trimmed}?{query}"),
-        None => trimmed.to_owned(),
-    };
+    let path_and_query = request
+        .uri()
+        .query()
+        .map_or_else(|| trimmed.to_owned(), |query| format!("{trimmed}?{query}"));
     let mut parts = request.uri().clone().into_parts();
     if let Ok(path_and_query) = path_and_query.parse() {
         parts.path_and_query = Some(path_and_query);
@@ -251,8 +255,8 @@ async fn trim_trailing_slashes(request: &mut axum::extract::Request, config: &cr
 
 /// A health check's answer: up once the application has booted.
 async fn health(app: &Shared) -> Response {
-    match app.boot.services().await {
-        Ok(_) => Html(HEALTHY).into_response(),
+    match app.boot.run().await {
+        Ok(()) => Html(HEALTHY).into_response(),
         Err(error) => {
             tracing::error!(target: "laravel::request", %error, "the health check failed: the application can't boot");
             (StatusCode::SERVICE_UNAVAILABLE, Html(UNHEALTHY)).into_response()

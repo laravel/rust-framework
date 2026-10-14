@@ -2,6 +2,7 @@
 
 - [Introduction](#introduction)
     - [Configuration](#configuration)
+    - [The Database Session Table](#the-database-session-table)
 - [Interacting With the Session](#interacting-with-the-session)
     - [Retrieving Data](#retrieving-data)
     - [Storing Data](#storing-data)
@@ -9,13 +10,14 @@
     - [Deleting Data](#deleting-data)
     - [Regenerating the Session ID](#regenerating-the-session-id)
 - [Session Stores of Your Own](#session-stores-of-your-own)
+    - [Example: Cloudflare Workers KV](#example-cloudflare-workers-kv)
 
 <a name="introduction"></a>
 ## Introduction
 
-Sessions keep a user's data across requests, such as a shopping cart or a message after a redirect. Laravel Omega can keep the data in an encrypted cookie, files or a store of your own.
+Since HTTP is stateless, sessions give you a way to remember things about a user across requests, such as the contents of a shopping cart or a status message after a redirect. Laravel Omega can keep session data in an encrypted cookie, in files, in your database, or in a store of your own.
 
-Sessions are started by the `StartSession` middleware, which the `web` [middleware group](middleware.md#middleware-groups) includes, so every route in your web route file has one. API routes are stateless, and have none.
+Sessions are started by the `StartSession` middleware. The `web` [middleware group](middleware.md#middleware-groups) includes it, so every route in your web route file has a session. API routes are stateless and have none.
 
 <a name="configuration"></a>
 ### Configuration
@@ -24,17 +26,67 @@ Your application's session configuration is the `session` section of its [config
 
 - `cookie`, the default, keeps sessions in an encrypted cookie, so they need no storage;
 - `file` keeps sessions in `storage/framework/sessions`;
+- `database` keeps sessions in a table, through your [database](database.md) connection;
 - `memory` keeps sessions in memory, and is primarily used during testing.
 
-Sessions last for `SESSION_LIFETIME` minutes of inactivity, 120 by default. Cookie sessions are always encrypted. `SESSION_ENCRYPT=true` also encrypts the data stored by other drivers.
+Sessions expire after `SESSION_LIFETIME` minutes of inactivity, 120 by default. Cookie sessions are always encrypted, and `SESSION_ENCRYPT=true` encrypts the data stored by the other drivers too. If you [exclude the session cookie from encryption](cookies.md#excluding-cookies-from-encryption), requests fail rather than trust a cookie the browser could have written.
 
-> [!NOTE]
-> A database session driver will arrive with Laravel Omega's database layer. Until then, you may [write a store of your own](#session-stores-of-your-own).
+Browsers ignore cookies larger than 4 KB, and encryption makes a session cookie almost twice the size of its data, so the `cookie` driver suits small sessions. Laravel Omega logs a warning when the cookie gets close to the limit. When you see it, switch to another driver.
+
+<a name="the-database-session-table"></a>
+### The Database Session Table
+
+The `database` driver needs a table, which Laravel Omega doesn't create for you. Create it with the schema for your database:
+
+```sql
+-- SQLite and PostgreSQL
+CREATE TABLE sessions (
+    id VARCHAR(255) NOT NULL PRIMARY KEY,
+    user_id BIGINT NULL,
+    ip_address VARCHAR(45) NULL,
+    user_agent TEXT NULL,
+    payload TEXT NOT NULL,
+    last_activity BIGINT NOT NULL
+);
+CREATE INDEX sessions_user_id_index ON sessions (user_id);
+CREATE INDEX sessions_last_activity_index ON sessions (last_activity);
+```
+
+```sql
+-- MySQL and MariaDB
+CREATE TABLE sessions (
+    id VARCHAR(255) NOT NULL PRIMARY KEY,
+    user_id BIGINT NULL,
+    ip_address VARCHAR(45) NULL,
+    user_agent TEXT NULL,
+    payload MEDIUMTEXT NOT NULL,
+    last_activity BIGINT NOT NULL,
+    INDEX sessions_user_id_index (user_id),
+    INDEX sessions_last_activity_index (last_activity)
+);
+```
+
+Every request with a session writes its row, so each row describes the session as of its latest request:
+
+| Column | Holds |
+| --- | --- |
+| `id` | The session ID. |
+| `user_id` | The signed-in user. It's always `NULL` for now: it's there for authentication, which Laravel Omega doesn't have yet. If your users have UUIDs, make it a `UUID` or `CHAR(36)` column instead. |
+| `ip_address` | The client's IP address, as `request.ip()` reports it, through a [trusted proxy](middleware.md#trusting-proxies) when there is one. |
+| `user_agent` | The client's `User-Agent` header, up to its first 500 characters. |
+| `payload` | The session's data as JSON, encrypted when `SESSION_ENCRYPT=true`. |
+| `last_activity` | The Unix timestamp of the latest request. |
+
+Together, these let you show users where they're signed in. The indexes find a user's sessions and delete expired sessions quickly. IP addresses and user agents are personal data, and `SESSION_ENCRYPT` only encrypts the payload, so treat the table accordingly.
+
+`SESSION_CONNECTION` names the [database connection](database.md#configuration) to use, the default connection otherwise, and `SESSION_TABLE` the table, `sessions` by default. The table name may be qualified by its schema, such as `app.sessions`, and may contain only letters, digits and underscores; any other name stops the application from starting. Sessions are always read from the writer, never a [read replica](database.md#read-and-write-connections), so a request sees what the previous one stored, and session queries never join a transaction you have open.
+
+A session idle longer than `SESSION_LIFETIME` is treated as missing. Its row stays in the table until it's cleaned up: on 2 in 100 requests, the `lottery` setting's default, the request deletes every expired session before it's handled.
 
 <a name="interacting-with-the-session"></a>
 ## Interacting With the Session
 
-Like PHP Laravel's `$request->session()`, the session is reached through the request, in handlers and middleware alike:
+As in PHP Laravel, you reach the session through the request, in handlers and middleware alike:
 
 ```rust
 use laravel::Request;
@@ -46,14 +98,15 @@ pub async fn show(request: Request) -> laravel::Result<String> {
 }
 ```
 
-The `web` group starts a session by default; other routes need `StartSession` to have one. `session()` returns a `Result` because the middleware may not have run, such as on a default `api` route or in global middleware before the `web` group. Without a session, it returns a server error explaining what is missing. To check for a session instead, use `request.session().is_ok()`.
+`session()` returns a `Result` because `StartSession` may not have run, such as on an `api` route or in global middleware that runs before the `web` group. In that case, `?` turns it into a server error explaining what's missing. To simply check whether there's a session, use `request.session().is_ok()`.
 
-`StartSession` saves changes after the handler returns, before the response body is sent. Make session changes before returning a streamed response; changes made while it streams won't be saved.
+> [!NOTE]
+> The session is saved after your handler returns, before the response body is sent. If you return a streamed response, make your session changes first. Changes made while it streams aren't saved.
 
 <a name="retrieving-data"></a>
 ### Retrieving Data
 
-The `get` method deserializes a value into the type you ask for, and returns `None` when it isn't there. Keys use "dot" notation to reach into nested data:
+The `get` method deserializes a value into the type you ask for, returning `None` when it isn't there. Keys may use "dot" notation to reach into nested data:
 
 ```rust
 let name: Option<String> = session.get("name");
@@ -61,7 +114,7 @@ let theme: Option<String> = session.get("settings.theme");
 let cart: Vec<u64> = session.get("cart.items").unwrap_or_default();
 ```
 
-To determine if an item is present in the session, use `has`, which is `false` for `null` values, or `exists`, which is `true` even then:
+To determine if an item is present in the session, use `has`. It returns `false` for `null` values, while `exists` returns `true` even then:
 
 ```rust
 if session.has("users") {
@@ -80,7 +133,7 @@ You may also retrieve all of the session's data with `all`.
 <a name="storing-data"></a>
 ### Storing Data
 
-To store data in the session, use `put`. Any `Serialize` value can be stored:
+To store data in the session, use `put`. Any `Serialize` value will do:
 
 ```rust
 session.put("name", "Taylor");
@@ -90,7 +143,7 @@ session.put("cart.items", vec![1, 2, 3]);
 <a name="flash-data"></a>
 ### Flash Data
 
-Use `flash` for data needed on the next request only, such as a short-lived status message:
+Sometimes you only need data for the next request, such as a status message after a form submission. Use `flash` for that:
 
 ```rust
 session.flash("status", "Task was successful!");
@@ -98,13 +151,13 @@ session.flash("status", "Task was successful!");
 Ok(Redirect::back())
 ```
 
-Or, flash it as part of the redirect, with [`with`](responses.md#redirecting-with-flashed-session-data):
+Or flash it as part of the redirect, with [`with`](responses.md#redirecting-with-flashed-session-data):
 
 ```rust
 Ok(Redirect::back().with("status", "Task was successful!"))
 ```
 
-If you need to persist your flash data for several requests, you may use the `reflash` method, which keeps all of the flash data for an additional request. If you only need to keep specific flash data, use `keep`:
+To keep flash data around for one more request, use `reflash`, or `keep` for specific keys:
 
 ```rust
 session.reflash();
@@ -136,36 +189,39 @@ Regenerate the session ID when a user logs in to prevent session fixation:
 session.regenerate()?;
 ```
 
-When a user logs out, use `invalidate`, which removes all data from the session and gives it a new ID:
+When a user logs out, use `invalidate`, which removes all of the session's data and gives it a new ID:
 
 ```rust
 session.invalidate()?;
 ```
 
-The session also holds the user's [CSRF token](csrf.md), available as `session.token()`. Both methods give the session a new token, and `regenerate_token` replaces just the token.
+The session also holds the user's [CSRF token](csrf.md), available as `session.token()`. Both methods give the session a new token, and `regenerate_token` replaces only the token.
+
+Until it's regenerated or invalidated, a session keeps its ID, `session.id()`, from one request to the next, whichever driver stores it.
 
 <a name="session-stores-of-your-own"></a>
 ## Session Stores of Your Own
 
-If none of the built-in drivers fit your needs, such as when you'd like to keep sessions in Redis, implement the `laravel::session::SessionStore` trait. It is the storage contract, analogous to Laravel Classic's `SessionHandlerInterface`:
+If none of the built-in drivers fit your needs, such as when you'd like to keep sessions in Redis, implement the `laravel::session::SessionStore` trait, Laravel Omega's version of Laravel Classic's `SessionHandlerInterface`:
 
 | Method | Contract |
 | --- | --- |
 | `read(id, lifetime)` | Return the opaque stored payload as `Some(String)`, or `None` for a missing or expired session. Storage failures return an error. |
-| `write(id, payload, lifetime)` | Persist the payload and refresh its lifetime. Storage failures return an error. |
+| `write(id, payload, lifetime, identity)` | Persist the payload and refresh its lifetime. `identity` has the client's `ip_address()` and `user_agent()`, for stores that keep them. Storage failures return an error. |
 | `destroy(id)` | Remove the session. An already-missing session succeeds. |
 | `collect_garbage(lifetime)` | Optionally remove expired sessions. The default does nothing; failures are logged without failing the request. |
 
-The first three methods are required. All methods are asynchronous. Stores must be `Send + Sync + 'static` because they are shared across concurrent requests. Laravel Omega handles serialization, optional encryption, cookies, IDs and flash data; return payloads unchanged. There are no `open` or `close` methods: construction belongs to the container and cleanup follows Rust ownership.
+The first three methods are required, and all of them are asynchronous. Stores are shared across requests, so they must be `Send + Sync + 'static`. Laravel Omega takes care of serialization, encryption, cookies, IDs and flash data, so your store only saves and returns payloads unchanged. Session IDs are 40 ASCII letters and digits, so they're safe to use in keys and file names.
 
+<a name="example-cloudflare-workers-kv"></a>
 ### Example: Cloudflare Workers KV
 
-The following example sketches a package using a **hypothetical** `cloudflare_kv::Client`. This is not an existing SDK API or a production-ready driver. Assume the client is `Send + Sync`, supports async `get`, `put` with a TTL, and idempotent `delete`, and returns errors that convert into `laravel::Error`. A real package would adapt its chosen SDK's authentication, namespace bindings, expiration limits and error types.
+Let's sketch a package that stores sessions with a **hypothetical** `cloudflare_kv::Client`, which supports async `get`, `put` with a TTL, and `delete`, and returns errors that convert into `laravel::Error`. A real package would adapt this to its SDK.
 
 > [!WARNING]
-> [Workers KV is eventually consistent](https://developers.cloudflare.com/kv/concepts/how-kv-works/#consistency): writes and deletes are not guaranteed to be immediately visible, even at the location making them. It is not suitable when sessions require immediate read-after-write consistency or immediate invalidation, such as security-sensitive logout flows. This example illustrates the extension API, not a recommendation to use KV for authentication sessions.
+> [Workers KV is eventually consistent](https://developers.cloudflare.com/kv/concepts/how-kv-works/#consistency), so writes and deletes may not be visible right away. That makes it a poor fit for sessions that must be invalidated immediately, such as on logout. This example shows the extension API, not a recommendation.
 
-Start with the package's configuration and storage implementation:
+Start with the package's configuration and store:
 
 ```rust
 use std::sync::Arc;
@@ -175,7 +231,7 @@ use cloudflare_kv::Client as KvClient;
 use laravel::config::{Config, Env};
 use laravel::container::Registrar;
 use laravel::foundation::ServiceProvider;
-use laravel::session::SessionStore;
+use laravel::session::{Identity, SessionStore};
 
 #[derive(Clone)]
 pub struct KvSessionConfig {
@@ -193,7 +249,7 @@ impl SessionStore for KvSessionStore {
         Ok(self.client.get(&format!("{}{id}", self.prefix)).await?)
     }
 
-    async fn write(&self, id: &str, payload: String, lifetime: Duration) -> laravel::Result<()> {
+    async fn write(&self, id: &str, payload: String, lifetime: Duration, _identity: &Identity) -> laravel::Result<()> {
         self.client.put(&format!("{}{id}", self.prefix), payload, lifetime).await?;
         Ok(())
     }
@@ -205,9 +261,9 @@ impl SessionStore for KvSessionStore {
 }
 ```
 
-The hypothetical client expires keys using the lifetime passed to `put`, so `read` relies on expiration and this store uses the default no-op `collect_garbage`. Stores without automatic expiration must check age in `read` and implement garbage collection, which Laravel Omega runs according to the session's `lottery` setting.
+The client expires keys using the lifetime passed to `put`, so this store doesn't need `collect_garbage`. A store without automatic expiration should check a session's age in `read` and implement `collect_garbage`, which Laravel Omega runs according to the session's `lottery` setting.
 
-Register the client and store as ordinary singletons. The store factory resolves the client; the named driver factory resolves the store:
+Next, register the client and store as singletons, and register a named driver that resolves the store:
 
 ```rust
 pub struct KvSessionProvider;
@@ -240,7 +296,7 @@ impl ServiceProvider for KvSessionProvider {
 }
 ```
 
-Add the provider and, if needed, override its typed configuration:
+Add the provider to your application, overriding its configuration if you need to:
 
 ```rust
 laravel::Application::configure()
@@ -253,18 +309,18 @@ laravel::Application::configure()
     .create();
 ```
 
-Select the driver through the environment:
+Then select the driver in your environment:
 
 ```dotenv
 SESSION_DRIVER=cloudflare-kv
 KV_SESSION_NAMESPACE=sessions
 ```
 
-The named factory receives `laravel::container::Resolver`, the same resolver used by singleton factories. It can access final configuration through `app.config()` and resolve services asynchronously. `Arc<S>` implements `SessionStore` whenever `S` does, so the factory returns the existing singleton without copying or rebuilding it. Only the selected named factory runs, once during application boot, before provider `boot` hooks. An unregistered name fails `.try_create()`; a factory error or missing service fails `.boot()`. Serving and test requests boot automatically. All registered singletons still build during boot, as usual; register services conditionally if an unused driver's dependencies should not be built.
+The driver factory receives the same resolver as singleton factories, so it can read the final configuration with `app.config()` and resolve services. `Arc<S>` implements `SessionStore` whenever `S` does, so returning the resolved singleton is all it takes. Only the selected driver's factory runs, the first time a request uses the session. An unregistered driver name fails `.try_create()`. A failing factory fails that request with a server error, and runs again for the next one.
 
-Names are case-insensitive. Later registrations replace earlier ones, including built-in drivers; the application's `with_sessions` callbacks run after every provider's `register`. To select a custom driver in Rust rather than the environment, use `Driver::Custom("cloudflare-kv".to_owned())` or `"cloudflare-kv".parse::<Driver>()?`. `Driver` is cloneable, but no longer `Copy` because it owns custom names.
+Driver names are case-insensitive, and a later registration replaces an earlier one, including the built-in drivers. Your application's `with_sessions` callbacks run after every provider's `register`. To select a custom driver in Rust rather than the environment, use `Driver::Custom("cloudflare-kv".to_owned())` or `"cloudflare-kv".parse::<Driver>()?`.
 
-You can also tell `StartSession` to use a store directly, overriding the selected store:
+You may also give `StartSession` a store directly, overriding the selected driver:
 
 ```rust
 use laravel::session::StartSession;
@@ -274,4 +330,4 @@ use laravel::session::StartSession;
 })
 ```
 
-This overrides request storage, but does not remove the selected backend's container binding or skip its boot-time construction. Laravel Omega's own stores, `FileStore` and `MemoryStore`, are built on the same trait.
+The selected driver is then never built. Laravel Omega's own `FileStore` and `MemoryStore` implement the same trait.

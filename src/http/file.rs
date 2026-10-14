@@ -1,6 +1,5 @@
 //! File responses and downloads.
 
-use crate::http::response_headers::PendingHeaders;
 use std::fmt::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -12,6 +11,7 @@ use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
 use super::request::config_of;
+use super::response_headers::PendingHeaders;
 
 /// A file from disk, as a response. Its content type comes from its
 /// extension, and it supports conditional and range requests, so browsers
@@ -40,7 +40,6 @@ pub struct File {
     path: PathBuf,
     download: bool,
     name: Option<String>,
-    content_type: Option<String>,
     delete_after_send: bool,
     headers: PendingHeaders,
 }
@@ -49,7 +48,7 @@ impl File {
     super::response_headers::header_methods!();
 
     /// The headers to send with the file, which win over its own.
-    pub(crate) fn headers(&self) -> &HeaderMap {
+    pub(crate) const fn headers(&self) -> &HeaderMap {
         self.headers.map()
     }
 
@@ -59,7 +58,6 @@ impl File {
             path: path.into(),
             download: false,
             name: None,
-            content_type: None,
             delete_after_send: false,
             headers: PendingHeaders::default(),
         }
@@ -82,15 +80,16 @@ impl File {
 
     /// The file's content type, such as `application/pdf`, rather than the
     /// one its extension suggests: for a file stored without an extension,
-    /// or under a random name.
+    /// or under a random name. One that isn't a valid header fails the
+    /// response.
     pub fn content_type(mut self, content_type: impl Into<String>) -> Self {
-        self.content_type = Some(content_type.into());
+        self.headers.content_type(&content_type.into());
         self
     }
 
     /// Delete a temporary file after sending it or losing the client.
     /// Header-only, not-modified and error responses keep the file.
-    pub fn delete_after_send(mut self) -> Self {
+    pub const fn delete_after_send(mut self) -> Self {
         self.delete_after_send = true;
         self
     }
@@ -131,13 +130,6 @@ impl File {
 
         if let Some(disposition) = self.disposition() {
             response.headers_mut().insert(header::CONTENT_DISPOSITION, disposition);
-        }
-        if let Some(content_type) = self
-            .content_type
-            .as_deref()
-            .and_then(|value| HeaderValue::try_from(value).ok())
-        {
-            response.headers_mut().insert(header::CONTENT_TYPE, content_type);
         }
         if self.delete_after_send && !is_head && response.status().is_success() {
             response = response.map(|body| Body::new(DeleteAfterSend { body, path }));
@@ -198,7 +190,7 @@ impl Drop for DeleteAfterSend {
 /// A file waiting to be served by the nearest boundary, which has the
 /// request it needs for conditional and range requests.
 #[derive(Clone)]
-pub(crate) struct PendingFile(pub(crate) Arc<File>);
+pub struct PendingFile(pub(crate) Arc<File>);
 
 impl IntoResponse for File {
     fn into_response(self) -> Response {
@@ -216,7 +208,7 @@ impl IntoResponse for File {
 ///
 /// The ASCII name is transliterated ("Résumé" is "Resume"), without `%`,
 /// which some browsers decode. Control characters, quotes and path separators become `_`.
-pub(crate) fn content_disposition(kind: &str, name: &str) -> String {
+pub fn content_disposition(kind: &str, name: &str) -> String {
     let fallback: String = deunicode::deunicode(name)
         .chars()
         .filter(|&c| c != '%')

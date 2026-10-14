@@ -9,7 +9,7 @@ use std::fmt;
 use std::sync::{Arc, PoisonError, RwLock, Weak};
 
 use minijinja::value::{Rest, ValueKind, merge_maps};
-use minijinja::{AutoEscape, Environment, ErrorKind, UndefinedBehavior, Value};
+use minijinja::{AutoEscape, Environment, ErrorKind, Output, State, UndefinedBehavior, Value};
 
 use super::{Engine, Html, Template, TemplateError, ViewFinder};
 use crate::context::Context;
@@ -31,12 +31,12 @@ const HELPERS: &[&str] = &[
     "old",
 ];
 
-pub(crate) type Configure = Arc<dyn Fn(&mut Environment<'static>) + Send + Sync>;
+pub type Configure = Arc<dyn Fn(&mut Environment<'static>) + Send + Sync>;
 
 /// The application's and its packages' configuration of the engine, from
 /// [`ViewConfig::minijinja`](super::ViewConfig::minijinja).
 #[derive(Clone, Default)]
-pub(crate) struct Configures(pub(crate) Arc<[Configure]>);
+pub struct Configures(pub(crate) Arc<[Configure]>);
 
 impl fmt::Debug for Configures {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -44,18 +44,19 @@ impl fmt::Debug for Configures {
     }
 }
 
-/// Renders views in Jinja's syntax with MiniJinja: Laravel Omega's default engine,
-/// for `.html` files.
+/// Renders views in Jinja's syntax with `MiniJinja`: Laravel Omega's default
+/// engine, for `.html` files.
 ///
 /// Templates find each other with view names, as in
-/// `{% extends "layouts.app" %}`, and have Laravel Omega's helpers: the functions
-/// `vite(..)`, `vite_react_refresh()`, `url(..)`, `route(..)`, `vendor_asset(..)`, `csrf_token()`,
-/// `csrf_field()`, `session(name)`, `old(name)` and `attributes(..)`, and the filter `js`.
-/// Strings escape HTML special characters without escaping slashes, `None` prints
-/// nothing, and printing or looping over data a view wasn't given is an
-/// error.
+/// `{% extends "layouts.app" %}`, and have Laravel Omega's helpers: the
+/// functions `vite(..)`, `vite_react_refresh()`, `url(..)`, `route(..)`,
+/// `vendor_asset(..)`, `csrf_token()`, `csrf_field()`, `session(name)`,
+/// `old(name)` and `attributes(..)`, and the filter `js`. Strings escape
+/// HTML special characters without escaping slashes, `None` prints nothing,
+/// and printing or looping over data a view wasn't given is an error.
 ///
-/// Add filters and functions of your own with [`ViewConfig::minijinja`](super::ViewConfig::minijinja).
+/// Add filters and functions of your own with
+/// [`ViewConfig::minijinja`](super::ViewConfig::minijinja).
 /// [`configure`](Self::configure) configures an engine of its own, such as
 /// one registered for another extension.
 pub struct MiniJinja {
@@ -84,6 +85,7 @@ struct Prepared {
 
 impl MiniJinja {
     /// The engine, with Laravel Omega's helpers.
+    #[must_use]
     pub fn new() -> Self {
         Self {
             configure: Vec::new(),
@@ -148,30 +150,7 @@ impl MiniJinja {
 
         // Treat every template as HTML and preserve slashes so URLs remain readable in the page source...
         environment.set_auto_escape_callback(|_| AutoEscape::Html);
-        environment.set_formatter(|output, state, value| {
-            if value.is_none() {
-                // Null renders as empty output rather than "None"...
-                return Ok(());
-            }
-            if let Some(attributes) = value.downcast_object_ref::<attributes::TemplateAttributes>() {
-                // Attribute values already carry their individual escaping policies...
-                return Ok(output.write_str(&attributes.markup())?);
-            }
-            if value.kind() == ValueKind::Bool {
-                return Ok(output.write_str(if value.is_true() { "true" } else { "false" })?);
-            }
-            if state.auto_escape() != AutoEscape::Html || value.is_safe() {
-                return minijinja::escape_formatter(output, state, value);
-            }
-            match value.as_str() {
-                Some(text) => {
-                    let mut escaped = String::with_capacity(text.len());
-                    escape_into(text, &mut escaped);
-                    Ok(output.write_str(&escaped)?)
-                }
-                None => minijinja::escape_formatter(output, state, value),
-            }
-        });
+        environment.set_formatter(format);
 
         // Undefined variables fail when printed or iterated, but remain usable in conditions...
         environment.set_undefined_behavior(UndefinedBehavior::SemiStrict);
@@ -234,9 +213,11 @@ impl MiniJinja {
         environment.add_function("old", |name: &str, default: Option<Value>| {
             Context::current()
                 .and_then(|context| context.session())
-                .and_then(|session| crate::http::request::old(&session, name))
-                .map(|value| json_value(&value))
-                .unwrap_or_else(|| default.unwrap_or_else(|| Value::from(())))
+                .and_then(|session| session.old(name))
+                .map_or_else(
+                    || default.unwrap_or_else(|| Value::from(())),
+                    |value| json_value(&value),
+                )
         });
 
         // ViewConfig callbacks run after the engine's callbacks and have the last word...
@@ -257,18 +238,8 @@ impl Default for MiniJinja {
 impl Engine for MiniJinja {
     fn render(&self, template: &Template<'_>) -> Result<Html> {
         let layers = template.data_layers();
-        let hidden: Vec<&str> = HELPERS
-            .iter()
-            .copied()
-            .filter(|name| {
-                [&**layers.shared, layers.request, layers.view]
-                    .iter()
-                    .any(|layer| layer.contains_key(*name))
-                    || layers.markup.iter().any(|(markup, _)| markup == name)
-            })
-            .collect();
-
         let prepared = self.prepared(template);
+
         // Precedence is shared data, request data, view data, then trusted markup...
         let markup: std::collections::BTreeMap<&str, Value> = layers
             .markup
@@ -282,7 +253,7 @@ impl Engine for MiniJinja {
             Value::from(markup),
         ]);
 
-        let failed = |error: minijinja::Error| template_error(&error, template, &hidden);
+        let failed = |error: minijinja::Error| template_error(error, template);
         let compiled = prepared.environment.get_template(template.name()).map_err(failed)?;
         let markup = match template.block() {
             // eval_to_state runs extends and top-level assignments without rendering blocks...
@@ -354,6 +325,33 @@ fn load(finder: &Weak<ViewFinder>, extension: &str, name: &str) -> Result<Option
         })
 }
 
+/// Display a value: `none` as nothing, booleans as `true` and `false`,
+/// attributes as their markup, and strings escaped for HTML.
+fn format(output: &mut Output<'_>, state: &State<'_, '_>, value: &Value) -> Result<(), minijinja::Error> {
+    if value.is_none() {
+        // Null renders as empty output rather than "None"...
+        return Ok(());
+    }
+    if let Some(attributes) = value.downcast_object_ref::<attributes::TemplateAttributes>() {
+        // Attribute values already carry their individual escaping policies...
+        return Ok(output.write_str(&attributes.markup())?);
+    }
+    if value.kind() == ValueKind::Bool {
+        return Ok(output.write_str(if value.is_true() { "true" } else { "false" })?);
+    }
+    if state.auto_escape() != AutoEscape::Html || value.is_safe() {
+        return minijinja::escape_formatter(output, state, value);
+    }
+    match value.as_str() {
+        Some(text) => {
+            let mut escaped = String::with_capacity(text.len());
+            escape_into(text, &mut escaped);
+            Ok(output.write_str(&escaped)?)
+        }
+        None => minijinja::escape_formatter(output, state, value),
+    }
+}
+
 /// Escape a value, as Laravel Omega's formatter does: for `|e` and `|escape`.
 fn escape_filter(value: &Value) -> Result<Value, minijinja::Error> {
     if value.is_safe() {
@@ -375,45 +373,75 @@ fn escape_filter(value: &Value) -> Result<Value, minijinja::Error> {
     Ok(Value::from_safe_string(escaped))
 }
 
-/// A MiniJinja error, at the file and line of the template it's in.
-///
-/// Calling a helper that view data hides fails as calling a string does,
-/// which doesn't say why: then the message names the data.
-fn template_error(error: &minijinja::Error, template: &Template<'_>, hidden: &[&str]) -> crate::Error {
-    let not_callable = error.kind() == ErrorKind::InvalidOperation
-        && error.detail().is_some_and(|detail| detail.ends_with("is not callable"));
-
-    let message = match (error.detail(), hidden) {
-        (_, [name]) if not_callable => {
-            format!("`{name}` is view data here, which hides the `{name}()` helper: rename the data")
-        }
-        (_, [_, ..]) if not_callable => {
-            let names: Vec<String> = hidden.iter().map(|name| format!("`{name}`")).collect();
+/// A `MiniJinja` error, at the file and line of the template it's in, caused
+/// by whatever caused it, such as a template that isn't UTF-8.
+fn template_error(error: minijinja::Error, template: &Template<'_>) -> crate::Error {
+    let message = match hidden_helpers(&error, template).as_slice() {
+        [] => match error.detail() {
+            Some(detail) => format!("{}: {detail}", error.kind()),
+            None => error.kind().to_string(),
+        },
+        [name] => format!("`{name}` is view data here, which hides the `{name}()` helper: rename the data"),
+        names => {
+            let names: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
             format!(
                 "{} are view data here, which hide the helpers with those names: rename the data",
                 names.join(", ")
             )
         }
-        (Some(detail), _) => format!("{}: {detail}", error.kind()),
-        (None, _) => error.kind().to_string(),
     };
 
     // The error may belong to another template, such as the layout...
-    let path = error
+    let (path, contents) = match error
         .name()
         .filter(|name| *name != template.name())
         .and_then(|name| template.finder().find_with(name, &[template.extension()]).ok())
-        .map_or_else(|| template.path().to_owned(), |file| file.path);
+    {
+        Some(file) => {
+            let contents = file.contents().ok();
+            (file.path, contents)
+        }
+        None => (template.path().to_owned(), template.source().ok()),
+    };
 
     let mut located = TemplateError::new(message, path);
     if let Some(line) = error.line() {
         located = located.line(line);
     }
+    if let Some(contents) = contents {
+        located = located.contents(contents);
+    }
+    // The MiniJinja error repeats the message, so it's kept only for the cause it carries...
+    if std::error::Error::source(&error).is_some() {
+        located = located.caused_by(error);
+    }
     located.into()
 }
 
-/// An error of one of Laravel Omega's helpers, for MiniJinja to report with the
-/// template's name and line.
+/// The helpers that view data hides, when the error could be calling one:
+/// that fails as calling a string does, which doesn't say why.
+fn hidden_helpers(error: &minijinja::Error, template: &Template<'_>) -> Vec<&'static str> {
+    let not_callable = error.kind() == ErrorKind::InvalidOperation
+        && error.detail().is_some_and(|detail| detail.ends_with("is not callable"));
+    if !not_callable {
+        return Vec::new();
+    }
+
+    let layers = template.data_layers();
+    HELPERS
+        .iter()
+        .copied()
+        .filter(|name| {
+            [&**layers.shared, layers.request, layers.view]
+                .iter()
+                .any(|layer| layer.contains_key(*name))
+                || layers.markup.iter().any(|(markup, _)| markup == name)
+        })
+        .collect()
+}
+
+/// An error of one of Laravel Omega's helpers, for `MiniJinja` to report
+/// with the template's name and line.
 fn helper_error(error: &crate::Error) -> minijinja::Error {
     minijinja::Error::new(ErrorKind::InvalidOperation, error.to_string())
 }

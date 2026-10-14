@@ -2,17 +2,11 @@ use std::path::Path;
 
 use sqlx::Database;
 
-use crate::Result;
-use crate::config::database::ConnectionConfig;
-#[cfg(any(
-    feature = "database-sqlite",
-    feature = "database-postgres",
-    feature = "database-mysql"
-))]
-use crate::config::database::NativeOptions;
+use crate::config::database::Source;
+use crate::{Error, Result};
 
-/// The supported SQLx backends. Driver implementations are enabled by database features.
-pub trait Backend: Database + Sync + private::Sealed {
+/// The supported `SQLx` backends. Driver implementations are enabled by database features.
+pub trait Backend: Database<Connection: Sync> + Sync + private::Sealed {
     #[doc(hidden)]
     const INSERT_ID_FROM_RESULT: bool = false;
     #[doc(hidden)]
@@ -23,10 +17,15 @@ pub trait Backend: Database + Sync + private::Sealed {
         statements: &'c [sqlx::SqlStr],
     ) -> futures_util::future::BoxFuture<'c, sqlx::Result<()>>;
     #[doc(hidden)]
-    fn accepts(url: &str) -> bool;
+    fn native(source: &Source) -> Option<&<Self::Connection as sqlx::Connection>::Options>;
+    #[doc(hidden)]
+    #[must_use]
+    fn accepts(source: &Source) -> bool {
+        Self::native(source).is_some() || matches!(source, Source::Url(url) if has_scheme(url, Self::URL_SCHEMES))
+    }
     #[doc(hidden)]
     fn options(
-        config: &ConnectionConfig,
+        source: &Source,
         base_path: &Path,
         host: Option<&str>,
     ) -> Result<<Self::Connection as sqlx::Connection>::Options>;
@@ -37,19 +36,39 @@ pub trait Backend: Database + Sync + private::Sealed {
         Ok(None)
     }
     #[doc(hidden)]
-    fn retryable(error: &crate::Error) -> bool;
+    fn retryable(error: &Error) -> bool;
     #[doc(hidden)]
-    fn invalidates_transaction(_: &crate::Error) -> bool {
+    #[must_use]
+    fn invalidates_transaction(_: &Error) -> bool {
         false
     }
     #[doc(hidden)]
-    fn aborts_transaction_scope(_: &crate::Error) -> bool {
+    #[must_use]
+    fn aborts_transaction_scope(_: &Error) -> bool {
         false
     }
 }
 
 mod private {
     pub trait Sealed {}
+}
+
+fn has_scheme(url: &str, schemes: &[&str]) -> bool {
+    url.split_once(':').is_some_and(|(scheme, _)| schemes.contains(&scheme))
+}
+
+#[cfg(any(
+    feature = "database-sqlite",
+    feature = "database-postgres",
+    feature = "database-mysql"
+))]
+fn connect_options<DB: Backend>(source: &Source) -> Result<<DB::Connection as sqlx::Connection>::Options> {
+    match source {
+        Source::Url(url) => Ok(url.parse()?),
+        native => DB::native(native)
+            .cloned()
+            .ok_or_else(|| Error::msg(500, format!("Database options do not use {}", DB::NAME))),
+    }
 }
 
 #[allow(unused_macros)]
@@ -79,16 +98,14 @@ impl private::Sealed for sqlx::Postgres {}
 impl Backend for sqlx::Postgres {
     connection_methods!();
 
-    fn accepts(url: &str) -> bool {
-        url.starts_with("postgres://") || url.starts_with("postgresql://")
+    fn native(source: &Source) -> Option<&sqlx::postgres::PgConnectOptions> {
+        match source {
+            Source::Postgres(options) => Some(options),
+            _ => None,
+        }
     }
-    fn options(config: &ConnectionConfig, _: &Path, host: Option<&str>) -> Result<sqlx::postgres::PgConnectOptions> {
-        let options = match &config.native_options {
-            Some(NativeOptions::Postgres(options)) => options.clone(),
-            None => config.url.parse()?,
-            #[allow(unreachable_patterns)]
-            _ => return Err(crate::Error::msg(500, "Database native options do not use PostgreSQL")),
-        };
+    fn options(source: &Source, _: &Path, host: Option<&str>) -> Result<sqlx::postgres::PgConnectOptions> {
+        let options = connect_options::<Self>(source)?;
         Ok(match host {
             Some(host) => options.host(host),
             None => options,
@@ -97,14 +114,14 @@ impl Backend for sqlx::Postgres {
     fn rows_affected(result: &Self::QueryResult) -> u64 {
         result.rows_affected()
     }
-    fn retryable(error: &crate::Error) -> bool {
+    fn retryable(error: &Error) -> bool {
         error
             .downcast_ref::<sqlx::Error>()
             .and_then(sqlx::Error::as_database_error)
             .and_then(|error| error.try_downcast_ref::<sqlx::postgres::PgDatabaseError>())
             .is_some_and(|error| matches!(error.code(), "40001" | "40P01"))
     }
-    fn aborts_transaction_scope(error: &crate::Error) -> bool {
+    fn aborts_transaction_scope(error: &Error) -> bool {
         error
             .downcast_ref::<sqlx::Error>()
             .and_then(sqlx::Error::as_database_error)
@@ -120,16 +137,14 @@ impl Backend for sqlx::MySql {
 
     connection_methods!();
 
-    fn accepts(url: &str) -> bool {
-        url.starts_with("mysql://")
+    fn native(source: &Source) -> Option<&sqlx::mysql::MySqlConnectOptions> {
+        match source {
+            Source::MySql(options) => Some(options),
+            _ => None,
+        }
     }
-    fn options(config: &ConnectionConfig, _: &Path, host: Option<&str>) -> Result<sqlx::mysql::MySqlConnectOptions> {
-        let options = match &config.native_options {
-            Some(NativeOptions::MySql(options)) => options.clone(),
-            None => config.url.parse()?,
-            #[allow(unreachable_patterns)]
-            _ => return Err(crate::Error::msg(500, "Database native options do not use MySQL")),
-        };
+    fn options(source: &Source, _: &Path, host: Option<&str>) -> Result<sqlx::mysql::MySqlConnectOptions> {
+        let options = connect_options::<Self>(source)?;
         Ok(match host {
             Some(host) => options.host(host),
             None => options,
@@ -144,14 +159,14 @@ impl Backend for sqlx::MySql {
             id => i64::try_from(id).map(Some).map_err(Into::into),
         }
     }
-    fn retryable(error: &crate::Error) -> bool {
+    fn retryable(error: &Error) -> bool {
         error
             .downcast_ref::<sqlx::Error>()
             .and_then(sqlx::Error::as_database_error)
             .and_then(|error| error.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>())
             .is_some_and(|error| matches!(error.number(), 1205 | 1213))
     }
-    fn invalidates_transaction(error: &crate::Error) -> bool {
+    fn invalidates_transaction(error: &Error) -> bool {
         error
             .downcast_ref::<sqlx::Error>()
             .and_then(sqlx::Error::as_database_error)
@@ -166,26 +181,17 @@ impl private::Sealed for sqlx::Sqlite {}
 impl Backend for sqlx::Sqlite {
     connection_methods!();
 
-    fn accepts(url: &str) -> bool {
-        url.starts_with("sqlite:")
-    }
-    fn options(
-        config: &ConnectionConfig,
-        base_path: &Path,
-        host: Option<&str>,
-    ) -> Result<sqlx::sqlite::SqliteConnectOptions> {
-        if host.is_some() {
-            return Err(crate::Error::msg(
-                500,
-                "SQLite does not support database host overrides",
-            ));
+    fn native(source: &Source) -> Option<&sqlx::sqlite::SqliteConnectOptions> {
+        match source {
+            Source::Sqlite(options) => Some(options),
+            _ => None,
         }
-        let options = match &config.native_options {
-            Some(NativeOptions::Sqlite(options)) => options.clone(),
-            None => config.url.parse()?,
-            #[allow(unreachable_patterns)]
-            _ => return Err(crate::Error::msg(500, "Database native options do not use SQLite")),
-        };
+    }
+    fn options(source: &Source, base_path: &Path, host: Option<&str>) -> Result<sqlx::sqlite::SqliteConnectOptions> {
+        if host.is_some() {
+            return Err(Error::msg(500, "SQLite does not support database host overrides"));
+        }
+        let options = connect_options::<Self>(source)?;
         let path = options.get_filename();
         if path == Path::new(":memory:") || path.is_absolute() {
             return Ok(options);
@@ -200,7 +206,7 @@ impl Backend for sqlx::Sqlite {
     fn last_insert_id(result: &Self::QueryResult) -> Result<Option<i64>> {
         Ok(Some(result.last_insert_rowid()))
     }
-    fn retryable(error: &crate::Error) -> bool {
+    fn retryable(error: &Error) -> bool {
         error
             .downcast_ref::<sqlx::Error>()
             .and_then(sqlx::Error::as_database_error)

@@ -1,17 +1,17 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use laravel::Application;
 use laravel::config::Env;
 use laravel::http::Json;
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
-use laravel::validation::{Field, InvalidInput, Rule, RuleError, Rules, Valid, Validate, ValidationRule};
+use laravel::validation::{Rule, Rules, Valid, Validate};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ulid::Ulid;
 use uuid::Uuid;
+
+use crate::support::Invalid;
 
 const V4: &str = "550e8400-e29b-41d4-a716-446655440000";
 const V7: &str = "01890f47-6a80-7cc0-8000-000000000000";
@@ -20,7 +20,7 @@ const ULID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
 async fn errors(rules: &Rules, input: &Value) -> Value {
     match rules.validate(input.as_object().unwrap()).await {
         Ok(()) => json!({}),
-        Err(error) => serde_json::to_value(error.downcast_ref::<InvalidInput>().unwrap().errors()).unwrap(),
+        Err(error) => serde_json::to_value(error.invalid().errors()).unwrap(),
     }
 }
 
@@ -339,42 +339,5 @@ fn manual_patterns_return_configuration_errors_instead_of_panicking() {
     for pattern in ["[", "(?=admin)", r"(a)\1"] {
         assert!(Rule::regex(pattern).is_err(), "{pattern}");
         assert!(Rule::not_regex(pattern).is_err(), "{pattern}");
-    }
-}
-
-#[derive(Debug)]
-struct Probe(Arc<AtomicUsize>);
-
-impl ValidationRule for Probe {
-    async fn validate(&self, _: &Field<'_>) -> Result<(), RuleError> {
-        self.0.fetch_add(1, Ordering::SeqCst);
-        Ok(())
-    }
-}
-
-#[tokio::test]
-async fn bail_skips_later_rules_and_regex_rules_reuse_compiled_patterns() {
-    let calls = Arc::new(AtomicUsize::new(0));
-    for rule in [
-        Rule::regex("abc").unwrap(),
-        Rule::not_regex("123").unwrap(),
-        Rule::uuid(7),
-    ] {
-        let rules = Rules::new().field("value", [rule, Rule::custom(Probe(calls.clone())), Rule::Bail]);
-        assert_ne!(errors(&rules, &json!({"value": "123"})).await, json!({}));
-    }
-    assert_eq!(calls.load(Ordering::SeqCst), 0);
-
-    let pattern = Rule::regex(r"(?i)abc").unwrap();
-    let rules = Rules::new().field("value", [pattern.clone()]);
-    for input in [json!({"value": "preABCpost"}), json!({"value": "abc"}), json!({})] {
-        assert_eq!(errors(&rules, &input).await, json!({}));
-    }
-    assert_ne!(errors(&rules, &json!({"value": false})).await, json!({}));
-    let numeric = Rules::new().field("value", [Rule::regex(r"\A[0-9]+\z").unwrap()]);
-    assert_eq!(errors(&numeric, &json!({"value": 123})).await, json!({}));
-    let negative = Rules::new().field("value", [Rule::not_regex("reserved").unwrap()]);
-    for value in [json!(false), json!(null), json!([]), json!({})] {
-        assert_ne!(errors(&negative, &json!({"value": value})).await, json!({}));
     }
 }

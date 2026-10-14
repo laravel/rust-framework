@@ -116,7 +116,8 @@ const GCM_TAG_SIZE: usize = 16;
 
 impl Cipher {
     /// The key size, in bytes.
-    pub fn key_size(self) -> usize {
+    #[must_use]
+    pub const fn key_size(self) -> usize {
         match self {
             Self::Aes128Cbc | Self::Aes128Gcm => 16,
             Self::Aes256Cbc | Self::Aes256Gcm => 32,
@@ -124,7 +125,8 @@ impl Cipher {
     }
 
     /// The cipher's name, such as `aes-256-cbc`.
-    pub fn name(self) -> &'static str {
+    #[must_use]
+    pub const fn name(self) -> &'static str {
         match self {
             Self::Aes128Cbc => "aes-128-cbc",
             Self::Aes256Cbc => "aes-256-cbc",
@@ -133,7 +135,7 @@ impl Cipher {
         }
     }
 
-    fn validate_key(self, key: &[u8]) -> Result<(), KeyError> {
+    const fn validate_key(self, key: &[u8]) -> Result<(), KeyError> {
         if key.len() != self.key_size() {
             return Err(KeyError::InvalidLength {
                 cipher: self,
@@ -144,11 +146,11 @@ impl Cipher {
         Ok(())
     }
 
-    fn iv_size(self) -> usize {
+    const fn iv_size(self) -> usize {
         if self.is_aead() { 12 } else { 16 }
     }
 
-    fn is_aead(self) -> bool {
+    const fn is_aead(self) -> bool {
         matches!(self, Self::Aes128Gcm | Self::Aes256Gcm)
     }
 }
@@ -203,12 +205,20 @@ impl Encrypter {
         let key = app.key.as_deref().ok_or(KeyError::Missing)?;
         let mut encrypter = Self::new(&parse_key(key)?, app.cipher)?;
 
-        for previous in &app.previous_keys {
-            let previous = parse_key(previous)?;
-            app.cipher.validate_key(&previous)?;
-
-            encrypter.previous_keys.push(previous);
-        }
+        encrypter.previous_keys = app
+            .previous_keys
+            .iter()
+            .enumerate()
+            .map(|(index, previous)| {
+                parse_key(previous)
+                    .ok()
+                    .filter(|previous| previous.len() == app.cipher.key_size())
+                    .ok_or(KeyError::InvalidPreviousKey {
+                        cipher: app.cipher,
+                        position: index + 1,
+                    })
+            })
+            .collect::<Result<_, _>>()?;
 
         Ok(encrypter)
     }
@@ -218,6 +228,7 @@ impl Encrypter {
     /// # Panics
     ///
     /// Panics when the operating system can't provide random bytes.
+    #[must_use]
     pub fn generate_key(cipher: Cipher) -> String {
         let key = random_bytes(cipher.key_size()).unwrap_or_else(|error| panic!("{error}"));
 
@@ -225,6 +236,7 @@ impl Encrypter {
     }
 
     /// The current key.
+    #[must_use]
     pub fn key(&self) -> &[u8] {
         &self.key
     }
@@ -235,7 +247,8 @@ impl Encrypter {
     }
 
     /// The cipher.
-    pub fn cipher(&self) -> Cipher {
+    #[must_use]
+    pub const fn cipher(&self) -> Cipher {
         self.cipher
     }
 
@@ -429,10 +442,10 @@ impl Payload {
 
 /// Decode an `APP_KEY`: `base64:...`, or the raw key.
 fn parse_key(key: &str) -> Result<Vec<u8>, KeyError> {
-    match key.strip_prefix("base64:") {
-        Some(encoded) => BASE64.decode(encoded).map_err(|_| KeyError::InvalidEncoding),
-        None => Ok(key.as_bytes().to_vec()),
-    }
+    key.strip_prefix("base64:").map_or_else(
+        || Ok(key.as_bytes().to_vec()),
+        |encoded| BASE64.decode(encoded).map_err(|_| KeyError::InvalidEncoding),
+    )
 }
 
 fn random_bytes(length: usize) -> Result<Vec<u8>, EncryptError> {
@@ -534,6 +547,16 @@ pub enum KeyError {
         cipher: Cipher,
         /// The key's length, in bytes.
         length: usize,
+    },
+    /// A previous key isn't valid base64, or isn't the cipher's key size.
+    #[error(
+        "Key {position} of `APP_PREVIOUS_KEYS` isn't a valid {cipher} key. List previous keys as they were set in `APP_KEY`, with their `base64:` prefix."
+    )]
+    InvalidPreviousKey {
+        /// The cipher.
+        cipher: Cipher,
+        /// The key's position in the list, counting from 1.
+        position: usize,
     },
     /// The cipher isn't supported.
     #[error(

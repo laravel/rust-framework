@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use crate::Result;
@@ -8,7 +8,7 @@ use super::{Backend, Connection, DatabaseManager, Entry};
 /// A binding's Rust type and optionally disclosed diagnostic value. Values are redacted by default.
 #[derive(Clone, Debug)]
 pub struct Binding {
-    /// Rust type supplied to the native SQLx encoder.
+    /// Rust type supplied to the native `SQLx` encoder.
     pub type_name: &'static str,
     /// Debug representation, present only for an explicit `bind_visible` call.
     pub value: Option<String>,
@@ -29,6 +29,14 @@ pub struct QueryInfo {
     pub read: bool,
     /// Time executing SQL, excluding pool acquisition.
     pub elapsed: Duration,
+}
+
+impl QueryInfo {
+    /// A native error, with this query as its context.
+    #[track_caller]
+    pub(super) fn error(&self, error: sqlx::Error) -> crate::Error {
+        anyhow::Error::new(error).context(self.clone()).into()
+    }
 }
 
 impl std::fmt::Display for QueryInfo {
@@ -56,87 +64,57 @@ struct Hooks {
 pub(super) struct Diagnostics(Mutex<Hooks>);
 
 impl Diagnostics {
+    fn hooks(&self) -> MutexGuard<'_, Hooks> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn listen(&self, callback: impl Fn(&QueryInfo) + Send + Sync + 'static) {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .listeners
-            .push(Arc::new(callback));
+        self.hooks().listeners.push(Arc::new(callback));
     }
 
     fn before(&self, callback: impl Fn(&QueryInfo) -> Result<()> + Send + Sync + 'static) {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .before
-            .push(Arc::new(callback));
+        self.hooks().before.push(Arc::new(callback));
+    }
+
+    fn before_transaction(&self, callback: impl Fn(&str, usize) -> Result<()> + Send + Sync + 'static) {
+        self.hooks().before_transaction.push(Arc::new(callback));
     }
 }
 
 impl Entry {
     pub(super) fn before_transaction(&self, level: usize) -> Result<()> {
-        let callbacks = [&self.global_diagnostics, &self.diagnostics]
-            .into_iter()
-            .flat_map(|diagnostics| {
-                diagnostics
-                    .0
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .before_transaction
-                    .clone()
-            })
-            .collect::<Vec<_>>();
-        for callback in callbacks {
+        for callback in self.hooks(|hooks| &hooks.before_transaction) {
             callback(&self.name, level)?;
         }
         Ok(())
     }
 
     pub(super) fn before_query(&self, info: &QueryInfo) -> Result<()> {
-        let callbacks = [&self.global_diagnostics, &self.diagnostics]
-            .into_iter()
-            .flat_map(|diagnostics| {
-                diagnostics
-                    .0
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .before
-                    .clone()
-            })
-            .collect::<Vec<_>>();
-        for callback in callbacks {
+        for callback in self.hooks(|hooks| &hooks.before) {
             callback(info)?;
         }
         Ok(())
     }
 
     pub(super) fn record_query(&self, info: &QueryInfo) {
-        let listeners = [&self.global_diagnostics, &self.diagnostics]
-            .into_iter()
-            .flat_map(|diagnostics| {
-                diagnostics
-                    .0
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .listeners
-                    .clone()
-            })
-            .collect::<Vec<_>>();
-        for listener in listeners {
+        for listener in self.hooks(|hooks| &hooks.listeners) {
             listener(info);
         }
+    }
+
+    fn hooks<T: Clone>(&self, select: impl Fn(&Hooks) -> &Vec<T>) -> Vec<T> {
+        // Clone the manager's and then the connection's hooks out, so a hook can register another...
+        [&self.global_diagnostics, &self.diagnostics]
+            .into_iter()
+            .flat_map(|diagnostics| select(&diagnostics.hooks()).clone())
+            .collect()
     }
 }
 
 impl DatabaseManager {
     /// Guard begins/savepoints on all connections, receiving the name and current physical nesting level.
     pub fn before_starting_transaction(&self, callback: impl Fn(&str, usize) -> Result<()> + Send + Sync + 'static) {
-        self.diagnostics
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .before_transaction
-            .push(Arc::new(callback));
+        self.diagnostics.before_transaction(callback);
     }
 
     /// Observe successful managed queries on every connection, without exposing binding values by default.
@@ -162,13 +140,7 @@ impl DatabaseManager {
 impl<DB: Backend> Connection<DB> {
     /// Guard each begin/savepoint before SQL is sent, receiving the name and current physical nesting level.
     pub fn before_starting_transaction(&self, callback: impl Fn(&str, usize) -> Result<()> + Send + Sync + 'static) {
-        self.entry
-            .diagnostics
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .before_transaction
-            .push(Arc::new(callback));
+        self.entry.diagnostics.before_transaction(callback);
     }
 
     /// Observe successful managed queries on this logical connection.
@@ -182,12 +154,14 @@ impl<DB: Backend> Connection<DB> {
     }
 }
 
-/// Whether a managed or native SQLx error represents a unique-constraint violation.
+/// Whether a managed or native `SQLx` error represents a unique-constraint violation.
+#[must_use]
 pub fn is_unique_violation(error: &crate::Error) -> bool {
     matches!(error.downcast_ref::<sqlx::Error>(), Some(sqlx::Error::Database(error)) if error.is_unique_violation())
 }
 
 /// Whether native error codes indicate a broken connection. Authentication and SQL errors do not qualify.
+#[must_use]
 pub fn is_lost_connection(error: &crate::Error) -> bool {
     match error.downcast_ref::<sqlx::Error>() {
         Some(sqlx::Error::Io(error)) => matches!(
@@ -198,9 +172,26 @@ pub fn is_lost_connection(error: &crate::Error) -> bool {
                 | std::io::ErrorKind::BrokenPipe
                 | std::io::ErrorKind::NotConnected
         ),
-        Some(sqlx::Error::Database(error)) => error.code().is_some_and(|code| {
-            code.starts_with("08") || matches!(code.as_ref(), "57P01" | "57P02" | "57P03" | "2006" | "2013" | "2055")
-        }),
+        Some(sqlx::Error::Database(error)) => {
+            is_lost_mysql_connection(error.as_ref())
+                || error
+                    .code()
+                    .is_some_and(|code| code.starts_with("08") || matches!(code.as_ref(), "57P01" | "57P02" | "57P03"))
+        }
         _ => false,
     }
+}
+
+/// Whether MySQL closed an idle connection, which it reports with the generic `HY000` state.
+#[cfg(feature = "database-mysql")]
+fn is_lost_mysql_connection(error: &dyn sqlx::error::DatabaseError) -> bool {
+    // 4031 is ER_CLIENT_INTERACTION_TIMEOUT; other lost connections surface as I/O errors or 08 states...
+    error
+        .try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>()
+        .is_some_and(|error| error.number() == 4031)
+}
+
+#[cfg(not(feature = "database-mysql"))]
+fn is_lost_mysql_connection(_: &dyn sqlx::error::DatabaseError) -> bool {
+    false
 }

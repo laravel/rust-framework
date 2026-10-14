@@ -117,6 +117,46 @@ async fn selection_adds_exact_types_and_does_not_record_or_suppress_other_events
 }
 
 #[tokio::test]
+async fn excepted_types_run_their_listeners_while_others_are_faked() {
+    let app = application();
+    app.scope(async {
+        let events = event::fake().except::<OrderPlaced>();
+        app.post("/orders").await.assert_ok();
+        event::dispatch(OrderCancelled).await.unwrap();
+
+        events
+            .assert_not_dispatched::<OrderPlaced>()
+            .assert_dispatched_times::<OrderCancelled>(1);
+        assert_eq!(*app.resolve::<Receipts>().await.0.lock().unwrap(), [42]);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn events_are_asserted_not_dispatched_by_what_they_carry() {
+    let app = application();
+    app.scope(async {
+        let events = event::fake();
+        app.post("/orders").await.assert_ok();
+
+        events.assert_not_dispatched_where::<OrderPlaced>(|event| event.id == 7);
+        let matched = catch_unwind(AssertUnwindSafe(|| {
+            events.assert_not_dispatched_where::<OrderPlaced>(|event| event.id == 42);
+        }))
+        .expect_err("a matching event was dispatched");
+
+        assert_eq!(
+            matched.downcast_ref::<String>().map(String::as_str),
+            Some(
+                "Unexpected event `integration::event_fakes::OrderPlaced` matching the predicate: \
+                 1 of 1 recorded event(s) of this type match."
+            )
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn nested_fakes_have_fresh_recordings_and_restore_the_enclosing_fake() {
     let app = application();
     app.scope(async {

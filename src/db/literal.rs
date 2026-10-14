@@ -47,7 +47,7 @@ impl From<Vec<u8>> for Literal<'_> {
     }
 }
 
-impl<'a, T: Into<Literal<'a>>> From<Option<T>> for Literal<'a> {
+impl<T: Into<Self>> From<Option<T>> for Literal<'_> {
     fn from(value: Option<T>) -> Self {
         value.map_or(Self::Null, Into::into)
     }

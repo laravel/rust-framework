@@ -25,7 +25,6 @@ use crate::validation::InvalidInput;
 
 type Renderer = Arc<dyn Fn(&Error, &Request, StatusCode) -> Option<Response> + Send + Sync>;
 type Reporter = Arc<dyn Fn(&Error) + Send + Sync>;
-type Ignore = Arc<dyn Fn(&Error) -> bool + Send + Sync>;
 type Matches = Arc<dyn Fn(&Error) -> bool + Send + Sync>;
 type Responder = Arc<dyn Fn(Response, &Error, &Request) -> Response + Send + Sync>;
 
@@ -68,7 +67,7 @@ pub struct Exceptions {
     /// Checked last first, like `statuses`.
     renderers: Vec<Renderer>,
     reporters: Vec<Reporter>,
-    ignored: Vec<Ignore>,
+    ignored: Vec<Matches>,
     responders: Vec<Responder>,
 }
 
@@ -110,7 +109,7 @@ impl Exceptions {
     #[track_caller]
     pub fn status<E: StdError + Send + Sync + 'static>(&mut self, status: impl IntoStatusCode) -> &mut Self {
         let status = status.into_status_code();
-        self.statuses.push((Arc::new(|error| error.is::<E>()), status));
+        self.statuses.push((Arc::new(Error::is::<E>), status));
         self
     }
 
@@ -187,7 +186,7 @@ impl Exceptions {
     /// Never report errors of a type: they're neither logged nor passed to
     /// the reporters.
     pub fn dont_report<E: StdError + Send + Sync + 'static>(&mut self) -> &mut Self {
-        self.ignored.push(Arc::new(|error| error.is::<E>()));
+        self.ignored.push(Arc::new(Error::is::<E>));
         self
     }
 
@@ -208,6 +207,7 @@ impl fmt::Debug for Exceptions {
             .field("statuses", &self.statuses.len())
             .field("renderers", &self.renderers.len())
             .field("reporters", &self.reporters.len())
+            .field("ignored", &self.ignored.len())
             .field("responders", &self.responders.len())
             .finish_non_exhaustive()
     }
@@ -221,47 +221,34 @@ pub(crate) struct ExceptionHandler {
 }
 
 impl ExceptionHandler {
-    pub(crate) fn new(exceptions: Exceptions, debug: bool) -> Self {
+    pub(crate) const fn new(exceptions: Exceptions, debug: bool) -> Self {
         Self { exceptions, debug }
     }
 
-    /// Report the error, then render it as a response. Returns whether it
-    /// was reported.
-    pub(crate) fn handle(&self, error: &Error, request: &Request) -> (Response, bool) {
-        let status = self.status_of(error);
-        let reported = self.report_with(error, status);
+    /// Report the error, then render it as a response, which keeps it as
+    /// [`Handled`] for tests.
+    pub(crate) fn respond(&self, error: Arc<Error>, request: &Request) -> Response {
+        let status = self.status_of(&error);
+        let reported = self.report_with(&error, status);
 
         let mut response = self
             .exceptions
             .renderers
             .iter()
             .rev()
-            .find_map(|render| render(error, request, status))
-            .unwrap_or_else(|| self.render(error, status, request));
+            .find_map(|render| render(&error, request, status))
+            .unwrap_or_else(|| self.render(&error, status, request));
 
         if let Some(headers) = error.headers() {
-            for name in headers.keys() {
-                if !response.headers().contains_key(name) {
-                    for value in headers.get_all(name) {
-                        response.headers_mut().append(name.clone(), value.clone());
-                    }
-                }
-            }
+            append_missing(headers, response.headers_mut(), &[]);
         }
 
-        let response = self
+        let mut response = self
             .exceptions
             .responders
             .iter()
-            .fold(response, |response, respond| respond(response, error, request));
+            .fold(response, |response, respond| respond(response, &error, request));
 
-        (response, reported)
-    }
-
-    /// Report the error, then render it as a response, which keeps it as
-    /// [`Handled`] for tests.
-    pub(crate) fn respond(&self, error: Arc<Error>, request: &Request) -> Response {
-        let (mut response, reported) = self.handle(&error, request);
         response.extensions_mut().insert(Handled { error, reported });
         response
     }
@@ -280,11 +267,11 @@ impl ExceptionHandler {
             .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
     }
 
-    /// Report a failure: log it, and pass it to the reporters. Errors with
-    /// a client status, like a `404` or invalid input, are expected
-    /// outcomes rather than failures, so they aren't reported.
+    /// Report a failure: log it, and pass it to the reporters. Only errors
+    /// with a server status are failures: others, such as a `404` or
+    /// invalid input, are expected outcomes, so they aren't reported.
     fn report_with(&self, error: &Error, status: StatusCode) -> bool {
-        if status.is_client_error() || self.exceptions.ignored.iter().any(|ignored| ignored(error)) {
+        if !status.is_server_error() || self.exceptions.ignored.iter().any(|ignored| ignored(error)) {
             return false;
         }
 
@@ -332,9 +319,9 @@ impl ExceptionHandler {
 
             if self.debug && is_failure {
                 body["exception"] = Value::from(error.type_name());
-                if let Some(location) = error.location() {
-                    body["file"] = Value::from(location.file());
-                    body["line"] = Value::from(location.line());
+                if let Some((file, line)) = origin(error) {
+                    body["file"] = Value::from(file);
+                    body["line"] = Value::from(line);
                 }
                 body["causes"] = error
                     .chain()
@@ -354,10 +341,10 @@ impl ExceptionHandler {
             return (pages.0)(status, &message);
         }
 
-        match error_view(status, &message) {
-            Some(page) => (status, page).into_response(),
-            None => (status, Html(page::simple(status, &message))).into_response(),
-        }
+        error_view(status, &message).map_or_else(
+            || (status, Html(page::simple(status, &message))).into_response(),
+            |page| (status, page).into_response(),
+        )
     }
 }
 
@@ -391,6 +378,18 @@ pub fn report(error: impl Into<Error>) {
         // Without application reporters, log the error rather than losing it or panicking...
         None => log(&error),
     }
+}
+
+/// Where the error was made, or else where it panicked: its file, as the
+/// compiler recorded it, and line.
+fn origin(error: &Error) -> Option<(&str, u32)> {
+    if let Some(location) = error.location() {
+        return Some((location.file(), location.line()));
+    }
+
+    let location = error.downcast_ref::<panic::Panic>()?.location()?;
+
+    Some((&location.file, location.line))
 }
 
 /// Log a failure.
@@ -488,7 +487,7 @@ pub(crate) struct ResponseBoundary {
 }
 
 impl ResponseBoundary {
-    pub(crate) fn new(handler: Arc<ExceptionHandler>) -> Self {
+    pub(crate) const fn new(handler: Arc<ExceptionHandler>) -> Self {
         Self { handler }
     }
 }
@@ -592,9 +591,15 @@ fn keep_headers(placeholder: &HeaderMap, response: &mut HeaderMap) {
         header::TRANSFER_ENCODING,
     ];
 
-    for name in placeholder.keys() {
-        if !response.contains_key(name) && !BODY_HEADERS.contains(name) {
-            for value in placeholder.get_all(name) {
+    append_missing(placeholder, response, &BODY_HEADERS);
+}
+
+/// Append every value of each header the response doesn't have of its own,
+/// except the skipped ones.
+fn append_missing(headers: &HeaderMap, response: &mut HeaderMap, skipped: &[HeaderName]) {
+    for name in headers.keys() {
+        if !response.contains_key(name) && !skipped.contains(name) {
+            for value in headers.get_all(name) {
                 response.append(name.clone(), value.clone());
             }
         }

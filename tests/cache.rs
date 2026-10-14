@@ -1,4 +1,4 @@
-//! The cache: helpers, named stores, the memory and null drivers, locks, and `cache:clear`.
+//! The cache: helpers, named stores, the memory and null drivers, locks, and the cache commands.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -196,52 +196,103 @@ async fn remember_stores_what_the_callback_returns() -> laravel::Result<()> {
 
 #[tokio::test]
 async fn named_stores_are_created_once_and_kept_apart() -> laravel::Result<()> {
-    let app = app();
-    let manager = app.resolve::<CacheManager>().await;
+    app()
+        .scope(async {
+            let manager = cache::manager();
+            assert_eq!(
+                manager.store_names(),
+                ["database", "failover", "memory", "null", "other"]
+            );
+            manager.store("memory")?.put("key", "default", MINUTE).await?;
+            manager.store("other")?.put("key", "other", MINUTE).await?;
 
-    assert_eq!(manager.store_names(), ["database", "memory", "null", "other"]);
-    manager.store("memory")?.put("key", "default", MINUTE).await?;
-    manager.store("other")?.put("key", "other", MINUTE).await?;
+            assert_eq!(
+                manager.store("memory")?.get::<String>("key").await?.as_deref(),
+                Some("default")
+            );
+            assert_eq!(
+                manager.store("other")?.get::<String>("key").await?.as_deref(),
+                Some("other")
+            );
+            assert_eq!(manager.store("other")?.name(), "other");
+
+            let missing = manager.store("redis").unwrap_err();
+            assert!(missing.to_string().contains("Cache store `redis` is not defined"));
+
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn an_undefined_default_store_stops_the_application_booting() {
+    async fn boot_error(store: &str) -> String {
+        let app = Application::configure()
+            .with_env(Env::from_iter([("CACHE_STORE", store)]))
+            .create();
+
+        app.boot().await.unwrap_err().to_string()
+    }
+
+    let file = boot_error("file").await;
+    assert!(file.contains("The default cache store `file` isn't defined"), "{file}");
+
+    let array = boot_error("array").await;
+    assert!(
+        array.contains("The default cache store `array` isn't defined: the in-memory store is `memory`"),
+        "{array}"
+    );
+}
+
+#[tokio::test]
+async fn the_default_store_may_be_added_while_booting() -> laravel::Result<()> {
+    let shared = MemoryStore::default();
+    let app = Application::configure()
+        .with_env(Env::from_iter([("CACHE_STORE", "shared")]))
+        .booted({
+            let shared = shared.clone();
+            move |app| async move {
+                app.resolve::<CacheManager>().await?.add_store("shared", shared);
+                Ok(())
+            }
+        })
+        .create();
+
+    app.scope(cache::put("key", "value", MINUTE)).await?;
 
     assert_eq!(
-        manager.store("memory")?.get::<String>("key").await?.as_deref(),
-        Some("default")
+        Store::get(&shared, "laravel_cache_key").await?.as_deref(),
+        Some("\"value\"")
     );
-    assert_eq!(
-        manager.store("other")?.get::<String>("key").await?.as_deref(),
-        Some("other")
-    );
-    assert_eq!(manager.store("other")?.name(), "other");
-
-    let missing = manager.store("redis").unwrap_err();
-    assert!(missing.to_string().contains("Cache store `redis` is not defined"));
-
     Ok(())
 }
 
 #[tokio::test]
 async fn the_null_store_keeps_nothing() -> laravel::Result<()> {
-    let null = app().resolve::<CacheManager>().await.store("null")?;
+    app()
+        .scope(async {
+            let null = cache::store("null")?;
 
-    null.put("key", 1, MINUTE).await?;
-    assert_eq!(null.get::<i64>("key").await?, None);
-    assert!(!null.add("key", 1, MINUTE).await?);
-    assert_eq!(null.increment("key", 1).await?, None);
-    assert_eq!(null.increment_or_add("key", 1, MINUTE).await?, 1);
-    assert!(!null.forget("key").await?);
-    assert_eq!(null.remember("key", MINUTE, || async { Ok(7) }).await?, 7);
+            null.put("key", 1, MINUTE).await?;
+            assert_eq!(null.get::<i64>("key").await?, None);
+            assert!(!null.add("key", 1, MINUTE).await?);
+            assert_eq!(null.increment("key", 1).await?, None);
+            assert_eq!(null.increment_or_add("key", 1, MINUTE).await?, 1);
+            assert!(!null.forget("key").await?);
+            assert_eq!(null.remember("key", MINUTE, || async { Ok(7) }).await?, 7);
 
-    Ok(())
+            Ok(())
+        })
+        .await
 }
 
 #[tokio::test]
-async fn each_application_has_its_own_array_store() -> laravel::Result<()> {
-    let first = app().resolve::<CacheManager>().await.default_store()?;
-    let second = app().resolve::<CacheManager>().await.default_store()?;
+async fn each_application_has_its_own_memory_store() -> laravel::Result<()> {
+    let (first, second) = (app(), app());
 
-    first.put("key", 1, MINUTE).await?;
+    first.scope(cache::put("key", 1, MINUTE)).await?;
 
-    assert_eq!(second.get::<i64>("key").await?, None);
+    assert_eq!(second.scope(cache::get::<i64>("key")).await?, None);
     Ok(())
 }
 
@@ -252,12 +303,14 @@ async fn keys_carry_the_prefix_and_stores_can_be_added_at_runtime() -> laravel::
         .with_env(Env::from_iter([("APP_NAME", "My App")]))
         .booted({
             let shared = shared.clone();
-            move |app| app.resolve::<CacheManager>().add_store("shared", shared)
+            move |app| async move {
+                app.resolve::<CacheManager>().await?.add_store("shared", shared);
+                Ok(())
+            }
         })
         .create();
-    let store = app.resolve::<CacheManager>().await.store("shared")?;
-
-    store.put("key", "value", MINUTE).await?;
+    app.scope(async { cache::store("shared")?.put("key", "value", MINUTE).await })
+        .await?;
 
     assert_eq!(
         Store::get(&shared, "my_app_cache_key").await?.as_deref(),
@@ -293,19 +346,21 @@ async fn handlers_use_the_cache_through_the_manager_or_the_helpers() {
 #[tokio::test]
 async fn cache_clear_flushes_the_default_or_a_named_store() -> laravel::Result<()> {
     let app = app();
-    let manager = app.resolve::<CacheManager>().await;
-    manager.store("memory")?.put("key", 1, MINUTE).await?;
-    manager.store("other")?.put("key", 1, MINUTE).await?;
+    app.scope(async {
+        cache::store("memory")?.put("key", 1, MINUTE).await?;
+        cache::store("other")?.put("key", 1, MINUTE).await
+    })
+    .await?;
 
     app.command("cache:clear")
         .await
         .assert_successful()
         .assert_error_output_contains("The `memory` cache store was cleared.");
-    assert!(!manager.store("memory")?.has("key").await?);
-    assert!(manager.store("other")?.has("key").await?);
+    assert!(!app.scope(cache::has("key")).await?);
+    assert!(app.scope(async { cache::store("other")?.has("key").await }).await?);
 
     app.command("cache:clear other").await.assert_successful();
-    assert!(!manager.store("other")?.has("key").await?);
+    assert!(!app.scope(async { cache::store("other")?.has("key").await }).await?);
 
     app.command("cache:clear redis").await.assert_failed();
     Ok(())
@@ -313,24 +368,28 @@ async fn cache_clear_flushes_the_default_or_a_named_store() -> laravel::Result<(
 
 #[tokio::test]
 async fn concurrent_counters_and_claims_are_atomic() -> laravel::Result<()> {
-    let cache = Arc::new(app().resolve::<CacheManager>().await.default_store()?);
-    cache.put("counter", 0, MINUTE).await?;
+    app()
+        .scope(async {
+            cache::put("counter", 0, MINUTE).await?;
 
-    let tasks = (0..50).map(|_| {
-        let cache = Arc::clone(&cache);
-        tokio::spawn(async move {
-            cache.increment("counter", 1).await?;
-            cache.add("claim", "mine", MINUTE).await
+            let tasks: Vec<_> = (0..50)
+                .map(|_| {
+                    laravel::task::spawn(async {
+                        cache::increment("counter", 1).await?;
+                        cache::add("claim", "mine", MINUTE).await
+                    })
+                })
+                .collect();
+            let mut claimed = 0;
+            for task in tasks {
+                claimed += usize::from(task.await.expect("the task doesn't panic")?);
+            }
+
+            assert_eq!(cache::get::<i64>("counter").await?, Some(50));
+            assert_eq!(claimed, 1);
+            Ok(())
         })
-    });
-    let mut claimed = 0;
-    for task in tasks {
-        claimed += usize::from(task.await.expect("the task doesn't panic")?);
-    }
-
-    assert_eq!(cache.get::<i64>("counter").await?, Some(50));
-    assert_eq!(claimed, 1);
-    Ok(())
+        .await
 }
 
 #[tokio::test]
@@ -475,32 +534,35 @@ async fn get_runs_the_callback_holding_the_lock_and_releases_it() -> laravel::Re
 
 #[tokio::test]
 async fn block_waits_for_the_lock_or_times_out() -> laravel::Result<()> {
-    let app = app();
-    let store = app.resolve::<CacheManager>().await.default_store()?;
-    let holder = store.lock("reports", MINUTE);
-    let waiter = store.lock("reports", MINUTE).between_attempts(Duration::from_millis(5));
-    assert!(holder.acquire().await?);
+    app()
+        .scope(async {
+            let store = cache::manager().default_store()?;
+            let holder = store.lock("reports", MINUTE);
+            let waiter = store.lock("reports", MINUTE).between_attempts(Duration::from_millis(5));
+            assert!(holder.acquire().await?);
 
-    let timeout = waiter.block(Duration::from_millis(20)).await.unwrap_err();
-    assert!(timeout.is::<LockTimeout>());
-    assert_eq!(timeout.status(), 423);
-    assert_eq!(timeout.to_string(), "This resource is busy. Please try again.");
-    let details = timeout.downcast_ref::<LockTimeout>().expect("a lock timeout");
-    assert_eq!((details.name(), details.wait()), ("reports", Duration::from_millis(20)));
+            let timeout = waiter.block(Duration::from_millis(20)).await.unwrap_err();
+            assert!(timeout.is::<LockTimeout>());
+            assert_eq!(timeout.status(), 423);
+            assert_eq!(timeout.to_string(), "This resource is busy. Please try again.");
+            let details = timeout.downcast_ref::<LockTimeout>().expect("a lock timeout");
+            assert_eq!((details.name(), details.wait()), ("reports", Duration::from_millis(20)));
 
-    let release = async {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        holder.release().await
-    };
-    let (released, report) = tokio::join!(
-        release,
-        waiter.block(Duration::from_secs(5)).get(|| async { Ok("generated") })
-    );
+            let release = async {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                holder.release().await
+            };
+            let (released, report) = tokio::join!(
+                release,
+                waiter.block(Duration::from_secs(5)).get(|| async { Ok("generated") })
+            );
 
-    assert!(released?);
-    assert_eq!(report?, "generated");
-    assert!(!waiter.is_locked().await?);
-    Ok(())
+            assert!(released?);
+            assert_eq!(report?, "generated");
+            assert!(!waiter.is_locked().await?);
+            Ok(())
+        })
+        .await
 }
 
 #[tokio::test]
@@ -528,14 +590,18 @@ async fn restored_locks_are_released_by_their_owner_token() -> laravel::Result<(
 
 #[tokio::test]
 async fn null_store_locks_exclude_nothing() -> laravel::Result<()> {
-    let null = app().resolve::<CacheManager>().await.store("null")?;
-    let lock = null.lock("reports", MINUTE);
+    app()
+        .scope(async {
+            let null = cache::store("null")?;
+            let lock = null.lock("reports", MINUTE);
 
-    assert!(lock.acquire().await?);
-    assert!(null.lock("reports", MINUTE).acquire().await?);
-    assert!(!lock.is_locked().await?);
-    assert!(lock.release().await?);
-    Ok(())
+            assert!(lock.acquire().await?);
+            assert!(null.lock("reports", MINUTE).acquire().await?);
+            assert!(!lock.is_locked().await?);
+            assert!(lock.release().await?);
+            Ok(())
+        })
+        .await
 }
 
 #[tokio::test]
@@ -569,70 +635,110 @@ async fn lock_names_carry_the_prefix_and_stores_without_locks_fail() -> laravel:
     manager.add_store("shared", shared.clone());
     manager.add_store("plain", Plain(MemoryStore::default()));
 
-    let lock = manager.store("shared")?.lock("reports", MINUTE);
-    assert!(lock.acquire().await?);
-    assert_eq!(
-        Store::lock_owner(&shared, "laravel_cache_reports").await?.as_deref(),
-        Some(lock.owner())
-    );
+    app.scope(async {
+        let lock = cache::store("shared")?.lock("reports", MINUTE);
+        assert!(lock.acquire().await?);
+        assert_eq!(
+            Store::lock_owner(&shared, "laravel_cache_reports").await?.as_deref(),
+            Some(lock.owner())
+        );
 
-    let plain = manager.store("plain")?;
-    plain.put_many([("a", 1), ("b", 2)], MINUTE).await?;
-    assert_eq!(
-        plain.many::<i64>(["a", "b"]).await?,
-        [Some(1), Some(2)],
-        "many works key by key"
-    );
-    assert!(
-        plain.touch("a", MINUTE).await?,
-        "touch works by storing the value again"
-    );
-    assert!(!plain.touch("missing", MINUTE).await?);
-    assert_eq!(plain.increment_or_add("count", 2, MINUTE).await?, 2);
-    assert_eq!(plain.increment_or_add("count", 2, MINUTE).await?, 4);
-    let unsupported = plain.lock("reports", MINUTE).acquire().await.unwrap_err();
-    assert!(unsupported.to_string().contains("doesn't support locks"));
-    Ok(())
+        let plain = cache::store("plain")?;
+        plain.put_many([("a", 1), ("b", 2)], MINUTE).await?;
+        assert_eq!(
+            plain.many::<i64>(["a", "b"]).await?,
+            [Some(1), Some(2)],
+            "many works key by key"
+        );
+        assert!(
+            plain.touch("a", MINUTE).await?,
+            "touch works by storing the value again"
+        );
+        assert!(!plain.touch("missing", MINUTE).await?);
+        assert_eq!(plain.increment_or_add("count", 2, MINUTE).await?, 2);
+        assert_eq!(plain.increment_or_add("count", 2, MINUTE).await?, 4);
+        let unsupported = plain.lock("reports", MINUTE).acquire().await.unwrap_err();
+        assert!(unsupported.to_string().contains("doesn't support locks"));
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]
 async fn locks_need_a_duration() {
-    let lock = app()
-        .resolve::<CacheManager>()
+    let error = app()
+        .scope(async { cache::lock("reports", Duration::ZERO)?.acquire().await })
         .await
-        .default_store()
-        .unwrap()
-        .lock("reports", Duration::ZERO);
+        .unwrap_err();
 
-    let error = lock.acquire().await.unwrap_err();
     assert!(error.to_string().contains("needs a duration longer than zero"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn only_one_concurrent_caller_takes_a_lock() -> laravel::Result<()> {
-    let store = app().resolve::<CacheManager>().await.default_store()?;
+    app()
+        .scope(async {
+            let tasks: Vec<_> = (0..50)
+                .map(|_| {
+                    let lock = cache::lock("reports", MINUTE)?;
+                    Ok(laravel::task::spawn(async move { lock.acquire().await }))
+                })
+                .collect::<laravel::Result<_>>()?;
+            let mut acquired = 0;
+            for task in tasks {
+                acquired += usize::from(task.await.expect("the task doesn't panic")?);
+            }
 
-    let tasks = (0..50).map(|_| {
-        let lock = store.lock("reports", MINUTE);
-        tokio::spawn(async move { lock.acquire().await })
-    });
-    let mut acquired = 0;
-    for task in tasks {
-        acquired += usize::from(task.await.expect("the task doesn't panic")?);
-    }
+            assert_eq!(acquired, 1);
+            Ok(())
+        })
+        .await
+}
 
-    assert_eq!(acquired, 1);
+#[tokio::test]
+async fn outside_the_application_a_store_panics_before_changing_anything() -> laravel::Result<()> {
+    let app = app();
+    let store = app
+        .scope(async {
+            cache::put("count", 1, MINUTE).await?;
+            cache::store("memory")
+        })
+        .await?;
+
+    let panicked = tokio::spawn(async move { store.increment("count", 1).await })
+        .await
+        .expect_err("a task spawned without the context has no application");
+    let message = panicked.into_panic();
+    let message = message.downcast_ref::<String>().expect("a formatted message");
+    assert!(
+        message.contains("`laravel::cache` can only be used inside the application"),
+        "{message}"
+    );
+
+    assert_eq!(app.scope(cache::get::<i64>("count")).await?, Some(1));
     Ok(())
 }
 
 #[tokio::test]
-async fn outside_the_application_stale_values_refresh_before_returning() -> laravel::Result<()> {
-    let store = app().resolve::<CacheManager>().await.default_store()?;
-    let flexible = |value: i64| store.flexible("stats", Duration::ZERO, MINUTE, move || async move { Ok(value) });
+async fn outside_the_application_a_lock_panics_before_taking_it() -> laravel::Result<()> {
+    let app = app();
+    let lock = app.scope(async { cache::lock("reports", MINUTE) }).await?;
 
-    assert_eq!(flexible(1).await?, 1);
-    assert_eq!(flexible(2).await?, 1, "the stale value is still returned");
-    assert_eq!(store.get::<i64>("stats").await?, Some(2), "and it was refreshed first");
+    let panicked = tokio::spawn(async move { lock.acquire().await })
+        .await
+        .expect_err("a task spawned without the context has no application");
+    let message = panicked.into_panic();
+    let message = message.downcast_ref::<String>().expect("a formatted message");
+    assert!(
+        message.contains("`laravel::cache` can only be used inside the application"),
+        "{message}"
+    );
+
+    assert!(
+        !app.scope(async { cache::lock("reports", MINUTE)?.is_locked().await })
+            .await?,
+        "the lock wasn't taken"
+    );
     Ok(())
 }
 
@@ -722,18 +828,19 @@ async fn increment_or_add_creates_missing_counters() -> laravel::Result<()> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_first_hits_are_all_counted() -> laravel::Result<()> {
-    let store = Arc::new(app().resolve::<CacheManager>().await.default_store()?);
+    app()
+        .scope(async {
+            let tasks: Vec<_> = (0..50)
+                .map(|_| laravel::task::spawn(cache::increment_or_add("hits", 1, MINUTE)))
+                .collect();
+            for task in tasks {
+                task.await.expect("the task doesn't panic")?;
+            }
 
-    let tasks = (0..50).map(|_| {
-        let store = Arc::clone(&store);
-        tokio::spawn(async move { store.increment_or_add("hits", 1, MINUTE).await })
-    });
-    for task in tasks {
-        task.await.expect("the task doesn't panic")?;
-    }
-
-    assert_eq!(store.get::<i64>("hits").await?, Some(50));
-    Ok(())
+            assert_eq!(cache::get::<i64>("hits").await?, Some(50));
+            Ok(())
+        })
+        .await
 }
 
 #[tokio::test]
@@ -752,12 +859,8 @@ async fn handlers_that_time_out_on_a_lock_respond_423() -> laravel::Result<()> {
             });
         })
         .create();
-    let holder = app
-        .resolve::<CacheManager>()
-        .await
-        .default_store()?
-        .lock("reports", MINUTE);
-    assert!(holder.acquire().await?);
+    let holder = app.scope(async { cache::lock("reports", MINUTE) }).await?;
+    assert!(app.scope(holder.acquire()).await?);
 
     app.get("/reports")
         .await
@@ -765,7 +868,7 @@ async fn handlers_that_time_out_on_a_lock_respond_423() -> laravel::Result<()> {
         .assert_see("This resource is busy. Please try again.")
         .assert_dont_see("reports`");
 
-    holder.release().await?;
+    app.scope(holder.release()).await?;
     app.get("/reports").await.assert_ok().assert_see("generated");
     Ok(())
 }

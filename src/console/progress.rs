@@ -1,6 +1,5 @@
 use std::io;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use super::Console;
 use super::output::color_allowed;
@@ -67,7 +66,7 @@ impl Console {
         let captured = self.is_captured();
         async move {
             if captured {
-                std::future::pending().await
+                std::future::pending::<()>().await;
             } else {
                 crate::foundation::shutdown_signal().await;
             }
@@ -88,6 +87,14 @@ impl Console {
     /// Fails when the initial plain message cannot be written.
     pub fn spinner(&mut self, message: impl Into<String>) -> io::Result<Progress<'_>> {
         Progress::new(self, None, message.into())
+    }
+
+    /// Start a progress bar with a known total. See [`Progress`] for an example.
+    ///
+    /// # Errors
+    /// Fails when the initial plain message cannot be written.
+    pub fn progress(&mut self, total: u64, message: impl Into<String>) -> io::Result<Progress<'_>> {
+        Progress::new(self, Some(total), message.into())
     }
 
     /// Run an asynchronous operation while displaying a spinner.
@@ -199,27 +206,16 @@ impl Console {
     pub fn progress_group(&mut self, message: impl Into<String>) -> io::Result<ProgressGroup<'_>> {
         ProgressGroup::new(self, message.into())
     }
-
-    /// Start a progress bar with a known total. See [`Progress`] for an example.
-    ///
-    /// # Errors
-    /// Fails when the initial plain message cannot be written.
-    pub fn progress(&mut self, total: u64, message: impl Into<String>) -> io::Result<Progress<'_>> {
-        Progress::new(self, Some(total), message.into())
-    }
 }
 
 impl<'a> Progress<'a> {
     fn new(console: &'a mut Console, length: Option<u64>, message: String) -> io::Result<Self> {
-        let display = if !console.is_quiet() && console.is_interactive() && color_allowed() {
-            let display = match length {
-                Some(total) => cliclack::progress_bar(total),
-                None => cliclack::spinner(),
-            };
+        let display = if !console.is_quiet() && console.can_animate() && color_allowed() {
+            let display = length.map_or_else(cliclack::spinner, cliclack::progress_bar);
             display.start(&message);
             Some(display)
         } else {
-            console.write(&message, true)?;
+            console.write_status(&message)?;
             None
         };
 
@@ -261,11 +257,13 @@ impl<'a> Progress<'a> {
     }
 
     /// The current completed count, or zero for a spinner.
+    #[must_use]
     pub fn position(&self) -> u64 {
         self.updates.position()
     }
 
     /// The total count, or `None` for a spinner.
+    #[must_use]
     pub fn length(&self) -> Option<u64> {
         self.updates.length()
     }
@@ -334,8 +332,8 @@ impl Drop for Progress<'_> {
     }
 }
 
-#[derive(Clone, Copy)]
-#[repr(u8)]
+// Ordered by precedence: a group's final outcome is the most severe one recorded...
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum End {
     Success,
     Cancelled,
@@ -350,7 +348,7 @@ enum ProgressOutput<'a> {
 impl ProgressOutput<'_> {
     fn write(&mut self, message: &str) -> io::Result<()> {
         match self {
-            Self::Console(console) => console.write(message, true),
+            Self::Console(console) => console.write_status(message),
             Self::Group(group) => group.write(message),
         }
     }
@@ -389,7 +387,7 @@ pub struct ProgressGroup<'a> {
     console: Mutex<&'a mut Console>,
     display: Option<cliclack::MultiProgress>,
     message: String,
-    outcome: AtomicU8,
+    outcome: Mutex<End>,
     finished: bool,
 }
 
@@ -404,17 +402,18 @@ impl std::fmt::Debug for ProgressGroup<'_> {
 
 impl<'a> ProgressGroup<'a> {
     fn new(console: &'a mut Console, message: String) -> io::Result<Self> {
-        let display = if !console.is_quiet() && console.is_interactive() && color_allowed() {
+        let display = if !console.is_quiet() && console.can_animate() && color_allowed() {
             Some(cliclack::multi_progress(&message))
         } else {
-            console.write(&message, true)?;
+            console.write_status(&message)?;
             None
         };
+
         Ok(Self {
             console: Mutex::new(console),
             display,
             message,
-            outcome: AtomicU8::new(End::Success as u8),
+            outcome: Mutex::new(End::Success),
             finished: false,
         })
     }
@@ -437,10 +436,7 @@ impl<'a> ProgressGroup<'a> {
 
     fn add(&self, length: Option<u64>, message: String) -> io::Result<Progress<'_>> {
         let display = if let Some(group) = &self.display {
-            let bar = match length {
-                Some(total) => cliclack::progress_bar(total),
-                None => cliclack::spinner(),
-            };
+            let bar = length.map_or_else(cliclack::spinner, cliclack::progress_bar);
             let bar = group.add(bar);
             bar.start(&message);
             Some(bar)
@@ -448,6 +444,7 @@ impl<'a> ProgressGroup<'a> {
             self.write(&message)?;
             None
         };
+
         Ok(Progress {
             output: ProgressOutput::Group(self),
             updates: ProgressUpdate::new(display.clone(), length, message),
@@ -484,14 +481,16 @@ impl<'a> ProgressGroup<'a> {
     fn end(&mut self, message: &str, end: End) -> io::Result<()> {
         self.finished = true;
         self.record(end);
+
         if let Some(display) = &self.display {
             let terminal = console::Term::stderr();
-            match self.outcome.load(Ordering::Relaxed) {
-                0 => {
+            let outcome = *self.outcome.get_mut().unwrap_or_else(PoisonError::into_inner);
+            match outcome {
+                End::Success => {
                     display.stop();
                     cliclack::outro(message)?;
                 }
-                1 => {
+                End::Cancelled => {
                     display.cancel();
                     // Replace Cliclack's fixed cancellation footer after stopping the animation...
                     if display.length() > 0 {
@@ -499,7 +498,7 @@ impl<'a> ProgressGroup<'a> {
                     }
                     cliclack::outro_cancel(message)?;
                 }
-                _ => {
+                End::Failed => {
                     display.error(message);
                     // With no child bars, Cliclack doesn't render a footer...
                     if display.length() == 0 {
@@ -518,12 +517,13 @@ impl GroupOutput for ProgressGroup<'_> {
     fn write(&self, message: &str) -> io::Result<()> {
         self.console
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .write(message, true)
+            .unwrap_or_else(PoisonError::into_inner)
+            .write_status(message)
     }
 
     fn record(&self, end: End) {
-        self.outcome.fetch_max(end as u8, Ordering::Relaxed);
+        let mut outcome = self.outcome.lock().unwrap_or_else(PoisonError::into_inner);
+        *outcome = (*outcome).max(end);
     }
 }
 

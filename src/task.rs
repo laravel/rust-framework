@@ -127,6 +127,7 @@ pub(crate) fn run_background(
     work: Background,
     future: impl Future<Output = Result<()>> + Send + 'static,
 ) {
+    let context = context.without_factory();
     let cut_off = context.cutting_off();
     runtime.spawn(
         context

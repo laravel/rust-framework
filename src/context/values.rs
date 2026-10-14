@@ -10,7 +10,7 @@ use super::Context;
 
 /// A context's values: those its log lines carry, and hidden ones.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Values {
+pub struct Values {
     pub(crate) logged: Map<String, Value>,
     hidden: Map<String, Value>,
 }
@@ -64,6 +64,7 @@ pub fn add_hidden(key: &str, value: impl Serialize) {
 ///
 /// Panics outside of the application.
 #[track_caller]
+#[must_use]
 pub fn get<T: DeserializeOwned>(key: &str) -> Option<T> {
     Context::expect("laravel::context::get()").value(key, false)
 }
@@ -74,6 +75,7 @@ pub fn get<T: DeserializeOwned>(key: &str) -> Option<T> {
 ///
 /// Panics outside of the application.
 #[track_caller]
+#[must_use]
 pub fn get_hidden<T: DeserializeOwned>(key: &str) -> Option<T> {
     Context::expect("laravel::context::get_hidden()").value(key, true)
 }
@@ -84,6 +86,7 @@ pub fn get_hidden<T: DeserializeOwned>(key: &str) -> Option<T> {
 ///
 /// Panics outside of the application.
 #[track_caller]
+#[must_use]
 pub fn has(key: &str) -> bool {
     Context::expect("laravel::context::has()")
         .values()
@@ -117,6 +120,7 @@ pub fn forget_hidden(key: &str) {
 ///
 /// Panics outside of the application.
 #[track_caller]
+#[must_use]
 pub fn all() -> Map<String, Value> {
     Context::expect("laravel::context::all()").values().logged.clone()
 }
@@ -124,7 +128,7 @@ pub fn all() -> Map<String, Value> {
 impl Context {
     /// The context's values, as they are now.
     pub(crate) fn values(&self) -> Arc<Values> {
-        Arc::clone(&self.0.values.lock().unwrap_or_else(PoisonError::into_inner))
+        Arc::clone(&self.state.values.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     fn add_value(&self, key: &str, value: impl Serialize, hidden: bool) {
@@ -155,7 +159,7 @@ impl Context {
     /// Change the values, copying them only while a log line still holds
     /// the last version.
     fn change_values<R>(&self, change: impl FnOnce(&mut Values) -> R) -> R {
-        let mut values = self.0.values.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut values = self.state.values.lock().unwrap_or_else(PoisonError::into_inner);
 
         change(Arc::make_mut(&mut values))
     }

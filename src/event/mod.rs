@@ -3,6 +3,8 @@
 //! Tagged listeners in the `app` crate are discovered automatically. Register
 //! other listeners with [`ApplicationBuilder::with_events`](crate::foundation::ApplicationBuilder::with_events).
 //! Dispatching awaits listeners in registration order and returns the first failure.
+//! Events marked [`#[after_commit]`](after_commit), and listeners registered with
+//! [`Dispatcher::listen_after_commit`], wait for the active database transaction to commit.
 //!
 //! ```
 //! use laravel::{Application, event::{self, Event}};
@@ -35,7 +37,7 @@ use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 
 use crate::Result;
-use crate::container::{self, Inject};
+use crate::container::{self, Inject, Services};
 use crate::context::Context;
 
 /// Mark an async function as an event listener.
@@ -46,12 +48,15 @@ use crate::context::Context;
 /// The first argument is an [`Event<T>`](Event), followed by up to fifteen
 /// `Inject<T>` arguments. Return `()` or `laravel::Result<()>`.
 /// Generic, unsafe and non-async functions are not supported.
+/// `#[listener(after_commit)]` registers with [`Dispatcher::listen_after_commit`].
 ///
 /// ```
 /// use laravel::event::{Event, listener};
 /// struct OrderPlaced;
 /// #[listener]
 /// async fn record_order(_: Event<OrderPlaced>) {}
+/// #[listener(after_commit)]
+/// async fn send_receipt(_: Event<OrderPlaced>) {}
 /// laravel::Application::configure();
 /// ```
 ///
@@ -65,6 +70,26 @@ use crate::context::Context;
 /// async fn invalid(_: laravel::event::Event<String>) -> bool { false }
 /// ```
 pub use laravel_omega_macros::listener;
+
+/// Dispatch this event only after the active database transaction commits.
+///
+/// Inside a transaction, [`dispatch`] and [`dispatch_background`] defer the whole
+/// dispatch until the outermost transaction commits; rolling back discards it.
+/// Without an active transaction, the event dispatches immediately. Generic
+/// event types are not supported.
+///
+/// ```
+/// use laravel::event::after_commit;
+///
+/// #[after_commit]
+/// struct OrderPlaced { id: u64 }
+/// ```
+///
+/// ```compile_fail
+/// #[laravel::event::after_commit]
+/// struct Invalid<T>(T);
+/// ```
+pub use laravel_omega_macros::after_commit;
 
 /// A read-only handle to an event shared by every listener of one dispatch.
 ///
@@ -100,6 +125,13 @@ impl<T: fmt::Debug> fmt::Debug for Event<T> {
 type Payload = Arc<dyn Any + Send + Sync>;
 type Call = Box<dyn Fn(Payload) -> BoxFuture<'static, Result<()>> + Send + Sync>;
 
+struct Registered {
+    call: Call,
+    // Without database support there is no transaction to wait for...
+    #[cfg_attr(not(feature = "database"), allow(dead_code))]
+    after_commit: bool,
+}
+
 /// Listeners configured during application setup, then shared read-only.
 ///
 /// Providers register first, then tagged listeners in `app` are discovered,
@@ -107,7 +139,7 @@ type Call = Box<dyn Fn(Payload) -> BoxFuture<'static, Result<()>> + Send + Sync>
 /// Registering a listener twice runs it twice; repeated discovery of a crate is ignored.
 #[derive(Default)]
 pub struct Dispatcher {
-    listeners: HashMap<TypeId, Vec<Call>>,
+    listeners: HashMap<TypeId, Vec<Registered>>,
     discovered: HashSet<String>,
     fakes: Arc<fake::Fakes>,
 }
@@ -129,19 +161,49 @@ impl Dispatcher {
         E: Send + Sync + 'static,
         H: Listener<E, Args>,
     {
+        self.register(listener, false)
+    }
+
+    /// Append a listener that waits for the active database transaction to commit.
+    ///
+    /// Inside a transaction, dispatch holds this listener until the outermost
+    /// transaction commits and discards it on rollback; the event's other listeners
+    /// run immediately. Without a transaction, it runs in place like any listener.
+    ///
+    /// ```
+    /// use laravel::event::{Dispatcher, Event};
+    /// struct OrderPlaced;
+    /// async fn send_receipt(_: Event<OrderPlaced>) {}
+    /// Dispatcher::default().listen_after_commit(send_receipt);
+    /// ```
+    pub fn listen_after_commit<E, Args, H>(&mut self, listener: H) -> &mut Self
+    where
+        E: Send + Sync + 'static,
+        H: Listener<E, Args>,
+    {
+        self.register(listener, true)
+    }
+
+    fn register<E, Args, H>(&mut self, listener: H, after_commit: bool) -> &mut Self
+    where
+        E: Send + Sync + 'static,
+        H: Listener<E, Args>,
+    {
         let listener = Arc::new(listener);
+        let call: Call = Box::new(move |event| {
+            let listener = Arc::clone(&listener);
+            Box::pin(async move {
+                let event = event
+                    .downcast::<E>()
+                    .unwrap_or_else(|_| unreachable!("listener payload type matches its registry key"));
+                listener.call(Event(event)).await
+            })
+        });
         self.listeners
             .entry(TypeId::of::<E>())
             .or_default()
-            .push(Box::new(move |event| {
-                let listener = Arc::clone(&listener);
-                Box::pin(async move {
-                    let event = event
-                        .downcast::<E>()
-                        .unwrap_or_else(|_| unreachable!("listener payload type matches its registry key"));
-                    listener.call(Event(event)).await
-                })
-            }));
+            .push(Registered { call, after_commit });
+
         self
     }
 
@@ -168,23 +230,55 @@ impl Dispatcher {
                 (listener.register)(self);
             }
         }
+
         self
+    }
+
+    /// The application's dispatcher, which every application registers.
+    fn of(services: &Services) -> Inject<Self> {
+        Inject::new(
+            services
+                .built()
+                .expect("the application registers its dispatcher as an instance"),
+        )
+    }
+
+    /// Whether dispatching `E` would reach a listener or an active fake.
+    fn observes<E: 'static>(&self) -> bool {
+        self.listeners.contains_key(&TypeId::of::<E>()) || self.fakes.records::<E>()
+    }
+
+    /// Whether any listener for `E` waits for the active database transaction.
+    #[cfg(feature = "database")]
+    fn holds_listeners<E: 'static>(&self) -> bool {
+        self.listeners
+            .get(&TypeId::of::<E>())
+            .is_some_and(|listeners| listeners.iter().any(|listener| listener.after_commit))
     }
 
     async fn run<E: Send + Sync + 'static>(&self, event: E) -> Result<()> {
         match self.fakes.intercept(event) {
             Ok(()) => Ok(()),
-            Err(event) => self.run_listeners(event).await,
+            Err(event) => self.run_listeners::<E>(Arc::new(event), |_| true).await,
         }
     }
 
-    async fn run_listeners<E: Send + Sync + 'static>(&self, event: E) -> Result<()> {
-        if let Some(listeners) = self.listeners.get(&TypeId::of::<E>()) {
-            let event: Payload = Arc::new(event);
-            for listener in listeners {
-                listener(Arc::clone(&event)).await?;
+    /// Run the selected listeners in order, holding after-commit listeners for the active transaction.
+    async fn run_listeners<E: 'static>(&self, event: Payload, selected: fn(&Registered) -> bool) -> Result<()> {
+        let Some(listeners) = self.listeners.get(&TypeId::of::<E>()) else {
+            return Ok(());
+        };
+        for listener in listeners.iter().filter(|listener| selected(listener)) {
+            let call = (listener.call)(Arc::clone(&event));
+            #[cfg(feature = "database")]
+            if listener.after_commit {
+                crate::db::after_commit(move || call).await?;
+                continue;
             }
+
+            call.await?;
         }
+
         Ok(())
     }
 }
@@ -200,7 +294,9 @@ impl fmt::Debug for Dispatcher {
 
 /// Await every listener for this exact event type, in registration order.
 ///
-/// With no listeners, succeeds. The first error stops dispatch and returns to
+/// Inside a database transaction, an [`#[after_commit]`](after_commit) event
+/// is held until commit; listener failures then return [`AfterCommitError`](crate::db::AfterCommitError)
+/// from the transaction. With no listeners, succeeds. The first error stops dispatch and returns to
 /// the caller; earlier side effects are not undone. Cancellation drops the
 /// current listener future and skips remaining listeners. Nothing is spawned.
 ///
@@ -211,7 +307,7 @@ impl fmt::Debug for Dispatcher {
 /// # Panics
 ///
 /// Panics outside a request, command or [`Application::scope`](crate::Application::scope),
-/// naming this helper, or if the application's dispatcher was removed.
+/// naming this helper.
 ///
 /// ```no_run
 /// async fn place_order() -> laravel::Result<()> {
@@ -225,22 +321,47 @@ pub fn dispatch<E: Send + Sync + 'static>(event: E) -> impl Future<Output = Resu
     // Resolve on first poll so `app.scope(event::dispatch(...))` works...
     let caller = std::panic::Location::caller();
     async move {
-        let context = Context::current().unwrap_or_else(|| {
-            panic!(
-                "`laravel::event::dispatch()` can only be used inside the application: while it handles a request, \
-             or in `Application::scope` (called at {caller})"
-            )
-        });
-        let dispatcher = context
-            .services()
-            .and_then(container::inject::<Dispatcher>)
-            .unwrap_or_else(|| panic!("{} (called at {caller})", container::missing::<Dispatcher>()));
+        let context = Context::expect_for("laravel::event::dispatch()", caller);
+        let dispatcher = Dispatcher::of(context.services());
+
+        #[cfg(feature = "database")]
+        if waits_for_commit::<E>() {
+            return crate::db::after_commit(move || async move { dispatcher.run(event).await }).await;
+        }
+
         dispatcher.run(event).await
     }
 }
 
+/// Whether dispatching `E` here would reach a listener or an active fake.
+///
+/// # Panics
+///
+/// Panics outside the application, as [`dispatch`] does.
+#[track_caller]
+pub(crate) fn observed<E: 'static>() -> bool {
+    Dispatcher::of(Context::expect("laravel::event::dispatch()").services()).observes::<E>()
+}
+
+/// Dispatch an event built only when a listener or fake would receive it, for the framework's
+/// frequent events.
+///
+/// # Panics
+///
+/// Panics outside the application, as [`dispatch`] does.
+pub(crate) async fn dispatch_observed<E: Send + Sync + 'static>(event: impl FnOnce() -> E) -> Result<()> {
+    let dispatcher = Dispatcher::of(Context::expect("laravel::event::dispatch()").services());
+    if !dispatcher.observes::<E>() {
+        return Ok(());
+    }
+
+    dispatcher.run(event()).await
+}
+
 /// Dispatch in a background task without waiting for listener completion.
 ///
+/// Inside a database transaction, an [`#[after_commit]`](after_commit) event
+/// is scheduled when the transaction commits, and discarded if it rolls back.
 /// Keeps the caller's context and tracing span. Listener errors and panics are
 /// reported through the exception handler. Work is allowed to finish during
 /// server shutdown or after the process's console command, then cancelled at
@@ -264,7 +385,66 @@ pub fn dispatch<E: Send + Sync + 'static>(event: E) -> impl Future<Output = Resu
 /// ```
 #[track_caller]
 pub fn dispatch_background<E: Send + Sync + 'static>(event: E) -> Result<()> {
-    let context = Context::expect("laravel::event::dispatch_background()");
+    const HELPER: &str = "laravel::event::dispatch_background()";
+    let context = Context::expect(HELPER);
+    let dispatcher = Dispatcher::of(context.services());
+
+    #[cfg(feature = "database")]
+    if waits_for_commit::<E>()
+        && let Some(frame) = crate::db::callbacks::current()
+    {
+        let context = context.without_database_transaction();
+        return crate::db::callbacks::defer_sync(frame, move || spawn(context, dispatcher, event));
+    }
+
+    spawn(context, dispatcher, event)
+}
+
+/// Admit and spawn a background dispatch, or record it with the active fake.
+fn spawn<E: Send + Sync + 'static>(context: Context, dispatcher: Inject<Dispatcher>, event: E) -> Result<()> {
+    let (runtime, work) = admit(&context)?;
+    let event: Payload = match dispatcher.fakes.intercept(event) {
+        Ok(()) => return Ok(()),
+        Err(event) => Arc::new(event),
+    };
+
+    #[cfg(feature = "database")]
+    if let Some(frame) = crate::db::callbacks::current()
+        && dispatcher.holds_listeners::<E>()
+    {
+        // After-commit listeners get their own background task, admitted at commit...
+        let held = {
+            let context = context.clone().without_database_transaction();
+            let dispatcher = dispatcher.clone();
+            let event = Arc::clone(&event);
+            move || {
+                let (runtime, work) = admit(&context)?;
+                crate::task::run_background(context, &runtime, work, async move {
+                    dispatcher
+                        .run_listeners::<E>(event, |listener| listener.after_commit)
+                        .await
+                });
+                Ok(())
+            }
+        };
+        crate::db::callbacks::defer_sync(frame, held)?;
+        crate::task::run_background(context, &runtime, work, async move {
+            dispatcher
+                .run_listeners::<E>(event, |listener| !listener.after_commit)
+                .await
+        });
+        return Ok(());
+    }
+
+    crate::task::run_background(context, &runtime, work, async move {
+        dispatcher.run_listeners::<E>(event, |_| true).await
+    });
+
+    Ok(())
+}
+
+/// Check that background work can start now: a Tokio runtime exists and shutdown hasn't begun.
+fn admit(context: &Context) -> Result<(tokio::runtime::Handle, crate::foundation::Background)> {
     let runtime = tokio::runtime::Handle::try_current().map_err(|error| {
         crate::Error::msg(
             500,
@@ -277,27 +457,19 @@ pub fn dispatch_background<E: Send + Sync + 'static>(event: E) -> Result<()> {
             "Background event dispatch cannot start while the application is shutting down",
         )
     })?;
-    let dispatcher = context
-        .services()
-        .and_then(container::inject::<Dispatcher>)
-        .unwrap_or_else(|| panic!("{}", container::missing::<Dispatcher>()));
-    let event = match dispatcher.fakes.intercept(event) {
-        Ok(()) => return Ok(()),
-        Err(event) => event,
-    };
-    crate::task::run_background(
-        context,
-        &runtime,
-        work,
-        async move { dispatcher.run_listeners(event).await },
-    );
-    Ok(())
+
+    Ok((runtime, work))
 }
 
 /// An async function or closure accepting an event and injected services.
 ///
 /// Implemented automatically for supported signatures. `Args` lets Rust infer
 /// the argument types; applications register listeners through [`Dispatcher::listen`].
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` isn't an event listener",
+    label = "expected an async function taking `Event<T>` and `Inject<T>` services",
+    note = "a listener takes `Event<T>`, then up to fifteen `Inject<T>` services, and returns `()` or `laravel::Result<()>`"
+)]
 pub trait Listener<E, Args>: Send + Sync + 'static {
     /// Invoke this listener, resolving its service arguments in the current context.
     fn call(&self, event: Event<E>) -> impl Future<Output = Result<()>> + Send;
@@ -309,11 +481,13 @@ pub trait ListenerResult: sealed::Result {
     #[doc(hidden)]
     fn into_result(self) -> Result<()>;
 }
+
 impl ListenerResult for () {
     fn into_result(self) -> Result<()> {
         Ok(())
     }
 }
+
 impl ListenerResult for Result<()> {
     fn into_result(self) -> Result<()> {
         self
@@ -322,21 +496,21 @@ impl ListenerResult for Result<()> {
 
 #[doc(hidden)]
 pub trait __Dependency: sealed::Dependency + Sized + Send + 'static {
-    fn resolve(listener: &str) -> Result<Self>;
+    fn resolve(listener: &'static str) -> impl Future<Output = Result<Self>> + Send;
 }
+
 impl<T: ?Sized + Send + Sync + 'static> __Dependency for Inject<T> {
-    fn resolve(listener: &str) -> Result<Self> {
-        Context::expect("event listener injection")
-            .services()
-            .and_then(container::inject)
-            .ok_or_else(|| {
-                container::boot_error(format!(
-                    "Injecting event listener `{listener}` failed: {}",
-                    container::missing::<T>()
-                ))
-            })
+    fn resolve(listener: &'static str) -> impl Future<Output = Result<Self>> + Send {
+        let context = Context::expect("event listener injection");
+
+        async move {
+            container::inject_in(&context)
+                .await
+                .map_err(|error| error.for_boot(format!("Injecting event listener `{listener}` failed")))
+        }
     }
 }
+
 mod sealed {
     pub trait Result {}
     impl Result for () {}
@@ -344,6 +518,7 @@ mod sealed {
     pub trait Dependency {}
     impl<T: ?Sized + Send + Sync + 'static> Dependency for crate::container::Inject<T> {}
 }
+
 macro_rules! listener {
     ($($arg:ident),*) => {
         impl<E, H, F, R, $($arg,)*> Listener<E, ($($arg,)*)> for H
@@ -354,11 +529,12 @@ macro_rules! listener {
               $($arg: __Dependency,)*
         {
             async fn call(&self, event: Event<E>) -> Result<()> {
-                self(event, $($arg::resolve(type_name::<H>())?),*).await.into_result()
+                self(event, $($arg::resolve(type_name::<H>()).await?),*).await.into_result()
             }
         }
     }
 }
+
 listener!();
 listener!(A1);
 listener!(A1, A2);
@@ -378,6 +554,25 @@ listener!(A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15);
 
 #[doc(hidden)]
 pub use inventory as __inventory;
+
+#[doc(hidden)]
+pub struct __AfterCommit {
+    pub type_id: fn() -> TypeId,
+}
+inventory::collect!(__AfterCommit);
+
+/// Whether `E` is marked with `#[after_commit]`.
+#[cfg(feature = "database")]
+fn waits_for_commit<E: 'static>() -> bool {
+    static EVENTS: std::sync::LazyLock<HashSet<TypeId>> = std::sync::LazyLock::new(|| {
+        inventory::iter::<__AfterCommit>
+            .into_iter()
+            .map(|event| (event.type_id)())
+            .collect()
+    });
+
+    EVENTS.contains(&TypeId::of::<E>())
+}
 
 #[doc(hidden)]
 pub struct __Registration {
@@ -583,7 +778,7 @@ mod tests {
                         let events = fake();
                         let error = dispatch_background(()).unwrap_err();
                         assert!(error.to_string().contains("Tokio runtime"));
-                        events.assert_nothing_dispatched();
+                        let _ = events.assert_nothing_dispatched();
                     })
                     .now_or_never()
                     .unwrap();
@@ -595,7 +790,7 @@ mod tests {
             app.begin_shutdown();
             let error = dispatch_background(()).unwrap_err();
             assert!(error.to_string().contains("shutting down"));
-            events.assert_nothing_dispatched();
+            let _ = events.assert_nothing_dispatched();
         })
         .await;
     }

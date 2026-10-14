@@ -10,6 +10,7 @@ use uuid::Uuid;
 use crate::numeric::Decimal;
 
 /// A parameter retaining its encoding type even when it is SQL NULL.
+///
 /// References and optional values convert automatically. Bytes remain binary;
 /// supported collections and JSON-derived structs bind as JSON.
 ///
@@ -100,7 +101,7 @@ where
     }
 }
 
-impl<'q, DB: sqlx::Database> sqlx::Encode<'q, DB> for FailedArgument {
+impl<DB: sqlx::Database> sqlx::Encode<'_, DB> for FailedArgument {
     fn encode_by_ref(&self, _: &mut DB::ArgumentBuffer) -> Result<sqlx::encode::IsNull, sqlx::error::BoxDynError> {
         Err(Arc::clone(&self.0).into())
     }
@@ -164,12 +165,12 @@ primitive!(Uuid, Uuid);
 primitive!(Ulid, Ulid);
 
 macro_rules! unsigned {
-    ($($type:ty),+) => { $(
+    ($($type:ty),+ => $convert:expr) => { $(
         impl Nullable for $type {
             fn null() -> Value<'static> { Value::UnsignedInteger(None) }
         }
         impl From<$type> for Value<'_> {
-            fn from(value: $type) -> Self { Self::UnsignedInteger(Some(value as u64)) }
+            fn from(value: $type) -> Self { Self::UnsignedInteger(Some(($convert)(value))) }
         }
         impl From<&$type> for Value<'_> {
             fn from(value: &$type) -> Self { (*value).into() }
@@ -180,7 +181,8 @@ macro_rules! unsigned {
     )+ };
 }
 
-unsigned!(u8, u16, u32, u64, usize);
+unsigned!(u8, u16, u32, u64 => u64::from);
+unsigned!(usize => |value| value as u64);
 
 #[cfg(any(feature = "database-postgres", feature = "database-sqlite"))]
 #[derive(Debug)]
@@ -254,7 +256,7 @@ impl Nullable for i8 {
     }
 }
 
-impl<'a, T: Nullable + Into<Value<'a>>> From<Option<T>> for Value<'a> {
+impl<T: Nullable + Into<Self>> From<Option<T>> for Value<'_> {
     fn from(value: Option<T>) -> Self {
         if let Some(value) = value {
             return value.into();
@@ -266,13 +268,10 @@ impl<'a, T: Nullable + Into<Value<'a>>> From<Option<T>> for Value<'a> {
 
 impl<'a, T: Nullable> From<&'a Option<T>> for Value<'a>
 where
-    &'a T: Into<Value<'a>>,
+    &'a T: Into<Self>,
 {
     fn from(value: &'a Option<T>) -> Self {
-        match value {
-            Some(value) => value.into(),
-            None => T::null(),
-        }
+        value.as_ref().map_or_else(|| T::null(), Into::into)
     }
 }
 
@@ -342,8 +341,8 @@ impl<'a, const N: usize> From<&'a [u8; N]> for Value<'a> {
     }
 }
 
-impl<'a> From<&Value<'a>> for Value<'a> {
-    fn from(value: &Value<'a>) -> Self {
+impl From<&Self> for Value<'_> {
+    fn from(value: &Self) -> Self {
         value.clone()
     }
 }

@@ -40,6 +40,7 @@ enum Hosts {
 
 impl TrustHosts {
     /// Trust the host in `APP_URL`, and its subdomains: the default.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -68,7 +69,7 @@ impl TrustHosts {
             Hosts::Only(hosts) => hosts.iter().any(|pattern| matches(pattern, host)),
             Hosts::AppUrl => {
                 let app_host = host_of(app_url).to_ascii_lowercase();
-                matches(&app_host, host) || matches(&format!("*.{app_host}"), host)
+                host == app_host || is_subdomain(host, &app_host)
             }
         }
     }
@@ -91,27 +92,33 @@ impl Middleware for TrustHosts {
 /// Whether a host matches a pattern: exactly, or as a subdomain of a
 /// `*.example.com` pattern.
 fn matches(pattern: &str, host: &str) -> bool {
-    match pattern.strip_prefix("*.") {
-        Some(parent) => host
-            .strip_suffix(parent)
-            .is_some_and(|sub| sub.ends_with('.') && sub.len() > 1),
-        None => pattern == host,
-    }
+    pattern
+        .strip_prefix("*.")
+        .map_or_else(|| pattern == host, |parent| is_subdomain(host, parent))
+}
+
+/// Whether a host is a subdomain of another, such as `api.example.com` of
+/// `example.com`.
+fn is_subdomain(host: &str, parent: &str) -> bool {
+    host.strip_suffix(parent)
+        .and_then(|subdomain| subdomain.strip_suffix('.'))
+        .is_some_and(|subdomain| !subdomain.is_empty())
 }
 
 /// The host of a URL or a request's root, without its scheme or port:
 /// `https://example.com:8443` is `example.com`, and `http://[::1]:8000`
 /// is `[::1]`.
-pub(crate) fn host_of(url: &str) -> &str {
+pub fn host_of(url: &str) -> &str {
     let authority = url.split_once("://").map_or(url, |(_, rest)| rest);
     let authority = authority.split(['/', '?', '#']).next().unwrap_or_default();
 
-    match authority.strip_prefix('[') {
-        Some(rest) => rest
-            .split_once(']')
-            .map_or(authority, |(ip, _)| &authority[..ip.len() + 2]),
-        None => authority.split(':').next().unwrap_or_default(),
-    }
+    authority.strip_prefix('[').map_or_else(
+        || authority.split(':').next().unwrap_or_default(),
+        |rest| {
+            rest.split_once(']')
+                .map_or(authority, |(ip, _)| &authority[..ip.len() + 2])
+        },
+    )
 }
 
 #[cfg(test)]

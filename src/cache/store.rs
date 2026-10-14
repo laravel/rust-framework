@@ -1,17 +1,18 @@
 //! Where cached values are kept: the contract every cache driver implements.
 
 use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
+
+use futures_util::future::BoxFuture;
 
 use crate::error::{Error, Result};
 
 /// Keeps encoded cache values by key: the contract behind every cache driver.
 ///
 /// Laravel Omega has [`MemoryStore`](super::MemoryStore), [`NullStore`](super::NullStore) and
-/// a database store. A package adds another by implementing this trait and registering an instance
-/// with [`CacheManager::add_store`](super::CacheManager::add_store):
+/// a database store. A package adds another by implementing this trait and registering a named
+/// factory with [`Drivers::extend`](super::Drivers::extend):
 ///
 /// ```
 /// use std::time::Duration;
@@ -376,8 +377,6 @@ pub(super) fn add_to_integer(key: &str, value: &str, by: i64) -> Result<i64> {
         .checked_add(by)
         .ok_or_else(|| Error::msg(500, format!("Incrementing the cached value of `{key}` overflows")))
 }
-
-type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// A [`Store`] behind a pointer, so stores can be chosen when the application runs.
 /// `Store`'s `async fn`s can't be called through `dyn`, so this boxes their futures.

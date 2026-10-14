@@ -4,14 +4,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use jiff::tz::TimeZone;
-use jiff::{Timestamp, Zoned};
+use jiff::{Timestamp, Zoned, ZonedArithmetic};
 
 use crate::context::Context;
 
-/// The current time in UTC:
-/// the system's time, unless a test has
-/// [traveled](crate::Application::travel) to another. Laravel Omega reads the
-/// time through it, for signed URLs and sessions, and your code should too,
+/// The current time in UTC.
+///
+/// The system's time, unless a test has [traveled](crate::Application::travel) to another.
+///
+/// Laravel Omega reads the time through it, for signed URLs and sessions, and your code should too,
 /// so tests can move it rather than wait.
 ///
 /// It's a [`Zoned`](crate::time::Zoned), from [`laravel::time`](crate::time),
@@ -27,23 +28,43 @@ use crate::context::Context;
 /// # }
 /// ```
 ///
-/// Outside the application, such as in a task spawned without its
-/// [`Context`], it's the system's time, in UTC.
+/// # Panics
+///
+/// Panics outside of the application, such as in a task spawned without its
+/// [`Context`], whose time a test can't move.
+#[track_caller]
+#[must_use]
 pub fn now() -> Zoned {
-    Timestamp::try_from(system_now())
+    utc(Context::expect("laravel::now()").clock().now())
+}
+
+/// The application's time as an instant, for the framework's own expiry
+/// checks, which need no timezone. Stores, sessions and configuration may be
+/// used outside of the application, where it's the system's time.
+pub fn system_now() -> SystemTime {
+    Context::current().map_or_else(SystemTime::now, |context| context.clock().now())
+}
+
+/// A lifetime as an exact duration from now, on the application's clock. Calendar units count
+/// in UTC; a negative lifetime is zero, and one too long to represent is the longest duration.
+pub fn exact_duration(lifetime: impl Into<ZonedArithmetic>) -> Duration {
+    let now = utc(system_now());
+    let Ok(later) = now.checked_add(lifetime) else {
+        return Duration::MAX;
+    };
+
+    Duration::try_from(later.timestamp().duration_since(now.timestamp())).unwrap_or(Duration::ZERO)
+}
+
+fn utc(time: SystemTime) -> Zoned {
+    Timestamp::try_from(time)
         .unwrap_or(Timestamp::UNIX_EPOCH)
         .to_zoned(TimeZone::UTC)
 }
 
-/// The application's time as an instant, for the framework's own expiry
-/// checks, which need no timezone.
-pub(crate) fn system_now() -> SystemTime {
-    Context::current().map_or_else(SystemTime::now, |context| context.clock().now())
-}
-
 /// An application's clock: the system's, or a time a test stopped it at.
 #[derive(Debug, Default)]
-pub(crate) struct Clock {
+pub struct Clock {
     /// Nanoseconds since the Unix epoch, or `0` for the system's time. An
     /// atomic, rather than a lock, since every request reads it.
     stopped_at: AtomicU64,
@@ -98,11 +119,8 @@ mod tests {
     }
 
     #[test]
-    fn outside_the_application_its_the_systems_time_in_utc() {
-        let before = Timestamp::now();
-        let now = now();
-
-        assert!(now.timestamp() >= before);
-        assert_eq!(now.time_zone(), &TimeZone::UTC);
+    #[should_panic(expected = "`laravel::now()` can only be used inside the application")]
+    fn outside_the_application_there_is_no_time() {
+        let _ = now();
     }
 }

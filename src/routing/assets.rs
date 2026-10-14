@@ -23,7 +23,7 @@ use crate::embed::{self, Embedded};
 const PREFIX: &str = "/vendor/";
 
 /// The assets packages registered, by namespace.
-pub(crate) struct Assets {
+pub struct Assets {
     /// The latest registration for a namespace wins, as the application's
     /// are registered after every package's.
     namespaces: Vec<(String, Embedded)>,
@@ -41,7 +41,7 @@ struct Asset {
 }
 
 impl Assets {
-    pub(crate) fn new(namespaces: Vec<(String, Embedded)>, debug: bool) -> Self {
+    pub(crate) const fn new(namespaces: Vec<(String, Embedded)>, debug: bool) -> Self {
         Self {
             namespaces,
             debug,
@@ -151,7 +151,7 @@ impl fmt::Debug for Assets {
 /// Serves packages' assets, and sends every other request on to the
 /// fallback route.
 #[derive(Clone)]
-pub(crate) struct ServeAssets<S> {
+pub struct ServeAssets<S> {
     pub(crate) assets: Arc<Assets>,
     pub(crate) fallback: S,
 }

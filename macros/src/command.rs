@@ -1,6 +1,7 @@
 use proc_macro2::TokenStream;
-use quote::{format_ident, quote};
-use syn::{FnArg, ImplItem, ItemImpl, Type};
+use quote::{format_ident, quote, quote_spanned};
+use syn::spanned::Spanned;
+use syn::{FnArg, ImplItem, ImplItemFn, ItemImpl, ReturnType, Type};
 
 pub(crate) fn expand(implementation: ItemImpl) -> syn::Result<TokenStream> {
     if implementation.trait_.is_some()
@@ -13,34 +14,8 @@ pub(crate) fn expand(implementation: ItemImpl) -> syn::Result<TokenStream> {
         ));
     }
 
-    let handler = implementation
-        .items
-        .iter()
-        .find_map(|item| match item {
-            ImplItem::Fn(method) if method.sig.ident == "handle" => Some(method),
-            _ => None,
-        })
-        .ok_or_else(|| syn::Error::new_spanned(&implementation, "a command requires an async `handle` method"))?;
+    let handler = handler(&implementation)?;
     let signature = &handler.sig;
-    if signature.asyncness.is_none()
-        || signature.unsafety.is_some()
-        || signature.constness.is_some()
-        || signature.abi.is_some()
-        || !signature.generics.params.is_empty()
-        || signature.generics.where_clause.is_some()
-    {
-        return Err(syn::Error::new_spanned(
-            signature,
-            "`handle` must be a safe async method without generic parameters",
-        ));
-    }
-    if !matches!(signature.inputs.first(), Some(FnArg::Receiver(receiver)) if receiver.reference.is_none() && receiver.colon_token.is_none())
-    {
-        return Err(syn::Error::new_spanned(
-            &signature.inputs,
-            "`handle` must consume `self`",
-        ));
-    }
 
     let mut console = false;
     let mut application = false;
@@ -72,7 +47,7 @@ pub(crate) fn expand(implementation: ItemImpl) -> syn::Result<TokenStream> {
         } else {
             let name = format_ident!("__laravel_dependency_{index}");
             resolve.push(quote! {
-                let #name: #ty = <#ty as ::laravel::console::__Dependency>::resolve()?;
+                let #name: #ty = <#ty as ::laravel::console::__Dependency>::resolve().await?;
             });
             arguments.push(quote! { #name });
         }
@@ -84,6 +59,14 @@ pub(crate) fn expand(implementation: ItemImpl) -> syn::Result<TokenStream> {
         .iter()
         .chain(&handler.attrs)
         .filter(|attribute| attribute.path().is_ident("cfg") || attribute.path().is_ident("cfg_attr"));
+
+    // Report an unsupported return type at the handler's signature rather than at the attribute...
+    let output = match &signature.output {
+        ReturnType::Type(_, output) => output.span(),
+        ReturnType::Default => signature.ident.span(),
+    };
+    let result = quote_spanned! {output=> ::laravel::console::CommandResult::into_result(__laravel_output)};
+
     Ok(quote! {
         #implementation
 
@@ -95,22 +78,60 @@ pub(crate) fn expand(implementation: ItemImpl) -> syn::Result<TokenStream> {
                 __laravel_console: &mut ::laravel::console::Console,
             ) -> ::laravel::Result<u8> {
                 #(#resolve)*
-                ::laravel::console::CommandResult::into_result(
-                    <#ty>::handle(self, #(#arguments),*).await
-                )
+                let __laravel_output = <#ty>::handle(self, #(#arguments),*).await;
+                #result
             }
         }
     })
 }
 
+/// The impl's `handle` method, which must be a safe, non-generic async method consuming `self`.
+fn handler(implementation: &ItemImpl) -> syn::Result<&ImplItemFn> {
+    let handler = implementation
+        .items
+        .iter()
+        .find_map(|item| match item {
+            ImplItem::Fn(method) if method.sig.ident == "handle" => Some(method),
+            _ => None,
+        })
+        .ok_or_else(|| syn::Error::new_spanned(implementation, "a command requires an async `handle` method"))?;
+
+    let signature = &handler.sig;
+    if signature.asyncness.is_none()
+        || signature.unsafety.is_some()
+        || signature.constness.is_some()
+        || signature.abi.is_some()
+        || !signature.generics.params.is_empty()
+        || signature.generics.where_clause.is_some()
+    {
+        return Err(syn::Error::new_spanned(
+            signature,
+            "`handle` must be a safe async method without generic parameters",
+        ));
+    }
+
+    if !matches!(signature.inputs.first(), Some(FnArg::Receiver(receiver)) if receiver.reference.is_none() && receiver.colon_token.is_none())
+    {
+        return Err(syn::Error::new_spanned(
+            &signature.inputs,
+            "`handle` must consume `self`",
+        ));
+    }
+
+    Ok(handler)
+}
+
 fn is_console(ty: &Type) -> bool {
-    matches!(ty, Type::Reference(reference) if reference.mutability.is_some()
-        && matches!(&*reference.elem, Type::Path(path) if path.path.segments.last().is_some_and(|segment| segment.ident == "Console")))
+    is_reference_to(ty, true, "Console")
 }
 
 fn is_application(ty: &Type) -> bool {
-    matches!(ty, Type::Reference(reference) if reference.mutability.is_none()
-        && matches!(&*reference.elem, Type::Path(path) if path.path.segments.last().is_some_and(|segment| segment.ident == "Application")))
+    is_reference_to(ty, false, "Application")
+}
+
+fn is_reference_to(ty: &Type, mutable: bool, name: &str) -> bool {
+    matches!(ty, Type::Reference(reference) if reference.mutability.is_some() == mutable
+        && matches!(&*reference.elem, Type::Path(path) if path.path.segments.last().is_some_and(|segment| segment.ident == name)))
 }
 
 #[cfg(test)]

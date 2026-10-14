@@ -1,7 +1,7 @@
 //! Middleware: code that runs around the handling of a request, and the
 //! framework's own middleware.
 
-mod cache;
+pub(crate) mod cache;
 mod cors;
 mod forgery;
 pub(crate) mod hosts;
@@ -26,7 +26,8 @@ pub use self::cors::HandleCors;
 pub use self::forgery::PreventRequestForgery;
 pub use self::hosts::TrustHosts;
 pub use self::input::{ConvertEmptyStringsToNull, TrimStrings};
-pub use self::limits::{BodyLimit, TimedOut, Timeout};
+use self::limits::Limits;
+pub use self::limits::{LimitBody, LimitUploads, TimedOut, Timeout};
 pub use self::proxies::TrustProxies;
 pub(crate) use self::proxies::TrustedClient;
 pub use self::signature::ValidateSignature;
@@ -89,9 +90,10 @@ struct Entry {
     /// so either one finds it.
     ids: [TypeId; 2],
     name: &'static str,
-    /// The limit, when the middleware is a [`BodyLimit`], so routes can
-    /// apply theirs before any middleware reads the body.
-    body_limit: Option<BodyLimit>,
+    /// The limits, when the middleware is a [`LimitBody`] or an
+    /// [`LimitUploads`], so routes can apply theirs before any middleware
+    /// reads the body.
+    limits: Limits,
     route: Arc<ApplyToRoute>,
     router: Arc<ApplyToRouter>,
 }
@@ -121,6 +123,7 @@ pub struct MiddlewareGroup {
 
 impl MiddlewareGroup {
     /// An empty group.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -140,9 +143,7 @@ impl MiddlewareGroup {
 
     /// Add middleware to the start of the group, so it runs first.
     pub fn prepend(&mut self, middleware: impl IntoMiddleware) -> &mut Self {
-        let mut entries = middleware.into_group().entries;
-        entries.append(&mut self.entries);
-        self.entries = entries;
+        self.entries.splice(0..0, middleware.into_group().entries);
         self
     }
 
@@ -178,6 +179,7 @@ impl MiddlewareGroup {
 
     /// Whether the group has middleware of the given type: a [`Middleware`],
     /// or a tower layer by its own type or as `Layer<L>`.
+    #[must_use]
     pub fn contains<M: 'static>(&self) -> bool {
         self.entries.iter().any(|entry| entry.ids.contains(&TypeId::of::<M>()))
     }
@@ -188,13 +190,17 @@ impl MiddlewareGroup {
     }
 
     /// Whether the group is empty.
-    pub fn is_empty(&self) -> bool {
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
-    /// The [`BodyLimit`] closest to the route, if the group has one.
-    pub(crate) fn body_limit(&self) -> Option<BodyLimit> {
-        self.entries.iter().rev().find_map(|entry| entry.body_limit)
+    /// The body limits closest to the route, of those the group sets.
+    pub(crate) fn limits(&self) -> Limits {
+        self.entries
+            .iter()
+            .rev()
+            .fold(Limits::default(), |closest, entry| closest.or(entry.limits))
     }
 
     /// Wrap a route in the group's middleware.
@@ -217,7 +223,19 @@ impl MiddlewareGroup {
         for entry in self.entries.iter().rev() {
             router = (entry.router)(router);
         }
-        router
+
+        // Publish the limits before any of the group's middleware can read the body, wherever it is...
+        let limits = self.limits();
+        if limits.is_empty() {
+            return router;
+        }
+
+        router.layer(axum::middleware::from_fn(
+            move |mut request: axum::extract::Request, next: axum::middleware::Next| async move {
+                limits.publish(request.extensions_mut());
+                next.run(request).await
+            },
+        ))
     }
 }
 
@@ -250,7 +268,7 @@ impl MiddlewareGroup {
     /// A group of one middleware, known by the given types and listed by
     /// the given name: wrappers pass the type they wrap, too.
     pub(crate) fn of<M: Middleware>(middleware: M, ids: [TypeId; 2], name: &'static str) -> Self {
-        let body_limit = (&middleware as &dyn std::any::Any).downcast_ref::<BodyLimit>().copied();
+        let limits = Limits::of(&middleware);
         let middleware = Arc::new(middleware);
 
         let handle = move |request: axum::extract::Request, next: axum::middleware::Next| {
@@ -270,7 +288,7 @@ impl MiddlewareGroup {
             entries: vec![Entry {
                 ids,
                 name,
-                body_limit,
+                limits,
                 route: Arc::new(move |route| route.route_layer(axum::middleware::from_fn(for_route.clone()))),
                 router: Arc::new(move |router| router.layer(axum::middleware::from_fn(handle.clone()))),
             }],
@@ -284,7 +302,7 @@ pub struct Layer<L>(L);
 
 /// Use a tower layer, such as `tower_http::cors::CorsLayer` or
 /// `tower_sessions::SessionManagerLayer`, as middleware.
-pub fn layer<L>(layer: L) -> Layer<L> {
+pub const fn layer<L>(layer: L) -> Layer<L> {
     Layer(layer)
 }
 
@@ -303,7 +321,7 @@ where
             entries: vec![Entry {
                 ids: [TypeId::of::<L>(), TypeId::of::<Self>()],
                 name: type_name::<L>(),
-                body_limit: None,
+                limits: Limits::default(),
                 route: Arc::new(move |route| route.route_layer(for_route.clone())),
                 router: Arc::new(move |router| router.layer(for_router.clone())),
             }],
@@ -343,7 +361,8 @@ tuple_middleware!(A, B, C, D, E, F);
 ///   [`TrustProxies`], which runs first of all;
 /// - `web`: [`EncryptCookies`], [`StartSession`] and [`PreventRequestForgery`].
 ///
-/// Every route also has a [`BodyLimit`] of 16 MB and a [`Timeout`] of 30
+/// Every route also has a [`LimitBody`] of 2 MB for a body read into memory,
+/// a [`LimitUploads`] of 16 MB for a multipart form, and a [`Timeout`] of 30
 /// seconds, unless middleware set others.
 ///
 /// Customize a default with [`MiddlewareConfig::replace`], or drop it with

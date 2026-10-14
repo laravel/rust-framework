@@ -102,15 +102,15 @@ native_from!(
 impl AnyConnection {
     pub(super) fn new(entry: Arc<Entry>) -> Result<Self> {
         #[cfg(feature = "database-postgres")]
-        if sqlx::Postgres::accepts(&entry.config.url) {
+        if sqlx::Postgres::accepts(&entry.config.source) {
             return Connection::<sqlx::Postgres>::new(entry).map(Into::into);
         }
         #[cfg(feature = "database-mysql")]
-        if sqlx::MySql::accepts(&entry.config.url) {
+        if sqlx::MySql::accepts(&entry.config.source) {
             return Connection::<sqlx::MySql>::new(entry).map(Into::into);
         }
         #[cfg(feature = "database-sqlite")]
-        if sqlx::Sqlite::accepts(&entry.config.url) {
+        if sqlx::Sqlite::accepts(&entry.config.source) {
             return Connection::<sqlx::Sqlite>::new(entry).map(Into::into);
         }
 
@@ -124,12 +124,14 @@ impl AnyConnection {
     }
 
     /// The logical connection name, without opening the database.
+    #[must_use]
     pub fn name(&self) -> &str {
         dispatch!(self, AnyConnection, connection => connection.name())
     }
 
     /// The selected dialect, without opening the database.
-    pub fn driver(&self) -> Driver {
+    #[must_use]
+    pub const fn driver(&self) -> Driver {
         match self {
             #[cfg(feature = "database-postgres")]
             Self::Postgres(_) => Driver::Postgres,
@@ -141,11 +143,13 @@ impl AnyConnection {
     }
 
     /// The native driver's name, without opening the database.
-    pub fn driver_name(&self) -> &'static str {
+    #[must_use]
+    pub const fn driver_name(&self) -> &'static str {
         dispatch!(self, AnyConnection, connection => connection.driver_name())
     }
 
     /// This handle's immutable connection definition. Credentials must not be logged.
+    #[must_use]
     pub fn configuration(&self) -> &ConnectionConfig {
         dispatch!(self, AnyConnection, connection => connection.configuration())
     }
@@ -183,11 +187,11 @@ impl AnyConnection {
         super::transaction::run_once(|| self.begin(), callback).await
     }
 
-    /// Retry the complete outermost transaction after a classified concurrency failure.
+    /// Retry the complete transaction after a classified concurrency failure.
     /// Attempts include the first; confirmed commits and deferred callback failures never retry.
     ///
     /// # Errors
-    /// Returns invalid attempt counts, nested retry requests, exhaustion or non-retryable errors.
+    /// Returns invalid attempt counts, exhaustion or non-retryable errors.
     pub async fn transaction_with_attempts<T, F>(&self, attempts: u32, callback: F) -> Result<T>
     where
         F: for<'tx> FnMut(&'tx mut AnyTransaction<'static>) -> BoxFuture<'tx, Result<T>>,
@@ -219,6 +223,7 @@ impl AnyConnection {
     }
 
     /// Whether this logical connection is marked modified in the current scope.
+    #[must_use]
     pub fn has_modified_records(&self) -> bool {
         dispatch!(self, AnyConnection, connection => connection.has_modified_records())
     }

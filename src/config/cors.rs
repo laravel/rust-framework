@@ -124,6 +124,7 @@ impl OriginPattern {
     /// files run when the application starts, so it never panics while
     /// serving.
     #[track_caller]
+    #[must_use]
     pub fn new(pattern: &str) -> Self {
         match regex::Regex::new(&format!("^(?:{pattern})$")) {
             Ok(regex) => Self {
@@ -141,11 +142,13 @@ impl OriginPattern {
     }
 
     /// Whether an origin matches.
+    #[must_use]
     pub fn matches(&self, origin: &str) -> bool {
         self.regex.is_match(origin)
     }
 
     /// The pattern, as it was given.
+    #[must_use]
     pub fn as_str(&self) -> &str {
         &self.pattern
     }

@@ -2,10 +2,13 @@
 
 use std::any::{TypeId, type_name};
 
+use axum::Extension;
 use axum::handler::Handler;
 use axum::routing::{MethodFilter, MethodRouter};
 use http::{Method, StatusCode};
 
+use super::redirect;
+use super::table::CurrentRoute;
 use crate::http::middleware::{IntoMiddleware, MiddlewareGroup};
 use crate::http::redirect::Redirect;
 
@@ -105,7 +108,7 @@ impl Router {
         self.on(&[Method::OPTIONS], uri, handler)
     }
 
-    /// Register a route for requests of any method.
+    /// Register a route for `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE` and `OPTIONS` requests.
     pub fn any<H, T>(&mut self, uri: &str, handler: H) -> &mut Route
     where
         H: Handler<T, ()>,
@@ -125,10 +128,8 @@ impl Router {
         T: 'static,
     {
         // An unroutable method gets no handler; validation reports it...
-        let handler = match method_filter(methods) {
-            Some(filter) => axum::routing::on(filter, handler),
-            None => MethodRouter::new(),
-        };
+        let handler =
+            method_filter(methods).map_or_else(MethodRouter::new, |filter| axum::routing::on(filter, handler));
         let mut route = self.route(methods, uri, handler, type_name::<H>());
         route.handler_type = Some(TypeId::of::<H>());
 
@@ -138,8 +139,18 @@ impl Router {
     }
 
     /// Redirect one URI to another with a `302 Found`. Parameters the
-    /// destination names are filled in from the request's:
-    /// `route.redirect("/posts/{post}", "/articles/{post}")`.
+    /// destination names are filled in from the request's, wherever they
+    /// appear, and the application fails to start if it names one the route
+    /// doesn't have.
+    ///
+    /// ```
+    /// use laravel::routing::Router;
+    ///
+    /// fn routes(route: &mut Router) {
+    ///     route.redirect("/articles/{post}", "/posts/{post}.html");
+    ///     route.redirect("/tags/{tag}", "/search?tag={tag}");
+    /// }
+    /// ```
     pub fn redirect(&mut self, from: &str, to: &str) -> &mut Route {
         self.redirect_with(from, to, StatusCode::FOUND)
     }
@@ -151,13 +162,14 @@ impl Router {
 
     fn redirect_with(&mut self, from: &str, to: &str, status: StatusCode) -> &mut Route {
         let target = to.to_owned();
-        let handler = move |RawParams(params): RawParams| {
-            let target = super::table::redirect_destination(&target, &params);
+        let handler = move |Extension(route): Extension<CurrentRoute>| {
+            let target = redirect::destination(&target, route.params());
             async move { Redirect::to(target).status(status) }
         };
 
         let route = self.on(ANY, from, handler);
         route.handler_name = format!("redirect {status} → {to}");
+        route.redirect_to = Some(to.to_owned());
         // Every redirect shares the closure's type, and has no handler to link to...
         route.handler_type = None;
         route
@@ -167,7 +179,21 @@ impl Router {
     /// instead of responding with a `404`. In a group with a prefix, it
     /// handles the URIs under it: a fallback in the API's routes handles
     /// `/api/..`, and the closest prefix wins. It accepts the same methods as [`any`](Self::any).
-    pub fn fallback<H, T>(&mut self, handler: H)
+    ///
+    /// Like other routes, a fallback can add or opt out of middleware. It has
+    /// no URL of its own, so [`url::route`](crate::url::route) doesn't link to it.
+    ///
+    /// ```
+    /// use laravel::http::middleware::PreventRequestForgery;
+    /// use laravel::routing::Router;
+    ///
+    /// fn routes(route: &mut Router) {
+    ///     route
+    ///         .fallback(|| async { laravel::abort(404) })
+    ///         .without_middleware::<PreventRequestForgery>();
+    /// }
+    /// ```
+    pub fn fallback<H, T>(&mut self, handler: H) -> &mut Route
     where
         H: Handler<T, ()>,
         T: 'static,
@@ -175,7 +201,10 @@ impl Router {
         // Use explicit methods because route layers can't wrap Axum's method fallback...
         let handler = axum::routing::on(ANY_FILTER, handler);
         let fallback = self.route(ANY, "{fallback}", handler, type_name::<H>());
+
+        let index = self.fallbacks.len();
         self.fallbacks.push(fallback);
+        &mut self.fallbacks[index]
     }
 
     /// Start a group of routes whose URIs share a prefix.
@@ -203,8 +232,10 @@ impl Router {
         RouteGroup::new(self).middleware(middleware)
     }
 
-    /// Group routes, to share attributes set on the returned [`RouteGroup`].
-    pub fn group(&mut self, routes: impl FnOnce(&mut Router)) {
+    /// Group routes, sharing the attributes of the group they're in. Start a
+    /// group with [`prefix`](Self::prefix), [`domain`](Self::domain) or
+    /// [`middleware`](Self::middleware) to add attributes.
+    pub fn group(&mut self, routes: impl FnOnce(&mut Self)) {
         RouteGroup::new(self).group(routes);
     }
 
@@ -217,6 +248,7 @@ impl Router {
             excluded: Vec::new(),
             handler_name: handler_name.to_owned(),
             handler_type: None,
+            redirect_to: None,
             handler,
         }
     }
@@ -309,6 +341,8 @@ pub struct Route {
     /// The handler's type, which identifies the route, such as to link to
     /// it with [`url::route`](crate::url::route).
     pub(crate) handler_type: Option<TypeId>,
+    /// A redirect route's destination, checked against its parameters at startup.
+    pub(crate) redirect_to: Option<String>,
     pub(crate) handler: MethodRouter,
 }
 
@@ -337,7 +371,7 @@ const ANY_FILTER: MethodFilter = MethodFilter::GET
     .or(MethodFilter::DELETE)
     .or(MethodFilter::OPTIONS);
 
-pub(crate) const ANY: &[Method] = &[
+pub const ANY: &[Method] = &[
     Method::GET,
     Method::HEAD,
     Method::POST,
@@ -349,7 +383,7 @@ pub(crate) const ANY: &[Method] = &[
 
 /// The filter matching every method, or `None` when a method can't be
 /// routed or there are none.
-pub(crate) fn method_filter(methods: &[Method]) -> Option<MethodFilter> {
+pub fn method_filter(methods: &[Method]) -> Option<MethodFilter> {
     methods
         .iter()
         .map(|method| MethodFilter::try_from(method.clone()).ok())
@@ -358,7 +392,7 @@ pub(crate) fn method_filter(methods: &[Method]) -> Option<MethodFilter> {
 }
 
 /// Join a prefix and a URI, without trailing slashes: `/admin` and `/` make `/admin`.
-pub(crate) fn join(prefix: &str, uri: &str) -> String {
+pub fn join(prefix: &str, uri: &str) -> String {
     let joined = format!("{}/{}", prefix.trim_end_matches('/'), uri.trim_start_matches('/'));
     let joined = joined.trim_end_matches('/');
 
@@ -366,30 +400,6 @@ pub(crate) fn join(prefix: &str, uri: &str) -> String {
         "/".to_owned()
     } else {
         format!("/{}", joined.trim_start_matches('/'))
-    }
-}
-
-/// A route's parameters as they were matched, for redirect routes.
-struct RawParams(Vec<(String, String)>);
-
-impl<S: Send + Sync> axum::extract::FromRequestParts<S> for RawParams {
-    type Rejection = std::convert::Infallible;
-
-    async fn from_request_parts(parts: &mut http::request::Parts, state: &S) -> Result<Self, Self::Rejection> {
-        if let Some(route) = parts.extensions.get::<super::CurrentRoute>() {
-            return Ok(Self(route.params().to_vec()));
-        }
-        let params = axum::extract::RawPathParams::from_request_parts(parts, state)
-            .await
-            .map(|params| {
-                params
-                    .iter()
-                    .map(|(name, value)| (name.to_owned(), value.to_owned()))
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        Ok(Self(params))
     }
 }
 

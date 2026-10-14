@@ -126,3 +126,66 @@ async fn ranges_arent_hashed_as_if_they_were_the_whole_response() {
         .assert_header_missing("etag")
         .assert_see("abc");
 }
+
+#[cfg(feature = "inertia")]
+mod inertia_pages {
+    use laravel::crypt::{Cipher, Encrypter};
+    use laravel::inertia::{self, Inertia, props};
+    use laravel::{Application, Request};
+
+    use super::*;
+
+    struct HandleInertiaRequests;
+
+    impl inertia::Middleware for HandleInertiaRequests {}
+
+    fn app() -> Application {
+        Application::configure()
+            .with_env(Env::default())
+            .with_config(|config, _| {
+                config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
+            })
+            .with_routing(|routing, _| {
+                routing.web(|route: &mut Router| {
+                    route
+                        .get("/plans", |inertia: Inertia, request: Request| async move {
+                            inertia.render("Plans", props! { "plan" => request.query("plan") })
+                        })
+                        .middleware(CacheHeaders::new().private().etag());
+                });
+            })
+            .with_middleware(|middleware, _| {
+                middleware.web(|web| {
+                    web.append(inertia::middleware(HandleInertiaRequests));
+                });
+            })
+            .create()
+    }
+
+    #[tokio::test]
+    async fn pages_are_tagged_once_theyre_rendered() {
+        // A page is rendered after the route's middleware, so tagging what they see would tag every page alike...
+        let app = app();
+        let etag = app
+            .get("/plans?plan=pro")
+            .header("x-inertia", "true")
+            .await
+            .assert_header("cache-control", "private")
+            .header("etag")
+            .expect("an ETag")
+            .to_owned();
+
+        app.get("/plans?plan=pro")
+            .header("x-inertia", "true")
+            .header("if-none-match", &etag)
+            .await
+            .assert_status(304);
+        app.get("/plans?plan=team")
+            .header("x-inertia", "true")
+            .header("if-none-match", &etag)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .equals("plan", "team");
+    }
+}

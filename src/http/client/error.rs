@@ -1,0 +1,235 @@
+use std::error::Error as StdError;
+use std::fmt;
+use std::sync::Arc;
+
+use http::StatusCode;
+use url::Url;
+
+use super::Response;
+
+/// How much of a body error messages show, in characters.
+const SUMMARY_LENGTH: usize = 120;
+
+/// Why an outgoing request failed.
+///
+/// It converts into [`laravel::Error`](crate::Error) with `?`, so a failure that reaches a
+/// handler is reported as a `500`, with the URL, without its query string.
+///
+/// ```no_run
+/// use laravel::http::client::{self, Error};
+///
+/// # async fn example() -> laravel::Result<()> {
+/// match client::get("https://example.com").ensure_successful().await {
+///     Ok(response) => {}
+///     Err(Error::Connection(error)) if error.is_timeout() => {}
+///     Err(Error::Status(response)) if response.status() == 404 => {}
+///     Err(error) => return Err(error.into()),
+/// }
+/// # Ok(()) }
+/// ```
+#[derive(Debug, Clone, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    /// No response arrived: the host couldn't be found or reached, TLS failed, the request
+    /// timed out, or a fake failed the connection.
+    #[error(transparent)]
+    Connection(ConnectionError),
+    /// The response's status was outside `2xx`, and the request was set to
+    /// [`ensure_successful`](super::PendingRequest::ensure_successful) or
+    /// [`retry`](super::PendingRequest::retry), or [`Response::ensure_successful`] was called.
+    #[error("{}", status_message(.0))]
+    Status(Box<Response>),
+    /// The response's body isn't JSON of the expected type.
+    #[error(transparent)]
+    Decode(DecodeError),
+    /// The request couldn't be sent: its URL, a header or its body is invalid, or, while
+    /// requests are [faked](super::fake), no fake answers it.
+    #[error("{0}")]
+    Invalid(String),
+}
+
+impl Error {
+    /// The response that failed, for [`Error::Status`].
+    pub fn response(&self) -> Option<&Response> {
+        match self {
+            Self::Status(response) => Some(response),
+            _ => None,
+        }
+    }
+
+    /// Whether the request timed out.
+    pub fn is_timeout(&self) -> bool {
+        matches!(self, Self::Connection(error) if error.is_timeout())
+    }
+}
+
+fn status_message(response: &Response) -> String {
+    let message = format!(
+        "The HTTP request to {} returned {}",
+        response.redacted_url(),
+        response.status()
+    );
+
+    match summarize(response.bytes()) {
+        Some(summary) => format!("{message}: {summary}"),
+        None => message,
+    }
+}
+
+/// A request that got no response.
+#[derive(Debug, Clone)]
+pub struct ConnectionError {
+    url: String,
+    reason: String,
+    timeout: bool,
+    source: Option<Arc<dyn StdError + Send + Sync>>,
+}
+
+impl ConnectionError {
+    pub(super) fn new(url: &Url, error: reqwest::Error) -> Self {
+        // The innermost cause says what went wrong, such as a refused connection...
+        let mut reason: &dyn StdError = &error;
+        while let Some(source) = reason.source() {
+            reason = source;
+        }
+
+        Self {
+            url: redact(url),
+            reason: reason.to_string(),
+            timeout: error.is_timeout(),
+            // Its own message would repeat the URL with its query string...
+            source: Some(Arc::new(error.without_url())),
+        }
+    }
+
+    pub(super) fn faked(url: &Url) -> Self {
+        Self {
+            url: redact(url),
+            reason: "the connection failed (faked)".to_owned(),
+            timeout: false,
+            source: None,
+        }
+    }
+
+    pub(super) fn timed_out(url: &Url) -> Self {
+        Self {
+            url: redact(url),
+            reason: "operation timed out".to_owned(),
+            timeout: true,
+            source: None,
+        }
+    }
+
+    pub(super) fn unavailable(url: &Url, reason: String) -> Self {
+        Self {
+            url: redact(url),
+            reason,
+            timeout: false,
+            source: None,
+        }
+    }
+
+    /// Whether the request timed out.
+    pub fn is_timeout(&self) -> bool {
+        self.timeout
+    }
+
+    /// The URL, without its query string.
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+}
+
+impl fmt::Display for ConnectionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "The HTTP request to {} failed: {}", self.url, self.reason)
+    }
+}
+
+impl StdError for ConnectionError {
+    fn source(&self) -> Option<&(dyn StdError + 'static)> {
+        self.source.as_deref().map(|source| source as &(dyn StdError + 'static))
+    }
+}
+
+/// A response whose body isn't JSON of the expected type.
+#[derive(Debug, Clone)]
+pub struct DecodeError {
+    pub(super) url: String,
+    pub(super) status: StatusCode,
+    pub(super) type_name: &'static str,
+    pub(super) message: String,
+    pub(super) summary: Option<String>,
+}
+
+impl DecodeError {
+    /// The response's status.
+    pub fn status(&self) -> StatusCode {
+        self.status
+    }
+}
+
+impl fmt::Display for DecodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "The response from {} ({}) can't be decoded as `{}`: {}",
+            self.url, self.status, self.type_name, self.message
+        )?;
+        match &self.summary {
+            Some(summary) => write!(f, ". The body starts: {summary}"),
+            None => f.write_str(". The body is empty"),
+        }
+    }
+}
+
+impl StdError for DecodeError {}
+
+/// The URL for messages and logs, without credentials, a query string or a fragment, which may
+/// hold secrets.
+pub(super) fn redact(url: &Url) -> String {
+    let mut url = url.clone();
+    url.set_query(None);
+    url.set_fragment(None);
+    // Only URLs that can't have credentials refuse these, and they have none...
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+
+    url.into()
+}
+
+/// The start of a body, for messages: `None` when it's empty.
+pub(super) fn summarize(body: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(body);
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+
+    match text.char_indices().nth(SUMMARY_LENGTH) {
+        Some((end, _)) => Some(format!("{} (truncated...)", &text[..end])),
+        None => Some(text.to_owned()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redacting_removes_credentials_queries_and_fragments() {
+        let url = Url::parse("https://user:secret@example.com/path?token=secret#top").unwrap();
+
+        assert_eq!(redact(&url), "https://example.com/path");
+    }
+
+    #[test]
+    fn summaries_truncate_long_bodies_on_character_boundaries() {
+        assert_eq!(summarize(b"  \n"), None);
+        assert_eq!(summarize(b" short "), Some("short".to_owned()));
+
+        let long = "é".repeat(SUMMARY_LENGTH + 1);
+        let summary = summarize(long.as_bytes()).unwrap();
+        assert_eq!(summary, format!("{} (truncated...)", "é".repeat(SUMMARY_LENGTH)));
+    }
+}

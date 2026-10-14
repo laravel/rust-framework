@@ -11,8 +11,8 @@
 //! pub struct HandleInertiaRequests;
 //!
 //! impl inertia::Middleware for HandleInertiaRequests {
-//!     fn share(&self, _request: &Request) -> Props {
-//!         props! { "name" => laravel::config().app.name.clone() }
+//!     async fn share(&self, _request: &Request) -> laravel::Result<Props> {
+//!         Ok(props! { "name" => laravel::config().app.name.clone() })
 //!     }
 //! }
 //!
@@ -23,17 +23,20 @@
 //! }
 //! ```
 //!
-//! Handlers then take [`Inertia`] as an argument and render pages:
+//! Handlers then render pages with [`render`]:
 //!
 //! ```no_run
-//! use laravel::inertia::{Inertia, Response, props};
+//! use laravel::inertia::{self, Response, props};
 //!
-//! pub async fn show(inertia: Inertia) -> Response {
-//!     inertia.render("Users/Show", props! { "name" => "Taylor" })
+//! pub async fn show() -> laravel::Result<Response> {
+//!     inertia::render("Users/Show", props! { "name" => "Taylor" })
 //! }
 //! ```
 //!
-//! By convention, first visits render the [view](crate::view) `app`, at
+//! [`flash`] and [`location`] work the same way. For everything else, take
+//! the request's [`Inertia`] as a handler argument.
+//!
+//! By convention, first visits render the [view](mod@crate::view) `app`, at
 //! `resources/views/app.html`, as the root view, assets come from Vite, and
 //! the asset version is a hash of Vite's build manifest. Pages are
 //! server-side rendered when [`config::Inertia::ssr`](crate::config::Inertia::ssr)
@@ -42,6 +45,7 @@
 use std::any::{TypeId, type_name};
 use std::convert::Infallible;
 use std::fmt;
+use std::future::Future;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use axum::body::Body;
@@ -109,23 +113,60 @@ pub trait Middleware: Send + Sync + 'static {
         None
     }
 
-    /// Props shared with every page.
-    fn share(&self, request: &Request) -> Props {
+    /// Props shared with every page, such as the application's name or the
+    /// signed-in user.
+    ///
+    /// It runs before the handler, and before middleware that run after this
+    /// one, on every request through this middleware. Make values that
+    /// depend on the handler's work, or that are expensive, [`lazy`]: they're
+    /// computed when a page renders.
+    ///
+    /// ```
+    /// use laravel::Request;
+    /// use laravel::inertia::{self, Props, props};
+    ///
+    /// struct HandleInertiaRequests;
+    ///
+    /// impl inertia::Middleware for HandleInertiaRequests {
+    ///     async fn share(&self, request: &Request) -> laravel::Result<Props> {
+    ///         let session = request.session()?.clone();
+    ///
+    ///         Ok(props! {
+    ///             "status" => session.get::<String>("status"),
+    ///             "cartCount" => inertia::lazy(move || async move {
+    ///                 session.get::<Vec<String>>("cart").unwrap_or_default().len()
+    ///             }),
+    ///         })
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// A failure fails the request. It renders as errors outside Inertia do,
+    /// with the application's error views or the built-in page, rather than
+    /// as [`error_page`](Self::error_page), since that page would share the
+    /// same props.
+    fn share(&self, request: &Request) -> impl Future<Output = Result<Props>> + Send {
         let _ = request;
-        Props::new()
+        async { Ok(Props::new()) }
     }
 
     /// Adjust anything else about how pages render, such as encrypting
     /// the history of every page.
+    ///
+    /// Render the root view with [`root_view`](Self::root_view) rather than
+    /// [`Config::root_view`], which takes its place: only `root_view`'s
+    /// failures reach the application's error handling.
     fn configure(&self, config: Config) -> Config {
         config
     }
 
     /// The page component that renders errors, such as `Error`, with
     /// `status` and `message` props and the shared props. `None`, the
-    /// default, renders a plain error page instead. Requests that expect
-    /// JSON still get JSON, and server errors in debug mode still get the
-    /// debug page.
+    /// default, renders errors as outside Inertia: with the application's
+    /// error views, or the built-in page. Requests that expect JSON still
+    /// get JSON, and server errors in debug mode still get the debug page.
     fn error_page(&self) -> Option<&str> {
         None
     }
@@ -146,8 +187,93 @@ pub trait Middleware: Send + Sync + 'static {
 ///
 /// It's still known by its own type, so `web.remove::<HandleInertiaRequests>()`
 /// finds it, and `route:list` lists it as `HandleInertiaRequests`.
-pub fn middleware<M: Middleware>(middleware: M) -> Adapter<M> {
+pub const fn middleware<M: Middleware>(middleware: M) -> Adapter<M> {
     Adapter(middleware)
+}
+
+/// Render a page component with its props, as the current request's page.
+///
+/// ```no_run
+/// use laravel::inertia::{self, Response, props};
+///
+/// pub async fn show() -> laravel::Result<Response> {
+///     inertia::render("Users/Show", props! { "name" => "Taylor" })
+/// }
+/// ```
+///
+/// # Errors
+///
+/// Fails with a server error on routes without Inertia's middleware, such
+/// as those of the `api` group.
+///
+/// # Panics
+///
+/// Panics outside of the application.
+#[track_caller]
+pub fn render(component: impl Into<String>, props: impl IntoProps) -> Result<Response> {
+    Ok(current("laravel::inertia::render()")?.render(component, props))
+}
+
+/// Flash data to the next page, in its `flash` field rather than its props,
+/// so it isn't kept in the browser's history. It suits notifications:
+///
+/// ```no_run
+/// use laravel::Redirect;
+/// use laravel::inertia;
+///
+/// pub async fn store() -> laravel::Result<Redirect> {
+///     inertia::flash("toast", "User created!")?;
+///
+///     Ok(Redirect::back())
+/// }
+/// ```
+///
+/// # Errors
+///
+/// Fails as [`render`] does, or when the value can't be serialized to JSON.
+///
+/// # Panics
+///
+/// Panics outside of the application.
+#[track_caller]
+pub fn flash(key: impl Into<String>, value: impl serde::Serialize) -> Result<()> {
+    let inertia = current("laravel::inertia::flash()")?;
+    let key = key.into();
+    let value = serde_json::to_value(value).map_err(|error| {
+        Error::msg(
+            500,
+            format!("The Inertia flash data `{key}` can't be serialized: {error}"),
+        )
+    })?;
+
+    inertia.flash(key, value);
+    Ok(())
+}
+
+/// Send the browser to a URL with a full page load, such as an external
+/// payment page, rather than an Inertia visit.
+///
+/// # Errors
+///
+/// Fails as [`render`] does.
+///
+/// # Panics
+///
+/// Panics outside of the application.
+#[track_caller]
+pub fn location(url: impl AsRef<str>) -> Result<HttpResponse> {
+    Ok(current("laravel::inertia::location()")?.location(url))
+}
+
+/// The current request's Inertia.
+#[track_caller]
+fn current(helper: &str) -> Result<Inertia> {
+    Context::expect(helper).inertia().ok_or_else(|| {
+        Error::msg(
+            http::StatusCode::INTERNAL_SERVER_ERROR,
+            format!("`{helper}` needs Inertia's middleware: use it in routes of the `web` group, which has it"),
+        )
+    })
 }
 
 /// An Inertia [`Middleware`], adapted into middleware. Create one with
@@ -181,7 +307,7 @@ impl<M: Middleware> crate::http::Middleware for Handle<M> {
 
         let layer = InertiaLayer::new(middleware.configure(config(middleware.as_ref(), root_view, &request)))
             .session(|parts| parts.extensions.get::<crate::session::Session>().cloned());
-        let shared = middleware.share(&request);
+        let shared = middleware.share(&request).await?;
         let error_page = middleware.error_page().map(str::to_owned);
 
         // Keep the handler's request so prop failures use the same error rendering context...
@@ -193,6 +319,10 @@ impl<M: Middleware> crate::http::Middleware for Handle<M> {
                 request.into_http(),
                 |mut request| async move {
                     if let Some(inertia) = request.extensions().get::<Inertia>().cloned() {
+                        if let Some(context) = Context::current() {
+                            context.set_inertia(Some(inertia.clone()));
+                        }
+
                         for (key, prop) in shared {
                             inertia.share(key, prop);
                         }
@@ -209,18 +339,21 @@ impl<M: Middleware> crate::http::Middleware for Handle<M> {
 
                     Ok::<_, Infallible>(response.into_http())
                 },
-                |error| prop_failed(Error::from_boxed(error.into_inner()), handled.get()),
+                |error| render_prop_failure(Error::from_boxed(error.into_inner()), handled.get()),
             )
             .await;
+        if let Some(context) = Context::current() {
+            context.set_inertia(None);
+        }
 
         // Inertia's root view can't return an error; defer failures to the normal exception boundary...
         if let Some(error) = failure.lock().unwrap_or_else(PoisonError::into_inner).take() {
             return Err(error);
         }
 
-        Ok(crate::http::Response::from_http(
-            response.unwrap_or_else(|never| match never {}),
-        ))
+        let response = crate::http::Response::from_http(response.unwrap_or_else(|never| match never {}));
+
+        crate::http::middleware::cache::tag_rendered(response).await
     }
 }
 
@@ -229,7 +362,7 @@ impl<M: Middleware> crate::http::Middleware for Handle<M> {
 /// application's error pages, which may be Inertia pages themselves. A
 /// prop's error may be a `laravel::Error` with a status of its own, such as
 /// an `abort(404)`.
-fn prop_failed(error: Error, request: Option<&Arc<http::request::Parts>>) -> axum::response::Response {
+fn render_prop_failure(error: Error, request: Option<&Arc<http::request::Parts>>) -> axum::response::Response {
     match (Context::current(), request) {
         (Some(context), Some(parts)) => {
             let request = Request::from_http(http::Request::from_parts(Parts::clone(parts), Body::empty()));
@@ -272,7 +405,8 @@ pub struct RootPage<'a> {
 
 impl RootPage<'_> {
     /// The page: its component, props, URL and asset version.
-    pub fn page(&self) -> &Page {
+    #[must_use]
+    pub const fn page(&self) -> &Page {
         self.view.page
     }
 
@@ -293,13 +427,15 @@ impl RootPage<'_> {
     }
 
     /// Whether the page was server-side rendered.
-    pub fn ssr(&self) -> bool {
+    #[must_use]
+    pub const fn ssr(&self) -> bool {
         self.view.ssr
     }
 
     /// The data for the root view only, from
     /// [`Response::with_view_data`].
-    pub fn view_data(&self) -> &serde_json::Map<String, serde_json::Value> {
+    #[must_use]
+    pub const fn view_data(&self) -> &serde_json::Map<String, serde_json::Value> {
         self.view.data
     }
 
@@ -385,21 +521,21 @@ fn config<T: Middleware>(middleware: &T, root_view: AppRootView<T>, request: &Re
 /// Inertia keeps its flash data and validation errors in Laravel Omega's session.
 impl ::inertia::Session for crate::session::Session {
     async fn get(&self, key: &str) -> Option<serde_json::Value> {
-        crate::session::Session::get(self, key)
+        Self::get(self, key)
     }
 
     async fn put(&self, key: &str, value: serde_json::Value) {
-        crate::session::Session::put(self, key, value);
+        Self::put(self, key, value);
     }
 
     async fn pull(&self, key: &str) -> Option<serde_json::Value> {
-        let stored: Option<serde_json::Value> = crate::session::Session::pull(self, key);
+        let stored: Option<serde_json::Value> = Self::pull(self, key);
         if key != ::inertia::session::key::ERRORS {
             return stored;
         }
 
-        let Some(errors) = crate::session::Session::pull::<serde_json::Map<String, serde_json::Value>>(self, "errors")
-        else {
+        // Failed validation flashes `errors`, which pages receive in Inertia's default error bag...
+        let Some(errors) = Self::pull::<serde_json::Map<String, serde_json::Value>>(self, "errors") else {
             return stored;
         };
 

@@ -16,6 +16,8 @@ use super::{App, Env, UnknownValue};
 /// | `expire_on_close` | `SESSION_EXPIRE_ON_CLOSE` | `false` |
 /// | `encrypt` | `SESSION_ENCRYPT` | `false` |
 /// | `files` | | `storage/framework/sessions` |
+/// | `connection` | `SESSION_CONNECTION` | the default database connection |
+/// | `table` | `SESSION_TABLE` | `sessions` |
 /// | `lottery` | | 2 in 100 |
 /// | `cookie` | `SESSION_COOKIE` | the app name, as `my_app_session` |
 /// | `path` | `SESSION_PATH` | `/` |
@@ -36,6 +38,10 @@ pub struct Session {
     /// Where the `file` driver keeps sessions, in the application's
     /// [base path](super::App::base_path) unless absolute.
     pub files: PathBuf,
+    /// The database connection the `database` driver uses, or `None` for the default connection.
+    pub connection: Option<String>,
+    /// The table the `database` driver uses, optionally qualified by its schema, as `app.sessions`.
+    pub table: String,
     /// The odds of cleaning up expired sessions on a request.
     pub lottery: Lottery,
     /// The name of the session cookie.
@@ -60,6 +66,8 @@ impl Default for Session {
             expire_on_close: false,
             encrypt: false,
             files: PathBuf::from("storage/framework/sessions"),
+            connection: None,
+            table: "sessions".to_owned(),
             lottery: Lottery { wins: 2, out_of: 100 },
             cookie: cookie_name(&App::default().name),
             path: "/".to_owned(),
@@ -83,6 +91,8 @@ impl Session {
                 .map_or(default.lifetime, |Minutes(lifetime)| lifetime),
             expire_on_close: env.get("SESSION_EXPIRE_ON_CLOSE").unwrap_or(default.expire_on_close),
             encrypt: env.get("SESSION_ENCRYPT").unwrap_or(default.encrypt),
+            connection: env.get("SESSION_CONNECTION").or(default.connection),
+            table: env.get("SESSION_TABLE").unwrap_or(default.table),
             cookie: env
                 .get("SESSION_COOKIE")
                 .or_else(|| env.get::<String>("APP_NAME").map(|name| cookie_name(&name)))
@@ -115,7 +125,7 @@ impl FromStr for Minutes {
 
 /// The session cookie named after the application: `My App` uses `my_app_session`.
 fn cookie_name(app_name: &str) -> String {
-    format!("{}_session", snake(app_name))
+    format!("{}_session", super::app::slug(app_name))
 }
 
 /// The odds of something happening on a request, such as cleaning up
@@ -151,6 +161,8 @@ impl Lottery {
 pub enum Driver {
     /// In files, under [`Session::files`].
     File,
+    /// In a database table, [`Session::table`], on [`Session::connection`].
+    Database,
     /// In the encrypted session cookie itself.
     #[default]
     Cookie,
@@ -166,6 +178,7 @@ impl FromStr for Driver {
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value.to_ascii_lowercase().as_str() {
             "file" => Ok(Self::File),
+            "database" => Ok(Self::Database),
             "cookie" => Ok(Self::Cookie),
             "memory" => Ok(Self::Memory),
             "" => Err(UnknownValue::new(value, "a session driver name")),
@@ -209,22 +222,6 @@ impl FromStr for SameSite {
     }
 }
 
-/// `My App` becomes `my_app`.
-pub(super) fn snake(value: &str) -> String {
-    let snake: String = value
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() {
-                c.to_ascii_lowercase()
-            } else {
-                '_'
-            }
-        })
-        .collect();
-
-    snake.trim_matches('_').to_owned()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -232,6 +229,20 @@ mod tests {
     #[test]
     fn drivers_parse_case_insensitively() {
         assert_eq!("Cookie".parse::<Driver>(), Ok(Driver::Cookie));
+    }
+
+    #[test]
+    fn the_database_driver_reads_its_connection_and_table() {
+        let session = Session::from_env(&Env::from_iter([
+            ("SESSION_DRIVER", "Database"),
+            ("SESSION_CONNECTION", "sessions"),
+            ("SESSION_TABLE", "app.sessions"),
+        ]));
+
+        assert_eq!(session.driver, Driver::Database);
+        assert_eq!(session.connection.as_deref(), Some("sessions"));
+        assert_eq!(session.table, "app.sessions");
+        assert_eq!(Session::from_env(&Env::default()).table, "sessions");
     }
 
     #[test]
@@ -246,12 +257,9 @@ mod tests {
     }
 
     #[test]
-    fn cookie_names_are_the_app_name_in_snake_case() {
-        assert_eq!(snake("Laravel"), "laravel");
-    }
-
-    #[test]
-    fn cookie_names_drop_punctuation() {
-        assert_eq!(snake("My App!"), "my_app");
+    fn cookie_names_are_the_app_names_slug() {
+        assert_eq!(cookie_name("Laravel"), "laravel_session");
+        assert_eq!(cookie_name("My App!"), "my_app_session");
+        assert_eq!(cookie_name("Café Olé"), "caf_ol_session");
     }
 }
