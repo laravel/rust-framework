@@ -738,7 +738,7 @@ impl Repository {
 
 /// The context an operation runs in, checked before it touches the store.
 #[track_caller]
-fn context() -> Context {
+pub(super) fn context() -> Context {
     Context::expect("laravel::cache")
 }
 

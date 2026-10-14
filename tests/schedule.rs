@@ -169,7 +169,7 @@ async fn clear_cache_is_targeted_and_old_owners_cannot_release_replacement_locks
         .scope(async { cache::put("user", "Taylor", Duration::from_secs(86_400)).await })
         .await?;
     let unrelated = repository.lock("unrelated", Duration::from_secs(86_400));
-    assert!(unrelated.acquire().await?);
+    assert!(apps[0].scope(unrelated.acquire()).await?);
     let first = tokio::spawn({
         let app = apps[0].clone();
         async move { app.command("schedule:run").await }
@@ -218,7 +218,7 @@ async fn clear_cache_is_targeted_and_old_owners_cannot_release_replacement_locks
     );
     let user = apps[0].scope(repository.get::<String>("user")).await?;
     assert_eq!(user.as_deref(), Some("Taylor"));
-    assert!(unrelated.is_owned().await?);
+    assert!(apps[0].scope(unrelated.is_owned()).await?);
     Ok(())
 }
 
