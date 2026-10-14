@@ -49,14 +49,11 @@ pub trait MakesConsoleRequests {
 
 impl MakesConsoleRequests for Application {
     fn command(&self, command: &str) -> TestCommand {
-        TestCommand {
-            application: self.clone(),
-            arguments: shlex::split(command)
-                .map(|arguments| arguments.into_iter().map(OsString::from).collect())
-                .ok_or_else(|| "The command line contains an unmatched quote or escape.".to_owned()),
-            prompts: Vec::new(),
-            signals: Vec::new(),
-        }
+        let arguments = shlex::split(command)
+            .map(|arguments| arguments.into_iter().map(OsString::from).collect())
+            .ok_or_else(|| "The command line contains an unmatched quote or escape.".to_owned());
+
+        TestCommand::new(self, arguments)
     }
 
     fn command_args<I, S>(&self, arguments: I) -> TestCommand
@@ -64,12 +61,7 @@ impl MakesConsoleRequests for Application {
         I: IntoIterator<Item = S>,
         S: Into<OsString>,
     {
-        TestCommand {
-            application: self.clone(),
-            arguments: Ok(arguments.into_iter().map(Into::into).collect()),
-            prompts: Vec::new(),
-            signals: Vec::new(),
-        }
+        TestCommand::new(self, Ok(arguments.into_iter().map(Into::into).collect()))
     }
 }
 
@@ -84,6 +76,15 @@ pub struct TestCommand {
 }
 
 impl TestCommand {
+    fn new(application: &Application, arguments: Result<Vec<OsString>, String>) -> Self {
+        Self {
+            application: application.clone(),
+            arguments,
+            prompts: Vec::new(),
+            signals: Vec::new(),
+        }
+    }
+
     /// Expect a text question and supply its answer, in invocation order.
     /// Expectations are checked automatically after the command completes.
     #[must_use = "use the returned builder"]
