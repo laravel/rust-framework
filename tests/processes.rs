@@ -400,6 +400,41 @@ async fn dropping_a_process_kills_it() {
     assert!(!root.join("completed").exists());
 }
 
+#[tokio::test]
+async fn abandoning_a_wait_or_stop_kills_the_process() {
+    let root = TempDir::new("process-abandoned-waits");
+    let app = app(&root);
+
+    app.scope(async {
+        let waiting = Process::shell("touch waiting; sleep 1; touch waited")
+            .forever()
+            .start()
+            .unwrap();
+        appears(&root.join("waiting")).await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), waiting.wait())
+                .await
+                .is_err()
+        );
+
+        let stopping = Process::shell("trap '' TERM; touch stopping; sleep 1; touch stopped")
+            .forever()
+            .start()
+            .unwrap();
+        appears(&root.join("stopping")).await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), stopping.stop(5.seconds()))
+                .await
+                .is_err()
+        );
+    })
+    .await;
+
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(!root.join("waited").exists());
+    assert!(!root.join("stopped").exists());
+}
+
 /// Wait for a process to create a file.
 async fn appears(path: &Path) {
     tokio::time::timeout(Duration::from_secs(10), async {

@@ -40,13 +40,26 @@ pub struct RunningProcess {
     command: String,
     id: u32,
     chunks: Option<Chunks>,
-    outcome: Option<Outcome>,
-    controls: Option<mpsc::UnboundedSender<Control>>,
+    outcome: Outcome,
 }
 
+/// How a started process ends: through its driver, or with its faked result.
 enum Outcome {
-    Running(JoinHandle<Result<ProcessResult>>),
+    Running(Driver),
     Faked(Result<ProcessResult>),
+}
+
+/// The task driving a process, and the channel that reaches it.
+struct Driver {
+    task: JoinHandle<Result<ProcessResult>>,
+    controls: mpsc::UnboundedSender<Control>,
+}
+
+impl Drop for Driver {
+    fn drop(&mut self) {
+        // Cancelling the task drops the child, which kills it, even when a `wait` or `stop` is abandoned...
+        self.task.abort();
+    }
 }
 
 impl RunningProcess {
@@ -61,8 +74,7 @@ impl RunningProcess {
             command,
             id,
             chunks: Some(Chunks(chunks)),
-            outcome: Some(Outcome::Running(task)),
-            controls: Some(controls),
+            outcome: Outcome::Running(Driver { task, controls }),
         }
     }
 
@@ -75,8 +87,7 @@ impl RunningProcess {
             command,
             id: 0,
             chunks: Some(Chunks(chunks)),
-            outcome: Some(Outcome::Faked(result)),
-            controls: None,
+            outcome: Outcome::Faked(result),
         }
     }
 
@@ -93,8 +104,8 @@ impl RunningProcess {
     /// Whether the process is still running, or its output is still being read.
     pub fn running(&self) -> bool {
         match &self.outcome {
-            Some(Outcome::Running(task)) => !task.is_finished(),
-            _ => false,
+            Outcome::Running(driver) => !driver.task.is_finished(),
+            Outcome::Faked(_) => false,
         }
     }
 
@@ -173,11 +184,12 @@ impl RunningProcess {
     /// Fails when the process has already finished.
     #[cfg(unix)]
     pub fn signal(&self, signal: Signal) -> Result<()> {
-        let Some(controls) = &self.controls else {
+        let Outcome::Running(driver) = &self.outcome else {
             return Ok(());
         };
 
-        controls
+        driver
+            .controls
             .send(Control::Signal(signal))
             .map_err(|_| crate::Error::msg(500, format!("The process `{}` has already finished", self.command)))
     }
@@ -187,7 +199,8 @@ impl RunningProcess {
     /// On Unix, the process is sent [`Signal::Terminate`], then killed if it's
     /// still running after the grace period, such as `10.seconds()` or a
     /// `std::time::Duration`. On Windows, it's killed straight away. A process
-    /// that finishes on its own first returns its result as usual.
+    /// that finishes on its own first returns its result as usual. Dropping the
+    /// future kills the process.
     ///
     /// ```no_run
     /// use laravel::process::Process;
@@ -209,35 +222,31 @@ impl RunningProcess {
     ///
     /// Resumes a panic from the [`on_output`](super::Process::on_output) callback.
     #[cfg_attr(not(unix), allow(unused_variables, reason = "Windows has no termination signal"))]
-    pub async fn stop(mut self, grace: impl Into<ZonedArithmetic>) -> Result<ProcessResult> {
+    pub async fn stop(self, grace: impl Into<ZonedArithmetic>) -> Result<ProcessResult> {
         let grace = crate::cache::exact_duration(grace);
-        self.chunks = None;
+        drop(self.chunks);
 
-        let task = match self.outcome.take() {
-            Some(Outcome::Running(task)) => task,
-            Some(Outcome::Faked(result)) => return result,
-            None => unreachable!("only `wait` and `stop` take the outcome, and they consume the process"),
-        };
-        let Some(controls) = self.controls.take() else {
-            unreachable!("a started process has its controls")
+        let mut driver = match self.outcome {
+            Outcome::Running(driver) => driver,
+            Outcome::Faked(result) => return result,
         };
 
         // Sending fails only when the driver has finished, and the task has the result...
         #[cfg(unix)]
-        let task = {
-            let mut task = task;
-            let _ = controls.send(Control::Signal(Signal::Terminate));
-            match tokio::time::timeout(grace, &mut task).await {
-                Ok(joined) => return result(joined),
-                Err(_) => task,
+        {
+            let _ = driver.controls.send(Control::Signal(Signal::Terminate));
+            if let Ok(joined) = tokio::time::timeout(grace, &mut driver.task).await {
+                return result(joined);
             }
-        };
-        let _ = controls.send(Control::Kill);
+        }
+        let _ = driver.controls.send(Control::Kill);
 
-        result(task.await)
+        result((&mut driver.task).await)
     }
 
     /// Wait for the process to finish and return its result.
+    ///
+    /// Dropping the future, such as when a request is cancelled, kills the process.
     ///
     /// # Errors
     ///
@@ -246,14 +255,13 @@ impl RunningProcess {
     /// # Panics
     ///
     /// Resumes a panic from the [`on_output`](super::Process::on_output) callback.
-    pub async fn wait(mut self) -> Result<ProcessResult> {
+    pub async fn wait(self) -> Result<ProcessResult> {
         // Unread chunks are no longer wanted...
-        self.chunks = None;
+        drop(self.chunks);
 
-        match self.outcome.take() {
-            Some(Outcome::Running(task)) => result(task.await),
-            Some(Outcome::Faked(result)) => result,
-            None => unreachable!("only `wait` and `stop` take the outcome, and they consume the process"),
+        match self.outcome {
+            Outcome::Running(mut driver) => result((&mut driver.task).await),
+            Outcome::Faked(result) => result,
         }
     }
 }
@@ -264,15 +272,6 @@ fn result(joined: std::result::Result<Result<ProcessResult>, JoinError>) -> Resu
         Ok(result) => result,
         Err(error) if error.is_panic() => resume_unwind(error.into_panic()),
         Err(error) => Err(error.into()),
-    }
-}
-
-impl Drop for RunningProcess {
-    fn drop(&mut self) {
-        // Cancelling the task drops the child, which kills it...
-        if let Some(Outcome::Running(task)) = &self.outcome {
-            task.abort();
-        }
     }
 }
 
