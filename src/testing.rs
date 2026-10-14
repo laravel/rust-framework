@@ -597,20 +597,8 @@ impl TestRequest {
             .oneshot(request)
             .await
             .unwrap_or_else(|never| match never {});
-        let (parts, mut body) = response.into_parts();
-
-        let mut bytes = Vec::new();
-        let failed_body = loop {
-            match body.frame().await {
-                Some(Ok(frame)) => {
-                    if let Some(data) = frame.data_ref() {
-                        bytes.extend_from_slice(data);
-                    }
-                }
-                Some(Err(error)) => break Some(error.to_string()),
-                None => break None,
-            }
-        };
+        let (parts, body) = response.into_parts();
+        let (body, failed_body) = read_body(body).await;
 
         TestResponse {
             root: root
@@ -626,7 +614,7 @@ impl TestRequest {
             session: parts.extensions.get::<SavedSession>().map(|saved| saved.0.clone()),
             status: parts.status,
             headers: parts.headers,
-            body: bytes.into(),
+            body,
             failed_body,
             asserted_failed_body: AtomicBool::new(false),
             application: self.application.clone(),
@@ -678,6 +666,24 @@ impl TestRequest {
 
         true
     }
+}
+
+/// The body as the client receives it: what was sent, and why it failed part way, if it did.
+async fn read_body(mut body: Body) -> (Bytes, Option<String>) {
+    let mut bytes = Vec::new();
+    let failed = loop {
+        match body.frame().await {
+            Some(Ok(frame)) => {
+                if let Some(data) = frame.data_ref() {
+                    bytes.extend_from_slice(data);
+                }
+            }
+            Some(Err(error)) => break Some(error.to_string()),
+            None => break None,
+        }
+    };
+
+    (bytes.into(), failed)
 }
 
 /// How many redirects [`TestRequest::follow_redirects`] follows.
