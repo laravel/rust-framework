@@ -240,13 +240,7 @@ impl ExceptionHandler {
             .unwrap_or_else(|| self.render(&error, status, request));
 
         if let Some(headers) = error.headers() {
-            for name in headers.keys() {
-                if !response.headers().contains_key(name) {
-                    for value in headers.get_all(name) {
-                        response.headers_mut().append(name.clone(), value.clone());
-                    }
-                }
-            }
+            append_missing(headers, response.headers_mut(), &[]);
         }
 
         let mut response = self
@@ -597,9 +591,15 @@ fn keep_headers(placeholder: &HeaderMap, response: &mut HeaderMap) {
         header::TRANSFER_ENCODING,
     ];
 
-    for name in placeholder.keys() {
-        if !response.contains_key(name) && !BODY_HEADERS.contains(name) {
-            for value in placeholder.get_all(name) {
+    append_missing(placeholder, response, &BODY_HEADERS);
+}
+
+/// Append every value of each header the response doesn't have of its own,
+/// except the skipped ones.
+fn append_missing(headers: &HeaderMap, response: &mut HeaderMap, skipped: &[HeaderName]) {
+    for name in headers.keys() {
+        if !response.contains_key(name) && !skipped.contains(name) {
+            for value in headers.get_all(name) {
                 response.append(name.clone(), value.clone());
             }
         }
