@@ -259,22 +259,25 @@ impl RouteTable {
             [(uri, domain)] => (*uri, *domain),
             [] => return Err(Error::msg(500, format!("`{handler_name}` doesn't handle any route"))),
             _ => {
+                let routes = destinations
+                    .iter()
+                    .map(|(uri, domain)| match domain {
+                        Some(domain) => format!("{domain}{uri}"),
+                        None => (*uri).clone(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+
                 return Err(Error::msg(
                     500,
                     format!(
-                        "`{handler_name}` handles more than one route ({}): give each its own handler, \
-                 or make the others redirects with `route.redirect(..)`",
-                        destinations
-                            .iter()
-                            .map(|(uri, domain)| domain
-                                .as_ref()
-                                .map_or_else(|| (*uri).clone(), |domain| format!("{domain}{uri}")))
-                            .collect::<Vec<_>>()
-                            .join(", ")
+                        "`{handler_name}` handles more than one route ({routes}): give each its own handler, \
+                         or make the others redirects with `route.redirect(..)`"
                     ),
                 ));
             }
         };
+
         let root = match domain {
             Some(pattern) => Domain::parse(pattern)
                 .map_err(|error| Error::msg(500, error))?
