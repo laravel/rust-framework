@@ -294,6 +294,10 @@ trait Input<T>: Send {
         value
     }
 
+    fn or_default(&self, answer: T, _default: Option<&T>) -> T {
+        answer
+    }
+
     fn is_missing(&self, _value: &T) -> bool {
         false
     }
@@ -392,7 +396,8 @@ async fn answer<T: Send + 'static>(
     let answer = match &mut console.interaction {
         _ if console.no_interaction => default,
         Interaction::Scripted { expected, .. } => {
-            Some(input.decode(question, next_expected(expected, question, kind)?)?)
+            let answer = input.decode(question, next_expected(expected, question, kind)?)?;
+            Some(input.or_default(answer, default.as_ref()))
         }
         Interaction::Terminal if io::stdin().is_terminal() && io::stderr().is_terminal() => {
             // Terminal prompts validate answers themselves, so the user can correct them before submitting...
@@ -468,6 +473,14 @@ impl Input<String> for Text {
         value.trim().is_empty()
     }
 
+    // An empty submission takes the default, as Enter does at a terminal...
+    fn or_default(&self, answer: String, default: Option<&String>) -> String {
+        match default {
+            Some(default) if answer.is_empty() => default.clone(),
+            _ => answer,
+        }
+    }
+
     fn interact(&self, question: &str, default: Option<&String>, options: &Options<String>) -> io::Result<String> {
         let validator = options.validator.clone();
         let required = options.required;
@@ -492,13 +505,7 @@ impl Input<String> for Text {
                 .allow_empty()
                 .validate(validate)
                 .interact()
-                .map(|value| {
-                    if value.is_empty() {
-                        default.cloned().unwrap_or(value)
-                    } else {
-                        value
-                    }
-                })
+                .map(|value| self.or_default(value, default))
         } else {
             let mut prompt = cliclack::input(question).required(false).validate(validate);
 
