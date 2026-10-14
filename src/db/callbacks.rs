@@ -48,14 +48,23 @@ struct State {
 }
 
 pub struct Frame {
+    connection: u64,
     parent: Option<Weak<Self>>,
+    enclosing: Option<Weak<Self>>,
     state: Mutex<State>,
 }
 
 impl Frame {
-    fn new(parent: Option<Arc<Self>>) -> Result<Arc<Self>> {
+    fn new(connection: u64, parent: Option<Arc<Self>>) -> Result<Arc<Self>> {
+        // A root transaction remembers the transaction it began in, for detecting a wait on its own pool...
+        let enclosing = match parent {
+            Some(_) => None,
+            None => current().as_ref().map(Arc::downgrade),
+        };
         let frame = Arc::new(Self {
+            connection,
             parent: parent.as_ref().map(Arc::downgrade),
+            enclosing,
             state: Mutex::new(State {
                 status: Status::Pending,
                 callbacks: Vec::new(),
@@ -71,6 +80,13 @@ impl Frame {
             state.children.push(Arc::clone(&frame));
         }
         Ok(frame)
+    }
+
+    fn is_pending(&self) -> bool {
+        matches!(
+            self.state.lock().unwrap_or_else(PoisonError::into_inner).status,
+            Status::Pending
+        )
     }
 
     fn register(&self, callback: Callback, rollback: bool) -> Result<Option<Callback>> {
@@ -139,9 +155,9 @@ pub(super) struct Callbacks {
 }
 
 impl Callbacks {
-    pub(super) fn new(parent: Option<Arc<Frame>>) -> Result<Self> {
+    pub(super) fn new(connection: u64, parent: Option<Arc<Frame>>) -> Result<Self> {
         Ok(Self {
-            frame: Frame::new(parent)?,
+            frame: Frame::new(connection, parent)?,
             finished: false,
         })
     }
@@ -193,6 +209,22 @@ impl Drop for Callbacks {
             self.frame.finish(Outcome::Discarded, 0);
         }
     }
+}
+
+/// Whether this task runs inside a pending transaction of `connection`, directly or through other transactions.
+pub(super) fn is_inside(connection: u64) -> bool {
+    let mut frame = current();
+    while let Some(transaction) = frame {
+        if transaction.connection == connection && transaction.is_pending() {
+            return true;
+        }
+        frame = transaction
+            .parent
+            .as_ref()
+            .or(transaction.enclosing.as_ref())
+            .and_then(Weak::upgrade);
+    }
+    false
 }
 
 /// A confirmed commit whose deferred callback failed. Database work must not be retried.
@@ -258,7 +290,7 @@ where
 ///
 /// The active context is the innermost transaction whose closure or `scope` this task is running, whatever
 /// its connection. A savepoint's callbacks wait for the outermost commit of its physical transaction; a
-/// transaction begun on a connection inside another's closure runs them at its own commit.
+/// transaction begun on another connection inside its closure runs them at its own commit.
 /// Rollback and failed attempts discard their callbacks.
 /// Callback errors stop the drain after a confirmed commit; cancellation may skip remaining callbacks.
 ///

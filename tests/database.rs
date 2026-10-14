@@ -1269,16 +1269,21 @@ async fn released_savepoint_contexts_forward_to_the_parent_and_other_connections
     .await
 }
 
+/// A second writer on the default connection would wait for the transaction around it, so begin fails fast.
+async fn assert_rejects_nested_begin() -> laravel::Result<()> {
+    let connection = db::connection_for::<Sqlite>()?;
+    let error = tokio::time::timeout(Duration::from_secs(5), connection.begin())
+        .await
+        .expect("a nested begin on the same connection must not wait for its pool")
+        .err()
+        .expect("a nested begin on the same connection fails");
+    assert!(error.to_string().contains("already has a transaction open"));
+    Ok(())
+}
+
 #[tokio::test]
 async fn transactions_begun_inside_another_transactions_closure_keep_their_own_callbacks() -> laravel::Result<()> {
-    let directory = tempfile::tempdir()?;
-    let mut shared = ConnectionConfig::new(format!(
-        "sqlite://{}?mode=rwc",
-        directory.path().join("shared.sqlite").display()
-    ));
-    shared.max_connections = 2;
     let app = application();
-    app.resolve::<DatabaseManager>().await.add_connection("shared", shared);
     app.scope(async {
         let records = Arc::new(Mutex::new(Vec::new()));
         let rollback = |records: Arc<Mutex<Vec<i64>>>, value| {
@@ -1288,7 +1293,6 @@ async fn transactions_begun_inside_another_transactions_closure_keep_their_own_c
             })
         };
         let reporting = db::named_for::<Sqlite>("reporting")?;
-        let shared = db::named_for::<Sqlite>("shared")?;
         let result: laravel::Result<()> = db::connection_for::<Sqlite>()?
             .transaction({
                 let records = Arc::clone(&records);
@@ -1303,7 +1307,8 @@ async fn transactions_begun_inside_another_transactions_closure_keep_their_own_c
                                     Box::pin(async move {
                                         tx.query("CREATE TABLE notes (body TEXT)").statement().await?;
                                         record_after_commit(Arc::clone(&records), 2).await?;
-                                        rollback(records, -2).await
+                                        rollback(records, -2).await?;
+                                        assert_rejects_nested_begin().await
                                     })
                                 }
                             })
@@ -1316,15 +1321,10 @@ async fn transactions_begun_inside_another_transactions_closure_keep_their_own_c
                                 move |_| Box::pin(record_after_commit(Arc::clone(&records), 3))
                             })
                             .await?;
-                        shared
-                            .transaction({
-                                let records = Arc::clone(&records);
-                                move |_| Box::pin(record_after_commit(records, 4))
-                            })
-                            .await?;
-                        assert_eq!(*records.lock().unwrap(), [2, 3, 4]);
+                        assert_eq!(*records.lock().unwrap(), [2, 3]);
+                        assert_rejects_nested_begin().await?;
 
-                        record_after_commit(Arc::clone(&records), 5).await?;
+                        record_after_commit(Arc::clone(&records), 4).await?;
                         rollback(Arc::clone(&records), -1).await?;
                         Err(laravel::Error::msg(409, "Roll back the outer transaction"))
                     })
@@ -1332,7 +1332,7 @@ async fn transactions_begun_inside_another_transactions_closure_keep_their_own_c
             })
             .await;
         assert_eq!(result.unwrap_err().status().as_u16(), 409);
-        assert_eq!(*records.lock().unwrap(), [2, 3, 4, -1]);
+        assert_eq!(*records.lock().unwrap(), [2, 3, -1]);
         assert_eq!(
             reporting.query("SELECT COUNT(*) FROM notes").scalar::<i64>().await?,
             Some(0)
@@ -1704,14 +1704,13 @@ async fn retries_roll_back_busy_attempts_and_only_dispatch_successful_attempt_ca
             let connection = connection.clone();
             move |_| {
                 Box::pin(async move {
-                    assert!(
-                        connection
-                            .transaction_with_attempts::<(), _>(2, |_| {
-                                Box::pin(async { panic!("Nested retries must not execute the body") })
-                            })
-                            .await
-                            .is_err()
-                    );
+                    let nested = connection.transaction_with_attempts::<(), _>(2, |_| {
+                        Box::pin(async { panic!("Nested retries must not execute the body") })
+                    });
+                    let nested = tokio::time::timeout(Duration::from_secs(5), nested)
+                        .await
+                        .expect("a nested retry must not wait for the pool's only connection");
+                    assert!(nested.is_err());
                     Ok(())
                 })
             }

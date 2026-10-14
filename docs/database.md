@@ -698,7 +698,7 @@ connection.transaction(|tx| Box::pin(async move {
 The `Box::pin` lets the closure borrow the transaction across awaits and keeps the future `Send` for HTTP handlers. The closure may also return a value.
 
 > [!WARNING]
-> Queries only join the transaction when they run through it, using `tx.query(...)` or `db::query!(tx, ...)`. A query through the connection, or a connection-free `db::query!`, runs on a separate pooled connection, and with a pool size of one it will wait for the transaction's connection and may time out. Likewise, calling `transaction` or `begin` on a connection inside the closure starts a separate transaction, even on the same connection. Use `tx.begin()` to nest.
+> Queries only join the transaction when they run through it, using `tx.query(...)` or `db::query!(tx, ...)`. A query through the connection, or a connection-free `db::query!`, runs on a separate pooled connection, and with a pool size of one it will wait for the transaction's connection and may time out. Likewise, calling `transaction` or `begin` on another connection inside the closure starts a separate transaction. On the same connection it returns an error straight away, since a second writer would wait for the transaction around it. Use `tx.begin()` to nest.
 
 You may also manage transactions yourself. Calling `begin` on a transaction creates a savepoint:
 
@@ -732,7 +732,7 @@ connection.transaction_with_attempts(3, |tx| Box::pin(async move {
 })).await?;
 ```
 
-The number counts **total attempts**, including the first. Each attempt creates a new future, so clone any owned values the body needs inside the closure, before `Box::pin`. It always begins a transaction of its own, so it may retry inside another transaction's closure too, but a savepoint can't retry by itself. There's no backoff between attempts.
+The number counts **total attempts**, including the first. Each attempt creates a new future, so clone any owned values the body needs inside the closure, before `Box::pin`. It always begins a transaction of its own, so it may retry inside another connection's transaction closure too, but a savepoint can't retry by itself. There's no backoff between attempts.
 
 Retries cover PostgreSQL serialization failures and deadlocks (`40001`, `40P01`), MySQL and MariaDB deadlocks and lock wait timeouts (`1213`, `1205`), and SQLite's `BUSY` and `LOCKED` errors. Constraint violations, lost connections and your own errors aren't retried. Each failed attempt rolls back and discards its after-commit callbacks.
 
@@ -773,7 +773,7 @@ tx.commit().await?;
 
 Savepoints work the same way. Work registered in a savepoint waits for the outermost commit, and is discarded if that savepoint, or any transaction around it, rolls back. Callbacks run in the order they were registered, with a savepoint's callbacks before its parent's.
 
-`db::after_commit`, `db::after_rollback` and held events don't name a connection. They belong to the innermost transaction whose closure or `scope` is running, whatever its connection. A transaction you begin on a connection inside another transaction's closure commits on its own, so its callbacks run when it commits or rolls back, and the outer transaction's outcome doesn't affect them:
+`db::after_commit`, `db::after_rollback` and held events don't name a connection. They belong to the innermost transaction whose closure or `scope` is running, whatever its connection. A transaction you begin on another connection inside a transaction's closure commits on its own, so its callbacks run when it commits or rolls back, and the outer transaction's outcome doesn't affect them:
 
 ```rust
 connection.transaction(|tx| Box::pin(async move {

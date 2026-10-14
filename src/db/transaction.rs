@@ -132,7 +132,7 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
         parent: Option<Arc<Frame>>,
         invalidated: Arc<Invalidation>,
     ) -> Result<Self> {
-        let callbacks = Callbacks::new(parent)?;
+        let callbacks = Callbacks::new(connection.entry.id, parent)?;
         let mut inner = Physical {
             lease,
             open: false,
