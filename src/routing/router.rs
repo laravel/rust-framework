@@ -167,7 +167,21 @@ impl Router {
     /// instead of responding with a `404`. In a group with a prefix, it
     /// handles the URIs under it: a fallback in the API's routes handles
     /// `/api/..`, and the closest prefix wins. It accepts the same methods as [`any`](Self::any).
-    pub fn fallback<H, T>(&mut self, handler: H)
+    ///
+    /// Like other routes, a fallback can add or opt out of middleware. It has
+    /// no URL of its own, so [`url::route`](crate::url::route) doesn't link to it.
+    ///
+    /// ```
+    /// use laravel::http::middleware::PreventRequestForgery;
+    /// use laravel::routing::Router;
+    ///
+    /// fn routes(route: &mut Router) {
+    ///     route
+    ///         .fallback(|| async { laravel::abort(404) })
+    ///         .without_middleware::<PreventRequestForgery>();
+    /// }
+    /// ```
+    pub fn fallback<H, T>(&mut self, handler: H) -> &mut Route
     where
         H: Handler<T, ()>,
         T: 'static,
@@ -175,7 +189,10 @@ impl Router {
         // Use explicit methods because route layers can't wrap Axum's method fallback...
         let handler = axum::routing::on(ANY_FILTER, handler);
         let fallback = self.route(ANY, "{fallback}", handler, type_name::<H>());
+
+        let index = self.fallbacks.len();
         self.fallbacks.push(fallback);
+        &mut self.fallbacks[index]
     }
 
     /// Start a group of routes whose URIs share a prefix.

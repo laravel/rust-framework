@@ -311,6 +311,18 @@ route.fallback(|| async { laravel::abort(404) });
 
 A fallback only handles URIs under its group's prefix and domain, so your API's fallback handles `/api/..` and your web fallback handles everything else. Unlike PHP Laravel's, a fallback answers every method, not just `GET`. Fallbacks run after ordinary routes and [static files](#static-files), and `route:list` shows them at `{prefix}/{fallback}`.
 
+Like any other route, a fallback can add [middleware](middleware.md#assigning-middleware-to-routes) or opt out of its group's. For example, a web fallback that skips request forgery protection answers a cross-site `POST` to an unknown URI with a `404` rather than a `419`:
+
+```rust
+use laravel::http::middleware::PreventRequestForgery;
+
+route
+    .fallback(|| async { laravel::abort(404) })
+    .without_middleware::<PreventRequestForgery>();
+```
+
+A fallback has no URL of its own, so [`url::route`](urls.md) doesn't link to its handler.
+
 <a name="the-health-route"></a>
 ## The Health Route
 

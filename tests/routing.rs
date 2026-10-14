@@ -699,6 +699,66 @@ fn malformed_patterns_and_optional_route_conflicts_fail_at_startup() {
 }
 
 #[tokio::test]
+async fn fallbacks_take_route_middleware_and_opt_out_of_their_groups() {
+    struct Stamp(&'static str);
+    impl Middleware for Stamp {
+        async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
+            Ok(next.run(request).await.with_header(format!("x-{}", self.0), "yes"))
+        }
+    }
+    struct Group;
+    impl Middleware for Group {
+        async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
+            Ok(next.run(request).await.with_header("x-group", "yes"))
+        }
+    }
+
+    let app = configure(|route| {
+        route.middleware(Group).group(|route| {
+            route.fallback(|| async { "root" }).middleware(Stamp("root"));
+            route.prefix("/admin").group(|route| {
+                route.fallback(|| async { "admin" }).without_middleware::<Group>();
+            });
+            route.domain("{account}.example.com").group(|route| {
+                route
+                    .fallback(|request: Request| async move { request.route("account").unwrap().to_owned() })
+                    .middleware(Stamp("account"))
+                    .without_middleware::<Group>();
+            });
+        });
+    })
+    .create();
+
+    app.get("/nowhere")
+        .await
+        .assert_see("root")
+        .assert_header("x-root", "yes")
+        .assert_header("x-group", "yes");
+    app.post("/admin/nowhere")
+        .await
+        .assert_see("admin")
+        .assert_header_missing("x-group")
+        .assert_header_missing("x-root");
+    app.get("/nowhere")
+        .header("host", "acme.example.com")
+        .await
+        .assert_see("acme")
+        .assert_header("x-account", "yes")
+        .assert_header_missing("x-group");
+
+    let middleware = |uri: &str, domain: Option<&str>| {
+        let route = app
+            .routes()
+            .iter()
+            .find(|route| route.uri == uri && route.domain.as_deref() == domain);
+        route.unwrap().middleware.len()
+    };
+    assert_eq!(middleware("/{fallback}", None), 2);
+    assert_eq!(middleware("/admin/{fallback}", None), 0);
+    assert_eq!(middleware("/{fallback}", Some("{account}.example.com")), 1);
+}
+
+#[tokio::test]
 async fn handlers_on_different_domains_require_distinct_identities() {
     let app = configure(|route| {
         for domain in ["one.example.com", "two.example.com"] {
