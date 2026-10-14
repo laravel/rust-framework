@@ -1,7 +1,7 @@
 //! Laravel Omega's procedural macros. Use them through the `laravel` crate, which
 //! re-exports them as `laravel::embed!`, `#[laravel::test]`, `#[laravel::console::command]`,
-//! `#[laravel::event::listener]`, `#[laravel::event::after_commit]` and
-//! `laravel::validation::Validate`.
+//! `#[laravel::event::listener]`, `#[laravel::event::after_commit]`,
+//! `laravel::validation::Validate`, and `laravel::db::{query!, FromRow, Json, Enum}`.
 
 mod after_commit;
 mod command;
