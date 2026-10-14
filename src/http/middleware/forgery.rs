@@ -1,10 +1,10 @@
 //! Cross-site request forgery protection.
 
-use http::{HeaderValue, Method, header};
+use http::{Method, header};
 use subtle::ConstantTimeEq;
 
 use super::{Middleware, Next};
-use crate::cookie::validate_prefix;
+use crate::cookie::{to_header, validate_prefix};
 use crate::error::{Result, abort_with};
 use crate::http::{Request, Response};
 use crate::session::{Session, session_cookie};
@@ -134,7 +134,7 @@ impl Middleware for PreventRequestForgery {
                 .http_only(false)
                 .build();
 
-            if let Ok(value) = HeaderValue::try_from(cookie.to_string()) {
+            if let Some(value) = to_header(&cookie) {
                 response.headers_mut().append(header::SET_COOKIE, value);
             }
         }
