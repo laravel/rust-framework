@@ -1497,74 +1497,6 @@ impl TestResponse {
         self.view.as_ref()?.data.get(name)
     }
 
-    /// The response, for a failed assertion: its status, the start of its
-    /// body, and what went wrong while responding.
-    fn summary(&self) -> String {
-        let mut summary = self.status_line();
-
-        let body = self.excerpt();
-        if !body.is_empty() {
-            summary.push('\n');
-            summary.push_str(&body);
-        }
-
-        self.diagnose(&mut summary);
-        summary
-    }
-
-    /// The response's summary without its body, for an assertion that shows the body itself.
-    fn outline(&self) -> String {
-        let mut outline = self.status_line();
-        self.diagnose(&mut outline);
-        outline
-    }
-
-    fn status_line(&self) -> String {
-        match self.header("location").filter(|_| self.status.is_redirection()) {
-            Some(location) => format!("{}, redirecting to {location}", self.status),
-            None => self.status.to_string(),
-        }
-    }
-
-    /// The start of the body: an HTML page's from its `<body>`, past the
-    /// styles and scripts of its head.
-    fn excerpt(&self) -> String {
-        let body = String::from_utf8_lossy(&self.body);
-        let is_html = self
-            .header("content-type")
-            .is_some_and(|content_type| content_type.starts_with("text/html"));
-        let body = match body.find("<body") {
-            Some(start) if is_html => &body[start..],
-            _ => &body,
-        };
-
-        if body.len() <= SUMMARY_LENGTH {
-            return body.to_owned();
-        }
-
-        // Truncate at a character boundary so a slicing panic doesn't hide the assertion failure...
-        format!("{}…", &body[..body.floor_char_boundary(SUMMARY_LENGTH)])
-    }
-
-    /// Add what went wrong while responding, which explains a failure
-    /// better than the page rendered for it.
-    fn diagnose(&self, summary: &mut String) {
-        if let Some(error) = &self.failed_body {
-            let _ = write!(summary, "\n\nThe body failed part way: {error}");
-        }
-
-        if let Some(Handled { error, .. }) = &self.handled {
-            let _ = write!(summary, "\n\nThe error: {error} ({})", error.type_name());
-            for cause in error.chain().skip(1) {
-                let _ = write!(summary, "\n  caused by: {cause}");
-            }
-        }
-
-        for error in &self.reports {
-            let _ = write!(summary, "\n\nReported: {error} ({})", error.type_name());
-        }
-    }
-
     /// The error the application handled while responding, if any: the
     /// error itself, rather than the page rendered for it.
     ///
@@ -1658,6 +1590,74 @@ impl TestResponse {
         );
         self.asserted_failed_body.store(true, Ordering::Relaxed);
         self
+    }
+
+    /// The response, for a failed assertion: its status, the start of its
+    /// body, and what went wrong while responding.
+    fn summary(&self) -> String {
+        let mut summary = self.status_line();
+
+        let body = self.excerpt();
+        if !body.is_empty() {
+            summary.push('\n');
+            summary.push_str(&body);
+        }
+
+        self.diagnose(&mut summary);
+        summary
+    }
+
+    /// The response's summary without its body, for an assertion that shows the body itself.
+    fn outline(&self) -> String {
+        let mut outline = self.status_line();
+        self.diagnose(&mut outline);
+        outline
+    }
+
+    fn status_line(&self) -> String {
+        match self.header("location").filter(|_| self.status.is_redirection()) {
+            Some(location) => format!("{}, redirecting to {location}", self.status),
+            None => self.status.to_string(),
+        }
+    }
+
+    /// The start of the body: an HTML page's from its `<body>`, past the
+    /// styles and scripts of its head.
+    fn excerpt(&self) -> String {
+        let body = String::from_utf8_lossy(&self.body);
+        let is_html = self
+            .header("content-type")
+            .is_some_and(|content_type| content_type.starts_with("text/html"));
+        let body = match body.find("<body") {
+            Some(start) if is_html => &body[start..],
+            _ => &body,
+        };
+
+        if body.len() <= SUMMARY_LENGTH {
+            return body.to_owned();
+        }
+
+        // Truncate at a character boundary so a slicing panic doesn't hide the assertion failure...
+        format!("{}…", &body[..body.floor_char_boundary(SUMMARY_LENGTH)])
+    }
+
+    /// Add what went wrong while responding, which explains a failure
+    /// better than the page rendered for it.
+    fn diagnose(&self, summary: &mut String) {
+        if let Some(error) = &self.failed_body {
+            let _ = write!(summary, "\n\nThe body failed part way: {error}");
+        }
+
+        if let Some(Handled { error, .. }) = &self.handled {
+            let _ = write!(summary, "\n\nThe error: {error} ({})", error.type_name());
+            for cause in error.chain().skip(1) {
+                let _ = write!(summary, "\n  caused by: {cause}");
+            }
+        }
+
+        for error in &self.reports {
+            let _ = write!(summary, "\n\nReported: {error} ({})", error.type_name());
+        }
     }
 }
 
