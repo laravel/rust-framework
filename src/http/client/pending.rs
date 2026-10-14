@@ -299,8 +299,9 @@ impl PendingRequest {
     }
 
     /// Attach a file under a form field, sending the request as a multipart form with any
-    /// [`form`](Self::form) fields alongside. Attach several files with several calls, using
-    /// the same name to send several under it.
+    /// [`form`](Self::form) fields alongside: an [`Attachment`], or a file the application
+    /// received. Attach several files with several calls, using the same name to send several
+    /// under it.
     ///
     /// ```no_run
     /// use laravel::http::client::{self, Attachment};
@@ -313,10 +314,10 @@ impl PendingRequest {
     ///     .await?;
     /// # Ok(()) }
     /// ```
-    pub fn attach(mut self, name: &str, attachment: Attachment) -> Self {
+    pub fn attach(mut self, name: &str, attachment: impl Into<Attachment>) -> Self {
         self.attachments.push(FilePart {
             name: name.to_owned(),
-            attachment,
+            attachment: attachment.into(),
         });
         self
     }

@@ -3,6 +3,7 @@
 use laravel::config::Env;
 use laravel::config::session::Driver;
 use laravel::crypt::{Cipher, Encrypter};
+use laravel::http::client::Attachment;
 use laravel::http::middleware::LimitUploads;
 use laravel::http::{HeaderValue, Json, Middleware, Next, Response};
 use laravel::routing::Router;
@@ -129,7 +130,7 @@ fn app_with(configure: impl FnOnce(&mut laravel::config::Config) + 'static) -> A
 async fn files_are_uploaded_with_the_forms_fields() {
     let response = app()
         .post("/avatar")
-        .attach("avatar", "Taylor's photo.PNG", PNG)
+        .attach("avatar", Attachment::from_data(PNG, "Taylor's photo.PNG"))
         .form([("name", "  Taylor  ")])
         .await;
 
@@ -150,13 +151,19 @@ async fn files_are_uploaded_with_the_forms_fields() {
 
 #[tokio::test]
 async fn a_files_content_decides_its_type_whatever_its_name() {
-    let response = app().post("/avatar").attach("avatar", "notes.txt", PNG).await;
+    let response = app()
+        .post("/avatar")
+        .attach("avatar", Attachment::from_data(PNG, "notes.txt"))
+        .await;
 
     assert_eq!(response.json()["avatar"]["client_content_type"], "text/plain");
     assert_eq!(response.json()["avatar"]["content_type"], "image/png");
     assert_eq!(response.json()["avatar"]["extension"], "png");
 
-    let text = app().post("/avatar").attach("avatar", "notes.txt", "Just text").await;
+    let text = app()
+        .post("/avatar")
+        .attach("avatar", Attachment::from_data("Just text", "notes.txt"))
+        .await;
     assert_eq!(text.json()["avatar"]["content_type"], Value::Null);
 }
 
@@ -164,9 +171,9 @@ async fn a_files_content_decides_its_type_whatever_its_name() {
 async fn lists_and_nested_names_are_dot_paths() {
     let response = app()
         .post("/gallery")
-        .attach("photos[]", "one.png", PNG)
-        .attach("photos[]", "two.png", PNG)
-        .attach("user[avatar]", "me.png", PNG)
+        .attach("photos[]", Attachment::from_data(PNG, "one.png"))
+        .attach("photos[]", Attachment::from_data(PNG, "two.png"))
+        .attach("user[avatar]", Attachment::from_data(PNG, "me.png"))
         .form([("captions[]", "First"), ("captions[]", "Second")])
         .await;
 
@@ -181,7 +188,10 @@ async fn lists_and_nested_names_are_dot_paths() {
 
 #[tokio::test]
 async fn an_empty_file_input_uploads_nothing() {
-    let response = app().post("/avatar").attach("avatar", "", Vec::new()).await;
+    let response = app()
+        .post("/avatar")
+        .attach("avatar", Attachment::from_data(Vec::new(), ""))
+        .await;
 
     response.assert_ok();
     assert_eq!(response.json()["has_avatar"], false);
@@ -189,7 +199,10 @@ async fn an_empty_file_input_uploads_nothing() {
 
 #[tokio::test]
 async fn uploads_are_deleted_when_the_request_is_done() {
-    let response = app().post("/temporary").attach("avatar", "photo.png", PNG).await;
+    let response = app()
+        .post("/temporary")
+        .attach("avatar", Attachment::from_data(PNG, "photo.png"))
+        .await;
     let body: Value = serde_json::from_str(&response.text()).unwrap();
 
     assert_eq!(body["length"], PNG.len());
@@ -201,7 +214,7 @@ async fn uploads_are_deleted_when_the_request_is_done() {
 async fn uploads_are_held_to_the_routes_upload_limit() {
     app()
         .post("/small")
-        .attach("avatar", "photo.png", vec![0; 1000])
+        .attach("avatar", Attachment::from_data(vec![0; 1000], "photo.png"))
         .await
         .assert_status(413);
 }
@@ -210,7 +223,7 @@ async fn uploads_are_held_to_the_routes_upload_limit() {
 async fn middleware_see_uploads_once_they_read_the_body_and_so_does_the_handler() {
     app()
         .post("/seen")
-        .attach("avatar", "photo.png", PNG)
+        .attach("avatar", Attachment::from_data(PNG, "photo.png"))
         .await
         .assert_see("true")
         .assert_header("x-middleware-saw-file", "true");
@@ -219,7 +232,10 @@ async fn middleware_see_uploads_once_they_read_the_body_and_so_does_the_handler(
 #[tokio::test]
 async fn client_names_leave_out_directories() {
     for (sent, kept) in [("../../.env", ".env"), ("C:\\Users\\taylor\\photo.png", "photo.png")] {
-        let response = app().post("/avatar").attach("avatar", sent, PNG).await;
+        let response = app()
+            .post("/avatar")
+            .attach("avatar", Attachment::from_data(PNG, sent))
+            .await;
 
         response.assert_ok();
         assert_eq!(response.json()["avatar"]["client_name"], kept);
@@ -230,7 +246,7 @@ async fn client_names_leave_out_directories() {
 async fn forms_with_files_spoof_their_method() {
     let response = app()
         .post("/avatar")
-        .attach("avatar", "photo.png", PNG)
+        .attach("avatar", Attachment::from_data(PNG, "photo.png"))
         .form([("_method", "PUT")])
         .await;
 
@@ -266,7 +282,7 @@ async fn method_spoofing_leaves_the_upload_for_the_route() {
     app()
         .post("/api/stream")
         .form([("_method", "PUT")])
-        .attach("avatar", "photo.png", vec![1; 1_500])
+        .attach("avatar", Attachment::from_data(vec![1; 1_500], "photo.png"))
         .await
         .assert_ok()
         .assert_see("_method:3,avatar:1500");
@@ -277,7 +293,7 @@ async fn uploads_over_the_global_limit_are_spoofed_under_the_routes() {
     app()
         .post("/large")
         .form([("_method", "PUT")])
-        .attach("video", "clip.mp4", vec![0; 5_000])
+        .attach("video", Attachment::from_data(vec![0; 5_000], "clip.mp4"))
         .await
         .assert_ok()
         .assert_see("5000");
@@ -317,15 +333,15 @@ async fn forms_may_upload_only_so_many_files_and_fields() {
     });
 
     app.post("/gallery")
-        .attach("photos[]", "1.png", PNG)
-        .attach("photos[]", "2.png", PNG)
-        .attach("photos[]", "3.png", PNG)
+        .attach("photos[]", Attachment::from_data(PNG, "1.png"))
+        .attach("photos[]", Attachment::from_data(PNG, "2.png"))
+        .attach("photos[]", Attachment::from_data(PNG, "3.png"))
         .await
         .assert_status(413)
         .assert_see("more than 2 files");
     app.post("/gallery")
         .form([("a", "1"), ("b", "2"), ("c", "3")])
-        .attach("photos[]", "1.png", PNG)
+        .attach("photos[]", Attachment::from_data(PNG, "1.png"))
         .await
         .assert_status(413)
         .assert_see("more than 2 fields");
@@ -349,9 +365,9 @@ async fn file_inputs_left_empty_dont_count_toward_the_limit() {
 
     let response = app
         .post("/gallery")
-        .attach("photos[]", "1.png", PNG)
-        .attach("photos[]", "2.png", PNG)
-        .attach("photos[]", "", Vec::new())
+        .attach("photos[]", Attachment::from_data(PNG, "1.png"))
+        .attach("photos[]", Attachment::from_data(PNG, "2.png"))
+        .attach("photos[]", Attachment::from_data(Vec::new(), ""))
         .await;
 
     response.assert_ok();

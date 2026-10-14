@@ -6,9 +6,11 @@ use bytes::Bytes;
 use crate::http::UploadedFile;
 
 /// A file to [attach](super::PendingRequest::attach) to a request, sent in a multipart form.
+/// The test client's [`attach`](crate::testing::TestRequest::attach) takes one too.
 ///
 /// Its content type is guessed from its file name unless set with
-/// [`with_mime`](Self::with_mime).
+/// [`with_mime`](Self::with_mime). A file the application received converts into one, so it
+/// can be forwarded as it is.
 ///
 /// ```
 /// use laravel::http::client::Attachment;
@@ -20,14 +22,14 @@ use crate::http::UploadedFile;
 #[derive(Clone)]
 #[must_use = "an attachment does nothing unless it's attached to a request"]
 pub struct Attachment {
-    pub(super) file_name: String,
-    pub(super) mime: Option<String>,
-    pub(super) source: Source,
+    pub(crate) file_name: String,
+    mime: Option<String>,
+    pub(crate) source: Source,
 }
 
 /// Where an attachment's contents come from.
 #[derive(Clone)]
-pub(super) enum Source {
+pub(crate) enum Source {
     Data(Bytes),
     /// A file read as the request is sent; a relative path is in the base path.
     Path(PathBuf),
@@ -59,33 +61,6 @@ impl Attachment {
         }
     }
 
-    /// A file the application received, streamed from where it was uploaded to. It's sent with
-    /// its original name, and with the content type its bytes show, when they're recognized.
-    ///
-    /// ```no_run
-    /// use laravel::Request;
-    /// use laravel::http::client::{self, Attachment};
-    /// use laravel::OrAbort;
-    ///
-    /// async fn store(request: Request) -> laravel::Result<&'static str> {
-    ///     let photo = request.file("photo").or_abort(422)?;
-    ///
-    ///     client::post("https://example.com/photos")
-    ///         .attach("photo", Attachment::from_upload(photo))
-    ///         .ensure_successful()
-    ///         .await?;
-    ///
-    ///     Ok("stored")
-    /// }
-    /// ```
-    pub fn from_upload(file: &UploadedFile) -> Self {
-        Self {
-            file_name: file.client_name().to_owned(),
-            mime: file.content_type().map(str::to_owned),
-            source: Source::Path(file.path().to_owned()),
-        }
-    }
-
     /// Send the file with this name instead.
     pub fn named(mut self, file_name: impl Into<String>) -> Self {
         self.file_name = file_name.into();
@@ -99,13 +74,41 @@ impl Attachment {
     }
 
     /// The content type to send: the one given, or one guessed from the file name.
-    pub(super) fn content_type(&self) -> String {
+    pub(crate) fn content_type(&self) -> String {
         self.mime.clone().unwrap_or_else(|| {
             mime_guess::from_path(&self.file_name)
                 .first_or_octet_stream()
                 .essence_str()
                 .to_owned()
         })
+    }
+}
+
+/// A file the application received, streamed from where it was uploaded to. It's sent with its
+/// original name, and with the content type its bytes show, when they're recognized.
+///
+/// ```no_run
+/// use laravel::{OrAbort, Request};
+/// use laravel::http::client;
+///
+/// async fn store(request: Request) -> laravel::Result<&'static str> {
+///     let photo = request.file("photo").or_abort(422)?;
+///
+///     client::post("https://example.com/photos")
+///         .attach("photo", photo)
+///         .ensure_successful()
+///         .await?;
+///
+///     Ok("stored")
+/// }
+/// ```
+impl From<&UploadedFile> for Attachment {
+    fn from(file: &UploadedFile) -> Self {
+        Self {
+            file_name: file.client_name().to_owned(),
+            mime: file.content_type().map(str::to_owned),
+            source: Source::Path(file.path().to_owned()),
+        }
     }
 }
 

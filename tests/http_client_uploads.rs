@@ -214,7 +214,7 @@ async fn unreadable_files_and_attachments_on_raw_bodies_are_invalid() {
 async fn forward(request: Request) -> laravel::Result<&'static str> {
     let photo = request.file("photo").or_abort(422)?;
     client::post("https://storage.example.com/photos")
-        .attach("photo", Attachment::from_upload(photo))
+        .attach("photo", photo)
         .ensure_successful()
         .await?;
 
@@ -235,7 +235,7 @@ async fn received_uploads_can_be_forwarded() {
         let http = client::fake();
 
         app.post("/photos")
-            .attach("photo", "taylor.png", "png bytes")
+            .attach("photo", Attachment::from_data("png bytes", "taylor.png"))
             .await
             .assert_ok()
             .assert_see("stored");
@@ -247,7 +247,10 @@ async fn received_uploads_can_be_forwarded() {
         });
 
         let png: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0];
-        app.post("/photos").attach("photo", "photo.txt", png).await.assert_ok();
+        app.post("/photos")
+            .attach("photo", Attachment::from_data(png, "photo.txt"))
+            .await
+            .assert_ok();
         let sent = http.sent();
         let file = &sent[1].files()[0];
         assert_eq!(

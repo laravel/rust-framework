@@ -31,7 +31,7 @@
 //! they work wherever the application's other helpers do. In tests, [`fake`] answers them
 //! instead of the network.
 
-mod attachment;
+pub(crate) mod attachment;
 mod body;
 mod error;
 mod fake;

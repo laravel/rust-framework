@@ -158,7 +158,7 @@ client::post("https://example.com/photos")
     .await?;
 ```
 
-There are a few ways to make an attachment:
+An attachment is made from contents you have in memory, or from a file on disk:
 
 ```rust
 // Contents you have in memory, with the file name to send...
@@ -166,12 +166,17 @@ Attachment::from_data(png, "taylor.png")
 
 // A file on disk, streamed as the request is sent, rather than read into memory first...
 Attachment::from_path("storage/app/reports/q3.pdf")
-
-// A file your application just received, with its original name...
-Attachment::from_upload(request.file("photo").or_abort(422)?)
 ```
 
-A file on disk is sent with its own name, and a relative path is in your application's base path. Each file's content type is guessed from its name, such as `image/png` for `taylor.png`. An upload's content type comes from its bytes, when they're a format that's recognized. To send something else, use `named` and `with_mime`:
+To forward a file your application just received, attach it as it is. It's streamed from where it was uploaded to, with its original name:
+
+```rust
+let photo = request.file("photo").or_abort(422)?;
+
+client::post(storage_url).attach("photo", photo).await?;
+```
+
+A file on disk is sent with its own name, and a relative path is in your application's base path. Each file's content type is guessed from its name, such as `image/png` for `taylor.png`. A received file's content type comes from its bytes, when they're a format that's recognized. To send something else, use `named` and `with_mime`, converting a received file with `Attachment::from(photo)` first:
 
 ```rust
 Attachment::from_path("storage/app/exports/1234.tmp").named("export.csv")

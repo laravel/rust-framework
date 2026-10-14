@@ -43,6 +43,8 @@ use crate::error::Error;
 use crate::exceptions::{Handled, RecordReports};
 use crate::foundation::{Application, RecordRoot};
 use crate::http::IntoStatusCode;
+use crate::http::client::Attachment;
+use crate::http::client::attachment::Source;
 use crate::routing::{HandlerId, RouteHandler};
 use crate::session::{RecordSession, SavedSession, SessionSeed};
 use crate::url::RouteParams;
@@ -260,7 +262,7 @@ pub struct TestRequest {
     cookies: Vec<(String, String)>,
     body: Bytes,
     /// Files to upload: the field's name, the file's name and its contents.
-    attachments: Vec<(String, String, Bytes)>,
+    attachments: Vec<(String, Attachment)>,
     /// Values the request's session starts with.
     session: Option<Map<String, Value>>,
     /// The address the request comes from.
@@ -396,21 +398,28 @@ impl TestRequest {
     /// Upload a file, as a form with a file input named `name` does: the
     /// request is sent as `multipart/form-data`, along with any
     /// [`form`](TestRequest::form) fields. Its content type is guessed from
-    /// its name, as browsers do.
+    /// its name, as browsers do, unless the [`Attachment`] sets one. A file
+    /// from a relative path is in the application's base path.
     ///
     /// ```no_run
+    /// use laravel::http::client::Attachment;
     /// # use laravel::testing::MakesHttpRequests;
     /// # async fn test(app: laravel::Application, png: Vec<u8>) {
+    ///
     /// app.post("/avatar")
-    ///     .attach("avatar", "taylor.png", png)
+    ///     .attach("avatar", Attachment::from_data(png, "taylor.png"))
     ///     .form(&[("name", "Taylor")])
+    ///     .await
+    ///     .assert_ok();
+    ///
+    /// app.post("/avatar")
+    ///     .attach("avatar", Attachment::from_path("tests/fixtures/taylor.png"))
     ///     .await
     ///     .assert_ok();
     /// # }
     /// ```
-    pub fn attach(mut self, name: &str, file_name: &str, contents: impl Into<Bytes>) -> Self {
-        self.attachments
-            .push((name.to_owned(), file_name.to_owned(), contents.into()));
+    pub fn attach(mut self, name: &str, attachment: impl Into<Attachment>) -> Self {
+        self.attachments.push((name.to_owned(), attachment.into()));
         self
     }
 
@@ -443,7 +452,7 @@ impl TestRequest {
     }
 
     /// The body as a multipart form, with the form's fields and the files.
-    fn multipart(&mut self) {
+    async fn multipart(&mut self) {
         const BOUNDARY: &str = "laravel-omega-test-boundary";
 
         let is_form = self
@@ -463,8 +472,18 @@ impl TestRequest {
                     .as_bytes(),
             );
         }
-        for (name, file_name, contents) in std::mem::take(&mut self.attachments) {
-            let content_type = mime_guess::from_path(&file_name).first_or_octet_stream();
+        for (name, attachment) in std::mem::take(&mut self.attachments) {
+            let (file_name, content_type) = (&attachment.file_name, attachment.content_type());
+            let contents = match &attachment.source {
+                Source::Data(contents) => contents.clone(),
+                Source::Path(path) => {
+                    let path = self.application.config().app.base_path.join(path);
+                    match tokio::fs::read(&path).await {
+                        Ok(contents) => Bytes::from(contents),
+                        Err(error) => panic!("The attachment `{}` can't be read: {error}", path.display()),
+                    }
+                }
+            };
             body.extend_from_slice(
                 format!(
                     "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name}\"; filename=\"{file_name}\"\r\nContent-Type: {content_type}\r\n\r\n"
@@ -491,7 +510,8 @@ impl TestRequest {
     ///
     /// # Panics
     ///
-    /// Panics when the URI is invalid, the application fails to boot, or
+    /// Panics when the URI is invalid, the application fails to boot, an
+    /// [attached](Self::attach) file can't be read, or
     /// [`follow_redirects`](Self::follow_redirects) follows more than ten redirects.
     pub async fn send(mut self) -> TestResponse {
         if let Err(error) = self.application.boot().await {
@@ -499,7 +519,7 @@ impl TestRequest {
         }
 
         if !self.attachments.is_empty() {
-            self.multipart();
+            self.multipart().await;
         }
 
         let mut response = self.dispatch().await;

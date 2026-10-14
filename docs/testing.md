@@ -145,15 +145,19 @@ app.post("/login")
     .assert_redirect_to("/dashboard");
 ```
 
-To upload a file, `attach` it. The request becomes `multipart/form-data`, with any `form` fields alongside, and the file's content type is guessed from its name, just as a browser would:
+To upload a file, `attach` it, using the same [`Attachment`](http-client.md#attaching-files) the HTTP client sends. The request becomes `multipart/form-data`, with any `form` fields alongside, and the file's content type is guessed from its name, just as a browser would:
 
 ```rust
+use laravel::http::client::Attachment;
+
 app.post("/avatar")
-    .attach("avatar", "taylor.png", std::fs::read("tests/fixtures/taylor.png")?)
+    .attach("avatar", Attachment::from_path("tests/fixtures/taylor.png"))
     .form([("name", "Taylor")])
     .await
     .assert_ok();
 ```
+
+`Attachment::from_path` reads a file relative to your application's base path. For contents built in the test, use `Attachment::from_data(bytes, "taylor.png")`.
 
 <a name="cookies-and-sessions"></a>
 ### Cookies and Sessions
