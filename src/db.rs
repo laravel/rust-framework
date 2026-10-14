@@ -245,6 +245,14 @@ impl Entry {
     }
 }
 
+impl Drop for Entry {
+    fn drop(&mut self) {
+        // Handles, queries and transactions hold the entry, so nothing in flight still needs these pools...
+        let pools = self.pools.get_mut().unwrap_or_else(PoisonError::into_inner);
+        pools.release(&self.lifecycle);
+    }
+}
+
 struct Registry {
     default: String,
     connections: BTreeMap<String, Arc<Entry>>,
@@ -282,6 +290,7 @@ impl DatabaseManager {
     }
 
     /// Add or replace a definition. Existing handles retain their original identity and configuration.
+    /// A replaced definition's pools close once no handle, query or transaction still uses them.
     /// This is safe in provider boot hooks, `booted` callbacks, and during requests.
     pub fn add_connection(&self, name: impl Into<String>, config: ConnectionConfig) {
         let name = name.into();
@@ -442,6 +451,8 @@ impl DatabaseManager {
     }
 
     /// Create an unregistered connection. Keep the handle to reuse its pools; lookup and creation do no I/O.
+    /// Dropping the last handle closes its pools, except a native pool taken from it, which closes with its
+    /// last clone.
     ///
     /// # Errors
     /// Fails when the source uses another backend.
@@ -473,7 +484,8 @@ impl DatabaseManager {
     }
 
     /// Forget the logical identity, retaining its definition for future lookups.
-    /// Existing handles and transactions remain valid; unknown names are ignored.
+    /// Existing handles and transactions remain valid, and the old identity's pools close once they are
+    /// released. Call `disconnect` first to retire them immediately. Unknown names are ignored.
     pub fn purge(&self, name: &str) {
         let old = {
             let mut registry = self.registry.lock().unwrap_or_else(PoisonError::into_inner);
@@ -491,7 +503,8 @@ impl DatabaseManager {
         drop(old);
     }
 
-    /// Remove a definition from future lookups. Existing handles and transactions remain valid.
+    /// Remove a definition from future lookups. Existing handles and transactions remain valid,
+    /// and its pools close once they are released.
     pub fn remove_connection(&self, name: &str) {
         let old = self
             .registry
@@ -505,7 +518,8 @@ impl DatabaseManager {
     /// Permanently close this manager's initialized pools and wait for checked-out connections.
     /// Closure begins immediately, even if the returned future is dropped. Existing transactions may
     /// finish, but no handle can acquire or reopen a pool afterward. Unused definitions stay unopened.
-    /// Includes ad-hoc connections, removed definitions, native pool clones and retired generations.
+    /// Includes pools that handles can still reach, their native clones, and retired generations. A native
+    /// pool that outlived every handle to its connection belongs to the application and is not closed.
     /// Do not await while retaining a lease yourself; custom runtimes should bound the wait.
     ///
     /// ```no_run

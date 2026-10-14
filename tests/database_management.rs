@@ -1,6 +1,7 @@
 #![cfg(feature = "database-sqlite")]
 
 use std::panic::AssertUnwindSafe;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use futures_util::FutureExt;
@@ -8,6 +9,7 @@ use laravel::Application;
 use laravel::config::Env;
 use laravel::config::database::{ConnectionConfig, Database, Source};
 use laravel::context::Context;
+use laravel::db::sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode};
 use laravel::db::{self, DatabaseManager, sqlx::Sqlite};
 
 fn application() -> Application {
@@ -138,9 +140,14 @@ async fn shutdown_closes_all_generations_and_native_handles_without_opening_unus
     manager.add_connection("unused", ConnectionConfig::new("not a database URL"));
 
     let mut closing = Box::pin(manager.shutdown());
-    for pool in [&retired, &replacement, &purged, &native, &reporting, &reader] {
+    for pool in [&retired, &replacement, &reporting, &reader] {
         assert!(pool.is_closed());
         assert!(matches!(pool.acquire().await, Err(db::sqlx::Error::PoolClosed)));
+    }
+    // Native pools outliving every handle of their connection belong to the application...
+    for pool in [purged, native] {
+        assert!(!pool.is_closed());
+        pool.close().await;
     }
     assert!(
         closing.as_mut().now_or_never().is_none(),
@@ -170,6 +177,96 @@ async fn shutdown_closes_all_generations_and_native_handles_without_opening_unus
     tokio::time::timeout(Duration::from_secs(5), waiting).await.unwrap();
     assert!(retired.size() == 0 && reporting.size() == 0);
     manager.shutdown().await;
+    Ok(())
+}
+
+/// A SQLite file in WAL mode, whose `-wal` file exists only while a physical connection is open.
+fn wal_database(directory: &tempfile::TempDir, name: &str) -> (ConnectionConfig, PathBuf) {
+    let path = directory.path().join(format!("{name}.sqlite"));
+    let options = SqliteConnectOptions::new()
+        .filename(&path)
+        .create_if_missing(true)
+        .journal_mode(SqliteJournalMode::Wal);
+    (ConnectionConfig::sqlite(options), path.with_extension("sqlite-wal"))
+}
+
+async fn create_marker(connection: &db::Connection<Sqlite>) -> laravel::Result<()> {
+    connection.query("CREATE TABLE marker (id INTEGER)").statement().await?;
+    Ok(())
+}
+
+async fn assert_closed(wal: &Path) {
+    for _ in 0..100 {
+        if !wal.exists() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("{} still has an open connection", wal.display());
+}
+
+#[tokio::test]
+async fn replaced_purged_and_removed_definitions_close_their_pools_once_released() -> laravel::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let app = application();
+    let manager = app.resolve::<DatabaseManager>().await;
+
+    let (replaced, wal) = wal_database(&directory, "replaced");
+    manager.add_connection("tenant", replaced);
+    create_marker(&manager.named_for::<Sqlite>("tenant")?).await?;
+    assert!(wal.exists());
+    manager.add_connection("tenant", wal_database(&directory, "replacement").0);
+    assert_closed(&wal).await;
+
+    let (purged, wal) = wal_database(&directory, "purged");
+    manager.add_connection("tenant", purged);
+    let held = manager.named_for::<Sqlite>("tenant")?;
+    create_marker(&held).await?;
+    manager.purge("tenant");
+    assert_eq!(
+        held.query("SELECT COUNT(*) FROM marker").scalar::<i64>().await?,
+        Some(0)
+    );
+    assert!(wal.exists());
+    drop(held);
+    assert_closed(&wal).await;
+
+    let (removed, wal) = wal_database(&directory, "removed");
+    manager.add_connection("tenant", removed);
+    let connection = manager.named_for::<Sqlite>("tenant")?;
+    create_marker(&connection).await?;
+    let mut transaction = connection.begin().await?;
+    drop(connection);
+    manager.remove_connection("tenant");
+    transaction.query("INSERT INTO marker (id) VALUES (1)").insert().await?;
+    assert!(wal.exists());
+    transaction.commit().await?;
+    assert_closed(&wal).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn dropped_one_off_connections_close_their_pools_unless_a_native_clone_remains() -> laravel::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let app = application();
+    let manager = app.resolve::<DatabaseManager>().await;
+
+    let (dropped, wal) = wal_database(&directory, "dropped");
+    create_marker(&manager.connect_for::<Sqlite>(dropped)?).await?;
+    assert_closed(&wal).await;
+
+    let (native, wal) = wal_database(&directory, "native");
+    let pool = manager.connect_for::<Sqlite>(native)?.pool().await?;
+    db::sqlx::query("CREATE TABLE marker (id INTEGER)")
+        .execute(&pool)
+        .await?;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!pool.is_closed() && wal.exists());
+    db::sqlx::query("INSERT INTO marker (id) VALUES (1)")
+        .execute(&pool)
+        .await?;
+    drop(pool);
+    assert_closed(&wal).await;
     Ok(())
 }
 

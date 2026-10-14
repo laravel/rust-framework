@@ -73,6 +73,14 @@ impl Lifecycle {
         Ok(())
     }
 
+    /// Stop tracking pools whose native clones now belong to the application alone.
+    fn forget(&self, pools: &Arc<dyn ManagedPools>) {
+        let mut resources = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        resources
+            .pools
+            .retain(|tracked| !std::ptr::addr_eq(Arc::as_ptr(tracked), Arc::as_ptr(pools)));
+    }
+
     fn is_closed(&self) -> bool {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).closed
     }
@@ -105,6 +113,12 @@ impl Pools {
         self.reader.retire();
     }
 
+    /// Close the pools of a logical connection that no handle can reach anymore.
+    pub(super) fn release(&self, lifecycle: &Lifecycle) {
+        self.writer.release(lifecycle);
+        self.reader.release(lifecycle);
+    }
+
     pub(super) async fn close(&self) {
         self.retire();
         for group in [&self.writer, &self.reader] {
@@ -120,6 +134,7 @@ pub(super) struct Group {
     pools: OnceCell<Arc<dyn ManagedPools>>,
     preferred: AtomicUsize,
     retired: AtomicBool,
+    shared: AtomicBool,
 }
 
 impl Default for Group {
@@ -130,6 +145,7 @@ impl Default for Group {
             pools: OnceCell::new(),
             preferred: AtomicUsize::new(0),
             retired: AtomicBool::new(false),
+            shared: AtomicBool::new(false),
         }
     }
 }
@@ -181,6 +197,7 @@ impl Group {
         state: Option<&RoutingState>,
     ) -> Result<Pool<DB>> {
         let pools = self.pools::<DB>(entry, endpoint).await?;
+        self.shared.store(true, Ordering::Release);
         Ok(pools[self.preferred(state, pools.len())?].clone())
     }
 
@@ -217,6 +234,18 @@ impl Group {
     fn retire(&self) {
         self.retired.store(true, Ordering::Release);
         if let Some(pools) = self.pools.get() {
+            pools.retire();
+        }
+    }
+
+    fn release(&self, lifecycle: &Lifecycle) {
+        let Some(pools) = self.pools.get() else {
+            return;
+        };
+        if self.shared.load(Ordering::Acquire) {
+            // Closing would fail the application's native clones; they close when it drops the last one...
+            lifecycle.forget(pools);
+        } else {
             pools.retire();
         }
     }

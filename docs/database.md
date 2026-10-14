@@ -836,21 +836,25 @@ Application::configure().booted(|app| async move {
 });
 ```
 
-Providers can do the same in `boot`, and requests and commands can use `db::manager().add_connection(...)` or inject `DatabaseManager`. For a one-off connection that doesn't need a name, use `manager.connect_for::<Sqlite>(ConnectionConfig::new(...))` and keep the handle to reuse its pools.
+Providers can do the same in `boot`, and requests and commands can use `db::manager().add_connection(...)` or inject `DatabaseManager`. For a one-off connection that doesn't need a name, use `manager.connect_for::<Sqlite>(ConnectionConfig::new(...))` and keep the handle to reuse its pools. Dropping its last handle closes them.
 
 The manager also manages connection lifecycles:
 
 | Method | Effect |
 | --- | --- |
-| `add_connection(name, config)` | Replaces the definition for future lookups. Existing handles keep their old config and pools. |
+| `add_connection(name, config)` | Replaces the definition for future lookups. Existing handles keep their old config and pools, which close once those handles are dropped. |
 | `manager.disconnect(name)` / `connection.disconnect()` | Retires the pools. They reopen lazily on next use. |
 | `manager.reconnect(name)` | Refreshes the pools lazily, keeping the connection's identity. |
-| `manager.purge(name)` | Gives future lookups a fresh identity and pools. Existing handles stay valid. |
-| `manager.remove_connection(name)` | Removes the definition. Existing handles stay valid. |
+| `manager.purge(name)` | Gives future lookups a fresh identity and pools. Existing handles stay valid, and the old pools close once they're dropped. |
+| `manager.remove_connection(name)` | Removes the definition. Existing handles stay valid, and its pools close once they're dropped. |
 | `connection.close().await` | Closes the pools and waits for checked-out connections. |
-| `manager.shutdown().await` | Permanently closes every pool the manager opened. |
+| `manager.shutdown().await` | Permanently closes every pool the manager opened, apart from native pools that outlived their connection. |
 
-These affect pools shared by the whole application, so don't use them for per-request cleanup. Don't await `close` while holding a transaction from the same connection, since it waits for you to release it. Pools are never evicted automatically, so retire pools you no longer need rather than creating unbounded one-off connections.
+These affect pools shared by the whole application, so don't use them for per-request cleanup. Don't await `close` while holding a transaction from the same connection, since it waits for you to release it.
+
+A replaced, purged or removed definition, or a one-off connection, closes its pools in the background once nothing uses it: when the last handle, query, stream or transaction is dropped. Work in flight finishes first. To close a definition's pools straight away, call `disconnect(name)` before replacing or removing it; checked-out connections and transactions still finish, but native pool clones stop handing out connections.
+
+A native pool from `pool()` or `read_pool()` that outlives every handle to its connection becomes yours: Omega no longer closes it, even at shutdown, and SQLx closes its connections when you drop the last clone. Keep the connection handle alongside a long-lived native pool if you want Omega to close it.
 
 The server closes database pools during [graceful shutdown](console.md#stopping-gracefully), after requests and background work finish, and console commands close them when they end. If you run your own server or runtime, call `manager.shutdown()` after draining your work.
 

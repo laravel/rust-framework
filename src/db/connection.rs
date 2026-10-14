@@ -53,7 +53,8 @@ impl<DB: Backend> Connection<DB> {
     }
 
     /// Get a cheap clone of the native writer pool. No physical connection opens until acquired.
-    /// Native queries bypass modification bookkeeping and host failover.
+    /// Native queries bypass modification bookkeeping and host failover. A clone that outlives every
+    /// handle to this connection is no longer closed by Omega; it closes when its last clone drops.
     ///
     /// # Errors
     /// Fails when the writer source or pool settings are invalid, or the pool is closed.
