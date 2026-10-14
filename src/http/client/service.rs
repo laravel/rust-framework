@@ -3,13 +3,17 @@ use std::panic::Location;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use bytes::Bytes;
 use http::header::{self, HeaderValue};
+use http::{HeaderMap, StatusCode};
 use jiff::ZonedArithmetic;
 use tracing::Instrument;
 use url::Url;
 
 use super::error::redact;
 use super::fake::{Answer, Fakes, Recording};
+use super::stream::{Body, StreamedResponse, within};
+use super::template;
 use super::{ConnectionError, Error, PendingRequest, Request, Response};
 use crate::cache::exact_duration;
 use crate::container::{Inject, Registrar};
@@ -138,6 +142,25 @@ impl Client {
     }
 
     pub(super) async fn send(&self, pending: PendingRequest, fakes: &Fakes) -> Result<Response, Error> {
+        let opened = self.open(pending, fakes, false).await?;
+
+        Ok(opened.into_response())
+    }
+
+    pub(super) async fn stream(&self, pending: PendingRequest, fakes: &Fakes) -> Result<StreamedResponse, Error> {
+        let Opened {
+            status,
+            headers,
+            url,
+            body,
+        } = self.open(pending, fakes, true).await?;
+
+        Ok(StreamedResponse::new(status, headers, url, body))
+    }
+
+    /// Send the request, through its hooks, fakes and retries, until its response begins: with
+    /// `streaming`, a successful response's body is left to arrive.
+    async fn open(&self, pending: PendingRequest, fakes: &Fakes, streaming: bool) -> Result<Opened, Error> {
         let pending = self.before_sending.iter().fold(pending, |pending, hook| hook(pending));
         let request = self.prepare(&pending)?;
         let span = tracing::info_span!(
@@ -148,7 +171,9 @@ impl Client {
             status = tracing::field::Empty,
         );
 
-        self.attempts(&pending, &request, fakes).instrument(span).await
+        self.attempts(&pending, &request, fakes, streaming)
+            .instrument(span)
+            .await
     }
 
     /// The request to send: its final URL, with the client's headers.
@@ -162,7 +187,7 @@ impl Client {
             ));
         };
 
-        let mut url = resolve(pending.base_url.as_deref(), url)?;
+        let mut url = resolve(pending.base_url.as_deref(), url, &pending.url_parameters)?;
         append_query(&mut url, &pending.query);
         let mut headers = pending.headers.clone();
         headers
@@ -178,14 +203,20 @@ impl Client {
     }
 
     /// Send the request until it succeeds, can't be retried or runs out of attempts.
-    async fn attempts(&self, pending: &PendingRequest, request: &Request, fakes: &Fakes) -> Result<Response, Error> {
+    async fn attempts(
+        &self,
+        pending: &PendingRequest,
+        request: &Request,
+        fakes: &Fakes,
+        streaming: bool,
+    ) -> Result<Opened, Error> {
         let times = pending.retry.map_or(1, |retry| retry.times);
         let timeout = pending.timeout.unwrap_or(self.timeout);
 
         let mut attempt = 1;
         loop {
             let fake = fakes.active();
-            let outcome = self.attempt(request, timeout, fake.as_deref()).await;
+            let outcome = self.attempt(request, timeout, fake.as_deref(), streaming).await;
 
             if attempt < times
                 && let Some(retry) = pending.retry
@@ -200,61 +231,82 @@ impl Client {
             }
 
             return match outcome {
-                Ok(response) if pending.ensure_successful || times > 1 => response.ensure_successful(),
+                Ok(opened) if (pending.ensure_successful || times > 1) && !opened.status.is_success() => {
+                    Err(Error::Status(Box::new(opened.so_far())))
+                }
                 outcome => outcome,
             };
         }
     }
 
-    async fn attempt(&self, request: &Request, timeout: Duration, fake: Option<&Recording>) -> Result<Response, Error> {
+    async fn attempt(
+        &self,
+        request: &Request,
+        timeout: Duration,
+        fake: Option<&Recording>,
+        streaming: bool,
+    ) -> Result<Opened, Error> {
         let started = Instant::now();
         let outcome = match fake {
-            None => self.dispatch(request, timeout).await,
+            None => self.dispatch(request, timeout, streaming).await,
             Some(recording) => {
                 let outcome = match recording.answer(request) {
-                    Answer::Faked(outcome) => outcome,
-                    Answer::Allowed => self.dispatch(request, timeout).await,
+                    Answer::Faked(outcome) => outcome.map(Opened::from),
+                    Answer::Allowed => self.dispatch(request, timeout, streaming).await,
                     Answer::Stray(error) => return Err(error),
                 };
-                recording.record(request, &outcome);
+                recording.record(request, outcome.as_ref().ok().map(Opened::so_far));
                 outcome
             }
         };
-        log(request, &outcome, started);
+        log(request, outcome.as_ref().map(|opened| opened.status), started);
 
-        if let Ok(response) = &outcome {
+        if let Ok(opened) = &outcome
+            && !self.after_response.is_empty()
+        {
+            let response = opened.so_far();
             for hook in &self.after_response {
-                hook(response);
+                hook(&response);
             }
         }
 
         outcome
     }
 
-    /// Send the request over the network, and read the whole response.
-    async fn dispatch(&self, request: &Request, timeout: Duration) -> Result<Response, Error> {
-        let failed = |error: reqwest::Error| Error::Connection(ConnectionError::new(&request.url, error));
+    /// Send the request over the network. The body is read, unless it's streaming and successful.
+    async fn dispatch(&self, request: &Request, timeout: Duration, streaming: bool) -> Result<Opened, Error> {
+        let url = &request.url;
         let transport = self
             .transport()
-            .map_err(|reason| Error::Connection(ConnectionError::unavailable(&request.url, reason)))?;
+            .map_err(|reason| Error::Connection(ConnectionError::unavailable(url, reason)))?;
 
         let mut builder = transport
-            .request(request.method.clone(), request.url.clone())
+            .request(request.method.clone(), url.clone())
             .headers(request.headers.clone());
-        if !timeout.is_zero() {
+        // A buffered response's timeout covers its whole body; a stream's covers each wait instead...
+        if !streaming && !timeout.is_zero() {
             builder = builder.timeout(timeout);
         }
         if !request.body.is_empty() {
             builder = builder.body(request.body.clone());
         }
 
-        let response = builder.send().await.map_err(failed)?;
+        let response = within(timeout, url, builder.send()).await?;
         let status = response.status();
         let headers = response.headers().clone();
-        let url = response.url().clone();
-        let body = response.bytes().await.map_err(failed)?;
+        let final_url = response.url().clone();
+        let body = if streaming && status.is_success() {
+            Body::Network(response, timeout)
+        } else {
+            Body::Read(within(timeout, url, response.bytes()).await?)
+        };
 
-        Ok(Response::new(status, headers, body, url))
+        Ok(Opened {
+            status,
+            headers,
+            url: final_url,
+            body,
+        })
     }
 
     fn transport(&self) -> Result<&reqwest::Client, String> {
@@ -291,19 +343,23 @@ impl fmt::Debug for Client {
     }
 }
 
-/// Resolve a request's URL: absolute URLs are used as they are, others join the base URL.
-fn resolve(base_url: Option<&str>, url: &str) -> Result<Url, Error> {
-    let url = match base_url {
-        _ if url.starts_with("http://") || url.starts_with("https://") => url.to_owned(),
-        Some(base_url) => format!("{}/{}", base_url.trim_end_matches('/'), url.trim_start_matches('/')),
-        None => {
-            return Err(Error::Invalid(format!(
-                "The HTTP request's URL `{url}` isn't absolute, and the request has no base URL"
-            )));
+/// Resolve a request's URL: absolute URLs are used as they are, others join the base URL, and
+/// then its placeholders are filled.
+fn resolve(base_url: Option<&str>, url: &str, parameters: &[(String, String)]) -> Result<Url, Error> {
+    let joined = match base_url {
+        Some(base_url) if !url.starts_with("http://") && !url.starts_with("https://") => {
+            format!("{}/{}", base_url.trim_end_matches('/'), url.trim_start_matches('/'))
         }
+        _ => url.to_owned(),
     };
+    let url = template::expand(&joined, parameters).map_err(Error::Invalid)?;
 
-    Url::parse(&url).map_err(|error| Error::Invalid(format!("The HTTP request's URL `{url}` isn't valid: {error}")))
+    Url::parse(&url).map_err(|error| match error {
+        url::ParseError::RelativeUrlWithoutBase => Error::Invalid(format!(
+            "The HTTP request's URL `{url}` isn't absolute, and the request has no base URL"
+        )),
+        error => Error::Invalid(format!("The HTTP request's URL `{url}` isn't valid: {error}")),
+    })
 }
 
 fn append_query(url: &mut Url, query: &[String]) {
@@ -320,13 +376,57 @@ fn append_query(url: &mut Url, query: &[String]) {
     url.set_query(Some(&query.join("&")));
 }
 
+/// A response as it begins, whose body may still be arriving.
+struct Opened {
+    status: StatusCode,
+    headers: HeaderMap,
+    url: Url,
+    body: Body,
+}
+
+impl Opened {
+    /// The response so far, for hooks, fakes and errors: without a body that's still arriving.
+    fn so_far(&self) -> Response {
+        let body = match &self.body {
+            Body::Read(body) => body.clone(),
+            Body::Network(..) => Bytes::new(),
+        };
+
+        Response::new(self.status, self.headers.clone(), body, self.url.clone())
+    }
+
+    /// The whole response, for a request that read its body.
+    fn into_response(self) -> Response {
+        let body = match self.body {
+            Body::Read(body) => body,
+            // Only streaming requests leave a body unread...
+            Body::Network(..) => Bytes::new(),
+        };
+
+        Response::new(self.status, self.headers, body, self.url)
+    }
+}
+
+impl From<Response> for Opened {
+    fn from(response: Response) -> Self {
+        let (status, headers, body, url) = response.into_parts();
+
+        Self {
+            status,
+            headers,
+            url,
+            body: Body::Read(body),
+        }
+    }
+}
+
 /// Whether a failed attempt may be retried: one that got no response or a status outside `2xx`.
-fn should_retry(pending: &PendingRequest, outcome: &Result<Response, Error>, attempt: u32) -> bool {
+fn should_retry(pending: &PendingRequest, outcome: &Result<Opened, Error>, attempt: u32) -> bool {
     let status;
     let error = match outcome {
-        Ok(response) if response.successful() => return false,
-        Ok(response) => {
-            status = Error::Status(Box::new(response.clone()));
+        Ok(opened) if opened.status.is_success() => return false,
+        Ok(opened) => {
+            status = Error::Status(Box::new(opened.so_far()));
             &status
         }
         Err(error @ Error::Connection(_)) => error,
@@ -336,14 +436,14 @@ fn should_retry(pending: &PendingRequest, outcome: &Result<Response, Error>, att
     pending.retry_when.as_ref().is_none_or(|when| when(error, attempt))
 }
 
-fn log(request: &Request, outcome: &Result<Response, Error>, started: Instant) {
+fn log(request: &Request, outcome: Result<StatusCode, &Error>, started: Instant) {
     let elapsed = started.elapsed();
     let duration_ms = (elapsed.as_secs_f64() * 1_000_000.0).round() / 1000.0;
     let (method, url) = (&request.method, redact(&request.url));
 
     match outcome {
-        Ok(response) => {
-            let status = response.status().as_u16();
+        Ok(status) => {
+            let status = status.as_u16();
             tracing::Span::current().record("status", status);
             tracing::debug!(target: "laravel::http::client", status, duration_ms, "{method} {url} {status} {elapsed:.1?}");
         }

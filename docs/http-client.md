@@ -7,9 +7,12 @@
     - [Headers](#headers)
     - [Authentication](#authentication)
     - [Base URLs and Reusable Requests](#base-urls-and-reusable-requests)
+    - [URL Parameters](#url-parameters)
     - [Timeouts](#timeouts)
     - [Retries](#retries)
     - [Error Handling](#error-handling)
+- [Streaming Responses](#streaming-responses)
+    - [Server-Sent Events](#server-sent-events)
 - [Configuring the Client](#configuring-the-client)
 - [Concurrent Requests](#concurrent-requests)
 - [Logging](#logging)
@@ -193,6 +196,27 @@ let repos: Vec<Repo> = github.get("/user/repos").query([("per_page", 100)]).awai
 
 To give an API its own methods, store a template in one of your [services](container.md). `client::fake()` still catches its requests, so your [tests](#testing) don't need to change it.
 
+<a name="url-parameters"></a>
+### URL Parameters
+
+It's tempting to build a URL with `format!("/users/{login}")`, but if `login` comes from a user, a value such as `../admin` changes which path you request. Instead, write `{name}` placeholders in the URL and give their values to `url_parameters`. Each value is encoded as a single path segment:
+
+```rust
+client::get("https://api.github.com/repos/{owner}/{repo}")
+    .url_parameters([("owner", owner), ("repo", repo)])
+    .await?;
+```
+
+`url_parameters` takes pairs, a struct or a map, just like [`query`](#request-data), so numbers work too. Values given to a template apply to every request started from it. To insert a value without encoding it, such as a whole base URL, write `{+name}`:
+
+```rust
+client::get("{+endpoint}/docs/{version}")
+    .url_parameters([("endpoint", "https://laravel.com"), ("version", "13.x")])
+    .await?;
+```
+
+A placeholder with no value, or a segment value of `.` or `..`, fails the request with an `Error::Invalid` naming it.
+
 <a name="timeouts"></a>
 ### Timeouts
 
@@ -286,6 +310,80 @@ The HTTP request to https://api.example.com/users returned 404 Not Found: {"mess
 
 > [!NOTE]
 > URLs in error messages and logs leave out credentials and the query string, since API keys often travel there.
+
+<a name="streaming-responses"></a>
+## Streaming Responses
+
+Awaiting a request reads its whole body before handing you the response. That's what you want most of the time, but not for a large download, or for an API that answers bit by bit, such as an AI model streaming its reply. For these, end the request with `stream()` instead. You get a `StreamedResponse` as soon as the headers arrive, and read its body as it comes in:
+
+```rust
+use laravel::stream::StreamExt;
+use tokio::io::AsyncWriteExt;
+
+let response = client::get(export_url).ensure_successful().stream().await?;
+
+let mut file = tokio::fs::File::create("storage/app/export.csv").await?;
+let mut chunks = response.chunks();
+while let Some(chunk) = chunks.next().await {
+    file.write_all(&chunk?).await?;
+}
+```
+
+`StreamedResponse` has the same `status`, `header` and status checks as `Response`. Read its body once, with `chunks()` for raw bytes, `events()` for [server-sent events](#server-sent-events), or `into_response()` to read the rest into an ordinary `Response`.
+
+Retries, `ensure_successful` and fakes work just as they do for other requests. A failed response's body is read straight away, so `Error::Status` can show it. When streaming, the [timeout](#timeouts) limits each wait for more of the body, not the whole body, so a long stream that keeps sending is never cut off. If nothing arrives in time, the stream ends with an `Error::Connection` whose `is_timeout()` is `true`.
+
+<a name="server-sent-events"></a>
+### Server-Sent Events
+
+Many streaming APIs, including OpenAI's, send [server-sent events](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events/Using_server-sent_events). `events()` parses them for you, giving you each event once it's complete, with its `data()`, and its `name()` and `id()` when the server sent them. `json()` decodes an event's data:
+
+```rust
+use laravel::stream::StreamExt;
+use serde_json::{Value, json};
+
+let mut events = client::post("https://api.openai.com/v1/chat/completions")
+    .with_token(&api_key)
+    .json(json!({ "model": model, "stream": true, "messages": messages }))
+    .ensure_successful()
+    .stream()
+    .await?
+    .events();
+
+let mut reply = String::new();
+while let Some(event) = events.next().await {
+    let event = event?;
+    if event.data() == "[DONE]" {
+        break;
+    }
+    let delta: Value = event.json()?;
+    reply.push_str(delta["choices"][0]["delta"]["content"].as_str().unwrap_or_default());
+}
+```
+
+To pass the reply on to the browser as it arrives, map the events into an [`EventStream`](responses.md) response:
+
+```rust
+use laravel::http::sse::EventStream;
+use laravel::stream::StreamExt;
+
+async fn chat() -> laravel::Result<EventStream> {
+    let events = client::post("https://api.openai.com/v1/chat/completions")
+        // ...
+        .stream()
+        .await?
+        .events();
+
+    let pieces = events
+        .take_while(|event| std::future::ready(!matches!(event, Ok(event) if event.data() == "[DONE]")))
+        .filter_map(|event| async move {
+            let delta: Value = event.ok()?.json().ok()?;
+            delta["choices"][0]["delta"]["content"].as_str().map(str::to_owned)
+        });
+
+    Ok(EventStream::new(pieces))
+}
+```
 
 <a name="configuring-the-client"></a>
 ## Configuring the Client
@@ -402,7 +500,7 @@ To test what happens when a host can't be reached, use `client::failed_connectio
 let http = client::fake().with("api.github.com/*", client::failed_connection());
 ```
 
-Faked requests run through the client's hooks and retries, just as real ones do. They don't wait between retries, though, so retries never slow your tests down.
+Faked requests run through the client's hooks and retries, just as real ones do. They don't wait between retries, though, so retries never slow your tests down. A [streamed](#streaming-responses) fake arrives one line at a time, so code that reads chunks or events sees the same pieces on every run.
 
 <a name="response-sequences"></a>
 ### Response Sequences

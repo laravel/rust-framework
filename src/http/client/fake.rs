@@ -550,8 +550,7 @@ impl Recording {
         }
     }
 
-    pub(super) fn record(&self, request: &Request, outcome: &Result<Response, Error>) {
-        let response = outcome.as_ref().ok().cloned();
+    pub(super) fn record(&self, request: &Request, response: Option<Response>) {
         self.lock().sent.push((request.clone(), response));
     }
 

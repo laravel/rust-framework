@@ -487,7 +487,9 @@ The [HTTP client](http-client.md) keeps Laravel Classic's request methods, retri
 | `Http::response(...)`, `Http::sequence()`, `Http::failedConnection()` | `client::response()`, `client::sequence()`, `client::failed_connection()`; a fake may also be a status number, a string, a JSON value or a closure |
 | `Http::pool`, `Http::batch` | `task::try_join!`, or a stream's `buffered(n)` |
 | `RequestSending`, `ResponseReceived` and `ConnectionFailed` events | A `debug` log line and tracing span for each request, and the client's `before_sending` and `after_response` hooks |
-| Guzzle options and middleware, `withUrlParameters`, `attach`, `connectTimeout` per request, `withoutRedirecting`, `withoutVerifying`, cookies, `sink` and digest authentication | Not yet implemented; `connect_timeout` is set on the client |
+| `withUrlParameters([...])` with RFC 6570 templates | `url_parameters(..)` with `{name}`, encoded as one path segment, and `{+name}`, inserted as it is. Other template forms aren't supported, and a missing value or a `..` segment is an error |
+| A Guzzle `stream` option and `toPsrResponse()->getBody()` to read a body as it arrives | `.stream()` returns a `StreamedResponse` with `chunks()` and parsed server-sent `events()`. Its timeout limits each wait, not the whole stream |
+| Guzzle options and middleware, `attach`, `connectTimeout` per request, `withoutRedirecting`, `withoutVerifying`, cookies, `sink` and digest authentication | Not yet implemented; `connect_timeout` is set on the client |
 
 <a name="differs-routing"></a>
 ### Routing and URLs

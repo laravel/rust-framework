@@ -130,6 +130,10 @@ impl Response {
         Ok(self)
     }
 
+    pub(super) fn into_parts(self) -> (StatusCode, HeaderMap, Bytes, Url) {
+        (self.status, self.headers, self.body, self.url)
+    }
+
     pub(super) fn redacted_url(&self) -> String {
         redact(&self.url)
     }

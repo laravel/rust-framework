@@ -111,6 +111,15 @@ impl ConnectionError {
         }
     }
 
+    pub(super) fn timed_out(url: &Url) -> Self {
+        Self {
+            url: redact(url),
+            reason: "operation timed out".to_owned(),
+            timeout: true,
+            source: None,
+        }
+    }
+
     pub(super) fn unavailable(url: &Url, reason: String) -> Self {
         Self {
             url: redact(url),

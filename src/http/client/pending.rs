@@ -14,7 +14,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::retry::{Backoff, Retry, RetryWhen};
-use super::{Client, Error, Response};
+use super::{Client, Error, Response, StreamedResponse};
 use crate::cache::exact_duration;
 
 /// An outgoing request, as it's configured. Await it, or call [`send`](Self::send), to send it.
@@ -32,6 +32,8 @@ pub struct PendingRequest {
     pub(super) url: Option<String>,
     /// Encoded query strings, appended to the URL's own in order.
     pub(super) query: Vec<String>,
+    /// Values for the URL's `{name}` placeholders; later values win.
+    pub(super) url_parameters: Vec<(String, String)>,
     pub(super) headers: HeaderMap,
     pub(super) body: Bytes,
     pub(super) timeout: Option<Duration>,
@@ -50,6 +52,7 @@ impl PendingRequest {
             base_url: None,
             url: None,
             query: Vec::new(),
+            url_parameters: Vec::new(),
             headers: HeaderMap::new(),
             body: Bytes::new(),
             timeout: None,
@@ -223,6 +226,26 @@ impl PendingRequest {
         self
     }
 
+    /// Fill the URL's `{name}` placeholders: pairs, a struct or a map, as for
+    /// [`query`](Self::query). Each value is encoded as one path segment, so a value such as
+    /// `../admin` can't change the path; `{+name}` inserts a value as it is, such as a whole
+    /// base URL. A placeholder without a value fails the request with [`Error::Invalid`].
+    ///
+    /// ```no_run
+    /// # async fn example(owner: &str, repo: &str) -> laravel::Result<()> {
+    /// laravel::http::client::get("https://api.github.com/repos/{owner}/{repo}")
+    ///     .url_parameters([("owner", owner), ("repo", repo)])
+    ///     .await?;
+    /// # Ok(()) }
+    /// ```
+    pub fn url_parameters(mut self, parameters: impl Serialize) -> Self {
+        match text_pairs(parameters) {
+            Ok(pairs) => self.url_parameters.extend(pairs),
+            Err(error) => self.invalidate(format!("the URL parameters can't be encoded: {error}")),
+        }
+        self
+    }
+
     /// Send a JSON body.
     pub fn json(self, body: impl Serialize) -> Self {
         match serde_json::to_vec(&body) {
@@ -342,6 +365,31 @@ impl PendingRequest {
         }
     }
 
+    /// Send the request, and return its response once it begins, to read its body as it
+    /// arrives: for large downloads, and for APIs that answer bit by bit, such as
+    /// server-sent events. See [`StreamedResponse`].
+    ///
+    /// Retries, [`ensure_successful`](Self::ensure_successful) and fakes work as for
+    /// [`send`](Self::send). A failed response's body is read straight away, so errors can
+    /// show it.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`send`](Self::send) does, before any of the body is read.
+    ///
+    /// # Panics
+    ///
+    /// Panics outside the application, or when its [`Client`] isn't registered as an instance.
+    #[track_caller]
+    pub fn stream(self) -> impl Future<Output = Result<StreamedResponse, Error>> + Send + 'static {
+        let caller = Location::caller();
+
+        async move {
+            let (client, fakes) = Client::current("laravel::http::client", caller);
+            client.stream(self, &fakes).await
+        }
+    }
+
     fn invalid(mut self, reason: String) -> Self {
         self.invalidate(reason);
         self
@@ -352,9 +400,19 @@ impl PendingRequest {
     }
 }
 
-/// Encode pairs, a struct or a map as `application/x-www-form-urlencoded`. Values are
-/// converted through JSON, so numbers of every kind encode the same way.
+/// Encode pairs, a struct or a map as `application/x-www-form-urlencoded`.
 fn url_encode(value: impl Serialize) -> Result<String, String> {
+    let mut encoded = url::form_urlencoded::Serializer::new(String::new());
+    for (key, value) in text_pairs(value)? {
+        encoded.append_pair(&key, &value);
+    }
+
+    Ok(encoded.finish())
+}
+
+/// Pairs, a struct or a map as text pairs, without `None` values. Values are converted
+/// through JSON, so numbers of every kind become text the same way.
+fn text_pairs(value: impl Serialize) -> Result<Vec<(String, String)>, String> {
     let pairs: Vec<(Value, Value)> = match serde_json::to_value(value).map_err(|error| error.to_string())? {
         Value::Object(fields) => fields
             .into_iter()
@@ -364,7 +422,7 @@ fn url_encode(value: impl Serialize) -> Result<String, String> {
         _ => return Err("expected pairs, a struct or a map".to_owned()),
     };
 
-    let mut encoded = url::form_urlencoded::Serializer::new(String::new());
+    let mut texts = Vec::with_capacity(pairs.len());
     for (key, value) in pairs {
         let key = scalar(&key).ok_or("every key must be text or a number")?;
         if value.is_null() {
@@ -373,10 +431,10 @@ fn url_encode(value: impl Serialize) -> Result<String, String> {
         let Some(value) = scalar(&value) else {
             return Err(format!("`{key}` holds a list or an object, which can't be encoded"));
         };
-        encoded.append_pair(&key, &value);
+        texts.push((key, value));
     }
 
-    Ok(encoded.finish())
+    Ok(texts)
 }
 
 /// A two-item list, as a tuple serializes.
@@ -422,6 +480,7 @@ impl fmt::Debug for PendingRequest {
             .field("base_url", &self.base_url)
             .field("url", &self.url)
             .field("query", &self.query)
+            .field("url_parameters", &self.url_parameters)
             .field("headers", &self.headers)
             .field("body", &format_args!("{} bytes", self.body.len()))
             .field("timeout", &self.timeout)

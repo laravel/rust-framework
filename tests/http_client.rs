@@ -10,6 +10,8 @@ use laravel::Application;
 use laravel::config::Env;
 use laravel::http::Json;
 use laravel::http::client::{self, Backoff, Client, Error, Request};
+use laravel::http::sse::EventStream;
+use laravel::stream::StreamExt;
 use laravel::testing::MakesHttpRequests;
 use laravel::time::ToSpan;
 use serde_json::{Value, json};
@@ -35,6 +37,28 @@ async fn server() -> (String, Arc<AtomicUsize>) {
         )
         .route("/not-modified", get(|| async { StatusCode::NOT_MODIFIED }))
         .route(
+            "/trickle",
+            get(|| async { body_of(&["one\n", "two\n", "three\n", "four\n"], 100) }),
+        )
+        .route("/stalls", get(|| async { body_of(&["first\n", "never\n"], 2_000) }))
+        .route(
+            "/completions",
+            any(|| async {
+                (
+                    [("content-type", "text/event-stream")],
+                    body_of(
+                        &[
+                            "data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\n",
+                            ": keep-alive\n\ndata: {\"choices\":[{\"delta\":",
+                            "{\"content\":\"lo!\"}}]}\n\n",
+                            "data: [DONE]\n\n",
+                        ],
+                        50,
+                    ),
+                )
+            }),
+        )
+        .route(
             "/sleepy",
             get(|| async { tokio::time::sleep(Duration::from_millis(300)).await }),
         )
@@ -57,6 +81,23 @@ async fn server() -> (String, Arc<AtomicUsize>) {
         .route("/{*path}", any(echo));
 
     (serve(router).await, hits)
+}
+
+/// A body that sends its first chunk at once, then each later one after `delay_ms` milliseconds.
+fn body_of(chunks: &'static [&'static str], delay_ms: u64) -> axum::body::Body {
+    let state = (chunks.iter().copied(), true);
+    let stream = futures_util::stream::unfold(state, move |(mut chunks, first)| async move {
+        let chunk = chunks.next()?;
+        if !first {
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+        }
+        Some((
+            Ok::<_, std::convert::Infallible>(Bytes::from_static(chunk.as_bytes())),
+            (chunks, false),
+        ))
+    });
+
+    axum::body::Body::from_stream(stream)
 }
 
 async fn echo(method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> Json<Value> {
@@ -768,4 +809,233 @@ async fn fakes_belong_to_one_application() {
             http.assert_sent_count(1);
         })
         .await;
+}
+
+#[tokio::test]
+async fn url_parameters_fill_placeholders_with_encoded_segments() {
+    let (url, _) = server().await;
+    let app = application();
+    app.scope(async {
+        let echoed: Value = client::get(format!("{url}/users/{{login}}/posts"))
+            .url_parameters([("login", "../admin?x=1")])
+            .await
+            .unwrap()
+            .json()
+            .unwrap();
+        assert_eq!(
+            echoed["path"], "/users/..%2Fadmin%3Fx%3D1/posts",
+            "the value stays one segment"
+        );
+
+        let http = client::fake();
+        let github = client::base_url("https://api.github.com").url_parameters([("owner", "laravel")]);
+        github
+            .get("/repos/{owner}/{repo}/issues/{number}")
+            .url_parameters((("repo", "omega framework"), ("number", 52)))
+            .await
+            .unwrap();
+        client::get("{+endpoint}/docs/{version}")
+            .url_parameters([("endpoint", "https://laravel.com"), ("version", "13.x")])
+            .await
+            .unwrap();
+        let urls: Vec<String> = http.sent().iter().map(|request| request.url().to_owned()).collect();
+        assert_eq!(
+            urls,
+            [
+                "https://api.github.com/repos/laravel/omega%20framework/issues/52",
+                "https://laravel.com/docs/13.x",
+            ]
+        );
+
+        let error = github.get("/repos/{owner}/{repo}").await.unwrap_err();
+        assert!(
+            matches!(&error, Error::Invalid(message) if message.contains("`{repo}` placeholder")),
+            "{error}"
+        );
+        let error = client::get("https://example.com/users/{login}")
+            .url_parameters([("login", "..")])
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&error, Error::Invalid(message) if message.contains("`login` can't be `..`")),
+            "{error}"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn streamed_bodies_arrive_in_chunks_with_a_timeout_for_each_wait() {
+    let (url, _) = server().await;
+    let app = application();
+    app.scope(async {
+        let started = std::time::Instant::now();
+        let response = client::get(format!("{url}/trickle"))
+            .timeout(250.milliseconds())
+            .stream()
+            .await
+            .unwrap();
+        assert!(response.successful());
+        let mut chunks = response.chunks();
+        let first = chunks.next().await.unwrap().unwrap();
+        assert_eq!(first, "one\n");
+        assert!(
+            started.elapsed() < Duration::from_millis(250),
+            "the first chunk arrives before the rest"
+        );
+
+        let mut rest = String::new();
+        while let Some(chunk) = chunks.next().await {
+            rest.push_str(std::str::from_utf8(&chunk.unwrap()).unwrap());
+        }
+        assert_eq!(rest, "two\nthree\nfour\n");
+        assert!(
+            started.elapsed() > Duration::from_millis(250),
+            "the whole stream outlasts the timeout"
+        );
+
+        let mut chunks = client::get(format!("{url}/stalls"))
+            .timeout(200.milliseconds())
+            .stream()
+            .await
+            .unwrap()
+            .chunks();
+        assert_eq!(chunks.next().await.unwrap().unwrap(), "first\n");
+        let error = chunks.next().await.unwrap().unwrap_err();
+        assert!(error.is_timeout(), "{error:?}");
+        assert!(chunks.next().await.is_none(), "the stream ends after an error");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn server_sent_events_are_parsed_as_they_arrive() {
+    let (url, _) = server().await;
+    let app = application();
+    app.scope(async {
+        let mut events = client::post(format!("{url}/completions"))
+            .json(json!({ "stream": true }))
+            .ensure_successful()
+            .stream()
+            .await
+            .unwrap()
+            .events();
+
+        let mut reply = String::new();
+        while let Some(event) = events.next().await {
+            let event = event.unwrap();
+            if event.data() == "[DONE]" {
+                break;
+            }
+            let delta: Value = event.json().unwrap();
+            reply.push_str(delta["choices"][0]["delta"]["content"].as_str().unwrap());
+        }
+        assert_eq!(reply, "Hello!");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn failed_streams_read_their_body_for_errors() {
+    let (url, _) = server().await;
+    let app = application();
+    app.scope(async {
+        let error = client::get(format!("{url}/missing"))
+            .ensure_successful()
+            .stream()
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().ends_with(r#"404 Not Found: {"message":"Not found"}"#),
+            "{error}"
+        );
+
+        let response = client::get(format!("{url}/missing")).stream().await.unwrap();
+        assert_eq!(response.status(), 404);
+        let response = response.into_response().await.unwrap();
+        assert_eq!(response.json::<Value>().unwrap()["message"], "Not found");
+    })
+    .await;
+}
+
+/// Relays a streamed completion to the browser, one event for each piece of the reply.
+async fn relay() -> laravel::Result<EventStream> {
+    let events = client::post("https://api.openai.com/v1/chat/completions")
+        .with_token("test-key")
+        .json(json!({ "stream": true, "messages": [] }))
+        .ensure_successful()
+        .stream()
+        .await?
+        .events();
+
+    let deltas = events
+        .take_while(|event| std::future::ready(!matches!(event, Ok(event) if event.data() == "[DONE]")))
+        .filter_map(|event| async move {
+            let delta: Value = event.ok()?.json().ok()?;
+            delta["choices"][0]["delta"]["content"].as_str().map(str::to_owned)
+        });
+
+    Ok(EventStream::new(deltas))
+}
+
+#[tokio::test]
+async fn faked_streams_relay_through_the_application() {
+    let app = Application::configure()
+        .with_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.routes(|routes| {
+                routes.get("/chat", relay);
+            });
+        })
+        .create();
+    app.scope(async {
+        let http = client::fake().with(
+            "api.openai.com/*",
+            client::sequence()
+                .push(503)
+                .push(client::response().header("content-type", "text/event-stream").body(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\n\
+                     data: {\"choices\":[{\"delta\":{\"content\":\"lo!\"}}]}\n\n\
+                     data: [DONE]\n\n",
+                )),
+        );
+
+        app.get("/chat").await.assert_server_error();
+        app.get("/chat")
+            .await
+            .assert_ok()
+            .assert_see("data: Hel")
+            .assert_see("data: lo!");
+
+        http.assert_sent_count(2);
+        assert_eq!(http.recorded()[1].1.status(), 200);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn streams_retry_before_their_body() {
+    let app = application();
+    app.scope(async {
+        let http = client::fake().with(
+            "example.com/*",
+            client::sequence()
+                .push(client::failed_connection())
+                .push(503)
+                .push("one\ntwo\n"),
+        );
+
+        let chunks: Vec<_> = client::get("https://example.com/feed")
+            .retry(3, 1.second())
+            .stream()
+            .await
+            .unwrap()
+            .chunks()
+            .collect()
+            .await;
+        let chunks: Vec<Bytes> = chunks.into_iter().map(Result::unwrap).collect();
+        assert_eq!(chunks, ["one\n", "two\n"], "faked bodies arrive a line at a time");
+        http.assert_sent_count(3);
+    })
+    .await;
 }

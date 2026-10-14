@@ -38,6 +38,8 @@ mod request;
 mod response;
 mod retry;
 mod service;
+mod stream;
+mod template;
 
 use http::Method;
 
@@ -50,6 +52,7 @@ pub use self::response::Response;
 pub use self::retry::Backoff;
 pub use self::service::Client;
 pub(crate) use self::service::ClientServiceProvider;
+pub use self::stream::{ServerSentEvent, StreamedResponse};
 
 /// Start a `GET` request.
 ///
