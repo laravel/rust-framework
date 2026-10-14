@@ -132,7 +132,7 @@ fn embed_directory(relative: &str) -> Result<proc_macro2::TokenStream, String> {
 
     let mut files = Vec::new();
     collect(&directory, "", &mut files).map_err(|error| format!("{} can't be read: {error}", directory.display()))?;
-    // Sorted, so the files can be found by binary search.
+    // Sort so the files can be found by binary search...
     files.sort();
 
     let directory = path_string(&directory)?;

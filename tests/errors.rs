@@ -218,7 +218,7 @@ async fn failures_details_stay_out_of_json_outside_debug_mode() {
     assert!(response.json().get("exception").is_none());
     assert!(response.json().get("causes").is_none());
 
-    // In debug mode, an expected outcome has nothing to debug either.
+    // In debug mode, an expected outcome has nothing to debug either...
     let debug = app(true, &Arc::default());
     let expected = debug.post("/invite").header("accept", "application/json").await;
     assert!(expected.json().get("exception").is_none(), "{}", expected.text());
@@ -634,7 +634,7 @@ async fn errors_on_api_routes_render_as_json_whatever_the_client_accepts() {
         .assert_status(402)
         .assert_json(json!({ "message": "The card was declined" }));
 
-    // Outside the `api` group, the client still decides.
+    // Outside the `api` group, the client still decides...
     app.post("/checkout")
         .await
         .assert_status(402)
@@ -653,8 +653,7 @@ impl ServiceProvider for BillingProvider {
 }
 
 fn billing_app(configure: impl FnOnce(&mut Exceptions, &Config) + 'static) -> Application {
-    // The application's exceptions are configured before the provider is
-    // added, and still run last.
+    // The application's exceptions are configured before the provider is added, and still run last...
     Application::configure()
         .with_env(Env::default())
         .with_routing(checkout_routes)
