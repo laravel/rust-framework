@@ -278,6 +278,12 @@ struct Registered {
 #[derive(Default)]
 pub struct Commands(IndexMap<String, Registered>);
 
+impl std::fmt::Debug for Commands {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.0.keys()).finish()
+    }
+}
+
 impl Commands {
     /// Register a command by type, replacing any command with the same name.
     ///
@@ -364,12 +370,10 @@ impl Commands {
     ) -> Result<u8> {
         let definition = self.definition();
         let mut root = with_local_verbosity(definition.clone());
-        let mut matches = match root.try_get_matches_from_mut(std::iter::once(program.clone()).chain(arguments.clone()))
-        {
+        let input = || std::iter::once(program.clone()).chain(arguments.iter().cloned());
+        let mut matches = match root.try_get_matches_from_mut(input()) {
             Ok(matches) => matches,
-            Err(error) => {
-                return render_parse_error(&error, &definition, std::iter::once(program).chain(arguments), console);
-            }
+            Err(error) => return render_parse_error(&error, &definition, input(), console),
         };
 
         if matches.get_flag("quiet") && verbosity::verbose_count(&matches) > 0 {
@@ -555,10 +559,4 @@ pub(crate) fn is_global_option(argument: &std::ffi::OsStr) -> bool {
         || argument
             .strip_prefix('-')
             .is_some_and(|flags| !flags.is_empty() && flags.chars().all(|flag| matches!(flag, 'n' | 'q' | 'v')))
-}
-
-impl std::fmt::Debug for Commands {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_list().entries(self.0.keys()).finish()
-    }
 }
