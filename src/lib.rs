@@ -123,13 +123,13 @@ pub use laravel_omega_macros::embed;
 pub use laravel_omega_macros::test;
 
 pub use crate::clock::now;
-pub use crate::config::{Config, config};
+pub use crate::config::config;
 pub use crate::container::resolve;
 pub use crate::context::{once, once_for};
 pub use crate::error::{Error, HttpError, OrAbort, Result, abort, abort_if, abort_unless, abort_with};
 pub use crate::exceptions::report;
 pub use crate::foundation::Application;
-pub use crate::http::{IntoResponse, Redirect, Request, Response};
+pub use crate::http::{Redirect, Request, Response};
 pub use crate::view::view;
 /// Dates and times: [Jiff](https://docs.rs/jiff), re-exported, so applications
 /// use the same version as Laravel Omega without depending on it. See

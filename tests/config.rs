@@ -1,11 +1,12 @@
 //! Reading the application's configuration from the environment.
 
+use laravel::config::Config;
 use laravel::config::Env;
 use laravel::crypt::{Cipher, Encrypter};
 use laravel::foundation::{ApplicationBuilder, StartupError};
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
-use laravel::{Application, Config, Request};
+use laravel::{Application, Request};
 
 struct Billing {
     currency: String,
