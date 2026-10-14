@@ -330,7 +330,7 @@ impl<M: Middleware> crate::http::Middleware for Handle<M> {
 
                     Ok::<_, Infallible>(response.into_http())
                 },
-                |error| prop_failed(Error::from_boxed(error.into_inner()), handled.get()),
+                |error| render_prop_failure(Error::from_boxed(error.into_inner()), handled.get()),
             )
             .await;
         if let Some(context) = Context::current() {
@@ -353,7 +353,7 @@ impl<M: Middleware> crate::http::Middleware for Handle<M> {
 /// application's error pages, which may be Inertia pages themselves. A
 /// prop's error may be a `laravel::Error` with a status of its own, such as
 /// an `abort(404)`.
-fn prop_failed(error: Error, request: Option<&Arc<http::request::Parts>>) -> axum::response::Response {
+fn render_prop_failure(error: Error, request: Option<&Arc<http::request::Parts>>) -> axum::response::Response {
     match (Context::current(), request) {
         (Some(context), Some(parts)) => {
             let request = Request::from_http(http::Request::from_parts(Parts::clone(parts), Body::empty()));
