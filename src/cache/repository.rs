@@ -696,7 +696,7 @@ impl Repository {
         Ok(())
     }
 
-    /// Recompute a stale flexible value, in the background inside the application...
+    /// Recompute a stale flexible value in the background.
     async fn refresh_flexible<T, F, Fut>(&self, key: &str, created: i64, stale: Duration, callback: F) -> Result<()>
     where
         T: Serialize + DeserializeOwned + Send + 'static,

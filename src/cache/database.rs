@@ -10,7 +10,7 @@ use crate::config::cache::DatabaseStore as DatabaseStoreConfig;
 use crate::db::{AnyConnection, AnyQuery, DatabaseManager, Driver};
 use crate::error::{Error, Result};
 
-/// Keeps values in a table with `key`, `value` and nullable `expiration` columns, and locks
+/// Keeps values in a table with `key`, `value` and `expiration` columns, and locks
 /// in a table with `key`, `owner` and `expiration` columns.
 ///
 /// Connections are looked up for each operation, so scoped default connections and
