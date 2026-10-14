@@ -556,7 +556,7 @@ Application::configure().with_cache(|cache, _| {
 });
 ```
 
-A store whose driver isn't registered stops `.try_create()`, and a factory error stops `.boot()`.
+A store whose driver isn't registered stops `.try_create()`.
 
 <a name="several-stores-one-driver"></a>
 ### Several Stores, One Driver
