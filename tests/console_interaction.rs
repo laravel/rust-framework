@@ -213,7 +213,7 @@ async fn extended_prompts_use_scripted_answers_and_keep_secrets_out_of_output() 
         .expects_question("Mood?", "Focused");
     assert!(!format!("{command:?}").contains("scripted-secret"));
     let result = command.await;
-    let _ = result.assert_successful().assert_output_contains("Saved.");
+    result.assert_successful().assert_output_contains("Saved.");
     assert_eq!(result.error_output(), "Profile\nJess: high, admin,viewer, Focused\n");
     assert!(!result.error_output().contains("secret"));
     assert_eq!(result.questions(), ["Name?", "Password?", "Queue?", "Roles?", "Mood?"]);
@@ -223,12 +223,12 @@ async fn extended_prompts_use_scripted_answers_and_keep_secrets_out_of_output() 
 async fn all_extended_prompts_have_consistent_noninteractive_defaults() {
     for command in ["profile", "profile -n"] {
         let result = app().command(command).await;
-        let _ = result.assert_successful();
+        result.assert_successful();
         assert_eq!(result.error_output(), "Profile\nTaylor: default, editor, Curious\n");
         assert!(!format!("{result:?}").contains("default-secret"));
     }
     for kind in ["text", "password", "multiple"] {
-        let _ = app()
+        app()
             .command(&format!("input {kind} -n"))
             .await
             .assert_failed()
@@ -239,22 +239,22 @@ async fn all_extended_prompts_have_consistent_noninteractive_defaults() {
 #[tokio::test]
 async fn empty_input_and_selections_can_be_allowed_or_required() {
     for kind in ["text", "password", "multiple"] {
-        let _ = app()
+        app()
             .command(&format!("input {kind} --default='' -n"))
             .await
             .assert_successful();
-        let _ = app()
+        app()
             .command(&format!("input {kind} --default='' --required -n"))
             .await
             .assert_failed()
             .assert_error_output_contains("Input required");
     }
-    let _ = app()
+    app()
         .command("input text --default='   ' --required -n")
         .await
         .assert_failed()
         .assert_error_output_contains("Input required");
-    let _ = app()
+    app()
         .command("input multiple")
         .expects_multiselect("Values?", Vec::<String>::new())
         .await
@@ -288,23 +288,23 @@ async fn required_confirmations_must_be_accepted() {
 #[tokio::test]
 async fn defaults_must_pass_validation_and_match_menu_values() {
     for kind in ["text", "password"] {
-        let _ = app()
+        app()
             .command(&format!("input {kind} --default=invalid -n"))
             .await
             .assert_failed()
             .assert_error_output_contains("Value was rejected");
     }
-    let _ = app()
+    app()
         .command("input multiple --default=missing -n")
         .await
         .assert_failed()
         .assert_error_output_contains("is not an option");
-    let _ = app()
+    app()
         .command("input multiple --default=one,one -n")
         .await
         .assert_failed()
         .assert_error_output_contains("more than once");
-    let _ = app()
+    app()
         .command("input text --default=valid --invalid-configuration -n")
         .await
         .assert_failed()
@@ -319,8 +319,8 @@ async fn multiselect_defaults_and_scripted_answers_follow_menu_order() {
         .command("input multiple")
         .expects_multiselect("Values?", ["two", "one"])
         .await;
-    let _ = defaults.assert_successful();
-    let _ = scripted.assert_successful();
+    defaults.assert_successful();
+    scripted.assert_successful();
     assert_eq!(defaults.output(), "one,two\n");
     assert_eq!(scripted.output(), defaults.output());
 }
@@ -337,7 +337,7 @@ async fn duplicate_menu_values_are_rejected_before_interaction() {
             Ok(())
         }
     }
-    let _ = Application::configure()
+    Application::configure()
         .with_env(Env::default())
         .with_commands(|commands, _| {
             commands.add::<DuplicateMenu>();
@@ -398,7 +398,7 @@ async fn password_prompt_defaults_are_redacted_from_debug_output() {
             Ok(())
         }
     }
-    let _ = Application::configure()
+    Application::configure()
         .with_env(Env::default())
         .with_commands(|commands, _| {
             commands.add::<DebugPassword>();
@@ -413,7 +413,7 @@ async fn password_prompt_defaults_are_redacted_from_debug_output() {
 async fn captured_progress_only_writes_start_and_finish_to_stderr() {
     for suffix in ["", " --spinner", " -n"] {
         let result = app().command(&format!("activity{suffix}")).await;
-        let _ = result.assert_successful();
+        result.assert_successful();
         assert_eq!(result.error_output(), "Starting...\nDone.\n");
         assert_eq!(
             result.output(),
@@ -426,7 +426,7 @@ async fn captured_progress_only_writes_start_and_finish_to_stderr() {
     }
     for (outcome, message) in [("cancel", "Cancelled explicitly."), ("fail", "Failed explicitly.")] {
         let result = app().command(&format!("activity {outcome}")).await;
-        let _ = result.assert_successful();
+        result.assert_successful();
         assert_eq!(result.error_output(), format!("Starting...\n{message}\n"));
     }
 }
@@ -435,7 +435,7 @@ async fn captured_progress_only_writes_start_and_finish_to_stderr() {
 async fn progress_is_cleaned_up_on_errors_panics_and_dropped_work() {
     for outcome in ["drop", "cancel-future", "error", "panic"] {
         let result = app().command(&format!("activity {outcome}")).await;
-        let _ = result.assert_exit_code(if matches!(outcome, "error" | "panic") { 1 } else { 0 });
+        result.assert_exit_code(if matches!(outcome, "error" | "panic") { 1 } else { 0 });
         assert!(
             result
                 .error_output()

@@ -169,7 +169,6 @@ impl Session {
     }
 
     /// Get a value and remove it.
-    #[must_use]
     pub fn pull<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
         let value = self.store().remove(key)?;
         serde_json::from_value(value).ok()

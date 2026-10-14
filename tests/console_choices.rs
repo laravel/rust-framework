@@ -173,7 +173,7 @@ async fn heterogeneous_scripted_answers_keep_values_typed_and_selections_in_menu
         .expects_multiselect("Features?", [Feature::Queues, Feature::Mail])
         .expects_choice("Record?", 20u64)
         .await;
-    let _ = result
+    result
         .assert_successful()
         .assert_output_contains("Jess: Staging, [Mail, Queues], 20")
         .assert_error_output_contains("Configured.");
@@ -192,8 +192,8 @@ async fn typed_defaults_and_scripted_answers_have_the_same_behavior() {
         .expects_multiselect("Features?", [Feature::Mail, Feature::Queues])
         .expects_choice("Record?", 20u64)
         .await;
-    let _ = defaults.assert_successful();
-    let _ = scripted.assert_successful();
+    defaults.assert_successful();
+    scripted.assert_successful();
     assert_eq!(defaults.output(), scripted.output());
     assert_eq!(defaults.error_output(), scripted.error_output());
 }
@@ -210,7 +210,7 @@ async fn typed_defaults_are_validated_and_missing_defaults_fail_without_waiting(
         ("empty-multiple", "Input required"),
         ("rejected-multiple", "Features rejected"),
     ] {
-        let _ = app()
+        app()
             .command(&format!("typed-setup {case} -n"))
             .await
             .assert_exit_code(1)
@@ -339,8 +339,8 @@ async fn string_expectations_work_with_owned_and_borrowed_string_menus_and_value
             },
         )
         .await;
-    let _ = result.assert_successful().assert_output_contains("10:1");
-    let _ = app().command("typed-values -n").await.assert_successful();
+    result.assert_successful().assert_output_contains("10:1");
+    app().command("typed-values -n").await.assert_successful();
 }
 
 #[tokio::test]
@@ -360,10 +360,10 @@ async fn concurrent_invocations_and_unused_typed_expectations_remain_isolated() 
             .expects_multiselect("Features?", [Feature::Mail, Feature::Queues])
             .expects_choice("Record?", 20u64),
     );
-    let _ = first
+    first
         .assert_successful()
         .assert_output_contains("First: Staging, [Mail], 10");
-    let _ = second
+    second
         .assert_successful()
         .assert_output_contains("Second: Staging, [Mail, Queues], 20");
     assert!(
@@ -423,7 +423,7 @@ async fn caught_typed_errors_fail_expectations_and_optional_empty_answers_keep_t
             commands.add::<CaughtSelection>();
         })
         .create();
-    let _ = application
+    application
         .command("caught-selection --multiple")
         .expects_multiselect("Features?", Vec::<Feature>::new())
         .await

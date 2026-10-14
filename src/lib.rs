@@ -1,11 +1,3 @@
-#![warn(clippy::all, clippy::pedantic, clippy::nursery)]
-#![allow(
-    clippy::unused_async,
-    clippy::similar_names,
-    clippy::unused_async_trait_impl,
-    clippy::literal_string_with_formatting_args
-)]
-
 //! # Laravel Omega
 //!
 //! A full-stack Rust web framework.

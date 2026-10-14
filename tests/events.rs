@@ -433,7 +433,7 @@ async fn commands_dispatch_inside_their_application_context() {
             commands.add::<PlaceOrder>();
         })
         .create();
-    let _ = app.command("place-order").await.assert_successful();
+    app.command("place-order").await.assert_successful();
     assert_eq!(app.resolve::<Records>().await.all(), ["12"]);
 }
 

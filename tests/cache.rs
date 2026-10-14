@@ -81,7 +81,7 @@ async fn null_values_are_cached_rather_than_missing() -> laravel::Result<()> {
 #[tokio::test]
 async fn values_expire_on_the_applications_clock() -> laravel::Result<()> {
     let app = app();
-    let _ = app.freeze_time();
+    app.freeze_time();
 
     app.scope(async {
         cache::put("short", 1, MINUTE).await?;
@@ -118,7 +118,7 @@ async fn zero_ttls_store_nothing() -> laravel::Result<()> {
 #[tokio::test]
 async fn add_only_stores_a_missing_or_expired_value() -> laravel::Result<()> {
     let app = app();
-    let _ = app.freeze_time();
+    app.freeze_time();
 
     app.scope(async {
         assert!(cache::add("claim", "first", MINUTE).await?);
@@ -140,7 +140,7 @@ async fn add_only_stores_a_missing_or_expired_value() -> laravel::Result<()> {
 #[tokio::test]
 async fn counters_change_existing_integers_and_keep_their_expiry() -> laravel::Result<()> {
     let app = app();
-    let _ = app.freeze_time();
+    app.freeze_time();
 
     app.scope(async {
         assert_eq!(cache::increment("visits", 1).await?, None);
@@ -352,18 +352,17 @@ async fn cache_clear_flushes_the_default_or_a_named_store() -> laravel::Result<(
     })
     .await?;
 
-    let _ = app
-        .command("cache:clear")
+    app.command("cache:clear")
         .await
         .assert_successful()
         .assert_error_output_contains("The `memory` cache store was cleared.");
     assert!(!app.scope(cache::has("key")).await?);
     assert!(app.scope(async { cache::store("other")?.has("key").await }).await?);
 
-    let _ = app.command("cache:clear other").await.assert_successful();
+    app.command("cache:clear other").await.assert_successful();
     assert!(!app.scope(async { cache::store("other")?.has("key").await }).await?);
 
-    let _ = app.command("cache:clear redis").await.assert_failed();
+    app.command("cache:clear redis").await.assert_failed();
     Ok(())
 }
 
@@ -396,7 +395,7 @@ async fn concurrent_counters_and_claims_are_atomic() -> laravel::Result<()> {
 #[tokio::test]
 async fn many_values_are_read_and_written_together() -> laravel::Result<()> {
     let app = app();
-    let _ = app.freeze_time();
+    app.freeze_time();
 
     app.scope(async {
         cache::put_many([("user:1", "Taylor"), ("user:2", "Abigail")], MINUTE).await?;
@@ -418,7 +417,7 @@ async fn many_values_are_read_and_written_together() -> laravel::Result<()> {
 #[tokio::test]
 async fn flexible_values_are_served_stale_while_they_refresh() -> laravel::Result<()> {
     let app = app();
-    let _ = app.freeze_time();
+    app.freeze_time();
     let calls = Arc::new(AtomicUsize::new(0));
     let flexible = || {
         let calls = Arc::clone(&calls);
@@ -462,7 +461,7 @@ async fn flexible_values_are_served_stale_while_they_refresh() -> laravel::Resul
 #[tokio::test]
 async fn locks_exclude_other_owners_until_released_or_expired() -> laravel::Result<()> {
     let app = app();
-    let _ = app.freeze_time();
+    app.freeze_time();
     let store = app.resolve::<CacheManager>().await.default_store()?;
     let first = store.lock("reports", Duration::from_secs(10));
     let second = store.lock("reports", Duration::from_secs(10));
@@ -717,7 +716,7 @@ async fn lifetimes_can_be_spans() -> laravel::Result<()> {
     use laravel::time::ToSpan;
 
     let app = app();
-    let _ = app.freeze_time();
+    app.freeze_time();
 
     app.scope(async {
         cache::put("daily", 1, 1.day()).await?;
@@ -743,7 +742,7 @@ async fn lifetimes_can_be_spans() -> laravel::Result<()> {
 #[tokio::test]
 async fn touch_gives_a_value_a_new_lifetime() -> laravel::Result<()> {
     let app = app();
-    let _ = app.freeze_time();
+    app.freeze_time();
     app.scope(cache::put("report", "ready", MINUTE)).await?;
 
     app.travel(Duration::from_secs(50));
@@ -772,7 +771,7 @@ async fn touch_gives_a_value_a_new_lifetime() -> laravel::Result<()> {
 #[tokio::test]
 async fn increment_or_add_creates_missing_counters() -> laravel::Result<()> {
     let app = app();
-    let _ = app.freeze_time();
+    app.freeze_time();
 
     app.scope(async {
         assert_eq!(cache::increment_or_add("hits", 1, MINUTE).await?, 1);
@@ -850,7 +849,7 @@ async fn handlers_that_time_out_on_a_lock_respond_423() -> laravel::Result<()> {
 #[tokio::test]
 async fn cache_prune_runs_on_any_store() -> laravel::Result<()> {
     let app = app();
-    let _ = app.freeze_time();
+    app.freeze_time();
     app.scope(async {
         cache::put("old", 1, Duration::from_secs(1)).await?;
         cache::put("kept", 1, MINUTE).await
@@ -858,12 +857,11 @@ async fn cache_prune_runs_on_any_store() -> laravel::Result<()> {
     .await?;
     app.travel(Duration::from_secs(2));
 
-    let _ = app
-        .command("cache:prune")
+    app.command("cache:prune")
         .await
         .assert_successful()
         .assert_error_output_contains("Expired entries were pruned from the `memory` cache store.");
-    let _ = app.command("cache:prune null").await.assert_successful();
+    app.command("cache:prune null").await.assert_successful();
     assert_eq!(app.scope(cache::get::<i64>("kept")).await?, Some(1));
     Ok(())
 }

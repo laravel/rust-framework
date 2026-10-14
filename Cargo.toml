@@ -128,8 +128,12 @@ debug = "line-tables-only"
 
 [lints.clippy]
 all = { level = "warn", priority = -1 }
+# Select additional checks individually, preserving explicit control flow and side-effect APIs.
+cast_lossless = "warn"
+cloned_instead_of_copied = "warn"
 format_collect = "warn"
 format_push_string = "warn"
+inefficient_to_string = "warn"
 missing_errors_doc = "warn"
 missing_panics_doc = "warn"
 needless_pass_by_value = "warn"

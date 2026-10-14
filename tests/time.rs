@@ -47,12 +47,12 @@ async fn time_travels_by_calendar_units_in_utc() {
 async fn frozen_time_stands_still_until_it_travels_back() {
     let app = app();
 
-    let _ = app.freeze_time();
+    app.freeze_time();
     let frozen = now(&app).await;
     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     assert_eq!(now(&app).await, frozen);
 
-    let _ = app.travel_back();
+    app.travel_back();
     assert!(now(&app).await > frozen);
 }
 

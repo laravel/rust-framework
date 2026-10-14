@@ -217,9 +217,8 @@ impl AnyConnection {
     /// # Panics
     /// Panics outside application context; use the per-query override there.
     #[track_caller]
-    #[must_use]
     pub fn use_write_connection_when_reading(&self, value: bool) -> &Self {
-        dispatch!(self, AnyConnection, connection => { let _ = connection.use_write_connection_when_reading(value); });
+        dispatch!(self, AnyConnection, connection => { connection.use_write_connection_when_reading(value); });
         self
     }
 

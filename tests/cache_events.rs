@@ -92,7 +92,7 @@ async fn removals_and_flushes_are_announced() -> laravel::Result<()> {
                 keys(&events, |forgotten: &KeyForgotten| &forgotten.key),
                 ["a", "missing", "b", "c"]
             );
-            let _ = events.assert_dispatched_times::<CacheFlushed>(1);
+            events.assert_dispatched_times::<CacheFlushed>(1);
             events.assert_dispatched_where::<CacheFlushed>(|flushed| flushed.store == "memory");
             Ok(())
         })
@@ -114,7 +114,7 @@ async fn remember_and_flexible_announce_only_the_applications_keys() -> laravel:
             assert_eq!(keys(&events, |miss: &CacheMissed| &miss.key), ["users", "stats"]);
             assert_eq!(keys(&events, |hit: &CacheHit| &hit.key), ["users", "stats"]);
             assert_eq!(keys(&events, |written: &KeyWritten| &written.key), ["users", "stats"]);
-            let _ = events.assert_not_dispatched::<KeyForgotten>();
+            events.assert_not_dispatched::<KeyForgotten>();
             Ok(())
         })
         .await

@@ -191,7 +191,6 @@ impl<DB: Backend> Connection<DB> {
     /// # Panics
     /// Panics outside application context. Use a query's `use_write_connection` outside a scope.
     #[track_caller]
-    #[must_use]
     pub fn use_write_connection_when_reading(&self, value: bool) -> &Self {
         let state = crate::context::Context::expect("db::Connection::use_write_connection_when_reading")
             .database_routing(self.entry.id);

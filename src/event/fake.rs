@@ -130,7 +130,6 @@ impl EventFake {
     ///
     /// Panics when none was recorded, naming the expected and recorded event types.
     #[track_caller]
-    #[must_use]
     pub fn assert_dispatched<E: Send + Sync + 'static>(&self) -> &Self {
         assert!(
             self.count::<E>() > 0,
@@ -167,7 +166,6 @@ impl EventFake {
     ///
     /// Panics when the count differs, naming the event and expected and actual counts.
     #[track_caller]
-    #[must_use]
     pub fn assert_dispatched_times<E: Send + Sync + 'static>(&self, expected: usize) -> &Self {
         let actual = self.count::<E>();
         assert_eq!(
@@ -185,7 +183,6 @@ impl EventFake {
     ///
     /// Panics when one or more events of this type were recorded.
     #[track_caller]
-    #[must_use]
     pub fn assert_not_dispatched<E: Send + Sync + 'static>(&self) -> &Self {
         self.assert_dispatched_times::<E>(0)
     }
@@ -220,7 +217,6 @@ impl EventFake {
     ///
     /// Panics when any event was recorded, naming the recorded event types.
     #[track_caller]
-    #[must_use]
     pub fn assert_nothing_dispatched(&self) -> &Self {
         let names = self.recorded_names();
         assert!(

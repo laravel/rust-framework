@@ -510,17 +510,11 @@ impl<T> OrAbort<T> for Option<T> {
     fn or_abort(self, status: impl IntoStatusCode) -> Result<T> {
         let status = status.into_status_code();
 
-        // Keep the caller's location when the closure creates the error...
-        let location = Location::caller();
-        self.map_or_else(
-            || {
-                Err(Error {
-                    location: Some(location),
-                    ..http_error(status, None)
-                })
-            },
-            Ok,
-        )
+        // Avoid `ok_or_else` so the error points to the caller rather than a closure...
+        match self {
+            Some(value) => Ok(value),
+            None => Err(http_error(status, None)),
+        }
     }
 }
 

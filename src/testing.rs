@@ -152,13 +152,11 @@ impl Application {
     }
 
     /// Stop the application's time where it is.
-    #[must_use]
     pub fn freeze_time(&self) -> &Self {
         self.travel_to(self.scope_now())
     }
 
     /// Return to the present: the application's time is the system's again.
-    #[must_use]
     pub fn travel_back(&self) -> &Self {
         self.clock().stop_at(None);
 

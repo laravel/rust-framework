@@ -714,15 +714,13 @@ async fn shared_trait_instances_are_injected_into_commands_listeners_and_schedul
         })
         .create();
 
-    let _ = app
-        .command("sequence:next")
+    app.command("sequence:next")
         .await
         .assert_successful()
         .assert_output_contains("0");
     app.scope(event::dispatch(Advanced)).await.unwrap();
-    let _ = app.command("schedule:run").await.assert_successful();
-    let _ = app
-        .command("sequence:next")
+    app.command("schedule:run").await.assert_successful();
+    app.command("sequence:next")
         .await
         .assert_successful()
         .assert_output_contains("3");
@@ -1203,8 +1201,7 @@ async fn boot_failures_keep_their_causes_and_reach_typed_reporters() {
             assert_eq!(error.chain().last().unwrap().to_string(), message);
             assert_eq!(error.location().unwrap().file(), file!());
         }
-        let _ = app
-            .command("list")
+        app.command("list")
             .await
             .assert_exit_code(1)
             .assert_error_output_contains(message);

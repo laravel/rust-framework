@@ -118,7 +118,7 @@ async fn global_flags_select_thresholds_without_command_fields() {
         ] {
             let application = app();
             let result = application.command(&command).await;
-            let _ = result.assert_successful();
+            result.assert_successful();
             assert!(result.output().starts_with("result\n\n"), "{command}");
             assert!(!result.output().contains("info"), "{command}");
             assert!(result.output().contains("Cell"));
@@ -149,7 +149,7 @@ async fn quiet_suppresses_all_ordinary_output_and_progress_but_keeps_errors_and_
     ] {
         let application = app();
         let result = application.command(command).await;
-        let _ = result.assert_exit_code(if command.ends_with("--fail") { 1 } else { 0 });
+        result.assert_exit_code(if command.ends_with("--fail") { 1 } else { 0 });
         assert_eq!(result.output(), "");
         assert_eq!(
             result.error_output(),
@@ -170,18 +170,18 @@ async fn quiet_suppresses_all_ordinary_output_and_progress_but_keeps_errors_and_
 
 #[tokio::test]
 async fn quiet_keeps_prompt_interaction_and_can_be_combined_with_no_interaction() {
-    let _ = app()
+    app()
         .command("inspect:output -q --expected=quiet --prompt")
         .expects_question("Name?", "Taylor")
         .await
         .assert_successful()
         .assert_asked("Name?");
-    let _ = app()
+    app()
         .command("-qn inspect:output --expected=quiet --prompt")
         .await
         .assert_successful()
         .assert_asked("Name?");
-    let _ = app()
+    app()
         .command("-nv inspect:output --expected=verbose --prompt")
         .await
         .assert_successful()
@@ -195,7 +195,7 @@ async fn verbose_occurrences_combine_across_the_command_name() {
         "--verbose inspect:output -vv --expected=debug",
         "-vv inspect:output --verbose --expected=debug",
     ] {
-        let _ = app().command(command).await.assert_successful();
+        app().command(command).await.assert_successful();
     }
 }
 
@@ -212,7 +212,7 @@ async fn quiet_applies_to_listings_help_and_json_but_parse_errors_remain_visible
         "route:list --json -q",
     ] {
         let result = app().command(command).await;
-        let _ = result.assert_successful();
+        result.assert_successful();
         assert_eq!(result.output(), "", "{command}");
         assert_eq!(result.error_output(), "", "{command}");
     }
@@ -223,7 +223,7 @@ async fn quiet_applies_to_listings_help_and_json_but_parse_errors_remain_visible
         "-v inspect:output -q",
     ] {
         let result = app().command(command).await;
-        let _ = result.assert_exit_code(2);
+        result.assert_exit_code(2);
         assert_eq!(result.output(), "");
         assert!(!result.error_output().is_empty());
     }
@@ -232,14 +232,14 @@ async fn quiet_applies_to_listings_help_and_json_but_parse_errors_remain_visible
 #[tokio::test]
 async fn global_flags_alone_preserve_the_default_serve_command() {
     for command in ["-q", "-vv", "--quiet -n", "-nv"] {
-        let _ = app()
+        app()
             .command(command)
             .await
             .assert_exit_code(1)
             .assert_error_output_contains("requires the application's binary");
     }
     for command in ["-v --port=invalid", "--quiet --port=invalid"] {
-        let _ = app().command(command).await.assert_exit_code(2);
+        app().command(command).await.assert_exit_code(2);
     }
 }
 
@@ -282,9 +282,9 @@ async fn nested_clap_subcommands_inherit_flags_and_add_verbose_counts() {
         })
         .create();
     for command in ["-v nested check -v", "nested -v check --verbose", "nested check -vv"] {
-        let _ = application.command(command).await.assert_successful();
+        application.command(command).await.assert_successful();
     }
-    let _ = application.command("nested -q check -v").await.assert_exit_code(2);
+    application.command("nested -q check -v").await.assert_exit_code(2);
 }
 
 #[test]

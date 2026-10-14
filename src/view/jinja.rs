@@ -313,20 +313,17 @@ fn json_value(value: &serde_json::Value) -> Value {
         serde_json::Value::Array(values) => values.iter().map(json_value).collect(),
         serde_json::Value::Object(map) => json_map(map),
         // Convert numbers directly instead of exposing their private serialization representation...
-        serde_json::Value::Number(number) => number.as_i64().map_or_else(
-            || {
-                number.as_u64().map_or_else(
-                    || {
-                        number
-                            .as_f64()
-                            .filter(|value| value.is_finite())
-                            .map_or_else(|| Value::from(number.to_string()), Value::from)
-                    },
-                    Value::from,
-                )
-            },
-            Value::from,
-        ),
+        serde_json::Value::Number(number) => {
+            if let Some(value) = number.as_i64() {
+                Value::from(value)
+            } else if let Some(value) = number.as_u64() {
+                Value::from(value)
+            } else if let Some(value) = number.as_f64().filter(|value| value.is_finite()) {
+                Value::from(value)
+            } else {
+                Value::from(number.to_string())
+            }
+        }
     }
 }
 
