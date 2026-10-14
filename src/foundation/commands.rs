@@ -42,12 +42,15 @@ impl Serve {
             console.error("The serve command requires the application's binary. Use HTTP requests to test the application in-process.")?;
             return Ok(1);
         }
+
         let host = self.host.unwrap_or_else(|| app.config().server.host.clone());
         let port = self.port.unwrap_or_else(|| app.config().server.port);
+
         app.clone()
             .serve_with_output((host.as_str(), port), console)
             .await
             .map_err(|error| anyhow::Error::new(error).context(format!("Failed to serve on {host}:{port}")))?;
+
         Ok(0)
     }
 }
@@ -70,8 +73,7 @@ struct RouteList {
 #[crate::console::command]
 impl RouteList {
     async fn handle(self, app: &Application, console: &mut Console) -> crate::Result<()> {
-        route_list(app, &self, console)?;
-        Ok(())
+        route_list(app, &self, console)
     }
 }
 
@@ -95,6 +97,7 @@ impl KeyGenerate {
             console.line(key)?;
             return Ok(0);
         }
+
         let path = Path::new(".env");
         let contents = read_env_file(path, Path::new(".env.example"))
             .map_err(|error| anyhow::Error::new(error).context("Failed to read .env"))?;
@@ -105,8 +108,10 @@ impl KeyGenerate {
                 return Ok(1);
             }
         };
+
         std::fs::write(path, contents).map_err(|error| anyhow::Error::new(error).context("Failed to write .env"))?;
         console.info("Application key set successfully.")?;
+
         Ok(0)
     }
 }
@@ -141,6 +146,7 @@ impl Help {
             console.line(definition.render_help().to_string().trim_end())?;
             return Ok(0);
         };
+
         if let Some(command) = definition.find_subcommand_mut(&name) {
             console.line(command.render_long_help().to_string().trim_end())?;
             Ok(0)
@@ -253,6 +259,7 @@ fn route_list(application: &Application, options: &RouteList, console: &mut Cons
     });
     console.table(["Method", "Domain", "URI", "Handler"], rows)?;
     console.line(format!("Showing [{}] routes", routes.len()))?;
+
     Ok(())
 }
 
