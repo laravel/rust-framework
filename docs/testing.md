@@ -116,7 +116,7 @@ app.get("/users")
     .assert_ok();
 ```
 
-Requests go to the host in your `APP_URL`, unless you give a full URL, such as `app.get("http://admin.example.com/")` for a [domain route](routing.md#domain-routing). They're sent with `Sec-Fetch-Site: same-origin`, like a browser on your own pages, so [CSRF protection](csrf.md) lets them through. To test the protection itself, send `.header("sec-fetch-site", "cross-site")`.
+Requests go to the scheme, host and port in your `APP_URL`, so with `APP_URL=https://example.com` the application sees `https://example.com/dashboard` for `app.get("/dashboard")`. A full URL goes where it says, such as `app.get("http://admin.example.com/")` for a [domain route](routing.md#domain-routing), and a path sent with a `Host` header goes to that host over `APP_URL`'s scheme. They're sent with `Sec-Fetch-Site: same-origin`, like a browser on your own pages, so [CSRF protection](csrf.md) lets them through. To test the protection itself, send `.header("sec-fetch-site", "cross-site")`.
 
 Requests come from `127.0.0.1`. To send one from another address, such as a load balancer's when testing which proxies you [trust](middleware.md#trusting-proxies), use `with_ip`:
 
