@@ -191,11 +191,10 @@ pub async fn read(
             fields.push((name, text));
             continue;
         };
-        let client_content_type = field.content_type().map(ToString::to_string);
-        let mut chunk = next_chunk(&mut field).await?;
+        let first_chunk = next_chunk(&mut field).await?;
 
         // A file input left empty still sends a part, without a name or content...
-        if client_name.is_empty() && chunk.is_none() {
+        if client_name.is_empty() && first_chunk.is_none() {
             continue;
         }
 
@@ -210,46 +209,51 @@ pub async fn read(
             ));
         }
 
-        let temporary = tempfile::Builder::new()
-            .prefix("laravel-upload-")
-            .tempfile()
-            .map_err(|error| {
-                Error::msg(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("Can't store the upload: {error}"),
-                )
-            })?;
-        let (file, path) = temporary.into_parts();
-        let mut file = tokio::fs::File::from_std(file);
-
-        let mut size = 0;
-        let mut sniffed = Vec::new();
-        while let Some(data) = chunk {
-            if sniffed.len() < SNIFFED {
-                let wanted = (SNIFFED - sniffed.len()).min(data.len());
-                sniffed.extend_from_slice(&data[..wanted]);
-            }
-            size += data.len();
-            file.write_all(&data).await?;
-            chunk = next_chunk(&mut field).await?;
-        }
-        file.flush().await?;
-        read += size;
-
-        let path_of_file = file_path(&name, &files);
-        files.push((
-            path_of_file,
-            UploadedFile {
-                path,
-                client_name,
-                client_content_type,
-                size: size as u64,
-                detected: infer::get(&sniffed),
-            },
-        ));
+        let file = store(field, first_chunk, client_name).await?;
+        read += file.size as usize;
+        files.push((file_path(&name, &files), file));
     }
 
     Ok((input::parse_pairs(fields), Files(Arc::new(files)), read))
+}
+
+/// Write a file part to a temporary file as it arrives, keeping its first
+/// bytes to recognize its format.
+async fn store(mut field: multer::Field<'_>, first_chunk: Option<Bytes>, client_name: String) -> Result<UploadedFile> {
+    let client_content_type = field.content_type().map(ToString::to_string);
+    let temporary = tempfile::Builder::new()
+        .prefix("laravel-upload-")
+        .tempfile()
+        .map_err(|error| {
+            Error::msg(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Can't store the upload: {error}"),
+            )
+        })?;
+    let (file, path) = temporary.into_parts();
+    let mut file = tokio::fs::File::from_std(file);
+
+    let mut size = 0;
+    let mut sniffed = Vec::new();
+    let mut chunk = first_chunk;
+    while let Some(data) = chunk {
+        if sniffed.len() < SNIFFED {
+            let wanted = (SNIFFED - sniffed.len()).min(data.len());
+            sniffed.extend_from_slice(&data[..wanted]);
+        }
+        size += data.len();
+        file.write_all(&data).await?;
+        chunk = next_chunk(&mut field).await?;
+    }
+    file.flush().await?;
+
+    Ok(UploadedFile {
+        path,
+        client_name,
+        client_content_type,
+        size: size as u64,
+        detected: infer::get(&sniffed),
+    })
 }
 
 /// A file's next chunk of content, skipping empty ones, so a part without
