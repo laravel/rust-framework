@@ -324,11 +324,7 @@ impl Process {
             let (invocation, sink) = self.prepare(&context, None);
 
             if let Some(faked) = context.process_fakes().intercept(&invocation) {
-                let faked = faked?;
-                if let Some(error) = faked.start_failure(&invocation) {
-                    return Err(error);
-                }
-                return sink.replay(&invocation, &faked);
+                return sink.replay(&invocation, &faked?);
             }
 
             let child = spawn(&invocation)?;
@@ -369,11 +365,7 @@ impl Process {
         let (invocation, sink) = self.prepare(&context, Some(chunks));
 
         if let Some(faked) = context.process_fakes().intercept(&invocation) {
-            let faked = faked?;
-            if let Some(error) = faked.start_failure(&invocation) {
-                return Err(error);
-            }
-            let result = sink.replay(&invocation, &faked);
+            let result = sink.replay(&invocation, &faked?);
             return Ok(RunningProcess::faked(invocation.command, result, receiver));
         }
 
