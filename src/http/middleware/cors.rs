@@ -50,40 +50,12 @@ impl Middleware for HandleCors {
     }
 }
 
-/// The CORS layer for the configuration. Browsers refuse a wildcard origin
-/// alongside credentials, so "any" origin mirrors the request then. Any
-/// method or header, listed as `*` or not, always mirrors the request: a
-/// wildcard never covers `Authorization`, so a request with a bearer token
-/// would fail its preflight.
+/// The CORS layer for the configuration. Any method or header, listed as
+/// `*` or not, always mirrors the request: a wildcard never covers
+/// `Authorization`, so a request with a bearer token would fail its
+/// preflight.
 fn layer(config: &Cors) -> CorsLayer {
-    let origins = match &config.origins {
-        Allowed::Any if config.credentials => AllowOrigin::mirror_request(),
-        Allowed::Any => AllowOrigin::any(),
-        Allowed::Only(origins) => {
-            let (wildcards, exact): (Vec<_>, Vec<_>) = origins
-                .iter()
-                .cloned()
-                .partition(|origin| origin.as_bytes().contains(&b'*'));
-            let mut patterns = config.origin_patterns.clone();
-            patterns.extend(
-                wildcards
-                    .iter()
-                    .filter_map(|origin| origin.to_str().ok())
-                    .map(OriginPattern::wildcard),
-            );
-
-            if patterns.is_empty() {
-                AllowOrigin::list(exact)
-            } else {
-                AllowOrigin::predicate(move |origin, _| {
-                    exact.contains(origin)
-                        || origin
-                            .to_str()
-                            .is_ok_and(|origin| patterns.iter().any(|pattern| pattern.matches(origin)))
-                })
-            }
-        }
-    };
+    let origins = allowed_origins(config);
     let methods = match &config.methods {
         Allowed::Only(methods) if !has_wildcard(methods) => AllowMethods::list(methods.iter().cloned()),
         _ => AllowMethods::mirror_request(),
@@ -112,6 +84,39 @@ fn layer(config: &Cors) -> CorsLayer {
         Some(max_age) => layer.max_age(max_age),
         None => layer,
     }
+}
+
+/// The origins the configuration allows. Browsers refuse a wildcard origin
+/// alongside credentials, so "any" origin mirrors the request then.
+fn allowed_origins(config: &Cors) -> AllowOrigin {
+    let origins = match &config.origins {
+        Allowed::Any if config.credentials => return AllowOrigin::mirror_request(),
+        Allowed::Any => return AllowOrigin::any(),
+        Allowed::Only(origins) => origins,
+    };
+
+    let (wildcards, exact): (Vec<_>, Vec<_>) = origins
+        .iter()
+        .cloned()
+        .partition(|origin| origin.as_bytes().contains(&b'*'));
+    let mut patterns = config.origin_patterns.clone();
+    patterns.extend(
+        wildcards
+            .iter()
+            .filter_map(|origin| origin.to_str().ok())
+            .map(OriginPattern::wildcard),
+    );
+
+    if patterns.is_empty() {
+        return AllowOrigin::list(exact);
+    }
+
+    AllowOrigin::predicate(move |origin, _| {
+        exact.contains(origin)
+            || origin
+                .to_str()
+                .is_ok_and(|origin| patterns.iter().any(|pattern| pattern.matches(origin)))
+    })
 }
 
 /// Whether a list allows anything, by listing `*`.

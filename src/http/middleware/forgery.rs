@@ -1,10 +1,10 @@
 //! Cross-site request forgery protection.
 
-use http::{HeaderValue, Method, header};
+use http::{Method, header};
 use subtle::ConstantTimeEq;
 
 use super::{Middleware, Next};
-use crate::cookie::validate_prefix;
+use crate::cookie::{to_header, validate_prefix};
 use crate::error::{Result, abort_with};
 use crate::http::{Request, Response};
 use crate::session::{Session, session_cookie};
@@ -81,23 +81,16 @@ impl PreventRequestForgery {
     /// field, or else its `X-CSRF-TOKEN` header, or else its `X-XSRF-TOKEN`
     /// header, in that order.
     async fn tokens_match(request: &mut Request, session: &Session) -> Result<bool> {
-        request.load_input().await?;
+        // Leave other bodies unread, so a route that streams one doesn't have it buffered first...
+        if has_input_body(request) {
+            request.load_input().await?;
+        }
 
         let field = request.string("_token").filter(|token| !token.is_empty());
         let header = || request.header("x-csrf-token").filter(|token| !token.is_empty());
         let token = match field.or_else(header) {
             Some(token) => Some(token.to_owned()),
-            // Validate the encrypted cookie's name prefix so only the XSRF-TOKEN cookie's value is accepted...
-            None => match request.header("x-xsrf-token") {
-                Some(encrypted) => {
-                    let encrypter = request.encrypter()?;
-                    encrypter
-                        .decrypt_string(encrypted)
-                        .ok()
-                        .and_then(|value| validate_prefix(XSRF_COOKIE, &value, encrypter).map(str::to_owned))
-                }
-                None => None,
-            },
+            None => xsrf_token(request)?,
         };
 
         Ok(token.is_some_and(|token| bool::from(token.as_bytes().ct_eq(session.token().as_bytes()))))
@@ -134,11 +127,39 @@ impl Middleware for PreventRequestForgery {
                 .http_only(false)
                 .build();
 
-            if let Ok(value) = HeaderValue::try_from(cookie.to_string()) {
+            if let Some(value) = to_header(&cookie) {
                 response.headers_mut().append(header::SET_COOKIE, value);
             }
         }
 
         Ok(response)
     }
+}
+
+/// Whether the body is a form or JSON, the bodies with input that may
+/// hold a `_token` field.
+fn has_input_body(request: &Request) -> bool {
+    let media_type = request.media_type().to_ascii_lowercase();
+
+    matches!(
+        media_type.as_str(),
+        "application/x-www-form-urlencoded" | "multipart/form-data" | "application/json"
+    ) || media_type.ends_with("+json")
+}
+
+/// The token in the `X-XSRF-TOKEN` header, which holds the encrypted
+/// `XSRF-TOKEN` cookie.
+fn xsrf_token(request: &Request) -> Result<Option<String>> {
+    let Some(encrypted) = request.header("x-xsrf-token") else {
+        return Ok(None);
+    };
+
+    // Validate the encrypted cookie's name prefix so only the XSRF-TOKEN cookie's value is accepted...
+    let encrypter = request.encrypter()?;
+    let token = encrypter
+        .decrypt_string(encrypted)
+        .ok()
+        .and_then(|value| validate_prefix(XSRF_COOKIE, &value, encrypter).map(str::to_owned));
+
+    Ok(token)
 }
