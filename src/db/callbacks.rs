@@ -32,6 +32,14 @@ enum Status {
     Aborted,
 }
 
+/// How a transaction finished, deciding which of its frames' callbacks run.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    Committed,
+    RolledBack,
+    Discarded,
+}
+
 struct State {
     status: Status,
     callbacks: Vec<Callback>,
@@ -95,13 +103,14 @@ impl Frame {
         }
     }
 
-    fn finish(&self, commit: bool, root: bool, rollback: bool, level: usize) -> Vec<(usize, Callback)> {
+    fn finish(&self, outcome: Outcome, level: usize) -> Vec<(usize, Callback)> {
         let (commit, callbacks, rollback_callbacks, children) = {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             if matches!(state.status, Status::Aborted | Status::Committed) {
                 return Vec::new();
             }
-            let commit = commit && (root || matches!(state.status, Status::Released));
+            let commit =
+                outcome == Outcome::Committed && (self.parent.is_none() || matches!(state.status, Status::Released));
             state.status = if commit { Status::Committed } else { Status::Aborted };
             (
                 commit,
@@ -113,11 +122,11 @@ impl Frame {
         let mut ready = Vec::new();
         // A still-pending child has not confirmed its commit, even when its parent has...
         for child in children {
-            ready.extend(child.finish(commit, false, rollback, level + 1));
+            ready.extend(child.finish(outcome, level + 1));
         }
         if commit {
             ready.extend(callbacks.into_iter().map(|callback| (level, callback)));
-        } else if rollback {
+        } else if outcome == Outcome::RolledBack {
             ready.extend(rollback_callbacks.into_iter().map(|callback| (level, callback)));
         }
         ready
@@ -150,7 +159,7 @@ impl Callbacks {
             state.status = Status::Released;
             return Ok(());
         }
-        let callbacks = self.frame.finish(true, true, false, 0);
+        let callbacks = self.frame.finish(Outcome::Committed, 0);
         scope(None, async move {
             for (_, callback) in callbacks {
                 callback()
@@ -164,7 +173,7 @@ impl Callbacks {
 
     pub(super) async fn rollback(mut self) -> Result<()> {
         self.finished = true;
-        let mut callbacks = self.frame.finish(false, true, true, 0);
+        let mut callbacks = self.frame.finish(Outcome::RolledBack, 0);
         callbacks.sort_by_key(|(level, _)| std::cmp::Reverse(*level));
         scope(None, async move {
             for (_, callback) in callbacks {
@@ -181,7 +190,7 @@ impl Callbacks {
 impl Drop for Callbacks {
     fn drop(&mut self) {
         if !self.finished {
-            self.frame.finish(false, true, false, 0);
+            self.frame.finish(Outcome::Discarded, 0);
         }
     }
 }
