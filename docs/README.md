@@ -13,7 +13,7 @@ Most examples in these docs assume Laravel Omega's prelude, which imports the ty
 use laravel::prelude::*;
 ```
 
-The prelude brings in `Application`, `Request`, `Redirect`, `Router`, `Json`, `StatusCode`, `Middleware`, `Session`, the service provider and container types, and the `OrAbort` and [`Str`](strings.md) traits, among others. It leaves out `Result` and `Error`, which would shadow the standard library's, so write those as `laravel::Result` and `laravel::Error`.
+The prelude brings in `Application`, `Request`, `Redirect`, `Router`, `Json`, `StatusCode`, `Middleware`, `Session`, the service provider and container types, the `OrAbort` and [`Str`](strings.md) traits, and the `MakesHttpRequests` and `MakesConsoleRequests` traits for [tests](testing.md), among others. It leaves out `Result` and `Error`, which would shadow the standard library's, so write those as `laravel::Result` and `laravel::Error`.
 
 Examples also assume your own application's types, such as `User` and `Users`, and import `serde::{Deserialize, Serialize}` and `serde_json::json` where needed.
 

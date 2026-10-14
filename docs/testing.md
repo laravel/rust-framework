@@ -27,8 +27,7 @@
 Laravel Omega is built with testing in mind. The test client sends requests through your application and gives you a variety of helpful assertions for the responses:
 
 ```rust
-use laravel::testing::MakesHttpRequests;
-use laravel::Application;
+use laravel::prelude::*;
 
 #[laravel::test]
 async fn the_application_returns_a_successful_response(app: Application) {
@@ -38,16 +37,14 @@ async fn the_application_returns_a_successful_response(app: Application) {
 
 The `get` method makes a `GET` request into the application, while `assert_ok` asserts that the returned response has a `200` status code. Requests go through your whole application, including its middleware, routing and error handling, without opening a socket or running a server. For frontend behavior, reach for browser tests as well.
 
-The request methods come from the `MakesHttpRequests` trait, so remember to import it in your tests.
+The request methods come from the `MakesHttpRequests` trait, which the [prelude](README.md#the-prelude) brings in, along with `MakesConsoleRequests` for testing commands. Without the prelude, import them from `laravel::testing`.
 
 <a name="testing-console-commands"></a>
 ## Testing Console Commands
 
-To test your console commands, import `MakesConsoleRequests` and run a command with `command`. Its output is captured, so you can assert on it and on the exit status:
+To test your console commands, run a command with `command`, from the `MakesConsoleRequests` trait. Its output is captured, so you can assert on it and on the exit status:
 
 ```rust
-use laravel::testing::MakesConsoleRequests;
-
 app.command("mail:send 42 --queue=high")
     .await
     .assert_successful()

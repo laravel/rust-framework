@@ -12,6 +12,19 @@
 //!
 //! It leaves out [`Result`](crate::Result) and [`Error`](crate::Error),
 //! which would shadow the standard library's: write them as `laravel::Result`.
+//!
+//! Tests get the test clients' traits too, so requests and commands need no other import:
+//!
+//! ```
+//! use laravel::prelude::*;
+//!
+//! # laravel::testing::__run(async {
+//! let app = Application::configure().with_env(Env::default()).create();
+//!
+//! app.get("/missing").await.assert_not_found();
+//! app.command("list").await.assert_successful();
+//! # });
+//! ```
 
 pub use crate::OrAbort;
 pub use crate::config::{Config, Env};
@@ -27,4 +40,5 @@ pub use crate::inertia::{Inertia, props};
 pub use crate::routing::{Params, Router};
 pub use crate::session::Session;
 pub use crate::str::Str;
+pub use crate::testing::{MakesConsoleRequests, MakesHttpRequests};
 pub use crate::view::{Html, View, data, view};
