@@ -389,11 +389,8 @@ pub fn redirect_destination(destination: &str, params: &[(String, String)]) -> S
     let named: Vec<(String, String)> = params
         .iter()
         .filter(|(name, _)| {
-            path.split('/').any(|segment| {
-                Segment::parse(segment)
-                    .parameter
-                    .is_some_and(|parameter| parameter.trim_start_matches('*').trim_end_matches('?') == name)
-            })
+            path.split('/')
+                .any(|segment| Segment::parse(segment).name() == Some(name.as_str()))
         })
         .cloned()
         .collect();
@@ -477,6 +474,12 @@ impl<'a> Segment<'a> {
         }
 
         Self { text, parameter: None }
+    }
+
+    /// The parameter's name, without a wildcard's `*` or an optional `?`.
+    pub(super) fn name(&self) -> Option<&'a str> {
+        self.parameter
+            .map(|parameter| parameter.trim_start_matches('*').trim_end_matches('?'))
     }
 }
 
@@ -790,8 +793,7 @@ fn validate(routes: &[(Option<Group>, Route)], domain: Option<&Domain>, problems
             let path_names = route
                 .uri
                 .split('/')
-                .filter_map(|segment| Segment::parse(segment).parameter)
-                .map(|name| name.trim_start_matches('*').trim_end_matches('?'))
+                .filter_map(|segment| Segment::parse(segment).name())
                 .collect::<Vec<_>>();
             for name in domain.parameters().filter(|name| path_names.contains(name)) {
                 problems.push(format!(
