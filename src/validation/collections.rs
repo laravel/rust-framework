@@ -18,12 +18,7 @@ impl Rule {
                 || Some(Message::new("array")),
                 |len| (len > *max).then(|| Message::new("max_items").with("max", max.to_string())),
             ),
-            Self::List => (!match field.value {
-                Some(Value::Array(_)) => true,
-                Some(Value::Object(items)) => items.keys().enumerate().all(|(index, key)| *key == index.to_string()),
-                _ => false,
-            })
-            .then(|| Message::new("list")),
+            Self::List => (!is_list(field.value)).then(|| Message::new("list")),
             Self::AllowedKeys(keys) => {
                 let submitted = collection_keys(field.value);
                 let unexpected: Vec<_> = submitted
@@ -87,6 +82,14 @@ impl Rule {
             ),
             _ => None,
         }
+    }
+}
+
+fn is_list(value: Option<&Value>) -> bool {
+    match value {
+        Some(Value::Array(_)) => true,
+        Some(Value::Object(items)) => items.keys().enumerate().all(|(index, key)| *key == index.to_string()),
+        _ => false,
     }
 }
 
