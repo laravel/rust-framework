@@ -20,6 +20,7 @@
     - [Faking Responses](#faking-responses)
     - [Response Sequences](#response-sequences)
     - [Fake Callbacks](#fake-callbacks)
+    - [Faking Streamed Responses](#faking-streamed-responses)
     - [Inspecting Requests](#inspecting-requests)
     - [Stray Requests](#stray-requests)
     - [Fake Lifetime and Isolation](#fake-lifetime-and-isolation)
@@ -500,7 +501,7 @@ To test what happens when a host can't be reached, use `client::failed_connectio
 let http = client::fake().with("api.github.com/*", client::failed_connection());
 ```
 
-Faked requests run through the client's hooks and retries, just as real ones do. They don't wait between retries, though, so retries never slow your tests down. A [streamed](#streaming-responses) fake arrives one line at a time, so code that reads chunks or events sees the same pieces on every run.
+Faked requests run through the client's hooks and retries, just as real ones do. They don't wait between retries, though, so retries never slow your tests down. A [streamed](#streaming-responses) fake arrives one line at a time. See [Faking Streamed Responses](#faking-streamed-responses).
 
 <a name="response-sequences"></a>
 ### Response Sequences
@@ -535,6 +536,44 @@ let http = client::fake().with("api.example.com/*", |request: &Request| {
     if request.has_header("authorization", "Bearer secret") { 200 } else { 401 }
 });
 ```
+
+<a name="faking-streamed-responses"></a>
+### Faking Streamed Responses
+
+When your code calls `stream()`, a faked response's body arrives one line at a time, so code that reads chunks or events sees the same pieces on every run. To fake a stream of server-sent events, give the response a body in the event stream format:
+
+```rust
+let http = client::fake().with(
+    "api.openai.com/*",
+    client::response().header("content-type", "text/event-stream").body(concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"lo!\"}}]}\n\n",
+        "data: [DONE]\n\n",
+    )),
+);
+
+app.get("/chat").await.assert_ok().assert_see("data: Hel").assert_see("data: lo!");
+```
+
+When many tests fake the same API, a small helper keeps the events readable:
+
+```rust
+use serde_json::json;
+
+fn openai_stream(pieces: &[&str]) -> client::FakeResponse {
+    let mut body = String::new();
+    for piece in pieces {
+        body.push_str(&format!("data: {}\n\n", json!({ "choices": [{ "delta": { "content": piece } }] })));
+    }
+    body.push_str("data: [DONE]\n\n");
+
+    client::response().header("content-type", "text/event-stream").body(body)
+}
+
+let http = client::fake().with("api.openai.com/*", openai_stream(&["The ", "answer ", "is 42."]));
+```
+
+A faked error status, sequence or failed connection works just as it does for other requests, before the stream begins. A faked body is always delivered whole, so to test a stream that stalls or breaks part way, point the request at a local server instead.
 
 <a name="inspecting-requests"></a>
 ### Inspecting Requests
