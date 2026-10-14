@@ -26,11 +26,10 @@ Laravel Omega's scheduler lets you define your schedule fluently in your applica
 <a name="defining-schedules"></a>
 ## Defining Schedules
 
-The skeleton defines its schedule in the `schedule` function of `src/console/mod.rs`, which `src/app.rs` registers alongside your commands:
+The skeleton defines its schedule in the `schedule` function of `src/console/mod.rs`, next to its commands, and registers it in `src/app.rs`:
 
 ```rust
 Application::configure()
-    .with_commands(console::commands)
     .with_schedule(console::schedule)
 ```
 
