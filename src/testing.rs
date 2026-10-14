@@ -333,14 +333,15 @@ impl TestRequest {
     /// Send the cookies a previous response set, as a browser would, as
     /// it received them: the cookies it removed, such as with
     /// [`Response::without_cookie`](crate::Response::without_cookie), aren't
-    /// sent.
+    /// sent. After [`follow_redirects`](Self::follow_redirects), they're the
+    /// cookies every response on the way set, the later ones winning.
     pub fn with_cookies_from(mut self, response: &TestResponse) -> Self {
         self.keep_cookies_from(response);
         self
     }
 
     fn keep_cookies_from(&mut self, response: &TestResponse) {
-        for cookie in response.set_cookies() {
+        for cookie in response.cookies_on_the_way() {
             if response.removes(&cookie) {
                 self.cookies.retain(|existing| existing.name != cookie.name());
             } else {
@@ -581,6 +582,7 @@ impl TestRequest {
                 reported.insert(0, handled.error);
             }
             next.reports.splice(0..0, reported);
+            next.earlier_cookies = response.cookies_on_the_way().collect();
             response = next;
         }
 
@@ -651,6 +653,7 @@ impl TestRequest {
             body,
             failed_body,
             asserted_failed_body: AtomicBool::new(false),
+            earlier_cookies: Vec::new(),
             application: self.application.clone(),
         }
     }
@@ -784,6 +787,9 @@ pub struct TestResponse {
     view: Option<RenderedView>,
     /// The session, as the request saved it.
     session: Option<Map<String, Value>>,
+    /// The cookies the responses before this one set, when it was reached
+    /// by following redirects.
+    earlier_cookies: Vec<cookie::Cookie<'static>>,
 }
 
 impl TestResponse {
@@ -823,6 +829,12 @@ impl TestResponse {
             .get_all(header::SET_COOKIE)
             .iter()
             .filter_map(crate::cookie::parse_set_cookie)
+    }
+
+    /// The cookies the responses up to this one set, in order: on the way
+    /// here, when it followed redirects, and then its own.
+    fn cookies_on_the_way(&self) -> impl Iterator<Item = cookie::Cookie<'static>> {
+        self.earlier_cookies.iter().cloned().chain(self.set_cookies())
     }
 
     /// Whether a cookie the response sets removes it from the browser, at the application's time.
@@ -1882,6 +1894,7 @@ mod tests {
             reports: Vec::new(),
             view: None,
             session: None,
+            earlier_cookies: Vec::new(),
         }
     }
 

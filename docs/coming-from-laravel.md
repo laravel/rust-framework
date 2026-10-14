@@ -683,7 +683,7 @@ The [scheduler](scheduling.md) keeps the one-minute `schedule:run` cron entry, r
 | `assertSee` escapes its text, and `assertViewHas` sees shared data | `assert_see` matches the raw text, and `assert_view_has` sees the view's own data |
 | `assertJson` compares values loosely, so `'1'` matches `1` | [`assert_json`](testing.md#testing-json-apis) matches keys and lists the same way, but compares values exactly, as `assert_exact_json` and `assert_similar_json` do, so a string never matches a number |
 | `withCookie` encrypts every cookie, even one `EncryptCookies` excepts | [`cookie`](testing.md#cookies-and-sessions) sends cookies the `web` group's `EncryptCookies` excepts as they are, and every cookie as it is when the group doesn't encrypt them |
-| `followingRedirects` follows every redirect with a `GET` | `follow_redirects` repeats the method and body for a `307` or `308`, and stops at a redirect to another scheme or host |
+| `followingRedirects` follows every redirect with a `GET`, sending only the test's own cookies | `follow_redirects` repeats the method and body for a `307` or `308`, and stops at a redirect to another scheme or host. It sends the cookies each response set, as a browser does, and `with_cookies_from` the final response sends all of them |
 
 <a name="differs-strings"></a>
 ### Strings

@@ -79,6 +79,22 @@ fn app() -> Application {
                         Response::new("set").with_cookie(("theme", "dark"))
                     });
                     route.get("/cookies/theme", theme);
+                    route.post("/cookies/login", || async {
+                        Redirect::to("/cookies/welcome")
+                            .with_cookie(("remember", "1"))
+                            .with_cookie(("theme", "light"))
+                            .with_cookie(("tour", "new"))
+                    });
+                    route.get("/cookies/welcome", || async {
+                        Response::new("welcome")
+                            .with_cookie(("theme", "dark"))
+                            .without_cookie("tour")
+                    });
+                    route.get("/cookies/all", |request: Request| async move {
+                        ["remember", "theme", "tour"]
+                            .map(|name| format!("{name}={}", request.cookie(name).unwrap_or_default()))
+                            .join(" ")
+                    });
                     route.domain("admin.example.com").group(|route| {
                         route.get("/admin", || async { "admin" });
                     });
@@ -442,6 +458,19 @@ async fn cookies_the_application_doesnt_encrypt_are_sent_as_they_are(#[case] con
         .cookie("theme", "dark")
         .await
         .assert_see("dark");
+}
+
+#[tokio::test]
+async fn followed_redirects_send_back_every_cookie_set_on_the_way() {
+    let app = app();
+    let welcome = app.post("/cookies/login").follow_redirects().await;
+
+    welcome.assert_see("welcome").assert_cookie("theme", "dark");
+    assert!(welcome.cookie("remember").is_none());
+    app.get("/cookies/all")
+        .with_cookies_from(&welcome)
+        .await
+        .assert_see("remember=1 theme=dark tour=");
 }
 
 #[rstest]

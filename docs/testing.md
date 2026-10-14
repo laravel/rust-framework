@@ -224,7 +224,7 @@ app.post("/posts")
     .assert_see("Post created!");
 ```
 
-Each redirect is followed with a `GET`, sending the cookies the responses set, so the session and its flashed data carry on. A `307` or `308` repeats the request's method and body instead. A redirect to another scheme or host, such as a payment provider, isn't followed, so you can check it with `assert_redirect_to`. More than ten redirects fail the test as a likely redirect loop.
+Each redirect is followed with a `GET`, sending the cookies the responses set, so the session and its flashed data carry on. Passing the final response to `with_cookies_from` sends every cookie set along the way, as a browser would: a cookie the form's response set is sent too, unless a later response replaced or removed it. The final response's own `cookie` and `assert_cookie` see only the cookies it set itself. A `307` or `308` repeats the request's method and body instead. A redirect to another scheme or host, such as a payment provider, isn't followed, so you can check it with `assert_redirect_to`. More than ten redirects fail the test as a likely redirect loop.
 
 <a name="testing-json-apis"></a>
 ## Testing JSON APIs
