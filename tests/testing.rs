@@ -475,6 +475,29 @@ async fn response_cookies_are_sent_back_as_the_application_gave_them() {
 }
 
 #[tokio::test]
+async fn cookies_are_sent_encrypted_for_global_cookie_encryption() {
+    let app = Application::configure()
+        .with_env(Env::from_iter([("APP_ENV", "testing")]))
+        .with_config(|config, _| {
+            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
+        })
+        .with_routing(|routing, _| {
+            routing.routes(|route| {
+                route.get("/cookies/theme", theme);
+            });
+        })
+        .with_middleware(|middleware, _| {
+            middleware.remove::<EncryptCookies>().append(EncryptCookies::default());
+        })
+        .create();
+
+    app.get("/cookies/theme")
+        .cookie("theme", "dark")
+        .await
+        .assert_see("dark");
+}
+
+#[tokio::test]
 async fn followed_redirects_send_back_every_cookie_set_on_the_way() {
     let app = app();
     let welcome = app.post("/cookies/login").follow_redirects().await;

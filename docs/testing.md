@@ -181,7 +181,7 @@ To send a cookie of your own, use `cookie`. It's encrypted just as your applicat
 app.get("/").cookie("theme", "dark").await.assert_see("dark");
 ```
 
-Cookies [excluded from encryption](cookies.md#excluding-cookies-from-encryption) are sent as they are, as are all cookies if the `web` group doesn't encrypt them. Routes without the `web` group, such as API routes, don't decrypt cookies, so send theirs with `unencrypted_cookie`, which sends a cookie without encrypting it:
+Cookies [excluded from encryption](cookies.md#excluding-cookies-from-encryption) are sent as they are, as are all cookies if neither the `web` group nor the global middleware has `EncryptCookies`. Routes that don't decrypt cookies, such as API routes by default, read them as they're sent, so send theirs with `unencrypted_cookie`, which sends a cookie without encrypting it:
 
 ```rust
 app.get("/api/theme").unencrypted_cookie("theme", "dark").await.assert_see("dark");

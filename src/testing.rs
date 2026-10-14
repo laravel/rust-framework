@@ -295,9 +295,10 @@ impl TestRequest {
     /// # }
     /// ```
     ///
-    /// Cookies excepted from the `web` group's
-    /// [`EncryptCookies`](crate::cookie::EncryptCookies) are sent as they
-    /// are, as is every cookie when the group doesn't encrypt them. Routes
+    /// Cookies excepted from the application's
+    /// [`EncryptCookies`](crate::cookie::EncryptCookies), in the global
+    /// middleware or else the `web` group, are sent as they are, as is every
+    /// cookie when neither encrypts them. Routes
     /// that don't decrypt cookies, such as API routes, read them as they're
     /// sent: give those an [`unencrypted_cookie`](Self::unencrypted_cookie).
     ///
@@ -675,7 +676,7 @@ impl TestRequest {
     /// A cookie's value as the browser sends it: encrypted, if the
     /// application encrypts it.
     fn sent_value(&self, cookie: &RequestCookie) -> String {
-        let Some(encryption) = self.application.web_cookies().filter(|_| cookie.encrypt) else {
+        let Some(encryption) = self.application.cookie_encryption().filter(|_| cookie.encrypt) else {
             return cookie.value.clone();
         };
 
