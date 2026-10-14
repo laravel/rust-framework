@@ -590,10 +590,7 @@ impl Services {
             None => String::new(),
         };
 
-        boot_error(format!(
-            "There's no `{name}` service{needed_by}: register it with `app.singleton(..)` or `app.instance(..)` \
-             (use `app.singleton_as(..)` or `app.instance_as(..)` for trait objects)"
-        ))
+        unregistered(name, &needed_by)
     }
 
     fn name(&self, type_id: TypeId) -> &'static str {
@@ -876,7 +873,7 @@ where
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self> {
         let Some(services) = parts.extensions.get::<Services>() else {
-            return Err(boot_error(missing::<T>()));
+            return Err(unregistered(type_name::<T>(), ""));
         };
 
         services.resolve().await.map(Inject)
@@ -918,10 +915,9 @@ pub(crate) fn built<T: ?Sized + Send + Sync + 'static>(helper: &str) -> Inject<T
 }
 
 /// Why a service can't be found, and how to register it.
-pub(crate) fn missing<T: ?Sized>() -> String {
-    format!(
-        "There's no `{}` service: register it with `app.singleton(..)` or `app.instance(..)` \
-         (use `app.singleton_as(..)` or `app.instance_as(..)` for trait objects)",
-        type_name::<T>()
-    )
+fn unregistered(name: &str, needed_by: &str) -> Error {
+    boot_error(format!(
+        "There's no `{name}` service{needed_by}: register it with `app.singleton(..)` or `app.instance(..)` \
+         (use `app.singleton_as(..)` or `app.instance_as(..)` for trait objects)"
+    ))
 }
