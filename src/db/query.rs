@@ -33,7 +33,7 @@ enum Session<'c, DB: Backend> {
 impl<DB: Backend> Session<'_, DB> {
     fn finish<T>(&self, result: sqlx::Result<T>, info: &QueryInfo) -> Result<T> {
         result.map_err(|error| {
-            let error = crate::Error::from(anyhow::Error::new(error).context(info.clone()));
+            let error = info.error(error);
             if let Self::Transaction(_, invalidated, failed) = self {
                 invalidated.record::<DB>(&error);
                 if DB::aborts_transaction_scope(&error) {
@@ -515,7 +515,7 @@ where
         let mut query = self.query;
         let arguments = query
             .take_arguments()
-            .map_err(|error| crate::Error::from(anyhow::Error::new(sqlx::Error::Encode(error)).context(info.clone())))?
+            .map_err(|error| info.error(sqlx::Error::Encode(error)))?
             .unwrap_or_default();
         let sql = query.sql();
         let reconnect = match &self.source {
@@ -605,7 +605,7 @@ where
             entry.before_query(&info)?;
             let mut query = self.query;
             let arguments = query.take_arguments()
-                .map_err(|error| crate::Error::from(anyhow::Error::new(sqlx::Error::Encode(error)).context(info.clone())))?
+                .map_err(|error| info.error(sqlx::Error::Encode(error)))?
                 .unwrap_or_default();
             let query = sqlx::query_with(query.sql(), arguments);
             let (mut session, _) = self.source.acquire(true, self.force_write).await?;
