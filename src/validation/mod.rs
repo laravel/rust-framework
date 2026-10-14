@@ -675,12 +675,7 @@ async fn validate_rules(
 ) -> crate::Result<bool> {
     let bail = rules.iter().any(|rule| matches!(rule, Rule::Bail));
     for rule in rules {
-        let implicit = rule.implicit();
-        if !implicit
-            && field
-                .value
-                .is_none_or(|value| (nullable && value.is_null()) || value.as_str().is_some_and(blank))
-        {
+        if !rule.implicit() && skips_ordinary_rules(field.value, nullable) {
             continue;
         }
         match rule.validate(field).await {
@@ -696,6 +691,10 @@ async fn validate_rules(
         }
     }
     Ok(true)
+}
+
+fn skips_ordinary_rules(value: Option<&Value>, nullable: bool) -> bool {
+    value.is_none_or(|value| (nullable && value.is_null()) || value.as_str().is_some_and(blank))
 }
 
 fn add_error(errors: &mut InvalidInput, path: &str, message: String) {
