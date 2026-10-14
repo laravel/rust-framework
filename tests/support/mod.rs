@@ -106,3 +106,13 @@ impl Invalid for laravel::validation::ValidationError {
         }
     }
 }
+
+/// A cookie's value as the browser receives it: encrypted, unless the
+/// cookie is excepted.
+pub fn received_cookie(response: &laravel::testing::TestResponse, name: &str) -> Option<String> {
+    response
+        .cookies()
+        .into_iter()
+        .find(|(cookie, _)| cookie == name)
+        .map(|(_, value)| value)
+}

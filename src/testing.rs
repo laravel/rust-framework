@@ -809,19 +809,30 @@ impl TestResponse {
     }
 
     /// The cookies the response sets, with their values as the browser
-    /// receives them (encrypted, by default), percent-decoded.
+    /// receives them (encrypted, by default), percent-decoded. To read one
+    /// as the application gave it, use [`cookie`](Self::cookie).
     pub fn cookies(&self) -> Vec<(String, String)> {
         self.set_cookies()
             .map(|cookie| (cookie.name().to_owned(), cookie.value().to_owned()))
             .collect()
     }
 
-    /// The value of a cookie the response sets.
+    /// The value the application gave a cookie the response sets:
+    /// decrypted, if it's encrypted, so it can be sent back with
+    /// [`TestRequest::cookie`].
+    ///
+    /// ```no_run
+    /// # use laravel::testing::MakesHttpRequests;
+    /// # async fn test(app: laravel::Application) {
+    /// let theme = app.post("/theme").await.cookie("theme").unwrap();
+    ///
+    /// app.get("/").cookie("theme", &theme).await.assert_see(&theme);
+    /// # }
+    /// ```
     pub fn cookie(&self, name: &str) -> Option<String> {
-        self.cookies()
-            .into_iter()
-            .find(|(cookie, _)| cookie == name)
-            .map(|(_, value)| value)
+        self.set_cookies()
+            .find(|cookie| cookie.name() == name)
+            .map(|cookie| self.plaintext(&cookie))
     }
 
     fn set_cookies(&self) -> impl Iterator<Item = cookie::Cookie<'static>> {

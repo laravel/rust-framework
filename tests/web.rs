@@ -1,6 +1,8 @@
 //! The `web` group's middleware: encrypted cookies, sessions, forgery
 //! protection, and the global input and proxy middleware.
 
+use crate::support::received_cookie;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -624,7 +626,8 @@ async fn session_assertions_need_a_session() {
 async fn the_browser_only_sees_encrypted_cookies() {
     let response = app(Driver::Memory).get("/cookie").await;
 
-    assert_ne!(response.cookie("theme").unwrap(), "dark");
+    assert_ne!(received_cookie(&response, "theme").unwrap(), "dark");
+    assert_eq!(response.cookie("theme").as_deref(), Some("dark"));
 }
 
 #[tokio::test]
@@ -632,10 +635,7 @@ async fn encrypted_cookies_are_decrypted() {
     let app = app(Driver::Memory);
     let theme = app.get("/cookie").await.cookie("theme").unwrap();
 
-    app.get("/theme")
-        .unencrypted_cookie("theme", &theme)
-        .await
-        .assert_see("dark");
+    app.get("/theme").cookie("theme", &theme).await.assert_see("dark");
 }
 
 #[tokio::test]
@@ -650,7 +650,7 @@ async fn unencrypted_cookies_are_dropped() {
 #[tokio::test]
 async fn values_encrypted_for_another_cookie_are_dropped() {
     let app = app(Driver::Memory);
-    let session = app.get("/cookie").await.cookie("laravel_session").unwrap();
+    let session = received_cookie(&app.get("/cookie").await, "laravel_session").unwrap();
 
     app.get("/theme")
         .unencrypted_cookie("theme", &session)
@@ -661,7 +661,7 @@ async fn values_encrypted_for_another_cookie_are_dropped() {
 #[tokio::test]
 async fn response_cookies_are_sent_encrypted() {
     let app = app(Driver::Memory);
-    let theme = app.get("/response-cookie").await.cookie("theme").unwrap();
+    let theme = received_cookie(&app.get("/response-cookie").await, "theme").unwrap();
 
     assert_ne!(theme, "dark");
     app.get("/theme")
@@ -763,7 +763,7 @@ async fn inner_middleware_cookies_follow_encryption_policy(#[case] excepted: boo
         })
         .create();
     let response = app.get("/response-cookie").await;
-    let theme = response.cookie("theme").unwrap();
+    let theme = received_cookie(&response, "theme").unwrap();
 
     if excepted {
         assert_eq!(theme, "light");
@@ -829,7 +829,7 @@ async fn cross_site_writes_without_the_csrf_token_are_rejected() {
 async fn cross_site_writes_with_the_xsrf_token_are_allowed() {
     let app = app(Driver::Memory);
     let page = app.get("/show").await;
-    let xsrf = page.cookie("XSRF-TOKEN").unwrap();
+    let xsrf = received_cookie(&page, "XSRF-TOKEN").unwrap();
 
     cross_site(&app)
         .with_cookies_from(&page)
@@ -892,7 +892,7 @@ async fn raw_bodies_are_left_for_the_route_to_read() {
 async fn the_xsrf_header_only_accepts_the_xsrf_cookie() {
     let app = app(Driver::Memory);
     let page = app.get("/show").await;
-    let session = page.cookie("laravel_session").unwrap();
+    let session = received_cookie(&page, "laravel_session").unwrap();
 
     cross_site(&app)
         .with_cookies_from(&page)

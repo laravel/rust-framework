@@ -195,7 +195,15 @@ app.post("/theme").await.assert_cookie("theme", "dark");
 app.post("/tour/dismiss").await.assert_cookie_expired("tour");
 ```
 
-The response's `cookie` method, on the other hand, returns a cookie's value as the browser receives it. That means it's encrypted, unless the cookie is [excluded from encryption](cookies.md#excluding-cookies-from-encryption).
+The response's `cookie` method returns a cookie's value the same way, decrypted, so you can send it back with the request's `cookie`:
+
+```rust
+let theme = app.post("/theme").await.cookie("theme").unwrap();
+
+app.get("/").cookie("theme", &theme).await.assert_see("dark");
+```
+
+The response's `cookies` method, on the other hand, returns every cookie with its value as the browser receives it. That means it's encrypted, unless the cookie is [excluded from encryption](cookies.md#excluding-cookies-from-encryption). Send such a value back with `unencrypted_cookie`.
 
 To start a request with some session data, use `with_session`. To check what the request left in the session, including flashed data such as a status message, use `assert_session_has` and `assert_session_missing`:
 
@@ -224,7 +232,9 @@ app.post("/posts")
     .assert_see("Post created!");
 ```
 
-Each redirect is followed with a `GET`, sending the cookies the responses set, so the session and its flashed data carry on. Passing the final response to `with_cookies_from` sends every cookie set along the way, as a browser would: a cookie the form's response set is sent too, unless a later response replaced or removed it. The final response's own `cookie` and `assert_cookie` see only the cookies it set itself. A `307` or `308` repeats the request's method and body instead. A redirect to another scheme or host, such as a payment provider, isn't followed, so you can check it with `assert_redirect_to`. More than ten redirects fail the test as a likely redirect loop.
+Each redirect is followed with a `GET`, sending the cookies the responses set, so the session and its flashed data carry on. A `307` or `308` repeats the request's method and body instead. A redirect to another scheme or host, such as a payment provider, isn't followed, so you can check it with `assert_redirect_to`. More than ten redirects fail the test as a likely redirect loop.
+
+Passing the final response to `with_cookies_from` sends every cookie set along the way, as a browser would: a cookie the form's response set is sent too, unless a later response replaced or removed it. The final response's own `cookie`, `cookies` and `assert_cookie` see only the cookies it set itself.
 
 <a name="testing-json-apis"></a>
 ## Testing JSON APIs
