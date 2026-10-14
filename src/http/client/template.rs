@@ -46,7 +46,7 @@ pub(super) fn expand(url: &str, parameters: &[(String, String)]) -> Result<Strin
         if reserved {
             expanded.extend(utf8_percent_encode(value, RESERVED));
         } else {
-            // Parsing the URL would resolve these as `.` and `..` path segments, even encoded...
+            // Parsing resolves `.` and `..` path segments, even encoded, and an empty one changes the path...
             if value == "." || value == ".." || value.is_empty() {
                 return Err(format!("The URL parameter `{name}` can't be `{value}`"));
             }

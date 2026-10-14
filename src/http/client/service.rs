@@ -35,7 +35,7 @@ type AfterResponse = Arc<dyn Fn(&Response) + Send + Sync>;
 /// | [`user_agent`](Self::user_agent) | `Laravel-Omega/` and the framework's version |
 ///
 /// The framework registers one with these defaults. Register your own, as an instance, to change
-/// them; [`fake`](super::fake) reaches it without waiting for a build:
+/// them; requests reach it without waiting for a build, so they work in other services' factories:
 ///
 /// ```
 /// use laravel::Application;
@@ -116,7 +116,8 @@ impl Client {
     }
 
     /// See every response, including each retried attempt's and faked ones, such as to
-    /// record metrics.
+    /// record metrics. A [streamed](PendingRequest::stream) response from the network is seen
+    /// as it begins, without its body.
     #[must_use]
     pub fn after_response(mut self, hook: impl Fn(&Response) + Send + Sync + 'static) -> Self {
         self.after_response.push(Arc::new(hook));

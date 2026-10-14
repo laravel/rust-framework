@@ -233,7 +233,8 @@ impl PendingRequest {
     /// Fill the URL's `{name}` placeholders: pairs, a struct or a map, as for
     /// [`query`](Self::query). Each value is encoded as one path segment, so a value such as
     /// `../admin` can't change the path; `{+name}` inserts a value as it is, such as a whole
-    /// base URL. A placeholder without a value fails the request with [`Error::Invalid`].
+    /// base URL. A placeholder without a value, or a segment value that's empty, `.` or `..`,
+    /// fails the request with [`Error::Invalid`].
     ///
     /// ```no_run
     /// # async fn example(owner: &str, repo: &str) -> laravel::Result<()> {
@@ -251,10 +252,13 @@ impl PendingRequest {
     }
 
     /// Send a JSON body.
-    pub fn json(self, body: impl Serialize) -> Self {
+    pub fn json(mut self, body: impl Serialize) -> Self {
         match serde_json::to_vec(&body) {
             Ok(json) => self.body(json, "application/json"),
-            Err(error) => self.invalid(format!("the JSON body can't be serialized: {error}")),
+            Err(error) => {
+                self.invalidate(format!("the JSON body can't be serialized: {error}"));
+                self
+            }
         }
     }
 
@@ -427,11 +431,6 @@ impl PendingRequest {
         let caller = Location::caller();
 
         async move { Client::current("laravel::http::client", caller).stream(self).await }
-    }
-
-    fn invalid(mut self, reason: String) -> Self {
-        self.invalidate(reason);
-        self
     }
 
     fn invalidate(&mut self, reason: String) {

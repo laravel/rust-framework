@@ -168,7 +168,7 @@ Attachment::from_data(png, "taylor.png")
 Attachment::from_path("storage/app/reports/q3.pdf")
 ```
 
-To forward a file your application just received, attach it as it is. It's streamed from where it was uploaded to, with its original name:
+To forward a file your application just received, attach it as it is. It's streamed from where it was uploaded to, with its original name. Send it while handling the request it came with, rather than in background work, since uploads are [deleted](requests.md#keeping-uploaded-files) once that request is done:
 
 ```rust
 let photo = request.file("photo").or_abort(422)?;
@@ -265,7 +265,7 @@ client::get("{+endpoint}/docs/{version}")
     .await?;
 ```
 
-A placeholder with no value, or a segment value of `.` or `..`, fails the request with an `Error::Invalid` naming it.
+A placeholder with no value, or a segment value that's empty, `.` or `..`, fails the request with an `Error::Invalid` naming it.
 
 <a name="timeouts"></a>
 ### Timeouts
@@ -464,7 +464,7 @@ Application::configure()
     })
 ```
 
-`before_sending` hooks may change every request before it's sent, and run in the order you added them. `after_response` hooks see every response, including each retried attempt's and faked ones.
+`before_sending` hooks may change every request before it's sent, and run in the order you added them. `after_response` hooks see every response, including each retried attempt's and faked ones. They see a [streamed](#streaming-responses) response from the network as it begins, without its body.
 
 > [!NOTE]
 > Register the client with `instance`, not `singleton`. Requests reach it right away, without waiting for a factory, so they work in other services' factories too.
