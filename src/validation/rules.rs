@@ -1046,30 +1046,6 @@ impl ValidationRule for Rule {
     }
 }
 
-pub(super) fn display_value(value: &Value) -> String {
-    match value {
-        Value::Null => "empty".to_owned(),
-        Value::Array(_) | Value::Object(_) => "array".to_owned(),
-        Value::String(value) => value.clone(),
-        _ => value.to_string(),
-    }
-}
-
-// Parse only the expected scalar type using form conversions; failed decoding never supplies a recovery value...
-pub(super) fn condition_matches(actual: &Value, expected: &Value) -> bool {
-    match expected {
-        Value::Bool(expected) => crate::http::typed::deserialize::<bool>(actual, &[]).ok() == Some(*expected),
-        Value::Number(expected) if expected.is_i64() => {
-            crate::http::typed::deserialize::<i64>(actual, &[]).ok() == expected.as_i64()
-        }
-        Value::Number(expected) if expected.is_u64() => {
-            crate::http::typed::deserialize::<u64>(actual, &[]).ok() == expected.as_u64()
-        }
-        Value::Number(expected) => crate::http::typed::deserialize::<f64>(actual, &[]).ok() == expected.as_f64(),
-        _ => actual == expected,
-    }
-}
-
 /// An opaque custom rule, created by [`Rule::custom`].
 ///
 /// Use the constructor with a [`ValidationRule`] implementation; it stores

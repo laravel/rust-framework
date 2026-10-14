@@ -713,16 +713,6 @@ fn blank(value: &str) -> bool {
     value.trim_matches([' ', '\t', '\n', '\r', '\0', '\u{b}']).is_empty()
 }
 
-fn filled(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::String(value)) => !blank(value),
-        Some(Value::Array(value)) => !value.is_empty(),
-        Some(Value::Object(value)) => !value.is_empty(),
-        Some(_) => true,
-    }
-}
-
 /// Request input decoded and validated before the handler runs.
 ///
 /// Take this as the handler's last argument because it reads the body.
