@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use laravel::Application;
 use laravel::cache::events::CacheHit;
-use laravel::cache::{self, CacheManager, MemoryStore, Store};
+use laravel::cache::{self, MemoryStore, Store};
 use laravel::config::Env;
 use laravel::config::cache::{CustomStore, StoreConfig};
 use laravel::container::Registrar;
@@ -321,11 +321,6 @@ async fn memoized_reads_reach_the_store_once_per_scope() -> laravel::Result<()> 
 
     app.scope(async { cache::memo()?.get::<String>("user").await }).await?;
     assert_eq!(stub.reads().len(), 3, "another scope reads the store again");
-
-    let outside = app.resolve::<CacheManager>().await.default_store()?.memo();
-    outside.get::<String>("user").await?;
-    outside.get::<String>("user").await?;
-    assert_eq!(stub.reads().len(), 5, "outside the application, nothing is remembered");
     Ok(())
 }
 

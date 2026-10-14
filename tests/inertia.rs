@@ -16,8 +16,8 @@ impl inertia::Middleware for HandleInertiaRequests {
         Some("1".to_owned())
     }
 
-    fn share(&self, request: &Request) -> Props {
-        props! { "appName" => laravel::config().app.name.clone(), "path" => request.path().to_owned() }
+    async fn share(&self, request: &Request) -> laravel::Result<Props> {
+        Ok(props! { "appName" => laravel::config().app.name.clone(), "path" => request.path().to_owned() })
     }
 
     fn error_page(&self) -> Option<&str> {
@@ -78,6 +78,19 @@ fn app() -> Application {
                 route.get("/stats/declined", |inertia: Inertia| async move {
                     inertia.render("Stats", props! { "stats" => inertia::try_lazy(charge) })
                 });
+                route.get("/helpers/render", || async {
+                    inertia::render("Home", props! { "greeting" => "Hi" })
+                });
+                route.post("/helpers/flash", || async {
+                    inertia::flash("toast", "Saved with a helper!")?;
+                    Ok::<_, laravel::Error>(laravel::Redirect::back())
+                });
+                route.get("/helpers/location", || async {
+                    inertia::location("https://example.com/pay")
+                });
+            });
+            routing.api(|route: &mut Router| {
+                route.get("/helpers/render", || async { inertia::render("Home", Props::new()) });
             });
         })
         .with_middleware(|middleware, _| {
@@ -347,4 +360,142 @@ async fn inertia_pages_keep_response_cookies_when_the_placeholder_is_finished() 
             .to_str()
             .is_ok_and(|value| value.starts_with("tour=") && value.contains("Max-Age=0"))
     }));
+}
+
+/// Shares asynchronously, fails on some paths, and shares a session value both eagerly and lazily.
+struct FallibleSharing;
+
+impl inertia::Middleware for FallibleSharing {
+    fn version(&self) -> Option<String> {
+        Some("1".to_owned())
+    }
+
+    async fn share(&self, request: &Request) -> laravel::Result<Props> {
+        tokio::task::yield_now().await;
+        match request.path() {
+            "/share/forbidden" => return Err(laravel::abort_with(403, "Banned.")),
+            "/share/declined" => Err(CardDeclined { code: "expired_card" })?,
+            _ => {}
+        }
+        let session = request.session()?.clone();
+
+        Ok(props! {
+            "eagerCount" => session.get::<Vec<String>>("cart").unwrap_or_default().len(),
+            "lazyCount" => inertia::lazy(move || async move {
+                session.get::<Vec<String>>("cart").unwrap_or_default().len()
+            }),
+        })
+    }
+
+    fn error_page(&self) -> Option<&str> {
+        Some("Error")
+    }
+}
+
+fn sharing_app() -> Application {
+    Application::configure()
+        .with_env(Env::default())
+        .with_config(|config, _| {
+            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
+            config.session.driver = Driver::Memory;
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route: &mut Router| {
+                route.get("/cart", |inertia: Inertia, request: Request| async move {
+                    request.session()?.put("cart", ["Tea"]);
+                    Ok::<_, laravel::Error>(inertia.render("Cart", Props::new()))
+                });
+                route.get("/share/{reason}", home);
+            });
+        })
+        .with_middleware(|middleware, _| {
+            middleware.web(|web| {
+                web.append(inertia::middleware(FallibleSharing));
+            });
+        })
+        .create()
+}
+
+#[tokio::test]
+async fn lazy_shared_props_see_what_the_handler_stored() {
+    sharing_app()
+        .get("/cart")
+        .header("x-inertia", "true")
+        .header("x-inertia-version", "1")
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("eagerCount", 0)
+        .equals("lazyCount", 1);
+}
+
+#[tokio::test]
+async fn failing_to_share_fails_the_request_with_the_plain_error_page() {
+    // The error page would share the same props, so the plain page renders instead...
+    sharing_app()
+        .get("/share/forbidden")
+        .header("x-inertia", "true")
+        .header("x-inertia-version", "1")
+        .await
+        .assert_status(403)
+        .assert_header_missing("x-inertia")
+        .assert_see("Banned.")
+        .assert_nothing_reported();
+
+    sharing_app()
+        .get("/share/declined")
+        .header("x-inertia", "true")
+        .header("x-inertia-version", "1")
+        .await
+        .assert_server_error()
+        .assert_header_missing("x-inertia")
+        .assert_reported::<CardDeclined>();
+}
+
+#[tokio::test]
+async fn helpers_render_flash_and_redirect_through_the_requests_inertia() {
+    let app = app();
+
+    app.get("/helpers/render")
+        .header("x-inertia", "true")
+        .header("x-inertia-version", "1")
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Home")
+        .equals("greeting", "Hi")
+        .equals("appName", "Test");
+
+    let flashed = app
+        .post("/helpers/flash")
+        .header("x-inertia", "true")
+        .header("referer", "/")
+        .await;
+    flashed.assert_redirect_to("/");
+    app.get("/")
+        .header("x-inertia", "true")
+        .header("x-inertia-version", "1")
+        .with_cookies_from(&flashed)
+        .await
+        .assert_inertia()
+        .flash("toast", "Saved with a helper!");
+
+    app.get("/helpers/location")
+        .header("x-inertia", "true")
+        .header("x-inertia-version", "1")
+        .await
+        .assert_status(409)
+        .assert_header("x-inertia-location", "https://example.com/pay");
+}
+
+#[tokio::test]
+async fn helpers_fail_on_routes_without_inertia() {
+    let response = app().get("/api/helpers/render").await;
+
+    response.assert_server_error();
+    let error = response.error().expect("the request failed").to_string();
+    assert!(
+        error.contains("`laravel::inertia::render()` needs Inertia's middleware"),
+        "{error}"
+    );
 }

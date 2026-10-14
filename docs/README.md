@@ -58,6 +58,7 @@ Examples also assume your own application's types, such as `User` and `Users`, a
 - [Cache](cache.md)
 - [Concurrency and Tasks](tasks.md)
 - [Events](events.md)
+- [Processes](processes.md)
 - [Console](console.md)
 - [Task Scheduling](scheduling.md)
 - [Dates and Time](time.md)
@@ -75,4 +76,4 @@ Examples also assume your own application's types, such as `User` and `Users`, a
 <a name="whats-next"></a>
 ## What's Next
 
-Laravel Omega is young, and some of what you'd expect from PHP Laravel isn't here yet: resource routes, route model binding, route parameter constraints, rate limiting, a database query builder and ORM, a database session driver, queues, a `schedule:interrupt` command and maintenance mode. For now, the [database](database.md) gives you named connections and raw SQL through SQLx. [Validation](validation.md) covers the common rules, but the full rule catalog, database rules and translations are still to come.
+Laravel Omega is young, and some of what you'd expect from PHP Laravel isn't here yet: resource routes, route model binding, route parameter constraints, rate limiting, a database query builder and ORM, queues, a `schedule:interrupt` command and maintenance mode. For now, the [database](database.md) gives you named connections and raw SQL through SQLx. [Validation](validation.md) covers the common rules, but the full rule catalog, database rules and translations are still to come.

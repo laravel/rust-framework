@@ -57,6 +57,7 @@ impl Drivers {
         let config = app.config();
         let name = match &config.session.driver {
             Driver::File => "file",
+            Driver::Database => "database",
             Driver::Cookie => "cookie",
             Driver::Memory => "memory",
             Driver::Custom(name) => name,
@@ -71,6 +72,7 @@ impl Drivers {
             Driver::File => Backend::Store(Box::new(FileStore::new(
                 config.app.base_path.join(&config.session.files),
             ))),
+            Driver::Database => return register_database(app),
             Driver::Memory => Backend::Store(Box::new(MemoryStore::default())),
             Driver::Cookie => Backend::Cookie,
             Driver::Custom(name) if name == "array" => {
@@ -85,4 +87,25 @@ impl Drivers {
 
         Ok(())
     }
+}
+
+#[cfg(any(
+    feature = "database-sqlite",
+    feature = "database-postgres",
+    feature = "database-mysql"
+))]
+fn register_database(app: &mut Registrar) -> Result<()> {
+    super::database::register(app)
+}
+
+#[cfg(not(any(
+    feature = "database-sqlite",
+    feature = "database-postgres",
+    feature = "database-mysql"
+)))]
+fn register_database(_app: &mut Registrar) -> Result<()> {
+    Err(anyhow::anyhow!(
+        "The database session driver needs a database driver feature: `database-sqlite`, `database-postgres` or `database-mysql`"
+    )
+    .into())
 }

@@ -16,8 +16,15 @@
 //! ```
 //!
 //! Data is kept by the configured [driver](crate::config::session::Driver):
-//! in files, in the encrypted session cookie itself, or in memory.
+//! in the encrypted session cookie itself, in files, in a database table, or
+//! in memory.
 
+#[cfg(any(
+    feature = "database-sqlite",
+    feature = "database-postgres",
+    feature = "database-mysql"
+))]
+mod database;
 mod drivers;
 mod middleware;
 mod store;
@@ -32,7 +39,7 @@ use serde_json::{Map, Value};
 
 pub use self::drivers::Drivers;
 pub use self::middleware::StartSession;
-pub use self::store::{FileStore, MemoryStore, SessionStore};
+pub use self::store::{FileStore, Identity, MemoryStore, SessionStore};
 use crate::config::Config;
 use crate::error::{Error, Result};
 

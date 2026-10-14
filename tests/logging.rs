@@ -20,11 +20,11 @@ use support::TempDir;
 
 /// Log lines, written to memory.
 #[derive(Clone, Default)]
-struct Lines(Arc<Mutex<Vec<u8>>>);
+pub(crate) struct Lines(Arc<Mutex<Vec<u8>>>);
 
 impl Lines {
     /// Capture this thread's log lines, as JSON, until the guard drops.
-    fn capture() -> (Self, tracing::subscriber::DefaultGuard) {
+    pub(crate) fn capture() -> (Self, tracing::subscriber::DefaultGuard) {
         // With one live thread-local subscriber, tracing decides whether a log line is enabled from
         // whichever thread reaches it first: a test thread without one caches the kernel's request
         // line as disabled. A second subscriber kept registered for the whole run prevents that...
@@ -55,7 +55,7 @@ impl Lines {
     }
 
     /// The line whose message starts with the given text.
-    fn find(&self, message: &str) -> Value {
+    pub(crate) fn find(&self, message: &str) -> Value {
         self.json()
             .into_iter()
             .find(|line| {

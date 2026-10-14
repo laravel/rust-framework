@@ -406,3 +406,26 @@ mod bodies {
             }));
     }
 }
+
+/// A helper that reads the request across an await, as one loading the signed-in user would.
+async fn greeting(request: &Request) -> String {
+    tokio::task::yield_now().await;
+
+    format!("Hello, {}", request.string("name").unwrap_or_default())
+}
+
+#[tokio::test]
+async fn handlers_can_await_helpers_that_borrow_the_request() {
+    use laravel::testing::MakesHttpRequests;
+
+    let app = laravel::Application::configure()
+        .with_env(laravel::config::Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route| {
+                route.get("/greet", |request: Request| async move { greeting(&request).await });
+            });
+        })
+        .create();
+
+    app.get("/api/greet?name=Taylor").await.assert_see("Hello, Taylor");
+}

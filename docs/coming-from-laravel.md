@@ -69,10 +69,10 @@ public function show(int $id)
 ```
 
 ```rust
-pub async fn show(inertia: Inertia, users: Inject<Users>, Params(id): Params<u64>) -> laravel::Result<Response> {
+pub async fn show(users: Inject<Users>, Params(id): Params<u64>) -> laravel::Result<Response> {
     let user = users.find(id).await?.or_abort(404)?;   // returns early, and Laravel renders a 404
 
-    Ok(inertia.render("Users/Show", props! { "user" => user }))
+    inertia::render("Users/Show", props! { "user" => user })
 }
 ```
 
@@ -286,6 +286,8 @@ See [HTTP Tests](testing.md).
 | `$this->info('Sent.')` | `console.info("Sent.")?` |
 | `$this->secret('Password?')` | `console.password("Password?").await?` |
 | `$this->anticipate('Language?', [...])` | `console.ask("Language?").autocomplete([...]).await?` |
+| `Process::run('ls -la')` | `process::run(["ls", "-la"]).await?` |
+| `Process::run(...)->throw()` | `process::run(...).await?.ensure_successful()?` |
 | `Route::get('/', ...)` | `route.get("/", ...)`, in a route file |
 | `->name('users.show')` | Not needed: routes are identified by their handlers |
 | `route('users.show', $user)` | `laravel::url::route(users::show, user.id)?`, or `{{ route("users::show", user) }}` in a template |
@@ -361,7 +363,7 @@ See [HTTP Tests](testing.md).
 | `cookie('remember', '1', 60 * 24 * 30)`, `Cookie::forever(...)` | `Cookie::new("remember", "1").max_age(30.days())`, `.forever()` |
 | `Crypt::encryptString(...)` | `laravel::crypt::encrypt_string(..)` |
 | `once(fn () => ...)` | `laravel::once(\|\| async { .. }).await` |
-| `Inertia::render('Page', [...])` | `inertia.render("Page", props! { .. })` |
+| `Inertia::render('Page', [...])`, `inertia('Page', [...])` | `inertia::render("Page", props! { .. })` |
 | `HandleInertiaRequests::share()` | `inertia::Middleware::share` |
 | `view('users.index', [...])` and Blade | `view("users.index", data! { .. })`, with Jinja templates: see [Coming From Blade](templates.md#coming-from-blade) |
 | `@vite([...])` | `{{ vite(...) }}`, in a view |
@@ -389,7 +391,7 @@ Laravel Omega aims to feel like PHP Laravel, not to copy it. Some differences ar
 
 | PHP Laravel | Laravel Omega |
 | --- | --- |
-| The default session driver is `database` | `cookie`, since there's no database session driver yet |
+| The default session driver is `database` | `cookie`, which needs no table. The `database` driver is there when you [create its table](session.md#the-database-session-table) |
 | The in-memory session and cache drivers are named `array` | They're named `memory`: `SESSION_DRIVER=memory` and `CACHE_STORE=memory` |
 | Database connections use individual `DB_HOST`, `DB_DATABASE` and credential settings, or `DB_URL` | Each named connection has a SQLx URL or SQLx's typed options; `DB_CONNECTION` and `DATABASE_URL`, not `DB_URL`, configure the default |
 | Connection lookup and query results are dynamically typed | Lookup is driver-neutral and decodes primitive values by default; typed SQLx access is available through `connection_for` or `typed` |
@@ -451,7 +453,7 @@ The [cache](cache.md) keeps Laravel Classic's named stores, `CACHE_STORE`, `CACH
 | `$lock->block(5, $callback)` | `lock.block(wait).get(callback)`; await `lock.block(wait)` alone to take the lock |
 | An uncaught `LockTimeoutException` is a reported `500` | An uncaught `LockTimeout` is an unreported `423 Locked`, with a message for the user |
 | The database store lets a lock's owner acquire it again | No store does; extend a held lock with `refresh` |
-| `Cache::flexible` defers its refresh until after the response | The refresh starts on a background task right away, without delaying the response; outside the application, it finishes before returning |
+| `Cache::flexible` defers its refresh until after the response | The refresh starts on a background task right away, without delaying the response |
 | `Cache::many(['a', 'b'])` returns values keyed by key | `cache::many(["a", "b"])` returns them in the keys' order |
 | Events come in pairs, `RetrievingKey` before `CacheHit` and `WritingKey` before `KeyWritten`, with `KeyWriteFailed` and `KeyForgetFailed` for failures | `CacheHit`, `CacheMissed`, `KeyWritten`, `KeyForgotten` and `CacheFlushed` carry the operation's `duration` instead; a failed operation returns its error |
 | `Cache::extend('mongo', fn ($app, $config) => ...)` with an array of settings | `app.cache().extend("mongo", \|app, definition\| async { .. })`, registered like session drivers. A store's own settings are the driver's type, read with `definition.settings::<T>()`, and factories run on the store's first operation |
@@ -513,6 +515,7 @@ The [cache](cache.md) keeps Laravel Classic's named stores, `CACHE_STORE`, `CACH
 | CSRF protection is off in tests | It's on: the test client sends requests as the same site, so they pass |
 | `invalidate()` leaves the session without a CSRF token until `regenerateToken()` | It generates a new one |
 | The `cookie` driver keeps the session ID in the session cookie and the data in a second cookie, named by the ID | The session cookie holds both, so cookie sessions can't be shared with a PHP Laravel application; other drivers' session cookies can |
+| The `sessions` table's `payload` is base64 and its `last_activity` an `INTEGER` | The `payload` is the JSON as it is, and `last_activity` is a `BIGINT`, so it lasts past 2038. Payloads are JSON rather than PHP's `serialize`, so a table can't be shared with a PHP Laravel application. `user_id` stays `NULL` until there's authentication |
 
 <a name="differs-middleware"></a>
 ### Middleware and Proxies
@@ -631,6 +634,7 @@ The [scheduler](scheduling.md) keeps the one-minute `schedule:run` cron entry, r
 | `defer` callbacks run when an Artisan command finishes successfully, or always with `always()`, without a time limit | [`task::background`](tasks.md#managed-background-work) work starts immediately and runs alongside the command. [When the command finishes](console.md#background-work), whatever its exit status, the binary waits for that work up to `SERVER_SHUTDOWN_TIMEOUT`, then cuts it off; Ctrl+C or `SIGTERM` during the wait cuts it off immediately. Nested invocations don't wait |
 | Events can use string names, wildcards and propagation controls | [Events](events.md) are typed structs with async listeners. Tagged listeners in `app` are discovered automatically, other crates opt in, and an error stops dispatch |
 | Events implementing `ShouldDispatchAfterCommit` wait for the transaction; listeners implementing `ShouldHandleEventsAfterCommit` wait individually | Event types marked [`#[after_commit]`](events.md#database-transactions) hold their whole dispatch until commit; listeners marked `#[listener(after_commit)]` or registered with `listen_after_commit` wait individually |
+| `Process::run('ls -la')` runs a string with a shell, from the current directory, and `Process::fake([...])` runs unmatched commands for real | [Processes](processes.md) are argument lists, run without a shell unless you use `Process::shell`. They start in the base path, and a fake gives unmatched commands empty results. There are no pools, so run processes concurrently with `task::try_join!` |
 | Event facade fakes stay active until replaced or a scoped callback ends | [Event fakes](events.md#testing-events) belong to one application and last while their handle is alive; assertions inspect typed payloads |
 | `Event::fake([OrderPlaced::class])` and `Event::fakeExcept([OrderShipped::class])` | `event::fake().only::<OrderPlaced>()` and `event::fake().except::<OrderShipped>()`, chained once per type |
 | The container autowires classes, resolves interfaces, and has `bind`, `scoped`, `extend` and tags | Services are registered instances and singletons, found by type and built on first resolution. A factory that throws is called again on the next resolution, as in PHP Laravel |

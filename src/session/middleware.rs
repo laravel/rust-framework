@@ -6,7 +6,7 @@ use http::{Method, header};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::store::{ErasedStore, SessionStore};
+use super::store::{ErasedStore, Identity, SessionStore};
 use super::{
     Flash, ID_LENGTH, RecordSession, Saved, SavedSession, Session, SessionSeed, random_string, session_cookie,
 };
@@ -121,6 +121,7 @@ impl Middleware for StartSession {
             && !request.ajax()
             && !request.prefetch();
         let current_url = remember.then(|| request.full_url());
+        let identity = Identity::from_request(&request);
 
         let mut response = next.run(request).await;
 
@@ -144,7 +145,7 @@ impl Middleware for StartSession {
             response.extensions_mut().insert(SavedSession(saved.attributes.clone()));
         }
 
-        let value = backend.save(saved, config, encrypter.as_ref()).await?;
+        let value = backend.save(saved, config, encrypter.as_ref(), &identity).await?;
         let cookie = session_cookie(&shared, &config.cookie, value).build();
         if let Some(value) = crate::cookie::to_header(&cookie) {
             response.headers_mut().append(header::SET_COOKIE, value);
@@ -192,7 +193,13 @@ impl Backend {
     }
 
     /// Keep a saved session, and return the session cookie's value.
-    async fn save(&self, saved: Saved, config: &SessionConfig, encrypter: Option<&Encrypter>) -> Result<String> {
+    async fn save(
+        &self,
+        saved: Saved,
+        config: &SessionConfig,
+        encrypter: Option<&Encrypter>,
+        identity: &Identity,
+    ) -> Result<String> {
         match self {
             Self::Store(store) => {
                 if let Some(old) = saved.destroy {
@@ -200,7 +207,7 @@ impl Backend {
                 }
 
                 let payload = encode(&saved.attributes, encrypter)?;
-                store.write(&saved.id, payload, config.lifetime).await?;
+                store.write(&saved.id, payload, config.lifetime, identity).await?;
 
                 Ok(saved.id)
             }

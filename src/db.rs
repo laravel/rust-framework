@@ -28,6 +28,12 @@ mod neutral;
 mod pools;
 mod query;
 pub(crate) mod routing;
+#[cfg(any(
+    feature = "database-sqlite",
+    feature = "database-postgres",
+    feature = "database-mysql"
+))]
+pub(crate) mod template;
 mod transaction;
 
 use std::collections::BTreeMap;

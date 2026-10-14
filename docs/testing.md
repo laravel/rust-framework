@@ -14,6 +14,7 @@
 - [Available Assertions](#available-assertions)
 - [Testing Errors](#testing-errors)
 - [Testing Events](#testing-events)
+- [Testing Processes](#testing-processes)
 - [Swapping Services](#swapping-services)
 - [Time Travel](#time-travel)
 - [Testing Without Requests](#testing-without-requests)
@@ -379,6 +380,26 @@ async fn placing_an_order_dispatches_an_event(app: laravel::Application) {
 ```
 
 The fake covers the application's requests, commands and scopes for as long as you hold on to it. Dropping it restores normal dispatch. Use `.only::<T>()` to fake only some event types, and `dispatched::<T>()` to inspect the events themselves. See [Testing Events](events.md#testing-events) for more.
+
+<a name="testing-processes"></a>
+## Testing Processes
+
+Call `laravel::process::fake()` to record the external processes your application runs, without running them:
+
+```rust
+#[laravel::test]
+async fn importing_runs_the_script(app: laravel::Application) {
+    let processes = laravel::process::fake()
+        .with("git rev-parse *", "a1b2c3\n")
+        .prevent_stray_processes();
+
+    app.post("/imports").await.assert_ok();
+
+    processes.assert_ran("git rev-parse HEAD");
+}
+```
+
+A process that no pattern matches succeeds with no output, unless you prevent stray processes. Like an event fake, the fake belongs to this application and lasts while its handle is alive. See [Testing Processes](processes.md#testing) for results, sequences and assertions.
 
 <a name="swapping-services"></a>
 ## Swapping Services

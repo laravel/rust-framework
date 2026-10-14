@@ -11,7 +11,7 @@ use laravel::crypt::{Cipher, Encrypter};
 use laravel::http::middleware::{Middleware, Next, PreventRequestForgery, TrimStrings};
 use laravel::http::{HeaderValue, Json, Response, header};
 use laravel::routing::Router;
-use laravel::session::{MemoryStore, SessionStore, StartSession};
+use laravel::session::{Identity, MemoryStore, SessionStore, StartSession};
 use laravel::testing::MakesHttpRequests;
 use laravel::testing::{TestRequest, TestResponse};
 use laravel::{Application, Redirect, Request};
@@ -253,9 +253,9 @@ impl SessionStore for CountingStore {
         self.sessions.read(id, lifetime).await
     }
 
-    async fn write(&self, id: &str, payload: String, lifetime: Duration) -> laravel::Result<()> {
+    async fn write(&self, id: &str, payload: String, lifetime: Duration, identity: &Identity) -> laravel::Result<()> {
         self.writes.fetch_add(1, Ordering::SeqCst);
-        self.sessions.write(id, payload, lifetime).await
+        self.sessions.write(id, payload, lifetime, identity).await
     }
 
     async fn destroy(&self, id: &str) -> laravel::Result<()> {
