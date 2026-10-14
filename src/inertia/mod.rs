@@ -525,6 +525,7 @@ impl ::inertia::Session for crate::session::Session {
             return stored;
         }
 
+        // Failed validation flashes `errors`, which pages receive in Inertia's default error bag...
         let Some(errors) = Self::pull::<serde_json::Map<String, serde_json::Value>>(self, "errors") else {
             return stored;
         };
