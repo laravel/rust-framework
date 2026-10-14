@@ -139,7 +139,7 @@ match request.prefers(&["text/html", "text/markdown"]) {
 }
 ```
 
-`prefers` returns `None` when the client accepts none of them or sent no `Accept` header. `accepts(&["text/csv"])` tells you whether the client accepts any of the given types, and `acceptable_types()` lists everything it accepts, most preferred first.
+A client asking for a JSON type such as `application/vnd.api+json` prefers `"json"` too. `prefers` returns `None` when the client accepts none of them or sent no `Accept` header. `accepts(&["text/csv"])` tells you whether the client accepts any of the given types, and `acceptable_types()` lists everything it accepts, most preferred first.
 
 The [error handler](errors.md) uses `expects_json` to choose between a JSON error and an HTML page. Unlike PHP Laravel's `expectsJson`, it's always true for routes in the `api` group, so API clients get JSON errors even without an `Accept` header.
 

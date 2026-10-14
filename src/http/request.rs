@@ -534,8 +534,8 @@ impl Request {
     }
 
     /// Which of the content types the client prefers, in the order its
-    /// `Accept` header gives, for responding in
-    /// the format a client asks for, such as Markdown for an agent.
+    /// `Accept` header gives, for responding in the format a client asks
+    /// for, such as Markdown for an agent.
     ///
     /// ```no_run
     /// # fn markdown() -> String { String::new() }
@@ -549,8 +549,10 @@ impl Request {
     /// # }
     /// ```
     ///
-    /// Types may be short names, such as `"json"`. It's `None` when the
-    /// client accepts none of them, or sent no `Accept` header.
+    /// Types may be short names, such as `"json"`. A client asking for a
+    /// more specific type of one, such as `application/vnd.api+json` for
+    /// `"json"`, prefers it. It's `None` when the client accepts none of
+    /// them, or sent no `Accept` header.
     pub fn prefers<'a>(&self, types: &[&'a str]) -> Option<&'a str> {
         self.acceptable_types().iter().find_map(|accept| {
             if accept == "*/*" || accept == "*" {
@@ -558,7 +560,10 @@ impl Request {
             }
             types
                 .iter()
-                .find(|kind| matches_type(accept, &full_type(kind)))
+                .find(|kind| {
+                    let kind = full_type(kind);
+                    matches_type(accept, &kind) || matches_type(&kind, accept)
+                })
                 .copied()
         })
     }

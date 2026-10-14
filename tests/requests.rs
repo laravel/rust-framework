@@ -185,6 +185,14 @@ fn clients_get_the_type_they_prefer() {
 }
 
 #[test]
+fn clients_asking_for_a_json_type_prefer_json() {
+    let json_api = request("/", &[("accept", "application/vnd.api+json, text/html;q=0.5")]);
+
+    assert!(json_api.wants_json());
+    assert_eq!(json_api.prefers(&["html", "json"]), Some("json"));
+}
+
+#[test]
 fn clients_accept_what_their_header_allows() {
     let csv = request("/", &[("accept", "text/*")]);
     assert!(csv.accepts(&["text/csv"]));
