@@ -14,8 +14,9 @@
 //! }
 //! ```
 //!
-//! Each view's file is rendered by the [`Engine`] for its extension. Laravel Omega
-//! has one built in, [`MiniJinja`], for `.html` files in Jinja's syntax:
+//! Each view's file is rendered by the [`Engine`] for its extension.
+//! Laravel Omega has one built in, [`MiniJinja`], for `.html` files in
+//! Jinja's syntax:
 //!
 //! ```html
 //! {% extends "layouts.app" %}
@@ -124,8 +125,9 @@ pub struct View {
 impl View {
     crate::http::response_headers::header_methods!();
 
-    /// Give the view markup to display without escaping, such as HTML rendered from trusted Markdown.
-    /// It takes the place of any data with the same name.
+    /// Give the view markup to display without escaping, such as HTML
+    /// rendered from trusted Markdown. It takes the place of any data with
+    /// the same name.
     ///
     /// ```no_run
     /// # use laravel::view::{Html, View, data, view};
@@ -166,7 +168,8 @@ impl View {
     }
 
     /// Give the view a form's field messages as `errors`. Every view has an
-    /// empty `errors` map unless supplied, so templates can always check a field's messages.
+    /// empty `errors` map unless supplied, so templates can always check a
+    /// field's messages.
     ///
     /// ```no_run
     /// # use laravel::http::StatusCode;
@@ -238,7 +241,7 @@ impl View {
             .engine(&file.extension)
             .expect("every extension the finder knows has an engine");
 
-        let html = engine.render(&Template {
+        engine.render(&Template {
             name: &self.name,
             file: &file,
             shared: &views.shared,
@@ -251,9 +254,7 @@ impl View {
             config: context.config(),
             #[cfg(feature = "minijinja")]
             minijinja: &views.minijinja,
-        })?;
-
-        Ok(html)
+        })
     }
 }
 
@@ -458,8 +459,8 @@ pub fn share(name: &str, value: impl Serialize) {
 }
 
 /// The tags for Vite entry points: from the dev server while it runs
-/// (`npm run dev`), and from the build
-/// manifest otherwise (`npm run build`). In templates, it's `vite(..)`.
+/// (`npm run dev`), and from the build manifest otherwise
+/// (`npm run build`). In templates, it's `vite(..)`.
 ///
 /// # Panics
 ///
@@ -475,8 +476,8 @@ where
 }
 
 /// React Fast Refresh's preamble, needed before a React app's asset tags
-/// while Vite's dev server runs, and empty
-/// otherwise. In templates, it's `vite_react_refresh()`.
+/// while Vite's dev server runs, and empty otherwise. In templates, it's
+/// `vite_react_refresh()`.
 ///
 /// # Panics
 ///
@@ -487,9 +488,9 @@ pub fn vite_react_refresh() -> Html {
     Html::raw(assets(context.config()).react_refresh())
 }
 
-/// A value as a JavaScript expression, safe in a
-/// `<script>`, and in any attribute, quoted either way, such as Alpine's
-/// `x-data`. In templates, it's the `js` filter.
+/// A value as a JavaScript expression, safe in a `<script>`, and in any
+/// attribute, quoted either way, such as Alpine's `x-data`. In templates,
+/// it's the `js` filter.
 ///
 /// ```
 /// let data = laravel::view::js(["Taylor", "<b>"]).unwrap();

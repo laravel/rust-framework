@@ -1,4 +1,4 @@
-//! The attributes of an element, for components: Blade's `$attributes`.
+//! The attributes of an element, such as those a component is given.
 
 use std::fmt;
 
@@ -6,9 +6,9 @@ use super::Html;
 use crate::error::{Error, Result};
 use crate::html::escape_into;
 
-/// The attributes of an element, such as those a component is given, like
-/// Blade's `$attributes`. They display as HTML, each value escaped unless
-/// it's [`Html`]. In templates, it's `attributes(..)`.
+/// The attributes of an element, such as those a component is given. They
+/// display as HTML, each value escaped unless it's [`Html`]. In templates,
+/// it's `attributes(..)`.
 ///
 /// A component [merges](Self::merge) its defaults with the attributes it's
 /// given: classes and styles are added to its own, and other attributes

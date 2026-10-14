@@ -9,7 +9,7 @@ use std::fmt;
 use std::sync::{Arc, PoisonError, RwLock, Weak};
 
 use minijinja::value::{Rest, ValueKind, merge_maps};
-use minijinja::{AutoEscape, Environment, ErrorKind, UndefinedBehavior, Value};
+use minijinja::{AutoEscape, Environment, ErrorKind, Output, State, UndefinedBehavior, Value};
 
 use super::{Engine, Html, Template, TemplateError, ViewFinder};
 use crate::context::Context;
@@ -44,18 +44,19 @@ impl fmt::Debug for Configures {
     }
 }
 
-/// Renders views in Jinja's syntax with `MiniJinja`: Laravel Omega's default engine,
-/// for `.html` files.
+/// Renders views in Jinja's syntax with `MiniJinja`: Laravel Omega's default
+/// engine, for `.html` files.
 ///
 /// Templates find each other with view names, as in
-/// `{% extends "layouts.app" %}`, and have Laravel Omega's helpers: the functions
-/// `vite(..)`, `vite_react_refresh()`, `url(..)`, `route(..)`, `vendor_asset(..)`, `csrf_token()`,
-/// `csrf_field()`, `session(name)`, `old(name)` and `attributes(..)`, and the filter `js`.
-/// Strings escape HTML special characters without escaping slashes, `None` prints
-/// nothing, and printing or looping over data a view wasn't given is an
-/// error.
+/// `{% extends "layouts.app" %}`, and have Laravel Omega's helpers: the
+/// functions `vite(..)`, `vite_react_refresh()`, `url(..)`, `route(..)`,
+/// `vendor_asset(..)`, `csrf_token()`, `csrf_field()`, `session(name)`,
+/// `old(name)` and `attributes(..)`, and the filter `js`. Strings escape
+/// HTML special characters without escaping slashes, `None` prints nothing,
+/// and printing or looping over data a view wasn't given is an error.
 ///
-/// Add filters and functions of your own with [`ViewConfig::minijinja`](super::ViewConfig::minijinja).
+/// Add filters and functions of your own with
+/// [`ViewConfig::minijinja`](super::ViewConfig::minijinja).
 /// [`configure`](Self::configure) configures an engine of its own, such as
 /// one registered for another extension.
 pub struct MiniJinja {
@@ -149,30 +150,7 @@ impl MiniJinja {
 
         // Treat every template as HTML and preserve slashes so URLs remain readable in the page source...
         environment.set_auto_escape_callback(|_| AutoEscape::Html);
-        environment.set_formatter(|output, state, value| {
-            if value.is_none() {
-                // Null renders as empty output rather than "None"...
-                return Ok(());
-            }
-            if let Some(attributes) = value.downcast_object_ref::<attributes::TemplateAttributes>() {
-                // Attribute values already carry their individual escaping policies...
-                return Ok(output.write_str(&attributes.markup())?);
-            }
-            if value.kind() == ValueKind::Bool {
-                return Ok(output.write_str(if value.is_true() { "true" } else { "false" })?);
-            }
-            if state.auto_escape() != AutoEscape::Html || value.is_safe() {
-                return minijinja::escape_formatter(output, state, value);
-            }
-            match value.as_str() {
-                Some(text) => {
-                    let mut escaped = String::with_capacity(text.len());
-                    escape_into(text, &mut escaped);
-                    Ok(output.write_str(&escaped)?)
-                }
-                None => minijinja::escape_formatter(output, state, value),
-            }
-        });
+        environment.set_formatter(format);
 
         // Undefined variables fail when printed or iterated, but remain usable in conditions...
         environment.set_undefined_behavior(UndefinedBehavior::SemiStrict);
@@ -347,6 +325,33 @@ fn load(finder: &Weak<ViewFinder>, extension: &str, name: &str) -> Result<Option
         })
 }
 
+/// Display a value: `none` as nothing, booleans as `true` and `false`,
+/// attributes as their markup, and strings escaped for HTML.
+fn format(output: &mut Output<'_>, state: &State<'_, '_>, value: &Value) -> Result<(), minijinja::Error> {
+    if value.is_none() {
+        // Null renders as empty output rather than "None"...
+        return Ok(());
+    }
+    if let Some(attributes) = value.downcast_object_ref::<attributes::TemplateAttributes>() {
+        // Attribute values already carry their individual escaping policies...
+        return Ok(output.write_str(&attributes.markup())?);
+    }
+    if value.kind() == ValueKind::Bool {
+        return Ok(output.write_str(if value.is_true() { "true" } else { "false" })?);
+    }
+    if state.auto_escape() != AutoEscape::Html || value.is_safe() {
+        return minijinja::escape_formatter(output, state, value);
+    }
+    match value.as_str() {
+        Some(text) => {
+            let mut escaped = String::with_capacity(text.len());
+            escape_into(text, &mut escaped);
+            Ok(output.write_str(&escaped)?)
+        }
+        None => minijinja::escape_formatter(output, state, value),
+    }
+}
+
 /// Escape a value, as Laravel Omega's formatter does: for `|e` and `|escape`.
 fn escape_filter(value: &Value) -> Result<Value, minijinja::Error> {
     if value.is_safe() {
@@ -435,8 +440,8 @@ fn hidden_helpers(error: &minijinja::Error, template: &Template<'_>) -> Vec<&'st
         .collect()
 }
 
-/// An error of one of Laravel Omega's helpers, for `MiniJinja` to report with the
-/// template's name and line.
+/// An error of one of Laravel Omega's helpers, for `MiniJinja` to report
+/// with the template's name and line.
 fn helper_error(error: &crate::Error) -> minijinja::Error {
     minijinja::Error::new(ErrorKind::InvalidOperation, error.to_string())
 }

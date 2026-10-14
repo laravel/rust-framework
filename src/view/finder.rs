@@ -149,7 +149,7 @@ pub enum ViewError {
     },
     /// No engine is registered, so no view can be rendered.
     #[error(
-        "the view `{name}` can't be rendered: no view engine is registered. Turn on Laravel's `minijinja` \
+        "the view `{name}` can't be rendered: no view engine is registered. Turn on Laravel Omega's `minijinja` \
          feature, or register an engine with `views.engine(..)`"
     )]
     NoEngines {
@@ -244,29 +244,7 @@ impl ViewFinder {
 
     fn search(&self, name: &str, extensions: &[&str]) -> Result<ViewFile, ViewError> {
         let invalid = || ViewError::InvalidName { name: name.to_owned() };
-
-        // Application views in resources/views/vendor/<namespace> override the namespace's source...
-        let (locations, view) = match name.split_once("::") {
-            Some((namespace, view)) => match self.namespaces.get(namespace) {
-                Some(source) => (
-                    vec![
-                        Location::Directory(Cow::Owned(self.directory.join("vendor").join(namespace))),
-                        match source {
-                            ViewSource::Directory(directory) => Location::Directory(Cow::Borrowed(directory)),
-                            ViewSource::Embedded(files) => Location::Embedded(files),
-                        },
-                    ],
-                    view,
-                ),
-                None => {
-                    return Err(ViewError::UnknownNamespace {
-                        name: name.to_owned(),
-                        namespace: namespace.to_owned(),
-                    });
-                }
-            },
-            None => (vec![Location::Directory(Cow::Borrowed(&self.directory))], name),
-        };
+        let (locations, view) = self.locations(name)?;
 
         // Names with an explicit extension use path separators, such as users/index.html...
         let explicit = extensions.iter().find_map(|extension| {
@@ -316,6 +294,28 @@ impl ViewFinder {
             name: name.to_owned(),
             tried,
         })
+    }
+
+    /// Where a view is looked for, in order, and its name there: the views
+    /// directory, or a namespace's overrides and then its source.
+    fn locations<'a>(&'a self, name: &'a str) -> Result<(Vec<Location<'a>>, &'a str), ViewError> {
+        let Some((namespace, view)) = name.split_once("::") else {
+            return Ok((vec![Location::Directory(Cow::Borrowed(&self.directory))], name));
+        };
+        let Some(source) = self.namespaces.get(namespace) else {
+            return Err(ViewError::UnknownNamespace {
+                name: name.to_owned(),
+                namespace: namespace.to_owned(),
+            });
+        };
+
+        // Application views in resources/views/vendor/<namespace> override the namespace's source...
+        let overrides = Location::Directory(Cow::Owned(self.directory.join("vendor").join(namespace)));
+        let source = match source {
+            ViewSource::Directory(directory) => Location::Directory(Cow::Borrowed(directory)),
+            ViewSource::Embedded(files) => Location::Embedded(files),
+        };
+        Ok((vec![overrides, source], view))
     }
 }
 

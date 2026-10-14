@@ -9,8 +9,8 @@ use minijinja::{Error, ErrorKind, State};
 use crate::view::{AttributeValue, Attributes, Html};
 
 /// The `attributes(..)` function: a map of attributes, displayed as HTML,
-/// with Blade's methods. Given attributes already, it gives them back, so
-/// components can pass theirs on to others.
+/// with the methods of [`Attributes`]. Given attributes already, it gives
+/// them back, so components can pass theirs on to others.
 pub(super) fn attributes(given: Option<Value>) -> Result<Value, Error> {
     match given {
         Some(given) if given.downcast_object_ref::<TemplateAttributes>().is_some() => Ok(given),
@@ -28,8 +28,8 @@ pub(super) fn attributes(given: Option<Value>) -> Result<Value, Error> {
 pub(super) struct TemplateAttributes(Attributes);
 
 impl TemplateAttributes {
-    /// The attributes' markup, for Laravel Omega's formatter, which displays it as
-    /// it is.
+    /// The attributes' markup, for Laravel Omega's formatter, which displays
+    /// it as it is.
     pub(super) fn markup(&self) -> String {
         self.0.to_string()
     }
@@ -121,7 +121,7 @@ fn insert_map(attributes: &mut Attributes, map: &Value) -> Result<(), Error> {
 
 /// An attribute from a template's value: escaped unless it's safe, left out
 /// when it's `false`, `none` or undefined, and, for `class`, a list of
-/// classes and maps of classes to conditions, like Blade's `@class`.
+/// classes and maps of classes to conditions.
 fn insert(attributes: &mut Attributes, name: &str, value: &Value) -> Result<(), Error> {
     let value = match value.kind() {
         ValueKind::Undefined | ValueKind::None => AttributeValue::Flag(false),
