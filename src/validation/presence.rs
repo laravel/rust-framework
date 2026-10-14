@@ -1,8 +1,7 @@
 use serde_json::Value;
 
 use super::messages::Message;
-use super::rules::{condition_matches, display_value};
-use super::{Field, Rule, filled};
+use super::{Field, Rule, blank};
 
 impl Rule {
     pub(super) fn presence_failure(&self, field: &Field<'_>) -> Option<Message> {
@@ -132,5 +131,39 @@ fn declined(value: Option<&Value>) -> bool {
         Some(Value::Number(n)) => n.as_i64() == Some(0) && !n.is_f64(),
         Some(Value::String(s)) => matches!(s.as_str(), "no" | "off" | "0" | "false"),
         _ => false,
+    }
+}
+
+fn filled(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Null) => false,
+        Some(Value::String(value)) => !blank(value),
+        Some(Value::Array(value)) => !value.is_empty(),
+        Some(Value::Object(value)) => !value.is_empty(),
+        Some(_) => true,
+    }
+}
+
+fn display_value(value: &Value) -> String {
+    match value {
+        Value::Null => "empty".to_owned(),
+        Value::Array(_) | Value::Object(_) => "array".to_owned(),
+        Value::String(value) => value.clone(),
+        _ => value.to_string(),
+    }
+}
+
+// Parse only the expected scalar type using form conversions; failed decoding never supplies a recovery value...
+fn condition_matches(actual: &Value, expected: &Value) -> bool {
+    match expected {
+        Value::Bool(expected) => crate::http::typed::deserialize::<bool>(actual, &[]).ok() == Some(*expected),
+        Value::Number(expected) if expected.is_i64() => {
+            crate::http::typed::deserialize::<i64>(actual, &[]).ok() == expected.as_i64()
+        }
+        Value::Number(expected) if expected.is_u64() => {
+            crate::http::typed::deserialize::<u64>(actual, &[]).ok() == expected.as_u64()
+        }
+        Value::Number(expected) => crate::http::typed::deserialize::<f64>(actual, &[]).ok() == expected.as_f64(),
+        _ => actual == expected,
     }
 }

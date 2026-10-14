@@ -759,6 +759,7 @@ impl ParsedRules {
     }
 }
 
+// Mirrors the framework's runtime format check, so `Rule::date_format` and the derive accept the same formats...
 fn check_date_format(format: &LitStr) -> syn::Result<()> {
     let value = format.value();
     let check = || -> Result<(), jiff::Error> {
@@ -898,7 +899,7 @@ fn names(attrs: &[Attribute]) -> syn::Result<Names> {
             } else if meta.input.peek(Token![=]) {
                 let _: Expr = meta.value()?.parse()?;
             } else if meta.input.peek(syn::token::Paren) {
-                // Serde's bound syntax doesn't change the submitted field names.
+                // Serde's bound syntax doesn't change the submitted field names...
                 meta.parse_nested_meta(|meta| {
                     let _: Expr = meta.value()?.parse()?;
                     Ok(())

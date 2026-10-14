@@ -81,7 +81,7 @@ When validation fails, Laravel Omega responds based on the kind of request:
 - JSON requests and routes in the `api` group receive a `422` with `message` and `errors`.
 - Browser forms in the `web` group redirect back with errors and old input in the session. Password fields are never flashed.
 - Inertia forms get the same redirect, and the next page receives the `errors` prop. Redirects after `PUT`, `PATCH` and `DELETE` become `303`s, and errors survive an asset-version reload.
-- Routes without a session receive the `422` JSON response instead of a redirect.
+- Browser requests to routes without a session can't be redirected with errors, so they receive the `422` error page instead.
 
 A failed JSON request receives a response like this:
 

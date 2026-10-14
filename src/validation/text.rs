@@ -38,6 +38,10 @@ impl Rule {
                 || Some(Message::new("string")),
                 |text| (text.chars().count() < *min).then(|| Message::new("min_length").with("min", min.to_string())),
             ),
+            Self::MaxLength(max) => string.map_or_else(
+                || Some(Message::new("string")),
+                |text| (text.chars().count() > *max).then(|| Message::new("max_length").with("max", max.to_string())),
+            ),
             Self::Ascii => simple("ascii", string.is_some_and(str::is_ascii)),
             Self::Alpha => simple("alpha", string.is_some_and(|s| ALPHA.is_match(s))),
             Self::AlphaNum => simple(
@@ -67,21 +71,8 @@ impl Rule {
             Self::Ipv6 => simple("ipv6", string.is_some_and(|s| s.parse::<Ipv6Addr>().is_ok())),
             Self::MacAddress => simple("mac_address", string.is_some_and(mac_address)),
             Self::Json => simple("json", scalar.as_deref().is_some_and(valid_json)),
-            Self::Uuid | Self::UuidVersion(_) => simple(
-                "uuid",
-                string.is_some_and(|s| {
-                    s.len() == 36
-                        && uuid::Uuid::try_parse(s).is_ok_and(|uuid| match self {
-                            Self::UuidVersion(0) => uuid.is_nil(),
-                            Self::UuidVersion(version) => {
-                                (1..=8).contains(version)
-                                    && uuid.get_variant() == uuid::Variant::RFC4122
-                                    && uuid.get_version_num() == usize::from(*version)
-                            }
-                            _ => true,
-                        })
-                }),
-            ),
+            Self::Uuid => simple("uuid", string.is_some_and(|s| valid_uuid(s, None))),
+            Self::UuidVersion(version) => simple("uuid", string.is_some_and(|s| valid_uuid(s, Some(*version)))),
             Self::Ulid => simple(
                 "ulid",
                 string.is_some_and(|s| {
@@ -231,6 +222,19 @@ fn valid_json(s: &str) -> bool {
         }
     }
     true
+}
+
+fn valid_uuid(s: &str, version: Option<u8>) -> bool {
+    s.len() == 36
+        && uuid::Uuid::try_parse(s).is_ok_and(|uuid| match version {
+            None => true,
+            Some(0) => uuid.is_nil(),
+            Some(version) => {
+                (1..=8).contains(&version)
+                    && uuid.get_variant() == uuid::Variant::RFC4122
+                    && uuid.get_version_num() == usize::from(version)
+            }
+        })
 }
 
 fn mac_address(s: &str) -> bool {

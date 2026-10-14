@@ -40,6 +40,7 @@ mod validation_error;
 pub use validation_error::ValidationError;
 
 mod addresses;
+mod collections;
 mod dates;
 pub(crate) mod messages;
 mod numeric;
@@ -153,30 +154,24 @@ impl<'a> Field<'a> {
     /// References inside a list item stay within that item; dots address nested fields.
     /// Declared fields also resolve their serde aliases, with the primary name winning.
     pub fn get(&self, name: &str) -> Option<&'a Value> {
-        let (head, tail) = name
-            .split_once('.')
-            .map_or((name, None), |(head, tail)| (head, Some(tail)));
         if let Some(definition) = self.rules.0.get(name) {
-            return std::iter::once(name)
-                .chain(definition.aliases.iter().map(String::as_str))
-                .find_map(|name| crate::http::input::get(self.input, &self.qualify(name)));
+            return definition.names(name).find_map(|name| self.lookup(name));
         }
-        if let Some(definition) = self.rules.0.get(head) {
-            let selected = std::iter::once(head)
-                .chain(definition.aliases.iter().map(String::as_str))
-                .find(|name| crate::http::input::get(self.input, &self.qualify(name)).is_some())?;
-            let name = tail.map_or_else(|| selected.to_owned(), |tail| format!("{selected}.{tail}"));
-            return crate::http::input::get(self.input, &self.qualify(&name));
+        if let Some((head, tail)) = name.split_once('.')
+            && let Some(definition) = self.rules.0.get(head)
+        {
+            let selected = definition.names(head).find(|name| self.lookup(name).is_some())?;
+            return self.lookup(&format!("{selected}.{tail}"));
         }
+        self.lookup(name)
+    }
+
+    fn lookup(&self, name: &str) -> Option<&'a Value> {
         crate::http::input::get(self.input, &self.qualify(name))
     }
 
     fn qualify(&self, name: &str) -> String {
-        if self.scope.is_empty() {
-            name.to_owned()
-        } else {
-            format!("{}.{}", self.scope, name)
-        }
+        child_path(self.scope, name)
     }
 }
 
@@ -242,6 +237,13 @@ struct Definition {
     item_presentation: Presentation,
 }
 
+impl Definition {
+    // The declared name wins over its serde aliases...
+    fn names<'a>(&'a self, declared: &'a str) -> impl Iterator<Item = &'a str> {
+        std::iter::once(declared).chain(self.aliases.iter().map(String::as_str))
+    }
+}
+
 /// Rules by input field, using dotted paths for nested fields and array items.
 ///
 /// ```
@@ -256,47 +258,6 @@ struct Definition {
 /// ```
 #[derive(Debug, Default)]
 pub struct Rules(IndexMap<String, Definition>);
-
-// Retain selected presentations so decoding failures and replays do not rebuild child rules...
-#[derive(Default)]
-pub(crate) struct Validation {
-    pub errors: InvalidInput,
-    pub stopped: Vec<String>,
-    presentations: IndexMap<String, Presentation>,
-    submitted_paths: IndexMap<String, String>,
-}
-
-impl Validation {
-    fn remember_presentation(&mut self, path: &str, presentation: &Presentation) {
-        if presentation.label.is_some() || !presentation.messages.is_empty() {
-            self.presentations.insert(path.to_owned(), presentation.clone());
-        }
-    }
-
-    pub(crate) fn decoding_message(&self, path: &[String], message: &Message) -> String {
-        let path = if path.is_empty() {
-            "input".to_owned()
-        } else {
-            self.submitted_path(&path.join("."))
-        };
-        message.render(&path, self.presentations.get(&path).unwrap_or(&Presentation::default()))
-    }
-
-    // Serde can name the declared field when rejecting a recovery placeholder for an alias...
-    pub(crate) fn submitted_path(&self, path: &str) -> String {
-        let mut submitted = String::new();
-        for segment in path.split('.') {
-            if !submitted.is_empty() {
-                submitted.push('.');
-            }
-            submitted.push_str(segment);
-            if let Some(alias) = self.submitted_paths.get(&submitted) {
-                submitted.clone_from(alias);
-            }
-        }
-        submitted
-    }
-}
 
 impl Rules {
     /// No rules yet.
@@ -383,37 +344,6 @@ impl Rules {
             .messages
             .insert(rule.into(), message.into());
         self
-    }
-
-    // Resolve presentation lazily, including submitted aliases and sparse list keys...
-    fn label_for(&self, path: &str) -> Option<String> {
-        for (name, definition) in &self.0 {
-            for name in std::iter::once(name).chain(definition.aliases.iter()) {
-                if path == name {
-                    return definition.presentation.label.clone();
-                }
-                let Some(rest) = path.strip_prefix(name).and_then(|rest| rest.strip_prefix('.')) else {
-                    continue;
-                };
-                if let Some(nested) = definition.nested {
-                    return nested().label_for(rest);
-                }
-                if let Some(each) = &definition.each {
-                    let (index, child) = rest
-                        .split_once('.')
-                        .map_or((rest, None), |(index, child)| (index, Some(child)));
-                    if index.parse::<usize>().is_err() {
-                        continue;
-                    }
-                    return match (each, child) {
-                        (_, None) => definition.item_presentation.label.clone(),
-                        (Each::Typed(rules), Some(child)) => rules().label_for(child),
-                        _ => None,
-                    };
-                }
-            }
-        }
-        None
     }
 
     /// Allow null for a field, skipping its non-implicit rules for null input.
@@ -550,22 +480,15 @@ impl Rules {
         validation: &mut Validation,
     ) -> crate::Result<()> {
         for (declared_name, definition) in &self.0 {
-            let (name, value) = std::iter::once(declared_name)
-                .chain(definition.aliases.iter())
+            let (name, value) = definition
+                .names(declared_name)
                 .find_map(|name| crate::http::input::get(object, name).map(|value| (name, Some(value))))
                 .unwrap_or((declared_name, None));
-            let path = if prefix.is_empty() {
-                name.clone()
-            } else {
-                format!("{prefix}.{name}")
-            };
+            let path = child_path(prefix, name);
             if name != declared_name {
-                let declared_path = if prefix.is_empty() {
-                    declared_name.clone()
-                } else {
-                    format!("{prefix}.{declared_name}")
-                };
-                validation.submitted_paths.insert(declared_path, path.clone());
+                validation
+                    .submitted_paths
+                    .insert(child_path(prefix, declared_name), path.clone());
             }
             validation.remember_presentation(&path, &definition.presentation);
 
@@ -595,69 +518,147 @@ impl Rules {
             }
 
             let Some(each) = &definition.each else { continue };
-            let entries: Vec<(String, &Value)> = match value {
-                Value::Array(items) => items
-                    .iter()
-                    .enumerate()
-                    .map(|(i, value)| (i.to_string(), value))
-                    .collect(),
-                Value::Object(items) if items.keys().all(|key| key.parse::<usize>().is_ok()) => {
-                    items.iter().map(|(key, value)| (key.clone(), value)).collect()
-                }
-                _ => {
-                    add_error(&mut validation.errors, &path, field.message(&shape_message(value)));
-                    continue;
-                }
+            let Some(entries) = list_entries(value) else {
+                add_error(&mut validation.errors, &path, field.message(&shape_message(value)));
+                continue;
             };
-            // Build once per submitted list, not while declaring a recursive schema...
-            let rules = match each {
-                Each::Typed(rules) if !entries.is_empty() => Some(rules()),
-                _ => None,
-            };
-            for (key, value) in entries {
-                let path = format!("{path}.{key}");
-                validation.remember_presentation(&path, &definition.item_presentation);
+            match each {
+                Each::Typed(rules) => {
+                    // Build once per submitted list, not while declaring a recursive schema...
+                    let rules = rules();
+                    for (key, value) in entries {
+                        let path = format!("{path}.{key}");
+                        validation.remember_presentation(&path, &definition.item_presentation);
 
-                if matches!(each, Each::Typed(_)) && value.is_null() && definition.nullable_items {
-                    continue;
-                }
-                match each {
-                    Each::Typed(_) => match value {
-                        Value::Object(object) => {
-                            Box::pin(
-                                rules
-                                    .as_ref()
-                                    .expect("nonempty list")
-                                    .validate_object(object, &path, input, validation),
-                            )
-                            .await?;
+                        match value {
+                            Value::Null if definition.nullable_items => {}
+                            Value::Object(object) => {
+                                Box::pin(rules.validate_object(object, &path, input, validation)).await?;
+                            }
+                            _ => add_error(
+                                &mut validation.errors,
+                                &path,
+                                shape_message(value).render(&path, &definition.item_presentation),
+                            ),
                         }
-                        _ => add_error(
-                            &mut validation.errors,
-                            &path,
-                            shape_message(value).render(&path, &definition.item_presentation),
-                        ),
-                    },
-                    Each::Values(rules) => {
-                        validate_rules(
-                            rules,
-                            definition.nullable_items,
-                            &Field {
-                                name: &path,
-                                value: Some(value),
-                                input,
-                                scope: prefix,
-                                rules: self,
-                                presentation: &definition.item_presentation,
-                            },
-                            validation,
-                        )
-                        .await?;
+                    }
+                }
+                Each::Values(rules) => {
+                    for (key, value) in entries {
+                        let path = format!("{path}.{key}");
+                        validation.remember_presentation(&path, &definition.item_presentation);
+
+                        let item = Field {
+                            name: &path,
+                            value: Some(value),
+                            input,
+                            scope: prefix,
+                            rules: self,
+                            presentation: &definition.item_presentation,
+                        };
+                        validate_rules(rules, definition.nullable_items, &item, validation).await?;
                     }
                 }
             }
         }
         Ok(())
+    }
+
+    // Resolve presentation lazily, including submitted aliases and sparse list keys...
+    fn label_for(&self, path: &str) -> Option<String> {
+        for (declared_name, definition) in &self.0 {
+            for name in definition.names(declared_name) {
+                if path == name {
+                    return definition.presentation.label.clone();
+                }
+                let Some(rest) = path.strip_prefix(name).and_then(|rest| rest.strip_prefix('.')) else {
+                    continue;
+                };
+                if let Some(nested) = definition.nested {
+                    return nested().label_for(rest);
+                }
+                if let Some(each) = &definition.each {
+                    let (index, child) = rest
+                        .split_once('.')
+                        .map_or((rest, None), |(index, child)| (index, Some(child)));
+                    if index.parse::<usize>().is_err() {
+                        continue;
+                    }
+                    return match (each, child) {
+                        (_, None) => definition.item_presentation.label.clone(),
+                        (Each::Typed(rules), Some(child)) => rules().label_for(child),
+                        _ => None,
+                    };
+                }
+            }
+        }
+        None
+    }
+}
+
+// Retain selected presentations so decoding failures and replays do not rebuild child rules...
+#[derive(Default)]
+pub(crate) struct Validation {
+    pub errors: InvalidInput,
+    pub stopped: Vec<String>,
+    presentations: IndexMap<String, Presentation>,
+    submitted_paths: IndexMap<String, String>,
+}
+
+impl Validation {
+    fn remember_presentation(&mut self, path: &str, presentation: &Presentation) {
+        if presentation.label.is_some() || !presentation.messages.is_empty() {
+            self.presentations.insert(path.to_owned(), presentation.clone());
+        }
+    }
+
+    pub(crate) fn decoding_message(&self, path: &[String], message: &Message) -> String {
+        let path = if path.is_empty() {
+            "input".to_owned()
+        } else {
+            self.submitted_path(&path.join("."))
+        };
+        message.render(&path, self.presentations.get(&path).unwrap_or(&Presentation::default()))
+    }
+
+    // Serde can name the declared field when rejecting a recovery placeholder for an alias...
+    pub(crate) fn submitted_path(&self, path: &str) -> String {
+        let mut submitted = String::new();
+        for segment in path.split('.') {
+            if !submitted.is_empty() {
+                submitted.push('.');
+            }
+            submitted.push_str(segment);
+            if let Some(alias) = self.submitted_paths.get(&submitted) {
+                submitted.clone_from(alias);
+            }
+        }
+        submitted
+    }
+}
+
+fn child_path(prefix: &str, name: &str) -> String {
+    if prefix.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{prefix}.{name}")
+    }
+}
+
+// List entries keep their submitted keys, so sparse form lists report their original indices...
+fn list_entries(value: &Value) -> Option<Vec<(String, &Value)>> {
+    match value {
+        Value::Array(items) => Some(
+            items
+                .iter()
+                .enumerate()
+                .map(|(i, value)| (i.to_string(), value))
+                .collect(),
+        ),
+        Value::Object(items) if items.keys().all(|key| key.parse::<usize>().is_ok()) => {
+            Some(items.iter().map(|(key, value)| (key.clone(), value)).collect())
+        }
+        _ => None,
     }
 }
 
@@ -674,12 +675,7 @@ async fn validate_rules(
 ) -> crate::Result<bool> {
     let bail = rules.iter().any(|rule| matches!(rule, Rule::Bail));
     for rule in rules {
-        let implicit = rule.implicit();
-        if !implicit
-            && field
-                .value
-                .is_none_or(|value| (nullable && value.is_null()) || value.as_str().is_some_and(blank))
-        {
+        if !rule.implicit() && skips_ordinary_rules(field.value, nullable) {
             continue;
         }
         match rule.validate(field).await {
@@ -697,6 +693,10 @@ async fn validate_rules(
     Ok(true)
 }
 
+fn skips_ordinary_rules(value: Option<&Value>, nullable: bool) -> bool {
+    value.is_none_or(|value| (nullable && value.is_null()) || value.as_str().is_some_and(blank))
+}
+
 fn add_error(errors: &mut InvalidInput, path: &str, message: String) {
     if !errors
         .errors()
@@ -710,16 +710,6 @@ fn add_error(errors: &mut InvalidInput, path: &str, message: String) {
 // Blank input uses this ASCII set rather than broader Unicode whitespace...
 fn blank(value: &str) -> bool {
     value.trim_matches([' ', '\t', '\n', '\r', '\0', '\u{b}']).is_empty()
-}
-
-fn filled(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::String(value)) => !blank(value),
-        Some(Value::Array(value)) => !value.is_empty(),
-        Some(Value::Object(value)) => !value.is_empty(),
-        Some(_) => true,
-    }
 }
 
 /// Request input decoded and validated before the handler runs.
