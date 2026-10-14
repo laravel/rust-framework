@@ -190,10 +190,7 @@ impl Request {
         }
 
         let bytes = axum::body::to_bytes(body, limit).await.map_err(|error| {
-            let too_large = std::iter::successors(Some(&error as &(dyn StdError + 'static)), |&error| error.source())
-                .any(<dyn StdError>::is::<LengthLimitError>);
-
-            if too_large {
+            if is_over_limit(&error) {
                 Error::msg(StatusCode::PAYLOAD_TOO_LARGE, error.to_string())
             } else {
                 Error::new(StatusCode::BAD_REQUEST, error)
@@ -1011,6 +1008,12 @@ impl<S: Send + Sync> FromRequest<S> for Request {
         request.load_input().await?;
         Ok(request)
     }
+}
+
+/// Whether reading a body failed because it's over its limit, perhaps
+/// beneath other errors.
+pub(crate) fn is_over_limit(error: &(dyn StdError + 'static)) -> bool {
+    std::iter::successors(Some(error), |&error| error.source()).any(<dyn StdError>::is::<LengthLimitError>)
 }
 
 /// Whether a query parameter's name is the given one, or one of its

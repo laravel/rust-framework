@@ -16,6 +16,7 @@ use tempfile::TempPath;
 use tokio::io::AsyncWriteExt;
 
 use super::input;
+use super::request::is_over_limit;
 use crate::error::{Error, Result};
 
 /// A file uploaded with a request, from a `multipart/form-data` form.
@@ -292,15 +293,7 @@ fn file_path(name: &str, files: &[(String, UploadedFile)]) -> String {
 
 fn multipart_error(error: &multer::Error) -> Error {
     // The limit may be this read's, or the route's, around the body...
-    let too_large = match error {
-        multer::Error::StreamReadFailed(source) => {
-            std::iter::successors(Some(&**source as &(dyn std::error::Error + 'static)), |&error| {
-                error.source()
-            })
-            .any(<dyn std::error::Error>::is::<http_body_util::LengthLimitError>)
-        }
-        _ => false,
-    };
+    let too_large = matches!(error, multer::Error::StreamReadFailed(source) if is_over_limit(&**source));
 
     if too_large {
         Error::msg(StatusCode::PAYLOAD_TOO_LARGE, "length limit exceeded")
