@@ -3,6 +3,7 @@
 mod boot;
 mod commands;
 mod console;
+mod inspiring;
 pub(crate) use console::shutdown_signal;
 mod kernel;
 mod logging;
@@ -17,6 +18,7 @@ use futures_util::FutureExt;
 
 pub(crate) use self::boot::Boot;
 pub use self::boot::BootResult;
+pub use self::inspiring::Inspiring;
 use self::kernel::Kernel;
 pub(crate) use self::kernel::RecordRoot;
 pub use self::logging::{LogGuard, LogLayers, LoggingError};

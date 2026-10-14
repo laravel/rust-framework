@@ -13,6 +13,8 @@ pub(super) struct ConsoleServiceProvider;
 
 impl ServiceProvider for ConsoleServiceProvider {
     fn register(&self, app: &mut Registrar) {
+        app.instance(super::Inspiring::default());
+
         let commands = app.commands();
         commands.add::<Serve>();
         commands.add::<RouteList>();

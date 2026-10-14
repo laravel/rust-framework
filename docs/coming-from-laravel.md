@@ -292,6 +292,7 @@ See [HTTP Tests](testing.md).
 | `handle(Mailer $mailer)` | An `Inject<Mailer>` argument of the command function |
 | Commands in `app/Console/Commands` are discovered | `#[command]` functions in the `app` crate are discovered; command structs are registered with `commands.add::<T>()` |
 | `Artisan::command('mail:send {user}', fn ($user) => ...)` | A `#[command("mail:send")]` function |
+| `Inspiring::quote()` | `inspiring.quote()`, with an `Inject<laravel::foundation::Inspiring>` argument |
 | `$this->info('Sent.')` | `console.info("Sent.")?` |
 | `$this->secret('Password?')` | `console.password("Password?").await?` |
 | `$this->anticipate('Language?', [...])` | `console.ask("Language?").autocomplete([...]).await?` |

@@ -232,3 +232,44 @@ async fn function_commands_trap_signals_through_the_console() {
 async fn function_commands_stay_callable() {
     assert_eq!(check_queue(true).await, 3);
 }
+
+/// Display an inspiring quote.
+#[command("inspire:test")]
+async fn inspire(console: &mut Console, inspiring: Inject<laravel::foundation::Inspiring>) -> laravel::Result<()> {
+    console.line(inspiring.quote())?;
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn every_application_has_inspiring_quotes_which_it_may_replace() {
+    use laravel::foundation::Inspiring;
+
+    let app = configure()
+        .with_commands(|commands, _| {
+            commands.add::<inspire>();
+        })
+        .create();
+    let quote = app.command("inspire:test").await;
+    quote.assert_successful();
+    let quotes = app.resolve::<Inspiring>().await;
+    assert!(
+        quotes.quotes().iter().any(|known| *known == quote.output().trim_end()),
+        "{}",
+        quote.output()
+    );
+
+    let replaced = configure()
+        .with_services(|services| {
+            services.instance(Inspiring::new(["Ship it. - Taylor Otwell".to_owned()]));
+        })
+        .with_commands(|commands, _| {
+            commands.add::<inspire>();
+        })
+        .create();
+    replaced
+        .command("inspire:test")
+        .await
+        .assert_successful()
+        .assert_output_contains("Ship it. - Taylor Otwell");
+}
