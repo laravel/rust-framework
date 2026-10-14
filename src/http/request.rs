@@ -943,23 +943,27 @@ impl Request {
             let decoded = super::typed::deserialize_input_with::<T>(input, &|path, message| {
                 validation.decoding_message(path, message)
             });
+
             let mut errors = std::mem::take(&mut validation.errors);
             if let Err(invalid) = &decoded {
                 for (field, messages) in invalid.errors() {
                     let field = validation.submitted_path(field);
+                    let has_rule_errors = errors.errors().contains_key(&field);
+                    let has_stopped_parent = validation
+                        .stopped
+                        .iter()
+                        .any(|parent| field.strip_prefix(parent).is_some_and(|rest| rest.starts_with('.')));
+
                     // Failed requirements and bail suppress child decoding errors; other rules still collect them...
-                    if !errors.errors().contains_key(&field)
-                        && !validation
-                            .stopped
-                            .iter()
-                            .any(|parent| field.strip_prefix(parent).is_some_and(|rest| rest.starts_with('.')))
-                    {
-                        for message in messages {
-                            errors.add(&field, message);
-                        }
+                    if has_rule_errors || has_stopped_parent {
+                        continue;
+                    }
+                    for message in messages {
+                        errors.add(&field, message);
                     }
                 }
             }
+
             if errors.is_empty() {
                 // An unsuccessful decode always contributes at least one error...
                 decoded.map_err(ValidationError::Invalid)
