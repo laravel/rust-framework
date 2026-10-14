@@ -314,6 +314,35 @@ async fn absolute_urls_are_requested_at_their_host() {
 }
 
 #[tokio::test]
+async fn paths_are_requested_at_the_apps_scheme_host_and_port() {
+    let app = Application::configure()
+        .with_env(Env::from_iter([
+            ("APP_ENV", "testing"),
+            ("APP_URL", "https://example.com:8443"),
+        ]))
+        .with_routing(|routing, _| {
+            routing.routes(|route| {
+                route.get("/where", |request: Request| async move {
+                    format!("{} {}", request.is_secure(), request.url())
+                });
+                route.get("/start", || async { Redirect::to(laravel::url::to("/where")) });
+            });
+        })
+        .create();
+
+    app.get("/where")
+        .await
+        .assert_see("true https://example.com:8443/where");
+    app.get("/start")
+        .follow_redirects()
+        .await
+        .assert_see("true https://example.com:8443/where");
+    app.get("http://example.com/where")
+        .await
+        .assert_see("false http://example.com/where");
+}
+
+#[tokio::test]
 async fn redirects_are_followed_with_the_session() {
     app()
         .post("/posts")

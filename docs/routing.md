@@ -402,7 +402,9 @@ Global middleware run before routing, so `current_route()` returns `None` there.
 <a name="cors"></a>
 ## CORS
 
-Laravel Omega automatically answers cross-origin resource sharing (CORS) `OPTIONS` requests, using the `cors` section of your [configuration](configuration.md). By default, any origin may call your API routes under `api/*`, and nothing else.
+Laravel Omega automatically answers cross-origin resource sharing (CORS) preflight requests, using the `cors` section of your [configuration](configuration.md). By default, any origin may call your API routes under `api/*`, and nothing else.
+
+A preflight is an `OPTIONS` request with an `Access-Control-Request-Method` header, and it's answered before routing, whether or not a route handles `OPTIONS`. Any other `OPTIONS` request reaches your routes, and gets CORS headers in its response like other requests do.
 
 To change who may call your application, set the section in a config file:
 

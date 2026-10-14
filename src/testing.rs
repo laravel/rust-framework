@@ -595,7 +595,7 @@ impl TestRequest {
 
         let mut request = http::Request::builder()
             .method(self.method.clone())
-            .uri(&self.uri)
+            .uri(self.url(&headers))
             .body(Body::from(self.body.clone()))
             .expect("a valid request URI");
         *request.headers_mut() = headers;
@@ -649,6 +649,28 @@ impl TestRequest {
             asserted_failed_body: AtomicBool::new(false),
             earlier_cookies: Vec::new(),
             application: self.application.clone(),
+        }
+    }
+
+    /// The URL the request goes to: a path is at the `Host` it's sent to,
+    /// over the scheme of the application's URL, and a URL keeps its own.
+    fn url(&self, headers: &HeaderMap) -> String {
+        let app_url = Url::parse(&self.application.config().app.url)
+            .ok()
+            .filter(|url| matches!(url.scheme(), "http" | "https"));
+        let host = headers.get(header::HOST).and_then(|host| host.to_str().ok());
+
+        match (app_url, host) {
+            (Some(app_url), Some(host)) if self.uri.starts_with('/') => {
+                let url = format!("{}://{host}{}", app_url.scheme(), self.uri);
+                // A `Host` that can't form a URL leaves the path for the application to reject...
+                if url.parse::<http::Uri>().is_ok() {
+                    url
+                } else {
+                    self.uri.clone()
+                }
+            }
+            _ => self.uri.clone(),
         }
     }
 
