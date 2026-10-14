@@ -49,6 +49,7 @@ fn app() -> Application {
             routing.web(|route: &mut Router| {
                 route.get("/", home);
                 route.post("/", store);
+                route.inertia("/about", "About");
                 route.get("/headed", |inertia: Inertia| async move {
                     inertia
                         .render("Home", props! { "greeting" => "Hello" })
@@ -124,6 +125,29 @@ async fn renders_pages_with_shared_props() {
         .equals("greeting", "Hello")
         .equals("appName", "Test")
         .equals("path", "/");
+}
+
+#[tokio::test]
+async fn inertia_routes_render_a_page_with_only_the_shared_props() {
+    let app = app();
+
+    app.get("/about")
+        .header("x-inertia", "true")
+        .header("x-inertia-version", "1")
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("About")
+        .equals("appName", "Test")
+        .equals("path", "/about")
+        .missing("greeting");
+    app.post("/about").await.assert_method_not_allowed();
+
+    use laravel::testing::MakesConsoleRequests;
+    app.command("route:list")
+        .await
+        .assert_successful()
+        .assert_output_contains("inertia About");
 }
 
 #[tokio::test]

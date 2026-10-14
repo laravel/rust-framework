@@ -102,6 +102,8 @@ pub async fn show(users: Inject<Users>, Params(id): Params<u64>) -> laravel::Res
 
 Page components live in `resources/js/pages`, so `Users/Show` renders `resources/js/pages/Users/Show.tsx`.
 
+A page with no props of its own, besides the shared ones, doesn't need a handler: [`route.inertia("/about", "About")`](routing.md#view-and-inertia-routes) renders the `About` component.
+
 <a name="props"></a>
 ### Props
 

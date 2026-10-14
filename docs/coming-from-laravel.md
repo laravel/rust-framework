@@ -299,6 +299,7 @@ See [HTTP Tests](testing.md).
 | `Process::run('ls -la')` | `process::run(["ls", "-la"]).await?` |
 | `Process::run(...)->throw()` | `process::run(...).await?.ensure_successful()?` |
 | `Route::get('/', ...)` | `route.get("/", ...)`, in a route file |
+| `Route::view('/about', 'about')`, `Route::inertia('/about', 'About')` | [`route.view("/about", "about")`](routing.md#view-and-inertia-routes), `route.inertia("/about", "About")`, without data or props of their own |
 | `->name('users.show')` | Not needed: routes are identified by their handlers |
 | `route('users.show', $user)` | `laravel::url::route(users::show, user.id)?`, or `{{ route("users::show", user) }}` in a template |
 | `url('/about')` | `laravel::url::to("/about")` |

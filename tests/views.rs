@@ -1686,3 +1686,38 @@ async fn ago_is_relative_to_the_applications_time() {
         "2 days ago"
     );
 }
+
+#[tokio::test]
+async fn view_routes_render_a_view_with_only_the_shared_data() {
+    use laravel::testing::MakesConsoleRequests;
+
+    let root = root(
+        "view-route",
+        &[("resources/views/about.html", "<h1>About {{ company }}</h1>")],
+    );
+    let app = Application::configure()
+        .with_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
+        .with_views(|views, _| {
+            views.share("company", "Laravel");
+        })
+        .with_routing(|routing, _| {
+            routing.routes(|route| {
+                route.view("/about", "about");
+                route.view("/missing", "missing");
+            });
+        })
+        .create();
+
+    app.get("/about")
+        .await
+        .assert_ok()
+        .assert_view_is("about")
+        .assert_see("<h1>About Laravel</h1>");
+    app.request(laravel::http::Method::HEAD, "/about").await.assert_ok();
+    app.post("/about").await.assert_method_not_allowed();
+    app.get("/missing").await.assert_server_error();
+    app.command("route:list")
+        .await
+        .assert_successful()
+        .assert_output_contains("view about");
+}

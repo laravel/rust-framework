@@ -4,6 +4,7 @@
     - [The Default Route Files](#the-default-route-files)
     - [Available Router Methods](#available-router-methods)
     - [Redirect Routes](#redirect-routes)
+    - [View and Inertia Routes](#view-and-inertia-routes)
 - [Route Parameters](#route-parameters)
     - [Optional Parameters](#optional-parameters)
 - [Routes Are Identified by Their Handlers](#routes-are-identified-by-their-handlers)
@@ -141,6 +142,18 @@ route.redirect("/archive/{year}/{month?}", "/archive?year={year}&month={month?}"
 ```
 
 Destinations are checked at startup, and the application refuses to start if a placeholder names a parameter the route doesn't have, or one that may have no value: write a parameter that's optional in the route as `{name?}`, and don't fill in a segment after one that may be left out, as `/posts/{page?}/{post}` would for `/old/{post}/{page?}`. For a literal brace, write `{{` or `}}`.
+
+<a name="view-and-inertia-routes"></a>
+### View and Inertia Routes
+
+If a route only needs to render a [view](views.md) or an [Inertia](inertia.md) page, you don't need a handler for it. Use `view` with the URI and the view's name, or `inertia` with the URI and the page component:
+
+```rust
+route.view("/about", "about");
+route.inertia("/pricing", "Pricing");
+```
+
+Both respond to `GET` and `HEAD` requests. The view receives the data [shared with every view](views.md#sharing-data-with-all-views), and the page your [shared props](inertia.md#shared-data), but nothing else. For more, write a handler. Like redirect routes, they have no handler to [link to](#routes-are-identified-by-their-handlers), so link to them with their URI, and `route:list` shows them as `view about` and `inertia Pricing`.
 
 <a name="route-parameters"></a>
 ## Route Parameters

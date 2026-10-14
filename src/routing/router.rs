@@ -174,6 +174,57 @@ impl Router {
         route
     }
 
+    /// Render a [view](crate::view::view) for `GET` and `HEAD` requests, for a page that needs no
+    /// handler of its own. The view receives no data of its own, only the data shared with every view.
+    ///
+    /// ```
+    /// use laravel::routing::Router;
+    ///
+    /// fn routes(route: &mut Router) {
+    ///     route.view("/about", "about");
+    /// }
+    /// ```
+    ///
+    /// Like a redirect route, it has no handler, so [`url::route`](crate::url::route) can't link to it.
+    pub fn view(&mut self, uri: &str, name: &str) -> &mut Route {
+        let view = name.to_owned();
+        let route = self.get(uri, move || {
+            let view = view.clone();
+            async move { crate::view::view(view, ()) }
+        });
+
+        route.handler_name = format!("view {name}");
+        // Every view route shares the closure's type, and has no handler to link to...
+        route.handler_type = None;
+        route
+    }
+
+    /// Render an [Inertia](crate::inertia) page for `GET` and `HEAD` requests, for a page that
+    /// needs no handler of its own. The page receives no props of its own, only the shared ones.
+    ///
+    /// ```
+    /// use laravel::routing::Router;
+    ///
+    /// fn routes(route: &mut Router) {
+    ///     route.inertia("/about", "About");
+    /// }
+    /// ```
+    ///
+    /// Like a redirect route, it has no handler, so [`url::route`](crate::url::route) can't link to it.
+    #[cfg(feature = "inertia")]
+    pub fn inertia(&mut self, uri: &str, component: &str) -> &mut Route {
+        let page = component.to_owned();
+        let route = self.get(uri, move || {
+            let page = page.clone();
+            async move { crate::inertia::render(page, crate::inertia::Props::new()) }
+        });
+
+        route.handler_name = format!("inertia {component}");
+        // Every Inertia route shares the closure's type, and has no handler to link to...
+        route.handler_type = None;
+        route
+    }
+
     /// Handle requests that match no route (and no file in `public/`),
     /// instead of responding with a `404`. In a group with a prefix, it
     /// handles the URIs under it: a fallback in the API's routes handles

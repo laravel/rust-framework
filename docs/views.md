@@ -71,6 +71,8 @@ A `View` is a response, so you may simply return it from a handler. It's rendere
 
 To render a view to a string yourself, call `render`:
 
+A page that needs no data of its own doesn't need a handler either: [`route.view("/about", "about")`](routing.md#view-and-inertia-routes) renders the `about` view.
+
 ```rust
 let html = view("emails.welcome", data! { user }).render()?;
 let text: String = html.into_string();
