@@ -161,6 +161,93 @@ async fn optional_parameters_are_absent_or_typed_and_keep_the_logical_route() {
     assert_eq!(app.routes().len(), 1);
 }
 
+#[derive(Deserialize)]
+struct ArchiveDate(u16, Option<u8>);
+
+#[tokio::test]
+async fn absent_optional_parameters_are_none_in_tuples() {
+    let app = configure(|route| {
+        route.get(
+            "/tuple/{year}/{month?}",
+            |Params(params): Params<(u16, Option<u8>)>| async move { Json(params) },
+        );
+        route.get(
+            "/both/{year?}/{month?}",
+            |Params(params): Params<(Option<u16>, Option<u8>)>| async move { Json(params) },
+        );
+        route.get(
+            "/struct/{year}/{month?}",
+            |Params(ArchiveDate(year, month))| async move { Json((year, month)) },
+        );
+        route.get("/month/{month?}", |Params(month): Params<Option<u8>>| async move {
+            Json(month)
+        });
+    })
+    .create();
+    app.get("/tuple/2026")
+        .await
+        .assert_ok()
+        .assert_json(json!([2026, null]));
+    app.get("/tuple/2026/10")
+        .await
+        .assert_ok()
+        .assert_json(json!([2026, 10]));
+    app.get("/tuple/2026/999").await.assert_not_found();
+    app.get("/both").await.assert_ok().assert_json(json!([null, null]));
+    app.get("/both/2026").await.assert_ok().assert_json(json!([2026, null]));
+    app.get("/struct/2026")
+        .await
+        .assert_ok()
+        .assert_json(json!([2026, null]));
+    app.get("/struct/2026/10")
+        .await
+        .assert_ok()
+        .assert_json(json!([2026, 10]));
+    app.get("/month").await.assert_ok().assert_json(json!(null));
+    app.get("/month/10").await.assert_ok().assert_json(json!(10));
+}
+
+#[tokio::test]
+async fn tuples_that_dont_fit_the_route_are_server_errors() {
+    let app = configure(|route| {
+        route.get(
+            "/required/{year}/{month?}",
+            |Params(params): Params<(u16, u8)>| async move { Json(params) },
+        );
+        route.get("/short/{year}/{month?}", |Params(params): Params<(u16,)>| async move {
+            Json(params)
+        });
+        route.get(
+            "/month/{month?}",
+            |Params(month): Params<u8>| async move { Json(month) },
+        );
+    })
+    .with_config(|config, _| config.app.debug = true)
+    .create();
+    let failure = |message: &str| json!({ "message": format!("The route's parameters don't fit the handler's `Params`: {message}") });
+
+    app.get("/required/2026/10")
+        .await
+        .assert_ok()
+        .assert_json(json!([2026, 10]));
+    app.get("/required/2026")
+        .header("accept", "application/json")
+        .await
+        .assert_server_error()
+        .assert_json(failure("expected 2 parameters, got 1"));
+    app.get("/short/2026").await.assert_ok().assert_json(json!([2026]));
+    app.get("/short/2026/10")
+        .header("accept", "application/json")
+        .await
+        .assert_server_error()
+        .assert_json(failure("expected 1 parameters, got 2"));
+    app.get("/month")
+        .header("accept", "application/json")
+        .await
+        .assert_server_error()
+        .assert_json(failure("expected 1 parameters, got 0"));
+}
+
 #[tokio::test]
 async fn root_optional_parameters_and_static_routes_work() {
     let app = configure(|route| {

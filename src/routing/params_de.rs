@@ -52,6 +52,10 @@ impl Failure {
         }
     }
 
+    fn arity(expected: usize, got: usize) -> Self {
+        Self::programmer(format!("expected {expected} parameters, got {got}"))
+    }
+
     fn unsupported<T>() -> Self {
         Self::programmer(format!("unsupported parameter type `{}`", std::any::type_name::<T>()))
     }
@@ -62,10 +66,7 @@ impl Parameters<'_> {
         if self.0.len() == expected {
             Ok(())
         } else {
-            Err(Failure::programmer(format!(
-                "expected {expected} parameters, got {}",
-                self.0.len()
-            )))
+            Err(Failure::arity(expected, self.0.len()))
         }
     }
 }
@@ -123,8 +124,20 @@ impl<'de> de::Deserializer<'de> for Parameters<'de> {
     }
 
     fn deserialize_tuple<V: Visitor<'de>>(self, length: usize, visitor: V) -> Result<V::Value, Failure> {
-        self.count(length)?;
-        self.deserialize_seq(visitor)
+        if self.0.len() > length {
+            return Err(Failure::arity(length, self.0.len()));
+        }
+
+        // Absent optional parameters are always trailing, so they fill the tuple's last elements...
+        let present = self
+            .0
+            .iter()
+            .map(|(name, value)| Element::Present(Value(value, Some(name))));
+        let absent = (self.0.len()..length).map(|_| Element::Absent {
+            expected: length,
+            got: self.0.len(),
+        });
+        visitor.visit_seq(SeqDeserializer::new(present.chain(absent)))
     }
 
     fn deserialize_tuple_struct<V: Visitor<'de>>(
@@ -167,6 +180,56 @@ impl<'de> de::Deserializer<'de> for Parameters<'de> {
     }
 
     unsupported! { deserialize_identifier; deserialize_ignored_any; }
+}
+
+/// A tuple element: a parameter's value, or an optional parameter the
+/// request left out, which only an `Option` accepts.
+enum Element<'a> {
+    Present(Value<'a>),
+    Absent { expected: usize, got: usize },
+}
+
+impl<'de> IntoDeserializer<'de, Failure> for Element<'de> {
+    type Deserializer = Self;
+    fn into_deserializer(self) -> Self {
+        self
+    }
+}
+
+macro_rules! present {
+    ($($method:ident($($argument:ident: $kind:ty),*);)*) => { $(
+        fn $method<V: Visitor<'de>>(self, $($argument: $kind,)* visitor: V) -> Result<V::Value, Failure> {
+            match self {
+                Self::Present(value) => value.$method($($argument,)* visitor),
+                Self::Absent { expected, got } => Err(Failure::arity(expected, got)),
+            }
+        }
+    )* };
+}
+
+impl<'de> de::Deserializer<'de> for Element<'de> {
+    type Error = Failure;
+
+    fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Failure> {
+        match self {
+            Self::Present(value) => value.deserialize_option(visitor),
+            Self::Absent { .. } => visitor.visit_none(),
+        }
+    }
+
+    present! {
+        deserialize_any(); deserialize_bool(); deserialize_i8(); deserialize_i16(); deserialize_i32();
+        deserialize_i64(); deserialize_i128(); deserialize_u8(); deserialize_u16(); deserialize_u32();
+        deserialize_u64(); deserialize_u128(); deserialize_f32(); deserialize_f64(); deserialize_char();
+        deserialize_str(); deserialize_string(); deserialize_bytes(); deserialize_byte_buf(); deserialize_unit();
+        deserialize_seq(); deserialize_map(); deserialize_identifier(); deserialize_ignored_any();
+        deserialize_unit_struct(name: &'static str);
+        deserialize_newtype_struct(name: &'static str);
+        deserialize_tuple(length: usize);
+        deserialize_tuple_struct(name: &'static str, length: usize);
+        deserialize_struct(name: &'static str, fields: &'static [&'static str]);
+        deserialize_enum(name: &'static str, variants: &'static [&'static str]);
+    }
 }
 
 struct Value<'a>(&'a str, Option<&'a str>);

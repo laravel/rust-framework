@@ -199,7 +199,7 @@ pub async fn show(Params(params): Params<ArchiveParams>) -> String {
 }
 ```
 
-For a single optional parameter, `Params<Option<T>>` works too. Invalid values still return a `404`. It's still one route for URL generation and `route:list`, and registering another route for one of its paths and the same method is an error at startup.
+Tuples work too, with an `Option` for each optional parameter: `Params<(u16, Option<u8>)>` on `/archive/{year}/{month?}` receives `(2026, None)` for `/archive/2026`. For a single optional parameter, use `Params<Option<T>>`. A tuple element that isn't an `Option` can't be absent, so it's a `500`, like any type that doesn't fit the route. Invalid values still return a `404`. It's still one route for URL generation and `route:list`, and registering another route for one of its paths and the same method is an error at startup.
 
 <a name="routes-are-identified-by-their-handlers"></a>
 ## Routes Are Identified by Their Handlers
