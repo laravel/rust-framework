@@ -608,6 +608,40 @@ impl fmt::Debug for Services {
     }
 }
 
+/// A factory waiting for a service, until it's built or the wait is cancelled.
+struct Waiting {
+    services: Services,
+    edge: (TypeId, TypeId),
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        let mut waiting = self.services.0.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+
+        if let Some(position) = waiting.iter().position(|edge| *edge == self.edge) {
+            waiting.swap_remove(position);
+        }
+    }
+}
+
+/// The services from one to another through what each is waiting for,
+/// both included, if there's such a chain.
+fn dependency_chain(waiting: &[(TypeId, TypeId)], from: TypeId, to: TypeId) -> Option<Vec<TypeId>> {
+    if from == to {
+        return Some(vec![from]);
+    }
+
+    waiting
+        .iter()
+        .filter(|(dependent, _)| *dependent == from)
+        .find_map(|&(_, dependency)| {
+            let mut rest = dependency_chain(waiting, dependency, to)?;
+            rest.insert(0, from);
+
+            Some(rest)
+        })
+}
+
 /// Resolves the services a factory depends on, building each the first time it's resolved.
 #[derive(Clone)]
 pub struct Resolver {
@@ -650,40 +684,6 @@ impl Resolver {
     pub(crate) fn built<T: ?Sized + Send + Sync + 'static>(&self) -> Option<Arc<T>> {
         Services(self.services.upgrade()?).built()
     }
-}
-
-/// A factory waiting for a service, until it's built or the wait is cancelled.
-struct Waiting {
-    services: Services,
-    edge: (TypeId, TypeId),
-}
-
-impl Drop for Waiting {
-    fn drop(&mut self) {
-        let mut waiting = self.services.0.waiting.lock().unwrap_or_else(PoisonError::into_inner);
-
-        if let Some(position) = waiting.iter().position(|edge| *edge == self.edge) {
-            waiting.swap_remove(position);
-        }
-    }
-}
-
-/// The services from one to another through what each is waiting for,
-/// both included, if there's such a chain.
-fn dependency_chain(waiting: &[(TypeId, TypeId)], from: TypeId, to: TypeId) -> Option<Vec<TypeId>> {
-    if from == to {
-        return Some(vec![from]);
-    }
-
-    waiting
-        .iter()
-        .filter(|(dependent, _)| *dependent == from)
-        .find_map(|&(_, dependency)| {
-            let mut rest = dependency_chain(waiting, dependency, to)?;
-            rest.insert(0, from);
-
-            Some(rest)
-        })
 }
 
 impl fmt::Debug for Resolver {
