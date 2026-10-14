@@ -9,7 +9,7 @@ use axum::routing::{post, put};
 use laravel::Application;
 use laravel::OrAbort;
 use laravel::config::Env;
-use laravel::http::client::{self, Error};
+use laravel::http::client::{self, Attachment, Error};
 use laravel::http::{Json, Request};
 use laravel::testing::MakesHttpRequests;
 use laravel::time::ToSpan;
@@ -87,8 +87,9 @@ async fn attachments_are_sent_as_multipart_forms_with_their_fields() {
     let app = application();
     app.scope(async {
         let received: Value = client::post(format!("{url}/upload"))
-            .attach("photo", "taylor.png", "png bytes")
-            .attach_file("report", "q3.pdf", directory.join("report.pdf"))
+            .attach("photo", Attachment::from_data("png bytes", "taylor.png"))
+            .attach("report", Attachment::from_path(directory.join("report.pdf")).named("q3.pdf"))
+            .attach("blob", Attachment::from_data("webp bytes", "blob").with_mime("image/webp"))
             .form([("caption", "At Laracon")])
             .ensure_successful()
             .await
@@ -102,6 +103,7 @@ async fn attachments_are_sent_as_multipart_forms_with_their_fields() {
             json!([
                 { "name": "photo", "file_name": "taylor.png", "content_type": "image/png", "contents": "png bytes" },
                 { "name": "report", "file_name": "q3.pdf", "content_type": "application/pdf", "contents": "%PDF report" },
+                { "name": "blob", "file_name": "blob", "content_type": "image/webp", "contents": "webp bytes" },
             ])
         );
     })
@@ -115,7 +117,7 @@ async fn retries_send_attached_files_again() {
     let app = application();
     app.scope(async {
         let received: Value = client::post(format!("{url}/flaky"))
-            .attach_file("data", "data.csv", directory.join("data.csv"))
+            .attach("data", Attachment::from_path(directory.join("data.csv")))
             .retry(2, 0.seconds())
             .await
             .unwrap()
@@ -160,7 +162,7 @@ async fn relative_paths_are_in_the_base_path_and_fakes_see_the_files() {
         let http = client::fake();
 
         client::post("https://example.com/reports")
-            .attach_file("report", "q3.pdf", "storage/app/q3.pdf")
+            .attach("report", Attachment::from_path("storage/app/q3.pdf"))
             .form([("quarter", "3")])
             .await
             .unwrap();
@@ -187,7 +189,7 @@ async fn unreadable_files_and_attachments_on_raw_bodies_are_invalid() {
         let _http = client::fake();
 
         let error = client::post("https://example.com")
-            .attach_file("report", "q3.pdf", "/missing/q3.pdf")
+            .attach("report", Attachment::from_path("/missing/q3.pdf"))
             .await
             .unwrap_err();
         assert!(
@@ -197,7 +199,7 @@ async fn unreadable_files_and_attachments_on_raw_bodies_are_invalid() {
 
         let error = client::post("https://example.com")
             .json(json!({ "a": 1 }))
-            .attach("photo", "a.png", "png")
+            .attach("photo", Attachment::from_data("png", "a.png"))
             .await
             .unwrap_err();
         assert!(
@@ -212,7 +214,7 @@ async fn unreadable_files_and_attachments_on_raw_bodies_are_invalid() {
 async fn forward(request: Request) -> laravel::Result<&'static str> {
     let photo = request.file("photo").or_abort(422)?;
     client::post("https://storage.example.com/photos")
-        .attach_file("photo", photo.client_name(), photo.path())
+        .attach("photo", Attachment::from_upload(photo))
         .ensure_successful()
         .await?;
 
@@ -239,8 +241,20 @@ async fn received_uploads_can_be_forwarded() {
             .assert_see("stored");
 
         http.assert_sent(|request| {
-            request.has_file("photo", "taylor.png") && request.files()[0].contents() == b"png bytes"
+            request.has_file("photo", "taylor.png")
+                && request.files()[0].contents() == b"png bytes"
+                && request.files()[0].content_type() == "image/png"
         });
+
+        let png: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0];
+        app.post("/photos").attach("photo", "photo.txt", png).await.assert_ok();
+        let sent = http.sent();
+        let file = &sent[1].files()[0];
+        assert_eq!(
+            (file.file_name(), file.content_type()),
+            ("photo.txt", "image/png"),
+            "types come from bytes"
+        );
     })
     .await;
 }

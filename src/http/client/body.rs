@@ -5,7 +5,8 @@ use http::HeaderValue;
 use http::header::{self, HeaderMap};
 use reqwest::multipart::{self, Form};
 
-use super::request::Attachment;
+use super::attachment::{Attachment, Source};
+use super::request::SentFile;
 use super::{Error, Request};
 
 /// What a pending request will send as its body, besides any attachments.
@@ -21,33 +22,11 @@ pub(super) enum Payload {
     File(PathBuf),
 }
 
-/// A file to send as part of a multipart form.
+/// An attachment and the form field it's sent under.
 #[derive(Clone)]
 pub(super) struct FilePart {
     pub(super) name: String,
-    pub(super) file_name: String,
-    pub(super) content_type: String,
-    pub(super) source: Source,
-}
-
-#[derive(Clone)]
-pub(super) enum Source {
-    Bytes(Bytes),
-    Path(PathBuf),
-}
-
-impl FilePart {
-    pub(super) fn new(name: &str, file_name: &str, source: Source) -> Self {
-        Self {
-            name: name.to_owned(),
-            file_name: file_name.to_owned(),
-            content_type: mime_guess::from_path(file_name)
-                .first_or_octet_stream()
-                .essence_str()
-                .to_owned(),
-            source,
-        }
-    }
+    pub(super) attachment: Attachment,
 }
 
 /// A body ready to send: files on disk are only read as each attempt sends them.
@@ -96,12 +75,12 @@ impl Outgoing {
         };
         let parts = attachments
             .iter()
-            .map(|part| FilePart {
-                source: match &part.source {
-                    Source::Path(path) => Source::Path(base_path.join(path)),
-                    source @ Source::Bytes(_) => source.clone(),
-                },
-                ..part.clone()
+            .map(|part| {
+                let mut part = part.clone();
+                if let Source::Path(path) = &part.attachment.source {
+                    part.attachment.source = Source::Path(base_path.join(path));
+                }
+                part
             })
             .collect();
         // The multipart content type carries its boundary, so it's set as the body is built...
@@ -127,8 +106,9 @@ impl Outgoing {
                     form = form.text(name.clone(), value.clone());
                 }
                 for part in parts {
-                    let body = match &part.source {
-                        Source::Bytes(bytes) => {
+                    let attachment = &part.attachment;
+                    let body = match &attachment.source {
+                        Source::Data(bytes) => {
                             multipart::Part::stream_with_length(reqwest::Body::from(bytes.clone()), bytes.len() as u64)
                         }
                         Source::Path(path) => {
@@ -137,10 +117,13 @@ impl Outgoing {
                         }
                     };
                     let body = body
-                        .file_name(part.file_name.clone())
-                        .mime_str(&part.content_type)
+                        .file_name(attachment.file_name.clone())
+                        .mime_str(&attachment.content_type())
                         .map_err(|error| {
-                            Error::Invalid(format!("The content type of `{}` isn't valid: {error}", part.file_name))
+                            Error::Invalid(format!(
+                                "The content type of `{}` isn't valid: {error}",
+                                attachment.file_name
+                            ))
                         })?;
                     form = form.part(part.name.clone(), body);
                 }
@@ -160,14 +143,15 @@ impl Outgoing {
                     .insert(header::CONTENT_TYPE, HeaderValue::from_static("multipart/form-data"));
                 request.fields.clone_from(fields);
                 for part in parts {
-                    let contents = match &part.source {
-                        Source::Bytes(bytes) => bytes.clone(),
+                    let attachment = &part.attachment;
+                    let contents = match &attachment.source {
+                        Source::Data(bytes) => bytes.clone(),
                         Source::Path(path) => read(path).await?,
                     };
-                    request.files.push(Attachment {
+                    request.files.push(SentFile {
                         name: part.name.clone(),
-                        file_name: part.file_name.clone(),
-                        content_type: part.content_type.clone(),
+                        file_name: attachment.file_name.clone(),
+                        content_type: attachment.content_type(),
                         contents,
                     });
                 }

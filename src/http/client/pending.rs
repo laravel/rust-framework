@@ -14,9 +14,9 @@ use jiff::ZonedArithmetic;
 use serde::Serialize;
 use serde_json::Value;
 
-use super::body::{FilePart, Payload, Source, encode};
+use super::body::{FilePart, Payload, encode};
 use super::retry::{Backoff, Retry, RetryWhen};
-use super::{Client, Error, Response, StreamedResponse};
+use super::{Attachment, Client, Error, Response, StreamedResponse};
 use crate::cache::exact_duration;
 
 /// An outgoing request, as it's configured. Await it, or call [`send`](Self::send), to send it.
@@ -298,44 +298,26 @@ impl PendingRequest {
         self.header(header::CONTENT_TYPE.as_str(), content_type)
     }
 
-    /// Attach a file, sending the request as a multipart form, with any [`form`](Self::form)
-    /// fields alongside. Its content type is guessed from its file name.
+    /// Attach a file under a form field, sending the request as a multipart form with any
+    /// [`form`](Self::form) fields alongside. Attach several files with several calls, using
+    /// the same name to send several under it.
     ///
     /// ```no_run
+    /// use laravel::http::client::{self, Attachment};
+    ///
     /// # async fn example(png: Vec<u8>) -> laravel::Result<()> {
-    /// laravel::http::client::post("https://example.com/photos")
-    ///     .attach("photo", "taylor.png", png)
+    /// client::post("https://example.com/photos")
+    ///     .attach("photo", Attachment::from_data(png, "taylor.png"))
+    ///     .attach("report", Attachment::from_path("storage/app/reports/q3.pdf"))
     ///     .form([("caption", "At Laracon")])
     ///     .await?;
     /// # Ok(()) }
     /// ```
-    pub fn attach(mut self, name: &str, file_name: &str, contents: impl Into<Bytes>) -> Self {
-        let part = FilePart::new(name, file_name, Source::Bytes(contents.into()));
-        self.attachments.push(part);
-        self
-    }
-
-    /// Attach a file from disk, streamed as the request is sent rather than read into memory
-    /// first. A relative path is in the application's base path. Its content type is guessed
-    /// from `file_name`, which is sent as the file's name.
-    ///
-    /// ```no_run
-    /// use laravel::http::UploadedFile;
-    ///
-    /// # async fn example(photo: UploadedFile) -> laravel::Result<()> {
-    /// laravel::http::client::post("https://example.com/reports")
-    ///     .attach_file("report", "q3.pdf", "storage/app/reports/q3.pdf")
-    ///     .await?;
-    ///
-    /// // Forward a file the application received...
-    /// laravel::http::client::post("https://example.com/photos")
-    ///     .attach_file("photo", photo.client_name(), photo.path())
-    ///     .await?;
-    /// # Ok(()) }
-    /// ```
-    pub fn attach_file(mut self, name: &str, file_name: &str, path: impl AsRef<Path>) -> Self {
-        let part = FilePart::new(name, file_name, Source::Path(path.as_ref().to_owned()));
-        self.attachments.push(part);
+    pub fn attach(mut self, name: &str, attachment: Attachment) -> Self {
+        self.attachments.push(FilePart {
+            name: name.to_owned(),
+            attachment,
+        });
         self
     }
 

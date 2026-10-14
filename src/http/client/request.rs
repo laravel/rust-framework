@@ -15,7 +15,7 @@ pub struct Request {
     pub(super) body: Bytes,
     /// A multipart form's text fields.
     pub(super) fields: Vec<(String, String)>,
-    pub(super) files: Vec<Attachment>,
+    pub(super) files: Vec<SentFile>,
 }
 
 impl Request {
@@ -91,7 +91,7 @@ impl Request {
     }
 
     /// The files attached to a multipart form, in order.
-    pub fn files(&self) -> &[Attachment] {
+    pub fn files(&self) -> &[SentFile] {
         &self.files
     }
 
@@ -115,14 +115,14 @@ impl Request {
 
 /// A file attached to a sent request, with its contents, for assertions.
 #[derive(Debug, Clone)]
-pub struct Attachment {
+pub struct SentFile {
     pub(super) name: String,
     pub(super) file_name: String,
     pub(super) content_type: String,
     pub(super) contents: Bytes,
 }
 
-impl Attachment {
+impl SentFile {
     /// The form field it was attached under.
     pub fn name(&self) -> &str {
         &self.name
@@ -133,7 +133,7 @@ impl Attachment {
         &self.file_name
     }
 
-    /// Its content type, guessed from its file name.
+    /// Its content type: the one given, or one guessed from its file name.
     pub fn content_type(&self) -> &str {
         &self.content_type
     }

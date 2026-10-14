@@ -147,35 +147,39 @@ client::put(upload_url).body_file("storage/app/backup.zip", "application/zip").a
 <a name="attaching-files"></a>
 ### Attaching Files
 
-To upload files as a multipart form, use `attach` with the form field's name, the file's name and its contents. Any `form` fields are sent alongside the files:
+To upload files as a multipart form, give `attach` the form field's name and an `Attachment`. Any `form` fields are sent alongside the files:
 
 ```rust
+use laravel::http::client::{self, Attachment};
+
 client::post("https://example.com/photos")
-    .attach("photo", "taylor.png", png)
+    .attach("photo", Attachment::from_data(png, "taylor.png"))
     .form([("caption", "At Laracon")])
     .await?;
 ```
 
-For a file on disk, use `attach_file`, which streams it as the request is sent instead of reading it into memory first. You give it the file name to send separately from the path, so you can forward a file your application just received, whose temporary path has a random name:
+There are a few ways to make an attachment:
 
 ```rust
-client::post("https://example.com/reports")
-    .attach_file("report", "q3.pdf", "storage/app/reports/q3.pdf")
-    .await?;
+// Contents you have in memory, with the file name to send...
+Attachment::from_data(png, "taylor.png")
 
-async fn store(request: Request) -> laravel::Result<Redirect> {
-    let photo = request.file("photo").or_abort(422)?;
+// A file on disk, streamed as the request is sent, rather than read into memory first...
+Attachment::from_path("storage/app/reports/q3.pdf")
 
-    client::post(storage_url)
-        .attach_file("photo", photo.client_name(), photo.path())
-        .ensure_successful()
-        .await?;
-
-    // ...
-}
+// A file your application just received, with its original name...
+Attachment::from_upload(request.file("photo").or_abort(422)?)
 ```
 
-Each file's content type is guessed from its name, such as `image/png` for `taylor.png`. Call `attach` or `attach_file` again for more files, using the same field name to send several under it. Files are read again for each [retry](#retries), and a file that can't be read fails the request with an `Error::Invalid` naming it. Files can't be attached alongside a `json` or raw `body`, so give other fields to `form`.
+A file on disk is sent with its own name, and a relative path is in your application's base path. Each file's content type is guessed from its name, such as `image/png` for `taylor.png`. An upload's content type comes from its bytes, when they're a format that's recognized. To send something else, use `named` and `with_mime`:
+
+```rust
+Attachment::from_path("storage/app/exports/1234.tmp").named("export.csv")
+
+Attachment::from_data(bytes, "blob").with_mime("image/webp")
+```
+
+Call `attach` again for more files, using the same field name to send several under it. Files are read again for each [retry](#retries), and a file that can't be read fails the request with an `Error::Invalid` naming it. Files can't be attached alongside a `json` or raw `body`, so give other fields to `form`.
 
 <a name="headers"></a>
 ### Headers
