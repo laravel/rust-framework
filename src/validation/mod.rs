@@ -259,47 +259,6 @@ impl Definition {
 #[derive(Debug, Default)]
 pub struct Rules(IndexMap<String, Definition>);
 
-// Retain selected presentations so decoding failures and replays do not rebuild child rules...
-#[derive(Default)]
-pub(crate) struct Validation {
-    pub errors: InvalidInput,
-    pub stopped: Vec<String>,
-    presentations: IndexMap<String, Presentation>,
-    submitted_paths: IndexMap<String, String>,
-}
-
-impl Validation {
-    fn remember_presentation(&mut self, path: &str, presentation: &Presentation) {
-        if presentation.label.is_some() || !presentation.messages.is_empty() {
-            self.presentations.insert(path.to_owned(), presentation.clone());
-        }
-    }
-
-    pub(crate) fn decoding_message(&self, path: &[String], message: &Message) -> String {
-        let path = if path.is_empty() {
-            "input".to_owned()
-        } else {
-            self.submitted_path(&path.join("."))
-        };
-        message.render(&path, self.presentations.get(&path).unwrap_or(&Presentation::default()))
-    }
-
-    // Serde can name the declared field when rejecting a recovery placeholder for an alias...
-    pub(crate) fn submitted_path(&self, path: &str) -> String {
-        let mut submitted = String::new();
-        for segment in path.split('.') {
-            if !submitted.is_empty() {
-                submitted.push('.');
-            }
-            submitted.push_str(segment);
-            if let Some(alias) = self.submitted_paths.get(&submitted) {
-                submitted.clone_from(alias);
-            }
-        }
-        submitted
-    }
-}
-
 impl Rules {
     /// No rules yet.
     #[must_use]
@@ -385,37 +344,6 @@ impl Rules {
             .messages
             .insert(rule.into(), message.into());
         self
-    }
-
-    // Resolve presentation lazily, including submitted aliases and sparse list keys...
-    fn label_for(&self, path: &str) -> Option<String> {
-        for (declared_name, definition) in &self.0 {
-            for name in definition.names(declared_name) {
-                if path == name {
-                    return definition.presentation.label.clone();
-                }
-                let Some(rest) = path.strip_prefix(name).and_then(|rest| rest.strip_prefix('.')) else {
-                    continue;
-                };
-                if let Some(nested) = definition.nested {
-                    return nested().label_for(rest);
-                }
-                if let Some(each) = &definition.each {
-                    let (index, child) = rest
-                        .split_once('.')
-                        .map_or((rest, None), |(index, child)| (index, Some(child)));
-                    if index.parse::<usize>().is_err() {
-                        continue;
-                    }
-                    return match (each, child) {
-                        (_, None) => definition.item_presentation.label.clone(),
-                        (Each::Typed(rules), Some(child)) => rules().label_for(child),
-                        _ => None,
-                    };
-                }
-            }
-        }
-        None
     }
 
     /// Allow null for a field, skipping its non-implicit rules for null input.
@@ -634,6 +562,78 @@ impl Rules {
             }
         }
         Ok(())
+    }
+
+    // Resolve presentation lazily, including submitted aliases and sparse list keys...
+    fn label_for(&self, path: &str) -> Option<String> {
+        for (declared_name, definition) in &self.0 {
+            for name in definition.names(declared_name) {
+                if path == name {
+                    return definition.presentation.label.clone();
+                }
+                let Some(rest) = path.strip_prefix(name).and_then(|rest| rest.strip_prefix('.')) else {
+                    continue;
+                };
+                if let Some(nested) = definition.nested {
+                    return nested().label_for(rest);
+                }
+                if let Some(each) = &definition.each {
+                    let (index, child) = rest
+                        .split_once('.')
+                        .map_or((rest, None), |(index, child)| (index, Some(child)));
+                    if index.parse::<usize>().is_err() {
+                        continue;
+                    }
+                    return match (each, child) {
+                        (_, None) => definition.item_presentation.label.clone(),
+                        (Each::Typed(rules), Some(child)) => rules().label_for(child),
+                        _ => None,
+                    };
+                }
+            }
+        }
+        None
+    }
+}
+
+// Retain selected presentations so decoding failures and replays do not rebuild child rules...
+#[derive(Default)]
+pub(crate) struct Validation {
+    pub errors: InvalidInput,
+    pub stopped: Vec<String>,
+    presentations: IndexMap<String, Presentation>,
+    submitted_paths: IndexMap<String, String>,
+}
+
+impl Validation {
+    fn remember_presentation(&mut self, path: &str, presentation: &Presentation) {
+        if presentation.label.is_some() || !presentation.messages.is_empty() {
+            self.presentations.insert(path.to_owned(), presentation.clone());
+        }
+    }
+
+    pub(crate) fn decoding_message(&self, path: &[String], message: &Message) -> String {
+        let path = if path.is_empty() {
+            "input".to_owned()
+        } else {
+            self.submitted_path(&path.join("."))
+        };
+        message.render(&path, self.presentations.get(&path).unwrap_or(&Presentation::default()))
+    }
+
+    // Serde can name the declared field when rejecting a recovery placeholder for an alias...
+    pub(crate) fn submitted_path(&self, path: &str) -> String {
+        let mut submitted = String::new();
+        for segment in path.split('.') {
+            if !submitted.is_empty() {
+                submitted.push('.');
+            }
+            submitted.push_str(segment);
+            if let Some(alias) = self.submitted_paths.get(&submitted) {
+                submitted.clone_from(alias);
+            }
+        }
+        submitted
     }
 }
 
