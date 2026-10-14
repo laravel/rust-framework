@@ -1,4 +1,4 @@
-//! The attributes of an element, for components: Blade's `$attributes`.
+//! The attributes of an element, such as those a component is given.
 
 use std::fmt;
 
@@ -6,9 +6,9 @@ use super::Html;
 use crate::error::{Error, Result};
 use crate::html::escape_into;
 
-/// The attributes of an element, such as those a component is given, like
-/// Blade's `$attributes`. They display as HTML, each value escaped unless
-/// it's [`Html`]. In templates, it's `attributes(..)`.
+/// The attributes of an element, such as those a component is given. They
+/// display as HTML, each value escaped unless it's [`Html`]. In templates,
+/// it's `attributes(..)`.
 ///
 /// A component [merges](Self::merge) its defaults with the attributes it's
 /// given: classes and styles are added to its own, and other attributes
@@ -50,6 +50,7 @@ pub enum AttributeValue {
 
 impl Attributes {
     /// No attributes.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -74,17 +75,20 @@ impl Attributes {
     }
 
     /// An attribute's value.
+    #[must_use]
     pub fn get(&self, name: &str) -> Option<&AttributeValue> {
         self.position(name).map(|index| &self.0[index].1)
     }
 
     /// Whether there's an attribute with the name.
+    #[must_use]
     pub fn has(&self, name: &str) -> bool {
         self.position(name).is_some()
     }
 
     /// Whether there are no attributes.
-    pub fn is_empty(&self) -> bool {
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
@@ -113,7 +117,7 @@ impl Attributes {
     /// the place of their defaults. The defaults come first, in their
     /// order, then the other attributes.
     #[must_use]
-    pub fn merge(&self, defaults: Attributes) -> Self {
+    pub fn merge(&self, defaults: Self) -> Self {
         let mut merged = defaults;
         for (name, value) in &self.0 {
             match merged.position(name) {
@@ -170,7 +174,7 @@ impl fmt::Display for Attributes {
 
 impl From<Attributes> for Html {
     fn from(attributes: Attributes) -> Self {
-        Html::raw(attributes.to_string())
+        Self::raw(attributes.to_string())
     }
 }
 
@@ -199,7 +203,7 @@ impl From<bool> for AttributeValue {
 }
 
 /// `None` leaves the attribute out, as `false` does.
-impl<T: Into<AttributeValue>> From<Option<T>> for AttributeValue {
+impl<T: Into<Self>> From<Option<T>> for AttributeValue {
     fn from(value: Option<T>) -> Self {
         value.map_or(Self::Flag(false), Into::into)
     }

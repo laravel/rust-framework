@@ -1,5 +1,6 @@
 //! Custom cache drivers registered by name, and memoized repositories.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -10,7 +11,7 @@ use laravel::config::Env;
 use laravel::config::cache::{CustomStore, StoreConfig};
 use laravel::container::Registrar;
 use laravel::event;
-use laravel::foundation::{ServiceProvider, StartupError};
+use laravel::foundation::{ApplicationBuilder, ServiceProvider, StartupError};
 
 const MINUTE: Duration = Duration::from_secs(60);
 
@@ -232,6 +233,125 @@ async fn failing_drivers_fail_their_operations_and_are_tried_again() -> laravel:
         "created once it succeeds"
     );
     Ok(())
+}
+
+/// An application whose default store, `stub`, uses the `stub` driver the test registers.
+fn with_stub_store() -> ApplicationBuilder {
+    Application::configure()
+        .with_env(Env::from_iter([("CACHE_STORE", "stub")]))
+        .with_config(|config, _| {
+            config.cache.add_store("stub", StoreConfig::custom("stub"));
+        })
+}
+
+#[tokio::test]
+async fn panicking_drivers_fail_their_operations_and_are_tried_again() -> laravel::Result<()> {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let app = with_stub_store()
+        .with_cache({
+            let attempts = Arc::clone(&attempts);
+            move |cache, _| {
+                cache.extend("stub", move |_app, _definition| {
+                    let attempt = attempts.fetch_add(1, Ordering::SeqCst);
+                    async move {
+                        if attempt == 0 {
+                            panic!("the cache server is unreachable");
+                        }
+                        Ok(MemoryStore::default())
+                    }
+                });
+            }
+        })
+        .create();
+
+    app.scope(async {
+        let error = cache::put("key", 1, MINUTE).await.unwrap_err().to_string();
+        assert!(error.contains("Failed to create the cache store `stub`"), "{error}");
+        assert!(error.contains("Panic at tests/cache_extensions.rs:"), "{error}");
+        assert!(error.ends_with(": the cache server is unreachable"), "{error}");
+
+        cache::put("key", 1, MINUTE).await?;
+        assert_eq!(cache::get::<i64>("key").await?, Some(1));
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn an_operation_that_stops_waiting_doesnt_cancel_its_stores_creation() -> laravel::Result<()> {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let app = with_stub_store()
+        .with_cache({
+            let attempts = Arc::clone(&attempts);
+            move |cache, _| {
+                cache.extend("stub", move |_app, _definition| {
+                    attempts.fetch_add(1, Ordering::SeqCst);
+                    async {
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                        Ok(MemoryStore::default())
+                    }
+                });
+            }
+        })
+        .create();
+
+    app.scope(async {
+        let abandoned = tokio::time::timeout(Duration::from_millis(20), cache::put("key", 1, MINUTE)).await;
+        assert!(
+            abandoned.is_err(),
+            "the first operation stopped waiting while its store was created"
+        );
+
+        cache::put("key", 1, MINUTE).await?;
+        Ok::<_, laravel::Error>(())
+    })
+    .await?;
+
+    assert_eq!(
+        attempts.load(Ordering::SeqCst),
+        1,
+        "the next operation finished the creation rather than starting another"
+    );
+    Ok(())
+}
+
+/// A service whose factory uses the cache, while the cache's driver needs the service.
+struct Warmed;
+
+#[tokio::test]
+async fn a_driver_needing_a_service_that_uses_its_store_fails_rather_than_hangs() {
+    let app = with_stub_store()
+        .with_services(|services| {
+            services.singleton(|_| async {
+                cache::get::<i64>("warm").await?;
+                Ok(Warmed)
+            });
+        })
+        .with_cache(|cache, _| {
+            cache.extend("stub", |app, _definition| async move {
+                app.resolve::<Warmed>().await?;
+                Ok(MemoryStore::default())
+            });
+        })
+        .create();
+    let cycle = "`integration::cache_extensions::Warmed` depends on itself: integration::cache_extensions::Warmed \
+                 → the cache store `stub` → integration::cache_extensions::Warmed";
+
+    let from_the_service = app.scope(async { laravel::resolve::<Warmed>().await.map(drop) });
+    let error = tokio::time::timeout(Duration::from_secs(5), from_the_service)
+        .await
+        .expect("the cycle is found when the service's factory creates the store")
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains(cycle), "{error}");
+
+    let from_the_store = app.scope(cache::get::<i64>("key"));
+    let error = tokio::time::timeout(Duration::from_secs(5), from_the_store)
+        .await
+        .expect("the cycle is found when the store's creation builds the service")
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains(cycle), "{error}");
 }
 
 struct StubPackage;

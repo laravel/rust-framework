@@ -8,7 +8,6 @@ use laravel::config::Env;
 use laravel::container::Inject;
 use laravel::testing::MakesHttpRequests;
 
-// Match the skeleton's default factory without depending on the skeleton.
 pub mod testing {
     pub fn create() -> laravel::Application {
         super::application()

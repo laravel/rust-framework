@@ -24,17 +24,35 @@ pub(super) fn simple(status: StatusCode, message: &str) -> String {
 
 /// The page shown with `APP_DEBUG` on: the error, its causes and the request.
 pub(super) fn debug(error: &Error, status: StatusCode, request: &Request) -> String {
-    let config = crate::config();
-    let location = error
-        .location()
-        .map(|location| location.to_string())
-        .unwrap_or_default();
+    let location = error.location().map(ToString::to_string).unwrap_or_default();
+
+    format!(
+        include_str!("renderer/page.html"),
+        title = escape(&error.to_string()),
+        upstream_style = include_str!("renderer/dist/styles.css"),
+        style = STYLE,
+        script = include_str!("renderer/dist/scripts.js"),
+        status_title = status.canonical_reason().unwrap_or("Error"),
+        error_type = escape(error.type_name()),
+        location = escape(&location),
+        message = escape(&error.to_string()),
+        version = env!("CARGO_PKG_VERSION"),
+        status = status.as_u16(),
+        method = escape(request.method().as_str()),
+        url = escape(&request.full_url()),
+        diagnostics = diagnostics(error, &crate::config().app.base_path),
+        context = request_context(request),
+    )
+}
+
+/// Where the error came from, in source excerpts, and the errors that caused it.
+fn diagnostics(error: &Error, base_path: &Path) -> String {
     let mut diagnostics = String::new();
 
-    if let Some((path, line)) = application_frame(error, &config.app.base_path) {
+    if let Some((path, line)) = application_frame(error, base_path) {
         diagnostics.push_str(&source_panel(
             "Application frame",
-            read(&config.app.base_path.join(&path)).as_deref(),
+            read(&base_path.join(&path)).as_deref(),
             &path.display().to_string(),
             Some(line as usize),
             "rust",
@@ -47,7 +65,7 @@ pub(super) fn debug(error: &Error, status: StatusCode, request: &Request) -> Str
         };
         diagnostics.push_str(&source_panel(
             title,
-            read(&config.app.base_path.join(file)).as_deref(),
+            read(&base_path.join(file)).as_deref(),
             file,
             Some(line as usize),
             "rust",
@@ -78,6 +96,11 @@ pub(super) fn debug(error: &Error, status: StatusCode, request: &Request) -> Str
         diagnostics.push_str("</ol></div>");
     }
 
+    diagnostics
+}
+
+/// The request's headers, without its credentials, and its route.
+fn request_context(request: &Request) -> String {
     let headers: Vec<(&str, String)> = request
         .headers()
         .iter()
@@ -101,23 +124,7 @@ pub(super) fn debug(error: &Error, status: StatusCode, request: &Request) -> Str
         }
     }
 
-    format!(
-        include_str!("renderer/page.html"),
-        title = escape(&error.to_string()),
-        upstream_style = include_str!("renderer/dist/styles.css"),
-        style = STYLE,
-        script = include_str!("renderer/dist/scripts.js"),
-        status_title = status.canonical_reason().unwrap_or("Error"),
-        error_type = escape(error.type_name()),
-        location = escape(&location),
-        message = escape(&error.to_string()),
-        version = env!("CARGO_PKG_VERSION"),
-        status = status.as_u16(),
-        method = escape(request.method().as_str()),
-        url = escape(&request.full_url()),
-        diagnostics = diagnostics,
-        context = context,
-    )
+    context
 }
 
 fn application_frame(error: &Error, base_path: &Path) -> Option<(PathBuf, u32)> {
@@ -126,7 +133,7 @@ fn application_frame(error: &Error, base_path: &Path) -> Option<(PathBuf, u32)> 
     let mut trace = error.trace.as_deref()?.clone();
     trace.resolve();
 
-    for symbol in trace.frames().iter().flat_map(|frame| frame.symbols()) {
+    for symbol in trace.frames().iter().flat_map(backtrace::BacktraceFrame::symbols) {
         let (Some(file), Some(line)) = (symbol.filename(), symbol.lineno()) else {
             continue;
         };
@@ -156,10 +163,7 @@ fn read(path: &Path) -> Option<String> {
 }
 
 fn source_panel(title: &str, source: Option<&str>, display_path: &str, line: Option<usize>, language: &str) -> String {
-    let location = match line {
-        Some(line) => format!("{display_path}:{line}"),
-        None => display_path.to_owned(),
-    };
+    let location = line.map_or_else(|| display_path.to_owned(), |line| format!("{display_path}:{line}"));
     let mut panel = format!(
         r#"<div class="flex flex-col gap-3"><h2 class="text-lg font-semibold">{}</h2><details open class="source-panel rounded-lg border border-neutral-200 dark:border-white/10 overflow-hidden shadow-xs"><summary class="flex items-center gap-3 bg-white dark:bg-white/3 font-mono text-xs"><span class="source-dot bg-rose-500" aria-hidden="true"></span><span>{}</span></summary>"#,
         escape(title),

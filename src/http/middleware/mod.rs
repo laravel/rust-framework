@@ -123,6 +123,7 @@ pub struct MiddlewareGroup {
 
 impl MiddlewareGroup {
     /// An empty group.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -177,6 +178,7 @@ impl MiddlewareGroup {
 
     /// Whether the group has middleware of the given type: a [`Middleware`],
     /// or a tower layer by its own type or as `Layer<L>`.
+    #[must_use]
     pub fn contains<M: 'static>(&self) -> bool {
         self.entries.iter().any(|entry| entry.ids.contains(&TypeId::of::<M>()))
     }
@@ -187,7 +189,8 @@ impl MiddlewareGroup {
     }
 
     /// Whether the group is empty.
-    pub fn is_empty(&self) -> bool {
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
@@ -298,7 +301,7 @@ pub struct Layer<L>(L);
 
 /// Use a tower layer, such as `tower_http::cors::CorsLayer` or
 /// `tower_sessions::SessionManagerLayer`, as middleware.
-pub fn layer<L>(layer: L) -> Layer<L> {
+pub const fn layer<L>(layer: L) -> Layer<L> {
     Layer(layer)
 }
 

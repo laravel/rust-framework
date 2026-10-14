@@ -262,6 +262,28 @@ async fn empty_input_and_selections_can_be_allowed_or_required() {
 }
 
 #[tokio::test]
+async fn empty_scripted_text_answers_use_the_default_as_enter_does() {
+    app()
+        .command("input text --default=fallback --required")
+        .expects_question("Value?", "")
+        .await
+        .assert_successful()
+        .assert_output_contains("Accepted 8 characters.");
+    app()
+        .command("input password --default=fallback --required")
+        .expects_password("Value?", "")
+        .await
+        .assert_successful()
+        .assert_output_contains("Accepted 8 characters.");
+    app()
+        .command("input text")
+        .expects_question("Value?", "")
+        .await
+        .assert_successful()
+        .assert_output_contains("Accepted 0 characters.");
+}
+
+#[tokio::test]
 async fn required_confirmations_must_be_accepted() {
     app()
         .command("input confirm --default=no -n")

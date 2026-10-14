@@ -87,20 +87,14 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
         let _ = recorded.set(root.clone());
     }
 
-    let context = Context::new(
-        Arc::clone(&kernel.app),
-        Some(
-            RequestState::new(
-                root,
-                request
-                    .headers()
-                    .get(header::REFERER)
-                    .and_then(|value| value.to_str().ok())
-                    .map(str::to_owned),
-            )
-            .recording_reports(request.extensions().get::<RecordReports>().cloned()),
-        ),
-    );
+    let referer = request
+        .headers()
+        .get(header::REFERER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let state =
+        RequestState::new(root, referer).recording_reports(request.extensions().get::<RecordReports>().cloned());
+    let context = Context::new(Arc::clone(&kernel.app), Some(state));
 
     // Answer GET and HEAD probes before middleware so TrustHosts cannot reject probes by IP address...
     let is_health_check =
@@ -179,10 +173,10 @@ async fn trim_trailing_slashes(request: &mut axum::extract::Request, config: &cr
         return;
     }
 
-    let path_and_query = match request.uri().query() {
-        Some(query) => format!("{trimmed}?{query}"),
-        None => trimmed.to_owned(),
-    };
+    let path_and_query = request
+        .uri()
+        .query()
+        .map_or_else(|| trimmed.to_owned(), |query| format!("{trimmed}?{query}"));
     let mut parts = request.uri().clone().into_parts();
     if let Ok(path_and_query) = path_and_query.parse() {
         parts.path_and_query = Some(path_and_query);

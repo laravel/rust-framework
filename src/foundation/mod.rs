@@ -186,16 +186,19 @@ impl Application {
     }
 
     /// The explicitly registered service providers, in order, excluding internal providers.
-    pub fn providers(&self) -> &Providers {
+    #[must_use]
+    pub const fn providers(&self) -> &Providers {
         &self.providers
     }
 
     /// The application's routes.
+    #[must_use]
     pub fn routes(&self) -> &RouteTable {
         &self.shared.routes
     }
 
     /// The application's configuration.
+    #[must_use]
     pub fn config(&self) -> &Config {
         &self.shared.config
     }
@@ -237,7 +240,7 @@ impl Application {
         self.router
     }
 
-    pub(crate) fn router(&self) -> &axum::Router {
+    pub(crate) const fn router(&self) -> &axum::Router {
         &self.router
     }
 }
@@ -300,8 +303,10 @@ impl ApplicationBuilder {
     }
 
     /// Register the application's services, as a provider's `register`
-    /// does. Runs after every service provider has registered its own, so
-    /// registering a type again replaces a package's service.
+    /// does. Runs after every service provider has registered its own, and
+    /// after the `app` crate's [`#[singleton]`](crate::container::singleton)
+    /// functions and [`#[derive(Service)]`](crate::container::Service) types are
+    /// discovered, so registering a type again replaces either.
     ///
     /// ```
     /// use laravel::Application;
@@ -553,6 +558,7 @@ impl ApplicationBuilder {
         for provider in providers.iter() {
             provider.provider.config(&mut config, &env);
         }
+        config.discover("app", &env);
         for configure in self.config_files {
             configure(&mut config, &env);
         }
@@ -570,26 +576,33 @@ impl ApplicationBuilder {
             provider.provider.register(&mut registrar);
         }
         registrar.provider(None);
+        registrar.discover_services("app");
         for register in self.services {
             register(&mut registrar);
+        }
+        if !registrar.conflicts.is_empty() {
+            return Err(StartupError::Services(std::mem::take(&mut registrar.conflicts)));
         }
 
         registrar.events.discover("app");
         for configure in self.events {
             configure(&mut registrar.events, &config);
         }
+
         for configure in self.sessions {
             configure(&mut registrar.sessions, &config);
         }
         std::mem::take(&mut registrar.sessions)
             .register(&mut registrar)
             .map_err(|error| StartupError::Session(error.to_string()))?;
+
         for configure in self.cache {
             configure(&mut registrar.cache, &config);
         }
         let cache_drivers = std::mem::take(&mut registrar.cache)
             .register(&registrar)
             .map_err(|error| StartupError::Cache(error.to_string()))?;
+
         for configure in self.middleware {
             configure(&mut registrar.middleware, &config);
         }
@@ -611,6 +624,7 @@ impl ApplicationBuilder {
         for configure in self.schedule {
             configure(&mut registrar.schedule, &config);
         }
+
         registrar.commands.validate().map_err(StartupError::Commands)?;
         registrar
             .schedule
@@ -618,8 +632,8 @@ impl ApplicationBuilder {
             .map_err(StartupError::Schedule)?;
         let schedule = std::mem::take(&mut registrar.schedule);
         registrar.instance(schedule);
-
         registrar.register_events();
+
         let Registrar {
             bindings,
             middleware,
@@ -656,6 +670,7 @@ impl ApplicationBuilder {
             shutdown: Shutdown::new(),
             clock: Clock::default(),
             process_fakes: Arc::default(),
+            http_client_fakes: Arc::default(),
         });
         if let Some(drivers) = cache_drivers {
             let manager = CacheManager::new(&shared.config.cache, drivers, shared.services.resolver());
@@ -700,6 +715,9 @@ pub enum StartupError {
     /// Routes are invalid, such as two for the same method and URI.
     #[error("The application's routes are invalid:\n  - {}", .0.join("\n  - "))]
     Routes(Vec<String>),
+    /// Two discovered services in one crate are registered under the same type.
+    #[error("The application's services are invalid:\n  - {}", .0.join("\n  - "))]
+    Services(Vec<String>),
     /// Two log channels write to the same destination, such as `stderr`.
     #[error("The `{0}` log channel is listed twice: each destination may have one channel")]
     DuplicateLogChannel(&'static str),

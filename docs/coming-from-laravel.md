@@ -19,6 +19,7 @@
     - [Configuration and the Environment](#differs-configuration)
     - [Database Connections](#differs-database)
     - [Cache](#differs-cache)
+    - [HTTP Client](#differs-http-client)
     - [Routing and URLs](#differs-routing)
     - [Requests and Input](#differs-requests)
     - [Responses and Errors](#differs-responses)
@@ -30,6 +31,7 @@
     - [The Console](#differs-console)
     - [Task Scheduling](#differs-scheduling)
     - [Services, `once` and Testing](#differs-services)
+    - [Strings](#differs-strings)
 - [What Isn't Here Yet](#what-isnt-here-yet)
 
 <a name="introduction"></a>
@@ -225,19 +227,27 @@ class AppServiceProvider extends ServiceProvider
 ```
 
 ```rust
-// src/app.rs
-Application::configure()
-    .with_services(|app| {
-        app.singleton(|app| async move {
-            Ok(Stripe::new(&app.config().section::<Services>().stripe_key))
-        });
-    })
-    .with_events(|events, _| {
-        events.listen(send_receipt);
-    })
+// src/config/services.rs
+#[derive(Clone, Section)]
+pub struct Services {
+    #[env("STRIPE_KEY", required)]
+    pub stripe_key: String,
+}
+
+// src/services.rs
+#[singleton]
+async fn stripe(services: Section<Services>) -> laravel::Result<Stripe> {
+    Ok(Stripe::new(&services.stripe_key))
+}
+
+// src/listeners.rs
+#[listener]
+async fn send_receipt(event: Event<PaymentSucceeded>, mailer: Inject<Mailer>) -> laravel::Result<()> {
+    // ...
+}
 ```
 
-Instead of an `AppServiceProvider`, `src/app.rs` registers and boots your services directly, after every package's provider. The types keep the phases straight: `with_services` can't resolve services, since nothing can be built yet, while `booted` gets the container, building the services it resolves, for validation and initialization. Configure services in their factories. Packages, and larger applications that want to group things, still write [service providers](providers.md), with `register` and `boot` hooks.
+Instead of an `AppServiceProvider` and `config/services.php`, [config sections](configuration.md#your-own-config-sections), [service functions](container.md#service-functions) and [listeners](events.md#discovering-tagged-listeners) are found in your application automatically, after every package's provider. `src/app.rs` can register and boot services directly, too, with `with_services` and `booted`. The types keep the phases straight: `with_services` can't resolve services, since nothing can be built yet, while `booted` gets the container, building the services it resolves, for validation and initialization. Configure services in their factories. Packages, and larger applications that want to group things, still write [service providers](providers.md), with `register` and `boot` hooks.
 
 <a name="a-test"></a>
 ### A Test
@@ -322,7 +332,7 @@ See [HTTP Tests](testing.md).
 | `app(Stripe::class)`, `resolve(Stripe::class)` | `laravel::resolve::<Stripe>().await?` |
 | `app(Stripe::class)` in a test | `app.resolve::<Stripe>().await` |
 | `$this->swap(Stripe::class, $fake)` in a test | `app.swap(fake)`, or `app.swap_as(fake as Arc<dyn Billing>)` for a contract |
-| `$this->app->singleton(...)` | `app.singleton(\|app\| async { .. })` |
+| `$this->app->singleton(...)` | A [`#[singleton]`](container.md#service-functions) function, or `app.singleton(\|app\| async { .. })` |
 | `$request->input('user.name')` | `request.input("user.name")` |
 | `$request->boolean('subscribe')` | `request.boolean("subscribe")` |
 | `$request->date('since')`, `enum(..)`, `float(..)` | `request.get::<T>("since")?` |
@@ -378,7 +388,13 @@ See [HTTP Tests](testing.md).
 | `$this->travel(5)->minutes()`, `travelTo`, `freezeTime`, `travelBack` | `app.travel(5.minutes())`, `travel_to`, `freeze_time`, `travel_back` |
 | `$this->withSession([...])`, `assertSessionHas`, `assertSessionMissing` | `.with_session(json!({ .. }))`, `assert_session_has(key, value)`, `assert_session_missing` |
 | `$this->followingRedirects()->post(...)` | `app.post(..).follow_redirects().await` |
+| `$this->withCookie(...)`, `withUnencryptedCookie(...)` | `.cookie(name, value)` |
 | `assertCookie`, `assertCookieExpired` | `assert_cookie(name, value)`, `assert_cookie_expired(name)` |
+| `Http::withToken($token)->get($url)` | `client::get(url).with_token(token).await?`, from `laravel::http::client` |
+| `Http::post($url, [...])`, `Http::asForm()->post(...)` | `client::post(url).json(..)`, `.form(..)` |
+| `Http::macro('github', fn () => Http::baseUrl(...))` | A function or service holding `client::base_url(..)`, started with `.get(..)` |
+| `$response->throw()->json()` | `response.ensure_successful()?.json::<T>()?` |
+| `Http::fake([...])`, `Http::assertSent(...)` | `client::fake().with(..)`, `http.assert_sent(..)` |
 | `dd($value)` | `dbg!(value)` |
 
 <a name="behavior-that-differs"></a>
@@ -420,13 +436,14 @@ Read/write routing, sticky reads, zero-row updates and sticky state after a roll
 | Queries through a connection join its active transaction automatically | A query joins a transaction by borrowing its `Transaction`; other pool queries never do, though their reads go to the writer while a transaction is active in their scope |
 | `statement` marks the connection modified after PDO prepares and binds, before execution | SQLx prepares and executes in one step, so Omega marks it after acquiring the connection and encoding values; a server preparation failure can enable sticky reads too |
 | Lost-connection handling may replay a query, including a write | Acquiring a connection can fail over, and `.retry_on_lost_connection()` allows one replay of an idempotent, non-streaming query outside transactions. Beginning a root transaction can reconnect once; an ambiguous commit is never replayed |
-| `purge` disconnects the cached connection object | `purge` gives future lookups a new identity, while handles and transactions already held stay usable. Disconnecting and reconnecting retire the identity's pools without canceling checked-out transactions |
+| `purge` disconnects the cached connection object | `purge` gives future lookups a new identity, while handles and transactions already held stay usable; the old pools close once those are dropped. Disconnecting and reconnecting retire the identity's pools without canceling checked-out transactions |
 | A cached PDO holds one successful read/write host | A writer pool group caches its working host, and the reader host is chosen once per scope. Capacity and acquisition timeout apply to each host's pool |
 | `name::read` aliases can also send writes and transactions to a replica | Names are literal: use a query's explicit writer override or native pool access. Normal writes and transactions always use the writer |
 | An inner commit only decrements the transaction depth | An inner commit releases its SQLx savepoint; only the outer commit makes data durable |
 | The transaction helper takes an ordinary synchronous callback | The async callback returns `Box::pin(async move { ... })`, so it can borrow the transaction across awaits |
-| `DB::transaction($callback, attempts: 3)` retries the synchronous callback | `transaction_with_attempts(3, callback)` builds a new future for each attempt, retrying only the outermost callback, and recognizes concurrency errors by driver code rather than by message |
-| After-commit callbacks attach to the manager's last pending transaction | `db::after_commit` attaches to the current task's transaction, so concurrent branches never take each other's callbacks. Manual transactions use `tx.scope` or `tx.after_commit` |
+| `DB::transaction($callback, attempts: 3)` retries the synchronous callback | `transaction_with_attempts(3, callback)` builds a new future for each attempt, retrying the whole callback, and recognizes concurrency errors by driver code rather than by message |
+| After-commit callbacks attach to the manager's last pending transaction | `db::after_commit` attaches to the current task's innermost transaction, so concurrent branches never take each other's callbacks. Manual transactions use `tx.scope` or `tx.after_commit` |
+| A transaction started inside another on the same connection becomes a savepoint | Inside a transaction's closure, `connection.transaction` or `begin` on the same connection returns an error, and `tx.begin()` creates the savepoint. On another connection it starts a separate transaction with its own callbacks and retries |
 | Callback exceptions propagate after commit | A failing callback returns an `AfterCommitError`; the data is already committed and the transaction is never retried |
 | PDO connection state follows transaction depth | Omega holds the physical connection and uses SQLx's transaction manager. An InnoDB deadlock invalidates every savepoint, so the connection is discarded and the deadlock is returned, rather than masked by savepoint cleanup errors |
 | Connectors apply Laravel's session defaults | SQLx's defaults stand unless you configure them, with native SQLx builders and ordered `initialize` SQL run on each new physical connection |
@@ -441,6 +458,7 @@ The [cache](cache.md) keeps Laravel Classic's named stores, `CACHE_STORE`, `CACH
 | PHP Laravel | Laravel Omega |
 | --- | --- |
 | The default store is `database` | `memory`, which needs no table; the database cache table has no migration yet, so create it from the [schema](cache.md#the-database-cache-table) |
+| The default `CACHE_PREFIX` is `Str::slug(APP_NAME)` and `-cache-`, as `laravel-cache-` | It's the app's name as `slug_with("_")`, without letters outside ASCII, and `_cache_`, as `laravel_cache_` |
 | The `array` driver keeps values in a PHP array for one request, unserialized by default | The `memory` driver keeps them as JSON for as long as the application runs, so it caches across requests within one process |
 | Values are PHP-serialized | Values are JSON, with Serde; reading a value as another type is an error, not a miss |
 | `null` means a miss, so `remember` runs again for a `null` result | `None` is cached like any other value |
@@ -460,6 +478,36 @@ The [cache](cache.md) keeps Laravel Classic's named stores, `CACHE_STORE`, `CACH
 | `Cache::memo()` forgets a value written through the memoized repository, but not one written through `Cache::put` | Any write to the store forgets the memoized value, so a request always reads its own writes |
 | A `failover` store whose stores aren't defined fails on first use | Unknown stores, and failover stores that lead back to themselves, stop the application from starting |
 | Tags, `funnel`, `withoutOverlapping`, and file, Redis, Memcached and DynamoDB stores | Not yet implemented |
+
+<a name="differs-http-client"></a>
+### HTTP Client
+
+The [HTTP client](http-client.md) keeps Laravel Classic's request methods, retries and fakes, as a builder you await:
+
+| PHP Laravel | Laravel Omega |
+| --- | --- |
+| Options come before the verb: `Http::withToken($t)->post($url, $data)` | The verb comes first, like test requests: `client::post(url).with_token(t).json(data).await?`; a request without a URL is a template for others |
+| `post`, `put` and `patch` take the data, sent as JSON unless `asForm` | Bodies are explicit: `json`, `form` or `body`; query parameters use `query` |
+| Booleans in query parameters and form bodies are sent as `1` and `0` | They're sent as `true` and `false`; send `1` and `0` as numbers where an API expects them |
+| `timeout(3)` and `retry(3, 100)` take seconds and milliseconds, and `retry([100, 200])` lists the waits | `timeout(3.seconds())` and `retry(3, 100.milliseconds())` take spans or a `Duration`, and `Backoff::exponential(..)` grows the waits |
+| `throw()` fails on `4xx` and `5xx` responses | `ensure_successful()`, named like processes' and failing on any status outside `2xx` |
+| `ConnectionException` and `RequestException` | One `Error` enum: `Connection`, `Status` (holding the response), `Decode` and `Invalid` |
+| `RequestException` messages show the start of the body, 120 characters by default | The same, with the URL, without its query string; the length is fixed |
+| Each response check has a method: `notFound()`, `tooManyRequests()` | Compare the status: `response.status() == 404`; `successful`, `failed`, `client_error`, `server_error` and `redirect` remain |
+| `$response['name']` | `response.json::<Value>()?["name"]`, or decode into your own type |
+| Faked requests sleep between retries, unless `Sleep` is faked | Faked requests never wait between retries |
+| Once faked, unmatched URLs reach the network unless `preventStrayRequests` is called | Unmatched URLs get an empty `200`, as unmatched faked processes get empty results. `prevent_stray_requests()` fails them, and `allow_stray_requests` lets chosen URLs reach the network |
+| `Http::fake()` lasts until the test ends | A fake lasts while its handle is alive, and belongs to one application |
+| `Http::response(...)`, `Http::sequence()`, `Http::failedConnection()` | `client::response()`, `client::sequence()`, `client::failed_connection()`; a fake may also be a status number, a string, a JSON value or a closure |
+| `Http::pool`, `Http::batch` | `task::try_join!`, or a stream's `buffered(n)` |
+| `RequestSending`, `ResponseReceived` and `ConnectionFailed` events | A `debug` log line and tracing span for each request, and the client's `before_sending` and `after_response` hooks |
+| `withUrlParameters([...])` with RFC 6570 templates | `url_parameters(..)` with `{name}`, encoded as one path segment, and `{+name}`, inserted as it is. Other template forms aren't supported, and a missing value or an empty, `.` or `..` segment is an error |
+| A Guzzle `stream` option and `toPsrResponse()->getBody()` to read a body as it arrives | `.stream()` returns a `StreamedResponse` with `chunks()` and parsed server-sent `events()`. Its timeout limits each wait, not the whole stream |
+| `attach($name, $contents, $filename, $headers)`, with contents or a stream resource | `attach(name, Attachment::from_data(contents, file_name))`, `Attachment::from_path(path)` to stream from disk, or a received file as it is, like mail attachments' `fromData` and `fromPath`. The test client's `attach` takes the same `Attachment`. `named` and `with_mime` replace `as` and `withMime`, and there are no per-file headers |
+| `withBody($contents, 'image/jpeg')` with a stream resource | `body(contents, "image/jpeg")`, or `body_file(path, "image/jpeg")` to stream from disk |
+| `$request->hasFile('photo', ...)` in assertions | `request.has_file("photo", "taylor.png")`, and `files()` for each file's contents |
+| Guzzle options and middleware, `withoutRedirecting` and TLS options | `configure_transport` on a client or pending request configures reqwest's builder, including redirect policy, certificates and proxies. Explicit clients can send requests with their own connection pools, and still use application fakes. Request hooks inspect the resolved URL, method, configured headers and buffered body |
+| `connectTimeout` per request, cookies, `sink` and digest authentication | No dedicated helpers; `connect_timeout` is set on the client, and streamed chunks can be written to a file |
 
 <a name="differs-routing"></a>
 ### Routing and URLs
@@ -497,14 +545,14 @@ The [cache](cache.md) keeps Laravel Classic's named stores, `CACHE_STORE`, `CACH
 | --- | --- |
 | A returned string is `text/html` | It's `text/plain`; return `Html` for markup |
 | Time and body size are limited by `php.ini`, as `post_max_size` and `upload_max_filesize` | Every route has a 30 second timeout (`503`). A body over its `LimitBody`, 2 MB, or a multipart form over its `LimitUploads`, 16 MB, is a `413`. Each is configurable per route |
-| HTTP exceptions are never reported, even `abort(500)`; other exceptions always are | Server statuses are reported and others, such as client statuses, aren't, whatever the error's type |
+| HTTP exceptions, even `abort(500)`, and expected types such as validation and authorization failures are never reported; other exceptions are | Server statuses are reported and others, such as client statuses, aren't, whatever the error's type |
 | `Context` values are a log record's `extra` | They're a JSON line's `context`, and follow the message's fields in text |
-| `Context` has stacks, counters, `remember` and `scope`, and travels with queued jobs | It has `add`, `get`, `has`, `forget`, `all` and hidden twins, for the request or scope; there are no queues yet |
+| `Context` has stacks, counters, `remember` and `scope`, and travels with queued jobs | It has `add`, `get`, `has`, `forget` and `all`, and hidden twins of `add`, `get` and `forget`, for the request or scope; there are no queues yet |
 | An error page's message is the status's ("Not Found"), and `abort(404)` JSON has an empty message | A client error's message is shown on its page, and is "Not Found" in JSON; a server error's is hidden, in JSON too |
-| A `419` reads "Page Expired" | It reads "CSRF token mismatch." |
+| A `419` page reads "Page Expired" | It reads "CSRF token mismatch.", as the JSON does in both |
 | `response()->file()` of a missing file is a `500` | It's a `404` |
 | An event stream stops when an event fails | The failing event is reported and skipped, and the stream carries on |
-| `/up` is a route, through global middleware, with a `500` and `{"status": "down"}` JSON when down | It's answered before any middleware, with a `503` page when the application can't boot |
+| `/up` is a route, through global middleware, answering `500` when a `DiagnosingHealth` listener fails | It's answered before any middleware, with a `503` page when the application can't boot |
 
 <a name="differs-sessions"></a>
 ### Sessions, Cookies and CSRF
@@ -512,7 +560,7 @@ The [cache](cache.md) keeps Laravel Classic's named stores, `CACHE_STORE`, `CACH
 | PHP Laravel | Laravel Omega |
 | --- | --- |
 | Cookies can be queued independently of the returned response | Attach cookies to the response with `with_cookie` or `without_cookie`; a discarded response sends none. Outside `web`, cookies are unencrypted |
-| CSRF protection is off in tests | It's on: the test client sends requests as the same site, so they pass |
+| CSRF protection is off in tests | It's on: the test client sends requests as the same origin, so they pass |
 | `invalidate()` leaves the session without a CSRF token until `regenerateToken()` | It generates a new one |
 | The `cookie` driver keeps the session ID in the session cookie and the data in a second cookie, named by the ID | The session cookie holds both, so cookie sessions can't be shared with a PHP Laravel application; other drivers' session cookies can |
 | The `sessions` table's `payload` is base64 and its `last_activity` an `INTEGER` | The `payload` is the JSON as it is, and `last_activity` is a `BIGINT`, so it lasts past 2038. Payloads are JSON rather than PHP's `serialize`, so a table can't be shared with a PHP Laravel application. `user_id` stays `NULL` until there's authentication |
@@ -582,7 +630,7 @@ The [cache](cache.md) keeps Laravel Classic's named stores, `CACHE_STORE`, `CACH
 | --- | --- |
 | `@vite` URLs are absolute, honor `ASSET_URL`, and support nonces, integrity and prefetching | They're relative to your site's root, without those |
 | `@vite` preloads the entry and its CSS | It preloads imports only |
-| A missing manifest or entry is an exception | It's logged, and leaves a comment in the page |
+| A missing manifest or entry is an exception | It's logged; a missing manifest leaves a comment in the page, and a missing entry is left out |
 | `@inertiaHead` prints nothing without SSR | `inertia_head` prints the application's name as the `<title>` |
 | `HandleInertiaRequests` has `shareOnce`, `withoutSsr` and hooks such as `onVersionChange` | Not yet; and `errors` is shared without calling a parent `share` |
 
@@ -595,6 +643,7 @@ The [cache](cache.md) keeps Laravel Classic's named stores, `CACHE_STORE`, `CACH
 | `route:list` sorts by URI, filters with `--action`, `--method`, `--name` and more | Routes are listed in order, filtered with `--handler` and `--path` |
 | `serve` tries the next port when one is taken | It fails |
 | `confirm` defaults to declining | Every prompt needs an explicit default when interaction is disabled, including confirmations |
+| `expectsQuestion('Name?', '')` answers with an empty string | An empty scripted answer takes the prompt's default, as pressing Enter does |
 | `info`, `warn` and `error` write to stdout, and `expectsOutput` checks them | Messages, notes and progress write to stderr, keeping stdout for `line` and tables; test them with `assert_error_output_contains` |
 | A `trap` callback can change fields on the command directly | `self.trap(signals, callback)?` takes an owned, synchronous callback; share a service or stop flag with the handler, and await cleanup there |
 | `untrap` restores previous signal handlers | Traps end with the invocation. Omega keeps its OS hooks, and applies the default signal action when no Omega listener remains |
@@ -637,13 +686,21 @@ The [scheduler](scheduling.md) keeps the one-minute `schedule:run` cron entry, r
 | `Process::run('ls -la')` runs a string with a shell, from the current directory, and `Process::fake([...])` runs unmatched commands for real | [Processes](processes.md) are argument lists, run without a shell unless you use `Process::shell`. They start in the base path, and a fake gives unmatched commands empty results. There are no pools, so run processes concurrently with `task::try_join!` |
 | Event facade fakes stay active until replaced or a scoped callback ends | [Event fakes](events.md#testing-events) belong to one application and last while their handle is alive; assertions inspect typed payloads |
 | `Event::fake([OrderPlaced::class])` and `Event::fakeExcept([OrderShipped::class])` | `event::fake().only::<OrderPlaced>()` and `event::fake().except::<OrderShipped>()`, chained once per type |
-| The container autowires classes, resolves interfaces, and has `bind`, `scoped`, `extend` and tags | Services are registered instances and singletons, found by type and built on first resolution. A factory that throws is called again on the next resolution, as in PHP Laravel |
+| The container autowires classes, resolves interfaces, and has `bind`, `scoped`, `extend` and tags | Services are registered instances and singletons, found by type and built on first resolution. Structs are built from their fields only when they [derive `Service`](container.md#services-built-from-their-fields), and trait contracts are registered explicitly. A factory that throws is called again on the next resolution, as in PHP Laravel |
 | `app()` and `resolve()` are synchronous, and throw when a service can't be built | `laravel::resolve::<T>()` is awaited, since it may build the service, and returns a `laravel::Result` |
 | Singleton services can be configured by changing their fields during boot | Services are shared as `Arc<T>` from construction onward, and boot hooks get a read-only container. Configure services in their factories, and keep per-user or per-tenant request state out of them |
 | `once` is keyed by its call site and captured variables, per object | By call site, per request, and a closure can't capture: use `once_for` with a key. An error result is kept too |
 | `assertSee` escapes its text, and `assertViewHas` sees shared data | `assert_see` matches the raw text, and `assert_view_has` sees the view's own data |
 | `assertJson` compares values loosely, so `'1'` matches `1` | [`assert_json`](testing.md#testing-json-apis) matches keys and lists the same way, but compares values exactly, as `assert_exact_json` and `assert_similar_json` do, so a string never matches a number |
-| `followingRedirects` follows every redirect with a `GET` | `follow_redirects` repeats the method and body for a `307` or `308`, and stops at a redirect to another scheme or host |
+| `withCookie` encrypts the cookie, so a route that doesn't decrypt cookies reads the encrypted value, and `getCookie` decrypts a response's cookie | [`cookie`](testing.md#cookies-and-sessions) sends the plain value, which every route reads as given, and the response's `cookie` and `cookies` both decrypt |
+| `followingRedirects` follows every redirect with a `GET`, sending only the test's own cookies | `follow_redirects` repeats the method and body for a `307` or `308`, and stops at a redirect to another scheme or host. It sends the cookies each response set, as a browser does, and `with_cookies_from` the final response sends all of them |
+
+<a name="differs-strings"></a>
+### Strings
+
+| PHP Laravel | Laravel Omega |
+| --- | --- |
+| `Str::slug` transliterates letters to ASCII, so `Café` is `cafe` | [`slug`](strings.md) keeps letters as they are, so `"Café".slug()` is `café` |
 
 <a name="what-isnt-here-yet"></a>
 ## What Isn't Here Yet

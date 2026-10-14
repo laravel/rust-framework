@@ -47,8 +47,7 @@ async fn helpers_panic_at_the_callers_line() {
         .create();
     let response = app.get("/text").await;
 
-    // Record where each panic happens, quietly, then put the default hook
-    // back before asserting, so a failure is reported as usual.
+    // Record panics quietly, restoring the default hook before asserting so failures report as usual...
     let default = panic::take_hook();
     panic::set_hook(Box::new(|info| {
         let location = info.location().expect("a location");

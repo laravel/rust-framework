@@ -112,7 +112,7 @@ console.new_line()?;
 console.line("Next steps...")?;
 ```
 
-`console.table` also writes to stdout. Each row must have as many cells as the header, and tables wrap to the terminal's width:
+`console.table` also writes to stdout. The header and each row are arrays with the same length. The compiler checks the cell count. The number of rows can vary at runtime. Tables wrap to the terminal's width:
 
 ```rust
 console.table(["Name", "Queue"], [["Taylor", "high"], ["Jess", "default"]])?;
@@ -393,7 +393,7 @@ progress.with_message("Importing users").with_hint("Saving profiles...");
 
 `position` and `length` report progress so far and the total. End a display with `finish`, `cancel` or `fail`. These only change what's displayed; return a status or error from your handler to set the exit status.
 
-A progress display borrows the console until it ends, so other output can't interrupt it. If it's dropped unfinished, such as when an error is returned, it cleans up and shows a cancellation message. When output is redirected or captured, progress prints plain start and finish lines.
+A progress display borrows the console until it ends, so other output can't interrupt it. If it's dropped unfinished, such as when an error is returned, it cleans up and shows a cancellation message. When stderr is redirected or captured, or with `--no-interaction`, progress prints plain start and finish lines. Input doesn't matter, so `cat users.csv | cargo run -- users:import` still animates in a terminal.
 
 <a name="processing-collections"></a>
 ### Processing Collections
@@ -623,7 +623,7 @@ app.command("mail:send")
     .assert_error_output_contains("Sent.");
 ```
 
-Expectations match the question, prompt type and order. Unused expectations, unexpected prompts, answers outside a menu's options, answers that fail validation and other prompt errors, such as an invalid default, all fail the test, even if the command handles the error. The failure message includes the exit status and both output streams, so you can see when a bad argument or boot failure kept the command from asking. Without scripted answers, prompts use their defaults. `questions()` returns every question asked, in order.
+Expectations match the question, prompt type and order. Unused expectations, unexpected prompts, answers outside a menu's options, answers that fail validation and other prompt errors, such as an invalid default, all fail the test, even if the command handles the error. The failure message includes the exit status and both output streams, so you can see when a bad argument or boot failure kept the command from asking. Without scripted answers, prompts use their defaults. An empty scripted answer to a text or password prompt also uses its default, as pressing Enter does. `questions()` returns every question asked, in order.
 
 Use `expects_password` and `expects_multiselect` for the other prompt types. Autocomplete uses `expects_question`, and searchable menus use `expects_choice`:
 

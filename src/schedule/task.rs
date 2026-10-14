@@ -72,7 +72,7 @@ impl Task {
     /// Give this task a readable name for listings, events and diagnostics.
     pub fn name(&mut self, name: impl Into<String>) -> &mut Self {
         let name = name.into();
-        self.description = name.clone();
+        self.description.clone_from(&name);
         self.name = Some(name);
         self
     }
@@ -85,7 +85,7 @@ impl Task {
     ///     schedule.call(|| async {}).hourly().sequential();
     /// });
     /// ```
-    pub fn sequential(&mut self) -> &mut Self {
+    pub const fn sequential(&mut self) -> &mut Self {
         self.sequential = true;
         self
     }
@@ -100,7 +100,7 @@ impl Task {
     ///     schedule.call(|| async {}).name("heartbeat").every_ten_seconds().on_one_runner();
     /// });
     /// ```
-    pub fn on_one_runner(&mut self) -> &mut Self {
+    pub const fn on_one_runner(&mut self) -> &mut Self {
         self.on_one_runner = true;
         self
     }
@@ -114,7 +114,7 @@ impl Task {
     /// });
     /// ```
     pub fn without_overlapping(&mut self) -> &mut Self {
-        self.without_overlapping_for(Duration::from_secs(86_400))
+        self.without_overlapping_for(Duration::from_hours(24))
     }
 
     /// Prevent overlapping executions with an explicit positive lock duration.
@@ -128,7 +128,7 @@ impl Task {
     /// });
     /// ```
     pub fn without_overlapping_for(&mut self, duration: impl Into<ZonedArithmetic>) -> &mut Self {
-        self.overlap_expiration = Some(crate::cache::exact_duration(duration));
+        self.overlap_expiration = Some(crate::clock::exact_duration(duration));
         self
     }
 
@@ -453,6 +453,7 @@ impl Task {
             self.run_action(app, captured).await
         })
         .await;
+
         let mut result = TaskResult {
             task: self.info(),
             exit_code: None,
@@ -480,6 +481,7 @@ impl Task {
                 Context::expect("scheduled task failure").report(error);
             }
         }
+
         let succeeded = result.succeeded();
         let completion = Event(Arc::new(result.clone()));
         for (success, hook) in &self.after {
@@ -490,6 +492,7 @@ impl Task {
                 Context::expect("scheduled hook failure").report(error);
             }
         }
+
         result
     }
 
@@ -513,8 +516,9 @@ impl Task {
                     .run_command(OsString::from("app"), Ok(arguments), &mut captured)
                     .await;
                 if let Some(mut file) = file {
-                    let (stdout, stderr) = captured.into_output();
                     use tokio::io::AsyncWriteExt;
+
+                    let (stdout, stderr) = captured.into_output();
                     file.write_all(stdout.as_bytes()).await?;
                     file.write_all(stderr.as_bytes()).await?;
                     file.flush().await?;
@@ -538,6 +542,7 @@ impl Task {
                 command
             }
         };
+
         command
             .current_dir(&app.config().app.base_path)
             .stdin(Stdio::null())
@@ -551,6 +556,7 @@ impl Task {
         } else {
             command.stdout(Stdio::null()).stderr(Stdio::null());
         }
+
         Ok(command.status().await?.code())
     }
 }

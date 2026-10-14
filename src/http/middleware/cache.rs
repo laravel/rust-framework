@@ -94,7 +94,7 @@ impl CacheHeaders {
 
     /// Give responses an `ETag` of their contents, and answer requests
     /// that already have them with a `304 Not Modified`.
-    pub fn etag(mut self) -> Self {
+    pub const fn etag(mut self) -> Self {
         self.etag = true;
         self
     }

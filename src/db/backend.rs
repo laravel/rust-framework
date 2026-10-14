@@ -5,8 +5,8 @@ use sqlx::Database;
 use crate::config::database::Source;
 use crate::{Error, Result};
 
-/// The supported SQLx backends. Driver implementations are enabled by database features.
-pub trait Backend: Database + Sync + private::Sealed {
+/// The supported `SQLx` backends. Driver implementations are enabled by database features.
+pub trait Backend: Database<Connection: Sync> + Sync + private::Sealed {
     #[doc(hidden)]
     const INSERT_ID_FROM_RESULT: bool = false;
     #[doc(hidden)]
@@ -19,6 +19,7 @@ pub trait Backend: Database + Sync + private::Sealed {
     #[doc(hidden)]
     fn native(source: &Source) -> Option<&<Self::Connection as sqlx::Connection>::Options>;
     #[doc(hidden)]
+    #[must_use]
     fn accepts(source: &Source) -> bool {
         Self::native(source).is_some() || matches!(source, Source::Url(url) if has_scheme(url, Self::URL_SCHEMES))
     }
@@ -37,10 +38,12 @@ pub trait Backend: Database + Sync + private::Sealed {
     #[doc(hidden)]
     fn retryable(error: &Error) -> bool;
     #[doc(hidden)]
+    #[must_use]
     fn invalidates_transaction(_: &Error) -> bool {
         false
     }
     #[doc(hidden)]
+    #[must_use]
     fn aborts_transaction_scope(_: &Error) -> bool {
         false
     }

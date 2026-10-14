@@ -87,16 +87,19 @@ impl ViewFile {
     ///
     /// Fails when the file can't be read, or isn't UTF-8.
     pub fn contents(&self) -> io::Result<Cow<'static, str>> {
-        match self.embedded {
-            Some(bytes) => std::str::from_utf8(bytes)
-                .map(Cow::Borrowed)
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error)),
-            None => std::fs::read_to_string(&self.path).map(Cow::Owned),
-        }
+        self.embedded.map_or_else(
+            || std::fs::read_to_string(&self.path).map(Cow::Owned),
+            |bytes| {
+                std::str::from_utf8(bytes)
+                    .map(Cow::Borrowed)
+                    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+            },
+        )
     }
 
     /// Whether the file is embedded in the binary, rather than read from disk.
-    pub fn is_embedded(&self) -> bool {
+    #[must_use]
+    pub const fn is_embedded(&self) -> bool {
         self.embedded.is_some()
     }
 }
@@ -146,7 +149,7 @@ pub enum ViewError {
     },
     /// No engine is registered, so no view can be rendered.
     #[error(
-        "the view `{name}` can't be rendered: no view engine is registered. Turn on Laravel's `minijinja` \
+        "the view `{name}` can't be rendered: no view engine is registered. Turn on Laravel Omega's `minijinja` \
          feature, or register an engine with `views.engine(..)`"
     )]
     NoEngines {
@@ -241,46 +244,22 @@ impl ViewFinder {
 
     fn search(&self, name: &str, extensions: &[&str]) -> Result<ViewFile, ViewError> {
         let invalid = || ViewError::InvalidName { name: name.to_owned() };
-
-        let (locations, view) = match name.split_once("::") {
-            Some((namespace, view)) => match self.namespaces.get(namespace) {
-                Some(source) => (
-                    vec![
-                        Location::Directory(Cow::Owned(self.directory.join("vendor").join(namespace))),
-                        match source {
-                            ViewSource::Directory(directory) => Location::Directory(Cow::Borrowed(directory)),
-                            ViewSource::Embedded(files) => Location::Embedded(files),
-                        },
-                    ],
-                    view,
-                ),
-                None => {
-                    return Err(ViewError::UnknownNamespace {
-                        name: name.to_owned(),
-                        namespace: namespace.to_owned(),
-                    });
-                }
-            },
-            None => (vec![Location::Directory(Cow::Borrowed(&self.directory))], name),
-        };
+        let (locations, view) = self.locations(name)?;
 
         let explicit = extensions.iter().find_map(|extension| {
             let stem = view.strip_suffix(extension)?.strip_suffix('.')?;
             Some((stem, *extension))
         });
 
-        let candidates: Vec<(String, &str)> = match explicit {
-            Some((stem, extension)) => {
-                let relative = relative_path(stem, '/').ok_or_else(invalid)?;
-                vec![(format!("{relative}.{extension}"), extension)]
-            }
-            None => {
-                let relative = relative_path(view, '.').ok_or_else(invalid)?;
-                extensions
-                    .iter()
-                    .map(|extension| (format!("{relative}.{extension}"), *extension))
-                    .collect()
-            }
+        let candidates: Vec<(String, &str)> = if let Some((stem, extension)) = explicit {
+            let relative = relative_path(stem, '/').ok_or_else(invalid)?;
+            vec![(format!("{relative}.{extension}"), extension)]
+        } else {
+            let relative = relative_path(view, '.').ok_or_else(invalid)?;
+            extensions
+                .iter()
+                .map(|extension| (format!("{relative}.{extension}"), *extension))
+                .collect()
         };
 
         let mut tried = Vec::new();
@@ -289,13 +268,14 @@ impl ViewFinder {
                 let (path, embedded) = match location {
                     Location::Directory(directory) => (directory.join(relative), None),
                     Location::Embedded(files) if files.on_disk(self.debug) => (files.path(relative), None),
-                    Location::Embedded(files) => match files.get(relative) {
-                        Some(contents) => (files.path(relative), Some(contents)),
-                        None => {
+                    Location::Embedded(files) => {
+                        if let Some(contents) = files.get(relative) {
+                            (files.path(relative), Some(contents))
+                        } else {
                             tried.push(files.path(relative));
                             continue;
                         }
-                    },
+                    }
                 };
 
                 if embedded.is_some() || path.is_file() {
@@ -313,6 +293,27 @@ impl ViewFinder {
             name: name.to_owned(),
             tried,
         })
+    }
+
+    /// Where a view is looked for, in order, and its name there: the views
+    /// directory, or a namespace's overrides and then its source.
+    fn locations<'a>(&'a self, name: &'a str) -> Result<(Vec<Location<'a>>, &'a str), ViewError> {
+        let Some((namespace, view)) = name.split_once("::") else {
+            return Ok((vec![Location::Directory(Cow::Borrowed(&self.directory))], name));
+        };
+        let Some(source) = self.namespaces.get(namespace) else {
+            return Err(ViewError::UnknownNamespace {
+                name: name.to_owned(),
+                namespace: namespace.to_owned(),
+            });
+        };
+
+        let overrides = Location::Directory(Cow::Owned(self.directory.join("vendor").join(namespace)));
+        let source = match source {
+            ViewSource::Directory(directory) => Location::Directory(Cow::Borrowed(directory)),
+            ViewSource::Embedded(files) => Location::Embedded(files),
+        };
+        Ok((vec![overrides, source], view))
     }
 }
 

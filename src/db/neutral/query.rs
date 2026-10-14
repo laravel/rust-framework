@@ -452,6 +452,7 @@ native_from!(
 
 impl AnyQueryResult {
     /// The driver's affected-row count.
+    #[must_use]
     pub fn rows_affected(&self) -> u64 {
         dispatch!(self, AnyQueryResult, result => result.rows_affected())
     }

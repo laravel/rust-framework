@@ -58,6 +58,7 @@ Examples also assume your own application's types, such as `User` and `Users`, a
 - [Cache](cache.md)
 - [Concurrency and Tasks](tasks.md)
 - [Events](events.md)
+- [HTTP Client](http-client.md)
 - [Processes](processes.md)
 - [Console](console.md)
 - [Task Scheduling](scheduling.md)

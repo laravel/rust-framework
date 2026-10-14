@@ -10,7 +10,7 @@ use tokio::sync::{Notify, watch};
 /// deploy for the whole grace period; requests still running when the grace
 /// period is over are cut off.
 #[derive(Debug)]
-pub(crate) struct Shutdown {
+pub struct Shutdown {
     stage: watch::Sender<Stage>,
     background: Arc<BackgroundWork>,
 }
@@ -22,7 +22,7 @@ struct BackgroundWork {
 }
 
 /// Keeps admitted background work in the application's graceful shutdown.
-pub(crate) struct Background(Arc<BackgroundWork>);
+pub struct Background(Arc<BackgroundWork>);
 
 impl Drop for Background {
     fn drop(&mut self) {

@@ -9,8 +9,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use jiff::ZonedArithmetic;
 
-use super::repository::exact_duration;
 use super::store::ErasedStore;
+use crate::clock::exact_duration;
 use crate::error::{Error, Result};
 
 /// A named lock in a cache store, held by its owner until it's released or its duration passes.
@@ -38,6 +38,8 @@ use crate::error::{Error, Result};
 ///     .await?;
 /// # Ok(()) }
 /// ```
+///
+/// Like a [`Repository`](super::Repository)'s, its operations panic outside the application.
 ///
 /// A lock isn't released when it's dropped, or when a task holding it panics: its duration
 /// is what frees it then. Choose one longer than the work it protects, or [refresh](Self::refresh) it.
@@ -70,12 +72,14 @@ impl Lock {
     }
 
     /// The lock's name, without the cache prefix.
+    #[must_use]
     pub fn name(&self) -> &str {
         &self.name
     }
 
     /// The owner token this lock holds the lock with. Pass it to another process, such as
     /// a queued job, to release the lock there with [`restore_lock`](super::Repository::restore_lock).
+    #[must_use]
     pub fn owner(&self) -> &str {
         &self.owner
     }
@@ -95,7 +99,7 @@ impl Lock {
     /// Fails when the store can't be written or doesn't support locks, or when the lock's
     /// duration is zero, as a [restored](super::Repository::restore_lock) lock's is.
     pub async fn acquire(&self) -> Result<bool> {
-        self.store
+        self.store()
             .acquire_lock(&self.key, &self.owner, self.positive_ttl(self.ttl)?)
             .await
     }
@@ -170,7 +174,7 @@ impl Lock {
     ///
     /// Fails when the store can't be written or doesn't support locks.
     pub async fn release(&self) -> Result<bool> {
-        self.store.release_lock(&self.key, &self.owner).await
+        self.store().release_lock(&self.key, &self.owner).await
     }
 
     /// Release the lock whoever holds it.
@@ -179,7 +183,7 @@ impl Lock {
     ///
     /// Fails when the store can't be written or doesn't support locks.
     pub async fn force_release(&self) -> Result<()> {
-        self.store.force_release_lock(&self.key).await
+        self.store().force_release_lock(&self.key).await
     }
 
     /// Extend the lock, if this owner still holds it, to its duration from now. Says whether it did.
@@ -200,7 +204,7 @@ impl Lock {
     pub async fn refresh_for(&self, ttl: impl Into<ZonedArithmetic>) -> Result<bool> {
         let ttl = self.positive_ttl(exact_duration(ttl))?;
 
-        self.store.refresh_lock(&self.key, &self.owner, ttl).await
+        self.store().refresh_lock(&self.key, &self.owner, ttl).await
     }
 
     /// Whether anyone holds the lock.
@@ -209,7 +213,7 @@ impl Lock {
     ///
     /// Fails when the store can't be read or doesn't support locks.
     pub async fn is_locked(&self) -> Result<bool> {
-        Ok(self.store.lock_owner(&self.key).await?.is_some())
+        Ok(self.store().lock_owner(&self.key).await?.is_some())
     }
 
     /// Whether this owner holds the lock.
@@ -218,7 +222,15 @@ impl Lock {
     ///
     /// Fails when the store can't be read or doesn't support locks.
     pub async fn is_owned(&self) -> Result<bool> {
-        Ok(self.store.lock_owner(&self.key).await?.as_deref() == Some(self.owner.as_str()))
+        Ok(self.store().lock_owner(&self.key).await?.as_deref() == Some(self.owner.as_str()))
+    }
+
+    /// The lock's store, once the operation is known to run inside the application, as the
+    /// store's own operations do.
+    fn store(&self) -> &dyn ErasedStore {
+        super::repository::context();
+
+        self.store.as_ref()
     }
 
     async fn run_and_release<T, F, Fut>(&self, callback: F) -> Result<T>
@@ -325,12 +337,14 @@ pub struct LockTimeout {
 
 impl LockTimeout {
     /// The lock's name, without the cache prefix.
+    #[must_use]
     pub fn name(&self) -> &str {
         &self.name
     }
 
     /// How long [`Lock::block`] waited.
-    pub fn wait(&self) -> Duration {
+    #[must_use]
+    pub const fn wait(&self) -> Duration {
         self.wait
     }
 }

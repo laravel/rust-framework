@@ -12,7 +12,7 @@ use crate::config::Config;
 use crate::error::Result;
 use crate::session::Session;
 
-/// Renders the templates with one file extension, such as MiniJinja's
+/// Renders the templates with one file extension, such as `MiniJinja`'s
 /// `.html`.
 ///
 /// Register one for its extension, through a service provider's registrar
@@ -47,9 +47,11 @@ use crate::session::Session;
 /// edited templates should show on the next render, without a restart.
 ///
 /// Errors in a template should be [`TemplateError`]s, so the debug page
-/// shows the file and line. Engines should offer templates Laravel Omega's helpers,
-/// in their own syntax: [`vite`](super::vite), [`js`](super::js),
-/// [`url::to`](crate::url::to), [`url::vendor_asset`](crate::url::vendor_asset), [`session::csrf_token`](crate::session::csrf_token),
+/// shows the file and line. Engines should offer templates Laravel Omega's
+/// helpers, in their own syntax: [`vite`](super::vite), [`js`](super::js),
+/// [`url::to`](crate::url::to),
+/// [`url::vendor_asset`](crate::url::vendor_asset),
+/// [`session::csrf_token`](crate::session::csrf_token),
 /// [`csrf_field`](crate::session::csrf_field), and the session's values,
 /// from [`Template::session`].
 pub trait Engine: Send + Sync + 'static {
@@ -82,19 +84,21 @@ pub struct Template<'a> {
     pub(super) finder: &'a Arc<ViewFinder>,
     pub(super) session: Option<&'a Session>,
     pub(super) config: &'a Config,
-    /// The application's and its packages' configuration of MiniJinja.
+    /// The application's and its packages' configuration of `MiniJinja`.
     #[cfg(feature = "minijinja")]
     pub(super) minijinja: &'a super::jinja::Configures,
 }
 
 impl Template<'_> {
     /// The view's name, as it was given, such as `users.index`.
-    pub fn name(&self) -> &str {
+    #[must_use]
+    pub const fn name(&self) -> &str {
         self.name
     }
 
     /// The template's file, or where it was embedded from: for messages.
     /// Read the template with [`source`](Self::source).
+    #[must_use]
     pub fn path(&self) -> &Path {
         &self.file.path
     }
@@ -110,6 +114,7 @@ impl Template<'_> {
     }
 
     /// The extension the file was found by, which chose this engine.
+    #[must_use]
     pub fn extension(&self) -> &str {
         &self.file.extension
     }
@@ -120,6 +125,7 @@ impl Template<'_> {
     ///
     /// [Markup](Self::markup) is in it too, as strings: an engine that
     /// escapes values must display those as they are.
+    #[must_use]
     pub fn data(&self) -> Map<String, Value> {
         let mut data = (**self.shared).clone();
         for layer in [self.request, self.data] {
@@ -134,7 +140,8 @@ impl Template<'_> {
     /// Markup to display as it is, without escaping, by name, as given with
     /// [`View::with_html`](super::View::with_html). It takes the place of
     /// data with the same names.
-    pub fn markup(&self) -> &[(String, Html)] {
+    #[must_use]
+    pub const fn markup(&self) -> &[(String, Html)] {
         self.markup
     }
 
@@ -142,7 +149,8 @@ impl Template<'_> {
     /// ones before it where names collide. The application's layer is the
     /// same map on every render, so an engine may convert it once and keep
     /// it.
-    pub fn data_layers(&self) -> DataLayers<'_> {
+    #[must_use]
+    pub const fn data_layers(&self) -> DataLayers<'_> {
         DataLayers {
             shared: self.shared,
             request: self.request,
@@ -153,30 +161,35 @@ impl Template<'_> {
 
     /// The one block to render instead of the whole template, as with
     /// [`View::fragment`](super::View::fragment).
-    pub fn block(&self) -> Option<&str> {
+    #[must_use]
+    pub const fn block(&self) -> Option<&str> {
         self.block
     }
 
     /// Finds the templates this one refers to, such as its layout.
-    pub fn finder(&self) -> &Arc<ViewFinder> {
+    #[must_use]
+    pub const fn finder(&self) -> &Arc<ViewFinder> {
         self.finder
     }
 
     /// The request's session, for templates' helpers such as `session(..)`:
     /// `None` outside of routes that start one, such as those of the `web`
     /// group.
-    pub fn session(&self) -> Option<&Session> {
+    #[must_use]
+    pub const fn session(&self) -> Option<&Session> {
         self.session
     }
 
     /// Whether the application is in debug mode, when templates should be
     /// read again on every render.
-    pub fn debug(&self) -> bool {
+    #[must_use]
+    pub const fn debug(&self) -> bool {
         self.config.app.debug
     }
 
     /// The application's configuration.
-    pub fn config(&self) -> &Config {
+    #[must_use]
+    pub const fn config(&self) -> &Config {
         self.config
     }
 }
@@ -232,7 +245,7 @@ impl TemplateError {
 
     /// The line it's at, counting from one.
     #[must_use]
-    pub fn line(mut self, line: usize) -> Self {
+    pub const fn line(mut self, line: usize) -> Self {
         self.line = Some(line);
         self
     }
@@ -255,17 +268,20 @@ impl TemplateError {
     }
 
     /// The message, without the location.
+    #[must_use]
     pub fn message(&self) -> &str {
         &self.message
     }
 
     /// The template's file.
+    #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
     }
 
     /// The line, if it's known.
-    pub fn line_number(&self) -> Option<usize> {
+    #[must_use]
+    pub const fn line_number(&self) -> Option<usize> {
         self.line
     }
 

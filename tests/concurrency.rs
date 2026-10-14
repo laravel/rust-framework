@@ -181,8 +181,6 @@ async fn requests_at_once_each_see_their_own_context() {
         .with_routing(|routing, _| {
             routing.web(|route: &mut Router| {
                 route.get("/echo/{index}", |index: laravel::routing::Params<usize>| async move {
-                    // Yield between writing and reading, so other requests
-                    // run in between on the same threads.
                     laravel::view::share("index", index.0);
                     tokio::task::yield_now().await;
                     let first = computation().await;

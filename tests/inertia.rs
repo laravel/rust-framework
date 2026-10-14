@@ -1,5 +1,7 @@
 #![cfg(feature = "inertia")]
 
+use crate::support::received_cookie;
+
 use laravel::config::Env;
 use laravel::config::session::Driver;
 use laravel::crypt::{Cipher, Encrypter};
@@ -83,6 +85,11 @@ fn app() -> Application {
                 });
                 route.post("/helpers/flash", || async {
                     inertia::flash("toast", "Saved with a helper!")?;
+                    Ok::<_, laravel::Error>(laravel::Redirect::back())
+                });
+                route.post("/helpers/flash/unserializable", || async {
+                    let positions = std::collections::HashMap::from([((1, 2), "a")]);
+                    inertia::flash("positions", positions)?;
                     Ok::<_, laravel::Error>(laravel::Redirect::back())
                 });
                 route.get("/helpers/location", || async {
@@ -350,7 +357,7 @@ async fn inertia_pages_keep_response_cookies_when_the_placeholder_is_finished() 
         .assert_inertia()
         .component("Home")
         .equals("greeting", "Hello");
-    let theme = response.cookie("theme").expect("the page carries its cookie");
+    let theme = received_cookie(&response, "theme").expect("the page carries its cookie");
     assert_ne!(theme, "dark");
     app.get("/theme").with_cookies_from(&response).await.assert_see("dark");
     assert!(response.headers().get_all("set-cookie").iter().any(|value| {
@@ -429,7 +436,6 @@ async fn lazy_shared_props_see_what_the_handler_stored() {
 
 #[tokio::test]
 async fn failing_to_share_fails_the_request_with_the_plain_error_page() {
-    // The error page would share the same props, so the plain page renders instead...
     sharing_app()
         .get("/share/forbidden")
         .header("x-inertia", "true")
@@ -484,6 +490,22 @@ async fn helpers_render_flash_and_redirect_through_the_requests_inertia() {
         .await
         .assert_status(409)
         .assert_header("x-inertia-location", "https://example.com/pay");
+}
+
+#[tokio::test]
+async fn flash_data_that_cant_be_serialized_fails_the_request() {
+    let response = app()
+        .post("/helpers/flash/unserializable")
+        .header("x-inertia", "true")
+        .header("referer", "/")
+        .await;
+
+    response.assert_server_error();
+    let error = response.error().expect("the request failed").to_string();
+    assert!(
+        error.contains("The Inertia flash data `positions` can't be serialized"),
+        "{error}"
+    );
 }
 
 #[tokio::test]

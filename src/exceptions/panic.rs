@@ -24,7 +24,7 @@ struct Panicked {
 
 /// Remember where panics happen, keeping whatever the process already does
 /// with them, such as printing them.
-pub(crate) fn capture_locations() {
+pub fn capture_locations() {
     static INSTALLED: Once = Once::new();
 
     INSTALLED.call_once(|| {
@@ -49,7 +49,7 @@ pub(crate) fn capture_locations() {
 
 /// The error a caught panic becomes: a `500` whose message says where it
 /// happened.
-pub(crate) fn into_error(panic: &(dyn Any + Send)) -> Error {
+pub fn into_error(panic: &(dyn Any + Send)) -> Error {
     let message = panic
         .downcast_ref::<String>()
         .map(String::as_str)
@@ -72,14 +72,14 @@ pub(crate) fn into_error(panic: &(dyn Any + Send)) -> Error {
 /// A caught panic: its message, and where it happened, when the panic hook
 /// saw it.
 #[derive(Debug)]
-pub(crate) struct Panic {
+pub struct Panic {
     message: String,
     location: Option<PanicLocation>,
 }
 
 impl Panic {
     /// Where the panic happened.
-    pub(crate) fn location(&self) -> Option<&PanicLocation> {
+    pub(crate) const fn location(&self) -> Option<&PanicLocation> {
         self.location.as_ref()
     }
 }
@@ -98,7 +98,7 @@ impl std::error::Error for Panic {}
 /// Where a panic happened: a source file, as the compiler recorded it, and
 /// the line and column in it.
 #[derive(Debug)]
-pub(crate) struct PanicLocation {
+pub struct PanicLocation {
     pub(crate) file: String,
     pub(crate) line: u32,
     column: u32,

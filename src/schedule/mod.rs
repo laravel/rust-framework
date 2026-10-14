@@ -197,6 +197,7 @@ pub struct TaskResult {
 impl TaskResult {
     /// Whether this result is successful. Hook inputs describe execution; finished
     /// events also include completion-hook failures.
+    #[must_use]
     pub fn succeeded(&self) -> bool {
         self.error.is_none() && self.exit_code == Some(0)
     }

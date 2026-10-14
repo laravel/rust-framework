@@ -22,7 +22,7 @@ use super::Context;
 /// has already been sent. It also stops when the server cuts off requests
 /// at the end of its grace period, failing the response so the connection
 /// closes.
-pub(crate) struct InContext {
+pub struct InContext {
     body: Body,
     context: Context,
     span: Span,

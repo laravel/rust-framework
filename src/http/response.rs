@@ -39,11 +39,12 @@ impl Response {
     }
 
     /// Wrap a response from the `http` crate, as Axum and tower use.
-    pub fn from_http(response: http::Response<Body>) -> Self {
+    pub const fn from_http(response: http::Response<Body>) -> Self {
         Self(response)
     }
 
     /// The `http` crate's response, as Axum and tower use.
+    #[must_use]
     pub fn into_http(self) -> http::Response<Body> {
         self.0
     }

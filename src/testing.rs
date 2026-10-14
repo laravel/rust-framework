@@ -39,10 +39,13 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 use tower::ServiceExt;
 
+use crate::cookie::PlaintextCookies;
 use crate::error::Error;
 use crate::exceptions::{Handled, RecordReports};
 use crate::foundation::{Application, RecordRoot};
 use crate::http::IntoStatusCode;
+use crate::http::client::Attachment;
+use crate::http::client::attachment::Source;
 use crate::routing::{HandlerId, RouteHandler};
 use crate::session::{RecordSession, SavedSession, SessionSeed};
 use crate::url::RouteParams;
@@ -94,6 +97,46 @@ pub trait MakesHttpRequests {
     }
 }
 
+impl MakesHttpRequests for Application {
+    fn request(&self, method: Method, uri: &str) -> TestRequest {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, host(uri, &self.config().app.url));
+        // Simulate a browser on the application's own pages for forgery protection...
+        headers.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
+
+        TestRequest {
+            application: self.clone(),
+            method,
+            uri: uri.to_owned(),
+            headers,
+            cookies: Vec::new(),
+            body: Bytes::new(),
+            attachments: Vec::new(),
+            session: None,
+            ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            follow_redirects: false,
+        }
+    }
+}
+
+/// The `Host` a request to the URI goes to, as a browser would send it: a
+/// URL's own host, or else the application's.
+fn host(uri: &str, app_url: &str) -> HeaderValue {
+    let absolute = uri.parse::<http::Uri>().ok().filter(|uri| uri.scheme().is_some());
+    let host = match absolute.as_ref().and_then(http::Uri::authority) {
+        Some(authority) => authority.as_str(),
+        None => app_url
+            .split_once("://")
+            .map_or(app_url, |(_, rest)| rest)
+            .split('/')
+            .next()
+            .filter(|host| !host.is_empty())
+            .unwrap_or("localhost"),
+    };
+
+    HeaderValue::try_from(host).unwrap_or_else(|_| HeaderValue::from_static("localhost"))
+}
+
 /// Time travel, for testing what happens later, such as a signed URL or a
 /// session expiring, without waiting.
 ///
@@ -124,7 +167,7 @@ impl Application {
     /// Panics when the time it arrives at is before 1970 or after 2554.
     #[track_caller]
     pub fn travel(&self, amount: impl Into<jiff::ZonedArithmetic>) -> &Self {
-        let Ok(time) = self.scope_now().checked_add(amount) else {
+        let Ok(time) = self.now().checked_add(amount) else {
             panic!("tests can only travel to times between 1970 and 2554");
         };
 
@@ -145,15 +188,9 @@ impl Application {
         self
     }
 
-    /// The application's time in UTC.
-    fn scope_now(&self) -> jiff::Zoned {
-        let now = jiff::Timestamp::try_from(self.clock().now()).unwrap_or(jiff::Timestamp::UNIX_EPOCH);
-        now.to_zoned(jiff::tz::TimeZone::UTC)
-    }
-
     /// Stop the application's time where it is.
     pub fn freeze_time(&self) -> &Self {
-        self.travel_to(self.scope_now())
+        self.travel_to(self.now())
     }
 
     /// Return to the present: the application's time is the system's again.
@@ -161,6 +198,12 @@ impl Application {
         self.clock().stop_at(None);
 
         self
+    }
+
+    /// The application's time in UTC.
+    fn now(&self) -> jiff::Zoned {
+        let now = jiff::Timestamp::try_from(self.clock().now()).unwrap_or(jiff::Timestamp::UNIX_EPOCH);
+        now.to_zoned(jiff::tz::TimeZone::UTC)
     }
 }
 
@@ -207,45 +250,6 @@ impl Application {
     }
 }
 
-impl MakesHttpRequests for Application {
-    fn request(&self, method: Method, uri: &str) -> TestRequest {
-        let mut headers = HeaderMap::new();
-        headers.insert(header::HOST, host(uri, &self.config().app.url));
-        headers.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
-
-        TestRequest {
-            application: self.clone(),
-            method,
-            uri: uri.to_owned(),
-            headers,
-            cookies: Vec::new(),
-            body: Bytes::new(),
-            attachments: Vec::new(),
-            session: None,
-            ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
-            follow_redirects: false,
-        }
-    }
-}
-
-/// The `Host` a request to the URI goes to, as a browser would send it: a
-/// URL's own host, or else the application's.
-fn host(uri: &str, app_url: &str) -> HeaderValue {
-    let absolute = uri.parse::<http::Uri>().ok().filter(|uri| uri.scheme().is_some());
-    let host = match absolute.as_ref().and_then(http::Uri::authority) {
-        Some(authority) => authority.as_str(),
-        None => app_url
-            .split_once("://")
-            .map_or(app_url, |(_, rest)| rest)
-            .split('/')
-            .next()
-            .filter(|host| !host.is_empty())
-            .unwrap_or("localhost"),
-    };
-
-    HeaderValue::try_from(host).unwrap_or_else(|_| HeaderValue::from_static("localhost"))
-}
-
 /// A request to send to the application. Await it to get the response.
 #[derive(Debug)]
 #[must_use = "a test request does nothing unless awaited"]
@@ -254,11 +258,11 @@ pub struct TestRequest {
     method: Method,
     uri: String,
     headers: HeaderMap,
-    /// The cookies to send, by name, as the browser would: already encrypted, if they should be.
-    cookies: Vec<(String, String)>,
+    /// The cookies to send, by name.
+    cookies: Vec<RequestCookie>,
     body: Bytes,
-    /// Files to upload: the field's name, the file's name and its contents.
-    attachments: Vec<(String, String, Bytes)>,
+    /// Files to upload, by the field they're sent under.
+    attachments: Vec<(String, Attachment)>,
     /// Values the request's session starts with.
     session: Option<Map<String, Value>>,
     /// The address the request comes from.
@@ -280,35 +284,62 @@ impl TestRequest {
         self
     }
 
-    /// Send a cookie, as the browser would: already encrypted, if it should be.
-    /// It replaces a cookie of the same name.
+    /// Send a cookie as plain text. The route reads the value given, whether
+    /// its middleware decrypts cookies, as the `web` group's
+    /// [`EncryptCookies`](crate::cookie::EncryptCookies) does, or not. It
+    /// replaces a cookie of the same name, including one sent
+    /// [`with_cookies_from`](Self::with_cookies_from) a response.
+    ///
+    /// ```no_run
+    /// # use laravel::testing::MakesHttpRequests;
+    /// # async fn test(app: laravel::Application) {
+    /// app.get("/").cookie("theme", "dark").await.assert_see("dark");
+    /// # }
+    /// ```
     pub fn cookie(mut self, name: &str, value: &str) -> Self {
-        self.put_cookie(name, value);
+        self.put_cookie(name, value, true);
         self
     }
 
-    fn put_cookie(&mut self, name: &str, value: &str) {
-        match self.cookies.iter_mut().find(|(existing, _)| existing == name) {
-            Some((_, existing)) => value.clone_into(existing),
-            None => self.cookies.push((name.to_owned(), value.to_owned())),
+    fn put_cookie(&mut self, name: &str, value: &str, plaintext: bool) {
+        let cookie = RequestCookie {
+            name: name.to_owned(),
+            value: value.to_owned(),
+            plaintext,
+        };
+
+        match self.cookies.iter_mut().find(|existing| existing.name == name) {
+            Some(existing) => *existing = cookie,
+            None => self.cookies.push(cookie),
         }
     }
 
-    /// Send the cookies a previous response set, as a browser would: the
-    /// cookies it removed, such as with
-    /// [`Response::without_cookie`](crate::Response::without_cookie), aren't sent.
+    /// Send the cookies a previous response set, as a browser would, as
+    /// it received them: the cookies it removed, such as with
+    /// [`Response::without_cookie`](crate::Response::without_cookie), aren't
+    /// sent. After [`follow_redirects`](Self::follow_redirects), they're the
+    /// cookies every response on the way set, the later ones winning. A
+    /// [`cookie`](Self::cookie) of the same name is sent instead.
     pub fn with_cookies_from(mut self, response: &TestResponse) -> Self {
-        self.keep_cookies_from(response);
+        for cookie in response.cookies_on_the_way() {
+            let given = self
+                .cookies
+                .iter()
+                .any(|own| own.plaintext && own.name == cookie.name());
+
+            if !given {
+                self.receive_cookie(response, &cookie);
+            }
+        }
         self
     }
 
-    fn keep_cookies_from(&mut self, response: &TestResponse) {
-        for cookie in response.set_cookies() {
-            if is_removal(&cookie) {
-                self.cookies.retain(|(name, _)| name != cookie.name());
-            } else {
-                self.put_cookie(cookie.name(), cookie.value());
-            }
+    /// Keep a cookie a response set, as the browser received it.
+    fn receive_cookie(&mut self, response: &TestResponse, cookie: &cookie::Cookie<'_>) {
+        if response.removes(cookie) {
+            self.cookies.retain(|existing| existing.name != cookie.name());
+        } else {
+            self.put_cookie(cookie.name(), cookie.value(), false);
         }
     }
 
@@ -393,22 +424,30 @@ impl TestRequest {
 
     /// Upload a file, as a form with a file input named `name` does: the
     /// request is sent as `multipart/form-data`, along with any
-    /// [`form`](TestRequest::form) fields. Its content type is guessed from
-    /// its name, as browsers do.
+    /// [`form`](TestRequest::form) fields, but not a [`json`](TestRequest::json)
+    /// body. Its content type is guessed from its name, as browsers do, unless
+    /// the [`Attachment`] sets one. A file from a relative path is in the
+    /// application's base path.
     ///
     /// ```no_run
+    /// use laravel::http::client::Attachment;
     /// # use laravel::testing::MakesHttpRequests;
     /// # async fn test(app: laravel::Application, png: Vec<u8>) {
+    ///
     /// app.post("/avatar")
-    ///     .attach("avatar", "taylor.png", png)
+    ///     .attach("avatar", Attachment::from_data(png, "taylor.png"))
     ///     .form(&[("name", "Taylor")])
+    ///     .await
+    ///     .assert_ok();
+    ///
+    /// app.post("/avatar")
+    ///     .attach("avatar", Attachment::from_path("tests/fixtures/taylor.png"))
     ///     .await
     ///     .assert_ok();
     /// # }
     /// ```
-    pub fn attach(mut self, name: &str, file_name: &str, contents: impl Into<Bytes>) -> Self {
-        self.attachments
-            .push((name.to_owned(), file_name.to_owned(), contents.into()));
+    pub fn attach(mut self, name: &str, attachment: impl Into<Attachment>) -> Self {
+        self.attachments.push((name.to_owned(), attachment.into()));
         self
     }
 
@@ -441,7 +480,7 @@ impl TestRequest {
     }
 
     /// The body as a multipart form, with the form's fields and the files.
-    fn multipart(&mut self) {
+    async fn multipart(&mut self) {
         const BOUNDARY: &str = "laravel-omega-test-boundary";
 
         let is_form = self
@@ -451,6 +490,10 @@ impl TestRequest {
         let fields: Vec<(String, String)> = if is_form {
             serde_urlencoded::from_bytes(&self.body).unwrap_or_default()
         } else {
+            assert!(
+                self.body.is_empty(),
+                "Files can't be attached to a JSON body: give the other fields to `form` instead"
+            );
             Vec::new()
         };
 
@@ -461,8 +504,18 @@ impl TestRequest {
                     .as_bytes(),
             );
         }
-        for (name, file_name, contents) in std::mem::take(&mut self.attachments) {
-            let content_type = mime_guess::from_path(&file_name).first_or_octet_stream();
+        for (name, attachment) in std::mem::take(&mut self.attachments) {
+            let (file_name, content_type) = (&attachment.file_name, attachment.content_type());
+            let contents = match &attachment.source {
+                Source::Data(contents) => contents.clone(),
+                Source::Path(path) => {
+                    let path = self.application.config().app.base_path.join(path);
+                    match tokio::fs::read(&path).await {
+                        Ok(contents) => Bytes::from(contents),
+                        Err(error) => panic!("The attachment `{}` can't be read: {error}", path.display()),
+                    }
+                }
+            };
             body.extend_from_slice(
                 format!(
                     "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name}\"; filename=\"{file_name}\"\r\nContent-Type: {content_type}\r\n\r\n"
@@ -489,15 +542,17 @@ impl TestRequest {
     ///
     /// # Panics
     ///
-    /// Panics when the URI is invalid, the application fails to boot, or
-    /// [`follow_redirects`](Self::follow_redirects) follows more than ten redirects.
+    /// Panics when the URI is invalid, the application fails to boot, an
+    /// [attached](Self::attach) file can't be read or goes with a
+    /// [`json`](Self::json) body, or [`follow_redirects`](Self::follow_redirects)
+    /// follows more than ten redirects.
     pub async fn send(mut self) -> TestResponse {
         if let Err(error) = self.application.boot().await {
             panic!("The application failed to boot: {error}");
         }
 
         if !self.attachments.is_empty() {
-            self.multipart();
+            self.multipart().await;
         }
 
         let mut response = self.dispatch().await;
@@ -513,11 +568,13 @@ impl TestRequest {
             }
 
             let mut next = self.dispatch().await;
+            // Errors reported on the way, including one rendered as this redirect, still happened...
             let mut reported = std::mem::take(&mut response.reports);
             if let Some(handled) = response.handled.take().filter(|handled| handled.reported) {
                 reported.insert(0, handled.error);
             }
             next.reports.splice(0..0, reported);
+            next.earlier_cookies = response.cookies_on_the_way().collect();
             response = next;
         }
 
@@ -536,7 +593,7 @@ impl TestRequest {
 
         let mut request = http::Request::builder()
             .method(self.method.clone())
-            .uri(&self.uri)
+            .uri(self.url(&headers))
             .body(Body::from(self.body.clone()))
             .expect("a valid request URI");
         *request.headers_mut() = headers;
@@ -558,6 +615,7 @@ impl TestRequest {
         if let Some(values) = self.session.take() {
             request.extensions_mut().insert(SessionSeed(values));
         }
+        request.extensions_mut().insert(self.plaintext_cookies());
 
         let response = self
             .application
@@ -566,20 +624,8 @@ impl TestRequest {
             .oneshot(request)
             .await
             .unwrap_or_else(|never| match never {});
-        let (parts, mut body) = response.into_parts();
-
-        let mut bytes = Vec::new();
-        let failed_body = loop {
-            match body.frame().await {
-                Some(Ok(frame)) => {
-                    if let Some(data) = frame.data_ref() {
-                        bytes.extend_from_slice(data);
-                    }
-                }
-                Some(Err(error)) => break Some(error.to_string()),
-                None => break None,
-            }
-        };
+        let (parts, body) = response.into_parts();
+        let (body, failed_body) = read_body(body).await;
 
         TestResponse {
             root: root
@@ -595,23 +641,58 @@ impl TestRequest {
             session: parts.extensions.get::<SavedSession>().map(|saved| saved.0.clone()),
             status: parts.status,
             headers: parts.headers,
-            body: bytes.into(),
+            body,
             failed_body,
             asserted_failed_body: AtomicBool::new(false),
+            earlier_cookies: Vec::new(),
             application: self.application.clone(),
+        }
+    }
+
+    /// The URL the request goes to: a path is at the `Host` it's sent to,
+    /// over the scheme of the application's URL, and a URL keeps its own.
+    fn url(&self, headers: &HeaderMap) -> String {
+        let app_url = Url::parse(&self.application.config().app.url)
+            .ok()
+            .filter(|url| matches!(url.scheme(), "http" | "https"));
+        let host = headers.get(header::HOST).and_then(|host| host.to_str().ok());
+
+        match (app_url, host) {
+            (Some(app_url), Some(host)) if self.uri.starts_with('/') => {
+                let url = format!("{}://{host}{}", app_url.scheme(), self.uri);
+                // A `Host` that can't form a URL leaves the path for the application to reject...
+                if url.parse::<http::Uri>().is_ok() {
+                    url
+                } else {
+                    self.uri.clone()
+                }
+            }
+            _ => self.uri.clone(),
         }
     }
 
     /// The `Cookie` header: the request's own, if it set one, with its cookies.
     fn cookie_header(&self) -> HeaderValue {
         let own = self.headers.get(header::COOKIE).and_then(|value| value.to_str().ok());
-        let cookies = self
-            .cookies
-            .iter()
-            .map(|(name, value)| cookie::Cookie::new(name.as_str(), value.as_str()).encoded().to_string());
+        let cookies = self.cookies.iter().map(|cookie| {
+            cookie::Cookie::new(cookie.name.as_str(), cookie.value.as_str())
+                .encoded()
+                .to_string()
+        });
         let header = own.map(str::to_owned).into_iter().chain(cookies).collect::<Vec<_>>();
 
         HeaderValue::try_from(header.join("; ")).expect("encoded cookies are a valid header")
+    }
+
+    /// The cookies the test gave as plain text, for `EncryptCookies` to pass on as they are.
+    fn plaintext_cookies(&self) -> PlaintextCookies {
+        PlaintextCookies(
+            self.cookies
+                .iter()
+                .filter(|cookie| cookie.plaintext)
+                .map(|cookie| (cookie.name.clone(), cookie.value.clone()))
+                .collect(),
+        )
     }
 
     /// Make this the request a browser sends next, when the response
@@ -639,25 +720,45 @@ impl TestRequest {
             self.headers.remove(header::CONTENT_TYPE);
             self.headers.remove(header::CONTENT_LENGTH);
         }
+        // The whole URL, so the next request keeps its scheme, as signed URLs and `url::to` need...
         self.uri = location[..::url::Position::AfterQuery].to_owned();
-        self.keep_cookies_from(response);
+        for cookie in response.set_cookies() {
+            self.receive_cookie(response, &cookie);
+        }
 
         true
     }
 }
 
+/// The body as the client receives it: what was sent, and why it failed part way, if it did.
+async fn read_body(mut body: Body) -> (Bytes, Option<String>) {
+    let mut bytes = Vec::new();
+    let failed = loop {
+        match body.frame().await {
+            Some(Ok(frame)) => {
+                if let Some(data) = frame.data_ref() {
+                    bytes.extend_from_slice(data);
+                }
+            }
+            Some(Err(error)) => break Some(error.to_string()),
+            None => break None,
+        }
+    };
+
+    (bytes.into(), failed)
+}
+
+/// A cookie a test request sends.
+#[derive(Debug)]
+struct RequestCookie {
+    name: String,
+    value: String,
+    /// Whether the test gave the value as plain text, rather than a response as the browser received it.
+    plaintext: bool,
+}
+
 /// How many redirects [`TestRequest::follow_redirects`] follows.
 const MAX_REDIRECTS: usize = 10;
-
-/// Whether a cookie a response sets removes it from the browser.
-fn is_removal(cookie: &cookie::Cookie<'_>) -> bool {
-    match cookie.max_age() {
-        Some(age) => !age.is_positive(),
-        None => cookie
-            .expires_datetime()
-            .is_some_and(|expires| expires <= cookie::time::OffsetDateTime::now_utc()),
-    }
-}
 
 impl IntoFuture for TestRequest {
     type Output = TestResponse;
@@ -691,16 +792,19 @@ pub struct TestResponse {
     view: Option<RenderedView>,
     /// The session, as the request saved it.
     session: Option<Map<String, Value>>,
+    /// The cookies the responses before this one set, when it was reached
+    /// by following redirects.
+    earlier_cookies: Vec<cookie::Cookie<'static>>,
 }
 
 impl TestResponse {
     /// The status code.
-    pub fn status(&self) -> StatusCode {
+    pub const fn status(&self) -> StatusCode {
         self.status
     }
 
     /// The headers.
-    pub fn headers(&self) -> &HeaderMap {
+    pub const fn headers(&self) -> &HeaderMap {
         &self.headers
     }
 
@@ -709,20 +813,32 @@ impl TestResponse {
         self.headers.get(name).and_then(|value| value.to_str().ok())
     }
 
-    /// The cookies the response sets, with their values as the browser
-    /// receives them (encrypted, by default), percent-decoded.
+    /// The cookies the response sets, by name, with the values the
+    /// application gave them: decrypted, if they're encrypted. The
+    /// `Set-Cookie` [`headers`](Self::headers) hold them as the browser
+    /// receives them.
     pub fn cookies(&self) -> Vec<(String, String)> {
         self.set_cookies()
-            .map(|cookie| (cookie.name().to_owned(), cookie.value().to_owned()))
+            .map(|cookie| (cookie.name().to_owned(), self.plaintext(&cookie)))
             .collect()
     }
 
-    /// The value of a cookie the response sets.
+    /// The value the application gave a cookie the response sets:
+    /// decrypted, if it's encrypted, so it can be sent back with
+    /// [`TestRequest::cookie`].
+    ///
+    /// ```no_run
+    /// # use laravel::testing::MakesHttpRequests;
+    /// # async fn test(app: laravel::Application) {
+    /// let theme = app.post("/theme").await.cookie("theme").unwrap();
+    ///
+    /// app.get("/").cookie("theme", &theme).await.assert_see(&theme);
+    /// # }
+    /// ```
     pub fn cookie(&self, name: &str) -> Option<String> {
-        self.cookies()
-            .into_iter()
-            .find(|(cookie, _)| cookie == name)
-            .map(|(_, value)| value)
+        self.set_cookies()
+            .find(|cookie| cookie.name() == name)
+            .map(|cookie| self.plaintext(&cookie))
     }
 
     fn set_cookies(&self) -> impl Iterator<Item = cookie::Cookie<'static>> {
@@ -730,6 +846,22 @@ impl TestResponse {
             .get_all(header::SET_COOKIE)
             .iter()
             .filter_map(crate::cookie::parse_set_cookie)
+    }
+
+    /// The cookies the responses up to this one set, in order: on the way
+    /// here, when it followed redirects, and then its own.
+    fn cookies_on_the_way(&self) -> impl Iterator<Item = cookie::Cookie<'static>> {
+        self.earlier_cookies.iter().cloned().chain(self.set_cookies())
+    }
+
+    /// Whether a cookie the response sets removes it from the browser, at the application's time.
+    fn removes(&self, cookie: &cookie::Cookie<'_>) -> bool {
+        match cookie.max_age() {
+            Some(age) => !age.is_positive(),
+            None => cookie
+                .expires_datetime()
+                .is_some_and(|expires| expires <= cookie::time::OffsetDateTime::from(self.application.clock().now())),
+        }
     }
 
     /// Assert the value of a cookie the response sets, as the application
@@ -750,7 +882,7 @@ impl TestResponse {
         let cookie = self.set_cookies().find(|cookie| cookie.name() == name);
         let actual = cookie
             .as_ref()
-            .filter(|cookie| !is_removal(cookie))
+            .filter(|cookie| !self.removes(cookie))
             .map(|cookie| self.plaintext(cookie));
 
         if actual.as_deref() != Some(expected) {
@@ -777,7 +909,7 @@ impl TestResponse {
     pub fn assert_cookie_expired(&self, name: &str) -> &Self {
         let cookie = self.set_cookies().find(|cookie| cookie.name() == name);
         assert!(
-            cookie.as_ref().is_some_and(is_removal),
+            cookie.as_ref().is_some_and(|cookie| self.removes(cookie)),
             "expected the response to remove the `{name}` cookie, but {}.\n\n{}",
             if cookie.is_some() {
                 "it sets it"
@@ -979,15 +1111,11 @@ impl TestResponse {
     where
         H: RouteHandler<T>,
     {
-        let expected =
-            match self
-                .application
-                .routes()
-                .destination(HandlerId::of(handler), parameters.into_params(), &self.root)
-            {
-                Ok(expected) => expected.url(),
-                Err(error) => panic!("{error}"),
-            };
+        let routes = self.application.routes();
+        let expected = match routes.destination(HandlerId::of(handler), parameters.into_params(), &self.root) {
+            Ok(destination) => destination.url(),
+            Err(error) => panic!("{error}"),
+        };
 
         self.assert_redirect_to(&expected)
     }
@@ -1163,11 +1291,7 @@ impl TestResponse {
     pub fn assert_json_path(&self, path: &str, expected: impl Serialize) -> &Self {
         let expected = serde_json::to_value(expected).expect("the expected JSON should serialize");
         let actual = self.json();
-        let value = path.split('.').try_fold(&actual, |value, segment| match value {
-            Value::Object(object) => object.get(segment),
-            Value::Array(items) => segment.parse::<usize>().ok().and_then(|index| items.get(index)),
-            _ => None,
-        });
+        let value = descend(&actual, path.split('.'));
 
         assert!(
             value == Some(&expected),
@@ -1403,11 +1527,7 @@ impl TestResponse {
         let mut segments = key.split('.');
         let first = self.session.as_ref()?.get(segments.next()?)?;
 
-        segments.try_fold(first, |value, segment| match value {
-            Value::Object(object) => object.get(segment),
-            Value::Array(items) => segment.parse::<usize>().ok().and_then(|index| items.get(index)),
-            _ => None,
-        })
+        descend(first, segments)
     }
 
     /// Assert a session value, by dot-notation key, as the request left the
@@ -1462,73 +1582,6 @@ impl TestResponse {
     /// given it.
     pub fn view_data(&self, name: &str) -> Option<&serde_json::Value> {
         self.view.as_ref()?.data.get(name)
-    }
-
-    /// The response, for a failed assertion: its status, the start of its
-    /// body, and what went wrong while responding.
-    fn summary(&self) -> String {
-        let mut summary = self.status_line();
-
-        let body = self.excerpt();
-        if !body.is_empty() {
-            summary.push('\n');
-            summary.push_str(&body);
-        }
-
-        self.diagnose(&mut summary);
-        summary
-    }
-
-    /// The response's summary without its body, for an assertion that shows the body itself.
-    fn outline(&self) -> String {
-        let mut outline = self.status_line();
-        self.diagnose(&mut outline);
-        outline
-    }
-
-    fn status_line(&self) -> String {
-        match self.header("location").filter(|_| self.status.is_redirection()) {
-            Some(location) => format!("{}, redirecting to {location}", self.status),
-            None => self.status.to_string(),
-        }
-    }
-
-    /// The start of the body: an HTML page's from its `<body>`, past the
-    /// styles and scripts of its head.
-    fn excerpt(&self) -> String {
-        let body = String::from_utf8_lossy(&self.body);
-        let is_html = self
-            .header("content-type")
-            .is_some_and(|content_type| content_type.starts_with("text/html"));
-        let body = match body.find("<body") {
-            Some(start) if is_html => &body[start..],
-            _ => &body,
-        };
-
-        if body.len() <= SUMMARY_LENGTH {
-            return body.to_owned();
-        }
-
-        format!("{}…", &body[..body.floor_char_boundary(SUMMARY_LENGTH)])
-    }
-
-    /// Add what went wrong while responding, which explains a failure
-    /// better than the page rendered for it.
-    fn diagnose(&self, summary: &mut String) {
-        if let Some(error) = &self.failed_body {
-            let _ = write!(summary, "\n\nThe body failed part way: {error}");
-        }
-
-        if let Some(Handled { error, .. }) = &self.handled {
-            let _ = write!(summary, "\n\nThe error: {error} ({})", error.type_name());
-            for cause in error.chain().skip(1) {
-                let _ = write!(summary, "\n  caused by: {cause}");
-            }
-        }
-
-        for error in &self.reports {
-            let _ = write!(summary, "\n\nReported: {error} ({})", error.type_name());
-        }
     }
 
     /// The error the application handled while responding, if any: the
@@ -1624,6 +1677,73 @@ impl TestResponse {
         );
         self.asserted_failed_body.store(true, Ordering::Relaxed);
         self
+    }
+
+    /// The response, for a failed assertion: its status, the start of its
+    /// body, and what went wrong while responding.
+    fn summary(&self) -> String {
+        let mut summary = self.status_line();
+
+        let body = self.excerpt();
+        if !body.is_empty() {
+            summary.push('\n');
+            summary.push_str(&body);
+        }
+
+        self.diagnose(&mut summary);
+        summary
+    }
+
+    /// The response's summary without its body, for an assertion that shows the body itself.
+    fn outline(&self) -> String {
+        let mut outline = self.status_line();
+        self.diagnose(&mut outline);
+        outline
+    }
+
+    fn status_line(&self) -> String {
+        match self.header("location").filter(|_| self.status.is_redirection()) {
+            Some(location) => format!("{}, redirecting to {location}", self.status),
+            None => self.status.to_string(),
+        }
+    }
+
+    /// The start of the body: an HTML page's from its `<body>`, past the
+    /// styles and scripts of its head.
+    fn excerpt(&self) -> String {
+        let body = String::from_utf8_lossy(&self.body);
+        let is_html = self
+            .header("content-type")
+            .is_some_and(|content_type| content_type.starts_with("text/html"));
+        let body = match body.find("<body") {
+            Some(start) if is_html => &body[start..],
+            _ => &body,
+        };
+
+        if body.len() <= SUMMARY_LENGTH {
+            return body.to_owned();
+        }
+
+        format!("{}…", &body[..body.floor_char_boundary(SUMMARY_LENGTH)])
+    }
+
+    /// Add what went wrong while responding, which explains a failure
+    /// better than the page rendered for it.
+    fn diagnose(&self, summary: &mut String) {
+        if let Some(error) = &self.failed_body {
+            let _ = write!(summary, "\n\nThe body failed part way: {error}");
+        }
+
+        if let Some(Handled { error, .. }) = &self.handled {
+            let _ = write!(summary, "\n\nThe error: {error} ({})", error.type_name());
+            for cause in error.chain().skip(1) {
+                let _ = write!(summary, "\n  caused by: {cause}");
+            }
+        }
+
+        for error in &self.reports {
+            let _ = write!(summary, "\n\nReported: {error} ({})", error.type_name());
+        }
     }
 }
 
@@ -1728,6 +1848,15 @@ fn sorted(value: &Value) -> Value {
     }
 }
 
+/// The value at dot-notation segments below `value`, each an object's key or a list's index.
+fn descend<'a, 'k>(value: &'a Value, mut segments: impl Iterator<Item = &'k str>) -> Option<&'a Value> {
+    segments.try_fold(value, |value, segment| match value {
+        Value::Object(object) => object.get(segment),
+        Value::Array(items) => segment.parse::<usize>().ok().and_then(|index| items.get(index)),
+        _ => None,
+    })
+}
+
 fn pretty(value: &impl Serialize) -> String {
     serde_json::to_string_pretty(value).unwrap_or_default()
 }
@@ -1779,6 +1908,7 @@ mod tests {
             reports: Vec::new(),
             view: None,
             session: None,
+            earlier_cookies: Vec::new(),
         }
     }
 

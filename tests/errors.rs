@@ -651,6 +651,7 @@ impl ServiceProvider for BillingProvider {
 }
 
 fn billing_app(configure: impl FnOnce(&mut Exceptions, &Config) + 'static) -> Application {
+    // The application's exceptions are configured before the provider is added, and still run last...
     Application::configure()
         .with_env(Env::default())
         .with_routing(checkout_routes)

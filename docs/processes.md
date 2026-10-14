@@ -289,7 +289,7 @@ use laravel::time::ToSpan;
 let result = server.stop(10.seconds()).await?;
 ```
 
-Dropping a `RunningProcess` kills the process immediately. So does dropping a `run` that hasn't finished, which happens when a client disconnects mid-request or the server's shutdown deadline cuts a handler off.
+Dropping a `RunningProcess` kills the process immediately. So does dropping a `run`, `wait` or `stop` that hasn't finished, which happens when a client disconnects mid-request or the server's shutdown deadline cuts a handler off.
 
 > [!WARNING]
 > Only the process itself is stopped. Programs it started in the background, such as those a shell command started, may keep running, so prefer `Process::new` for long-running work.

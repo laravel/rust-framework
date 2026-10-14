@@ -37,6 +37,7 @@ impl Application {
     /// the process exits, and is cut off at that deadline or on Ctrl+C or
     /// `SIGTERM`. The command's exit code is kept either way. Blocking work
     /// still running a second after that is left behind as the process exits.
+    #[must_use]
     pub fn run(self) -> ExitCode {
         let mut arguments = std::env::args_os();
         let program = arguments.next().unwrap_or_else(|| OsString::from("app"));
@@ -296,13 +297,11 @@ fn default_to_serve(arguments: &mut Vec<OsString>) {
     let input = arguments
         .iter()
         .position(|argument| !crate::console::is_global_option(argument));
-    if input.is_none()
-        || input.is_some_and(|index| {
-            arguments[index]
-                .to_str()
-                .is_some_and(|argument| argument.starts_with('-') && !matches!(argument, "-h" | "--help"))
-        })
-    {
+    if input.is_none_or(|index| {
+        arguments[index]
+            .to_str()
+            .is_some_and(|argument| argument.starts_with('-') && !matches!(argument, "-h" | "--help"))
+    }) {
         arguments.insert(input.unwrap_or(arguments.len()), OsString::from("serve"));
     }
 }
@@ -311,7 +310,7 @@ fn default_to_serve(arguments: &mut Vec<OsString>) {
 const CLOSING: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Wait to be told to stop: Ctrl+C, or `SIGTERM` where there are signals.
-pub(crate) async fn shutdown_signal() {
+pub async fn shutdown_signal() {
     #[cfg(unix)]
     let interrupt = async {
         if let Ok(interrupt) = crate::console::signals::Listener::new(crate::console::Signal::Interrupt) {

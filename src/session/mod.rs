@@ -115,11 +115,13 @@ impl Session {
 
     /// The session ID, which lasts across requests until the session is
     /// regenerated or invalidated, whatever the driver.
+    #[must_use]
     pub fn id(&self) -> String {
         self.store().id.clone()
     }
 
     /// A value, by dot-notation key: `get::<String>("user.name")`.
+    #[must_use]
     pub fn get<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
         // Clone the value and release the lock before Deserialize can reenter the session...
         let value = self.store().get(key)?.clone();
@@ -137,6 +139,7 @@ impl Session {
     /// let city = session.old("address.city");
     /// # }
     /// ```
+    #[must_use]
     pub fn old(&self, path: &str) -> Option<Value> {
         let input = self.get::<Map<String, Value>>("_old_input")?;
 
@@ -144,11 +147,13 @@ impl Session {
     }
 
     /// Whether the session has a non-null value for the key.
+    #[must_use]
     pub fn has(&self, key: &str) -> bool {
         self.store().get(key).is_some_and(|value| !value.is_null())
     }
 
     /// Whether the session has the key, even with a null value.
+    #[must_use]
     pub fn exists(&self, key: &str) -> bool {
         self.store().get(key).is_some()
     }
@@ -180,6 +185,7 @@ impl Session {
     }
 
     /// All values.
+    #[must_use]
     pub fn all(&self) -> Map<String, Value> {
         self.store().attributes.clone()
     }
@@ -224,6 +230,7 @@ impl Session {
     }
 
     /// The CSRF token.
+    #[must_use]
     pub fn token(&self) -> String {
         self.get("_token").unwrap_or_default()
     }
@@ -272,6 +279,7 @@ impl Session {
     }
 
     /// The URL of the previous page.
+    #[must_use]
     pub fn previous_url(&self) -> Option<String> {
         self.get("_previous.url")
     }
@@ -512,7 +520,7 @@ mod tests {
     fn pulling_removes_the_value() {
         let session = session();
         session.put("user.name", "Taylor");
-        session.pull::<String>("user.name");
+        let _ = session.pull::<String>("user.name");
 
         assert!(!session.has("user.name"));
     }

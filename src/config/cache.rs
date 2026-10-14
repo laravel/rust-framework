@@ -10,7 +10,7 @@ use jiff::ZonedArithmetic;
 
 use super::{App, Env};
 
-/// The cache: any number of named stores, each using one of the built-in drivers.
+/// The cache: any number of named stores, each using a built-in or registered driver.
 ///
 /// | Field | Variable | Default |
 /// | --- | --- | --- |
@@ -142,6 +142,7 @@ impl StoreConfig {
     }
 
     /// The name of the driver that keeps the store's values.
+    #[must_use]
     pub fn driver(&self) -> &str {
         match self {
             Self::Memory => "memory",
@@ -221,6 +222,7 @@ impl DriverSettings {
     }
 
     /// The settings as a `T`, or `None` when they're of another type.
+    #[must_use]
     pub fn get<T: 'static>(&self) -> Option<&T> {
         let value: &dyn Any = &*self.value;
 
@@ -228,7 +230,8 @@ impl DriverSettings {
     }
 
     /// The name of the settings' type, for error messages.
-    pub fn type_name(&self) -> &'static str {
+    #[must_use]
+    pub const fn type_name(&self) -> &'static str {
         self.type_name
     }
 }
@@ -271,13 +274,14 @@ pub struct DatabaseStore {
 
 impl DatabaseStore {
     /// A store using the default database connection, the `cache` table and the `cache_locks` table.
+    #[must_use]
     pub fn new() -> Self {
         Self {
             connection: None,
             table: "cache".into(),
             lock_connection: None,
             lock_table: "cache_locks".into(),
-            prune_every: Some(Duration::from_secs(60 * 60)),
+            prune_every: Some(Duration::from_hours(1)),
         }
     }
 
@@ -336,14 +340,14 @@ impl DatabaseStore {
     /// ```
     #[must_use]
     pub fn prune_every(mut self, interval: impl Into<ZonedArithmetic>) -> Self {
-        self.prune_every = Some(crate::cache::exact_duration(interval)).filter(|interval| !interval.is_zero());
+        self.prune_every = Some(crate::clock::exact_duration(interval)).filter(|interval| !interval.is_zero());
         self
     }
 
     /// Never delete expired values and locks in the background. Run `cache:prune` yourself,
     /// such as from the scheduler, to delete them.
     #[must_use]
-    pub fn without_pruning(mut self) -> Self {
+    pub const fn without_pruning(mut self) -> Self {
         self.prune_every = None;
         self
     }
@@ -411,10 +415,10 @@ mod tests {
     fn database_stores_prune_hourly_unless_told_otherwise() {
         use crate::time::ToSpan;
 
-        assert_eq!(DatabaseStore::new().prune_every, Some(Duration::from_secs(60 * 60)));
+        assert_eq!(DatabaseStore::new().prune_every, Some(Duration::from_hours(1)));
         assert_eq!(
             DatabaseStore::new().prune_every(30.minutes()).prune_every,
-            Some(Duration::from_secs(30 * 60))
+            Some(Duration::from_mins(30))
         );
         assert_eq!(DatabaseStore::new().prune_every(Duration::ZERO).prune_every, None);
         assert_eq!(DatabaseStore::new().without_pruning().prune_every, None);

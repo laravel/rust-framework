@@ -42,8 +42,8 @@ pub enum Signal {
 
 impl Signal {
     #[cfg(unix)]
-    pub(crate) fn number(self) -> i32 {
-        use signal_hook::consts::signal::*;
+    pub(crate) const fn number(self) -> i32 {
+        use signal_hook::consts::signal::{SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGUSR1, SIGUSR2};
         match self {
             Self::Interrupt => SIGINT,
             Self::Terminate => SIGTERM,
@@ -55,10 +55,10 @@ impl Signal {
         }
     }
 
-    fn canonical(self) -> Self {
+    const fn canonical(self) -> Self {
         #[cfg(unix)]
         {
-            use signal_hook::consts::signal::*;
+            use signal_hook::consts::signal::{SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGUSR1, SIGUSR2};
             match self.number() {
                 SIGINT => Self::Interrupt,
                 SIGTERM => Self::Terminate,
@@ -141,7 +141,7 @@ struct Registration {
 
 /// Send registrations to the runner without retaining callbacks in the context.
 #[derive(Clone)]
-pub(crate) struct Callbacks {
+pub struct Callbacks {
     sender: mpsc::UnboundedSender<Registration>,
     captured: bool,
 }
@@ -149,10 +149,9 @@ pub(crate) struct Callbacks {
 impl Callbacks {
     pub(crate) fn register(&self, signals: Signals, callback: impl FnMut(Signal) + Send + 'static) -> io::Result<()> {
         if self.sender.is_closed() {
-            return Err(io::Error::other(
-                "Cannot register a trap after the command has finished.",
-            ));
+            return Err(finished());
         }
+
         let mut unique = HashSet::new();
         let signals: Vec<_> = signals
             .0
@@ -166,28 +165,35 @@ impl Callbacks {
                 "A trap requires at least one signal.",
             ));
         }
+
         for signal in &signals {
             signal.validate()?;
         }
+
         let listeners = if self.captured {
             Vec::new()
         } else {
             signals.iter().copied().map(Listener::new).collect::<io::Result<_>>()?
         };
+
         self.sender
             .send(Registration {
                 signals,
                 listeners,
                 callback: Box::new(callback),
             })
-            .map_err(|_| io::Error::other("Cannot register a trap after the command has finished."))
+            .map_err(|_| finished())
     }
+}
+
+fn finished() -> io::Error {
+    io::Error::other("Cannot register a trap after the command has finished.")
 }
 
 type Received = io::Result<(Signal, Listener)>;
 
 #[derive(Clone, Debug, Default)]
-pub(crate) struct ScriptedSignals(Arc<Mutex<VecDeque<Signal>>>);
+pub struct ScriptedSignals(Arc<Mutex<VecDeque<Signal>>>);
 
 impl ScriptedSignals {
     pub(crate) fn expect(&self, signals: Vec<Signal>) {
@@ -210,7 +216,7 @@ impl ScriptedSignals {
     }
 }
 
-pub(crate) struct SignalScope {
+pub struct SignalScope {
     receiver: mpsc::UnboundedReceiver<Registration>,
     callbacks: Vec<Registration>,
     listening: HashSet<Signal>,
@@ -241,28 +247,12 @@ impl SignalScope {
         }
     }
 
-    fn add(&mut self, mut registration: Registration) {
-        for listener in registration.listeners.drain(..) {
-            if self.listening.insert(listener.signal) {
-                self.listeners.push(Box::pin(listener.receive()));
-            }
-        }
-        self.callbacks.push(registration);
-    }
-
-    fn call(&mut self, signal: Signal) {
-        for registration in &mut self.callbacks {
-            if registration.signals.contains(&signal) {
-                (registration.callback)(signal);
-            }
-        }
-    }
-
     async fn dispatch(&mut self) -> io::Error {
         loop {
             while let Ok(registration) = self.receiver.try_recv() {
                 self.add(registration);
             }
+
             if let Some(signal) = self.scripted.front()
                 && self
                     .callbacks
@@ -275,6 +265,7 @@ impl SignalScope {
                 tokio::task::yield_now().await;
                 continue;
             }
+
             tokio::select! {
                 registration = self.receiver.recv() => {
                     let Some(registration) = registration else {
@@ -294,10 +285,27 @@ impl SignalScope {
             }
         }
     }
+
+    fn add(&mut self, mut registration: Registration) {
+        for listener in registration.listeners.drain(..) {
+            if self.listening.insert(listener.signal) {
+                self.listeners.push(Box::pin(listener.receive()));
+            }
+        }
+        self.callbacks.push(registration);
+    }
+
+    fn call(&mut self, signal: Signal) {
+        for registration in &mut self.callbacks {
+            if registration.signals.contains(&signal) {
+                (registration.callback)(signal);
+            }
+        }
+    }
 }
 
 /// A Tokio receiver whose lifetime also controls the untrapped signal fallback.
-pub(crate) struct Listener {
+pub struct Listener {
     signal: Signal,
     #[cfg(unix)]
     receiver: tokio::signal::unix::Signal,

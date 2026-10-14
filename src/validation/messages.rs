@@ -9,13 +9,13 @@ pub(super) struct Presentation {
 
 /// A failure's identity and parameters, before choosing its wording.
 #[derive(Clone, Debug)]
-pub(crate) struct Message {
+pub struct Message {
     rule: &'static str,
     parameters: Vec<(&'static str, String)>,
 }
 
 impl Message {
-    pub(crate) fn new(rule: &'static str) -> Self {
+    pub(crate) const fn new(rule: &'static str) -> Self {
         Self {
             rule,
             parameters: Vec::new(),
@@ -35,44 +35,50 @@ impl Message {
         let template = presentation
             .messages
             .get(self.rule)
-            .map(String::as_str)
-            .unwrap_or_else(|| default(self.rule));
+            .map_or_else(|| default(self.rule), String::as_str);
         let attribute = presentation.label.clone().unwrap_or_else(|| path.replace('_', " "));
         let index = path.split('.').find_map(|part| part.parse::<usize>().ok());
         let mut parameters = self.parameters.clone();
         parameters.push(("attribute", attribute.clone()));
-        parameters.push(("Attribute", {
-            let mut chars = attribute.chars();
-            chars.next().map_or_else(String::new, |first| {
-                first.to_uppercase().collect::<String>() + chars.as_str()
-            })
-        }));
+        parameters.push(("Attribute", capitalize(&attribute)));
         parameters.push(("ATTRIBUTE", attribute.to_uppercase()));
         if let Some(index) = index {
             parameters.push(("index", index.to_string()));
             parameters.push(("position", (index as u128 + 1).to_string()));
         }
-        // Scan once so labels and submitted values remain literal, even when they resemble placeholders...
-        let mut output = String::with_capacity(template.len());
-        let mut rest = template;
-        while let Some(start) = rest.find(':') {
-            output.push_str(&rest[..start]);
-            rest = &rest[start + 1..];
-            let end = rest
-                .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                .unwrap_or(rest.len());
-            let name = &rest[..end];
-            if let Some((_, value)) = parameters.iter().find(|(key, _)| *key == name) {
-                output.push_str(value);
-            } else {
-                output.push(':');
-                output.push_str(name);
-            }
-            rest = &rest[end..];
-        }
-        output.push_str(rest);
-        output
+
+        replace_placeholders(template, &parameters)
     }
+}
+
+// Scan once so labels and submitted values remain literal, even when they resemble placeholders...
+fn replace_placeholders(template: &str, parameters: &[(&str, String)]) -> String {
+    let mut output = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(start) = rest.find(':') {
+        output.push_str(&rest[..start]);
+        rest = &rest[start + 1..];
+        let end = rest
+            .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .unwrap_or(rest.len());
+        let name = &rest[..end];
+        if let Some((_, value)) = parameters.iter().find(|(key, _)| *key == name) {
+            output.push_str(value);
+        } else {
+            output.push(':');
+            output.push_str(name);
+        }
+        rest = &rest[end..];
+    }
+    output.push_str(rest);
+    output
+}
+
+fn capitalize(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().collect::<String>() + chars.as_str()
+    })
 }
 
 fn default(rule: &str) -> &'static str {
@@ -140,8 +146,7 @@ fn default(rule: &str) -> &'static str {
         "ends_with" => "The :attribute field must end with one of the following: :values.",
         "doesnt_start_with" => "The :attribute field must not start with one of the following: :values.",
         "doesnt_end_with" => "The :attribute field must not end with one of the following: :values.",
-        "one_of" => "The selected :attribute is invalid.",
-        "not_one_of" => "The selected :attribute is invalid.",
+        "one_of" | "not_one_of" | "selected" => "The selected :attribute is invalid.",
         "required_if_accepted" => "The :attribute field is required when :other is accepted.",
         "required_if_declined" => "The :attribute field is required when :other is declined.",
         "prohibited_if_accepted" => "The :attribute field is prohibited when :other is accepted.",
@@ -172,7 +177,6 @@ fn default(rule: &str) -> &'static str {
         "boolean" => "The :attribute field must be true or false.",
         "character" => "The :attribute field must be a single character.",
         "prohibited" => "The :attribute field is prohibited.",
-        "selected" => "The selected :attribute is invalid.",
         _ => "The :attribute field is invalid.",
     }
 }

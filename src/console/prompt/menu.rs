@@ -123,14 +123,14 @@ impl<'a, T: Clone + Eq + Send + 'static> ChoicePrompt<'a, T> {
 
     /// Enable filtering menu labels by typing.
     #[must_use = "use the returned builder"]
-    pub fn searchable(mut self) -> Self {
+    pub const fn searchable(mut self) -> Self {
         self.0.options.searchable = true;
         self
     }
 
     /// Require a nonempty value for string menus. Typed values are always present.
     #[must_use = "use the returned builder"]
-    pub fn required(mut self, required: bool) -> Self {
+    pub const fn required(mut self, required: bool) -> Self {
         self.0.options.required = required;
         self
     }
@@ -167,14 +167,14 @@ impl<'a, T: Clone + Eq + Send + 'static> MultiselectPrompt<'a, T> {
 
     /// Enable filtering menu labels by typing.
     #[must_use = "use the returned builder"]
-    pub fn searchable(mut self) -> Self {
+    pub const fn searchable(mut self) -> Self {
         self.0.options.searchable = true;
         self
     }
 
     /// Require at least one selection. Defaults to false.
     #[must_use = "use the returned builder"]
-    pub fn required(mut self, required: bool) -> Self {
+    pub const fn required(mut self, required: bool) -> Self {
         self.0.options.required = required;
         self
     }
@@ -210,7 +210,8 @@ impl<'a, T: Clone + Eq + Send + 'static> IntoFuture for MultiselectPrompt<'a, T>
     }
 }
 
-pub(crate) struct ChoiceAnswer {
+// Only scripted selections need erasure: one invocation may ask unrelated typed menus...
+pub struct ChoiceAnswer {
     value: Box<dyn Any + Send>,
     name: &'static str,
 }
@@ -248,25 +249,30 @@ fn is_string_type<T: 'static>() -> bool {
 struct Menu<T> {
     choices: Vec<Choice<T>>,
 }
+
 struct Single<T>(Menu<T>);
+
 struct Multiple<T>(Menu<T>);
 
 impl<T: Clone + Eq + 'static> Menu<T> {
     fn validate(&self, question: &str, values: &[T]) -> Result<(), PromptError> {
         let invalid = |message: &str| PromptError::InvalidChoice(question.to_owned(), message.to_owned());
+
         if self.choices.is_empty() {
             return Err(invalid("provide at least one option"));
         }
+
         for (index, choice) in self.choices.iter().enumerate() {
             if self.choices[..index].iter().any(|other| other.value == choice.value) {
                 return Err(invalid("provide unique option values"));
             }
         }
+
         for (index, value) in values.iter().enumerate() {
-            let description = match string_value(value) {
-                Some(value) => format!("{value:?}"),
-                None => format!("value of type {}", type_name::<T>()),
-            };
+            let description = string_value(value).map_or_else(
+                || format!("value of type {}", type_name::<T>()),
+                |value| format!("{value:?}"),
+            );
             if !self.choices.iter().any(|choice| &choice.value == value) {
                 return Err(invalid(&format!("{description} is not an option")));
             }
@@ -274,6 +280,7 @@ impl<T: Clone + Eq + 'static> Menu<T> {
                 return Err(invalid(&format!("{description} was selected more than once")));
             }
         }
+
         Ok(())
     }
 
@@ -281,18 +288,17 @@ impl<T: Clone + Eq + 'static> Menu<T> {
         let typed = answer.value.downcast_ref::<T>();
         let text = string_value(&*answer.value);
         let string_menu = is_string_type::<T>();
+
         if typed.is_none() && !(string_menu && text.is_some()) {
             return Err(PromptError::InvalidChoice(
                 question.to_owned(),
                 format!("expected value type {}, received {}", type_name::<T>(), answer.name),
             ));
         }
+
         self.choices
             .iter()
-            .find(|choice| match typed {
-                Some(value) => &choice.value == value,
-                None => string_value(&choice.value) == text,
-            })
+            .find(|choice| typed.map_or_else(|| string_value(&choice.value) == text, |value| &choice.value == value))
             .map(|choice| choice.value.clone())
             .ok_or_else(|| PromptError::InvalidChoice(question.to_owned(), format!("{answer:?} is not an option")))
     }
@@ -310,15 +316,18 @@ impl<T: Clone + Eq + Send + 'static> Input<T> for Single<T> {
     fn kind(&self) -> ExpectedKind {
         ExpectedKind::Choice
     }
+
     fn decode(&self, question: &str, answer: Answer) -> Result<T, PromptError> {
         match answer {
             Answer::Choice(answer) => self.0.decode(question, &answer),
             _ => unreachable!("the prompt checks answer types"),
         }
     }
+
     fn validate(&self, question: &str, value: Option<&T>) -> Result<(), PromptError> {
         self.0.validate(question, value.map_or(&[], std::slice::from_ref))
     }
+
     fn normalize(&self, value: T) -> T {
         self.0
             .choices
@@ -327,9 +336,11 @@ impl<T: Clone + Eq + Send + 'static> Input<T> for Single<T> {
             .map(|choice| choice.value.clone())
             .unwrap_or(value)
     }
+
     fn is_missing(&self, value: &T) -> bool {
         string_value(value).is_some_and(|value| value.trim().is_empty())
     }
+
     fn interact(&self, question: &str, default: Option<&T>, options: &Options<T>) -> io::Result<T> {
         let mut prompt = cliclack::select(question).max_rows(menu_height());
         if options.searchable {
@@ -349,6 +360,7 @@ impl<T: Clone + Eq + Send + 'static> Input<Vec<T>> for Multiple<T> {
     fn kind(&self) -> ExpectedKind {
         ExpectedKind::Multiselect
     }
+
     fn decode(&self, question: &str, answer: Answer) -> Result<Vec<T>, PromptError> {
         match answer {
             Answer::Multiple(answer) => {
@@ -380,15 +392,19 @@ impl<T: Clone + Eq + Send + 'static> Input<Vec<T>> for Multiple<T> {
             _ => unreachable!("the prompt checks answer types"),
         }
     }
+
     fn validate(&self, question: &str, value: Option<&Vec<T>>) -> Result<(), PromptError> {
         self.0.validate(question, value.map_or(&[], Vec::as_slice))
     }
+
     fn normalize(&self, values: Vec<T>) -> Vec<T> {
         self.0.normalize(&values)
     }
+
     fn is_missing(&self, value: &Vec<T>) -> bool {
         value.is_empty()
     }
+
     fn interact(&self, question: &str, default: Option<&Vec<T>>, options: &Options<Vec<T>>) -> io::Result<Vec<T>> {
         let mut prompt = cliclack::multiselect(question)
             .max_rows(menu_height())

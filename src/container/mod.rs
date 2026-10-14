@@ -16,9 +16,10 @@
 //! [`resolve`].
 
 use std::any::{TypeId, type_name};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::future::Future;
+use std::marker::PhantomData;
 use std::ops::Deref;
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
@@ -105,6 +106,14 @@ pub struct Registrar {
     pub(crate) exceptions: Exceptions,
     pub(crate) commands: Commands,
     pub(crate) schedule: Schedule,
+    /// The crates whose services have been discovered.
+    discovered_crates: HashSet<String>,
+    /// The discovered registration running now, which what it binds is attributed to.
+    discovering: Option<&'static __Registration>,
+    /// Which discovered registration bound each key, per crate, to catch two binding the same one.
+    discovered: HashMap<(&'static str, TypeId), &'static str>,
+    /// Keys bound by two discovered registrations in the same crate, as startup errors.
+    pub(crate) conflicts: Vec<String>,
 }
 
 impl Registrar {
@@ -123,12 +132,16 @@ impl Registrar {
             exceptions: Exceptions::default(),
             commands: Commands::default(),
             schedule: Schedule::default(),
+            discovered_crates: HashSet::new(),
+            discovering: None,
+            discovered: HashMap::new(),
+            conflicts: Vec::new(),
         }
     }
 
     /// Attribute what's registered next to a provider, or to the
     /// application with `None`, for error messages.
-    pub(crate) fn provider(&mut self, provider: Option<&'static str>) {
+    pub(crate) const fn provider(&mut self, provider: Option<&'static str>) {
         self.provider = provider;
     }
 
@@ -144,21 +157,22 @@ impl Registrar {
     }
 
     /// The application's configuration, after every config file has run.
+    #[must_use]
     pub fn config(&self) -> &Config {
         &self.config
     }
 
     /// Register event listeners before automatic application discovery and application callbacks.
-    pub fn events(&mut self) -> &mut Dispatcher {
+    pub const fn events(&mut self) -> &mut Dispatcher {
         &mut self.events
     }
 
     /// Register named session factories; only the selected factory runs, when a request first uses the session.
-    pub fn sessions(&mut self) -> &mut Drivers {
+    pub const fn sessions(&mut self) -> &mut Drivers {
         &mut self.sessions
     }
 
-    /// Register named cache drivers; each store using one is created by its factory during boot.
+    /// Register named cache drivers; each store using one is created by its factory when it's first used.
     ///
     /// ```
     /// use laravel::{cache::MemoryStore, container::Registrar, foundation::ServiceProvider};
@@ -169,32 +183,32 @@ impl Registrar {
     ///     }
     /// }
     /// ```
-    pub fn cache(&mut self) -> &mut crate::cache::Drivers {
+    pub const fn cache(&mut self) -> &mut crate::cache::Drivers {
         &mut self.cache
     }
 
     /// Register routes and package assets before application routing callbacks.
-    pub fn routing(&mut self) -> &mut Routing {
+    pub const fn routing(&mut self) -> &mut Routing {
         &mut self.routing
     }
 
     /// Configure middleware before application middleware callbacks.
-    pub fn middleware(&mut self) -> &mut MiddlewareConfig {
+    pub const fn middleware(&mut self) -> &mut MiddlewareConfig {
         &mut self.middleware
     }
 
     /// Register view engines, namespaces and shared data before application view callbacks.
-    pub fn views(&mut self) -> &mut ViewConfig {
+    pub const fn views(&mut self) -> &mut ViewConfig {
         &mut self.views
     }
 
     /// Register tracing layers before application logging callbacks.
-    pub fn logging(&mut self) -> &mut LogLayers {
+    pub const fn logging(&mut self) -> &mut LogLayers {
         &mut self.logging
     }
 
     /// Register error reporting and rendering before application exception callbacks.
-    pub fn exceptions(&mut self) -> &mut Exceptions {
+    pub const fn exceptions(&mut self) -> &mut Exceptions {
         &mut self.exceptions
     }
 
@@ -215,7 +229,7 @@ impl Registrar {
     ///     }
     /// }
     /// ```
-    pub fn commands(&mut self) -> &mut Commands {
+    pub const fn commands(&mut self) -> &mut Commands {
         &mut self.commands
     }
 
@@ -230,7 +244,7 @@ impl Registrar {
     ///     }
     /// }
     /// ```
-    pub fn schedule(&mut self) -> &mut Schedule {
+    pub const fn schedule(&mut self) -> &mut Schedule {
         &mut self.schedule
     }
 
@@ -322,6 +336,70 @@ impl Registrar {
         self.bind::<T>(Source::Factory(factory))
     }
 
+    /// Register this crate's [`#[singleton]`](singleton) functions and [`#[derive(Service)]`](Service)
+    /// types, and its [`#[listener]`](crate::event::listener) functions.
+    ///
+    /// Applications discover the `app` crate automatically: its services after providers
+    /// register theirs and before `with_services` callbacks, and its listeners as
+    /// [`Dispatcher::discover`] describes. Pass `env!("CARGO_CRATE_NAME")` from a package's
+    /// provider, or an application with a custom library name, to opt in. Each crate is
+    /// discovered once. Two of a crate's services registered under the same type stop the
+    /// application from starting.
+    ///
+    /// ```
+    /// use laravel::{container::Registrar, foundation::ServiceProvider};
+    /// struct BillingServiceProvider;
+    /// impl ServiceProvider for BillingServiceProvider {
+    ///     fn register(&self, app: &mut Registrar) {
+    ///         app.discover(env!("CARGO_CRATE_NAME"));
+    ///     }
+    /// }
+    /// ```
+    pub fn discover(&mut self, crate_name: &str) -> &mut Self {
+        self.discover_services(crate_name);
+        self.events.discover(crate_name);
+
+        self
+    }
+
+    /// Register this crate's discovered services, in Rust-path order, each attributed to its own path.
+    pub(crate) fn discover_services(&mut self, crate_name: &str) {
+        if !self.discovered_crates.insert(crate_name.to_owned()) {
+            return;
+        }
+
+        let mut services: Vec<_> = inventory::iter::<__Registration>
+            .into_iter()
+            .filter(|service| service.crate_name == crate_name)
+            .collect();
+        services.sort_unstable_by_key(|service| (service.name)());
+
+        let provider = self.provider;
+        for service in services {
+            self.discovering = Some(service);
+            self.provider = Some((service.name)());
+            (service.register)(self);
+        }
+        self.discovering = None;
+        self.provider = provider;
+    }
+
+    /// Register a discovered service's factory, returning a handle to add its contracts.
+    #[doc(hidden)]
+    pub fn __singleton<T, F, Fut>(&mut self, factory: F) -> __Singleton<'_, T>
+    where
+        T: Send + Sync + 'static,
+        F: Fn(Resolver) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<T>> + Send + 'static,
+    {
+        self.singleton(factory);
+
+        __Singleton {
+            registrar: self,
+            service: PhantomData,
+        }
+    }
+
     fn bind<T: ?Sized + 'static>(&mut self, source: Source) -> &mut Self {
         let binding = Binding {
             type_id: TypeId::of::<T>(),
@@ -329,6 +407,19 @@ impl Registrar {
             provider: self.provider,
             source,
         };
+
+        if let Some(service) = self.discovering {
+            let registered_by = (service.name)();
+            if let Some(previous) = self
+                .discovered
+                .insert((service.crate_name, binding.type_id), registered_by)
+            {
+                self.conflicts.push(format!(
+                    "`{}` is registered by both `{previous}` and `{registered_by}`",
+                    binding.name
+                ));
+            }
+        }
 
         match self
             .bindings
@@ -353,6 +444,131 @@ impl fmt::Debug for Registrar {
             .finish_non_exhaustive()
     }
 }
+
+/// A discovered service's registration, for adding the trait contracts it's also registered under.
+#[doc(hidden)]
+pub struct __Singleton<'a, T> {
+    registrar: &'a mut Registrar,
+    service: PhantomData<fn() -> T>,
+}
+
+impl<T: Send + Sync + 'static> __Singleton<'_, T> {
+    /// Register `C` as the same instance as the service, rather than one of its own.
+    #[doc(hidden)]
+    pub fn __contract<C: ?Sized + Send + Sync + 'static>(&mut self, coerce: fn(Arc<T>) -> Arc<C>) -> &mut Self {
+        self.registrar
+            .singleton_as(move |app| async move { Ok(coerce(app.resolve::<T>().await?)) });
+
+        self
+    }
+}
+
+/// Register an async function as the factory of the service it returns.
+///
+/// The function's arguments are resolved as the service is built: [`Inject<T>`] and `Arc<T>`
+/// for other services, [`Section<T>`](crate::config::Section) for a config section, and a
+/// [`Resolver`] for anything decided as it's built. It returns `laravel::Result<T>`, where `T`
+/// is the service, and runs the first time `T` is resolved, as a factory given to
+/// [`Registrar::singleton`] does.
+///
+/// Applications discover these functions in their `app` library crate, and packages opt in
+/// with [`Registrar::discover`]. Discovered services register after providers' and before the
+/// application's `with_services` callbacks, so the application can still replace them.
+///
+/// `#[singleton(as = dyn Trait)]` also registers the service under a trait contract, as the
+/// same instance; repeat `as = ..` for several.
+///
+/// ```
+/// use laravel::config::Section;
+/// use laravel::container::{Inject, singleton};
+///
+/// pub struct StripeConfig { key: String }
+/// pub struct HttpClient;
+/// pub struct Stripe { key: String }
+///
+/// pub trait Billing: Send + Sync {}
+/// impl Billing for Stripe {}
+///
+/// #[singleton(as = dyn Billing)]
+/// async fn stripe(config: Section<StripeConfig>, http: Inject<HttpClient>) -> laravel::Result<Stripe> {
+///     Ok(Stripe { key: config.key.clone() })
+/// }
+/// ```
+///
+/// ```compile_fail
+/// #[laravel::container::singleton]
+/// async fn invalid(number: u32) -> laravel::Result<String> { Ok(number.to_string()) }
+/// ```
+pub use laravel_omega_macros::singleton;
+
+/// Register a struct as a service, built from its fields when it's first resolved.
+///
+/// Each field is resolved as a [`#[singleton]`](singleton) function's arguments are: `Arc<T>`
+/// and [`Inject<T>`] for other services, [`Section<T>`](crate::config::Section) for a config
+/// section, or a [`Resolver`]. Mark a field `#[service(default)]` to start it from its type's
+/// [`Default`] instead, and the struct `#[service(as = dyn Trait)]` to also register it under a
+/// trait contract. It's discovered like `#[singleton]` functions.
+///
+/// ```
+/// use std::sync::Arc;
+/// use std::sync::atomic::AtomicU64;
+/// use laravel::container::Service;
+///
+/// pub struct Mailer;
+/// pub struct Stripe;
+///
+/// #[derive(Service)]
+/// pub struct Checkout {
+///     mailer: Arc<Mailer>,
+///     stripe: Arc<Stripe>,
+///     #[service(default)]
+///     orders: AtomicU64,
+/// }
+/// ```
+pub use laravel_omega_macros::Service;
+
+/// A value a [`#[singleton]`](singleton) function or [`#[derive(Service)]`](Service) struct
+/// receives as its service is built.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` can't be given to a service as it's built",
+    label = "expected `Inject<T>`, `Arc<T>`, `Section<T>` or `Resolver`",
+    note = "services receive other services as `Inject<T>` or `Arc<T>`, config sections as `Section<T>`, \
+            and a `Resolver` for anything else; mark a struct's field `#[service(default)]` to use its default"
+)]
+pub trait __Dependency: Sized + Send + 'static {
+    fn resolve(resolver: &Resolver) -> impl Future<Output = Result<Self>> + Send;
+}
+
+impl<T: ?Sized + Send + Sync + 'static> __Dependency for Inject<T> {
+    async fn resolve(resolver: &Resolver) -> Result<Self> {
+        resolver.resolve().await.map(Inject)
+    }
+}
+
+impl<T: ?Sized + Send + Sync + 'static> __Dependency for Arc<T> {
+    async fn resolve(resolver: &Resolver) -> Result<Self> {
+        resolver.resolve().await
+    }
+}
+
+impl __Dependency for Resolver {
+    async fn resolve(resolver: &Resolver) -> Result<Self> {
+        Ok(resolver.clone())
+    }
+}
+
+#[doc(hidden)]
+pub use inventory as __inventory;
+
+/// A discovered service: what [`Registrar::discover`] registers for its crate.
+#[doc(hidden)]
+pub struct __Registration {
+    pub crate_name: &'static str,
+    pub name: fn() -> &'static str,
+    pub register: fn(&mut Registrar),
+}
+inventory::collect!(__Registration);
 
 /// A registered service: how it's built, and how building it went.
 struct Slot {
@@ -413,10 +629,19 @@ struct Inner {
     /// The application, held weakly since it holds its services; factories run in its context.
     app: Weak<context::Shared>,
     slots: RwLock<HashMap<TypeId, Arc<Slot>>>,
-    /// Which services' factories are waiting for which others, as `(dependent, dependency)`:
-    /// a cycle here is a service that depends on itself, whether through one chain of
-    /// factories or factories resolving services concurrently.
-    waiting: Mutex<Vec<(TypeId, TypeId)>>,
+    /// Which factories are waiting for which others, as `(dependent, dependency)`: a cycle
+    /// here is a service that depends on itself, whether through one chain of factories or
+    /// factories resolving services concurrently.
+    waiting: Mutex<Vec<(Product, Product)>>,
+}
+
+/// What a factory builds, as the wait graph tracks it: a service, or framework work with a
+/// factory of its own, such as a cache store a driver creates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Product {
+    Service(TypeId),
+    /// The work as errors name it, such as "the cache store `redis`".
+    Work(Arc<str>),
 }
 
 impl Services {
@@ -449,13 +674,21 @@ impl Services {
     }
 
     /// A service, built first if it isn't yet, for the service whose factory needs it, if any.
-    async fn resolve_for<T: ?Sized + Send + Sync + 'static>(&self, dependent: Option<TypeId>) -> Result<Arc<T>> {
+    async fn resolve_for<T: ?Sized + Send + Sync + 'static>(&self, dependent: Option<&Product>) -> Result<Arc<T>> {
         let Some(slot) = self.slot(TypeId::of::<T>()) else {
             return Err(self.missing(type_name::<T>(), dependent));
         };
 
+        // Work spawned by a factory keeps its context after the build finishes, and a built service can't be part of a cycle...
+        if let Some(service) = slot.built() {
+            return service
+                .downcast_ref::<Arc<T>>()
+                .cloned()
+                .ok_or_else(|| self.missing(type_name::<T>(), dependent));
+        }
+
         let _waiting = match dependent {
-            Some(dependent) => Some(self.wait_for(dependent, slot.type_id)?),
+            Some(dependent) => Some(self.wait_for(dependent.clone(), Product::Service(slot.type_id))?),
             None => None,
         };
 
@@ -517,26 +750,16 @@ impl Services {
         build.await
     }
 
-    /// Note that a service's factory waits for another service, unless
-    /// that service is waiting for it, which would never end.
-    fn wait_for(&self, dependent: TypeId, dependency: TypeId) -> Result<Waiting> {
+    /// Note that a factory waits for another, unless that one is waiting for it,
+    /// which would never end.
+    fn wait_for(&self, dependent: Product, dependency: Product) -> Result<Waiting> {
         let mut waiting = self.0.waiting.lock().unwrap_or_else(PoisonError::into_inner);
 
-        if let Some(chain) = dependency_chain(&waiting, dependency, dependent) {
-            let names: Vec<&str> = chain
-                .iter()
-                .chain([&dependency])
-                .map(|&type_id| self.name(type_id))
-                .collect();
-
-            return Err(boot_error(format!(
-                "`{}` depends on itself: {}",
-                self.name(dependency),
-                names.join(" → ")
-            )));
+        if let Some(cycle) = dependency_chain(&waiting, &dependency, &dependent) {
+            return Err(self.depends_on_itself(cycle));
         }
 
-        waiting.push((dependent, dependency));
+        waiting.push((dependent.clone(), dependency.clone()));
 
         Ok(Waiting {
             services: self.clone(),
@@ -544,30 +767,45 @@ impl Services {
         })
     }
 
+    /// The error for factories waiting for each other in a cycle, told from a service when one is in it.
+    fn depends_on_itself(&self, mut cycle: Vec<Product>) -> Error {
+        let first_service = cycle
+            .iter()
+            .position(|product| matches!(product, Product::Service(_)))
+            .unwrap_or(0);
+        cycle.rotate_left(first_service);
+
+        let names: Vec<String> = cycle
+            .iter()
+            .chain(cycle.first())
+            .map(|product| self.name(product))
+            .collect();
+
+        boot_error(format!(
+            "{} depends on itself: {}",
+            self.describe(&cycle[0]),
+            names.join(" → ")
+        ))
+    }
+
     fn construct(&self, slot: &Arc<Slot>) -> impl Future<Output = Result<Shared>> + Send + 'static {
         let Source::Factory(factory) = &slot.source else {
             unreachable!("instances are built when they're registered")
         };
         let factory = Arc::clone(factory);
+        let product = Product::Service(slot.type_id);
         let resolver = Resolver {
             config: Arc::clone(&self.0.config),
             services: Arc::downgrade(&self.0),
-            dependent: Some(slot.type_id),
+            dependent: Some(product.clone()),
         };
         let (name, registered_by) = (slot.name, slot.registered_by());
         let slot = Arc::downgrade(slot);
         let app = self.0.app.clone();
 
         async move {
-            let app = app
-                .upgrade()
-                .ok_or_else(|| boot_error("The application was dropped before its services were built"))?;
-
-            let build = async move { factory(resolver).await };
-            let built = Context::building(app)
-                .scope(AssertUnwindSafe(build).catch_unwind())
+            let built = run_factory(&app, product, async move { factory(resolver).await })
                 .await
-                .unwrap_or_else(|panic| Err(panic::into_error(&*panic)))
                 .map_err(|error| error.for_boot(format!("Building `{name}`, registered by {registered_by}, failed")));
 
             if let Some(slot) = slot.upgrade() {
@@ -581,21 +819,59 @@ impl Services {
         }
     }
 
-    fn missing(&self, name: &str, dependent: Option<TypeId>) -> Error {
+    fn missing(&self, name: &str, dependent: Option<&Product>) -> Error {
         let needed_by = match dependent {
-            Some(dependent) => format!(", which `{}` needs", self.name(dependent)),
+            Some(dependent) => format!(", which {} needs", self.describe(dependent)),
             None => String::new(),
         };
 
-        boot_error(format!(
-            "There's no `{name}` service{needed_by}: register it with `app.singleton(..)` or `app.instance(..)` \
-             (use `app.singleton_as(..)` or `app.instance_as(..)` for trait objects)"
-        ))
+        unregistered(name, &needed_by)
     }
 
-    fn name(&self, type_id: TypeId) -> &'static str {
-        self.slot(type_id).map_or("unknown", |slot| slot.name)
+    fn name(&self, product: &Product) -> String {
+        match product {
+            Product::Service(type_id) => self.slot(*type_id).map_or("unknown", |slot| slot.name).to_owned(),
+            Product::Work(work) => work.to_string(),
+        }
     }
+
+    /// What a factory builds, as a sentence names it: a service's type in backticks, or the work.
+    fn describe(&self, product: &Product) -> String {
+        match product {
+            Product::Service(_) => format!("`{}`", self.name(product)),
+            Product::Work(work) => work.to_string(),
+        }
+    }
+}
+
+/// Run a factory in a context of its own, as `product`'s, so its waits are tracked and a
+/// panic fails like an error.
+async fn run_factory<T>(
+    app: &Weak<context::Shared>,
+    product: Product,
+    factory: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    let app = app
+        .upgrade()
+        .ok_or_else(|| boot_error("The application was dropped before its services were built"))?;
+
+    Context::building(app, product)
+        .scope(AssertUnwindSafe(factory).catch_unwind())
+        .await
+        .unwrap_or_else(|panic| Err(panic::into_error(&*panic)))
+}
+
+/// Note that the factory `context` runs for, if any, waits for `work`'s factory, so a cycle
+/// back to it fails rather than hangs. The wait lasts until the returned guard is dropped.
+pub(crate) fn wait_for_work(context: &Context, work: &str) -> Result<Option<Waiting>> {
+    let Some(dependent) = context.being_built() else {
+        return Ok(None);
+    };
+
+    context
+        .services()
+        .wait_for(dependent.clone(), Product::Work(work.into()))
+        .map(Some)
 }
 
 impl fmt::Debug for Services {
@@ -608,18 +884,53 @@ impl fmt::Debug for Services {
     }
 }
 
+/// A factory waiting for another, until it's done or the wait is cancelled.
+pub(crate) struct Waiting {
+    services: Services,
+    edge: (Product, Product),
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        let mut waiting = self.services.0.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+
+        if let Some(position) = waiting.iter().position(|edge| *edge == self.edge) {
+            waiting.swap_remove(position);
+        }
+    }
+}
+
+/// What factories build from one to another through what each is waiting for,
+/// both included, if there's such a chain.
+fn dependency_chain(waiting: &[(Product, Product)], from: &Product, to: &Product) -> Option<Vec<Product>> {
+    if from == to {
+        return Some(vec![from.clone()]);
+    }
+
+    waiting
+        .iter()
+        .filter(|(dependent, _)| dependent == from)
+        .find_map(|(_, dependency)| {
+            let mut rest = dependency_chain(waiting, dependency, to)?;
+            rest.insert(0, from.clone());
+
+            Some(rest)
+        })
+}
+
 /// Resolves the services a factory depends on, building each the first time it's resolved.
 #[derive(Clone)]
 pub struct Resolver {
     config: Arc<Config>,
     /// Held weakly, so a service that keeps its factory's resolver doesn't keep the services alive.
     services: Weak<Inner>,
-    /// The service whose factory this was given.
-    dependent: Option<TypeId>,
+    /// What the factory this was given builds.
+    dependent: Option<Product>,
 }
 
 impl Resolver {
     /// The application's configuration, after every config file has run.
+    #[must_use]
     pub fn config(&self) -> &Config {
         &self.config
     }
@@ -637,7 +948,38 @@ impl Resolver {
             .upgrade()
             .ok_or_else(|| boot_error("The application was dropped before its services were built"))?;
 
-        Services(services).resolve_for(self.dependent).await
+        Services(services).resolve_for(self.dependent.as_ref()).await
+    }
+
+    /// Run framework work's factory, such as a cache driver's, as a service's factory runs: in
+    /// a context of its own, with a resolver whose waits are the work's, and a panic failing
+    /// like an error. `work` names it in errors, such as "the cache store `redis`".
+    pub(crate) fn build_work<T, F, Fut>(
+        &self,
+        work: &str,
+        factory: F,
+    ) -> impl Future<Output = Result<T>> + Send + 'static
+    where
+        F: FnOnce(Resolver) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<T>> + Send + 'static,
+        T: Send + 'static,
+    {
+        let product = Product::Work(work.into());
+        let resolver = Self {
+            dependent: Some(product.clone()),
+            ..self.clone()
+        };
+
+        async move {
+            let services = resolver
+                .services
+                .upgrade()
+                .ok_or_else(|| boot_error("The application was dropped before its services were built"))?;
+            let app = services.app.clone();
+            drop(services);
+
+            run_factory(&app, product, async move { factory(resolver).await }).await
+        }
     }
 
     /// A service that's already built, for code that can't wait for one to be built.
@@ -649,40 +991,6 @@ impl Resolver {
     pub(crate) fn built<T: ?Sized + Send + Sync + 'static>(&self) -> Option<Arc<T>> {
         Services(self.services.upgrade()?).built()
     }
-}
-
-/// A factory waiting for a service, until it's built or the wait is cancelled.
-struct Waiting {
-    services: Services,
-    edge: (TypeId, TypeId),
-}
-
-impl Drop for Waiting {
-    fn drop(&mut self) {
-        let mut waiting = self.services.0.waiting.lock().unwrap_or_else(PoisonError::into_inner);
-
-        if let Some(position) = waiting.iter().position(|edge| *edge == self.edge) {
-            waiting.swap_remove(position);
-        }
-    }
-}
-
-/// The services from one to another through what each is waiting for,
-/// both included, if there's such a chain.
-fn dependency_chain(waiting: &[(TypeId, TypeId)], from: TypeId, to: TypeId) -> Option<Vec<TypeId>> {
-    if from == to {
-        return Some(vec![from]);
-    }
-
-    waiting
-        .iter()
-        .filter(|(dependent, _)| *dependent == from)
-        .find_map(|&(_, dependency)| {
-            let mut rest = dependency_chain(waiting, dependency, to)?;
-            rest.insert(0, from);
-
-            Some(rest)
-        })
 }
 
 impl fmt::Debug for Resolver {
@@ -726,11 +1034,12 @@ pub struct Container {
 }
 
 impl Container {
-    pub(crate) fn new(services: Services) -> Self {
+    pub(crate) const fn new(services: Services) -> Self {
         Self { services }
     }
 
     /// The application's configuration.
+    #[must_use]
     pub fn config(&self) -> &Config {
         &self.services.0.config
     }
@@ -783,7 +1092,7 @@ pub fn resolve<T: ?Sized + Send + Sync + 'static>() -> impl Future<Output = Resu
     let context = Context::expect("laravel::resolve()");
 
     async move {
-        if context.is_building() {
+        if context.being_built().is_some() {
             return Err(boot_error(
                 "`laravel::resolve()` can't be used while a service is built: factories resolve services \
                  from their `Resolver`",
@@ -817,7 +1126,7 @@ pub fn resolve<T: ?Sized + Send + Sync + 'static>() -> impl Future<Output = Resu
 pub struct Inject<T: ?Sized>(Arc<T>);
 
 impl<T: ?Sized> Inject<T> {
-    pub(crate) fn new(service: Arc<T>) -> Self {
+    pub(crate) const fn new(service: Arc<T>) -> Self {
         Self(service)
     }
 }
@@ -871,7 +1180,7 @@ where
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self> {
         let Some(services) = parts.extensions.get::<Services>() else {
-            return Err(boot_error(missing::<T>()));
+            return Err(unregistered(type_name::<T>(), ""));
         };
 
         services.resolve().await.map(Inject)
@@ -881,6 +1190,12 @@ where
 /// A service, built first if it isn't yet, as [`Inject`] holds it.
 pub(crate) async fn inject<T: ?Sized + Send + Sync + 'static>(services: &Services) -> Result<Inject<T>> {
     services.resolve().await.map(Inject)
+}
+
+/// A service for code running in `context`, such as an event listener.
+pub(crate) async fn inject_in<T: ?Sized + Send + Sync + 'static>(context: &Context) -> Result<Inject<T>> {
+    // Inside a factory, wait as the factory would, so a cycle back to its service fails rather than hangs...
+    context.services().resolve_for(context.being_built()).await.map(Inject)
 }
 
 /// A service the framework registers as an instance, for helpers that can't wait for one
@@ -903,10 +1218,112 @@ pub(crate) fn built<T: ?Sized + Send + Sync + 'static>(helper: &str) -> Inject<T
 }
 
 /// Why a service can't be found, and how to register it.
-pub(crate) fn missing<T: ?Sized>() -> String {
-    format!(
-        "There's no `{}` service: register it with `app.singleton(..)` or `app.instance(..)` \
-         (use `app.singleton_as(..)` or `app.instance_as(..)` for trait objects)",
-        type_name::<T>()
-    )
+fn unregistered(name: &str, needed_by: &str) -> Error {
+    boot_error(format!(
+        "There's no `{name}` service{needed_by}: register it with a `#[singleton]` function, `app.singleton(..)` \
+         or `app.instance(..)` (use `#[singleton(as = ..)]`, `app.singleton_as(..)` or `app.instance_as(..)` for \
+         trait objects)"
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::foundation::{ServiceProvider, StartupError};
+
+    struct Discovered(&'static str);
+
+    inventory::submit! {
+        __Registration {
+            crate_name: "app",
+            name: || "app::discovered",
+            register: |app| { app.__singleton(|_| async { Ok(Discovered("discovered")) }); },
+        }
+    }
+
+    #[tokio::test]
+    async fn app_services_are_discovered_after_providers_and_before_application_callbacks() {
+        struct Package;
+        impl ServiceProvider for Package {
+            fn register(&self, app: &mut Registrar) {
+                app.instance(Discovered("provider"));
+            }
+        }
+        let discovered = crate::Application::configure()
+            .with_env(crate::config::Env::default())
+            .with_providers(|providers| {
+                providers.add(Package);
+            })
+            .create();
+        assert_eq!(discovered.resolve::<Discovered>().await.0.0, "discovered");
+
+        let replaced = crate::Application::configure()
+            .with_env(crate::config::Env::default())
+            .with_services(|app| {
+                app.instance(Discovered("application"));
+            })
+            .create();
+        assert_eq!(replaced.resolve::<Discovered>().await.0.0, "application");
+    }
+
+    struct Contested;
+    trait Contract: Send + Sync {}
+    impl Contract for Contested {}
+
+    inventory::submit! {
+        __Registration {
+            crate_name: "conflicting_package",
+            name: || "conflicting_package::first",
+            register: |app| { app.__singleton(|_| async { Ok(Contested) }).__contract::<dyn Contract>(|service| service); },
+        }
+    }
+    inventory::submit! {
+        __Registration {
+            crate_name: "conflicting_package",
+            name: || "conflicting_package::second",
+            register: |app| { app.__singleton(|_| async { Ok(Contested) }); },
+        }
+    }
+    inventory::submit! {
+        __Registration {
+            crate_name: "other_package",
+            name: || "other_package::replacement",
+            register: |app| { app.__singleton(|_| async { Ok(Contested) }); },
+        }
+    }
+
+    #[test]
+    fn two_discovered_services_of_one_type_in_a_crate_stop_the_application() {
+        struct Conflicting;
+        impl ServiceProvider for Conflicting {
+            fn register(&self, app: &mut Registrar) {
+                app.discover("conflicting_package").discover("conflicting_package");
+            }
+        }
+        let error = crate::Application::configure()
+            .with_env(crate::config::Env::default())
+            .with_providers(|providers| {
+                providers.add(Conflicting);
+            })
+            .try_create()
+            .unwrap_err();
+
+        assert_eq!(
+            error,
+            StartupError::Services(vec![format!(
+                "`{}` is registered by both `conflicting_package::first` and `conflicting_package::second`",
+                type_name::<Contested>()
+            )])
+        );
+    }
+
+    #[test]
+    fn a_crate_may_replace_another_crates_discovered_service() {
+        let mut registrar = Registrar::new(Arc::new(Config::default()));
+        registrar.discover("other_package");
+        registrar.discover_services("conflicting_package");
+
+        assert_eq!(registrar.conflicts.len(), 1, "{:?}", registrar.conflicts);
+        assert!(registrar.conflicts[0].contains("`conflicting_package::first` and `conflicting_package::second`"));
+    }
 }

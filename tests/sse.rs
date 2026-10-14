@@ -107,7 +107,6 @@ async fn event_streams_send_named_events_with_rendered_views() {
             "event: count\ndata: <b>1</b>\nid: 1\n\n",
             "data: hello\n\n",
             "event: lines\ndata: one\ndata: two\n\n",
-            // Browsers drop events without data.
             "event: done\ndata: \ndata: \n\n",
             "event: update\ndata: </stream>\n\n",
         )

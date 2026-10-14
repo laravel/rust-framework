@@ -1,0 +1,231 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use laravel::Application;
+use laravel::config::{Env, Section};
+use laravel::container::{Inject, Registrar, Resolver, Service, singleton};
+use laravel::foundation::ServiceProvider;
+use laravel::testing::MakesHttpRequests;
+
+struct StripeConfig {
+    key: String,
+}
+
+/// Counts how many times the discovered factories run, per application.
+#[derive(Default)]
+struct Builds(AtomicUsize);
+
+#[derive(Default)]
+struct HttpClient;
+
+struct Stripe {
+    key: String,
+    http: Arc<HttpClient>,
+    sandbox: bool,
+}
+
+trait Billing: Send + Sync {
+    fn key(&self) -> &str;
+}
+
+impl Billing for Stripe {
+    fn key(&self) -> &str {
+        &self.key
+    }
+}
+
+trait Payments: Send + Sync {}
+impl Payments for Stripe {}
+
+#[singleton(as = dyn Billing, as = dyn Payments)]
+async fn stripe(
+    config: Section<StripeConfig>,
+    http: Arc<HttpClient>,
+    builds: Inject<Builds>,
+    resolver: Resolver,
+) -> laravel::Result<Stripe> {
+    builds.0.fetch_add(1, Ordering::SeqCst);
+
+    Ok(Stripe {
+        key: config.key.clone(),
+        http,
+        sandbox: resolver.config().app.env.is_local(),
+    })
+}
+
+struct Mailer;
+
+#[singleton]
+async fn mailer() -> laravel::Result<Mailer> {
+    Ok(Mailer)
+}
+
+trait Checkouts: Send + Sync {
+    fn checkout(&self) -> String;
+}
+
+#[derive(Service)]
+#[service(as = dyn Checkouts)]
+struct Checkout {
+    stripe: Arc<Stripe>,
+    billing: Inject<dyn Billing>,
+    _mailer: Arc<Mailer>,
+    #[service(default)]
+    orders: AtomicUsize,
+}
+
+impl Checkouts for Checkout {
+    fn checkout(&self) -> String {
+        let order = self.orders.fetch_add(1, Ordering::SeqCst) + 1;
+        format!("order {order} charged with {}", self.billing.key())
+    }
+}
+
+#[derive(Service)]
+struct Unit;
+
+/// Discovers this crate's services, as a package's provider would.
+struct DiscoveringProvider;
+
+impl ServiceProvider for DiscoveringProvider {
+    fn register(&self, app: &mut Registrar) {
+        app.discover(env!("CARGO_CRATE_NAME"))
+            .discover(env!("CARGO_CRATE_NAME"));
+    }
+}
+
+fn configure() -> laravel::foundation::ApplicationBuilder {
+    Application::configure()
+        .with_env(Env::from_iter([("APP_ENV", "local")]))
+        .with_config(|config, _| {
+            config.set(StripeConfig {
+                key: "sk_test".to_owned(),
+            });
+        })
+        .with_providers(|providers| {
+            providers.add(DiscoveringProvider);
+        })
+        .with_services(|app| {
+            app.instance(Builds::default());
+            app.instance(HttpClient);
+        })
+}
+
+#[tokio::test]
+async fn discovered_functions_receive_services_config_and_the_resolver_once_on_first_resolution() {
+    let app = configure()
+        .with_routing(|routing, _| {
+            routing.routes(|route| {
+                route.get("/key", |stripe: Inject<Stripe>| async move { stripe.key.clone() });
+            });
+        })
+        .create();
+    app.boot().await.unwrap();
+    assert_eq!(app.resolve::<Builds>().await.0.load(Ordering::SeqCst), 0);
+
+    app.get("/key").await.assert_ok().assert_see("sk_test");
+    app.get("/key").await.assert_ok();
+
+    let stripe = app.resolve::<Stripe>().await;
+    assert!(stripe.sandbox);
+    assert!(Arc::ptr_eq(&stripe.http, &app.resolve::<HttpClient>().await.into()));
+    assert_eq!(app.resolve::<Builds>().await.0.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn contracts_resolve_the_same_instance_as_the_service() {
+    let app = configure().create();
+
+    let stripe: Arc<Stripe> = app.resolve::<Stripe>().await.into();
+    let billing: Arc<dyn Billing> = app.resolve::<dyn Billing>().await.into();
+    let payments: Arc<dyn Payments> = app.resolve::<dyn Payments>().await.into();
+
+    assert!(std::ptr::addr_eq(Arc::as_ptr(&stripe), Arc::as_ptr(&billing)));
+    assert!(std::ptr::addr_eq(Arc::as_ptr(&stripe), Arc::as_ptr(&payments)));
+    assert_eq!(app.resolve::<Builds>().await.0.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn derived_services_are_built_from_their_fields_and_shared_through_their_contracts() {
+    let app = configure()
+        .with_routing(|routing, _| {
+            routing.routes(|route| {
+                route.get("/checkout", |checkout: Inject<dyn Checkouts>| async move {
+                    checkout.checkout()
+                });
+            });
+        })
+        .create();
+
+    app.get("/checkout").await.assert_see("order 1 charged with sk_test");
+    app.get("/checkout").await.assert_see("order 2 charged with sk_test");
+
+    let checkout = app.resolve::<Checkout>().await;
+    assert_eq!(checkout.orders.load(Ordering::SeqCst), 2);
+    assert!(Arc::ptr_eq(&checkout.stripe, &app.resolve::<Stripe>().await.into()));
+    app.resolve::<Unit>().await;
+}
+
+#[tokio::test]
+async fn the_application_replaces_discovered_services_and_their_contracts_follow() {
+    let app = configure()
+        .with_services(|app| {
+            app.instance(Stripe {
+                key: "sk_replaced".to_owned(),
+                http: Arc::new(HttpClient),
+                sandbox: false,
+            });
+        })
+        .create();
+
+    assert_eq!(app.resolve::<dyn Billing>().await.key(), "sk_replaced");
+    assert_eq!(app.resolve::<Builds>().await.0.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn failures_name_the_function_that_registered_the_service() {
+    let app = Application::configure()
+        .with_env(Env::default())
+        .with_providers(|providers| {
+            providers.add(DiscoveringProvider);
+        })
+        .with_routing(|routing, _| {
+            routing.routes(|route| {
+                route.get(
+                    "/checkout",
+                    |checkout: Inject<Checkout>| async move { checkout.checkout() },
+                );
+            });
+        })
+        .create();
+
+    let response = app.get("/checkout").await;
+    response.assert_server_error();
+    let error = response.error().unwrap().to_string();
+    assert!(
+        error.contains(
+            "Building `integration::container_discovery::Stripe`, registered by \
+             `integration::container_discovery::stripe`, failed: The config section \
+             `integration::container_discovery::StripeConfig` isn't set"
+        ),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn services_are_only_discovered_for_crates_that_opt_in() {
+    let app = Application::configure().with_env(Env::default()).create();
+
+    app.scope(async {
+        let Err(error) = laravel::resolve::<Mailer>().await else {
+            panic!("services shouldn't be discovered without opting in");
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("There's no `integration::container_discovery::Mailer` service"),
+            "{error}"
+        );
+    })
+    .await;
+}

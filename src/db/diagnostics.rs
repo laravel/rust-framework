@@ -8,7 +8,7 @@ use super::{Backend, Connection, DatabaseManager, Entry};
 /// A binding's Rust type and optionally disclosed diagnostic value. Values are redacted by default.
 #[derive(Clone, Debug)]
 pub struct Binding {
-    /// Rust type supplied to the native SQLx encoder.
+    /// Rust type supplied to the native `SQLx` encoder.
     pub type_name: &'static str,
     /// Debug representation, present only for an explicit `bind_visible` call.
     pub value: Option<String>,
@@ -29,6 +29,14 @@ pub struct QueryInfo {
     pub read: bool,
     /// Time executing SQL, excluding pool acquisition.
     pub elapsed: Duration,
+}
+
+impl QueryInfo {
+    /// A native error, with this query as its context.
+    #[track_caller]
+    pub(super) fn error(&self, error: sqlx::Error) -> crate::Error {
+        anyhow::Error::new(error).context(self.clone()).into()
+    }
 }
 
 impl std::fmt::Display for QueryInfo {
@@ -146,12 +154,14 @@ impl<DB: Backend> Connection<DB> {
     }
 }
 
-/// Whether a managed or native SQLx error represents a unique-constraint violation.
+/// Whether a managed or native `SQLx` error represents a unique-constraint violation.
+#[must_use]
 pub fn is_unique_violation(error: &crate::Error) -> bool {
     matches!(error.downcast_ref::<sqlx::Error>(), Some(sqlx::Error::Database(error)) if error.is_unique_violation())
 }
 
 /// Whether native error codes indicate a broken connection. Authentication and SQL errors do not qualify.
+#[must_use]
 pub fn is_lost_connection(error: &crate::Error) -> bool {
     match error.downcast_ref::<sqlx::Error>() {
         Some(sqlx::Error::Io(error)) => matches!(
@@ -162,9 +172,26 @@ pub fn is_lost_connection(error: &crate::Error) -> bool {
                 | std::io::ErrorKind::BrokenPipe
                 | std::io::ErrorKind::NotConnected
         ),
-        Some(sqlx::Error::Database(error)) => error.code().is_some_and(|code| {
-            code.starts_with("08") || matches!(code.as_ref(), "57P01" | "57P02" | "57P03" | "2006" | "2013" | "2055")
-        }),
+        Some(sqlx::Error::Database(error)) => {
+            is_lost_mysql_connection(error.as_ref())
+                || error
+                    .code()
+                    .is_some_and(|code| code.starts_with("08") || matches!(code.as_ref(), "57P01" | "57P02" | "57P03"))
+        }
         _ => false,
     }
+}
+
+/// Whether MySQL closed an idle connection, which it reports with the generic `HY000` state.
+#[cfg(feature = "database-mysql")]
+fn is_lost_mysql_connection(error: &dyn sqlx::error::DatabaseError) -> bool {
+    // 4031 is ER_CLIENT_INTERACTION_TIMEOUT; other lost connections surface as I/O errors or 08 states...
+    error
+        .try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>()
+        .is_some_and(|error| error.number() == 4031)
+}
+
+#[cfg(not(feature = "database-mysql"))]
+fn is_lost_mysql_connection(_: &dyn sqlx::error::DatabaseError) -> bool {
+    false
 }

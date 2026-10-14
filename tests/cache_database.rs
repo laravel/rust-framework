@@ -358,7 +358,7 @@ async fn concurrency_contract(app: &Application) -> laravel::Result<()> {
 
     let tasks = (0..20).map(|_| {
         let lock = cache.lock("concurrent", MINUTE);
-        tokio::spawn(async move { lock.acquire().await })
+        laravel::task::spawn(async move { lock.acquire().await })
     });
     let mut acquired = 0;
     for task in tasks {
@@ -581,7 +581,6 @@ async fn servers_sharing_the_tables_prune_once_per_interval() -> laravel::Result
         second.travel_to(start + offset);
     };
 
-    // Another server pruned at the start, and holds the prune lock for an hour...
     let started = start.as_second();
     connection
         .query(db::sqlx::AssertSqlSafe(format!(

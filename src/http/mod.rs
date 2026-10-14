@@ -1,5 +1,6 @@
-//! HTTP: requests, responses and middleware.
+//! HTTP: requests, responses and middleware, and the `client` for outgoing requests.
 
+pub mod client;
 mod download;
 pub(crate) mod file;
 pub(crate) mod input;

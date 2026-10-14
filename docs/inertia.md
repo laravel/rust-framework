@@ -183,6 +183,8 @@ inertia::flash("toast", "User created!")?;
 Ok(Redirect::back())
 ```
 
+The value can be anything that serializes to JSON. If it can't be serialized, such as a map with keys that aren't strings, `flash` returns an error, so the request fails rather than losing the message.
+
 <a name="redirects"></a>
 ### Redirects
 

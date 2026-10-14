@@ -780,7 +780,6 @@ async fn template_errors_keep_what_caused_them() {
         "template-causes",
         &[("resources/views/page.html", r#"{% include "notes" %}"#)],
     );
-    // An editor saved the partial as Latin-1 rather than UTF-8...
     std::fs::write(root.join("resources/views/notes.html"), b"Caf\xe9").unwrap();
 
     let error = render(&root, view("page", ())).await.unwrap_err();

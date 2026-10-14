@@ -15,6 +15,7 @@
 - [Testing Errors](#testing-errors)
 - [Testing Events](#testing-events)
 - [Testing Processes](#testing-processes)
+- [Faking HTTP Requests](#faking-http-requests)
 - [Swapping Services](#swapping-services)
 - [Time Travel](#time-travel)
 - [Testing Without Requests](#testing-without-requests)
@@ -115,7 +116,7 @@ app.get("/users")
     .assert_ok();
 ```
 
-Requests go to the host in your `APP_URL`, unless you give a full URL, such as `app.get("http://admin.example.com/")` for a [domain route](routing.md#domain-routing). They're sent with `Sec-Fetch-Site: same-origin`, like a browser on your own pages, so [CSRF protection](csrf.md) lets them through. To test the protection itself, send `.header("sec-fetch-site", "cross-site")`.
+Requests go to the scheme, host and port in your `APP_URL`, so with `APP_URL=https://example.com` the application sees `https://example.com/dashboard` for `app.get("/dashboard")`. A full URL goes where it says, such as `app.get("http://admin.example.com/")` for a [domain route](routing.md#domain-routing), and a path sent with a `Host` header goes to that host over `APP_URL`'s scheme. They're sent with `Sec-Fetch-Site: same-origin`, like a browser on your own pages, so [CSRF protection](csrf.md) lets them through. To test the protection itself, send `.header("sec-fetch-site", "cross-site")`.
 
 Requests come from `127.0.0.1`. To send one from another address, such as a load balancer's when testing which proxies you [trust](middleware.md#trusting-proxies), use `with_ip`:
 
@@ -144,15 +145,19 @@ app.post("/login")
     .assert_redirect_to("/dashboard");
 ```
 
-To upload a file, `attach` it. The request becomes `multipart/form-data`, with any `form` fields alongside, and the file's content type is guessed from its name, just as a browser would:
+To upload a file, `attach` it, using the same [`Attachment`](http-client.md#attaching-files) the HTTP client sends. The request becomes `multipart/form-data`, with any `form` fields alongside, and the file's content type is guessed from its name, just as a browser would:
 
 ```rust
+use laravel::http::client::Attachment;
+
 app.post("/avatar")
-    .attach("avatar", "taylor.png", std::fs::read("tests/fixtures/taylor.png")?)
+    .attach("avatar", Attachment::from_path("tests/fixtures/taylor.png"))
     .form([("name", "Taylor")])
     .await
     .assert_ok();
 ```
+
+`Attachment::from_path` reads a file relative to your application's base path. For contents built in the test, use `Attachment::from_data(bytes, "taylor.png")`. Send the other fields with `form`, since files can't go with a `json` body.
 
 <a name="cookies-and-sessions"></a>
 ### Cookies and Sessions
@@ -168,7 +173,17 @@ app.get("/cart")
     .assert_see("1 item");
 ```
 
-Just like a browser, cookies the response removed, such as with `without_cookie`, aren't sent back. To send a cookie of your own, use `cookie`.
+Just like a browser, cookies the response removed, such as with `without_cookie`, aren't sent back, and the cookies are sent as the browser received them, already encrypted.
+
+To send a cookie of your own, use `cookie` with its plain value. The route reads the value you gave, whether its middleware decrypts cookies, as the `web` group's `EncryptCookies` does, or not, as API routes don't:
+
+```rust
+app.get("/").cookie("theme", "dark").await.assert_see("dark");
+
+app.get("/api/theme").cookie("theme", "dark").await.assert_see("dark");
+```
+
+A cookie you send with `cookie` takes the place of one with the same name from `with_cookies_from`.
 
 To check a cookie a response set, use `assert_cookie`, which compares the value your application gave it, already decrypted. And `assert_cookie_expired` asserts that the response removes one:
 
@@ -178,7 +193,15 @@ app.post("/theme").await.assert_cookie("theme", "dark");
 app.post("/tour/dismiss").await.assert_cookie_expired("tour");
 ```
 
-The response's `cookie` method, on the other hand, returns a cookie's value as the browser receives it. That means it's encrypted, unless the cookie is [excluded from encryption](cookies.md#excluding-cookies-from-encryption).
+The response's `cookie` and `cookies` methods return the values the same way, decrypted, so you can send one back with the request's `cookie`:
+
+```rust
+let theme = app.post("/theme").await.cookie("theme").unwrap();
+
+app.get("/").cookie("theme", &theme).await.assert_see("dark");
+```
+
+To see a cookie as the browser receives it, encrypted unless it's [excluded from encryption](cookies.md#excluding-cookies-from-encryption), read the response's `Set-Cookie` headers with `headers().get_all("set-cookie")`.
 
 To start a request with some session data, use `with_session`. To check what the request left in the session, including flashed data such as a status message, use `assert_session_has` and `assert_session_missing`:
 
@@ -208,6 +231,8 @@ app.post("/posts")
 ```
 
 Each redirect is followed with a `GET`, sending the cookies the responses set, so the session and its flashed data carry on. A `307` or `308` repeats the request's method and body instead. A redirect to another scheme or host, such as a payment provider, isn't followed, so you can check it with `assert_redirect_to`. More than ten redirects fail the test as a likely redirect loop.
+
+Passing the final response to `with_cookies_from` sends every cookie set along the way, as a browser would: a cookie the form's response set is sent too, unless a later response replaced or removed it. The final response's own `cookie`, `cookies` and `assert_cookie` see only the cookies it set itself.
 
 <a name="testing-json-apis"></a>
 ## Testing JSON APIs
@@ -337,7 +362,7 @@ let html = response.text();
 | `assert_nothing_reported()` | That no error was reported. |
 | `assert_body_failed()` | That the body failed part way, as a broken stream's does. |
 
-For anything the assertions don't cover, the response also has `status`, `header`, `headers`, `cookie`, `cookies`, `text`, `json` and `view_data`.
+For anything the assertions don't cover, the response also has `status`, `header`, `headers`, `cookie` and `cookies` (decrypted, as `assert_cookie` compares them), `text`, `json` and `view_data`.
 
 <a name="testing-errors"></a>
 ## Testing Errors
@@ -401,6 +426,28 @@ async fn importing_runs_the_script(app: laravel::Application) {
 
 A process that no pattern matches succeeds with no output, unless you prevent stray processes. Like an event fake, the fake belongs to this application and lasts while its handle is alive. See [Testing Processes](processes.md#testing) for results, sequences and assertions.
 
+<a name="faking-http-requests"></a>
+## Faking HTTP Requests
+
+Use `laravel::http::client::fake()` to answer your application's outgoing HTTP requests without the network:
+
+```rust
+use laravel::http::client;
+use laravel::testing::MakesHttpRequests;
+use serde_json::json;
+
+#[laravel::test]
+async fn shows_a_github_profile(app: laravel::Application) {
+    let http = client::fake().with("api.github.com/users/*", json!({ "name": "Taylor Otwell" }));
+
+    app.get("/profile").await.assert_ok().assert_see("Taylor Otwell");
+
+    http.assert_sent(|request| request.url() == "https://api.github.com/users/taylor");
+}
+```
+
+Like process fakes, the fake belongs to this application and lasts while its handle is alive. Requests no pattern matches get an empty `200`, or fail after `prevent_stray_requests()`. See [Testing](http-client.md#testing) in the HTTP client's docs for sequences, failed connections, callbacks and assertions.
+
 <a name="swapping-services"></a>
 ## Swapping Services
 
@@ -453,7 +500,7 @@ async fn invitations_expire_after_a_day(app: laravel::Application) {
 - `freeze_time()` stops time where it is.
 - `travel_back()` returns to the present.
 
-Each application has its own clock, so tests running in parallel don't affect each other. Signed URLs and sessions use this clock, and your own code should read the time with [`laravel::now()`](time.md#the-current-time), rather than `Zoned::now()` or `SystemTime::now()`, so your tests can move it too.
+Each application has its own clock, so tests running in parallel don't affect each other. Signed URLs, sessions and the expiry of cookies your tests receive use this clock, and your own code should read the time with [`laravel::now()`](time.md#the-current-time), rather than `Zoned::now()` or `SystemTime::now()`, so your tests can move it too.
 
 <a name="testing-without-requests"></a>
 ## Testing Without Requests

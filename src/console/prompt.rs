@@ -8,6 +8,11 @@ use futures_util::future::BoxFuture;
 
 use super::Console;
 
+mod menu;
+
+pub use menu::ChoiceAnswer;
+pub use menu::{Choice, ChoicePrompt, MultiselectPrompt};
+
 /// A prompt could not obtain an answer.
 #[derive(Debug, thiserror::Error)]
 pub enum PromptError {
@@ -69,22 +74,6 @@ impl<F: Fn(&str) -> Vec<String> + Send + Sync + 'static> Suggest for F {
     }
 }
 
-mod menu;
-
-pub(crate) use menu::ChoiceAnswer;
-pub use menu::{Choice, ChoicePrompt, MultiselectPrompt};
-
-type Validator<T> = Arc<dyn Fn(&T) -> Result<(), String> + Send + Sync>;
-
-struct Options<T> {
-    required: bool,
-    searchable: bool,
-    multiline: bool,
-    placeholder: Option<String>,
-    suggestions: Option<Arc<dyn Suggest>>,
-    validator: Option<Validator<T>>,
-}
-
 /// An awaitable text, password or confirmation prompt created by [`Console`].
 /// Configure it before awaiting; menus use [`ChoicePrompt`] and [`MultiselectPrompt`].
 ///
@@ -113,60 +102,6 @@ impl<T> fmt::Debug for Prompt<'_, T> {
     }
 }
 
-pub(crate) enum Answer {
-    Text(String),
-    Secret(String),
-    Confirmation(bool),
-    Choice(ChoiceAnswer),
-    Multiple(ChoiceAnswer),
-}
-
-impl fmt::Debug for Answer {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Text(value) => f.debug_tuple("Text").field(value).finish(),
-            Self::Secret(_) => f.write_str("Secret([redacted])"),
-            Self::Confirmation(value) => f.debug_tuple("Confirmation").field(value).finish(),
-            Self::Choice(value) => f.debug_tuple("Choice").field(value).finish(),
-            Self::Multiple(value) => f.debug_tuple("Multiple").field(value).finish(),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ExpectedKind {
-    Text,
-    Password,
-    Confirmation,
-    Choice,
-    Multiselect,
-}
-
-pub(crate) struct ExpectedPrompt {
-    pub question: String,
-    pub kind: ExpectedKind,
-    pub answer: Answer,
-}
-
-impl fmt::Debug for ExpectedPrompt {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ExpectedPrompt")
-            .field("question", &self.question)
-            .field("kind", &self.kind)
-            .finish_non_exhaustive()
-    }
-}
-
-#[derive(Debug)]
-pub(super) enum Interaction {
-    Terminal,
-    Disabled,
-    Scripted {
-        expected: VecDeque<ExpectedPrompt>,
-        failures: Vec<String>,
-    },
-}
-
 impl<'a, T: 'static> Prompt<'a, T> {
     fn new(console: &'a mut Console, question: String, input: impl Input<T> + 'static) -> Self {
         Self {
@@ -187,7 +122,7 @@ impl<'a, T: 'static> Prompt<'a, T> {
     /// # Ok(()) }
     /// ```
     #[must_use = "use the returned builder"]
-    pub fn required(mut self, required: bool) -> Self {
+    pub const fn required(mut self, required: bool) -> Self {
         self.options.required = required;
         self
     }
@@ -239,7 +174,7 @@ impl Prompt<'_, String> {
     /// # Ok(()) }
     /// ```
     #[must_use = "use the returned builder"]
-    pub fn multiline(mut self) -> Self {
+    pub const fn multiline(mut self) -> Self {
         self.options.multiline = true;
         self
     }
@@ -275,7 +210,7 @@ impl Prompt<'_, bool> {
 
     /// Use this answer on Enter, or when interaction is disabled.
     #[must_use = "use the returned builder"]
-    pub fn default(mut self, value: bool) -> Self {
+    pub const fn default(mut self, value: bool) -> Self {
         self.default = Some(value);
         self
     }
@@ -294,9 +229,24 @@ trait Input<T>: Send {
         value
     }
 
+    fn or_default(&self, answer: T, _default: Option<&T>) -> T {
+        answer
+    }
+
     fn is_missing(&self, _value: &T) -> bool {
         false
     }
+}
+
+type Validator<T> = Arc<dyn Fn(&T) -> Result<(), String> + Send + Sync>;
+
+struct Options<T> {
+    required: bool,
+    searchable: bool,
+    multiline: bool,
+    placeholder: Option<String>,
+    suggestions: Option<Arc<dyn Suggest>>,
+    validator: Option<Validator<T>>,
 }
 
 impl<T> Default for Options<T> {
@@ -314,23 +264,20 @@ impl<T> Default for Options<T> {
 
 impl<T> Options<T> {
     fn configuration(&self, question: &str, kind: ExpectedKind) -> Result<(), PromptError> {
-        let error = if (self.placeholder.is_some() || self.suggestions.is_some()) && kind != ExpectedKind::Text {
-            Some("placeholder and autocomplete are only available for text input")
+        let message = if (self.placeholder.is_some() || self.suggestions.is_some()) && kind != ExpectedKind::Text {
+            "placeholder and autocomplete are only available for text input"
         } else if self.multiline && kind != ExpectedKind::Text {
-            Some("multiline is only available for text input")
+            "multiline is only available for text input"
         } else if self.multiline && self.suggestions.is_some() {
-            Some("multiline input cannot use autocomplete")
+            "multiline input cannot use autocomplete"
         } else {
-            None
+            return Ok(());
         };
 
-        match error {
-            Some(message) => Err(PromptError::InvalidConfiguration(
-                question.to_owned(),
-                message.to_owned(),
-            )),
-            None => Ok(()),
-        }
+        Err(PromptError::InvalidConfiguration(
+            question.to_owned(),
+            message.to_owned(),
+        ))
     }
 
     fn validate(&self, question: &str, input: &dyn Input<T>, value: &T) -> Result<(), PromptError> {
@@ -392,7 +339,8 @@ async fn answer<T: Send + 'static>(
     let answer = match &mut console.interaction {
         _ if console.no_interaction => default,
         Interaction::Scripted { expected, .. } => {
-            Some(input.decode(question, next_expected(expected, question, kind)?)?)
+            let answer = input.decode(question, next_expected(expected, question, kind)?)?;
+            Some(input.or_default(answer, default.as_ref()))
         }
         Interaction::Terminal if io::stdin().is_terminal() && io::stderr().is_terminal() => {
             return ask_terminal(question.to_owned(), input, default, options).await;
@@ -406,22 +354,6 @@ async fn answer<T: Send + 'static>(
     options.validate(question, &*input, &answer)?;
 
     Ok(answer)
-}
-
-fn next_expected(
-    expected: &mut VecDeque<ExpectedPrompt>,
-    question: &str,
-    kind: ExpectedKind,
-) -> Result<Answer, PromptError> {
-    let next = expected.front();
-
-    if !next.is_some_and(|next| next.question == question && next.kind == kind) {
-        return Err(PromptError::Io(io::Error::other(format!(
-            "Unexpected prompt {question:?} ({kind:?}); next expectation: {next:?}"
-        ))));
-    }
-
-    Ok(expected.pop_front().expect("the expectation matched").answer)
 }
 
 async fn ask_terminal<T: Send + 'static>(
@@ -441,6 +373,51 @@ async fn ask_terminal<T: Send + 'static>(
     })
     .await
     .map_err(|error| io::Error::other(format!("Prompt worker failed: {error}")))?
+}
+
+fn interact<T>(
+    question: &str,
+    input: &dyn Input<T>,
+    mut default: Option<T>,
+    options: &Options<T>,
+) -> Result<T, PromptError> {
+    // Cliclack restores the cursor on normal returns; callbacks can also unwind...
+    let _cursor = PromptCursor(console::Term::stderr());
+
+    loop {
+        let answer = input.interact(question, default.as_ref(), options).map_err(|error| {
+            if error.kind() == io::ErrorKind::Interrupted {
+                PromptError::Cancelled
+            } else {
+                PromptError::Io(error)
+            }
+        })?;
+        let answer = input.normalize(answer);
+
+        // Text and password validation runs before Cliclack accepts the submission...
+        if matches!(input.kind(), ExpectedKind::Text | ExpectedKind::Password) {
+            return Ok(answer);
+        }
+
+        match input
+            .validate(question, Some(&answer))
+            .and_then(|()| options.validate(question, input, &answer))
+        {
+            Ok(()) => return Ok(answer),
+            Err(error) => {
+                cliclack::log::warning(error.to_string())?;
+                default = Some(answer);
+            }
+        }
+    }
+}
+
+struct PromptCursor(console::Term);
+
+impl Drop for PromptCursor {
+    fn drop(&mut self) {
+        let _ = self.0.show_cursor();
+    }
 }
 
 struct Text {
@@ -467,6 +444,13 @@ impl Input<String> for Text {
         value.trim().is_empty()
     }
 
+    fn or_default(&self, answer: String, default: Option<&String>) -> String {
+        match default {
+            Some(default) if answer.is_empty() => default.clone(),
+            _ => answer,
+        }
+    }
+
     fn interact(&self, question: &str, default: Option<&String>, options: &Options<String>) -> io::Result<String> {
         let validator = options.validator.clone();
         let required = options.required;
@@ -491,13 +475,7 @@ impl Input<String> for Text {
                 .allow_empty()
                 .validate(validate)
                 .interact()
-                .map(|value| {
-                    if value.is_empty() {
-                        default.cloned().unwrap_or(value)
-                    } else {
-                        value
-                    }
-                })
+                .map(|value| self.or_default(value, default))
         } else {
             let mut prompt = cliclack::input(question).required(false).validate(validate);
 
@@ -552,49 +530,74 @@ impl Input<bool> for Confirmation {
     }
 }
 
-fn interact<T>(
-    question: &str,
-    input: &dyn Input<T>,
-    mut default: Option<T>,
-    options: &Options<T>,
-) -> Result<T, PromptError> {
-    // Cliclack restores the cursor on normal returns; callbacks can also unwind...
-    let _cursor = PromptCursor(console::Term::stderr());
+pub enum Answer {
+    Text(String),
+    Secret(String),
+    Confirmation(bool),
+    Choice(ChoiceAnswer),
+    Multiple(ChoiceAnswer),
+}
 
-    loop {
-        let answer = input.interact(question, default.as_ref(), options).map_err(|error| {
-            if error.kind() == io::ErrorKind::Interrupted {
-                PromptError::Cancelled
-            } else {
-                PromptError::Io(error)
-            }
-        })?;
-        let answer = input.normalize(answer);
-
-        // Text and password validation runs before Cliclack accepts the submission...
-        if matches!(input.kind(), ExpectedKind::Text | ExpectedKind::Password) {
-            return Ok(answer);
-        }
-
-        match input
-            .validate(question, Some(&answer))
-            .and_then(|()| options.validate(question, input, &answer))
-        {
-            Ok(()) => return Ok(answer),
-            Err(error) => {
-                cliclack::log::warning(error.to_string())?;
-                default = Some(answer);
-            }
+impl fmt::Debug for Answer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Text(value) => f.debug_tuple("Text").field(value).finish(),
+            Self::Secret(_) => f.write_str("Secret([redacted])"),
+            Self::Confirmation(value) => f.debug_tuple("Confirmation").field(value).finish(),
+            Self::Choice(value) => f.debug_tuple("Choice").field(value).finish(),
+            Self::Multiple(value) => f.debug_tuple("Multiple").field(value).finish(),
         }
     }
 }
 
-struct PromptCursor(console::Term);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExpectedKind {
+    Text,
+    Password,
+    Confirmation,
+    Choice,
+    Multiselect,
+}
 
-impl Drop for PromptCursor {
-    fn drop(&mut self) {
-        let _ = self.0.show_cursor();
+pub struct ExpectedPrompt {
+    pub question: String,
+    pub kind: ExpectedKind,
+    pub answer: Answer,
+}
+
+impl fmt::Debug for ExpectedPrompt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExpectedPrompt")
+            .field("question", &self.question)
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
     }
+}
+
+#[derive(Debug)]
+pub(super) enum Interaction {
+    Terminal,
+    Disabled,
+    Scripted {
+        expected: VecDeque<ExpectedPrompt>,
+        failures: Vec<String>,
+    },
+}
+
+fn next_expected(
+    expected: &mut VecDeque<ExpectedPrompt>,
+    question: &str,
+    kind: ExpectedKind,
+) -> Result<Answer, PromptError> {
+    let next = expected.front();
+
+    if !next.is_some_and(|next| next.question == question && next.kind == kind) {
+        return Err(PromptError::Io(io::Error::other(format!(
+            "Unexpected prompt {question:?} ({kind:?}); next expectation: {next:?}"
+        ))));
+    }
+
+    Ok(expected.pop_front().expect("the expectation matched").answer)
 }
 
 impl Console {

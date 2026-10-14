@@ -125,7 +125,6 @@ async fn global_flags_select_thresholds_without_command_fields() {
             let stderr = result.error_output();
             assert!(stderr.starts_with("info\nwarning\nvisible error\nsuccess\nstep\nNote\nDetails\n"));
             assert!(!stderr.contains('\x1b'), "{command}");
-            // Match whole lines: the very verbose line contains "verbose detail" too.
             let lines: Vec<_> = stderr.lines().collect();
             assert_eq!(lines.contains(&"verbose detail"), details >= 1, "{command}");
             assert_eq!(lines.contains(&"very verbose detail"), details >= 2, "{command}");

@@ -80,25 +80,16 @@ impl Middleware for StartSession {
         let shared = request.shared_config();
         let config = &shared.session;
         let resolved;
-        let backend = match &self.store {
-            Some(backend) => backend,
-            None => {
-                resolved = crate::resolve::<Backend>().await?;
-                &resolved
-            }
+        let backend = if let Some(backend) = &self.store {
+            backend
+        } else {
+            resolved = crate::resolve::<Backend>().await?;
+            &resolved
         };
         let encrypter = config.encrypt.then(|| request.encrypter().cloned()).transpose()?;
 
         if matches!(backend, Backend::Cookie) {
-            match request.extension::<CookiesDecrypted>() {
-                None => crate::abort!(500, "The cookie session driver requires the EncryptCookies middleware"),
-                Some(cookies) if !cookies.decrypted(&config.cookie) => crate::abort!(
-                    500,
-                    "The cookie session driver requires the `{}` cookie to be encrypted: remove it from `EncryptCookies::except`",
-                    config.cookie
-                ),
-                Some(_) => {}
-            }
+            ensure_cookie_is_encrypted(&request, &config.cookie)?;
         }
 
         let incoming = request.cookie(&config.cookie);
@@ -146,11 +137,10 @@ impl Middleware for StartSession {
 
         let value = backend.save(saved, config, encrypter.as_ref(), &identity).await?;
         let cookie = session_cookie(&shared, &config.cookie, value).build();
-        match crate::cookie::to_header(&cookie) {
-            Some(value) => {
-                response.headers_mut().append(header::SET_COOKIE, value);
-            }
-            None => tracing::error!(cookie = cookie.name(), "the session cookie isn't a valid header"),
+        if let Some(value) = crate::cookie::to_header(&cookie) {
+            response.headers_mut().append(header::SET_COOKIE, value);
+        } else {
+            tracing::error!(cookie = cookie.name(), "the session cookie isn't a valid header")
         }
 
         Ok(response)
@@ -229,6 +219,18 @@ impl Backend {
                 Ok(value)
             }
         }
+    }
+}
+
+/// The cookie driver keeps the data in the session cookie, so `EncryptCookies` must encrypt it.
+fn ensure_cookie_is_encrypted(request: &Request, cookie: &str) -> Result<()> {
+    match request.extension::<CookiesDecrypted>() {
+        None => crate::abort!(500, "The cookie session driver requires the EncryptCookies middleware"),
+        Some(cookies) if !cookies.decrypted(cookie) => crate::abort!(
+            500,
+            "The cookie session driver requires the `{cookie}` cookie to be encrypted: remove it from `EncryptCookies::except`"
+        ),
+        Some(_) => Ok(()),
     }
 }
 

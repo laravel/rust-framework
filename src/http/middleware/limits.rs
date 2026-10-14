@@ -44,22 +44,26 @@ impl LimitBody {
     pub(crate) const DEFAULT: Self = Self::megabytes(2);
 
     /// Bodies up to this many bytes.
+    #[must_use]
     pub const fn bytes(bytes: usize) -> Self {
         Self(Some(bytes))
     }
 
     /// Bodies up to this many megabytes.
+    #[must_use]
     pub const fn megabytes(megabytes: usize) -> Self {
         Self::bytes(megabytes * 1024 * 1024)
     }
 
     /// Bodies of any size, such as for a route that streams a body itself.
+    #[must_use]
     pub const fn none() -> Self {
         Self(None)
     }
 
     /// The limit, in bytes.
-    pub fn max(&self) -> Option<usize> {
+    #[must_use]
+    pub const fn max(&self) -> Option<usize> {
         self.0
     }
 }
@@ -92,22 +96,26 @@ impl LimitUploads {
     pub(crate) const DEFAULT: Self = Self::megabytes(16);
 
     /// Forms up to this many bytes.
+    #[must_use]
     pub const fn bytes(bytes: usize) -> Self {
         Self(Some(bytes))
     }
 
     /// Forms up to this many megabytes.
+    #[must_use]
     pub const fn megabytes(megabytes: usize) -> Self {
         Self::bytes(megabytes * 1024 * 1024)
     }
 
     /// Forms of any size.
+    #[must_use]
     pub const fn none() -> Self {
         Self(None)
     }
 
     /// The limit, in bytes.
-    pub fn max(&self) -> Option<usize> {
+    #[must_use]
+    pub const fn max(&self) -> Option<usize> {
         self.0
     }
 }
@@ -121,7 +129,7 @@ impl Middleware for LimitUploads {
 
 /// The body limits a group of middleware sets, if any.
 #[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct Limits {
+pub struct Limits {
     pub(crate) body: Option<LimitBody>,
     pub(crate) upload: Option<LimitUploads>,
 }
@@ -144,7 +152,7 @@ impl Limits {
     }
 
     /// Whether neither limit is set.
-    pub(crate) fn is_empty(&self) -> bool {
+    pub(crate) const fn is_empty(&self) -> bool {
         self.body.is_none() && self.upload.is_none()
     }
 
@@ -161,7 +169,7 @@ impl Limits {
 
 /// The most bytes a request's body may have: its route's limit for its kind
 /// of body, or else the closest middleware's, or else the default.
-pub(crate) fn max_body(extensions: &http::Extensions, headers: &HeaderMap) -> Option<usize> {
+pub fn max_body(extensions: &http::Extensions, headers: &HeaderMap) -> Option<usize> {
     let route = extensions.get::<RouteLimits>().map(|route| route.0).unwrap_or_default();
 
     if is_multipart(headers) {
@@ -193,7 +201,7 @@ fn is_multipart(headers: &HeaderMap) -> bool {
 /// passes them, so a group's limit can't replace the route's own before the
 /// group's middleware read the body.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct RouteLimits(pub(crate) Limits);
+pub struct RouteLimits(pub(crate) Limits);
 
 /// How long handling a request may take: 30 seconds unless a `Timeout`
 /// says otherwise. A slower request is a `503 Service Unavailable`, and
@@ -220,17 +228,20 @@ impl Timeout {
     pub(crate) const DEFAULT: Self = Self::after(Duration::from_secs(30));
 
     /// Time out after the given duration.
+    #[must_use]
     pub const fn after(duration: Duration) -> Self {
         Self(Some(duration))
     }
 
     /// Never time out, such as for a long poll.
+    #[must_use]
     pub const fn none() -> Self {
         Self(None)
     }
 
     /// The timeout.
-    pub fn duration(&self) -> Option<Duration> {
+    #[must_use]
+    pub const fn duration(&self) -> Option<Duration> {
         self.0
     }
 }
@@ -250,7 +261,8 @@ pub struct TimedOut {
 
 impl TimedOut {
     /// How long the request was given.
-    pub fn after(&self) -> Duration {
+    #[must_use]
+    pub const fn after(&self) -> Duration {
         self.after
     }
 }
@@ -262,7 +274,7 @@ impl fmt::Display for TimedOut {
 }
 
 /// Enforce the request's limits around its route's handler.
-pub(crate) async fn enforce(request: HttpRequest, next: HttpNext) -> HttpResponse {
+pub async fn enforce(request: HttpRequest, next: HttpNext) -> HttpResponse {
     let request = match max_body(request.extensions(), request.headers()) {
         Some(max) => request.map(|body| Body::new(Limited::new(body, max))),
         None => request,
@@ -271,10 +283,9 @@ pub(crate) async fn enforce(request: HttpRequest, next: HttpNext) -> HttpRespons
     let timeout = request.extensions().get().copied().unwrap_or(Timeout::DEFAULT);
 
     match timeout.duration() {
-        Some(after) => match tokio::time::timeout(after, next.run(request)).await {
-            Ok(response) => response,
-            Err(_) => Error::new(503, TimedOut { after }).into_response(),
-        },
+        Some(after) => tokio::time::timeout(after, next.run(request))
+            .await
+            .unwrap_or_else(|_| Error::new(503, TimedOut { after }).into_response()),
         None => next.run(request).await,
     }
 }

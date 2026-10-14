@@ -21,8 +21,8 @@ use crate::url::InvalidSignature;
 type HmacSha256 = Hmac<Sha256>;
 
 /// The query parameters signing adds, so routes can't use them for their own.
-pub(crate) const SIGNATURE: &str = "signature";
-pub(crate) const EXPIRES: &str = "expires";
+pub const SIGNATURE: &str = "signature";
+pub const EXPIRES: &str = "expires";
 
 /// The signed absolute URL of the route a handler handles. Changing any
 /// part of it, such as a parameter, invalidates the signature.
@@ -197,7 +197,7 @@ where
 /// names parameters that may be added or changed, such as `utm_source`,
 /// along with the application's `signed_url_ignore`;
 /// that list applies to `has_valid_signature()` too, not only the middleware.
-pub(crate) fn verify(
+pub fn verify(
     app: &App,
     root: &str,
     path: &str,
@@ -440,7 +440,7 @@ mod tests {
         };
 
         assert_eq!(signing_key(&retired), None);
-        assert_eq!(signing_key(&rotated), Some("base64:a-new-key".as_bytes()));
+        assert_eq!(signing_key(&rotated), Some(b"base64:a-new-key".as_slice()));
     }
 
     #[test]

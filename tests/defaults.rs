@@ -7,6 +7,7 @@ use laravel::axum::Json;
 use laravel::config::Env;
 use laravel::config::cors::{Allowed, OriginPattern};
 use laravel::crypt::{Cipher, Encrypter};
+use laravel::http::client::Attachment;
 use laravel::http::middleware::{LimitBody, LimitUploads, TimedOut, Timeout};
 use laravel::http::{Middleware, Next, Response};
 use laravel::routing::Router;
@@ -48,6 +49,7 @@ fn app_with(env: &[(&str, &str)], configure: impl FnOnce(&mut laravel::config::C
             });
             routing.api(|route: &mut Router| {
                 route.get("/users", || async { "users" });
+                route.options("/webhooks", || async { "webhook options" });
             });
         })
         .create()
@@ -115,6 +117,34 @@ async fn preflights_allow_the_headers_and_method_asked_for_including_authorizati
         .assert_ok()
         .assert_header("access-control-allow-methods", "DELETE")
         .assert_header("access-control-allow-headers", "authorization,content-type");
+}
+
+#[tokio::test]
+async fn options_requests_that_arent_preflights_reach_the_router() {
+    let app = app(&[]);
+
+    app.request(laravel::http::Method::OPTIONS, "/api/webhooks")
+        .header("origin", "https://spa.example.com")
+        .await
+        .assert_ok()
+        .assert_see("webhook options")
+        .assert_header("access-control-allow-origin", "*");
+    app.request(laravel::http::Method::OPTIONS, "/api/users")
+        .await
+        .assert_ok()
+        .assert_header("allow", "GET,HEAD");
+}
+
+#[tokio::test]
+async fn preflights_are_answered_even_where_a_route_handles_options() {
+    app(&[])
+        .request(laravel::http::Method::OPTIONS, "/api/webhooks")
+        .header("origin", "https://spa.example.com")
+        .header("access-control-request-method", "POST")
+        .await
+        .assert_ok()
+        .assert_dont_see("webhook options")
+        .assert_header("access-control-allow-methods", "POST");
 }
 
 #[tokio::test]
@@ -376,12 +406,12 @@ async fn multipart_forms_may_be_up_to_16_mb() {
     let app = sized_app();
 
     app.post("/videos")
-        .attach("video", "clip.mp4", vec![0; 3 * MB])
+        .attach("video", Attachment::from_data(vec![0; 3 * MB], "clip.mp4"))
         .await
         .assert_ok()
         .assert_see(&(3 * MB).to_string());
     app.post("/videos")
-        .attach("video", "clip.mp4", vec![0; 17 * MB])
+        .attach("video", Attachment::from_data(vec![0; 17 * MB], "clip.mp4"))
         .await
         .assert_status(413);
 }
@@ -391,11 +421,11 @@ async fn body_and_upload_limits_are_raised_separately() {
     let app = sized_app();
 
     app.post("/imports")
-        .attach("video", "clip.mp4", vec![0; 17 * MB])
+        .attach("video", Attachment::from_data(vec![0; 17 * MB], "clip.mp4"))
         .await
         .assert_status(413);
     app.post("/films")
-        .attach("video", "clip.mp4", vec![0; 17 * MB])
+        .attach("video", Attachment::from_data(vec![0; 17 * MB], "clip.mp4"))
         .await
         .assert_ok()
         .assert_see(&(17 * MB).to_string());

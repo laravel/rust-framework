@@ -1,11 +1,11 @@
 #[derive(Clone, Default)]
-pub(crate) struct Defaults(Vec<(u64, String)>);
+pub struct Defaults(Vec<(u64, String)>);
 
 tokio::task_local! {
     static CURRENT: Defaults;
 }
 
-pub(crate) fn current() -> Defaults {
+pub fn current() -> Defaults {
     CURRENT.try_with(Clone::clone).unwrap_or_default()
 }
 
@@ -29,10 +29,10 @@ pub(super) async fn using<F: Future>(manager: u64, name: String, future: F) -> F
     scope(defaults, future).await
 }
 
-pub(crate) fn scope<F: Future>(defaults: Defaults, future: F) -> impl Future<Output = F::Output> {
+pub fn scope<F: Future>(defaults: Defaults, future: F) -> impl Future<Output = F::Output> {
     CURRENT.scope(defaults, future)
 }
 
-pub(crate) fn sync_scope<T>(defaults: Defaults, function: impl FnOnce() -> T) -> T {
+pub fn sync_scope<T>(defaults: Defaults, function: impl FnOnce() -> T) -> T {
     CURRENT.sync_scope(defaults, function)
 }

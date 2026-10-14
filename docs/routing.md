@@ -121,12 +121,26 @@ Use `permanent_redirect` to return a `301` instead:
 route.permanent_redirect("/here", "/there");
 ```
 
-The destination may use the route's parameters, which are filled in from the request:
+The destination may use the route's parameters, which are filled in from the request. A placeholder can sit anywhere in the destination, with text around it, and each value is percent-encoded as it's filled in:
 
 ```rust
 route.permanent_redirect("/posts/{post}", "/articles/{post}");
+route.permanent_redirect("/p/{post}", "/posts/{post}.html");
+route.redirect("/images/{name}/{size}", "/files/{name}-{size}.png");
 route.permanent_redirect("/blog/{*slug}", "https://blog.example.com/{*slug}");
+route.redirect("/tags/{tag}", "/search?tag={tag}");
 ```
+
+So `/p/hello` redirects to `/posts/hello.html`. A wildcard keeps the slashes between the segments it captured, so `/blog/2026/hello` redirects to `https://blog.example.com/2026/hello`. An absolute destination keeps its scheme and host as written; only its path, query string and fragment take parameters.
+
+Write an [optional parameter](#optional-parameters) as `{name?}` in the destination too. When the request leaves it out, a placeholder that is a whole segment is dropped along with its slash, and one within a segment, or in the query string, is left empty:
+
+```rust
+route.permanent_redirect("/old/{page?}", "/posts/{page?}"); // /old to /posts, /old/2 to /posts/2
+route.redirect("/archive/{year}/{month?}", "/archive?year={year}&month={month?}");
+```
+
+Destinations are checked at startup, and the application refuses to start if a placeholder names a parameter the route doesn't have, or one that may have no value: write a parameter that's optional in the route as `{name?}`, and don't fill in a segment after one that may be left out, as `/posts/{page?}/{post}` would for `/old/{post}/{page?}`. For a literal brace, write `{{` or `}}`.
 
 <a name="route-parameters"></a>
 ## Route Parameters
@@ -137,6 +151,8 @@ Sometimes you will need to capture segments of the URI, such as a user's ID. You
 route.get("/users/{user}", users::show);
 route.get("/posts/{post}/comments/{comment}", comments::show);
 ```
+
+A parameter ends its segment, though text may come before it: `/users/user-{id}` matches `/users/user-42`. The router can't match text after a parameter, so a route such as `/posts/{post}.html` fails at startup. Capture the whole segment with `/posts/{post}` instead, and strip `.html` from the value in your handler.
 
 Handlers receive them with the `Params` extractor, typed however you like:
 
@@ -198,7 +214,7 @@ pub async fn show(Params(params): Params<ArchiveParams>) -> String {
 }
 ```
 
-For a single optional parameter, `Params<Option<T>>` works too. Invalid values still return a `404`. It's still one route for URL generation and `route:list`, and registering another route for one of its paths and the same method is an error at startup.
+Tuples work too, with an `Option` for each optional parameter: `Params<(u16, Option<u8>)>` on `/archive/{year}/{month?}` receives `(2026, None)` for `/archive/2026`. For a single optional parameter, use `Params<Option<T>>`. A tuple element that isn't an `Option` can't be absent, so it's a `500`, like any type that doesn't fit the route. Invalid values still return a `404`. It's still one route for URL generation and `route:list`, and registering another route for one of its paths and the same method is an error at startup.
 
 <a name="routes-are-identified-by-their-handlers"></a>
 ## Routes Are Identified by Their Handlers
@@ -310,6 +326,18 @@ route.fallback(|| async { laravel::abort(404) });
 
 A fallback only handles URIs under its group's prefix and domain, so your API's fallback handles `/api/..` and your web fallback handles everything else. Unlike PHP Laravel's, a fallback answers every method, not just `GET`. Fallbacks run after ordinary routes and [static files](#static-files), and `route:list` shows them at `{prefix}/{fallback}`.
 
+Like any other route, a fallback can add [middleware](middleware.md#assigning-middleware-to-routes) or opt out of its group's. For example, a web fallback that skips request forgery protection answers a cross-site `POST` to an unknown URI with a `404` rather than a `419`:
+
+```rust
+use laravel::http::middleware::PreventRequestForgery;
+
+route
+    .fallback(|| async { laravel::abort(404) })
+    .without_middleware::<PreventRequestForgery>();
+```
+
+A fallback has no URL of its own, so [`url::route`](urls.md) doesn't link to its handler.
+
 <a name="the-health-route"></a>
 ## The Health Route
 
@@ -389,7 +417,9 @@ Global middleware run before routing, so `current_route()` returns `None` there.
 <a name="cors"></a>
 ## CORS
 
-Laravel Omega automatically answers cross-origin resource sharing (CORS) `OPTIONS` requests, using the `cors` section of your [configuration](configuration.md). By default, any origin may call your API routes under `api/*`, and nothing else.
+Laravel Omega automatically answers cross-origin resource sharing (CORS) preflight requests, using the `cors` section of your [configuration](configuration.md). By default, any origin may call your API routes under `api/*`, and nothing else.
+
+A preflight is an `OPTIONS` request with an `Access-Control-Request-Method` header, and it's answered before routing, whether or not a route handles `OPTIONS`. Any other `OPTIONS` request reaches your routes, and gets CORS headers in its response like other requests do.
 
 To change who may call your application, set the section in a config file:
 

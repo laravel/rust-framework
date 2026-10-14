@@ -14,8 +14,9 @@
 //! }
 //! ```
 //!
-//! Each view's file is rendered by the [`Engine`] for its extension. Laravel Omega
-//! has one built in, [`MiniJinja`], for `.html` files in Jinja's syntax:
+//! Each view's file is rendered by the [`Engine`] for its extension.
+//! Laravel Omega has one built in, [`MiniJinja`], for `.html` files in
+//! Jinja's syntax:
 //!
 //! ```html
 //! {% extends "layouts.app" %}
@@ -96,6 +97,7 @@ pub fn view(name: impl Into<String>, data: impl IntoViewData) -> View {
 /// # Panics
 ///
 /// Panics outside of the application.
+#[must_use]
 #[track_caller]
 pub fn exists(name: &str) -> bool {
     Context::expect("laravel::view::exists()")
@@ -123,8 +125,9 @@ pub struct View {
 impl View {
     crate::http::response_headers::header_methods!();
 
-    /// Give the view markup to display without escaping, such as HTML rendered from trusted Markdown.
-    /// It takes the place of any data with the same name.
+    /// Give the view markup to display without escaping, such as HTML
+    /// rendered from trusted Markdown. It takes the place of any data with
+    /// the same name.
     ///
     /// ```no_run
     /// # use laravel::view::{Html, View, data, view};
@@ -165,7 +168,8 @@ impl View {
     }
 
     /// Give the view a form's field messages as `errors`. Every view has an
-    /// empty `errors` map unless supplied, so templates can always check a field's messages.
+    /// empty `errors` map unless supplied, so templates can always check a
+    /// field's messages.
     ///
     /// ```no_run
     /// # use laravel::http::StatusCode;
@@ -188,12 +192,14 @@ impl View {
     }
 
     /// The view's name.
+    #[must_use]
     pub fn name(&self) -> &str {
         &self.name
     }
 
     /// The view's own data, without what's shared with every view.
-    pub fn data(&self) -> &ViewData {
+    #[must_use]
+    pub const fn data(&self) -> &ViewData {
         &self.data
     }
 
@@ -233,7 +239,7 @@ impl View {
             .engine(&file.extension)
             .expect("every extension the finder knows has an engine");
 
-        let html = engine.render(&Template {
+        engine.render(&Template {
             name: &self.name,
             file: &file,
             shared: &views.shared,
@@ -246,9 +252,7 @@ impl View {
             config: context.config(),
             #[cfg(feature = "minijinja")]
             minijinja: &views.minijinja,
-        })?;
-
-        Ok(html)
+        })
     }
 }
 
@@ -293,6 +297,7 @@ pub struct ViewData {
 
 impl ViewData {
     /// No data.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -316,6 +321,7 @@ impl ViewData {
     }
 
     /// A value, by its name.
+    #[must_use]
     pub fn get(&self, name: &str) -> Option<&Value> {
         self.values.get(name)
     }
@@ -326,16 +332,16 @@ impl ViewData {
     }
 
     /// Whether there's no data.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.values.is_empty()
     }
 
     /// The values, or why they can't be rendered.
     pub(crate) fn values(&self) -> Result<&Map<String, Value>> {
-        match &self.error {
-            Some(error) => Err(Error::msg(500, &**error)),
-            None => Ok(&self.values),
-        }
+        self.error
+            .as_ref()
+            .map_or_else(|| Ok(&self.values), |error| Err(Error::msg(500, &**error)))
     }
 }
 
@@ -343,10 +349,10 @@ impl ViewData {
 /// value that couldn't be serialized fails the serialization.
 impl Serialize for ViewData {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-        match &self.error {
-            Some(error) => Err(serde::ser::Error::custom(error)),
-            None => self.values.serialize(serializer),
-        }
+        self.error.as_ref().map_or_else(
+            || self.values.serialize(serializer),
+            |error| Err(serde::ser::Error::custom(error)),
+        )
     }
 }
 
@@ -428,6 +434,7 @@ pub use crate::__view_data as data;
 #[doc(hidden)]
 pub mod __private {
     /// A name from an identifier, without the `r#` of a raw one.
+    #[must_use]
     pub fn name(identifier: &str) -> &str {
         identifier.strip_prefix("r#").unwrap_or(identifier)
     }
@@ -449,8 +456,8 @@ pub fn share(name: &str, value: impl Serialize) {
 }
 
 /// The tags for Vite entry points: from the dev server while it runs
-/// (`npm run dev`), and from the build
-/// manifest otherwise (`npm run build`). In templates, it's `vite(..)`.
+/// (`npm run dev`), and from the build manifest otherwise
+/// (`npm run build`). In templates, it's `vite(..)`.
 ///
 /// # Panics
 ///
@@ -466,8 +473,8 @@ where
 }
 
 /// React Fast Refresh's preamble, needed before a React app's asset tags
-/// while Vite's dev server runs, and empty
-/// otherwise. In templates, it's `vite_react_refresh()`.
+/// while Vite's dev server runs, and empty otherwise. In templates, it's
+/// `vite_react_refresh()`.
 ///
 /// # Panics
 ///
@@ -478,9 +485,9 @@ pub fn vite_react_refresh() -> Html {
     Html::raw(assets(context.config()).react_refresh())
 }
 
-/// A value as a JavaScript expression, safe in a
-/// `<script>`, and in any attribute, quoted either way, such as Alpine's
-/// `x-data`. In templates, it's the `js` filter.
+/// A value as a JavaScript expression, safe in a `<script>`, and in any
+/// attribute, quoted either way, such as Alpine's `x-data`. In templates,
+/// it's the `js` filter.
 ///
 /// ```
 /// let data = laravel::view::js(["Taylor", "<b>"]).unwrap();
@@ -527,7 +534,7 @@ pub(crate) fn assets(config: &Config) -> ::vite::Vite {
 /// own with [`Html::raw`].
 ///
 /// In a view's data, it's a string, so a template escapes it unless it's
-/// marked safe, as with MiniJinja's `|safe`.
+/// marked safe, as with `MiniJinja`'s `|safe`.
 #[must_use = "rendered markup does nothing unless it's sent or used"]
 #[derive(Clone, Default, PartialEq, Eq, Hash, Serialize)]
 #[serde(transparent)]
@@ -541,11 +548,13 @@ impl Html {
     }
 
     /// The markup.
+    #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
 
     /// The markup, as a `String`.
+    #[must_use]
     pub fn into_string(self) -> String {
         self.0
     }

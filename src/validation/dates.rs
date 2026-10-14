@@ -73,6 +73,22 @@ enum Temporal {
     Instant(Timestamp),
 }
 
+impl Temporal {
+    fn parse(value: Option<&Value>) -> Option<Self> {
+        calendar(value)
+            .map(Self::Calendar)
+            .or_else(|| datetime(value).map(Self::Instant))
+    }
+
+    fn compare(self, other: Self) -> Option<Ordering> {
+        match (self, other) {
+            (Self::Calendar(left), Self::Calendar(right)) => Some(left.cmp(&right)),
+            (Self::Instant(left), Self::Instant(right)) => Some(left.cmp(&right)),
+            _ => None,
+        }
+    }
+}
+
 pub(super) fn formatted(format: &str, text: &str) -> Result<(), jiff::Error> {
     let parsed = BrokenDownTime::parse(format, text)?;
     let has_date = parsed.year().is_some()
@@ -104,22 +120,6 @@ pub(super) fn formatted(format: &str, text: &str) -> Result<(), jiff::Error> {
         )));
     }
     Ok(())
-}
-
-impl Temporal {
-    fn parse(value: Option<&Value>) -> Option<Self> {
-        calendar(value)
-            .map(Self::Calendar)
-            .or_else(|| datetime(value).map(Self::Instant))
-    }
-
-    fn compare(self, other: Self) -> Option<Ordering> {
-        match (self, other) {
-            (Self::Calendar(left), Self::Calendar(right)) => Some(left.cmp(&right)),
-            (Self::Instant(left), Self::Instant(right)) => Some(left.cmp(&right)),
-            _ => None,
-        }
-    }
 }
 
 impl Rule {

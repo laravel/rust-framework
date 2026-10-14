@@ -180,11 +180,12 @@ impl SessionStore for FileStore {
     }
 
     async fn write(&self, id: &str, payload: String, _lifetime: Duration, _identity: &Identity) -> Result<()> {
+        static WRITES: AtomicU64 = AtomicU64::new(0);
+
         tokio::fs::create_dir_all(&self.directory).await?;
 
         // Rename a complete temporary file so concurrent readers never see a partial session...
         // Each write needs its own file so concurrent requests don't overwrite or rename each other's...
-        static WRITES: AtomicU64 = AtomicU64::new(0);
         let write = WRITES.fetch_add(1, Ordering::Relaxed);
         let temporary = self.directory.join(format!(".{id}.{}.{write}.tmp", std::process::id()));
 

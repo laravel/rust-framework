@@ -1,14 +1,19 @@
 //! The test client: requests sent as a browser sends them, and assertions
 //! that fail when they should, saying why.
 
+use crate::support::received_cookie;
+
 use std::panic::AssertUnwindSafe;
 
 use bytes::Bytes;
 use laravel::axum::body::Body;
 use laravel::config::Env;
+use laravel::cookie::{Cookie, EncryptCookies};
 use laravel::crypt::{Cipher, Encrypter};
-use laravel::http::{Json, Response};
+use laravel::http::client::Attachment;
+use laravel::http::{Json, MiddlewareConfig, Response};
 use laravel::testing::MakesHttpRequests;
+use laravel::time::{Timestamp, ToSpan};
 use laravel::{Application, Redirect, Request};
 use rstest::rstest;
 use serde_json::{Value, json};
@@ -30,6 +35,10 @@ async fn broken() -> Body {
         Ok(Bytes::from_static(b"first chunk")),
         Err(std::io::Error::other("the disk is gone")),
     ]))
+}
+
+async fn theme(request: Request) -> String {
+    request.cookie("theme").unwrap_or_else(|| "none".to_owned())
 }
 
 fn app() -> Application {
@@ -71,6 +80,23 @@ fn app() -> Application {
                     route.get("/cookies/set", || async {
                         Response::new("set").with_cookie(("theme", "dark"))
                     });
+                    route.get("/cookies/theme", theme);
+                    route.post("/cookies/login", || async {
+                        Redirect::to("/cookies/welcome")
+                            .with_cookie(("remember", "1"))
+                            .with_cookie(("theme", "light"))
+                            .with_cookie(("tour", "new"))
+                    });
+                    route.get("/cookies/welcome", || async {
+                        Response::new("welcome")
+                            .with_cookie(("theme", "dark"))
+                            .without_cookie("tour")
+                    });
+                    route.get("/cookies/all", |request: Request| async move {
+                        ["remember", "theme", "tour"]
+                            .map(|name| format!("{name}={}", request.cookie(name).unwrap_or_default()))
+                            .join(" ")
+                    });
                     route.domain("admin.example.com").group(|route| {
                         route.get("/admin", || async { "admin" });
                     });
@@ -83,9 +109,10 @@ fn app() -> Application {
                     route.get("/cookies/forget", || async {
                         Response::new("forgotten").without_cookie("theme")
                     });
-                    route.get("/cookies/theme", |request: Request| async move {
-                        request.cookie("theme").unwrap_or_else(|| "none".to_owned())
+                    route.get("/cookies/until-tomorrow", || async {
+                        Response::new("set").with_cookie(Cookie::new("theme", "dark").expires(laravel::now() + 1.day()))
                     });
+                    route.get("/cookies/theme", theme);
                     route.get("/broken", broken);
                     route.post("/invalid", || async {
                         let errors = json!({ "email": ["The email field must be a valid email address."] });
@@ -94,6 +121,9 @@ fn app() -> Application {
                             Json(json!({ "errors": errors })),
                         )
                     });
+                })
+                .routes(|route| {
+                    route.get("/plain/cookies/theme", theme);
                 });
         })
         .with_middleware(|middleware, _| {
@@ -282,6 +312,35 @@ async fn absolute_urls_are_requested_at_their_host() {
 }
 
 #[tokio::test]
+async fn paths_are_requested_at_the_apps_scheme_host_and_port() {
+    let app = Application::configure()
+        .with_env(Env::from_iter([
+            ("APP_ENV", "testing"),
+            ("APP_URL", "https://example.com:8443"),
+        ]))
+        .with_routing(|routing, _| {
+            routing.routes(|route| {
+                route.get("/where", |request: Request| async move {
+                    format!("{} {}", request.is_secure(), request.url())
+                });
+                route.get("/start", || async { Redirect::to(laravel::url::to("/where")) });
+            });
+        })
+        .create();
+
+    app.get("/where")
+        .await
+        .assert_see("true https://example.com:8443/where");
+    app.get("/start")
+        .follow_redirects()
+        .await
+        .assert_see("true https://example.com:8443/where");
+    app.get("http://example.com/where")
+        .await
+        .assert_see("false http://example.com/where");
+}
+
+#[tokio::test]
 async fn redirects_are_followed_with_the_session() {
     app()
         .post("/posts")
@@ -388,13 +447,118 @@ async fn removed_cookies_arent_sent_back() {
 }
 
 #[rstest]
+#[case::web("/cookies/theme")]
+#[case::api("/api/cookies/theme")]
+#[case::no_group("/plain/cookies/theme")]
+#[tokio::test]
+async fn cookies_are_read_as_given_whether_the_route_decrypts_them_or_not(#[case] uri: &str) {
+    app().get(uri).cookie("theme", "dark").await.assert_see("dark");
+}
+
+#[rstest]
+#[case::excepted(|middleware: &mut MiddlewareConfig| {
+    middleware.replace(EncryptCookies::except(["theme"]));
+})]
+#[case::not_encrypted(|middleware: &mut MiddlewareConfig| {
+    middleware.remove::<EncryptCookies>();
+})]
+#[tokio::test]
+async fn cookies_the_application_doesnt_encrypt_are_read_as_given(#[case] configure: fn(&mut MiddlewareConfig)) {
+    let app = Application::configure()
+        .with_env(Env::from_iter([("APP_ENV", "testing")]))
+        .with_config(|config, _| {
+            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route.get("/cookies/theme", theme);
+            });
+        })
+        .with_middleware(move |middleware, _| configure(middleware))
+        .create();
+
+    app.get("/cookies/theme")
+        .cookie("theme", "dark")
+        .await
+        .assert_see("dark");
+}
+
+#[tokio::test]
+async fn response_cookies_are_sent_back_as_the_application_gave_them() {
+    let app = app();
+    let theme = app.get("/cookies/set").await.cookie("theme").unwrap();
+
+    assert_eq!(theme, "dark");
+    app.get("/cookies/theme")
+        .cookie("theme", &theme)
+        .await
+        .assert_see("dark");
+}
+
+#[tokio::test]
+async fn cookies_are_read_as_given_under_global_cookie_encryption() {
+    let app = Application::configure()
+        .with_env(Env::from_iter([("APP_ENV", "testing")]))
+        .with_config(|config, _| {
+            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
+        })
+        .with_routing(|routing, _| {
+            routing.routes(|route| {
+                route.get("/cookies/theme", theme);
+            });
+        })
+        .with_middleware(|middleware, _| {
+            middleware.remove::<EncryptCookies>().append(EncryptCookies::default());
+        })
+        .create();
+
+    app.get("/cookies/theme")
+        .cookie("theme", "dark")
+        .await
+        .assert_see("dark");
+}
+
+#[tokio::test]
+async fn followed_redirects_send_back_every_cookie_set_on_the_way() {
+    let app = app();
+    let welcome = app.post("/cookies/login").follow_redirects().await;
+
+    welcome.assert_see("welcome").assert_cookie("theme", "dark");
+    assert!(welcome.cookie("remember").is_none());
+    app.get("/cookies/all")
+        .with_cookies_from(&welcome)
+        .await
+        .assert_see("remember=1 theme=dark tour=");
+}
+
+#[tokio::test]
+async fn given_cookies_win_over_replayed_ones() {
+    let app = app();
+    let welcome = app.post("/cookies/login").follow_redirects().await;
+
+    app.get("/cookies/all")
+        .cookie("theme", "blue")
+        .cookie("tour", "seen")
+        .with_cookies_from(&welcome)
+        .await
+        .assert_see("remember=1 theme=blue tour=seen");
+    app.get("/cookies/all")
+        .with_cookies_from(&welcome)
+        .cookie("theme", "blue")
+        .await
+        .assert_see("remember=1 theme=blue tour=");
+}
+
+#[rstest]
 #[case::encrypted("/cookies/set", false)]
 #[case::plain("/api/cookies/set", true)]
 #[tokio::test]
 async fn cookies_are_asserted_as_the_application_set_them(#[case] uri: &str, #[case] plain: bool) {
     let response = app().get(uri).await;
 
-    assert_eq!(response.cookie("theme").as_deref() == Some("dark"), plain);
+    assert_eq!(received_cookie(&response, "theme").as_deref() == Some("dark"), plain);
+    assert_eq!(response.cookie("theme").as_deref(), Some("dark"));
+    assert!(response.cookies().contains(&("theme".to_owned(), "dark".to_owned())));
     response.assert_cookie("theme", "dark");
     let message = failure(|| {
         response.assert_cookie("theme", "light");
@@ -422,6 +586,30 @@ async fn removed_cookies_are_expired() {
 
     assert!(removed.contains("but the response removes it"), "{removed}");
     assert!(kept.contains("but it sets it"), "{kept}");
+}
+
+#[tokio::test]
+async fn cookies_expire_at_the_applications_time() {
+    let app = app();
+    app.travel_to(Timestamp::from_second(1_704_067_200).unwrap());
+
+    let set = app.get("/api/cookies/until-tomorrow").await;
+
+    set.assert_cookie("theme", "dark");
+    app.get("/api/cookies/theme")
+        .with_cookies_from(&set)
+        .await
+        .assert_see("dark");
+}
+
+#[tokio::test]
+#[should_panic(expected = "Files can't be attached to a JSON body")]
+async fn files_cant_be_attached_to_json_bodies() {
+    app()
+        .post("/echo")
+        .json(json!({ "title": "Hello" }))
+        .attach("avatar", Attachment::from_data("GIF89a", "taylor.gif"))
+        .await;
 }
 
 #[tokio::test]

@@ -7,6 +7,12 @@ pub(super) fn paths(uri: &str) -> Result<Vec<String>, String> {
             "`{segment}` isn't a parameter: parameters are written in braces, such as `{{id}}` or `{{*path}}`"
         ));
     }
+    if let Some(segment) = uri.split('/').find(|segment| has_text_after_parameter(segment)) {
+        return Err(format!(
+            "`{segment}` has text after a parameter: a parameter must end its segment, \
+             though text may come before it, as in `post-{{id}}`"
+        ));
+    }
     if !uri.contains('?') {
         return Ok(vec![uri.to_owned()]);
     }
@@ -14,12 +20,15 @@ pub(super) fn paths(uri: &str) -> Result<Vec<String>, String> {
     let mut first_optional = None;
     for segment in uri.trim_start_matches('/').split('/') {
         if segment.contains('?') {
-            let name = segment.strip_prefix('{').and_then(|name| name.strip_suffix("?}"));
-            if name.is_none_or(|name| name.is_empty() || name.contains(['{', '}', '*', '?'])) {
+            let Some(name) = segment
+                .strip_prefix('{')
+                .and_then(|name| name.strip_suffix("?}"))
+                .filter(|name| !name.is_empty() && !name.contains(['{', '}', '*', '?']))
+            else {
                 return Err("optional parameters must occupy a whole trailing segment: `{name?}`".to_owned());
-            }
+            };
             first_optional.get_or_insert(segments.len());
-            segments.push(format!("{{{}}}", name.unwrap()));
+            segments.push(format!("{{{name}}}"));
         } else {
             if first_optional.is_some() {
                 return Err("only trailing parameters may be optional".to_owned());
@@ -32,6 +41,26 @@ pub(super) fn paths(uri: &str) -> Result<Vec<String>, String> {
         .rev()
         .map(|length| format!("/{}", segments[..length].join("/")))
         .collect())
+}
+
+/// Whether a segment continues after a parameter, as in `{post}.html` or
+/// `{name}-{size}`, which the router can't match.
+fn has_text_after_parameter(segment: &str) -> bool {
+    let mut characters = segment.char_indices().peekable();
+
+    while let Some((index, character)) = characters.next() {
+        match character {
+            '{' | '}' if characters.next_if(|(_, next)| *next == character).is_some() => {}
+            '{' => {
+                return segment[index..]
+                    .find('}')
+                    .is_some_and(|end| index + end + 1 < segment.len());
+            }
+            _ => {}
+        }
+    }
+
+    false
 }
 
 /// The concrete paths used to select and compile a scoped fallback.

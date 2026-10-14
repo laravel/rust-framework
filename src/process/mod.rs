@@ -51,7 +51,7 @@ use tokio::sync::mpsc;
 
 use crate::Result;
 use crate::context::Context;
-use driver::{Limits, Sink};
+use driver::Sink;
 
 /// How long a process may run unless its builder says otherwise.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
@@ -324,19 +324,12 @@ impl Process {
             let (invocation, sink) = self.prepare(&context, None);
 
             if let Some(faked) = context.process_fakes().intercept(&invocation) {
-                let faked = faked?;
-                if let Some(error) = faked.start_failure(&invocation) {
-                    return Err(error);
-                }
-                return sink.replay(&invocation, &faked);
+                return sink.replay(&invocation, &faked?);
             }
 
             let child = spawn(&invocation)?;
-            let limits = Limits::of(&invocation);
 
-            let program = invocation.program.to_string_lossy().into_owned();
-
-            driver::drive(child, invocation.input, sink, limits, None, invocation.command, program).await
+            driver::drive(child, invocation, sink, None).await
         }
     }
 
@@ -372,11 +365,7 @@ impl Process {
         let (invocation, sink) = self.prepare(&context, Some(chunks));
 
         if let Some(faked) = context.process_fakes().intercept(&invocation) {
-            let faked = faked?;
-            if let Some(error) = faked.start_failure(&invocation) {
-                return Err(error);
-            }
-            let result = sink.replay(&invocation, &faked);
+            let result = sink.replay(&invocation, &faked?);
             return Ok(RunningProcess::faked(invocation.command, result, receiver));
         }
 
@@ -384,19 +373,10 @@ impl Process {
             .map_err(|error| crate::Error::msg(500, format!("Starting a process requires a Tokio runtime: {error}")))?;
         let child = spawn(&invocation)?;
         let id = child.id().unwrap_or_default();
-        let limits = Limits::of(&invocation);
-        let (controls, control_receiver) = mpsc::unbounded_channel();
+
         let command = invocation.command.clone();
-        let program = invocation.program.to_string_lossy().into_owned();
-        let task = crate::task::spawn(driver::drive(
-            child,
-            invocation.input,
-            sink,
-            limits,
-            Some(control_receiver),
-            invocation.command,
-            program,
-        ));
+        let (controls, control_receiver) = mpsc::unbounded_channel();
+        let task = crate::task::spawn(driver::drive(child, invocation, sink, Some(control_receiver)));
 
         Ok(RunningProcess::started(command, id, task, controls, receiver))
     }
@@ -612,7 +592,7 @@ fn failed_to_start(invocation: &Invocation, error: std::io::Error) -> crate::Err
 
 /// A time limit, where zero, or less, means no limit.
 fn limit(limit: impl Into<ZonedArithmetic>) -> Option<Duration> {
-    Some(crate::cache::exact_duration(limit)).filter(|limit| !limit.is_zero())
+    Some(crate::clock::exact_duration(limit)).filter(|limit| !limit.is_zero())
 }
 
 /// The arguments as one command line, quoted for a shell.

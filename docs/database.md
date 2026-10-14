@@ -698,7 +698,7 @@ connection.transaction(|tx| Box::pin(async move {
 The `Box::pin` lets the closure borrow the transaction across awaits and keeps the future `Send` for HTTP handlers. The closure may also return a value.
 
 > [!WARNING]
-> Queries only join the transaction when they run through it, using `tx.query(...)` or `db::query!(tx, ...)`. A query through the connection, or a connection-free `db::query!`, runs on a separate pooled connection, and with a pool size of one it will wait for the transaction's connection and may time out.
+> Queries only join the transaction when they run through it, using `tx.query(...)` or `db::query!(tx, ...)`. A query through the connection, or a connection-free `db::query!`, runs on a separate pooled connection, and with a pool size of one it will wait for the transaction's connection and may time out. Likewise, calling `transaction` or `begin` on another connection inside the closure starts a separate transaction. On the same connection it returns an error straight away, since a second writer would wait for the transaction around it. Use `tx.begin()` to nest.
 
 You may also manage transactions yourself. Calling `begin` on a transaction creates a savepoint:
 
@@ -732,7 +732,7 @@ connection.transaction_with_attempts(3, |tx| Box::pin(async move {
 })).await?;
 ```
 
-The number counts **total attempts**, including the first. Each attempt creates a new future, so clone any owned values the body needs inside the closure, before `Box::pin`. Only the outermost transaction can retry. There's no backoff between attempts.
+The number counts **total attempts**, including the first. Each attempt creates a new future, so clone any owned values the body needs inside the closure, before `Box::pin`. It always begins a transaction of its own, so it may retry inside another connection's transaction closure too, but a savepoint can't retry by itself. There's no backoff between attempts.
 
 Retries cover PostgreSQL serialization failures and deadlocks (`40001`, `40P01`), MySQL and MariaDB deadlocks and lock wait timeouts (`1213`, `1205`), and SQLite's `BUSY` and `LOCKED` errors. Constraint violations, lost connections and your own errors aren't retried. Each failed attempt rolls back and discards its after-commit callbacks.
 
@@ -772,6 +772,21 @@ tx.commit().await?;
 ```
 
 Savepoints work the same way. Work registered in a savepoint waits for the outermost commit, and is discarded if that savepoint, or any transaction around it, rolls back. Callbacks run in the order they were registered, with a savepoint's callbacks before its parent's.
+
+`db::after_commit`, `db::after_rollback` and held events don't name a connection. They belong to the innermost transaction whose closure or `scope` is running, whatever its connection. A transaction you begin on another connection inside a transaction's closure commits on its own, so its callbacks run when it commits or rolls back, and the outer transaction's outcome doesn't affect them:
+
+```rust
+connection.transaction(|tx| Box::pin(async move {
+    tx.query("INSERT INTO orders (id) VALUES (?)").bind(44_i64).insert().await?;
+    db::named("audit")?.transaction(|audit| Box::pin(async move {
+        audit.query("INSERT INTO entries (order_id) VALUES (?)").bind(44_i64).insert().await?;
+        // Runs when the audit transaction commits.
+        announce_order(44).await
+    })).await?;
+    // Waits for the outer transaction again.
+    announce_order(44).await
+})).await?;
+```
 
 Callbacks run after the commit, once the connection has been released, so they may query the committed data or start new transactions. They must be `Send + 'static`, so capture owned values. The first callback error stops the rest and returns an `AfterCommitError`, but the data stays committed.
 
@@ -821,21 +836,25 @@ Application::configure().booted(|app| async move {
 });
 ```
 
-Providers can do the same in `boot`, and requests and commands can use `db::manager().add_connection(...)` or inject `DatabaseManager`. For a one-off connection that doesn't need a name, use `manager.connect_for::<Sqlite>(ConnectionConfig::new(...))` and keep the handle to reuse its pools.
+Providers can do the same in `boot`, and requests and commands can use `db::manager().add_connection(...)` or inject `DatabaseManager`. For a one-off connection that doesn't need a name, use `manager.connect_for::<Sqlite>(ConnectionConfig::new(...))` and keep the handle to reuse its pools. Dropping its last handle closes them.
 
 The manager also manages connection lifecycles:
 
 | Method | Effect |
 | --- | --- |
-| `add_connection(name, config)` | Replaces the definition for future lookups. Existing handles keep their old config and pools. |
+| `add_connection(name, config)` | Replaces the definition for future lookups. Existing handles keep their old config and pools, which close once those handles are dropped. |
 | `manager.disconnect(name)` / `connection.disconnect()` | Retires the pools. They reopen lazily on next use. |
 | `manager.reconnect(name)` | Refreshes the pools lazily, keeping the connection's identity. |
-| `manager.purge(name)` | Gives future lookups a fresh identity and pools. Existing handles stay valid. |
-| `manager.remove_connection(name)` | Removes the definition. Existing handles stay valid. |
+| `manager.purge(name)` | Gives future lookups a fresh identity and pools. Existing handles stay valid, and the old pools close once they're dropped. |
+| `manager.remove_connection(name)` | Removes the definition. Existing handles stay valid, and its pools close once they're dropped. |
 | `connection.close().await` | Closes the pools and waits for checked-out connections. |
-| `manager.shutdown().await` | Permanently closes every pool the manager opened. |
+| `manager.shutdown().await` | Permanently closes every pool the manager opened, apart from native pools that outlived their connection. |
 
-These affect pools shared by the whole application, so don't use them for per-request cleanup. Don't await `close` while holding a transaction from the same connection, since it waits for you to release it. Pools are never evicted automatically, so retire pools you no longer need rather than creating unbounded one-off connections.
+These affect pools shared by the whole application, so don't use them for per-request cleanup. Don't await `close` while holding a transaction from the same connection, since it waits for you to release it.
+
+A replaced, purged or removed definition, or a one-off connection, closes its pools in the background once nothing uses it: when the last handle, query, stream or transaction is dropped. Work in flight finishes first. To close a definition's pools straight away, call `disconnect(name)` before replacing or removing it; checked-out connections and transactions still finish, but native pool clones stop handing out connections.
+
+A native pool from `pool()` or `read_pool()` that outlives every handle to its connection becomes yours: Omega no longer closes it, even at shutdown, and SQLx closes its connections when you drop the last clone. Keep the connection handle alongside a long-lived native pool if you want Omega to close it.
 
 The server closes database pools during [graceful shutdown](console.md#stopping-gracefully), after requests and background work finish, and console commands close them when they end. If you run your own server or runtime, call `manager.shutdown()` after draining your work.
 

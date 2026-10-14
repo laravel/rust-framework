@@ -165,9 +165,8 @@ pub trait Middleware: Send + Sync + 'static {
     /// The page component that renders errors, such as `Error`, with
     /// `status` and `message` props and the shared props. `None`, the
     /// default, renders errors as outside Inertia: with the application's
-    /// error views, or the built-in page. Requests that expect
-    /// JSON still get JSON, and server errors in debug mode still get the
-    /// debug page.
+    /// error views, or the built-in page. Requests that expect JSON still
+    /// get JSON, and server errors in debug mode still get the debug page.
     fn error_page(&self) -> Option<&str> {
         None
     }
@@ -188,7 +187,7 @@ pub trait Middleware: Send + Sync + 'static {
 ///
 /// It's still known by its own type, so `web.remove::<HandleInertiaRequests>()`
 /// finds it, and `route:list` lists it as `HandleInertiaRequests`.
-pub fn middleware<M: Middleware>(middleware: M) -> Adapter<M> {
+pub const fn middleware<M: Middleware>(middleware: M) -> Adapter<M> {
     Adapter(middleware)
 }
 
@@ -231,14 +230,23 @@ pub fn render(component: impl Into<String>, props: impl IntoProps) -> Result<Res
 ///
 /// # Errors
 ///
-/// Fails as [`render`] does.
+/// Fails as [`render`] does, or when the value can't be serialized to JSON.
 ///
 /// # Panics
 ///
 /// Panics outside of the application.
 #[track_caller]
 pub fn flash(key: impl Into<String>, value: impl serde::Serialize) -> Result<()> {
-    current("laravel::inertia::flash()")?.flash(key, value);
+    let inertia = current("laravel::inertia::flash()")?;
+    let key = key.into();
+    let value = serde_json::to_value(value).map_err(|error| {
+        Error::msg(
+            500,
+            format!("The Inertia flash data `{key}` can't be serialized: {error}"),
+        )
+    })?;
+
+    inertia.flash(key, value);
     Ok(())
 }
 
@@ -330,7 +338,7 @@ impl<M: Middleware> crate::http::Middleware for Handle<M> {
 
                     Ok::<_, Infallible>(response.into_http())
                 },
-                |error| prop_failed(Error::from_boxed(error.into_inner()), handled.get()),
+                |error| render_prop_failure(Error::from_boxed(error.into_inner()), handled.get()),
             )
             .await;
         if let Some(context) = Context::current() {
@@ -353,7 +361,7 @@ impl<M: Middleware> crate::http::Middleware for Handle<M> {
 /// application's error pages, which may be Inertia pages themselves. A
 /// prop's error may be a `laravel::Error` with a status of its own, such as
 /// an `abort(404)`.
-fn prop_failed(error: Error, request: Option<&Arc<http::request::Parts>>) -> axum::response::Response {
+fn render_prop_failure(error: Error, request: Option<&Arc<http::request::Parts>>) -> axum::response::Response {
     match (Context::current(), request) {
         (Some(context), Some(parts)) => {
             let request = Request::from_http(http::Request::from_parts(Parts::clone(parts), Body::empty()));
@@ -395,7 +403,8 @@ pub struct RootPage<'a> {
 
 impl RootPage<'_> {
     /// The page: its component, props, URL and asset version.
-    pub fn page(&self) -> &Page {
+    #[must_use]
+    pub const fn page(&self) -> &Page {
         self.view.page
     }
 
@@ -416,13 +425,15 @@ impl RootPage<'_> {
     }
 
     /// Whether the page was server-side rendered.
-    pub fn ssr(&self) -> bool {
+    #[must_use]
+    pub const fn ssr(&self) -> bool {
         self.view.ssr
     }
 
     /// The data for the root view only, from
     /// [`Response::with_view_data`].
-    pub fn view_data(&self) -> &serde_json::Map<String, serde_json::Value> {
+    #[must_use]
+    pub const fn view_data(&self) -> &serde_json::Map<String, serde_json::Value> {
         self.view.data
     }
 
@@ -508,21 +519,20 @@ fn config<T: Middleware>(middleware: &T, root_view: AppRootView<T>, request: &Re
 /// Inertia keeps its flash data and validation errors in Laravel Omega's session.
 impl ::inertia::Session for crate::session::Session {
     async fn get(&self, key: &str) -> Option<serde_json::Value> {
-        crate::session::Session::get(self, key)
+        Self::get(self, key)
     }
 
     async fn put(&self, key: &str, value: serde_json::Value) {
-        crate::session::Session::put(self, key, value);
+        Self::put(self, key, value);
     }
 
     async fn pull(&self, key: &str) -> Option<serde_json::Value> {
-        let stored: Option<serde_json::Value> = crate::session::Session::pull(self, key);
+        let stored: Option<serde_json::Value> = Self::pull(self, key);
         if key != ::inertia::session::key::ERRORS {
             return stored;
         }
 
-        let Some(errors) = crate::session::Session::pull::<serde_json::Map<String, serde_json::Value>>(self, "errors")
-        else {
+        let Some(errors) = Self::pull::<serde_json::Map<String, serde_json::Value>>(self, "errors") else {
             return stored;
         };
 

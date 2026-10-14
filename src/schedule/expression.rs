@@ -12,9 +12,9 @@ impl Expression {
         // Separate restricted day fields so wildcard steps retain union semantics...
         if fields[2] != "*" && fields[4] != "*" {
             let mut month_days = fields.clone();
-            month_days[4] = "*".to_owned();
+            "*".clone_into(&mut month_days[4]);
             let mut week_days = fields.clone();
-            week_days[2] = "*".to_owned();
+            "*".clone_into(&mut week_days[2]);
             Ok(Self(vec![parse(&month_days)?, parse(&week_days)?]))
         } else {
             Ok(Self(vec![parse(fields)?]))

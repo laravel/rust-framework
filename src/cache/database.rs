@@ -10,7 +10,7 @@ use crate::config::cache::DatabaseStore as DatabaseStoreConfig;
 use crate::db::{AnyConnection, AnyQuery, DatabaseManager, Driver};
 use crate::error::{Error, Result};
 
-/// Keeps values in a table with `key`, `value` and nullable `expiration` columns, and locks
+/// Keeps values in a table with `key`, `value` and `expiration` columns, and locks
 /// in a table with `key`, `owner` and `expiration` columns.
 ///
 /// Connections are looked up for each operation, so scoped default connections and
@@ -28,7 +28,7 @@ pub(super) struct DatabaseStore {
     /// When this process next checks whether a prune is due, in seconds on the application's clock.
     next_prune_check: AtomicI64,
     /// The store itself, for the background prune task to own.
-    this: Weak<DatabaseStore>,
+    this: Weak<Self>,
 }
 
 /// How many expired rows one prune statement deletes, keeping each statement short.
@@ -65,17 +65,15 @@ impl DatabaseStore {
     }
 
     fn connection(&self) -> Result<AnyConnection> {
-        match &self.connection {
-            Some(name) => self.database.named(name),
-            None => self.database.connection(),
-        }
+        self.connection
+            .as_ref()
+            .map_or_else(|| self.database.connection(), |name| self.database.named(name))
     }
 
     fn lock_connection(&self) -> Result<AnyConnection> {
-        match &self.lock_connection {
-            Some(name) => self.database.named(name),
-            None => self.connection(),
-        }
+        self.lock_connection
+            .as_ref()
+            .map_or_else(|| self.connection(), |name| self.database.named(name))
     }
 
     /// Prepare SQL written with `{table}` and `{locks}` tables, `{key}`, `{value}`, `{owner}` and
@@ -357,12 +355,11 @@ impl Store for DatabaseStore {
         let mut unique: Vec<(String, String)> = Vec::with_capacity(values.len());
         let mut positions = HashMap::new();
         for (key, value) in values {
-            match positions.get(&key) {
-                Some(&position) => unique[position] = (key, value),
-                None => {
-                    positions.insert(key.clone(), unique.len());
-                    unique.push((key, value));
-                }
+            if let Some(&position) = positions.get(&key) {
+                unique[position] = (key, value);
+            } else {
+                positions.insert(key.clone(), unique.len());
+                unique.push((key, value));
             }
         }
         if unique.is_empty() {

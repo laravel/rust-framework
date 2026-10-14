@@ -1,0 +1,141 @@
+//! Outgoing HTTP requests: call other applications' APIs, and fake them in tests.
+//!
+//! Start a request with a verb, chain its options, and await it:
+//!
+//! ```no_run
+//! use laravel::http::client;
+//! use laravel::time::ToSpan;
+//! # #[derive(serde::Deserialize)] struct User { name: String }
+//!
+//! # async fn example(token: &str) -> laravel::Result<()> {
+//! let user: User = client::get("https://api.github.com/user")
+//!     .with_token(token)
+//!     .accept_json()
+//!     .ensure_successful()
+//!     .await?
+//!     .json()?;
+//!
+//! client::post("https://example.com/users")
+//!     .json(serde_json::json!({ "name": "Steve" }))
+//!     .retry(3, 100.milliseconds())
+//!     .await?;
+//! # Ok(()) }
+//! ```
+//!
+//! Awaiting a request returns its [`Response`] with the body already read, whatever its status,
+//! unless the request asked to [`ensure_successful`](PendingRequest::ensure_successful). Errors
+//! are [`Error`]s, which convert into [`laravel::Error`](crate::Error) with `?`.
+//!
+//! Module helpers use the application's [`Client`], found when they're sent. An explicitly
+//! constructed client can start requests too, using its own settings and shared connections.
+//! Both work wherever the application's other helpers do, and [`fake`] answers both in tests.
+
+pub(crate) mod attachment;
+mod body;
+mod error;
+mod fake;
+mod pending;
+mod request;
+mod response;
+mod retry;
+mod service;
+mod stream;
+mod template;
+
+use http::Method;
+
+pub use self::attachment::Attachment;
+pub use self::error::{ConnectionError, DecodeError, Error};
+pub(crate) use self::fake::Fakes;
+pub use self::fake::{FakeHandler, FakeResponse, HttpFake, Sequence, failed_connection, fake, response, sequence};
+pub use self::pending::PendingRequest;
+pub use self::request::{Request, SentFile};
+pub use self::response::Response;
+pub use self::retry::Backoff;
+pub use self::service::Client;
+pub(crate) use self::service::ClientServiceProvider;
+pub use self::stream::{ServerSentEvent, StreamedResponse};
+
+/// Start a `GET` request.
+///
+/// ```no_run
+/// # async fn example() -> laravel::Result<()> {
+/// let response = laravel::http::client::get("https://example.com/users")
+///     .query([("page", 2)])
+///     .await?;
+/// # Ok(()) }
+/// ```
+pub fn get(url: impl Into<String>) -> PendingRequest {
+    request(Method::GET, url)
+}
+
+/// Start a `HEAD` request.
+pub fn head(url: impl Into<String>) -> PendingRequest {
+    request(Method::HEAD, url)
+}
+
+/// Start a `POST` request. Give it a body with [`json`](PendingRequest::json),
+/// [`form`](PendingRequest::form) or [`body`](PendingRequest::body).
+///
+/// ```no_run
+/// # async fn example() -> laravel::Result<()> {
+/// laravel::http::client::post("https://example.com/users")
+///     .json(serde_json::json!({ "name": "Taylor" }))
+///     .await?;
+/// # Ok(()) }
+/// ```
+pub fn post(url: impl Into<String>) -> PendingRequest {
+    request(Method::POST, url)
+}
+
+/// Start a `PUT` request.
+pub fn put(url: impl Into<String>) -> PendingRequest {
+    request(Method::PUT, url)
+}
+
+/// Start a `PATCH` request.
+pub fn patch(url: impl Into<String>) -> PendingRequest {
+    request(Method::PATCH, url)
+}
+
+/// Start a `DELETE` request.
+pub fn delete(url: impl Into<String>) -> PendingRequest {
+    request(Method::DELETE, url)
+}
+
+/// Start a request with any method.
+///
+/// ```no_run
+/// use laravel::http::Method;
+///
+/// # async fn example() -> laravel::Result<()> {
+/// laravel::http::client::request(Method::OPTIONS, "https://example.com").await?;
+/// # Ok(()) }
+/// ```
+pub fn request(method: Method, url: impl Into<String>) -> PendingRequest {
+    PendingRequest::new().request(method, url)
+}
+
+/// Start a reusable request whose relative URLs resolve against `url`. Configure it once, then
+/// start each request from it with a verb:
+///
+/// ```no_run
+/// use laravel::http::client::{self, PendingRequest};
+/// # #[derive(serde::Deserialize)] struct User;
+///
+/// fn github(token: &str) -> PendingRequest {
+///     client::base_url("https://api.github.com")
+///         .with_token(token)
+///         .accept_json()
+///         .ensure_successful()
+/// }
+///
+/// # async fn example() -> laravel::Result<()> {
+/// let github = github("secret");
+/// let user: User = github.get("/user").await?.json()?;
+/// let repos: Vec<User> = github.get("/user/repos").await?.json()?;
+/// # Ok(()) }
+/// ```
+pub fn base_url(url: impl Into<String>) -> PendingRequest {
+    PendingRequest::new().base_url(url)
+}

@@ -161,20 +161,49 @@ Service providers run during setup, before the application is ready, so they're 
 <a name="your-own-config-sections"></a>
 ## Your Own Config Sections
 
-Like PHP Laravel's `config/services.php`, your application can have sections of its own. A section is just a type, which you set in a config file:
+Like PHP Laravel's `config/services.php`, your application can have sections of its own. A section is just a type. Derive `Section`, and name the environment variable each field is read from:
 
 ```rust
-#[derive(Clone)]
-pub struct Services {
-    pub stripe_key: String,
-}
+// src/config/services.rs
+use std::time::Duration;
 
-pub fn configure(config: &mut Config, env: &Env) {
-    config.set(Services {
-        stripe_key: env.require("STRIPE_KEY"),
-    });
+use laravel::config::Section;
+
+#[derive(Clone, Section)]
+pub struct Services {
+    /// Stripe's secret key.
+    #[env("STRIPE_KEY", required)]
+    pub stripe_key: String,
+
+    /// The domain Mailgun sends from, if the application sends mail.
+    #[env("MAILGUN_DOMAIN")]
+    pub mailgun_domain: Option<String>,
+
+    /// How long to wait for a third-party API before giving up.
+    #[env("SERVICES_TIMEOUT", seconds, default = 10)]
+    pub timeout: Duration,
 }
 ```
+
+That's all there is to it. Laravel Omega finds the sections in your application's library, as it does [service functions](container.md#service-functions), and reads them from the environment before your config files run. Declare the module with `mod` so it's compiled.
+
+`STRIPE_KEY` is [required](#required-variables), so the application won't start without it, and an invalid `SERVICES_TIMEOUT` is [listed](#invalid-values) with the other invalid variables. A field without a variable, or without a value in the environment, takes its `default`, or its type's default.
+
+Each field's `#[env(..)]` takes the variable's name, then any of these:
+
+| Option | Reads |
+| --- | --- |
+| `"NAME", "FALLBACK"` | The first of several variables that's set, such as `#[env("RUST_LOG", "LOG_LEVEL")]` |
+| `required` | One variable the application can't start without |
+| `seconds`, `minutes` | A whole number, as a `Duration` |
+| `separator = ","` | A list of strings, each trimmed, leaving out empty items |
+| `with = function` | The value a `fn(&Env) -> Option<T>` works out, such as from several variables |
+| `default = ..` | The field's default, such as `8000`. A string literal converts into the field's type, as `"127.0.0.1"` does for a `String` or a `PathBuf` |
+
+A field without `#[env(..)]` isn't read from the environment, and `#[section(default = ..)]` gives it a default. The derive also writes the section's `Default`, and a `from_env` function whose documentation lists every variable, so don't derive or implement `Default` yourself.
+
+> [!NOTE]
+> The prelude brings in the `Section` type for handler arguments, but not the derive. Import `laravel::config::Section` where you declare a section, so the `config::` reads at the top of the file.
 
 Then accept it as a handler argument with `Section`, or read it from the configuration:
 
@@ -200,7 +229,15 @@ config.section_mut::<InspireConfig>().header = false;
 
 Like `get`, `get_mut` returns an `Option` instead of panicking.
 
-The `env.require` call in the `Services` example makes `STRIPE_KEY` a [required variable](#required-variables), so the application won't start without it.
+A section you'd rather build yourself, such as one whose value depends on several others, doesn't need the derive. Set it in a config file instead:
+
+```rust
+pub fn configure(config: &mut Config, env: &Env) {
+    config.set(Billing {
+        currency: env.get("BILLING_CURRENCY").unwrap_or_else(|| "usd".to_owned()),
+    });
+}
+```
 
 <a name="the-built-in-sections"></a>
 ## The Built-In Sections

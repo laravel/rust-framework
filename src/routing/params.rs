@@ -12,7 +12,8 @@ use super::params_de::Parameters;
 use crate::error::{Error, abort};
 
 /// Domain and path parameters, parsed into a type, with Laravel Omega's errors.
-/// Optional parameters can be `Option` fields in a deserializable struct.
+/// Optional parameters can be `Option` fields in a deserializable struct,
+/// or `Option` elements of a tuple, which are `None` when they're absent.
 ///
 /// ```
 /// use laravel::routing::Params;
@@ -24,12 +25,18 @@ use crate::error::{Error, abort};
 /// pub async fn show_comment(Params((post, comment)): Params<(u64, u64)>) -> String {
 ///     format!("Comment {comment} on post {post}")
 /// }
+///
+/// // For `/archive/{year}/{month?}`...
+/// pub async fn archive(Params((year, month)): Params<(u16, Option<u8>)>) -> String {
+///     format!("Archive for {year}, month {month:?}")
+/// }
 /// ```
 ///
 /// A parameter that doesn't parse, such as `/users/taylor` for a `u64`, is a
 /// `404`: there's no such page. Domain parameters precede path parameters in tuples.
-/// Parameters that don't fit the type at all, such as two for one, or a
-/// struct field the route has no parameter for, are a mistake in the route,
+/// Parameters that don't fit the type at all, such as two for one, a
+/// struct field the route has no parameter for, or an absent parameter
+/// for a tuple element that isn't an `Option`, are a mistake in the route,
 /// so they're a `500`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct Params<T>(pub T);

@@ -36,6 +36,7 @@ pub struct InvalidInput {
 
 impl InvalidInput {
     /// No errors yet.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -54,11 +55,13 @@ impl InvalidInput {
     }
 
     /// The messages, by field, in the order they were added.
-    pub fn errors(&self) -> &IndexMap<String, Vec<String>> {
+    #[must_use]
+    pub const fn errors(&self) -> &IndexMap<String, Vec<String>> {
         &self.errors
     }
 
     /// Whether there are no errors.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.errors.is_empty()
     }

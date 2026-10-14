@@ -61,10 +61,10 @@ impl fmt::Debug for LogLayers {
 
 /// The layers waiting to be installed: taken by the first install.
 #[derive(Debug, Default)]
-pub(crate) struct PendingLayers(Mutex<Option<LogLayers>>);
+pub struct PendingLayers(Mutex<Option<LogLayers>>);
 
 impl PendingLayers {
-    pub(crate) fn new(layers: LogLayers) -> Self {
+    pub(crate) const fn new(layers: LogLayers) -> Self {
         Self(Mutex::new(Some(layers)))
     }
 

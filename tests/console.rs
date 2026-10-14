@@ -176,7 +176,7 @@ async fn http_handlers_can_inspect_their_applications_commands() {
 #[test]
 #[should_panic(expected = "laravel::console::commands()")]
 fn command_introspection_requires_application_context() {
-    laravel::console::commands();
+    let _ = laravel::console::commands();
 }
 
 async fn next_number() -> usize {

@@ -1,7 +1,7 @@
 //! Laravel Omega's procedural macros. Use them through the `laravel` crate, which
 //! re-exports them as `laravel::embed!`, `#[laravel::test]`, `#[laravel::console::command]`,
-//! `#[laravel::event::listener]`, `#[laravel::event::after_commit]` and
-//! `laravel::validation::Validate`.
+//! `#[laravel::event::listener]`, `#[laravel::event::after_commit]`,
+//! `laravel::validation::Validate`, and `laravel::db::{query!, FromRow, Json, Enum}`.
 
 mod after_commit;
 mod command;
@@ -10,6 +10,8 @@ mod from_row;
 mod json;
 mod listener;
 mod query;
+mod section;
+mod service;
 mod testing;
 mod validation;
 
@@ -79,6 +81,32 @@ pub fn listener(args: TokenStream, input: TokenStream) -> TokenStream {
         .into()
 }
 
+/// Read a config section from the environment, and register it for discovery.
+#[proc_macro_derive(Section, attributes(env, section))]
+pub fn section(input: TokenStream) -> TokenStream {
+    section::expand(parse_macro_input!(input as syn::DeriveInput))
+        .unwrap_or_else(|error| error.to_compile_error())
+        .into()
+}
+
+/// Register an async function as a service's factory, for discovery: `#[singleton]` or
+/// `#[singleton(as = dyn Trait)]`.
+#[proc_macro_attribute]
+pub fn singleton(args: TokenStream, input: TokenStream) -> TokenStream {
+    let contracts = parse_macro_input!(args as service::Contracts);
+    service::expand_singleton(contracts, parse_macro_input!(input as syn::ItemFn))
+        .unwrap_or_else(|error| error.to_compile_error())
+        .into()
+}
+
+/// Register a struct as a service built from its resolved fields, for discovery.
+#[proc_macro_derive(Service, attributes(service))]
+pub fn service(input: TokenStream) -> TokenStream {
+    service::expand_derive(parse_macro_input!(input as syn::DeriveInput))
+        .unwrap_or_else(|error| error.to_compile_error())
+        .into()
+}
+
 /// Defer an event's dispatch until the active database transaction commits.
 #[proc_macro_attribute]
 pub fn after_commit(args: TokenStream, input: TokenStream) -> TokenStream {
@@ -132,7 +160,7 @@ fn embed_directory(relative: &str) -> Result<proc_macro2::TokenStream, String> {
 
     let mut files = Vec::new();
     collect(&directory, "", &mut files).map_err(|error| format!("{} can't be read: {error}", directory.display()))?;
-    // Sorted, so the files can be found by binary search.
+    // Sort so the files can be found by binary search...
     files.sort();
 
     let directory = path_string(&directory)?;

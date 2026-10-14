@@ -66,7 +66,7 @@ impl Console {
         let captured = self.is_captured();
         async move {
             if captured {
-                std::future::pending().await
+                std::future::pending::<()>().await;
             } else {
                 crate::foundation::shutdown_signal().await;
             }
@@ -87,6 +87,14 @@ impl Console {
     /// Fails when the initial plain message cannot be written.
     pub fn spinner(&mut self, message: impl Into<String>) -> io::Result<Progress<'_>> {
         Progress::new(self, None, message.into())
+    }
+
+    /// Start a progress bar with a known total. See [`Progress`] for an example.
+    ///
+    /// # Errors
+    /// Fails when the initial plain message cannot be written.
+    pub fn progress(&mut self, total: u64, message: impl Into<String>) -> io::Result<Progress<'_>> {
+        Progress::new(self, Some(total), message.into())
     }
 
     /// Run an asynchronous operation while displaying a spinner.
@@ -198,23 +206,12 @@ impl Console {
     pub fn progress_group(&mut self, message: impl Into<String>) -> io::Result<ProgressGroup<'_>> {
         ProgressGroup::new(self, message.into())
     }
-
-    /// Start a progress bar with a known total. See [`Progress`] for an example.
-    ///
-    /// # Errors
-    /// Fails when the initial plain message cannot be written.
-    pub fn progress(&mut self, total: u64, message: impl Into<String>) -> io::Result<Progress<'_>> {
-        Progress::new(self, Some(total), message.into())
-    }
 }
 
 impl<'a> Progress<'a> {
     fn new(console: &'a mut Console, length: Option<u64>, message: String) -> io::Result<Self> {
-        let display = if !console.is_quiet() && console.is_interactive() && color_allowed() {
-            let display = match length {
-                Some(total) => cliclack::progress_bar(total),
-                None => cliclack::spinner(),
-            };
+        let display = if !console.is_quiet() && console.can_animate() && color_allowed() {
+            let display = length.map_or_else(cliclack::spinner, cliclack::progress_bar);
             display.start(&message);
             Some(display)
         } else {
@@ -260,11 +257,13 @@ impl<'a> Progress<'a> {
     }
 
     /// The current completed count, or zero for a spinner.
+    #[must_use]
     pub fn position(&self) -> u64 {
         self.updates.position()
     }
 
     /// The total count, or `None` for a spinner.
+    #[must_use]
     pub fn length(&self) -> Option<u64> {
         self.updates.length()
     }
@@ -401,12 +400,13 @@ impl std::fmt::Debug for ProgressGroup<'_> {
 
 impl<'a> ProgressGroup<'a> {
     fn new(console: &'a mut Console, message: String) -> io::Result<Self> {
-        let display = if !console.is_quiet() && console.is_interactive() && color_allowed() {
+        let display = if !console.is_quiet() && console.can_animate() && color_allowed() {
             Some(cliclack::multi_progress(&message))
         } else {
             console.write_status(&message)?;
             None
         };
+
         Ok(Self {
             console: Mutex::new(console),
             display,
@@ -434,10 +434,7 @@ impl<'a> ProgressGroup<'a> {
 
     fn add(&self, length: Option<u64>, message: String) -> io::Result<Progress<'_>> {
         let display = if let Some(group) = &self.display {
-            let bar = match length {
-                Some(total) => cliclack::progress_bar(total),
-                None => cliclack::spinner(),
-            };
+            let bar = length.map_or_else(cliclack::spinner, cliclack::progress_bar);
             let bar = group.add(bar);
             bar.start(&message);
             Some(bar)
@@ -445,6 +442,7 @@ impl<'a> ProgressGroup<'a> {
             self.write(&message)?;
             None
         };
+
         Ok(Progress {
             output: ProgressOutput::Group(self),
             updates: ProgressUpdate::new(display.clone(), length, message),
@@ -481,6 +479,7 @@ impl<'a> ProgressGroup<'a> {
     fn end(&mut self, message: &str, end: End) -> io::Result<()> {
         self.finished = true;
         self.record(end);
+
         if let Some(display) = &self.display {
             let terminal = console::Term::stderr();
             let outcome = *self.outcome.get_mut().unwrap_or_else(PoisonError::into_inner);

@@ -129,7 +129,7 @@ where
 /// A context's memoized results, each computed by whichever call gets there
 /// first while the others wait.
 #[derive(Default)]
-pub(crate) struct Memos(Mutex<HashMap<(TypeId, u128), Arc<dyn Any + Send + Sync>>>);
+pub struct Memos(Mutex<HashMap<(TypeId, u128), Arc<dyn Any + Send + Sync>>>);
 
 impl Memos {
     fn cell<T: Send + Sync + 'static>(&self, site: TypeId, key: u128) -> Arc<OnceCell<T>> {

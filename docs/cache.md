@@ -191,7 +191,7 @@ async fn dashboard(cache: Inject<CacheManager>) -> laravel::Result<String> {
 }
 ```
 
-Like `laravel::config()`, the helpers need the application's [context](context.md), so use them in handlers, commands, scheduled tasks and `Application::scope`. So do the stores they return: take one into another task with [`laravel::task::spawn`](tasks.md#spawned-tasks) rather than `tokio::spawn`.
+Like `laravel::config()`, the helpers need the application's [context](context.md), so use them in handlers, commands, scheduled tasks and `Application::scope`. So do the stores and locks they return: take one into another task with [`laravel::task::spawn`](tasks.md#spawned-tasks) rather than `tokio::spawn`.
 
 <a name="retrieving-items"></a>
 ### Retrieving Items
@@ -546,7 +546,7 @@ cache.add_store("redis", StoreConfig::custom("redis"));
 CACHE_STORE=redis
 ```
 
-The factory receives the same `laravel::container::Resolver` singleton factories do. `Arc<S>` implements `Store` whenever `S` does, so the factory can return the shared singleton. A driver's factory runs on its store's first cache operation, once per store. If it fails, that operation returns the error, and the next operation calls the factory again, so a store whose backend was briefly unreachable recovers on its own.
+The factory receives the same `laravel::container::Resolver` singleton factories do. `Arc<S>` implements `Store` whenever `S` does, so the factory can return the shared singleton. A driver's factory runs on its store's first cache operation, once per store, in a context of its own, just like a service's factory. If it fails or panics, that operation returns the error, and the next operation calls the factory again, so a store whose backend was briefly unreachable recovers on its own. An operation that stops waiting doesn't cancel the factory for the others, and a factory that needs a service whose own factory uses the store fails with a "depends on itself" error rather than waiting forever.
 
 Driver names are case-insensitive, and later registrations replace earlier ones, including the built-in drivers. The application's `with_cache` callbacks run after every provider's `register`:
 
@@ -556,7 +556,7 @@ Application::configure().with_cache(|cache, _| {
 });
 ```
 
-A store whose driver isn't registered stops `.try_create()`, and a factory error stops `.boot()`.
+A store whose driver isn't registered stops `.try_create()`.
 
 <a name="several-stores-one-driver"></a>
 ### Several Stores, One Driver

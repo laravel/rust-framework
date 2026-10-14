@@ -34,7 +34,7 @@ mod env;
 #[cfg(feature = "inertia")]
 pub mod inertia;
 pub mod logging;
-mod section;
+pub(crate) mod section;
 pub mod server;
 pub mod session;
 mod unknown_value;
@@ -48,9 +48,71 @@ pub use self::inertia::Inertia;
 pub use self::logging::Logging;
 pub use self::section::Section;
 use self::section::Sections;
+#[doc(hidden)]
+pub use self::section::{__Minutes, __Registration, __Seconds, __split};
+#[doc(hidden)]
+pub use inventory as __inventory;
+
 pub use self::server::Server;
 pub use self::session::Session;
 pub use self::unknown_value::UnknownValue;
+/// Read a config section from the environment, over defaults declared on its fields.
+///
+/// Each field names the variable it's read from with `#[env(..)]`, and its default with
+/// `default = ..`. The derive writes the section's [`Default`] and its `from_env`, whose
+/// documentation lists every variable:
+///
+/// ```
+/// use std::time::Duration;
+/// use laravel::config::{Env, Section};
+///
+/// #[derive(Clone, Section)]
+/// pub struct Services {
+///     /// Stripe's secret key: the application won't start without it.
+///     #[env("STRIPE_KEY", required)]
+///     pub stripe_key: String,
+///     /// The domain Mailgun sends from, if any.
+///     #[env("MAILGUN_DOMAIN")]
+///     pub mailgun_domain: Option<String>,
+///     /// How long to wait for a third-party API.
+///     #[env("SERVICES_TIMEOUT", seconds, default = 10)]
+///     pub timeout: Duration,
+///     /// Webhook sources to accept.
+///     #[env("WEBHOOK_SOURCES", separator = ",", default = vec!["stripe".to_owned()])]
+///     pub webhook_sources: Vec<String>,
+/// }
+///
+/// let env = Env::from_iter([("STRIPE_KEY", "sk_test"), ("SERVICES_TIMEOUT", "30")]);
+/// let services = Services::from_env(&env);
+/// assert_eq!(services.timeout, Duration::from_secs(30));
+/// assert_eq!(services.webhook_sources, ["stripe"]);
+/// ```
+///
+/// | `#[env(..)]` option | Reads |
+/// | --- | --- |
+/// | `"NAME"`, `"NAME", "FALLBACK"` | The first variable that's set, parsed as the field's type, or the `Option`'s |
+/// | `required` | One variable, which must be set: the application won't start without it |
+/// | `seconds`, `minutes` | A whole number, as a [`Duration`](std::time::Duration) |
+/// | `separator = ","` | A list of strings, each trimmed, leaving out empty items |
+/// | `with = function` | Whatever `fn(&Env) -> Option<T>` returns, for values worked out from several variables |
+/// | `default = ..` | The field's default, such as `8000`. A string literal converts into the field's type, as `"127.0.0.1"` does for a `String` |
+///
+/// A field without `#[env(..)]` keeps its default, which `#[section(default = ..)]` sets.
+/// Fields without a default use their type's. Invalid values and missing required ones are
+/// recorded in the `Env` and listed when the application refuses to start.
+///
+/// The application's own sections, in its `app` library crate, are discovered: they're set from
+/// the environment after providers' config defaults and before the application's config files,
+/// with nothing to register. Packages opt in with [`Config::discover`].
+///
+/// ```compile_fail
+/// #[derive(laravel::config::Section)]
+/// struct Invalid {
+///     #[env("PORT", requird)]
+///     port: u16,
+/// }
+/// ```
+pub use laravel_omega_macros::Section;
 
 /// The application's configuration, from anywhere in the application,
 /// with typed fields for its keys, so a typo doesn't compile.
@@ -69,6 +131,7 @@ pub use self::unknown_value::UnknownValue;
 /// Panics outside of the application: while it's being configured,
 /// providers read it as `app.config()`.
 #[track_caller]
+#[must_use]
 pub fn config() -> std::sync::Arc<Config> {
     std::sync::Arc::clone(crate::context::Context::expect("laravel::config()").config())
 }
@@ -143,7 +206,33 @@ impl Config {
         self
     }
 
+    /// Set this crate's [derived](Section) sections from the environment.
+    ///
+    /// The application's `app` crate is discovered automatically, after every provider's
+    /// `config`. A package opts in from its provider's
+    /// [`config`](crate::foundation::ServiceProvider::config) method, so the application's
+    /// config files can still change what it sets:
+    ///
+    /// ```
+    /// use laravel::config::{Config, Env};
+    /// use laravel::foundation::ServiceProvider;
+    ///
+    /// struct InspireServiceProvider;
+    ///
+    /// impl ServiceProvider for InspireServiceProvider {
+    ///     fn config(&self, config: &mut Config, env: &Env) {
+    ///         config.discover(env!("CARGO_CRATE_NAME"), env);
+    ///     }
+    /// }
+    /// ```
+    pub fn discover(&mut self, crate_name: &str, env: &Env) -> &mut Self {
+        section::discover(self, env, crate_name);
+
+        self
+    }
+
     /// A section of the application's own, or `None` when it wasn't set.
+    #[must_use]
     pub fn get<T: Send + Sync + 'static>(&self) -> Option<&T> {
         self.sections.get()
     }
@@ -162,6 +251,7 @@ impl Config {
     ///
     /// Panics when the section wasn't [set](Config::set).
     #[track_caller]
+    #[must_use]
     pub fn section<T: Send + Sync + 'static>(&self) -> &T {
         let Some(section) = self.get() else {
             panic!("{}", section::missing::<T>())
@@ -254,7 +344,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "isn't set: add it in your config files with `config.set(..)`")]
     fn reading_a_missing_section_panics() {
-        Config::default().section::<Services>();
+        let _ = Config::default().section::<Services>();
     }
 
     #[test]

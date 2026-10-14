@@ -137,7 +137,7 @@ impl<P: ServiceProvider> AnyProvider for P {
 
 /// A provider, with its name for error messages.
 #[derive(Clone)]
-pub(crate) struct Provider {
+pub struct Provider {
     pub(crate) name: &'static str,
     pub(crate) provider: Arc<dyn AnyProvider>,
 }
@@ -155,6 +155,7 @@ pub(super) fn framework() -> Providers {
     #[cfg(feature = "database")]
     providers.add(crate::db::DatabaseServiceProvider);
     providers.add(crate::cache::CacheServiceProvider);
+    providers.add(crate::http::client::ClientServiceProvider);
     providers
 }
 
@@ -299,11 +300,13 @@ mod tests {
             })
             .create();
         assert_eq!(app.providers().names().count(), 1);
-        app.command("inspect")
+        let _ = app
+            .command("inspect")
             .await
             .assert_successful()
             .assert_output_contains("booted");
-        app.command("list")
+        let _ = app
+            .command("list")
             .await
             .assert_successful()
             .assert_output_contains("route:list");
@@ -374,7 +377,8 @@ mod tests {
         builder.framework_providers.add(FailingProvider);
         let app = builder.create();
         for invocation in ["list", "serve --help"] {
-            app.command(invocation)
+            let _ = app
+                .command(invocation)
                 .await
                 .assert_exit_code(1)
                 .assert_error_output_contains("FailingProvider")

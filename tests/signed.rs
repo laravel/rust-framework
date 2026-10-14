@@ -144,7 +144,6 @@ async fn temporary_urls_expire_after_a_span_or_at_a_date() {
     use laravel::time::ToSpan;
 
     let app = app();
-    // A morning, so the end of the day is hours away.
     app.travel_to("2026-10-05T09:00:00Z".parse::<laravel::time::Timestamp>().unwrap());
     let (in_an_hour, at_midnight) = app
         .scope(async {

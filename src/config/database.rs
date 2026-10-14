@@ -84,7 +84,7 @@ impl Database {
 /// ```
 #[derive(Clone)]
 pub struct ConnectionConfig {
-    /// What the connection connects to: a URL, or SQLx's typed options.
+    /// What the connection connects to: a URL, or `SQLx`'s typed options.
     pub source: Source,
     /// Trusted SQL run on every new physical connection, added with [`initialize`](Self::initialize).
     pub init_sql: Vec<sqlx::SqlStr>,
@@ -110,7 +110,7 @@ impl ConnectionConfig {
         Self::from_source(Source::Url(url.into()))
     }
 
-    /// A SQLite connection using SQLx's typed options.
+    /// A SQLite connection using `SQLx`'s typed options.
     ///
     /// ```
     /// # #[cfg(feature = "database-sqlite")] {
@@ -121,11 +121,12 @@ impl ConnectionConfig {
     /// # }
     /// ```
     #[cfg(feature = "database-sqlite")]
-    pub fn sqlite(options: sqlx::sqlite::SqliteConnectOptions) -> Self {
+    #[must_use]
+    pub const fn sqlite(options: sqlx::sqlite::SqliteConnectOptions) -> Self {
         Self::from_source(Source::Sqlite(options))
     }
 
-    /// A PostgreSQL connection using SQLx's typed options.
+    /// A PostgreSQL connection using `SQLx`'s typed options.
     ///
     /// ```
     /// # #[cfg(feature = "database-postgres")] {
@@ -136,11 +137,12 @@ impl ConnectionConfig {
     /// # }
     /// ```
     #[cfg(feature = "database-postgres")]
-    pub fn postgres(options: sqlx::postgres::PgConnectOptions) -> Self {
+    #[must_use]
+    pub const fn postgres(options: sqlx::postgres::PgConnectOptions) -> Self {
         Self::from_source(Source::Postgres(options))
     }
 
-    /// A MySQL or MariaDB connection using SQLx's typed options.
+    /// A MySQL or MariaDB connection using `SQLx`'s typed options.
     ///
     /// ```
     /// # #[cfg(feature = "database-mysql")] {
@@ -151,18 +153,19 @@ impl ConnectionConfig {
     /// # }
     /// ```
     #[cfg(feature = "database-mysql")]
-    pub fn mysql(options: sqlx::mysql::MySqlConnectOptions) -> Self {
+    #[must_use]
+    pub const fn mysql(options: sqlx::mysql::MySqlConnectOptions) -> Self {
         Self::from_source(Source::MySql(options))
     }
 
-    fn from_source(source: Source) -> Self {
+    const fn from_source(source: Source) -> Self {
         Self {
             source,
             init_sql: Vec::new(),
             max_connections: 5,
             acquire_timeout: Duration::from_secs(30),
             idle_timeout: Some(Duration::from_secs(600)),
-            max_lifetime: Some(Duration::from_secs(1800)),
+            max_lifetime: Some(Duration::from_mins(30)),
             write: None,
             read: None,
             sticky: false,
@@ -205,7 +208,7 @@ impl fmt::Debug for ConnectionConfig {
     }
 }
 
-/// What a connection connects to: a URL, or SQLx's typed options for one driver.
+/// What a connection connects to: a URL, or `SQLx`'s typed options for one driver.
 ///
 /// A URL's scheme selects its driver: `sqlite:`, `postgres://` or `postgresql://`, and `mysql://`
 /// or `mariadb://`. SQLite paths, typed options' filenames too, are relative to the application's
@@ -222,13 +225,13 @@ impl fmt::Debug for ConnectionConfig {
 pub enum Source {
     /// A URL, such as `postgres://app:secret@localhost/app`, including any credentials.
     Url(String),
-    /// SQLx's typed SQLite options: the file, pragmas and connection settings.
+    /// `SQLx`'s typed SQLite options: the file, pragmas and connection settings.
     #[cfg(feature = "database-sqlite")]
     Sqlite(sqlx::sqlite::SqliteConnectOptions),
-    /// SQLx's typed PostgreSQL options: credentials, TLS and startup settings.
+    /// `SQLx`'s typed PostgreSQL options: credentials, TLS and startup settings.
     #[cfg(feature = "database-postgres")]
     Postgres(sqlx::postgres::PgConnectOptions),
-    /// SQLx's typed MySQL options: credentials, TLS, charset and connection settings.
+    /// `SQLx`'s typed MySQL options: credentials, TLS, charset and connection settings.
     #[cfg(feature = "database-mysql")]
     MySql(sqlx::mysql::MySqlConnectOptions),
 }
