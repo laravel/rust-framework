@@ -5,98 +5,56 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use super::Env;
+use super::{Env, Section};
 use crate::crypt::Cipher;
 use crate::str::Str;
 
-/// The application: its name, environment, URL and encryption key.
-///
-/// | Field | Variable | Default |
-/// | --- | --- | --- |
-/// | `name` | `APP_NAME` | `Laravel` |
-/// | `env` | `APP_ENV` | `production` |
-/// | `debug` | `APP_DEBUG` | `false` |
-/// | `url` | `APP_URL` | `http://localhost` |
-/// | `key` | `APP_KEY` | none: run `key:generate` |
-/// | `previous_keys` | `APP_PREVIOUS_KEYS` (comma-separated) | none |
-/// | `cipher` | `APP_CIPHER` | `AES-256-CBC` |
-/// | `signed_url_ignore` | `APP_SIGNED_URL_IGNORE` (comma-separated) | none |
-/// | `base_path` | `APP_BASE_PATH` | `.`, the working directory |
-/// | `laravel_cloud` | `LARAVEL_CLOUD`, set by Laravel Cloud | `false` |
-#[derive(Clone, PartialEq, Eq)]
+/// The application: its name, environment, URL and encryption key, read from the environment
+/// by [`App::from_env`].
+#[derive(Clone, PartialEq, Eq, Section)]
 pub struct App {
     /// The application name.
+    #[env("APP_NAME", default = "Laravel")]
     pub name: String,
     /// The environment it runs in, such as local or production.
+    #[env("APP_ENV", default = Environment::Production)]
     pub env: Environment,
     /// Whether to show detailed error pages. Never enable this in production.
+    #[env("APP_DEBUG", default = false)]
     pub debug: bool,
-    /// The URL the application is served at, for URLs built outside of a request.
+    /// The URL the application is served at, for URLs built outside of a request,
+    /// without a trailing slash.
+    #[env(with = url_from_env, default = "http://localhost")]
     pub url: String,
-    /// The encryption key, such as `base64:...`.
+    /// The encryption key, such as `base64:...`: run `key:generate` to set it.
+    #[env("APP_KEY")]
     pub key: Option<String>,
     /// Keys that encrypted values may still be decrypted with, after rotating `key`.
+    #[env("APP_PREVIOUS_KEYS", separator = ",")]
     pub previous_keys: Vec<String>,
     /// The encryption cipher.
+    #[env("APP_CIPHER", default = Cipher::Aes256Cbc)]
     pub cipher: Cipher,
     /// Query parameters every [signed URL](crate::url::signed_route) may have
     /// added or changed, such as the `utm_source` an email service adds to
     /// links.
+    #[env("APP_SIGNED_URL_IGNORE", separator = ",")]
     pub signed_url_ignore: Vec<String>,
     /// The application's root directory, which its `public`, `storage`
     /// and `resources` directories, and relative paths given to
     /// [`File`](crate::http::File), are in. Set it when the application
     /// isn't started from its root, such as by a process manager.
+    #[env("APP_BASE_PATH", default = ".")]
     pub base_path: PathBuf,
     /// Whether the application runs on [Laravel Cloud](https://cloud.laravel.com),
     /// which sets `LARAVEL_CLOUD=1`. Its
     /// load balancers are trusted as proxies unless the application says
     /// which to trust.
+    #[env("LARAVEL_CLOUD", default = false)]
     pub laravel_cloud: bool,
 }
 
-impl Default for App {
-    fn default() -> Self {
-        Self {
-            name: "Laravel".to_owned(),
-            env: Environment::Production,
-            debug: false,
-            url: "http://localhost".to_owned(),
-            key: None,
-            previous_keys: Vec::new(),
-            cipher: Cipher::default(),
-            signed_url_ignore: Vec::new(),
-            base_path: PathBuf::from("."),
-            laravel_cloud: false,
-        }
-    }
-}
-
 impl App {
-    /// Read the section from the environment, over its defaults.
-    pub fn from_env(env: &Env) -> Self {
-        let default = Self::default();
-
-        Self {
-            name: env.get("APP_NAME").unwrap_or(default.name),
-            env: env.get("APP_ENV").unwrap_or(default.env),
-            debug: env.get("APP_DEBUG").unwrap_or(default.debug),
-            url: env
-                .get::<String>("APP_URL")
-                .map_or(default.url, |url| url.trim_end_matches('/').to_owned()),
-            key: env.get("APP_KEY").or(default.key),
-            previous_keys: env
-                .get::<String>("APP_PREVIOUS_KEYS")
-                .map_or(default.previous_keys, |keys| comma_separated(&keys)),
-            cipher: env.get("APP_CIPHER").unwrap_or(default.cipher),
-            signed_url_ignore: env
-                .get::<String>("APP_SIGNED_URL_IGNORE")
-                .map_or(default.signed_url_ignore, |parameters| comma_separated(&parameters)),
-            base_path: env.get("APP_BASE_PATH").unwrap_or(default.base_path),
-            laravel_cloud: env.get("LARAVEL_CLOUD").unwrap_or(default.laravel_cloud),
-        }
-    }
-
     /// A path in the `storage` directory: `storage_path("app/invoices")`.
     pub fn storage_path(&self, path: impl AsRef<Path>) -> PathBuf {
         self.base_path.join("storage").join(path)
@@ -200,14 +158,10 @@ pub(super) fn slug(name: &str) -> String {
     ascii.slug_with("_")
 }
 
-/// A comma-separated list: `a, b,c` is `["a", "b", "c"]`.
-fn comma_separated(value: &str) -> Vec<String> {
-    value
-        .split(',')
-        .map(str::trim)
-        .filter(|item| !item.is_empty())
-        .map(str::to_owned)
-        .collect()
+/// `APP_URL`, without the trailing slash URLs are built after.
+fn url_from_env(env: &Env) -> Option<String> {
+    env.get::<String>("APP_URL")
+        .map(|url| url.trim_end_matches('/').to_owned())
 }
 
 impl fmt::Debug for App {

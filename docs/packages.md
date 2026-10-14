@@ -79,42 +79,29 @@ Your commands receive `Inject<T>` services just like route handlers, since every
 <a name="configuration"></a>
 ## Configuration
 
-A package's configuration is a config section of its own, shaped just like Laravel Omega's sections. Its `Default` holds your defaults, and its `from_env` reads environment variables over them:
+A package's configuration is a [config section](configuration.md#your-own-config-sections) of its own, derived just like an application's, with your defaults and the environment variables that override them:
 
 ```rust
-#[derive(Debug, Clone)]
+use laravel::config::Section;
+
+#[derive(Debug, Clone, Section)]
 pub struct InspireConfig {
+    #[env("INSPIRE_HEADER", default = true)]
     pub header: bool,
+    #[env("INSPIRE_QUOTES", separator = "|")]
     pub quotes: Vec<String>,
-}
-
-impl Default for InspireConfig {
-    fn default() -> Self {
-        Self { header: true, quotes: Vec::new() }
-    }
-}
-
-impl InspireConfig {
-    pub fn from_env(env: &Env) -> Self {
-        let default = Self::default();
-
-        Self {
-            header: env.get("INSPIRE_HEADER").unwrap_or(default.header),
-            quotes: env
-                .get::<String>("INSPIRE_QUOTES")
-                .map_or(default.quotes, |quotes| quotes.split('|').map(|quote| quote.trim().to_owned()).collect()),
-        }
-    }
 }
 ```
 
-The provider sets the section in its `config` method:
+The provider sets your crate's sections in its `config` method:
 
 ```rust
 fn config(&self, config: &mut Config, env: &Env) {
-    config.set(InspireConfig::from_env(env));
+    config.discover(env!("CARGO_CRATE_NAME"), env);
 }
 ```
+
+Or set one yourself, with `config.set(InspireConfig::from_env(env))`.
 
 The application's own configuration runs afterwards, so it always has the last word. It may change a single setting with `section_mut`, keeping the rest of your defaults, much like a published config file in PHP Laravel:
 

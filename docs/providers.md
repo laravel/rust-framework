@@ -58,7 +58,7 @@ impl ServiceProvider for StripeServiceProvider {
 <a name="the-config-method"></a>
 ### The Config Method
 
-The `config` method sets the defaults for the provider's own config sections, usually read from the environment. Your application's config files run after every provider's `config`, so they can replace anything a provider sets here.
+The `config` method sets the defaults for the provider's own config sections, usually read from the environment. A package that [derives its sections](configuration.md#your-own-config-sections) sets them all with `config.discover(env!("CARGO_CRATE_NAME"), env)`. Your application's derived sections and config files run after every provider's `config`, so they can replace anything a provider sets here.
 
 <a name="the-register-method"></a>
 ### The Register Method
@@ -254,7 +254,7 @@ When a closure grows past a few lines, give it a name, as the route files do: `.
 
 Creating the application and booting it are separate steps. Creating it runs these in order:
 
-1. Every provider's `config` sets its defaults, then your application's `with_config` runs.
+1. Every provider's `config` sets its defaults, then your application's [derived sections](configuration.md#your-own-config-sections) are read, then its `with_config` runs.
 2. Every provider's `register` runs, in the order the providers were added.
 3. The `app` crate's [service functions](container.md#service-functions) and derived services are discovered.
 4. Your application's registration callbacks run: `with_services`, `with_events`, `with_sessions`, `with_cache`, `with_middleware`, `with_routing`, `with_views`, `with_logging`, `with_exceptions`, `with_commands` and `with_schedule`. The `app` crate's listeners are discovered just before `with_events`.

@@ -1,24 +1,12 @@
 //! The `inertia` configuration section.
 
-use super::Env;
+use super::Section;
 
-/// Inertia.
-///
-/// | Field | Variable | Default |
-/// | --- | --- | --- |
-/// | `ssr` | `INERTIA_SSR` | `false` |
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// Inertia, read from the environment by [`Inertia::from_env`].
+#[derive(Debug, Clone, PartialEq, Eq, Section)]
 pub struct Inertia {
     /// Whether pages are server-side rendered: through Vite while its dev
     /// server runs, otherwise through `bootstrap/ssr/app.js`.
+    #[env("INERTIA_SSR", default = false)]
     pub ssr: bool,
-}
-
-impl Inertia {
-    /// Read the section from the environment, over its defaults.
-    pub fn from_env(env: &Env) -> Self {
-        Self {
-            ssr: env.get("INERTIA_SSR").unwrap_or_else(|| Self::default().ssr),
-        }
-    }
 }

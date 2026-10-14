@@ -14,7 +14,9 @@
 //! which would shadow the standard library's: write them as `laravel::Result`.
 
 pub use crate::OrAbort;
-pub use crate::config::{Config, Env, Section};
+pub use crate::config::{Config, Env};
+// The section type alone: deriving a section names `laravel::config::Section` where it's declared...
+pub use crate::config::section::Section;
 pub use crate::container::{Container, Inject, Registrar};
 pub use crate::foundation::{Application, LogLayers, Providers, Routing, ServiceProvider};
 pub use crate::http::{

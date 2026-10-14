@@ -559,6 +559,7 @@ impl ApplicationBuilder {
         for provider in providers.iter() {
             provider.provider.config(&mut config, &env);
         }
+        config.discover("app", &env);
         for configure in self.config_files {
             configure(&mut config, &env);
         }

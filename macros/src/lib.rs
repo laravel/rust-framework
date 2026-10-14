@@ -10,6 +10,7 @@ mod from_row;
 mod json;
 mod listener;
 mod query;
+mod section;
 mod service;
 mod testing;
 mod validation;
@@ -76,6 +77,14 @@ pub fn command(args: TokenStream, input: TokenStream) -> TokenStream {
 pub fn listener(args: TokenStream, input: TokenStream) -> TokenStream {
     let args = parse_macro_input!(args as listener::Args);
     listener::expand(args, parse_macro_input!(input as syn::ItemFn))
+        .unwrap_or_else(|error| error.to_compile_error())
+        .into()
+}
+
+/// Read a config section from the environment, and register it for discovery.
+#[proc_macro_derive(Section, attributes(env, section))]
+pub fn section(input: TokenStream) -> TokenStream {
+    section::expand(parse_macro_input!(input as syn::DeriveInput))
         .unwrap_or_else(|error| error.to_compile_error())
         .into()
 }

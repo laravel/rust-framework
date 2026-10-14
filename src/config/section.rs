@@ -2,8 +2,11 @@
 
 use std::any::type_name;
 use std::fmt;
+use std::num::ParseIntError;
 use std::ops::Deref;
+use std::str::FromStr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::FromRequestParts;
 use http::request::Parts;
@@ -11,6 +14,7 @@ use http::request::Parts;
 use crate::error::{Error, abort_with};
 use crate::http::request::config_of;
 
+use super::{Config, Env};
 use crate::type_map::TypeMap;
 
 /// Config sections, keyed by their type.
@@ -87,4 +91,118 @@ pub(super) fn missing<T>() -> String {
         "The config section `{}` isn't set: add it in your config files with `config.set(..)`",
         type_name::<T>()
     )
+}
+
+/// A section [`#[derive(Section)]`](super::Section) registers for discovery.
+#[doc(hidden)]
+pub struct __Registration {
+    pub crate_name: &'static str,
+    pub name: fn() -> &'static str,
+    pub configure: fn(&mut Config, &Env),
+}
+inventory::collect!(__Registration);
+
+/// Set this crate's derived sections from the environment, in Rust-path order.
+pub(super) fn discover(config: &mut Config, env: &Env, crate_name: &str) {
+    let mut sections: Vec<_> = inventory::iter::<__Registration>
+        .into_iter()
+        .filter(|section| section.crate_name == crate_name)
+        .collect();
+    sections.sort_unstable_by_key(|section| (section.name)());
+
+    for section in sections {
+        (section.configure)(config, env);
+    }
+}
+
+/// A number of seconds, as a `#[env(.., seconds)]` field is given.
+#[doc(hidden)]
+pub struct __Seconds(pub Duration);
+
+impl FromStr for __Seconds {
+    type Err = ParseIntError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        value.parse().map(|seconds| Self(Duration::from_secs(seconds)))
+    }
+}
+
+/// A number of minutes, as a `#[env(.., minutes)]` field is given.
+#[doc(hidden)]
+pub struct __Minutes(pub Duration);
+
+impl FromStr for __Minutes {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let minutes: u64 = value.parse().map_err(|error: ParseIntError| error.to_string())?;
+
+        // Converting minutes to seconds can exceed the range of a `Duration`...
+        u64::checked_mul(minutes, 60)
+            .map(|seconds| Self(Duration::from_secs(seconds)))
+            .ok_or_else(|| "it's too many minutes".to_owned())
+    }
+}
+
+/// A list given in one variable, as a `#[env(.., separator = ",")]` field is: each item trimmed,
+/// and empty items left out.
+#[doc(hidden)]
+#[must_use]
+pub fn __split(list: &str, separator: &str) -> Vec<String> {
+    list.split(separator)
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::foundation::ServiceProvider;
+
+    #[derive(Clone)]
+    struct Discovered(&'static str);
+
+    inventory::submit! {
+        __Registration {
+            crate_name: "app",
+            name: || "app::Discovered",
+            configure: |config, _env| { config.set(Discovered("discovered")); },
+        }
+    }
+
+    #[test]
+    fn app_sections_are_set_after_providers_and_before_config_files() {
+        struct Package;
+        impl ServiceProvider for Package {
+            fn config(&self, config: &mut Config, _env: &Env) {
+                config.set(Discovered("provider"));
+            }
+        }
+        let app = crate::Application::configure()
+            .with_env(Env::default())
+            .with_providers(|providers| {
+                providers.add(Package);
+            })
+            .with_config(|config, _| {
+                assert_eq!(config.section::<Discovered>().0, "discovered");
+                config.section_mut::<Discovered>().0 = "config file";
+            })
+            .create();
+
+        assert_eq!(app.config().section::<Discovered>().0, "config file");
+    }
+
+    #[test]
+    fn lists_are_trimmed_without_empty_items() {
+        assert_eq!(__split(" a, b,,c ,", ","), ["a", "b", "c"]);
+        assert_eq!(__split("", ","), Vec::<String>::new());
+    }
+
+    #[test]
+    fn minutes_that_overflow_a_duration_are_invalid() {
+        assert!(format!("{}", u64::MAX).parse::<__Minutes>().is_err());
+        assert_eq!("2".parse::<__Minutes>().unwrap().0, Duration::from_secs(120));
+    }
 }

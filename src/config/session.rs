@@ -1,126 +1,63 @@
 //! The `session` configuration section.
 
-use std::num::ParseIntError;
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::Duration;
 
-use super::{App, Env, UnknownValue};
+use super::{App, Env, Section, UnknownValue};
 
-/// Sessions.
-///
-/// | Field | Variable | Default |
-/// | --- | --- | --- |
-/// | `driver` | `SESSION_DRIVER` | `cookie` |
-/// | `lifetime` | `SESSION_LIFETIME`, in minutes | 120 minutes |
-/// | `expire_on_close` | `SESSION_EXPIRE_ON_CLOSE` | `false` |
-/// | `encrypt` | `SESSION_ENCRYPT` | `false` |
-/// | `files` | | `storage/framework/sessions` |
-/// | `connection` | `SESSION_CONNECTION` | the default database connection |
-/// | `table` | `SESSION_TABLE` | `sessions` |
-/// | `lottery` | | 2 in 100 |
-/// | `cookie` | `SESSION_COOKIE` | the app name, as `my_app_session` |
-/// | `path` | `SESSION_PATH` | `/` |
-/// | `domain` | `SESSION_DOMAIN` | none |
-/// | `secure` | `SESSION_SECURE_COOKIE` | when `APP_URL` is `https` |
-/// | `http_only` | `SESSION_HTTP_ONLY` | `true` |
-/// | `same_site` | `SESSION_SAME_SITE` | `lax` |
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Sessions, read from the environment by [`Session::from_env`].
+#[derive(Debug, Clone, PartialEq, Eq, Section)]
 pub struct Session {
     /// Where session data is kept.
+    #[env("SESSION_DRIVER", default = Driver::Cookie)]
     pub driver: Driver,
     /// How long an idle session lasts.
+    #[env("SESSION_LIFETIME", minutes, default = 120)]
     pub lifetime: Duration,
     /// Whether the session ends when the browser closes.
+    #[env("SESSION_EXPIRE_ON_CLOSE", default = false)]
     pub expire_on_close: bool,
     /// Whether to encrypt session data at rest.
+    #[env("SESSION_ENCRYPT", default = false)]
     pub encrypt: bool,
     /// Where the `file` driver keeps sessions, in the application's
     /// [base path](super::App::base_path) unless absolute.
+    #[section(default = "storage/framework/sessions")]
     pub files: PathBuf,
     /// The database connection the `database` driver uses, or `None` for the default connection.
+    #[env("SESSION_CONNECTION")]
     pub connection: Option<String>,
     /// The table the `database` driver uses, optionally qualified by its schema, as `app.sessions`.
+    #[env("SESSION_TABLE", default = "sessions")]
     pub table: String,
-    /// The odds of cleaning up expired sessions on a request.
+    /// The odds of cleaning up expired sessions on a request: 2 in 100 by default.
+    #[section(default = Lottery { wins: 2, out_of: 100 })]
     pub lottery: Lottery,
-    /// The name of the session cookie.
+    /// The name of the session cookie: by default, the app's name, as `my_app_session`.
+    #[env(with = cookie_from_env, default = cookie_name(&App::default().name))]
     pub cookie: String,
     /// The path the session cookie is sent for.
+    #[env("SESSION_PATH", default = "/")]
     pub path: String,
     /// The domain the session cookie is sent for.
+    #[env("SESSION_DOMAIN")]
     pub domain: Option<String>,
     /// Whether the cookie is only sent over HTTPS. `None` follows `APP_URL`.
+    #[env("SESSION_SECURE_COOKIE")]
     pub secure: Option<bool>,
     /// Whether JavaScript is prevented from reading the cookie.
+    #[env("SESSION_HTTP_ONLY", default = true)]
     pub http_only: bool,
     /// The cookie's `SameSite` attribute.
+    #[env("SESSION_SAME_SITE", default = SameSite::Lax)]
     pub same_site: SameSite,
 }
 
-impl Default for Session {
-    fn default() -> Self {
-        Self {
-            driver: Driver::default(),
-            lifetime: Duration::from_mins(120),
-            expire_on_close: false,
-            encrypt: false,
-            files: PathBuf::from("storage/framework/sessions"),
-            connection: None,
-            table: "sessions".to_owned(),
-            lottery: Lottery { wins: 2, out_of: 100 },
-            cookie: cookie_name(&App::default().name),
-            path: "/".to_owned(),
-            domain: None,
-            secure: None,
-            http_only: true,
-            same_site: SameSite::default(),
-        }
-    }
-}
-
-impl Session {
-    /// Read the section from the environment, over its defaults.
-    pub fn from_env(env: &Env) -> Self {
-        let default = Self::default();
-
-        Self {
-            driver: env.get("SESSION_DRIVER").unwrap_or(default.driver),
-            lifetime: env
-                .get("SESSION_LIFETIME")
-                .map_or(default.lifetime, |Minutes(lifetime)| lifetime),
-            expire_on_close: env.get("SESSION_EXPIRE_ON_CLOSE").unwrap_or(default.expire_on_close),
-            encrypt: env.get("SESSION_ENCRYPT").unwrap_or(default.encrypt),
-            connection: env.get("SESSION_CONNECTION").or(default.connection),
-            table: env.get("SESSION_TABLE").unwrap_or(default.table),
-            cookie: env
-                .get("SESSION_COOKIE")
-                .or_else(|| env.get::<String>("APP_NAME").map(|name| cookie_name(&name)))
-                .unwrap_or(default.cookie),
-            path: env.get("SESSION_PATH").unwrap_or(default.path),
-            domain: env.get("SESSION_DOMAIN").or(default.domain),
-            secure: env.get("SESSION_SECURE_COOKIE").or(default.secure),
-            http_only: env.get("SESSION_HTTP_ONLY").unwrap_or(default.http_only),
-            same_site: env.get("SESSION_SAME_SITE").unwrap_or(default.same_site),
-            ..default
-        }
-    }
-}
-
-/// A number of minutes, as `SESSION_LIFETIME` is given.
-struct Minutes(Duration);
-
-impl FromStr for Minutes {
-    type Err = String;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        let minutes: u64 = value.parse().map_err(|error: ParseIntError| error.to_string())?;
-
-        // Converting minutes to seconds can exceed the range of a `Duration`...
-        u64::checked_mul(minutes, 60)
-            .map(|seconds| Self(Duration::from_secs(seconds)))
-            .ok_or_else(|| "it's too many minutes".to_owned())
-    }
+/// `SESSION_COOKIE`, or else a cookie named after `APP_NAME`.
+fn cookie_from_env(env: &Env) -> Option<String> {
+    env.get("SESSION_COOKIE")
+        .or_else(|| env.get::<String>("APP_NAME").map(|name| cookie_name(&name)))
 }
 
 /// The session cookie named after the application: `My App` uses `my_app_session`.

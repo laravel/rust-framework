@@ -227,6 +227,13 @@ class AppServiceProvider extends ServiceProvider
 ```
 
 ```rust
+// src/config/services.rs
+#[derive(Clone, Section)]
+pub struct Services {
+    #[env("STRIPE_KEY", required)]
+    pub stripe_key: String,
+}
+
 // src/services.rs
 #[singleton]
 async fn stripe(services: Section<Services>) -> laravel::Result<Stripe> {
@@ -240,7 +247,7 @@ async fn send_receipt(event: Event<PaymentSucceeded>, mailer: Inject<Mailer>) ->
 }
 ```
 
-Instead of an `AppServiceProvider`, [service functions](container.md#service-functions) and [listeners](events.md#discovering-tagged-listeners) are found in your application automatically, after every package's provider. `src/app.rs` can register and boot services directly, too, with `with_services` and `booted`. The types keep the phases straight: `with_services` can't resolve services, since nothing can be built yet, while `booted` gets the container, building the services it resolves, for validation and initialization. Configure services in their factories. Packages, and larger applications that want to group things, still write [service providers](providers.md), with `register` and `boot` hooks.
+Instead of an `AppServiceProvider` and `config/services.php`, [config sections](configuration.md#your-own-config-sections), [service functions](container.md#service-functions) and [listeners](events.md#discovering-tagged-listeners) are found in your application automatically, after every package's provider. `src/app.rs` can register and boot services directly, too, with `with_services` and `booted`. The types keep the phases straight: `with_services` can't resolve services, since nothing can be built yet, while `booted` gets the container, building the services it resolves, for validation and initialization. Configure services in their factories. Packages, and larger applications that want to group things, still write [service providers](providers.md), with `register` and `boot` hooks.
 
 <a name="a-test"></a>
 ### A Test

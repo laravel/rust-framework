@@ -17,6 +17,7 @@ mod cache_failover;
 mod cache_headers;
 mod concurrency;
 mod config;
+mod config_sections;
 mod console;
 mod console_choices;
 mod console_interaction;
