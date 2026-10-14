@@ -142,48 +142,7 @@ impl Group {
         let pools = self
             .pools
             .get_or_try_init(|| async {
-                let config = &entry.config;
-                let source = match endpoint.and_then(|endpoint| endpoint.url.as_ref()) {
-                    Some(url) => Cow::Owned(Source::Url(url.clone())),
-                    None => Cow::Borrowed(&config.source),
-                };
-                if !DB::accepts(&source) {
-                    return Err(Error::msg(
-                        500,
-                        format!("Database endpoint for `{}` does not use {}", entry.name, DB::NAME),
-                    ));
-                }
-                if config.max_connections == 0 {
-                    return Err(Error::msg(500, "Database max_connections must be greater than zero"));
-                }
-
-                let mut hosts: Vec<Option<&str>> = endpoint.filter(|endpoint| !endpoint.hosts.is_empty()).map_or_else(
-                    || vec![None],
-                    |endpoint| endpoint.hosts.iter().map(|host| Some(host.as_str())).collect(),
-                );
-                for last in (1..hosts.len()).rev() {
-                    hosts.swap(last, random_index(last + 1)?);
-                }
-                let pools = hosts
-                    .into_iter()
-                    .map(|host| {
-                        let options = DB::options(&source, &entry.base_path, host)?;
-                        let statements = Arc::new(config.init_sql.clone());
-                        Ok(PoolOptions::<DB>::new()
-                            .max_connections(config.max_connections)
-                            .min_connections(0)
-                            .acquire_timeout(config.acquire_timeout)
-                            .idle_timeout(config.idle_timeout)
-                            .max_lifetime(config.max_lifetime)
-                            .after_connect(move |connection, _| {
-                                let statements = statements.clone();
-                                Box::pin(async move { DB::initialize(connection, &statements).await })
-                            })
-                            .connect_lazy_with(options))
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-
-                let pools = Arc::new(pools) as Arc<dyn ManagedPools>;
+                let pools = Arc::new(lazy_pools::<DB>(entry, endpoint)?) as Arc<dyn ManagedPools>;
                 entry.lifecycle.register(&pools)?;
                 Ok::<_, Error>(pools)
             })
@@ -261,6 +220,56 @@ impl Group {
             pools.retire();
         }
     }
+}
+
+/// One lazy pool per endpoint host, in random order, with the connection's pool settings and initialization SQL.
+fn lazy_pools<DB: Backend>(entry: &Entry, endpoint: Option<&Endpoint>) -> Result<Vec<Pool<DB>>> {
+    let config = &entry.config;
+    let source = match endpoint.and_then(|endpoint| endpoint.url.as_ref()) {
+        Some(url) => Cow::Owned(Source::Url(url.clone())),
+        None => Cow::Borrowed(&config.source),
+    };
+    if !DB::accepts(&source) {
+        return Err(Error::msg(
+            500,
+            format!("Database endpoint for `{}` does not use {}", entry.name, DB::NAME),
+        ));
+    }
+    if config.max_connections == 0 {
+        return Err(Error::msg(500, "Database max_connections must be greater than zero"));
+    }
+
+    shuffled_hosts(endpoint)?
+        .into_iter()
+        .map(|host| {
+            let options = DB::options(&source, &entry.base_path, host)?;
+            let statements = Arc::new(config.init_sql.clone());
+            Ok(PoolOptions::<DB>::new()
+                .max_connections(config.max_connections)
+                .min_connections(0)
+                .acquire_timeout(config.acquire_timeout)
+                .idle_timeout(config.idle_timeout)
+                .max_lifetime(config.max_lifetime)
+                .after_connect(move |connection, _| {
+                    let statements = statements.clone();
+                    Box::pin(async move { DB::initialize(connection, &statements).await })
+                })
+                .connect_lazy_with(options))
+        })
+        .collect()
+}
+
+/// The endpoint's host overrides in random order, or the source's own host.
+fn shuffled_hosts(endpoint: Option<&Endpoint>) -> Result<Vec<Option<&str>>> {
+    let mut hosts: Vec<Option<&str>> = match endpoint {
+        Some(endpoint) if !endpoint.hosts.is_empty() => endpoint.hosts.iter().map(|host| Some(host.as_str())).collect(),
+        _ => vec![None],
+    };
+    for last in (1..hosts.len()).rev() {
+        hosts.swap(last, random_index(last + 1)?);
+    }
+
+    Ok(hosts)
 }
 
 fn random_index(count: usize) -> Result<usize> {

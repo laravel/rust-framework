@@ -154,10 +154,7 @@ fn parse_template(literal: &LitStr) -> syn::Result<Vec<Part>> {
                 } else if ch == '$' {
                     if let Some(end) = remaining[1..].find('$') {
                         let tag = &remaining[1..end + 1];
-                        if tag.is_empty()
-                            || (tag.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-                                && tag.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
-                        {
+                        if is_dollar_quote_tag(tag) {
                             consumed = end + 2;
                             state = State::DollarQuote(remaining[..consumed].into());
                         }
@@ -219,6 +216,13 @@ fn parse_template(literal: &LitStr) -> syn::Result<Vec<Part>> {
     parts.push(Part::Sql(chunk));
 
     Ok(parts)
+}
+
+/// Whether `tag` may name a dollar quote, as in `$$` or `$body$`.
+fn is_dollar_quote_tag(tag: &str) -> bool {
+    tag.is_empty()
+        || (tag.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && tag.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
 }
 
 fn parse_binding(hole: &str, span: Span) -> syn::Result<Part> {

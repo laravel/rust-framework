@@ -33,7 +33,7 @@ enum Session<'c, DB: Backend> {
 impl<DB: Backend> Session<'_, DB> {
     fn finish<T>(&self, result: sqlx::Result<T>, info: &QueryInfo) -> Result<T> {
         result.map_err(|error| {
-            let error = crate::Error::from(anyhow::Error::new(error).context(info.clone()));
+            let error = info.error(error);
             if let Self::Transaction(_, invalidated, failed) = self {
                 invalidated.record::<DB>(&error);
                 if DB::aborts_transaction_scope(&error) {
@@ -512,10 +512,11 @@ where
         let entry = self.source.entry();
         let mut info = self.info(read);
         entry.before_query(&info)?;
+
         let mut query = self.query;
         let arguments = query
             .take_arguments()
-            .map_err(|error| crate::Error::from(anyhow::Error::new(sqlx::Error::Encode(error)).context(info.clone())))?
+            .map_err(|error| info.error(sqlx::Error::Encode(error)))?
             .unwrap_or_default();
         let sql = query.sql();
         let reconnect = match &self.source {
@@ -523,17 +524,20 @@ where
             _ => None,
         };
         let retry_arguments = reconnect.as_ref().map(|_| DB::clone_arguments(&arguments));
+
         let (mut session, state) = self.source.acquire(read, self.force_write).await?;
         if matches!(modification, Modification::Before)
             && let Some(state) = &state
         {
             state.mark_modified(true);
         }
+
         let started = Instant::now();
         let result = execute(&mut session, sqlx::query_with(sql.clone(), arguments)).await;
         info.elapsed = started.elapsed();
         let result = session.finish(result, &info);
         drop(session);
+
         let result = match result {
             Err(error) if reconnect.is_some() && super::is_lost_connection(&error) => {
                 let connection = reconnect.expect("only replayable connection queries enter this branch");
@@ -550,6 +554,7 @@ where
             }
             result => result,
         };
+
         let value = result?;
         if let Modification::After(modified) = modification
             && let Some(state) = state
@@ -557,6 +562,7 @@ where
             state.mark_modified(modified(&value));
         }
         entry.record_query(&info);
+
         Ok(value)
     }
 
@@ -603,12 +609,14 @@ where
             let entry = self.source.entry();
             let mut info = self.info(true);
             entry.before_query(&info)?;
+
             let mut query = self.query;
             let arguments = query.take_arguments()
-                .map_err(|error| crate::Error::from(anyhow::Error::new(sqlx::Error::Encode(error)).context(info.clone())))?
+                .map_err(|error| info.error(sqlx::Error::Encode(error)))?
                 .unwrap_or_default();
             let query = sqlx::query_with(query.sql(), arguments);
             let (mut session, _) = self.source.acquire(true, self.force_write).await?;
+
             let started = Instant::now();
             let mut observed = false;
             let mut rows = query.fetch(&mut *session);
@@ -629,11 +637,13 @@ where
                 }
             };
             drop(rows);
+
             if let Some(error) = error {
                 info.elapsed = started.elapsed();
                 session.finish::<()>(Err(error), &info)?;
             }
         };
+
         let mut stream = Box::pin(stream);
         Box::pin(futures_util::stream::poll_fn(move |cx| {
             let _entered = span.enter();

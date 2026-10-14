@@ -31,6 +31,14 @@ pub struct QueryInfo {
     pub elapsed: Duration,
 }
 
+impl QueryInfo {
+    /// A native error, with this query as its context.
+    #[track_caller]
+    pub(super) fn error(&self, error: sqlx::Error) -> crate::Error {
+        anyhow::Error::new(error).context(self.clone()).into()
+    }
+}
+
 impl std::fmt::Display for QueryInfo {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(

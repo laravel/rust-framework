@@ -603,8 +603,7 @@ pub fn named_for<DB: Backend>(name: &str) -> Result<Connection<DB>> {
 /// See [`DatabaseManager::using_connection`] for inheritance and restoration behavior.
 ///
 /// # Panics
-/// Panics outside an application context, or when the manager
-/// isn't registered.
+/// Panics outside an application context, or when the manager isn't registered.
 ///
 /// ```no_run
 /// # async fn example() {
