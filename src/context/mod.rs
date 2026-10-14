@@ -20,7 +20,6 @@ mod body;
 mod once;
 mod values;
 
-use std::any::TypeId;
 use std::fmt;
 use std::panic::Location;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -35,7 +34,7 @@ pub use self::values::{add, add_hidden, all, forget, forget_hidden, get, get_hid
 use crate::clock::Clock;
 use crate::config::Config;
 use crate::console::{Commands, clap};
-use crate::container::Services;
+use crate::container::{Product, Services};
 use crate::crypt::{AppEncrypter, Encrypter};
 use crate::error::Result;
 use crate::exceptions::{ExceptionHandler, RecordReports};
@@ -73,8 +72,8 @@ tokio::task_local! {
 #[derive(Clone)]
 pub struct Context {
     state: Arc<State>,
-    /// The service whose factory waits for this work, if any.
-    building: Option<TypeId>,
+    /// What the factory waiting for this work builds, if any.
+    building: Option<Product>,
     /// The database transaction the task is in, if any.
     #[cfg(feature = "database")]
     transaction: Option<Arc<crate::db::callbacks::Frame>>,
@@ -178,17 +177,17 @@ impl Context {
         }
     }
 
-    /// A fresh context for a service's factory.
-    pub(crate) fn building(app: Arc<Shared>, service: TypeId) -> Self {
+    /// A fresh context for a factory, such as a service's.
+    pub(crate) fn building(app: Arc<Shared>, product: Product) -> Self {
         Self {
-            building: Some(service),
+            building: Some(product),
             ..Self::new(app, None)
         }
     }
 
-    /// The service whose factory waits for this work, if any.
-    pub(crate) fn service_being_built(&self) -> Option<TypeId> {
-        self.building
+    /// What the factory waiting for this work builds, if any.
+    pub(crate) fn being_built(&self) -> Option<&Product> {
+        self.building.as_ref()
     }
 
     /// This context, for work no factory waits for, such as background work.

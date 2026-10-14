@@ -358,7 +358,7 @@ async fn concurrency_contract(app: &Application) -> laravel::Result<()> {
 
     let tasks = (0..20).map(|_| {
         let lock = cache.lock("concurrent", MINUTE);
-        tokio::spawn(async move { lock.acquire().await })
+        laravel::task::spawn(async move { lock.acquire().await })
     });
     let mut acquired = 0;
     for task in tasks {

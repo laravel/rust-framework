@@ -414,10 +414,19 @@ struct Inner {
     /// The application, held weakly since it holds its services; factories run in its context.
     app: Weak<context::Shared>,
     slots: RwLock<HashMap<TypeId, Arc<Slot>>>,
-    /// Which services' factories are waiting for which others, as `(dependent, dependency)`:
-    /// a cycle here is a service that depends on itself, whether through one chain of
-    /// factories or factories resolving services concurrently.
-    waiting: Mutex<Vec<(TypeId, TypeId)>>,
+    /// Which factories are waiting for which others, as `(dependent, dependency)`: a cycle
+    /// here is a service that depends on itself, whether through one chain of factories or
+    /// factories resolving services concurrently.
+    waiting: Mutex<Vec<(Product, Product)>>,
+}
+
+/// What a factory builds, as the wait graph tracks it: a service, or framework work with a
+/// factory of its own, such as a cache store a driver creates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Product {
+    Service(TypeId),
+    /// The work as errors name it, such as "the cache store `redis`".
+    Work(Arc<str>),
 }
 
 impl Services {
@@ -450,13 +459,13 @@ impl Services {
     }
 
     /// A service, built first if it isn't yet, for the service whose factory needs it, if any.
-    async fn resolve_for<T: ?Sized + Send + Sync + 'static>(&self, dependent: Option<TypeId>) -> Result<Arc<T>> {
+    async fn resolve_for<T: ?Sized + Send + Sync + 'static>(&self, dependent: Option<&Product>) -> Result<Arc<T>> {
         let Some(slot) = self.slot(TypeId::of::<T>()) else {
             return Err(self.missing(type_name::<T>(), dependent));
         };
 
         let _waiting = match dependent {
-            Some(dependent) => Some(self.wait_for(dependent, slot.type_id)?),
+            Some(dependent) => Some(self.wait_for(dependent.clone(), Product::Service(slot.type_id))?),
             None => None,
         };
 
@@ -518,26 +527,16 @@ impl Services {
         build.await
     }
 
-    /// Note that a service's factory waits for another service, unless
-    /// that service is waiting for it, which would never end.
-    fn wait_for(&self, dependent: TypeId, dependency: TypeId) -> Result<Waiting> {
+    /// Note that a factory waits for another, unless that one is waiting for it,
+    /// which would never end.
+    fn wait_for(&self, dependent: Product, dependency: Product) -> Result<Waiting> {
         let mut waiting = self.0.waiting.lock().unwrap_or_else(PoisonError::into_inner);
 
-        if let Some(chain) = dependency_chain(&waiting, dependency, dependent) {
-            let names: Vec<&str> = chain
-                .iter()
-                .chain([&dependency])
-                .map(|&type_id| self.name(type_id))
-                .collect();
-
-            return Err(boot_error(format!(
-                "`{}` depends on itself: {}",
-                self.name(dependency),
-                names.join(" → ")
-            )));
+        if let Some(cycle) = dependency_chain(&waiting, &dependency, &dependent) {
+            return Err(self.depends_on_itself(cycle));
         }
 
-        waiting.push((dependent, dependency));
+        waiting.push((dependent.clone(), dependency.clone()));
 
         Ok(Waiting {
             services: self.clone(),
@@ -545,31 +544,45 @@ impl Services {
         })
     }
 
+    /// The error for factories waiting for each other in a cycle, told from a service when one is in it.
+    fn depends_on_itself(&self, mut cycle: Vec<Product>) -> Error {
+        let first_service = cycle
+            .iter()
+            .position(|product| matches!(product, Product::Service(_)))
+            .unwrap_or(0);
+        cycle.rotate_left(first_service);
+
+        let names: Vec<String> = cycle
+            .iter()
+            .chain(cycle.first())
+            .map(|product| self.name(product))
+            .collect();
+
+        boot_error(format!(
+            "{} depends on itself: {}",
+            self.describe(&cycle[0]),
+            names.join(" → ")
+        ))
+    }
+
     fn construct(&self, slot: &Arc<Slot>) -> impl Future<Output = Result<Shared>> + Send + 'static {
         let Source::Factory(factory) = &slot.source else {
             unreachable!("instances are built when they're registered")
         };
         let factory = Arc::clone(factory);
+        let product = Product::Service(slot.type_id);
         let resolver = Resolver {
             config: Arc::clone(&self.0.config),
             services: Arc::downgrade(&self.0),
-            dependent: Some(slot.type_id),
+            dependent: Some(product.clone()),
         };
-        let (type_id, name, registered_by) = (slot.type_id, slot.name, slot.registered_by());
+        let (name, registered_by) = (slot.name, slot.registered_by());
         let slot = Arc::downgrade(slot);
         let app = self.0.app.clone();
 
         async move {
-            let app = app
-                .upgrade()
-                .ok_or_else(|| boot_error("The application was dropped before its services were built"))?;
-
-            // A panicking factory fails like an erring one, naming the service and where it panicked...
-            let build = async move { factory(resolver).await };
-            let built = Context::building(app, type_id)
-                .scope(AssertUnwindSafe(build).catch_unwind())
+            let built = run_factory(&app, product, async move { factory(resolver).await })
                 .await
-                .unwrap_or_else(|panic| Err(panic::into_error(&*panic)))
                 .map_err(|error| error.for_boot(format!("Building `{name}`, registered by {registered_by}, failed")));
 
             // A failure isn't kept, so the next resolution tries again...
@@ -584,18 +597,60 @@ impl Services {
         }
     }
 
-    fn missing(&self, name: &str, dependent: Option<TypeId>) -> Error {
+    fn missing(&self, name: &str, dependent: Option<&Product>) -> Error {
         let needed_by = match dependent {
-            Some(dependent) => format!(", which `{}` needs", self.name(dependent)),
+            Some(dependent) => format!(", which {} needs", self.describe(dependent)),
             None => String::new(),
         };
 
         unregistered(name, &needed_by)
     }
 
-    fn name(&self, type_id: TypeId) -> &'static str {
-        self.slot(type_id).map_or("unknown", |slot| slot.name)
+    fn name(&self, product: &Product) -> String {
+        match product {
+            Product::Service(type_id) => self.slot(*type_id).map_or("unknown", |slot| slot.name).to_owned(),
+            Product::Work(work) => work.to_string(),
+        }
     }
+
+    /// What a factory builds, as a sentence names it: a service's type in backticks, or the work.
+    fn describe(&self, product: &Product) -> String {
+        match product {
+            Product::Service(_) => format!("`{}`", self.name(product)),
+            Product::Work(work) => work.to_string(),
+        }
+    }
+}
+
+/// Run a factory in a context of its own, as `product`'s, so its waits are tracked and a
+/// panic fails like an error.
+async fn run_factory<T>(
+    app: &Weak<context::Shared>,
+    product: Product,
+    factory: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    let app = app
+        .upgrade()
+        .ok_or_else(|| boot_error("The application was dropped before its services were built"))?;
+
+    // A panicking factory fails like an erring one, naming where it panicked...
+    Context::building(app, product)
+        .scope(AssertUnwindSafe(factory).catch_unwind())
+        .await
+        .unwrap_or_else(|panic| Err(panic::into_error(&*panic)))
+}
+
+/// Note that the factory `context` runs for, if any, waits for `work`'s factory, so a cycle
+/// back to it fails rather than hangs. The wait lasts until the returned guard is dropped.
+pub(crate) fn wait_for_work(context: &Context, work: &str) -> Result<Option<Waiting>> {
+    let Some(dependent) = context.being_built() else {
+        return Ok(None);
+    };
+
+    context
+        .services()
+        .wait_for(dependent.clone(), Product::Work(work.into()))
+        .map(Some)
 }
 
 impl fmt::Debug for Services {
@@ -608,10 +663,10 @@ impl fmt::Debug for Services {
     }
 }
 
-/// A factory waiting for a service, until it's built or the wait is cancelled.
-struct Waiting {
+/// A factory waiting for another, until it's done or the wait is cancelled.
+pub(crate) struct Waiting {
     services: Services,
-    edge: (TypeId, TypeId),
+    edge: (Product, Product),
 }
 
 impl Drop for Waiting {
@@ -624,19 +679,19 @@ impl Drop for Waiting {
     }
 }
 
-/// The services from one to another through what each is waiting for,
+/// What factories build from one to another through what each is waiting for,
 /// both included, if there's such a chain.
-fn dependency_chain(waiting: &[(TypeId, TypeId)], from: TypeId, to: TypeId) -> Option<Vec<TypeId>> {
+fn dependency_chain(waiting: &[(Product, Product)], from: &Product, to: &Product) -> Option<Vec<Product>> {
     if from == to {
-        return Some(vec![from]);
+        return Some(vec![from.clone()]);
     }
 
     waiting
         .iter()
-        .filter(|(dependent, _)| *dependent == from)
-        .find_map(|&(_, dependency)| {
+        .filter(|(dependent, _)| dependent == from)
+        .find_map(|(_, dependency)| {
             let mut rest = dependency_chain(waiting, dependency, to)?;
-            rest.insert(0, from);
+            rest.insert(0, from.clone());
 
             Some(rest)
         })
@@ -648,8 +703,8 @@ pub struct Resolver {
     config: Arc<Config>,
     /// Held weakly, so a service that keeps its factory's resolver doesn't keep the services alive.
     services: Weak<Inner>,
-    /// The service whose factory this was given.
-    dependent: Option<TypeId>,
+    /// What the factory this was given builds.
+    dependent: Option<Product>,
 }
 
 impl Resolver {
@@ -672,7 +727,38 @@ impl Resolver {
             .upgrade()
             .ok_or_else(|| boot_error("The application was dropped before its services were built"))?;
 
-        Services(services).resolve_for(self.dependent).await
+        Services(services).resolve_for(self.dependent.as_ref()).await
+    }
+
+    /// Run framework work's factory, such as a cache driver's, as a service's factory runs: in
+    /// a context of its own, with a resolver whose waits are the work's, and a panic failing
+    /// like an error. `work` names it in errors, such as "the cache store `redis`".
+    pub(crate) fn build_work<T, F, Fut>(
+        &self,
+        work: &str,
+        factory: F,
+    ) -> impl Future<Output = Result<T>> + Send + 'static
+    where
+        F: FnOnce(Resolver) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<T>> + Send + 'static,
+        T: Send + 'static,
+    {
+        let product = Product::Work(work.into());
+        let resolver = Self {
+            dependent: Some(product.clone()),
+            ..self.clone()
+        };
+
+        async move {
+            let services = resolver
+                .services
+                .upgrade()
+                .ok_or_else(|| boot_error("The application was dropped before its services were built"))?;
+            let app = services.app.clone();
+            drop(services);
+
+            run_factory(&app, product, async move { factory(resolver).await }).await
+        }
     }
 
     /// A service that's already built, for code that can't wait for one to be built.
@@ -785,7 +871,7 @@ pub fn resolve<T: ?Sized + Send + Sync + 'static>() -> impl Future<Output = Resu
     let context = Context::expect("laravel::resolve()");
 
     async move {
-        if context.service_being_built().is_some() {
+        if context.being_built().is_some() {
             return Err(boot_error(
                 "`laravel::resolve()` can't be used while a service is built: factories resolve services \
                  from their `Resolver`",
@@ -888,11 +974,7 @@ pub(crate) async fn inject<T: ?Sized + Send + Sync + 'static>(services: &Service
 /// A service for code running in `context`, such as an event listener.
 pub(crate) async fn inject_in<T: ?Sized + Send + Sync + 'static>(context: &Context) -> Result<Inject<T>> {
     // Inside a factory, wait as the factory would, so a cycle back to its service fails rather than hangs...
-    context
-        .services()
-        .resolve_for(context.service_being_built())
-        .await
-        .map(Inject)
+    context.services().resolve_for(context.being_built()).await.map(Inject)
 }
 
 /// A service the framework registers as an instance, for helpers that can't wait for one

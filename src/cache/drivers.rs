@@ -54,8 +54,8 @@ impl Drivers {
     ///
     /// The factory receives the container resolver, with final configuration and asynchronous
     /// service resolution, and the definition of the store it creates. It runs on the store's
-    /// first cache operation, once: a failure fails that operation, and the next one calls the
-    /// factory again.
+    /// first cache operation, once, in a context of its own as a service's factory does: a
+    /// failure or panic fails that operation, and the next one calls the factory again.
     pub fn extend<S, F, Fut>(&mut self, name: &str, factory: F) -> &mut Self
     where
         S: Store,

@@ -1,48 +1,104 @@
 //! A store a driver's factory creates on its first operation.
 
+use std::future::Future;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use futures_util::future::BoxFuture;
-use tokio::sync::OnceCell;
+use futures_util::FutureExt;
+use futures_util::future::{BoxFuture, Shared};
 
 use super::drivers::{Factory, StoreDefinition};
 use super::store::ErasedStore;
-use crate::container::Resolver;
+use crate::container::{self, Resolver};
+use crate::context::Context;
 use crate::error::Result;
 
-/// Stands in for a driver's store until its first operation creates it. A failed creation
-/// isn't kept, so the next operation calls the factory again.
+/// Stands in for a driver's store until its first operation creates it. The factory runs as a
+/// service's does, in a context of its own; a failed creation isn't kept, so the next
+/// operation calls the factory again.
 pub(super) struct LazyStore {
     definition: StoreDefinition,
     factory: Factory,
     services: Resolver,
-    store: OnceCell<std::sync::Arc<dyn ErasedStore>>,
+    /// The store as the container's wait graph and errors name it.
+    work: Arc<str>,
+    state: Arc<Mutex<State>>,
 }
+
+enum State {
+    Idle,
+    /// Every operation awaits the same creation, kept here rather than owned by the first,
+    /// so an operation that stops waiting doesn't cancel it for the others.
+    Creating(Creation),
+    Created(Arc<dyn ErasedStore>),
+}
+
+type Creation = Shared<BoxFuture<'static, Result<Arc<dyn ErasedStore>>>>;
 
 impl LazyStore {
     pub(super) fn new(definition: StoreDefinition, factory: Factory, services: Resolver) -> Self {
         Self {
+            work: format!("the cache store `{}`", definition.name()).into(),
             definition,
             factory,
             services,
-            store: OnceCell::new(),
+            state: Arc::new(Mutex::new(State::Idle)),
         }
     }
 
     /// The driver's store, created first if it isn't yet.
-    async fn store(&self) -> Result<&dyn ErasedStore> {
-        let store = self
-            .store
-            .get_or_try_init(|| async {
-                (self.factory)(self.services.clone(), self.definition.clone())
-                    .await
-                    .map_err(|error| {
-                        error.for_boot(format!("Failed to create the cache store `{}`", self.definition.name()))
-                    })
-            })
-            .await?;
+    async fn store(&self) -> Result<Arc<dyn ErasedStore>> {
+        if let State::Created(store) = &*self.state() {
+            return Ok(Arc::clone(store));
+        }
 
-        Ok(store.as_ref())
+        // A factory using the store waits for its creation, so a creation needing that factory's service fails...
+        let _waiting = container::wait_for_work(&Context::expect("laravel::cache"), &self.work)?;
+        let creation = {
+            let mut state = self.state();
+
+            match &*state {
+                State::Created(store) => return Ok(Arc::clone(store)),
+                State::Creating(creation) => creation.clone(),
+                State::Idle => {
+                    let creation = self.create().boxed().shared();
+                    *state = State::Creating(creation.clone());
+
+                    creation
+                }
+            }
+        };
+
+        creation.await
+    }
+
+    fn create(&self) -> impl Future<Output = Result<Arc<dyn ErasedStore>>> + Send + 'static {
+        let (factory, definition) = (Arc::clone(&self.factory), self.definition.clone());
+        let name = definition.name().to_owned();
+        let create = self
+            .services
+            .build_work(&self.work, move |services| factory(services, definition));
+        let state = Arc::downgrade(&self.state);
+
+        async move {
+            let created = create
+                .await
+                .map_err(|error| error.for_boot(format!("Failed to create the cache store `{name}`")));
+
+            // A failure isn't kept, so the next operation calls the factory again...
+            if let Some(state) = state.upgrade() {
+                *state.lock().unwrap_or_else(PoisonError::into_inner) = match &created {
+                    Ok(store) => State::Created(Arc::clone(store)),
+                    Err(_) => State::Idle,
+                };
+            }
+
+            created
+        }
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
