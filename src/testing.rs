@@ -261,7 +261,7 @@ pub struct TestRequest {
     /// The cookies to send, by name, as the browser would: already encrypted, if they should be.
     cookies: Vec<(String, String)>,
     body: Bytes,
-    /// Files to upload: the field's name, the file's name and its contents.
+    /// Files to upload, by the field they're sent under.
     attachments: Vec<(String, Attachment)>,
     /// Values the request's session starts with.
     session: Option<Map<String, Value>>,
