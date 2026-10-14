@@ -19,6 +19,7 @@
     - [Configuration and the Environment](#differs-configuration)
     - [Database Connections](#differs-database)
     - [Cache](#differs-cache)
+    - [HTTP Client](#differs-http-client)
     - [Routing and URLs](#differs-routing)
     - [Requests and Input](#differs-requests)
     - [Responses and Errors](#differs-responses)
@@ -530,14 +531,14 @@ The [HTTP client](http-client.md) keeps Laravel Classic's request methods, retri
 | --- | --- |
 | A returned string is `text/html` | It's `text/plain`; return `Html` for markup |
 | Time and body size are limited by `php.ini`, as `post_max_size` and `upload_max_filesize` | Every route has a 30 second timeout (`503`). A body over its `LimitBody`, 2 MB, or a multipart form over its `LimitUploads`, 16 MB, is a `413`. Each is configurable per route |
-| HTTP exceptions are never reported, even `abort(500)`; other exceptions always are | Server statuses are reported and others, such as client statuses, aren't, whatever the error's type |
+| HTTP exceptions, even `abort(500)`, and expected types such as validation and authorization failures are never reported; other exceptions are | Server statuses are reported and others, such as client statuses, aren't, whatever the error's type |
 | `Context` values are a log record's `extra` | They're a JSON line's `context`, and follow the message's fields in text |
-| `Context` has stacks, counters, `remember` and `scope`, and travels with queued jobs | It has `add`, `get`, `has`, `forget`, `all` and hidden twins, for the request or scope; there are no queues yet |
+| `Context` has stacks, counters, `remember` and `scope`, and travels with queued jobs | It has `add`, `get`, `has`, `forget` and `all`, and hidden twins of `add`, `get` and `forget`, for the request or scope; there are no queues yet |
 | An error page's message is the status's ("Not Found"), and `abort(404)` JSON has an empty message | A client error's message is shown on its page, and is "Not Found" in JSON; a server error's is hidden, in JSON too |
-| A `419` reads "Page Expired" | It reads "CSRF token mismatch." |
+| A `419` page reads "Page Expired" | It reads "CSRF token mismatch.", as the JSON does in both |
 | `response()->file()` of a missing file is a `500` | It's a `404` |
 | An event stream stops when an event fails | The failing event is reported and skipped, and the stream carries on |
-| `/up` is a route, through global middleware, with a `500` and `{"status": "down"}` JSON when down | It's answered before any middleware, with a `503` page when the application can't boot |
+| `/up` is a route, through global middleware, answering `500` when a `DiagnosingHealth` listener fails | It's answered before any middleware, with a `503` page when the application can't boot |
 
 <a name="differs-sessions"></a>
 ### Sessions, Cookies and CSRF
@@ -545,7 +546,7 @@ The [HTTP client](http-client.md) keeps Laravel Classic's request methods, retri
 | PHP Laravel | Laravel Omega |
 | --- | --- |
 | Cookies can be queued independently of the returned response | Attach cookies to the response with `with_cookie` or `without_cookie`; a discarded response sends none. Outside `web`, cookies are unencrypted |
-| CSRF protection is off in tests | It's on: the test client sends requests as the same site, so they pass |
+| CSRF protection is off in tests | It's on: the test client sends requests as the same origin, so they pass |
 | `invalidate()` leaves the session without a CSRF token until `regenerateToken()` | It generates a new one |
 | The `cookie` driver keeps the session ID in the session cookie and the data in a second cookie, named by the ID | The session cookie holds both, so cookie sessions can't be shared with a PHP Laravel application; other drivers' session cookies can |
 | The `sessions` table's `payload` is base64 and its `last_activity` an `INTEGER` | The `payload` is the JSON as it is, and `last_activity` is a `BIGINT`, so it lasts past 2038. Payloads are JSON rather than PHP's `serialize`, so a table can't be shared with a PHP Laravel application. `user_id` stays `NULL` until there's authentication |
@@ -615,7 +616,7 @@ The [HTTP client](http-client.md) keeps Laravel Classic's request methods, retri
 | --- | --- |
 | `@vite` URLs are absolute, honor `ASSET_URL`, and support nonces, integrity and prefetching | They're relative to your site's root, without those |
 | `@vite` preloads the entry and its CSS | It preloads imports only |
-| A missing manifest or entry is an exception | It's logged, and leaves a comment in the page |
+| A missing manifest or entry is an exception | It's logged; a missing manifest leaves a comment in the page, and a missing entry is left out |
 | `@inertiaHead` prints nothing without SSR | `inertia_head` prints the application's name as the `<title>` |
 | `HandleInertiaRequests` has `shareOnce`, `withoutSsr` and hooks such as `onVersionChange` | Not yet; and `errors` is shared without calling a parent `share` |
 
