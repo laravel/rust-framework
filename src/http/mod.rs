@@ -35,3 +35,48 @@ pub use self::status::IntoStatusCode;
 pub use self::streamed::{ClientGone, JsonStream, Sender, Streamed};
 pub use self::upload::UploadedFile;
 pub use crate::view::Html;
+/// Turn an async function into middleware.
+///
+/// The function takes the request and the rest of the stack as its last two arguments,
+/// `request: Request, next: Next`, and returns a `Response`, or a `laravel::Result<Response>`
+/// when it can fail, as [`Middleware::handle`] does. Any arguments before them are extracted from the request as a
+/// handler's are, such as [`Inject<T>`](crate::container::Inject) services,
+/// [`Section<T>`](crate::config::Section) config sections, route
+/// [`Params<T>`](crate::routing::Params) or your own extractors. One that can't be
+/// extracted responds with its rejection, without running the function.
+///
+/// The attribute turns the function into a unit struct of the same name, so the
+/// middleware is attached, removed and listed like any other:
+///
+/// ```
+/// use laravel::container::Inject;
+/// use laravel::http::{Next, Request, Response, middleware};
+/// use laravel::routing::Router;
+///
+/// pub struct Maintenance;
+/// impl Maintenance { fn is_down(&self) -> bool { false } }
+///
+/// /// Respond with a `503` while the application is down for maintenance.
+/// #[middleware]
+/// pub async fn check_maintenance(maintenance: Inject<Maintenance>, request: Request, next: Next) -> laravel::Result<Response> {
+///     laravel::abort_if(maintenance.is_down(), 503)?;
+///
+///     Ok(next.run(request).await)
+/// }
+///
+/// fn routes(route: &mut Router) {
+///     route.get("/", || async { "Hello" }).middleware(check_maintenance);
+///     route.get("/up", || async { "Up" }).without_middleware::<check_maintenance>();
+/// }
+/// ```
+///
+/// Middleware that takes parameters, such as a role to require, is a struct
+/// implementing [`Middleware`] instead, with the parameters as its fields.
+///
+/// ```compile_fail
+/// #[laravel::http::middleware]
+/// async fn invalid(request: laravel::http::Request) -> laravel::Result<laravel::http::Response> {
+///     unimplemented!()
+/// }
+/// ```
+pub use laravel_omega_macros::middleware;

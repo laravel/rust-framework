@@ -9,6 +9,7 @@ mod database_enum;
 mod from_row;
 mod json;
 mod listener;
+mod middleware;
 mod query;
 mod section;
 mod service;
@@ -103,6 +104,19 @@ pub fn singleton(args: TokenStream, input: TokenStream) -> TokenStream {
 #[proc_macro_derive(Service, attributes(service))]
 pub fn service(input: TokenStream) -> TokenStream {
     service::expand_derive(parse_macro_input!(input as syn::DeriveInput))
+        .unwrap_or_else(|error| error.to_compile_error())
+        .into()
+}
+
+/// Turn an async function into middleware: a unit struct named after the function.
+#[proc_macro_attribute]
+pub fn middleware(args: TokenStream, input: TokenStream) -> TokenStream {
+    if !args.is_empty() {
+        return syn::Error::new(proc_macro2::Span::call_site(), "`middleware` takes no arguments")
+            .to_compile_error()
+            .into();
+    }
+    middleware::expand(parse_macro_input!(input as syn::ItemFn))
         .unwrap_or_else(|error| error.to_compile_error())
         .into()
 }

@@ -396,16 +396,15 @@ input.remove("internal");
 To change input whenever it's read, without reading the body just to do it, use `transform_input`, much like PHP Laravel's `TransformsRequest`. The transform runs on any input read so far, and again on the body once it's read. Transforms run in the order middleware added them:
 
 ```rust
-impl Middleware for LowercaseEmails {
-    async fn handle(&self, mut request: Request, next: Next) -> laravel::Result<Response> {
-        request.transform_input(|input| {
-            if let Some(Value::String(email)) = input.get_mut("email") {
-                *email = email.to_lowercase();
-            }
-        });
+#[middleware]
+pub async fn lowercase_emails(mut request: Request, next: Next) -> Response {
+    request.transform_input(|input| {
+        if let Some(Value::String(email)) = input.get_mut("email") {
+            *email = email.to_lowercase();
+        }
+    });
 
-        Ok(next.run(request).await)
-    }
+    next.run(request).await
 }
 ```
 

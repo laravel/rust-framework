@@ -2,7 +2,9 @@
 
 - [Introduction](#introduction)
 - [Defining Middleware](#defining-middleware)
+    - [Middleware Arguments](#middleware-arguments)
     - [Middleware and Responses](#middleware-and-responses)
+    - [Middleware Are Types](#middleware-are-types)
 - [Registering Middleware](#registering-middleware)
     - [Global Middleware](#global-middleware)
     - [Assigning Middleware to Routes](#assigning-middleware-to-routes)
@@ -28,28 +30,45 @@ Middleware provide a convenient way to inspect and filter the HTTP requests ente
 <a name="defining-middleware"></a>
 ## Defining Middleware
 
-A middleware is a type that implements the `Middleware` trait. Its `handle` method will look familiar if you've written one in PHP Laravel:
+A middleware is an async function marked with `#[middleware]`. It receives the request and `next`, the rest of the application, and returns the response. It will look familiar if you've written one in PHP Laravel:
 
 ```rust
-use laravel::http::{Middleware, Next, Request, Response};
+use laravel::http::{Next, Request, Response, middleware};
 
-pub struct EnsureTokenIsValid;
-
-impl Middleware for EnsureTokenIsValid {
-    async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
-        if request.header("x-api-token") != Some("my-secret-token") {
-            laravel::abort!(403);
-        }
-
-        Ok(next.run(request).await)
+#[middleware]
+pub async fn ensure_token_is_valid(request: Request, next: Next) -> laravel::Result<Response> {
+    if request.header("x-api-token") != Some("my-secret-token") {
+        laravel::abort!(403);
     }
+
+    Ok(next.run(request).await)
 }
 ```
 
 If the token doesn't match, the middleware aborts with a [rendered](errors.md) `403`. Otherwise, `next.run(request)` passes the request deeper into the application. It's best to picture middleware as layers a request passes through on its way to your handler, each able to examine it or reject it entirely.
 
+A middleware that never fails may return the `Response` itself, rather than a `laravel::Result`.
+
 > [!NOTE]
 > This example only reads a header. To inspect body input in middleware, [load it first](requests.md#input-in-middleware).
+
+<a name="middleware-arguments"></a>
+### Middleware Arguments
+
+Like a handler, a middleware asks for what it needs through its arguments. Any before `request` and `next` are extracted from the request, so a middleware may take [services](container.md), [config sections](configuration.md#your-own-config-sections), [route parameters](routing.md#route-parameters) or extractors of your own:
+
+```rust
+use laravel::container::Inject;
+
+#[middleware]
+pub async fn check_maintenance(maintenance: Inject<Maintenance>, request: Request, next: Next) -> laravel::Result<Response> {
+    laravel::abort_if(maintenance.is_down(), 503)?;
+
+    Ok(next.run(request).await)
+}
+```
+
+If an argument can't be extracted, such as a service that isn't registered, the request is answered with that error, and the middleware doesn't run. Global middleware run before routing, so route parameters are only there for route middleware.
 
 <a name="middleware-and-responses"></a>
 ### Middleware and Responses
@@ -60,18 +79,35 @@ Of course, a middleware can do its work after the request is handled, too. This 
 use std::time::Instant;
 use laravel::http::HeaderValue;
 
-pub struct AddServerTiming;
+#[middleware]
+pub async fn add_server_timing(request: Request, next: Next) -> laravel::Result<Response> {
+    let started = Instant::now();
 
-impl Middleware for AddServerTiming {
+    let mut response = next.run(request).await;
+
+    let timing = format!("app;dur={}", started.elapsed().as_millis());
+    response.headers_mut().insert("server-timing", HeaderValue::try_from(timing)?);
+
+    Ok(response)
+}
+```
+
+<a name="middleware-are-types"></a>
+### Middleware Are Types
+
+`#[middleware]` turns the function into a type of the same name, so `ensure_token_is_valid` is both what you attach and how you refer to it elsewhere, such as when [excluding it](#excluding-middleware) from a route with `without_middleware::<ensure_token_is_valid>()`. `route:list -v` lists it by its path.
+
+A middleware may also be a struct that implements the `Middleware` trait, whose `handle` method works the same way. That's how middleware take [parameters](#middleware-parameters):
+
+```rust
+use laravel::http::Middleware;
+
+pub struct EnsureTokenIsValid;
+
+impl Middleware for EnsureTokenIsValid {
     async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
-        let started = Instant::now();
-
-        let mut response = next.run(request).await;
-
-        let timing = format!("app;dur={}", started.elapsed().as_millis());
-        response.headers_mut().insert("server-timing", HeaderValue::try_from(timing)?);
-
-        Ok(response)
+        // ...
+        Ok(next.run(request).await)
     }
 }
 ```
@@ -87,7 +123,7 @@ If you want a middleware to run during every HTTP request to your application, a
 ```rust
 Application::configure()
     .with_middleware(|middleware, _| {
-        middleware.append(EnsureTokenIsValid);
+        middleware.append(ensure_token_is_valid);
     })
 ```
 
@@ -148,7 +184,7 @@ Laravel Omega also has two groups of its own, `web` and `api`, which run for the
     });
 
     middleware.api(|api| {
-        api.prepend(EnsureTokenIsValid);
+        api.prepend(ensure_token_is_valid);
     });
 })
 ```
@@ -176,7 +212,7 @@ Since global middleware run before routing, they can change what gets routed, su
 <a name="middleware-parameters"></a>
 ## Middleware Parameters
 
-In PHP Laravel, middleware receive parameters as strings, such as `throttle:60,1`. In Laravel Omega, a middleware is a value, so its parameters are simply fields, checked by the compiler:
+In PHP Laravel, middleware receive parameters as strings, such as `throttle:60,1`. In Laravel Omega, a middleware that takes parameters is a struct implementing `Middleware`, so its parameters are simply fields, checked by the compiler:
 
 ```rust
 pub struct EnsureUserHasRole {

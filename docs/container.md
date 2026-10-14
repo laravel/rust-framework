@@ -428,7 +428,7 @@ pub async fn current_plan() -> laravel::Result<Option<Plan>> {
 }
 ```
 
-It gives you an `Inject<T>`, just like a handler's argument, which you may keep for as long as you need it. In middleware, that can span the whole request:
+It gives you an `Inject<T>`, just like a handler's argument, which you may keep for as long as you need it. A [middleware function](middleware.md#middleware-arguments) can simply take the service as an argument, while a middleware struct can resolve it for the whole request:
 
 ```rust
 impl Middleware for SignResponses {

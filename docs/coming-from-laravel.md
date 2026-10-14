@@ -195,18 +195,15 @@ class EnsureUserIsAdmin
 ```
 
 ```rust
-pub struct EnsureUserIsAdmin;
+#[middleware]
+pub async fn ensure_user_is_admin(request: Request, next: Next) -> laravel::Result<Response> {
+    laravel::abort_unless(current_user(&request).is_admin(), 403)?;
 
-impl Middleware for EnsureUserIsAdmin {
-    async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
-        laravel::abort_unless(current_user(&request).is_admin(), 403)?;
-
-        Ok(next.run(request).await)
-    }
+    Ok(next.run(request).await)
 }
 ```
 
-The same shape, with `next.run(request)` for `$next($request)`. See [Middleware](middleware.md).
+The same shape, as a function, with `next.run(request)` for `$next($request)`. Middleware with parameters are structs implementing `Middleware`, with the parameters as fields. See [Middleware](middleware.md).
 
 <a name="your-applications-services"></a>
 ### Your Application's Services

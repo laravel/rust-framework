@@ -55,12 +55,49 @@ use crate::session::StartSession;
 /// ```
 ///
 /// Middleware are attached by value, so parameters are fields and the
-/// compiler checks them: `.middleware(Throttle::per_minute(60))`. Any tower
-/// layer can be used as middleware too, with [`layer`].
+/// compiler checks them: `.middleware(Throttle::per_minute(60))`. Middleware
+/// without parameters is usually simpler as an async function marked with
+/// [`#[middleware]`](crate::http::middleware). Any tower layer can be used as
+/// middleware too, with [`layer`].
 pub trait Middleware: Send + Sync + 'static {
     /// Handle the request, usually by passing it to `next`. Errors are
     /// rendered by the exception handler.
     fn handle(&self, request: Request, next: Next) -> impl Future<Output = Result<Response>> + Send;
+}
+
+/// Extract one of a middleware function's leading arguments from the request, as a handler's
+/// arguments are. A rejection becomes the response, without running the rest.
+#[doc(hidden)]
+pub async fn __extract<T>(request: &mut Request) -> std::result::Result<T, Box<Response>>
+where
+    T: axum::extract::FromRequestParts<()>,
+{
+    T::from_request_parts(request.parts_mut(), &())
+        .await
+        .map_err(|rejection| Box::new(Response::from_http(rejection.into_response())))
+}
+
+/// What a middleware function may return: a `Response`, or a `laravel::Result<Response>`.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` isn't a middleware function's result",
+    label = "return `Response` or `laravel::Result<Response>`",
+    note = "pass the request on with `next.run(request).await`, which returns the `Response`"
+)]
+pub trait __MiddlewareResult {
+    fn into_result(self) -> Result<Response>;
+}
+
+impl __MiddlewareResult for Response {
+    fn into_result(self) -> Result<Response> {
+        Ok(self)
+    }
+}
+
+impl __MiddlewareResult for Result<Response> {
+    fn into_result(self) -> Result<Response> {
+        self
+    }
 }
 
 /// The rest of the middleware stack, and the handler.

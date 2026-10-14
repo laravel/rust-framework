@@ -146,6 +146,11 @@ impl Request {
     }
 
     /// The body, for a reader that puts it back with [`Request::set_body`].
+    /// The request's head, for extractors that read it, such as a middleware function's arguments.
+    pub(crate) const fn parts_mut(&mut self) -> &mut Parts {
+        &mut self.parts
+    }
+
     pub(crate) fn take_body(&mut self) -> Body {
         std::mem::take(self.body.get_mut())
     }

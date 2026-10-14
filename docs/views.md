@@ -118,12 +118,11 @@ Application::configure()
 For data that depends on the request, such as the signed-in user, call `laravel::view::share` from a [middleware](middleware.md). It's shared with that request's views only:
 
 ```rust
-impl Middleware for ShareUser {
-    async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
-        laravel::view::share("user", current_user(&request).await?);
+#[middleware]
+pub async fn share_user(request: Request, next: Next) -> laravel::Result<Response> {
+    laravel::view::share("user", current_user(&request).await?);
 
-        Ok(next.run(request).await)
-    }
+    Ok(next.run(request).await)
 }
 ```
 

@@ -171,19 +171,15 @@ pub async fn show(id: RequestId) -> String {
 Your application knows things about a request that Laravel Omega doesn't, such as which tenant the user belongs to. Like PHP Laravel's `Context` facade, `laravel::context::add` attaches a value to every message written afterwards while handling the request, including any reported failure. A middleware is a good place for it:
 
 ```rust
-use laravel::http::{Middleware, Next, Response};
-use laravel::Request;
+use laravel::http::{Next, Request, Response, middleware};
 
-pub struct IdentifyTenant;
+#[middleware]
+pub async fn identify_tenant(request: Request, next: Next) -> Response {
+    // `acme.example.com` is the `acme` tenant.
+    let tenant = request.host().split('.').next().unwrap_or_default();
+    laravel::context::add("tenant", tenant);
 
-impl Middleware for IdentifyTenant {
-    async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
-        // `acme.example.com` is the `acme` tenant.
-        let tenant = request.host().split('.').next().unwrap_or_default();
-        laravel::context::add("tenant", tenant);
-
-        Ok(next.run(request).await)
-    }
+    next.run(request).await
 }
 ```
 
