@@ -8,7 +8,7 @@ use jiff::{Timestamp, Zoned};
 
 use crate::context::Context;
 
-/// The current time in UTC
+/// The current time in UTC.
 ///
 /// The system's time, unless a test has [traveled](crate::Application::travel) to another.
 ///
