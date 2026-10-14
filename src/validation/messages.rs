@@ -40,38 +40,45 @@ impl Message {
         let index = path.split('.').find_map(|part| part.parse::<usize>().ok());
         let mut parameters = self.parameters.clone();
         parameters.push(("attribute", attribute.clone()));
-        parameters.push(("Attribute", {
-            let mut chars = attribute.chars();
-            chars.next().map_or_else(String::new, |first| {
-                first.to_uppercase().collect::<String>() + chars.as_str()
-            })
-        }));
+        parameters.push(("Attribute", capitalize(&attribute)));
         parameters.push(("ATTRIBUTE", attribute.to_uppercase()));
         if let Some(index) = index {
             parameters.push(("index", index.to_string()));
             parameters.push(("position", (index as u128 + 1).to_string()));
         }
-        // Scan once so labels and submitted values remain literal, even when they resemble placeholders...
-        let mut output = String::with_capacity(template.len());
-        let mut rest = template;
-        while let Some(start) = rest.find(':') {
-            output.push_str(&rest[..start]);
-            rest = &rest[start + 1..];
-            let end = rest
-                .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                .unwrap_or(rest.len());
-            let name = &rest[..end];
-            if let Some((_, value)) = parameters.iter().find(|(key, _)| *key == name) {
-                output.push_str(value);
-            } else {
-                output.push(':');
-                output.push_str(name);
-            }
-            rest = &rest[end..];
-        }
-        output.push_str(rest);
-        output
+
+        replace_placeholders(template, &parameters)
     }
+}
+
+// Scan once so labels and submitted values remain literal, even when they resemble placeholders...
+fn replace_placeholders(template: &str, parameters: &[(&str, String)]) -> String {
+    let mut output = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(start) = rest.find(':') {
+        output.push_str(&rest[..start]);
+        rest = &rest[start + 1..];
+        let end = rest
+            .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .unwrap_or(rest.len());
+        let name = &rest[..end];
+        if let Some((_, value)) = parameters.iter().find(|(key, _)| *key == name) {
+            output.push_str(value);
+        } else {
+            output.push(':');
+            output.push_str(name);
+        }
+        rest = &rest[end..];
+    }
+    output.push_str(rest);
+    output
+}
+
+fn capitalize(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().collect::<String>() + chars.as_str()
+    })
 }
 
 fn default(rule: &str) -> &'static str {
