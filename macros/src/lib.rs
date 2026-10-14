@@ -10,6 +10,7 @@ mod from_row;
 mod json;
 mod listener;
 mod middleware;
+mod once;
 mod query;
 mod section;
 mod service;
@@ -126,6 +127,19 @@ pub fn middleware(args: TokenStream, input: TokenStream) -> TokenStream {
             .into();
     }
     middleware::expand(parse_macro_input!(input as syn::ItemFn))
+        .unwrap_or_else(|error| error.to_compile_error())
+        .into()
+}
+
+/// Remember an async function's result for the rest of the context, keyed by its arguments.
+#[proc_macro_attribute]
+pub fn once(args: TokenStream, input: TokenStream) -> TokenStream {
+    if !args.is_empty() {
+        return syn::Error::new(proc_macro2::Span::call_site(), "`once` takes no arguments")
+            .to_compile_error()
+            .into();
+    }
+    once::expand(parse_macro_input!(input as syn::ItemFn))
         .unwrap_or_else(|error| error.to_compile_error())
         .into()
 }

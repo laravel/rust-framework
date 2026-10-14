@@ -372,7 +372,7 @@ See [HTTP Tests](testing.md).
 | `$request->cookie(...)`, `$response->withCookie(...)`, `$response->withoutCookie(...)` | `request.cookie(..)`, `response.with_cookie(..)`, `response.without_cookie(..)` |
 | `cookie('remember', '1', 60 * 24 * 30)`, `Cookie::forever(...)` | `Cookie::new("remember", "1").max_age(30.days())`, `.forever()` |
 | `Crypt::encryptString(...)` | `laravel::crypt::encrypt_string(..)` |
-| `once(fn () => ...)` | `laravel::once(\|\| async { .. }).await` |
+| `once(fn () => ...)` | A [`#[laravel::once]`](context.md#memoizing-with-once) function, or `laravel::once(\|\| async { .. }).await` |
 | `Inertia::render('Page', [...])`, `inertia('Page', [...])` | `inertia::render("Page", props! { .. })` |
 | `HandleInertiaRequests::share()` | `inertia::Middleware::share` |
 | `view('users.index', [...])` and Blade | `view("users.index", data! { .. })`, with Jinja templates: see [Coming From Blade](templates.md#coming-from-blade) |
@@ -689,7 +689,7 @@ The [scheduler](scheduling.md) keeps the one-minute `schedule:run` cron entry, r
 | The container autowires classes, resolves interfaces, and has `bind`, `scoped`, `extend` and tags | Services are registered instances and singletons, found by type and built on first resolution. Structs are built from their fields only when they [derive `Service`](container.md#services-built-from-their-fields), and trait contracts are registered explicitly. A factory that throws is called again on the next resolution, as in PHP Laravel |
 | `app()` and `resolve()` are synchronous, and throw when a service can't be built | `laravel::resolve::<T>()` is awaited, since it may build the service, and returns a `laravel::Result` |
 | Singleton services can be configured by changing their fields during boot | Services are shared as `Arc<T>` from construction onward, and boot hooks get a read-only container. Configure services in their factories, and keep per-user or per-tenant request state out of them |
-| `once` is keyed by its call site and captured variables, per object | By call site, per request, and a closure can't capture: use `once_for` with a key. An error result is kept too |
+| `once` is keyed by its call site and captured variables, per object | By call site, per request. A `#[laravel::once]` function is keyed by its arguments, and a `once` closure can't capture: use `once_for` with a key. An error result is kept too |
 | `assertSee` escapes its text, and `assertViewHas` sees shared data | `assert_see` matches the raw text, and `assert_view_has` sees the view's own data |
 | `assertJson` compares values loosely, so `'1'` matches `1` | [`assert_json`](testing.md#testing-json-apis) matches keys and lists the same way, but compares values exactly, as `assert_exact_json` and `assert_similar_json` do, so a string never matches a number |
 | `withCookie` encrypts the cookie, so a route that doesn't decrypt cookies reads the encrypted value, and `getCookie` decrypts a response's cookie | [`cookie`](testing.md#cookies-and-sessions) sends the plain value, which every route reads as given, and the response's `cookie` and `cookies` both decrypt |

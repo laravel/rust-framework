@@ -135,6 +135,46 @@ pub use crate::view::view;
 /// use the same version as Laravel Omega without depending on it. See
 /// [`now`].
 pub use jiff as time;
+/// Remember an async function's result for the rest of the [context](crate::context::Context),
+/// keyed by its arguments. A request is one context, and so are a command and each
+/// [`Application::scope`](crate::Application::scope).
+///
+/// The attribute is [`once`](fn@crate::once) and [`once_for`] for a whole function. Later calls with equal
+/// arguments get a clone of the first call's result, and calls running at the same time share
+/// one computation. A result that's an error is remembered too.
+///
+/// ```no_run
+/// # #[derive(Clone)] pub struct Team;
+/// # #[derive(Clone)] pub struct User;
+/// # pub struct Teams;
+/// # impl Teams { async fn current(&self) -> Option<Team> { None } }
+/// # pub struct Users;
+/// # impl Users { async fn find(&self, id: u64) -> Option<User> { None } }
+/// /// The signed-in user's team, looked up at most once per request.
+/// #[laravel::once]
+/// pub async fn current_team() -> laravel::Result<Option<Team>> {
+///     Ok(laravel::resolve::<Teams>().await?.current().await)
+/// }
+///
+/// /// A user by ID, looked up at most once per request for each ID.
+/// #[laravel::once]
+/// pub async fn find_user(id: u64) -> laravel::Result<Option<User>> {
+///     Ok(laravel::resolve::<Users>().await?.find(id).await)
+/// }
+/// ```
+///
+/// The function's arguments are its key, so they must be owned values that implement
+/// [`Hash`](std::hash::Hash), such as a `u64` or a `String`, and its result must be `Clone`.
+/// Return an `Arc` to avoid cloning large values. Generic functions and methods taking `self`
+/// aren't supported.
+///
+/// ```compile_fail
+/// #[laravel::once]
+/// async fn slug(title: &str) -> String {
+///     title.to_lowercase()
+/// }
+/// ```
+pub use laravel_omega_macros::once;
 
 /// The framework version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -4,6 +4,7 @@
 - [What the Context Holds](#what-the-context-holds)
 - [Memoizing With Once](#memoizing-with-once)
     - [Keyed Values](#keyed-values)
+    - [Once Closures](#once-closures)
 - [Adding Values](#adding-values)
 - [Working Outside a Request](#working-outside-a-request)
 - [Spawned Tasks](#spawned-tasks)
@@ -44,20 +45,35 @@ Different helpers need different things from the context. Most only need the app
 <a name="memoizing-with-once"></a>
 ## Memoizing With Once
 
-The `once` function computes a value once per context, and later calls from the same place in your code get a copy of the first result. It's handy for values you need in several places while handling a request, such as the current team:
+Mark an async function with `#[laravel::once]`, and its result is computed once per context: later calls get a copy of the first result. It's handy for values you need in several places while handling a request, such as the current team:
 
 ```rust
+#[laravel::once]
 pub async fn current_team() -> laravel::Result<Option<Team>> {
-    laravel::once(|| async { Ok(laravel::resolve::<Teams>().await?.current().await) }).await
+    Ok(laravel::resolve::<Teams>().await?.current().await)
 }
 ```
 
-Call `current_team()` from a middleware, a handler and three Inertia props, and the team is looked up just once, even when those calls run at the same time. The next request starts fresh. Since every caller gets a clone of the value, return an `Arc` if it's large.
+Call `current_team()` from a middleware, a handler and three Inertia props, and the team is looked up just once, even when those calls run at the same time. The next request starts fresh. Since every caller gets a clone of the value, return an `Arc` if it's large. An error is remembered like any other result.
 
 <a name="keyed-values"></a>
 ### Keyed Values
 
-When the value depends on an argument, use `once_for`, passing the argument as the key:
+When the value depends on arguments, they're its key. Each different argument gets its own value, computed once:
+
+```rust
+#[laravel::once]
+pub async fn find_user(id: u64) -> laravel::Result<Option<User>> {
+    Ok(laravel::resolve::<Users>().await?.find(id).await)
+}
+```
+
+Arguments must be owned values that can be hashed, such as a `u64` or a `String` rather than a `&str`, and the function can't be generic or take `self`.
+
+<a name="once-closures"></a>
+### Once Closures
+
+For a value computed in the middle of a function, use the `once` and `once_for` functions, which take a closure and, for `once_for`, its key:
 
 ```rust
 pub async fn find_user(id: u64) -> laravel::Result<Option<User>> {
