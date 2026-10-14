@@ -154,30 +154,24 @@ impl<'a> Field<'a> {
     /// References inside a list item stay within that item; dots address nested fields.
     /// Declared fields also resolve their serde aliases, with the primary name winning.
     pub fn get(&self, name: &str) -> Option<&'a Value> {
-        let (head, tail) = name
-            .split_once('.')
-            .map_or((name, None), |(head, tail)| (head, Some(tail)));
         if let Some(definition) = self.rules.0.get(name) {
-            return std::iter::once(name)
-                .chain(definition.aliases.iter().map(String::as_str))
-                .find_map(|name| crate::http::input::get(self.input, &self.qualify(name)));
+            return definition.names(name).find_map(|name| self.lookup(name));
         }
-        if let Some(definition) = self.rules.0.get(head) {
-            let selected = std::iter::once(head)
-                .chain(definition.aliases.iter().map(String::as_str))
-                .find(|name| crate::http::input::get(self.input, &self.qualify(name)).is_some())?;
-            let name = tail.map_or_else(|| selected.to_owned(), |tail| format!("{selected}.{tail}"));
-            return crate::http::input::get(self.input, &self.qualify(&name));
+        if let Some((head, tail)) = name.split_once('.')
+            && let Some(definition) = self.rules.0.get(head)
+        {
+            let selected = definition.names(head).find(|name| self.lookup(name).is_some())?;
+            return self.lookup(&format!("{selected}.{tail}"));
         }
+        self.lookup(name)
+    }
+
+    fn lookup(&self, name: &str) -> Option<&'a Value> {
         crate::http::input::get(self.input, &self.qualify(name))
     }
 
     fn qualify(&self, name: &str) -> String {
-        if self.scope.is_empty() {
-            name.to_owned()
-        } else {
-            format!("{}.{}", self.scope, name)
-        }
+        child_path(self.scope, name)
     }
 }
 
@@ -241,6 +235,13 @@ struct Definition {
     nullable_items: bool,
     presentation: Presentation,
     item_presentation: Presentation,
+}
+
+impl Definition {
+    // The declared name wins over its serde aliases...
+    fn names<'a>(&'a self, declared: &'a str) -> impl Iterator<Item = &'a str> {
+        std::iter::once(declared).chain(self.aliases.iter().map(String::as_str))
+    }
 }
 
 /// Rules by input field, using dotted paths for nested fields and array items.
@@ -388,8 +389,8 @@ impl Rules {
 
     // Resolve presentation lazily, including submitted aliases and sparse list keys...
     fn label_for(&self, path: &str) -> Option<String> {
-        for (name, definition) in &self.0 {
-            for name in std::iter::once(name).chain(definition.aliases.iter()) {
+        for (declared_name, definition) in &self.0 {
+            for name in definition.names(declared_name) {
                 if path == name {
                     return definition.presentation.label.clone();
                 }
@@ -551,22 +552,15 @@ impl Rules {
         validation: &mut Validation,
     ) -> crate::Result<()> {
         for (declared_name, definition) in &self.0 {
-            let (name, value) = std::iter::once(declared_name)
-                .chain(definition.aliases.iter())
+            let (name, value) = definition
+                .names(declared_name)
                 .find_map(|name| crate::http::input::get(object, name).map(|value| (name, Some(value))))
                 .unwrap_or((declared_name, None));
-            let path = if prefix.is_empty() {
-                name.clone()
-            } else {
-                format!("{prefix}.{name}")
-            };
+            let path = child_path(prefix, name);
             if name != declared_name {
-                let declared_path = if prefix.is_empty() {
-                    declared_name.clone()
-                } else {
-                    format!("{prefix}.{declared_name}")
-                };
-                validation.submitted_paths.insert(declared_path, path.clone());
+                validation
+                    .submitted_paths
+                    .insert(child_path(prefix, declared_name), path.clone());
             }
             validation.remember_presentation(&path, &definition.presentation);
 
@@ -659,6 +653,14 @@ impl Rules {
             }
         }
         Ok(())
+    }
+}
+
+fn child_path(prefix: &str, name: &str) -> String {
+    if prefix.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{prefix}.{name}")
     }
 }
 
