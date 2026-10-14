@@ -154,6 +154,14 @@ impl Request {
         self.body = SyncWrapper::new(body);
     }
 
+    /// The most bytes the body may have: the closest
+    /// [`LimitBody`](crate::http::middleware::LimitBody), or
+    /// [`LimitUploads`](crate::http::middleware::LimitUploads) for a
+    /// multipart form, set so far, or the default.
+    pub(crate) fn max_body(&self) -> Option<usize> {
+        crate::http::middleware::limits::max_body(&self.parts.extensions, &self.parts.headers)
+    }
+
     /// Read the body and merge its JSON or form input with the query input.
     ///
     /// # Errors
@@ -389,6 +397,23 @@ impl Request {
     /// `request.is("admin/*")`.
     pub fn is(&self, pattern: &str) -> bool {
         wildcard_match(pattern.trim_matches('/'), self.path().trim_matches('/'))
+    }
+
+    /// Whether the request's URL is [signed](crate::url::signed_route) by the
+    /// application, and hasn't expired.
+    pub fn has_valid_signature(&self) -> bool {
+        self.validate_signature(&[]).is_ok()
+    }
+
+    pub(crate) fn validate_signature(&self, ignore: &[String]) -> std::result::Result<(), InvalidSignature> {
+        signed::verify(
+            &config_of(&self.parts.extensions).app,
+            &self.root(),
+            self.path(),
+            self.uri().query(),
+            ignore,
+            crate::clock::system_now(),
+        )
     }
 
     /// A request header.
@@ -669,13 +694,6 @@ impl Request {
         &mut self.parts.extensions
     }
 
-    /// The most bytes the body may have: the closest [`LimitBody`](crate::http::middleware::LimitBody), or
-    /// [`LimitUploads`](crate::http::middleware::LimitUploads) for a multipart
-    /// form, set so far, or the default.
-    pub(crate) fn max_body(&self) -> Option<usize> {
-        crate::http::middleware::limits::max_body(&self.parts.extensions, &self.parts.headers)
-    }
-
     /// The body exactly as sent, for checking signatures computed over the
     /// original bytes, or reading a body that isn't a form or JSON.
     ///
@@ -846,23 +864,6 @@ impl Request {
             .filter(|(key, _)| !keys.contains(&key.as_str()))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect()
-    }
-
-    /// Whether the request's URL is [signed](crate::url::signed_route) by the
-    /// application, and hasn't expired.
-    pub fn has_valid_signature(&self) -> bool {
-        self.validate_signature(&[]).is_ok()
-    }
-
-    pub(crate) fn validate_signature(&self, ignore: &[String]) -> std::result::Result<(), InvalidSignature> {
-        signed::verify(
-            &config_of(&self.parts.extensions).app,
-            &self.root(),
-            self.path(),
-            self.uri().query(),
-            ignore,
-            crate::clock::system_now(),
-        )
     }
 
     /// A query string parameter, ignoring body input.
