@@ -620,6 +620,7 @@ impl ApplicationBuilder {
         for configure in self.exceptions {
             configure(&mut registrar.exceptions, &config);
         }
+        registrar.commands.discover("app");
         for configure in self.commands {
             configure(&mut registrar.commands, &config);
         }

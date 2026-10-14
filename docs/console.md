@@ -2,6 +2,9 @@
 
 - [Introduction](#introduction)
 - [Writing Commands](#writing-commands)
+    - [Arguments and Options](#arguments-and-options)
+    - [Command Dependencies](#command-dependencies)
+    - [Command Structs](#command-structs)
     - [Output and Exit Status](#output-and-exit-status)
     - [Background Work](#background-work)
 - [Quiet and Verbose Output](#quiet-and-verbose-output)
@@ -49,7 +52,74 @@ Because commands run inside your application's binary, they see its routes, conf
 <a name="writing-commands"></a>
 ## Writing Commands
 
-A command is a struct whose fields describe its input. Laravel Omega re-exports [clap](https://docs.rs/clap/latest/clap/_derive/) to parse command-line arguments into typed values:
+A command is an async function marked with `#[command]`, named as you'd type it. Its arguments are the command's input, parsed from the command line into typed values by [clap](https://docs.rs/clap/latest/clap/_derive/), which Laravel Omega re-exports:
+
+```rust
+use laravel::console::{Console, command};
+use laravel::container::Inject;
+
+/// Send marketing emails to a user.
+#[command("mail:send")]
+pub async fn send_emails(
+    /// The user to send to.
+    user: u64,
+    /// The queue to use.
+    #[arg(long, default_value = "default")]
+    queue: String,
+    console: &mut Console,
+    mailer: Inject<Mailer>,
+) -> laravel::Result<()> {
+    mailer.send_marketing(user, &queue).await?;
+    console.info("Sent.")?;
+
+    Ok(())
+}
+```
+
+That's all: your application finds its commands by itself, as described in [Registering Commands](#registering-commands). Run it like any other:
+
+```shell
+cargo run -- mail:send 42 --queue=high
+cargo run -- mail:send --help
+```
+
+The function's doc comment becomes the command's description in `list` and `--help`, and its first paragraph is the summary. Each argument's doc comment describes it.
+
+<a name="arguments-and-options"></a>
+### Arguments and Options
+
+A plain argument, like `user`, is a positional argument. `#[arg(..)]` takes any of clap's [argument options](https://docs.rs/clap/latest/clap/_derive/#arg-attributes), so `#[arg(long)]` makes it an option, `#[arg(short, long)]` adds a short flag, and `default_value`, `value_enum`, `env` and the rest work as they do on a clap struct. The argument's type decides the rest:
+
+| Type | On the command line |
+| --- | --- |
+| `u64`, `String`, `PathBuf` and other parsed types | A required value |
+| `Option<T>` | An optional value |
+| `bool` with `#[arg(long)]` | A switch, such as `--force` |
+| `Vec<T>` | A repeated value, such as `--cc a@example.com --cc b@example.com` |
+| An enum deriving `clap::ValueEnum`, with `#[arg(value_enum)]` | One of its variants, listed in `--help` |
+| A struct deriving `clap::Args`, with `#[command(flatten)]` | A group of options several commands share |
+
+Options for the command itself follow its name, such as an alias, a hidden command or help shown after the options:
+
+```rust
+#[command("mail:send", visible_alias = "mail", after_help = "Emails are queued.")]
+```
+
+Any of clap's [command options](https://docs.rs/clap/latest/clap/_derive/#command-attributes) work there, and `#[group(..)]` attributes after `#[command]` define [argument groups](https://docs.rs/clap/latest/clap/_derive/#arggroup-attributes). Import `clap` from `laravel::console` when you derive its traits; you don't need your own clap dependency.
+
+<a name="command-dependencies"></a>
+### Command Dependencies
+
+Besides its input, a command may take one `&mut Console` for [output](#output-and-exit-status) and prompts, one `&Application`, [services](container.md) as `Inject<T>` and [config sections](configuration.md#your-own-config-sections) as `Section<T>`, in any order. These aren't command-line arguments. If a service isn't registered, the command fails with instructions to register it.
+
+The function stays an ordinary function, so you may call it yourself. Define command functions at the top level of a module, rather than inside another function.
+
+Keep commands focused on coordinating input, services and output, and put reusable behavior in [services](container.md), just as you would for HTTP handlers.
+
+<a name="command-structs"></a>
+### Command Structs
+
+A command may also be a struct deriving `clap::Parser`, with `#[command]` on its `handle` method's impl. Its fields are the input, and `handle` takes the same dependencies as a command function. Unlike command functions, command structs are [registered](#registering-commands) with `add`:
 
 ```rust
 use laravel::console::{Console, clap};
@@ -77,19 +147,6 @@ impl SendEmails {
     }
 }
 ```
-
-The struct's doc comment becomes the command's description, and field comments describe its arguments. You may also set the description with `#[command(about = "...")]`. Then run it like any other command:
-
-```shell
-cargo run -- mail:send 42 --queue=high
-cargo run -- mail:send --help
-```
-
-Import `clap` from `laravel::console` in each module that uses its derives; you don't need your own clap dependency. Use `Option<T>` for optional values, `bool` with `#[arg(long)]` for switches, and `Vec<T>` for repeated values. Clap also supports enum values and reusable argument groups.
-
-The `command` attribute connects your async `handle` method to the console. It consumes `self` and may take one `&mut Console`, one `&Application` and any number of `Inject<T>` services, in any order. If a service isn't registered, the command fails with instructions to register it. Other parameter types, generic commands and generic `handle` methods are compile errors.
-
-Keep commands focused on coordinating input, services and output, and put reusable behavior in [services](container.md), just as you would for HTTP handlers.
 
 <a name="output-and-exit-status"></a>
 ### Output and Exit Status
@@ -491,40 +548,37 @@ When the signal arrives, the work future is dropped. If the work should finish i
 <a name="trapping-signals"></a>
 ## Trapping Signals
 
-Operating systems send signals to ask a process to stop, reload or otherwise react. To run code when your command receives one, import the `Command` trait and call `self.trap`. For example, a worker can stop gracefully on Ctrl+C or SIGTERM:
+Operating systems send signals to ask a process to stop, reload or otherwise react. To run code when your command receives one, call `console.trap`. For example, a worker can stop gracefully on Ctrl+C or SIGTERM:
 
 ```rust
-use laravel::console::{Command, Console, Signal, clap};
+use laravel::console::{Console, Signal, command};
 use laravel::container::Inject;
 
-#[derive(clap::Parser)]
-#[command(name = "work", about = "Process pending jobs")]
-pub struct Work;
+/// Process pending jobs.
+#[command("work")]
+pub async fn work(worker: Inject<Worker>, console: &mut Console) -> laravel::Result<()> {
+    let stopping_worker = worker.clone();
 
-#[laravel::console::command]
-impl Work {
-    async fn handle(self, worker: Inject<Worker>, console: &mut Console) -> laravel::Result<()> {
-        let stopping_worker = worker.clone();
+    console.trap([Signal::Interrupt, Signal::Terminate], move |_| {
+        stopping_worker.request_stop();
+    })?;
 
-        self.trap([Signal::Interrupt, Signal::Terminate], move |_| {
-            stopping_worker.request_stop();
-        })?;
+    worker.run().await?;
+    worker.flush().await?;
 
-        worker.run().await?;
-        worker.flush().await?;
-
-        console.info("Stopped cleanly.")?;
-        Ok(())
-    }
+    console.info("Stopped cleanly.")?;
+    Ok(())
 }
 ```
+
+A [command struct](#command-structs) may call `self.trap` instead, with the `Command` trait imported.
 
 Here `Worker` is your own service: `request_stop` tells `run` to finish its current job and return, and the handler then cleans up with `flush`. The framework doesn't cancel the handler or pick an exit status for you. Returning `Ok(())` is a successful stop, while returning `PromptError::Cancelled` exits with status `130`.
 
 `Signal::Interrupt` handles Ctrl+C on both Unix and Windows. On Unix, you may also trap `Terminate`, `Hangup`, `Quit`, `User1` and `User2`, or another catchable signal with `Signal::Unix(number)`. Traps work for any action, not just stopping:
 
 ```rust
-self.trap(Signal::Hangup, move |_| settings.request_reload())?;
+console.trap(Signal::Hangup, move |_| settings.request_reload())?;
 ```
 
 Callbacks are synchronous `FnMut` closures that own their captures, so clone any service they need. They run on the command's task in its application context, between awaits, so keep them short and do async cleanup in the handler. A loop that never yields will keep them from running.
@@ -539,7 +593,9 @@ A few more details:
 <a name="registering-commands"></a>
 ## Registering Commands
 
-Register application commands in `src/app.rs`:
+Your application's command functions are found automatically. Laravel Omega registers every `#[command]` function in your application's library, the crate named `app` by the skeleton's `Cargo.toml`, as it does [event listeners](events.md#discovering-tagged-listeners). Put them in any module, such as one file per command in `src/console/`, as long as the module is declared with `mod` so it's compiled. Two with the same name stop the application from starting.
+
+Register [command structs](#command-structs), commands from elsewhere, and replacements in `src/app.rs` with `add`. A command function's name is its type, so `add::<send_emails>()` works too:
 
 ```rust
 Application::configure()
@@ -548,28 +604,16 @@ Application::configure()
     })
 ```
 
-The skeleton keeps one command per file in `src/console/`, and `src/app.rs` already passes `console::commands` to `with_commands`. After adding `src/console/send_emails.rs`, declare it and register it alongside existing commands such as `Inspire` in `src/console/mod.rs`:
-
-```rust
-mod send_emails;
-
-use laravel::config::Config;
-use laravel::console::Commands;
-
-pub(crate) fn commands(commands: &mut Commands, _: &Config) {
-    commands.add::<send_emails::SendEmails>();
-}
-```
-
-Packages register commands through their [service provider](providers.md#the-commands-method):
+Packages register their commands through their [service provider](providers.md#the-commands-method), one by one or all at once with `discover`:
 
 ```rust
 fn register(&self, app: &mut Registrar) {
     app.commands().add::<SendEmails>();
+    app.discover(env!("CARGO_CRATE_NAME"));
 }
 ```
 
-Framework commands register first, then providers' commands, then your application's `with_commands` callbacks. Configuration is final at this point, but no service can be resolved yet. Registering a name again replaces the earlier command, including in listings and help.
+Framework commands register first, then providers' commands, then your application's discovered commands, then its `with_commands` callbacks. Configuration is final at this point, but no service can be resolved yet. Registering a name again replaces the earlier command, including in listings and help.
 
 To run commands on a recurring schedule, register them with `with_schedule` or `Registrar::schedule()`. [Task Scheduling](scheduling.md) covers this and the built-in `schedule:run`, `schedule:list` and `schedule:work` commands.
 

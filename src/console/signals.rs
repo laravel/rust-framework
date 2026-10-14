@@ -405,6 +405,22 @@ mod unix {
     }
 }
 
+/// Register a trap for the current command invocation, as `helper` names itself in a panic.
+#[track_caller]
+pub(crate) fn trap(
+    helper: &str,
+    signals: Signals,
+    callback: impl FnMut(Signal) + Send + 'static,
+) -> std::io::Result<()> {
+    let context = crate::context::Context::expect(helper);
+
+    let Some(callbacks) = context.command_signals() else {
+        panic!("`{helper}` can only be used inside a command invocation");
+    };
+
+    callbacks.register(signals, callback)
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use std::ffi::OsString;

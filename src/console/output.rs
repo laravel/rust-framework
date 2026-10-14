@@ -58,6 +58,47 @@ enum Stream {
 }
 
 impl Console {
+    /// Register a synchronous callback for one or more signals during this invocation, as
+    /// [`Command::trap`](super::Command::trap) does for command structs.
+    ///
+    /// ```no_run
+    /// use std::sync::Arc;
+    /// use std::sync::atomic::{AtomicBool, Ordering};
+    /// use laravel::console::{Console, Signal, command};
+    ///
+    /// /// Process pending jobs until stopped.
+    /// #[command("work")]
+    /// async fn work(console: &mut Console) -> laravel::Result<()> {
+    ///     let stopping = Arc::new(AtomicBool::new(false));
+    ///     let stop = Arc::clone(&stopping);
+    ///     console.trap([Signal::Interrupt, Signal::Terminate], move |_| stop.store(true, Ordering::Relaxed))?;
+    ///
+    ///     while !stopping.load(Ordering::Relaxed) {
+    ///         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    ///     }
+    ///
+    ///     Ok(())
+    /// }
+    /// # fn main() {}
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Fails for an empty signal selection, an unsupported or uncatchable signal, or an OS
+    /// registration failure.
+    ///
+    /// # Panics
+    ///
+    /// Panics outside a command invocation.
+    #[track_caller]
+    pub fn trap(
+        &self,
+        signals: impl Into<super::Signals>,
+        callback: impl FnMut(super::Signal) + Send + 'static,
+    ) -> std::io::Result<()> {
+        super::signals::trap("Console::trap()", signals.into(), callback)
+    }
+
     pub(crate) fn terminal() -> Self {
         Self {
             output: Output::Terminal,

@@ -74,14 +74,20 @@ where
     }
 }
 
-impl<T: Send + Sync + 'static> crate::container::__Dependency for Section<T> {
-    async fn resolve(resolver: &crate::container::Resolver) -> Result<Self, Error> {
-        resolver
-            .config()
+impl<T: Send + Sync + 'static> Section<T> {
+    /// The section in `config`, or a server error naming it when it was never set.
+    pub(crate) fn of(config: &Config) -> Result<Self, Error> {
+        config
             .sections
             .shared()
             .map(Section)
             .ok_or_else(|| abort_with(500, missing::<T>()))
+    }
+}
+
+impl<T: Send + Sync + 'static> crate::container::__Dependency for Section<T> {
+    async fn resolve(resolver: &crate::container::Resolver) -> Result<Self, Error> {
+        Self::of(resolver.config())
     }
 }
 

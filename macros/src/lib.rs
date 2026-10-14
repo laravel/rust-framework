@@ -59,17 +59,26 @@ pub fn validate(input: TokenStream) -> TokenStream {
         .into()
 }
 
-/// Adapt an async command's `handle` method to the console runner.
+/// Adapt an async command's `handle` method to the console runner, or turn an async function
+/// into a command: `#[command("mail:send")]`.
 #[proc_macro_attribute]
 pub fn command(args: TokenStream, input: TokenStream) -> TokenStream {
-    if !args.is_empty() {
-        return syn::Error::new(proc_macro2::Span::call_site(), "`command` takes no arguments")
-            .to_compile_error()
-            .into();
+    let options = parse_macro_input!(args as command::Options);
+    match syn::parse::<syn::Item>(input) {
+        Ok(syn::Item::Fn(function)) => command::expand_function(options, function),
+        Ok(syn::Item::Impl(implementation)) if options.is_empty() => command::expand(implementation),
+        Ok(syn::Item::Impl(implementation)) => Err(syn::Error::new_spanned(
+            implementation.impl_token,
+            "`command` on an impl takes no arguments: name the command with clap's `#[command(name = ..)]` on its struct",
+        )),
+        Ok(item) => Err(syn::Error::new_spanned(
+            item,
+            "`command` goes on an async function, or on the impl of a command struct",
+        )),
+        Err(error) => Err(error),
     }
-    command::expand(parse_macro_input!(input as syn::ItemImpl))
-        .unwrap_or_else(|error| error.to_compile_error())
-        .into()
+    .unwrap_or_else(|error| error.to_compile_error())
+    .into()
 }
 
 /// Register an async event listener for opt-in discovery: `#[listener]` or `#[listener(after_commit)]`.

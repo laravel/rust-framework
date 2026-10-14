@@ -337,7 +337,8 @@ impl Registrar {
     }
 
     /// Register this crate's [`#[singleton]`](singleton) functions and [`#[derive(Service)]`](Service)
-    /// types, and its [`#[listener]`](crate::event::listener) functions.
+    /// types, its [`#[listener]`](crate::event::listener) functions, and its
+    /// [command functions](crate::console::macro@command).
     ///
     /// Applications discover the `app` crate automatically: its services after providers
     /// register theirs and before `with_services` callbacks, and its listeners as
@@ -358,6 +359,7 @@ impl Registrar {
     pub fn discover(&mut self, crate_name: &str) -> &mut Self {
         self.discover_services(crate_name);
         self.events.discover(crate_name);
+        self.commands.discover(crate_name);
 
         self
     }

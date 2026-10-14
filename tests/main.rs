@@ -20,6 +20,7 @@ mod config;
 mod config_sections;
 mod console;
 mod console_choices;
+mod console_functions;
 mod console_interaction;
 mod console_presentation;
 mod console_signals;

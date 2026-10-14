@@ -34,7 +34,7 @@
 //! });
 //! ```
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::panic::AssertUnwindSafe;
 
@@ -42,6 +42,7 @@ use futures_util::future::BoxFuture;
 use indexmap::IndexMap;
 
 use crate::Application;
+use crate::config::Section;
 use crate::container::{self, Inject};
 use crate::context::Context;
 use crate::error::Result;
@@ -63,14 +64,52 @@ pub use verbosity::Verbosity;
 /// Argument definitions and derives, re-exported so commands need no direct clap dependency.
 pub use clap;
 
-/// Implement [`Command`] from an inherent async `handle` method.
+/// Turn an async function into a command, or implement [`Command`] from a command struct's
+/// async `handle` method.
 ///
-/// The method consumes `self` and may take one `&mut Console`, one
-/// `&Application` and any number of `Inject<T>` service arguments, in any
-/// order. Services resolve after the application boots. Return `()`, `u8`,
-/// `laravel::Result<()>` or `laravel::Result<u8>`.
+/// On a function, the attribute takes the command's name, then any of clap's `#[command(..)]`
+/// options, such as `visible_alias = "mail"` or `hide = true`. The function's doc comment is the
+/// command's description. Its arguments are the command line, with their doc comments as help
+/// and clap's `#[arg(..)]` options, except for one `&mut Console`, one `&Application`, and any
+/// `Inject<T>` services and `Section<T>` config sections, which are resolved when it runs.
+/// Command functions in the `app` crate are [discovered](Commands::discover).
 ///
-/// See the [module example](self). Generic impls and generic methods are not supported.
+/// ```
+/// use laravel::console::{Console, command};
+///
+/// /// Greet someone by name.
+/// #[command("greet", visible_alias = "hello")]
+/// async fn greet(
+///     /// The person to greet.
+///     name: String,
+///     /// Shout the greeting.
+///     #[arg(long)]
+///     loud: bool,
+///     console: &mut Console,
+/// ) -> laravel::Result<()> {
+///     let greeting = format!("Hello, {name}!");
+///     console.line(if loud { greeting.to_uppercase() } else { greeting })?;
+///
+///     Ok(())
+/// }
+///
+/// # fn main() {
+/// let app = laravel::Application::configure()
+///     .with_env(laravel::config::Env::default())
+///     .with_commands(|commands, _| { commands.add::<greet>(); })
+///     .create();
+///
+/// laravel::testing::__run(async {
+///     use laravel::testing::MakesConsoleRequests;
+///     app.command("hello Taylor --loud").await.assert_successful().assert_output_contains("HELLO, TAYLOR!");
+/// });
+/// # }
+/// ```
+///
+/// On an impl, the struct derives `clap::Parser` and names itself with `#[command(name = ..)]`.
+/// Its `handle` method consumes `self` and takes the same dependencies in any order. Either form
+/// returns `()`, `u8`, `laravel::Result<()>` or `laravel::Result<u8>`. See the
+/// [module example](self). Generic functions, impls and methods are not supported.
 ///
 /// ```compile_fail
 /// use laravel::console::clap;
@@ -92,6 +131,19 @@ pub use clap;
 /// }
 /// ```
 pub use laravel_omega_macros::command;
+
+#[doc(hidden)]
+pub use inventory as __inventory;
+
+/// A discovered command: what [`Commands::discover`] registers for its crate.
+#[doc(hidden)]
+pub struct __Registration {
+    pub crate_name: &'static str,
+    pub name: fn() -> &'static str,
+    pub definition: fn() -> clap::Command,
+    pub register: fn(&mut Commands),
+}
+inventory::collect!(__Registration);
 
 /// A typed command. Usually implemented by [`macro@command`].
 ///
@@ -144,13 +196,7 @@ pub trait Command: clap::Parser + Send + 'static {
     /// command panics: reported failures with exit status `1`.
     #[track_caller]
     fn trap(&self, signals: impl Into<Signals>, callback: impl FnMut(Signal) + Send + 'static) -> std::io::Result<()> {
-        let context = Context::expect("Command::trap()");
-
-        let Some(callbacks) = context.command_signals() else {
-            panic!("`Command::trap()` can only be used inside a command invocation");
-        };
-
-        callbacks.register(signals.into(), callback)
+        signals::trap("Command::trap()", signals.into(), callback)
     }
 
     /// Execute the command, returning a numeric exit status.
@@ -253,6 +299,14 @@ impl<T: ?Sized + Send + Sync + 'static> __Dependency for Inject<T> {
     }
 }
 
+impl<T: Send + Sync + 'static> __Dependency for Section<T> {
+    fn resolve() -> impl Future<Output = Result<Self>> + Send {
+        let context = Context::expect("console command injection");
+
+        async move { Section::of(context.config()) }
+    }
+}
+
 mod sealed {
     pub trait Result {}
     impl Result for () {}
@@ -262,6 +316,7 @@ mod sealed {
 
     pub trait Dependency {}
     impl<T: ?Sized + Send + Sync + 'static> Dependency for crate::container::Inject<T> {}
+    impl<T: Send + Sync + 'static> Dependency for crate::config::Section<T> {}
 }
 
 type Run = for<'a> fn(clap::ArgMatches, &'a Application, &'a mut Console) -> BoxFuture<'a, Result<u8>>;
@@ -276,11 +331,17 @@ struct Registered {
 /// Registration runs after configuration is final, before services boot.
 /// Registering the same name again replaces its previous definition and handler.
 #[derive(Default)]
-pub struct Commands(IndexMap<String, Registered>);
+pub struct Commands {
+    registered: IndexMap<String, Registered>,
+    /// The crates whose commands have been discovered.
+    discovered_crates: HashSet<String>,
+    /// Commands two discovered registrations in one crate both name, as startup errors.
+    conflicts: Vec<String>,
+}
 
 impl std::fmt::Debug for Commands {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_list().entries(self.0.keys()).finish()
+        f.debug_list().entries(self.registered.keys()).finish()
     }
 }
 
@@ -299,7 +360,7 @@ impl Commands {
     /// ```
     pub fn add<C: Command>(&mut self) -> &mut Self {
         let definition = C::command();
-        self.0.insert(
+        self.registered.insert(
             definition.get_name().to_owned(),
             Registered {
                 definition,
@@ -311,6 +372,44 @@ impl Commands {
                 },
             },
         );
+
+        self
+    }
+
+    /// Register this crate's command functions, marked with [`macro@command`]. Command structs
+    /// are registered with [`add`](Self::add). Applications discover the `app` crate
+    /// automatically, before their `with_commands` callbacks, so those can still replace or add
+    /// commands. Packages opt in with [`Registrar::discover`](crate::container::Registrar::discover).
+    /// Two of a crate's command functions with the same name stop the application from starting.
+    ///
+    /// ```
+    /// use laravel::console::Commands;
+    ///
+    /// let mut commands = Commands::default();
+    /// commands.discover(env!("CARGO_CRATE_NAME"));
+    /// ```
+    pub fn discover(&mut self, crate_name: &str) -> &mut Self {
+        if !self.discovered_crates.insert(crate_name.to_owned()) {
+            return self;
+        }
+
+        let mut commands: Vec<_> = inventory::iter::<__Registration>
+            .into_iter()
+            .filter(|command| command.crate_name == crate_name)
+            .collect();
+        commands.sort_unstable_by_key(|command| (command.name)());
+
+        let mut names = HashMap::new();
+        for command in commands {
+            let name = (command.definition)().get_name().to_owned();
+            if let Some(previous) = names.insert(name.clone(), (command.name)()) {
+                self.conflicts.push(format!(
+                    "`{name}` is registered by both `{previous}` and `{}`",
+                    (command.name)()
+                ));
+            }
+            (command.register)(self);
+        }
 
         self
     }
@@ -340,13 +439,17 @@ impl Commands {
                     .action(clap::ArgAction::SetTrue),
             )
             .arg(verbose_option())
-            .subcommands(self.0.values().map(|command| command.definition.clone()))
+            .subcommands(self.registered.values().map(|command| command.definition.clone()))
     }
 
     pub(crate) fn validate(&self) -> Result<(), String> {
+        if let Some(conflict) = self.conflicts.first() {
+            return Err(conflict.clone());
+        }
+
         let mut names = HashMap::new();
 
-        for command in self.0.values() {
+        for command in self.registered.values() {
             validate_global_options(&command.definition)?;
             let owner = command.definition.get_name();
 
@@ -395,7 +498,7 @@ impl Commands {
         }
 
         let (name, matches) = matches.remove_subcommand().expect("a subcommand is required");
-        let registered = &self.0[&name];
+        let registered = &self.registered[&name];
         let mut definition = definition.bin_name(root.get_bin_name().unwrap_or("app"));
         definition.build();
 
@@ -559,4 +662,99 @@ pub(crate) fn is_global_option(argument: &std::ffi::OsStr) -> bool {
         || argument
             .strip_prefix('-')
             .is_some_and(|flags| !flags.is_empty() && flags.chars().all(|flag| matches!(flag, 'n' | 'q' | 'v')))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::foundation::StartupError;
+    use crate::testing::MakesConsoleRequests;
+
+    /// Say which registration ran.
+    #[command("discovered:probe")]
+    async fn probe(console: &mut Console) -> Result<()> {
+        console.line("discovered")?;
+        Ok(())
+    }
+
+    #[derive(clap::Parser)]
+    #[command(name = "discovered:probe")]
+    struct Replacement;
+
+    #[command]
+    impl Replacement {
+        async fn handle(self, console: &mut Console) -> Result<()> {
+            console.line("application")?;
+            Ok(())
+        }
+    }
+
+    inventory::submit! {
+        __Registration {
+            crate_name: "app",
+            name: || "app::probe",
+            definition: || <probe as clap::CommandFactory>::command(),
+            register: |commands| { commands.add::<probe>(); },
+        }
+    }
+
+    #[tokio::test]
+    async fn app_commands_are_discovered_before_application_callbacks() {
+        let discovered = crate::Application::configure()
+            .with_env(crate::config::Env::default())
+            .create();
+        discovered
+            .command("discovered:probe")
+            .await
+            .assert_successful()
+            .assert_output_contains("discovered");
+
+        let replaced = crate::Application::configure()
+            .with_env(crate::config::Env::default())
+            .with_commands(|commands, _| {
+                commands.add::<Replacement>();
+            })
+            .create();
+        replaced
+            .command("discovered:probe")
+            .await
+            .assert_successful()
+            .assert_output_contains("application");
+    }
+
+    inventory::submit! {
+        __Registration {
+            crate_name: "conflicting_package",
+            name: || "conflicting_package::first",
+            definition: || <probe as clap::CommandFactory>::command(),
+            register: |commands| { commands.add::<probe>(); },
+        }
+    }
+    inventory::submit! {
+        __Registration {
+            crate_name: "conflicting_package",
+            name: || "conflicting_package::second",
+            definition: || <Replacement as clap::CommandFactory>::command(),
+            register: |commands| { commands.add::<Replacement>(); },
+        }
+    }
+
+    #[test]
+    fn two_discovered_commands_with_one_name_stop_the_application() {
+        let error = crate::Application::configure()
+            .with_env(crate::config::Env::default())
+            .with_commands(|commands, _| {
+                commands.discover("conflicting_package").discover("conflicting_package");
+            })
+            .try_create()
+            .unwrap_err();
+
+        assert_eq!(
+            error,
+            StartupError::Commands(
+                "`discovered:probe` is registered by both `conflicting_package::first` and `conflicting_package::second`"
+                    .to_owned()
+            )
+        );
+    }
 }

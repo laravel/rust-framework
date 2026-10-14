@@ -1,0 +1,235 @@
+//! Console commands written as async functions with `#[command("..")]`.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use laravel::Application;
+use laravel::config::{Env, Section};
+use laravel::console::{Commands, Console, Signal, clap, command};
+use laravel::container::Inject;
+use laravel::foundation::ApplicationBuilder;
+use laravel::testing::MakesConsoleRequests;
+
+#[derive(Default)]
+struct Mailer;
+
+impl Mailer {
+    fn describe(&self, user: u64, queue: &str) -> String {
+        format!("user {user} on {queue}")
+    }
+}
+
+struct MailConfig {
+    from: String,
+}
+
+#[derive(Clone, Debug, clap::ValueEnum)]
+enum Format {
+    Text,
+    Html,
+}
+
+/// Send marketing emails to a user.
+///
+/// Emails are queued, so they may arrive a little later.
+#[command("newsletter:send", visible_alias = "newsletter")]
+async fn send_emails(
+    /// The user to send to.
+    user: u64,
+    /// The queue to use.
+    #[arg(long, default_value = "default")]
+    queue: String,
+    /// Send even if the user unsubscribed.
+    #[arg(long)]
+    force: bool,
+    /// Extra recipients.
+    #[arg(long = "cc")]
+    cc: Vec<String>,
+    /// The subject line.
+    #[arg(long)]
+    subject: Option<String>,
+    #[arg(long, value_enum, default_value = "html")] format: Format,
+    console: &mut Console,
+    mailer: Inject<Mailer>,
+    config: Section<MailConfig>,
+) -> laravel::Result<()> {
+    console.line(format!(
+        "{} from {} force={force} cc={cc:?} subject={subject:?} format={format:?}",
+        mailer.describe(user, &queue),
+        config.from,
+    ))?;
+
+    Ok(())
+}
+
+/// Report whether the queue is healthy.
+#[command("queue:check", hide = true)]
+async fn check_queue(#[arg(long)] fail: bool) -> u8 {
+    u8::from(fail) * 3
+}
+
+/// Process jobs until stopped.
+#[command("jobs:work")]
+async fn work(console: &mut Console) -> laravel::Result<()> {
+    let stopping = Arc::new(AtomicBool::new(false));
+    let stop = Arc::clone(&stopping);
+    console.trap(Signal::Interrupt, move |_| stop.store(true, Ordering::Relaxed))?;
+
+    while !stopping.load(Ordering::Relaxed) {
+        tokio::task::yield_now().await;
+    }
+    console.info("Stopped cleanly.")?;
+
+    Ok(())
+}
+
+/// Options several commands share.
+#[derive(clap::Args)]
+struct Output {
+    /// Print JSON instead of text.
+    #[arg(long)]
+    json: bool,
+}
+
+/// List the queues.
+#[command("queue:list")]
+#[group(id = "source", required = false, multiple = false)]
+async fn list_queues(
+    #[command(flatten)] output: Output,
+    #[arg(long, group = "source")] redis: bool,
+    #[arg(long, group = "source")] database: bool,
+    console: &mut Console,
+) -> laravel::Result<()> {
+    let source = if redis {
+        "redis"
+    } else if database {
+        "database"
+    } else {
+        "all"
+    };
+    console.line(if output.json {
+        format!("{{\"source\":\"{source}\"}}")
+    } else {
+        source.to_owned()
+    })?;
+
+    Ok(())
+}
+
+fn configure() -> ApplicationBuilder {
+    Application::configure()
+        .with_env(Env::default())
+        .with_config(|config, _| {
+            config.set(MailConfig {
+                from: "hello@example.com".to_owned(),
+            });
+        })
+        .with_services(|services| {
+            services.instance(Mailer);
+        })
+        .with_commands(|commands: &mut Commands, _| {
+            commands
+                .add::<send_emails>()
+                .add::<check_queue>()
+                .add::<work>()
+                .add::<list_queues>();
+        })
+}
+
+#[tokio::test]
+async fn function_commands_receive_arguments_options_services_and_config() {
+    let app = configure().create();
+
+    app.command("newsletter:send 42 --queue=high --force --cc a@example.com --cc b@example.com --subject Hi --format text")
+        .await
+        .assert_successful()
+        .assert_output_contains(
+            r#"user 42 on high from hello@example.com force=true cc=["a@example.com", "b@example.com"] subject=Some("Hi") format=Text"#,
+        );
+
+    app.command("newsletter 7")
+        .await
+        .assert_successful()
+        .assert_output_contains("user 7 on default from hello@example.com force=false cc=[] subject=None format=Html");
+}
+
+#[tokio::test]
+async fn documentation_becomes_the_commands_help() {
+    let app = configure().create();
+
+    let help = app.command("help newsletter:send").await;
+    help.assert_successful();
+    let text = format!("{}{}", help.output(), help.error_output());
+    for expected in [
+        "Send marketing emails to a user.",
+        "Emails are queued, so they may arrive a little later.",
+        "<USER>",
+        "The user to send to",
+        "--queue <QUEUE>",
+        "The queue to use",
+        "[default: default]",
+        "Send even if the user unsubscribed",
+        "[possible values: text, html]",
+    ] {
+        assert!(text.contains(expected), "{expected}\n{text}");
+    }
+
+    let list = app.command("list").await;
+    let listed = format!("{}{}", list.output(), list.error_output());
+    assert!(listed.contains("newsletter:send"), "{listed}");
+    assert!(
+        listed.contains("Send marketing emails to a user [aliases: newsletter]"),
+        "{listed}"
+    );
+    assert!(
+        !listed.contains("queue:check"),
+        "hidden commands aren't listed\n{listed}"
+    );
+}
+
+#[tokio::test]
+async fn invalid_arguments_exit_with_status_two() {
+    let app = configure().create();
+
+    app.command("newsletter:send not-a-number").await.assert_exit_code(2);
+    app.command("newsletter:send").await.assert_exit_code(2);
+    app.command("queue:list --redis --database").await.assert_exit_code(2);
+}
+
+#[tokio::test]
+async fn function_commands_return_exit_statuses() {
+    let app = configure().create();
+
+    app.command("queue:check").await.assert_successful();
+    app.command("queue:check --fail").await.assert_exit_code(3);
+}
+
+#[tokio::test]
+async fn flattened_options_and_argument_groups_work() {
+    let app = configure().create();
+
+    app.command("queue:list --json --redis")
+        .await
+        .assert_successful()
+        .assert_output_contains(r#"{"source":"redis"}"#);
+    app.command("queue:list")
+        .await
+        .assert_successful()
+        .assert_output_contains("all");
+}
+
+#[tokio::test]
+async fn function_commands_trap_signals_through_the_console() {
+    let app = configure().create();
+
+    app.command("jobs:work")
+        .sends_signal(Signal::Interrupt)
+        .await
+        .assert_successful()
+        .assert_error_output_contains("Stopped cleanly.");
+}
+
+#[tokio::test]
+async fn function_commands_stay_callable() {
+    assert_eq!(check_queue(true).await, 3);
+}

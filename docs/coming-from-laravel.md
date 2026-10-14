@@ -290,9 +290,11 @@ See [HTTP Tests](testing.md).
 | `php artisan serve` | `cargo run`, which stops gracefully on `SIGTERM` |
 | `php artisan route:list` | `cargo run -- route:list` |
 | `php artisan key:generate` | `cargo run -- key:generate` |
-| Command `$signature` | A `clap::Parser` struct with typed arguments and options |
-| Command `$description` | A doc comment on the command struct, or `#[command(about = "...")]` |
-| `handle(Mailer $mailer)` | An async `handle` method with `Inject<Mailer>`, adapted by `#[laravel::console::command]` |
+| Command `$signature` | A [`#[command("mail:send")]`](console.md#writing-commands) function whose typed arguments are the arguments and options |
+| Command `$description` | A doc comment on the command function |
+| `handle(Mailer $mailer)` | An `Inject<Mailer>` argument of the command function |
+| Commands in `app/Console/Commands` are discovered | `#[command]` functions in the `app` crate are discovered; command structs are registered with `commands.add::<T>()` |
+| `Artisan::command('mail:send {user}', fn ($user) => ...)` | A `#[command("mail:send")]` function |
 | `$this->info('Sent.')` | `console.info("Sent.")?` |
 | `$this->secret('Password?')` | `console.password("Password?").await?` |
 | `$this->anticipate('Language?', [...])` | `console.ask("Language?").autocomplete([...]).await?` |
@@ -645,7 +647,7 @@ The [HTTP client](http-client.md) keeps Laravel Classic's request methods, retri
 | `confirm` defaults to declining | Every prompt needs an explicit default when interaction is disabled, including confirmations |
 | `expectsQuestion('Name?', '')` answers with an empty string | An empty scripted answer takes the prompt's default, as pressing Enter does |
 | `info`, `warn` and `error` write to stdout, and `expectsOutput` checks them | Messages, notes and progress write to stderr, keeping stdout for `line` and tables; test them with `assert_error_output_contains` |
-| A `trap` callback can change fields on the command directly | `self.trap(signals, callback)?` takes an owned, synchronous callback; share a service or stop flag with the handler, and await cleanup there |
+| A `trap` callback can change fields on the command directly | `console.trap(signals, callback)?` takes an owned, synchronous callback; share a service or stop flag with the handler, and await cleanup there |
 | `untrap` restores previous signal handlers | Traps end with the invocation. Omega keeps its OS hooks, and applies the default signal action when no Omega listener remains |
 
 <a name="differs-scheduling"></a>
