@@ -28,6 +28,7 @@ use crate::config::{Config, Env, InvalidEnv};
 use crate::console::Commands;
 use crate::container::{self, Container, Inject, Registrar, Services};
 use crate::context::{Context, Shared};
+use crate::cookie::EncryptCookies;
 use crate::crypt::{AppEncrypter, Encrypter, KeyError};
 use crate::embed::Embedded;
 use crate::error::Result;
@@ -211,6 +212,11 @@ impl Application {
     /// The application's clock, which tests may stop.
     pub(crate) fn clock(&self) -> &Clock {
         &self.shared.clock
+    }
+
+    /// How the `web` group encrypts cookies, if it does.
+    pub(crate) fn web_cookies(&self) -> Option<&EncryptCookies> {
+        self.shared.web_cookies.as_ref()
     }
 
     /// Begin to stop, as the server does on a signal.
@@ -658,6 +664,7 @@ impl ApplicationBuilder {
             services: Services::new(Weak::clone(shared), Arc::clone(&config), bindings),
             boot: Arc::new(Boot::new(Weak::clone(shared), providers, self.booted)),
             encrypter: AppEncrypter::new(encrypter),
+            web_cookies: middleware.web.find::<EncryptCookies>().cloned(),
             config,
             views,
             assets,

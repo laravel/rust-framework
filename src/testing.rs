@@ -258,8 +258,8 @@ pub struct TestRequest {
     method: Method,
     uri: String,
     headers: HeaderMap,
-    /// The cookies to send, by name, as the browser would: already encrypted, if they should be.
-    cookies: Vec<(String, String)>,
+    /// The cookies to send, by name.
+    cookies: Vec<RequestCookie>,
     body: Bytes,
     /// Files to upload, by the field they're sent under.
     attachments: Vec<(String, Attachment)>,
@@ -284,23 +284,56 @@ impl TestRequest {
         self
     }
 
-    /// Send a cookie, as the browser would: already encrypted, if it should be.
-    /// It replaces a cookie of the same name.
+    /// Send a cookie, encrypted as the application encrypts the cookies it
+    /// sets, so a `web` route reads the value given. It replaces a cookie of
+    /// the same name.
+    ///
+    /// ```no_run
+    /// # use laravel::testing::MakesHttpRequests;
+    /// # async fn test(app: laravel::Application) {
+    /// app.get("/").cookie("theme", "dark").await.assert_see("dark");
+    /// # }
+    /// ```
+    ///
+    /// Cookies excepted from the `web` group's
+    /// [`EncryptCookies`](crate::cookie::EncryptCookies) are sent as they
+    /// are, as is every cookie when the group doesn't encrypt them. Routes
+    /// that don't decrypt cookies, such as API routes, read them as they're
+    /// sent: give those an [`unencrypted_cookie`](Self::unencrypted_cookie).
+    ///
+    /// # Panics
+    ///
+    /// Sending the request panics when the cookie should be encrypted and
+    /// the application has no encryption key.
     pub fn cookie(mut self, name: &str, value: &str) -> Self {
-        self.put_cookie(name, value);
+        self.put_cookie(name, value, true);
         self
     }
 
-    fn put_cookie(&mut self, name: &str, value: &str) {
-        match self.cookies.iter_mut().find(|(existing, _)| existing == name) {
-            Some((_, existing)) => value.clone_into(existing),
-            None => self.cookies.push((name.to_owned(), value.to_owned())),
+    /// Send a cookie as it is, without encrypting it. It replaces a cookie
+    /// of the same name.
+    pub fn unencrypted_cookie(mut self, name: &str, value: &str) -> Self {
+        self.put_cookie(name, value, false);
+        self
+    }
+
+    fn put_cookie(&mut self, name: &str, value: &str, encrypt: bool) {
+        let cookie = RequestCookie {
+            name: name.to_owned(),
+            value: value.to_owned(),
+            encrypt,
+        };
+
+        match self.cookies.iter_mut().find(|existing| existing.name == name) {
+            Some(existing) => *existing = cookie,
+            None => self.cookies.push(cookie),
         }
     }
 
-    /// Send the cookies a previous response set, as a browser would: the
-    /// cookies it removed, such as with
-    /// [`Response::without_cookie`](crate::Response::without_cookie), aren't sent.
+    /// Send the cookies a previous response set, as a browser would, as
+    /// it received them: the cookies it removed, such as with
+    /// [`Response::without_cookie`](crate::Response::without_cookie), aren't
+    /// sent.
     pub fn with_cookies_from(mut self, response: &TestResponse) -> Self {
         self.keep_cookies_from(response);
         self
@@ -309,9 +342,9 @@ impl TestRequest {
     fn keep_cookies_from(&mut self, response: &TestResponse) {
         for cookie in response.set_cookies() {
             if response.removes(&cookie) {
-                self.cookies.retain(|(name, _)| name != cookie.name());
+                self.cookies.retain(|existing| existing.name != cookie.name());
             } else {
-                self.put_cookie(cookie.name(), cookie.value());
+                self.put_cookie(cookie.name(), cookie.value(), false);
             }
         }
     }
@@ -517,7 +550,8 @@ impl TestRequest {
     ///
     /// Panics when the URI is invalid, the application fails to boot, an
     /// [attached](Self::attach) file can't be read or goes with a
-    /// [`json`](Self::json) body, or [`follow_redirects`](Self::follow_redirects)
+    /// [`json`](Self::json) body, a [`cookie`](Self::cookie) can't be
+    /// encrypted, or [`follow_redirects`](Self::follow_redirects)
     /// follows more than ten redirects.
     pub async fn send(mut self) -> TestResponse {
         if let Err(error) = self.application.boot().await {
@@ -624,14 +658,34 @@ impl TestRequest {
     /// The `Cookie` header: the request's own, if it set one, with its cookies.
     fn cookie_header(&self) -> HeaderValue {
         let own = self.headers.get(header::COOKIE).and_then(|value| value.to_str().ok());
-        let cookies = self
-            .cookies
-            .iter()
-            .map(|(name, value)| cookie::Cookie::new(name.as_str(), value.as_str()).encoded().to_string());
+        let cookies = self.cookies.iter().map(|cookie| {
+            cookie::Cookie::new(cookie.name.as_str(), self.sent_value(cookie))
+                .encoded()
+                .to_string()
+        });
         let header = own.map(str::to_owned).into_iter().chain(cookies).collect::<Vec<_>>();
 
         // Encoded cookies are visible ASCII, which is always a valid header...
         HeaderValue::try_from(header.join("; ")).expect("encoded cookies are a valid header")
+    }
+
+    /// A cookie's value as the browser sends it: encrypted, if the
+    /// application encrypts it.
+    fn sent_value(&self, cookie: &RequestCookie) -> String {
+        let Some(encryption) = self.application.web_cookies().filter(|_| cookie.encrypt) else {
+            return cookie.value.clone();
+        };
+
+        self.application
+            .encrypter()
+            .map_err(Error::from)
+            .and_then(|encrypter| encryption.encrypt_value(&cookie.name, &cookie.value, encrypter))
+            .unwrap_or_else(|error| {
+                panic!(
+                    "The `{}` cookie can't be encrypted, so send it with `unencrypted_cookie`: {error}",
+                    cookie.name
+                )
+            })
     }
 
     /// Make this the request a browser sends next, when the response
@@ -684,6 +738,15 @@ async fn read_body(mut body: Body) -> (Bytes, Option<String>) {
     };
 
     (bytes.into(), failed)
+}
+
+/// A cookie a test request sends.
+#[derive(Debug)]
+struct RequestCookie {
+    name: String,
+    value: String,
+    /// Whether to encrypt the value as the application would, rather than send it as it is.
+    encrypt: bool,
 }
 
 /// How many redirects [`TestRequest::follow_redirects`] follows.

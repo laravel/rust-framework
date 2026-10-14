@@ -144,8 +144,7 @@ impl EncryptCookies {
                 continue;
             }
 
-            let plaintext = format!("{}{}", prefix(cookie.name(), encrypter.key()), cookie.value());
-            cookie.set_value(encrypter.encrypt_string(&plaintext)?);
+            cookie.set_value(self.encrypt_value(cookie.name(), cookie.value(), encrypter)?);
 
             let encrypted = to_header(&cookie).ok_or_else(|| {
                 Error::msg(
@@ -158,6 +157,16 @@ impl EncryptCookies {
         }
 
         Ok(())
+    }
+
+    /// A cookie's value as the browser receives it: bound to the cookie's
+    /// name and encrypted, unless the cookie is excepted.
+    pub(crate) fn encrypt_value(&self, name: &str, value: &str, encrypter: &Encrypter) -> Result<String> {
+        if self.is_excepted(name) {
+            return Ok(value.to_owned());
+        }
+
+        Ok(encrypter.encrypt_string(&format!("{}{value}", prefix(name, encrypter.key())))?)
     }
 }
 

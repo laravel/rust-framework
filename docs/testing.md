@@ -173,7 +173,19 @@ app.get("/cart")
     .assert_see("1 item");
 ```
 
-Just like a browser, cookies the response removed, such as with `without_cookie`, aren't sent back. To send a cookie of your own, use `cookie`.
+Just like a browser, cookies the response removed, such as with `without_cookie`, aren't sent back, and the cookies are sent as the browser received them, already encrypted.
+
+To send a cookie of your own, use `cookie`. It's encrypted just as your application encrypts the cookies it sets, so a route in the `web` group reads the value you gave:
+
+```rust
+app.get("/").cookie("theme", "dark").await.assert_see("dark");
+```
+
+Cookies [excluded from encryption](cookies.md#excluding-cookies-from-encryption) are sent as they are, as are all cookies if the `web` group doesn't encrypt them. Routes without the `web` group, such as API routes, don't decrypt cookies, so send theirs with `unencrypted_cookie`, which sends a cookie without encrypting it:
+
+```rust
+app.get("/api/theme").unencrypted_cookie("theme", "dark").await.assert_see("dark");
+```
 
 To check a cookie a response set, use `assert_cookie`, which compares the value your application gave it, already decrypted. And `assert_cookie_expired` asserts that the response removes one:
 

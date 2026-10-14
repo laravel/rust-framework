@@ -213,7 +213,7 @@ async fn cookie_sessions_refuse_a_session_cookie_left_unencrypted() {
         .create();
     let forged = json!({ "id": "", "data": { "name": "Admin" }, "expires": u64::MAX }).to_string();
 
-    let response = app.get("/show").cookie("laravel_session", &forged).await;
+    let response = app.get("/show").unencrypted_cookie("laravel_session", &forged).await;
 
     response.assert_status(500);
     assert!(!response.text().contains("Admin"), "{}", response.text());
@@ -632,14 +632,17 @@ async fn encrypted_cookies_are_decrypted() {
     let app = app(Driver::Memory);
     let theme = app.get("/cookie").await.cookie("theme").unwrap();
 
-    app.get("/theme").cookie("theme", &theme).await.assert_see("dark");
+    app.get("/theme")
+        .unencrypted_cookie("theme", &theme)
+        .await
+        .assert_see("dark");
 }
 
 #[tokio::test]
 async fn unencrypted_cookies_are_dropped() {
     app(Driver::Memory)
         .get("/theme")
-        .cookie("theme", "dark")
+        .unencrypted_cookie("theme", "dark")
         .await
         .assert_see("none");
 }
@@ -649,7 +652,10 @@ async fn values_encrypted_for_another_cookie_are_dropped() {
     let app = app(Driver::Memory);
     let session = app.get("/cookie").await.cookie("laravel_session").unwrap();
 
-    app.get("/theme").cookie("theme", &session).await.assert_see("none");
+    app.get("/theme")
+        .unencrypted_cookie("theme", &session)
+        .await
+        .assert_see("none");
 }
 
 #[tokio::test]
@@ -658,7 +664,10 @@ async fn response_cookies_are_sent_encrypted() {
     let theme = app.get("/response-cookie").await.cookie("theme").unwrap();
 
     assert_ne!(theme, "dark");
-    app.get("/theme").cookie("theme", &theme).await.assert_see("dark");
+    app.get("/theme")
+        .unencrypted_cookie("theme", &theme)
+        .await
+        .assert_see("dark");
 }
 
 #[tokio::test]
@@ -705,7 +714,10 @@ async fn cookies_added_by_outer_middleware_are_sent_unencrypted() {
 
     let theme = app.get("/response-cookie").await.cookie("theme").unwrap();
     assert_eq!(theme, "light");
-    app.get("/theme").cookie("theme", &theme).await.assert_see("none");
+    app.get("/theme")
+        .unencrypted_cookie("theme", &theme)
+        .await
+        .assert_see("none");
 
     let saved = remember_taylor(&app).await;
     app.get("/show")
@@ -757,7 +769,10 @@ async fn inner_middleware_cookies_follow_encryption_policy(#[case] excepted: boo
         assert_eq!(theme, "light");
     } else {
         assert_ne!(theme, "light");
-        app.get("/theme").cookie("theme", &theme).await.assert_see("light");
+        app.get("/theme")
+            .unencrypted_cookie("theme", &theme)
+            .await
+            .assert_see("light");
     }
 
     assert_eq!(
