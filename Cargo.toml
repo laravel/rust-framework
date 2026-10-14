@@ -29,13 +29,11 @@ name = "testing_attribute"
 path = "tests/testing_attribute.rs"
 
 [features]
-default = ["inertia", "minijinja", "http-client", "database-sqlite", "database-postgres", "database-mysql"]
+default = ["inertia", "minijinja", "database-sqlite", "database-postgres", "database-mysql"]
 ## First-party Inertia support: `laravel::inertia`.
 inertia = ["dep:inertia-omega"]
 ## The built-in view engine: MiniJinja, for `.html` views in Jinja's syntax.
 minijinja = ["dep:minijinja"]
-## Outgoing HTTP requests, with fakes for tests: `laravel::http::client`.
-http-client = ["dep:reqwest"]
 ## Named, lazy database connections: `laravel::db`.
 database = ["dep:sqlx", "dep:sqlx-core", "dep:async-stream", "dep:chrono"]
 ## SQLite database connections.
@@ -90,7 +88,7 @@ num-bigint = "0.5"
 percent-encoding = "2"
 regex = "1"
 # The same version and TLS as Inertia's SSR gateway, so the client adds no crates of its own.
-reqwest = { version = "0.13", default-features = false, features = ["rustls"], optional = true }
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
 serde_urlencoded = "0.7"

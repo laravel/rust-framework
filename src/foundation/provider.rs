@@ -155,7 +155,6 @@ pub(super) fn framework() -> Providers {
     #[cfg(feature = "database")]
     providers.add(crate::db::DatabaseServiceProvider);
     providers.add(crate::cache::CacheServiceProvider);
-    #[cfg(feature = "http-client")]
     providers.add(crate::http::client::ClientServiceProvider);
     providers
 }

@@ -32,7 +32,7 @@ Sooner or later, most applications need to talk to another service: fetching a G
 
 It also makes these requests easy to test. You can fake the responses, so your tests never touch the network.
 
-The client lives in `laravel::http::client` and is built on [reqwest](https://docs.rs/reqwest). It's part of the `http-client` feature, which is enabled by default.
+The client lives in `laravel::http::client` and is built on [reqwest](https://docs.rs/reqwest).
 
 <a name="making-requests"></a>
 ## Making Requests

@@ -661,7 +661,6 @@ impl ApplicationBuilder {
             shutdown: Shutdown::new(),
             clock: Clock::default(),
             process_fakes: Arc::default(),
-            #[cfg(feature = "http-client")]
             http_client_fakes: Arc::default(),
         });
         if let Some(drivers) = cache_drivers {

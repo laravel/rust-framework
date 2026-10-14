@@ -46,7 +46,6 @@ mod events;
 mod files;
 mod headers;
 mod http;
-#[cfg(feature = "http-client")]
 mod http_client;
 mod inertia;
 mod logging;

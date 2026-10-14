@@ -1,6 +1,5 @@
 //! HTTP: requests, responses and middleware, and the `client` for outgoing requests.
 
-#[cfg(feature = "http-client")]
 pub mod client;
 mod download;
 pub(crate) mod file;
