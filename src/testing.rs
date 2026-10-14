@@ -1019,15 +1019,11 @@ impl TestResponse {
     where
         H: RouteHandler<T>,
     {
-        let expected =
-            match self
-                .application
-                .routes()
-                .destination(HandlerId::of(handler), parameters.into_params(), &self.root)
-            {
-                Ok(expected) => expected.url(),
-                Err(error) => panic!("{error}"),
-            };
+        let routes = self.application.routes();
+        let expected = match routes.destination(HandlerId::of(handler), parameters.into_params(), &self.root) {
+            Ok(destination) => destination.url(),
+            Err(error) => panic!("{error}"),
+        };
 
         self.assert_redirect_to(&expected)
     }
