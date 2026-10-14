@@ -397,9 +397,10 @@ impl TestRequest {
 
     /// Upload a file, as a form with a file input named `name` does: the
     /// request is sent as `multipart/form-data`, along with any
-    /// [`form`](TestRequest::form) fields. Its content type is guessed from
-    /// its name, as browsers do, unless the [`Attachment`] sets one. A file
-    /// from a relative path is in the application's base path.
+    /// [`form`](TestRequest::form) fields, but not a [`json`](TestRequest::json)
+    /// body. Its content type is guessed from its name, as browsers do, unless
+    /// the [`Attachment`] sets one. A file from a relative path is in the
+    /// application's base path.
     ///
     /// ```no_run
     /// use laravel::http::client::Attachment;
@@ -462,6 +463,10 @@ impl TestRequest {
         let fields: Vec<(String, String)> = if is_form {
             serde_urlencoded::from_bytes(&self.body).unwrap_or_default()
         } else {
+            assert!(
+                self.body.is_empty(),
+                "Files can't be attached to a JSON body: give the other fields to `form` instead"
+            );
             Vec::new()
         };
 
@@ -511,8 +516,9 @@ impl TestRequest {
     /// # Panics
     ///
     /// Panics when the URI is invalid, the application fails to boot, an
-    /// [attached](Self::attach) file can't be read, or
-    /// [`follow_redirects`](Self::follow_redirects) follows more than ten redirects.
+    /// [attached](Self::attach) file can't be read or goes with a
+    /// [`json`](Self::json) body, or [`follow_redirects`](Self::follow_redirects)
+    /// follows more than ten redirects.
     pub async fn send(mut self) -> TestResponse {
         if let Err(error) = self.application.boot().await {
             panic!("The application failed to boot: {error}");

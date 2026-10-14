@@ -8,6 +8,7 @@ use laravel::axum::body::Body;
 use laravel::config::Env;
 use laravel::cookie::Cookie;
 use laravel::crypt::{Cipher, Encrypter};
+use laravel::http::client::Attachment;
 use laravel::http::{Json, Response};
 use laravel::testing::MakesHttpRequests;
 use laravel::time::{Timestamp, ToSpan};
@@ -443,6 +444,16 @@ async fn cookies_expire_at_the_applications_time() {
         .with_cookies_from(&set)
         .await
         .assert_see("dark");
+}
+
+#[tokio::test]
+#[should_panic(expected = "Files can't be attached to a JSON body")]
+async fn files_cant_be_attached_to_json_bodies() {
+    app()
+        .post("/echo")
+        .json(json!({ "title": "Hello" }))
+        .attach("avatar", Attachment::from_data("GIF89a", "taylor.gif"))
+        .await;
 }
 
 #[tokio::test]

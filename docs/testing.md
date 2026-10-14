@@ -157,7 +157,7 @@ app.post("/avatar")
     .assert_ok();
 ```
 
-`Attachment::from_path` reads a file relative to your application's base path. For contents built in the test, use `Attachment::from_data(bytes, "taylor.png")`.
+`Attachment::from_path` reads a file relative to your application's base path. For contents built in the test, use `Attachment::from_data(bytes, "taylor.png")`. Send the other fields with `form`, since files can't go with a `json` body.
 
 <a name="cookies-and-sessions"></a>
 ### Cookies and Sessions
