@@ -167,7 +167,7 @@ impl Application {
     /// Panics when the time it arrives at is before 1970 or after 2554.
     #[track_caller]
     pub fn travel(&self, amount: impl Into<jiff::ZonedArithmetic>) -> &Self {
-        let Ok(time) = self.scope_now().checked_add(amount) else {
+        let Ok(time) = self.now().checked_add(amount) else {
             panic!("tests can only travel to times between 1970 and 2554");
         };
 
@@ -188,15 +188,9 @@ impl Application {
         self
     }
 
-    /// The application's time in UTC.
-    fn scope_now(&self) -> jiff::Zoned {
-        let now = jiff::Timestamp::try_from(self.clock().now()).unwrap_or(jiff::Timestamp::UNIX_EPOCH);
-        now.to_zoned(jiff::tz::TimeZone::UTC)
-    }
-
     /// Stop the application's time where it is.
     pub fn freeze_time(&self) -> &Self {
-        self.travel_to(self.scope_now())
+        self.travel_to(self.now())
     }
 
     /// Return to the present: the application's time is the system's again.
@@ -204,6 +198,12 @@ impl Application {
         self.clock().stop_at(None);
 
         self
+    }
+
+    /// The application's time in UTC.
+    fn now(&self) -> jiff::Zoned {
+        let now = jiff::Timestamp::try_from(self.clock().now()).unwrap_or(jiff::Timestamp::UNIX_EPOCH);
+        now.to_zoned(jiff::tz::TimeZone::UTC)
     }
 }
 
