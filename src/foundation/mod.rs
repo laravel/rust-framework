@@ -583,18 +583,21 @@ impl ApplicationBuilder {
         for configure in self.events {
             configure(&mut registrar.events, &config);
         }
+
         for configure in self.sessions {
             configure(&mut registrar.sessions, &config);
         }
         std::mem::take(&mut registrar.sessions)
             .register(&mut registrar)
             .map_err(|error| StartupError::Session(error.to_string()))?;
+
         for configure in self.cache {
             configure(&mut registrar.cache, &config);
         }
         let cache_drivers = std::mem::take(&mut registrar.cache)
             .register(&registrar)
             .map_err(|error| StartupError::Cache(error.to_string()))?;
+
         for configure in self.middleware {
             configure(&mut registrar.middleware, &config);
         }
@@ -616,6 +619,7 @@ impl ApplicationBuilder {
         for configure in self.schedule {
             configure(&mut registrar.schedule, &config);
         }
+
         registrar.commands.validate().map_err(StartupError::Commands)?;
         registrar
             .schedule
@@ -623,8 +627,8 @@ impl ApplicationBuilder {
             .map_err(StartupError::Schedule)?;
         let schedule = std::mem::take(&mut registrar.schedule);
         registrar.instance(schedule);
-
         registrar.register_events();
+
         let Registrar {
             bindings,
             middleware,
