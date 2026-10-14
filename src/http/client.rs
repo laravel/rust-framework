@@ -26,9 +26,9 @@
 //! unless the request asked to [`ensure_successful`](PendingRequest::ensure_successful). Errors
 //! are [`Error`]s, which convert into [`laravel::Error`](crate::Error) with `?`.
 //!
-//! Requests are sent by the application's [`Client`], which they find when they're sent, so
-//! they work wherever the application's other helpers do. In tests, [`fake`] answers them
-//! instead of the network.
+//! Module helpers use the application's [`Client`], found when they're sent. An explicitly
+//! constructed client can start requests too, using its own settings and shared connections.
+//! Both work wherever the application's other helpers do, and [`fake`] answers both in tests.
 
 pub(crate) mod attachment;
 mod body;

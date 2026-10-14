@@ -16,6 +16,7 @@
     - [Server-Sent Events](#server-sent-events)
 - [Configuring the Client](#configuring-the-client)
     - [Transport Options](#transport-options)
+    - [Dedicated Clients](#dedicated-clients)
 - [Concurrent Requests](#concurrent-requests)
 - [Logging](#logging)
 - [Testing](#testing)
@@ -441,7 +442,7 @@ async fn chat() -> laravel::Result<EventStream> {
 <a name="configuring-the-client"></a>
 ## Configuring the Client
 
-Every request is sent by your application's `Client` service. It holds the defaults requests start from, the hooks that see each one, and the connections they share. The framework registers a client with these defaults:
+Requests started with `client::get`, `client::post` and the other module helpers use your application's `Client` service. It holds the defaults requests start from, the hooks that see each one, and the connections they share. You can also construct a [dedicated client](#dedicated-clients) for an integration. The framework registers a client with these defaults:
 
 | Setting | Default |
 | --- | --- |
@@ -502,6 +503,49 @@ Client::new().configure_transport(|transport| {
 Add `reqwest = { version = "0.13", default-features = false, features = ["rustls"] }` to your application's dependencies when naming reqwest types in your configuration. Enable any additional reqwest features your options need.
 
 The transport is still built lazily on the first network request. Configuration callbacks run in order after Omega sets the connect timeout; concurrent first requests may run them concurrently, so keep them free of side effects. Hooks, fakes, retries and request timeouts still apply. Prefer Omega's `timeout` methods for response deadlines: a timeout set directly on the transport also limits streamed responses, even when Omega's timeout is zero.
+
+To change transport options for just one outgoing request, call the same method on its request builder, including inside a handler:
+
+```rust
+let response = client::get("https://api.example.com/report")
+    .with_token(&token)
+    .configure_transport(|transport| {
+        transport.redirect(reqwest::redirect::Policy::none())
+    })
+    .ensure_successful()
+    .await?;
+```
+
+This keeps all the request's existing options and the selected client's hooks. The client's transport configuration runs first, then the request's configuration, in order. The override builds a separate transport only when the request reaches the network, reuses it for retries and leaves the client's shared transport unchanged. It works with `stream()` and reusable request templates too. Separate requests with overrides build separate transports; use a dedicated client when several calls should share customized connections.
+
+<a name="dedicated-clients"></a>
+### Dedicated Clients
+
+To give an integration its own settings and connection pool without changing the application-wide client, construct a `Client` and start requests directly from it:
+
+```rust
+use laravel::http::client::Client;
+
+let api = Client::new()
+    .user_agent("Acme/1.0")
+    .configure_transport(|transport| {
+        transport.redirect(reqwest::redirect::Policy::none())
+    });
+
+let response = api.get("https://api.example.com/report").with_token(&token).await?;
+```
+
+The client has `get`, `head`, `post`, `put`, `patch`, `delete` and `request` methods, and `base_url` starts a reusable template:
+
+```rust
+let api = api.base_url("https://api.example.com").with_token(&token);
+let user = api.get("/user").await?;
+let repos = api.get("/user/repos").await?;
+```
+
+A dedicated client uses its own defaults and hooks, not those registered on the application-wide client. Both kinds of client still use the current application's fakes and base path for files, so sending a request requires an application context just as the module helpers do. Construct the client wherever it makes sense, and keep it in an integration service to reuse connections across handler invocations. Requests own their client handle, so `Client::new().get(url).await?` also works.
+
+Cloning a client shares its connection pool, even before the first request. Changing a clone's `connect_timeout` or transport configuration gives it a separate pool without changing the original client or previously created requests. A request-level override works on dedicated clients too.
 
 <a name="concurrent-requests"></a>
 ## Concurrent Requests

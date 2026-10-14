@@ -498,7 +498,7 @@ The [HTTP client](http-client.md) keeps Laravel Classic's request methods, retri
 | `attach($name, $contents, $filename, $headers)`, with contents or a stream resource | `attach(name, Attachment::from_data(contents, file_name))`, `Attachment::from_path(path)` to stream from disk, or a received file as it is, like mail attachments' `fromData` and `fromPath`. The test client's `attach` takes the same `Attachment`. `named` and `with_mime` replace `as` and `withMime`, and there are no per-file headers |
 | `withBody($contents, 'image/jpeg')` with a stream resource | `body(contents, "image/jpeg")`, or `body_file(path, "image/jpeg")` to stream from disk |
 | `$request->hasFile('photo', ...)` in assertions | `request.has_file("photo", "taylor.png")`, and `files()` for each file's contents |
-| Guzzle options and middleware, `withoutRedirecting` and TLS options | `Client::configure_transport` configures reqwest's builder, including redirect policy, certificates and proxies. Request hooks inspect the resolved URL, method, configured headers and buffered body |
+| Guzzle options and middleware, `withoutRedirecting` and TLS options | `configure_transport` on a client or pending request configures reqwest's builder, including redirect policy, certificates and proxies. Explicit clients can send requests with their own connection pools, and still use application fakes. Request hooks inspect the resolved URL, method, configured headers and buffered body |
 | `connectTimeout` per request, cookies, `sink` and digest authentication | No dedicated helpers; `connect_timeout` is set on the client, and streamed chunks can be written to a file |
 
 <a name="differs-routing"></a>

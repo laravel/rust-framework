@@ -17,6 +17,7 @@ use url::Url;
 
 use super::body::{FilePart, Payload, encode};
 use super::retry::{Backoff, Retry, RetryWhen};
+use super::service::ConfigureTransport;
 use super::template;
 use super::{Attachment, Client, Error, Response, StreamedResponse};
 use crate::clock::exact_duration;
@@ -31,6 +32,8 @@ use crate::clock::exact_duration;
 #[derive(Clone)]
 #[must_use = "a pending request does nothing unless it's awaited"]
 pub struct PendingRequest {
+    pub(super) client: Option<Arc<Client>>,
+    pub(super) configure_transport: Vec<ConfigureTransport>,
     pub(super) method: Method,
     pub(super) base_url: Option<String>,
     pub(super) url: Option<String>,
@@ -53,6 +56,8 @@ impl PendingRequest {
     /// A `GET` request without a URL, to configure as a template.
     pub fn new() -> Self {
         Self {
+            client: None,
+            configure_transport: Vec::new(),
             method: Method::GET,
             base_url: None,
             url: None,
@@ -433,6 +438,29 @@ impl PendingRequest {
         self
     }
 
+    /// Configure a transport just for this request, after the selected client's transport
+    /// configuration. This does not change the client or rebuild the request's options.
+    /// Retries reuse the same transport; separate requests build separate transports.
+    /// Fully faked requests don't build one.
+    ///
+    /// ```no_run
+    /// use laravel::http::client;
+    ///
+    /// # async fn example() -> laravel::Result<()> {
+    /// let response = client::get("https://example.com")
+    ///     .with_token("secret")
+    ///     .configure_transport(|transport| transport.redirect(reqwest::redirect::Policy::none()))
+    ///     .await?;
+    /// # Ok(()) }
+    /// ```
+    pub fn configure_transport(
+        mut self,
+        configure: impl Fn(reqwest::ClientBuilder) -> reqwest::ClientBuilder + Send + Sync + 'static,
+    ) -> Self {
+        self.configure_transport.push(Arc::new(configure));
+        self
+    }
+
     /// Make up to `times` attempts, waiting between them, while the request fails to connect
     /// or responds with a status outside `2xx`.
     ///
@@ -483,7 +511,8 @@ impl PendingRequest {
         self
     }
 
-    /// Send the request with the application's [`Client`]. Awaiting the request does the same.
+    /// Send the request with its explicit [`Client`], or the application's client when none was
+    /// selected. Awaiting the request does the same.
     ///
     /// # Errors
     ///
@@ -493,13 +522,18 @@ impl PendingRequest {
     ///
     /// # Panics
     ///
-    /// Panics outside the application, or when its [`Client`] isn't registered as an instance.
+    /// Panics outside the application, or when no explicit client was selected and the
+    /// application's [`Client`] isn't registered as an instance.
     #[track_caller]
-    pub fn send(self) -> impl Future<Output = Result<Response, Error>> + Send + 'static {
+    pub fn send(mut self) -> impl Future<Output = Result<Response, Error>> + Send + 'static {
         // Resolve on first poll, so `app.scope(request.send())` uses that application...
         let caller = Location::caller();
 
-        async move { Client::current("laravel::http::client", caller).send(self).await }
+        async move {
+            Client::current("laravel::http::client", caller, self.client.take())
+                .send(self)
+                .await
+        }
     }
 
     /// Send the request, and return its response once it begins, to read its body as it
@@ -518,12 +552,17 @@ impl PendingRequest {
     ///
     /// # Panics
     ///
-    /// Panics outside the application, or when its [`Client`] isn't registered as an instance.
+    /// Panics outside the application, or when no explicit client was selected and the
+    /// application's [`Client`] isn't registered as an instance.
     #[track_caller]
-    pub fn stream(self) -> impl Future<Output = Result<StreamedResponse, Error>> + Send + 'static {
+    pub fn stream(mut self) -> impl Future<Output = Result<StreamedResponse, Error>> + Send + 'static {
         let caller = Location::caller();
 
-        async move { Client::current("laravel::http::client", caller).stream(self).await }
+        async move {
+            Client::current("laravel::http::client", caller, self.client.take())
+                .stream(self)
+                .await
+        }
     }
 
     fn invalidate(&mut self, reason: String) {

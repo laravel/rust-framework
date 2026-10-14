@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use bytes::{Bytes, BytesMut};
 use http::header::{self, HeaderValue};
-use http::{HeaderMap, StatusCode};
+use http::{HeaderMap, Method, StatusCode};
 use jiff::ZonedArithmetic;
 use tracing::Instrument;
 use url::Url;
@@ -23,13 +23,16 @@ use crate::foundation::ServiceProvider;
 
 type BeforeSending = Arc<dyn Fn(PendingRequest) -> PendingRequest + Send + Sync>;
 type AfterResponse = Arc<dyn Fn(&Response) + Send + Sync>;
-type ConfigureTransport = Arc<dyn Fn(reqwest::ClientBuilder) -> reqwest::ClientBuilder + Send + Sync>;
+pub(super) type ConfigureTransport = Arc<dyn Fn(reqwest::ClientBuilder) -> reqwest::ClientBuilder + Send + Sync>;
 
 /// The most a streamed status error retains of its response body.
 const ERROR_BODY_LIMIT: usize = 8 * 1024;
 
-/// The application's HTTP client: the defaults every outgoing request starts from, hooks that
-/// see each one, and the connections they share.
+/// An HTTP client: the defaults its outgoing requests start from, hooks that see each one,
+/// and the connections they share. Use the application's client through the module helpers,
+/// or start requests directly with an explicitly constructed client's [`get`](Self::get) and
+/// other methods. Explicit clients have their own settings and hooks, but use the current
+/// application's fakes and file paths. Clones share connections until transport settings change.
 ///
 /// | Setting | Default |
 /// | --- | --- |
@@ -59,6 +62,7 @@ const ERROR_BODY_LIMIT: usize = 8 * 1024;
 ///     })
 ///     .create();
 /// ```
+#[derive(Clone)]
 pub struct Client {
     timeout: Duration,
     connect_timeout: Duration,
@@ -67,7 +71,7 @@ pub struct Client {
     after_response: Vec<AfterResponse>,
     configure_transport: Vec<ConfigureTransport>,
     /// Built on first use, so applications that never send a request never load certificates.
-    transport: OnceLock<Result<reqwest::Client, String>>,
+    transport: Arc<OnceLock<Result<reqwest::Client, String>>>,
 }
 
 impl Client {
@@ -80,7 +84,77 @@ impl Client {
             before_sending: Vec::new(),
             after_response: Vec::new(),
             configure_transport: Vec::new(),
-            transport: OnceLock::new(),
+            transport: Arc::new(OnceLock::new()),
+        }
+    }
+
+    /// Start a `GET` request using this client's settings, hooks and shared connections.
+    /// Requests still use the current application's fakes and file paths.
+    ///
+    /// ```no_run
+    /// use laravel::http::client::Client;
+    ///
+    /// # async fn example() -> laravel::Result<()> {
+    /// let client = Client::new().user_agent("Acme/1.0");
+    /// let response = client.get("https://example.com/users").await?;
+    /// # Ok(()) }
+    /// ```
+    pub fn get(&self, url: impl Into<String>) -> PendingRequest {
+        self.request(Method::GET, url)
+    }
+
+    /// Start a `HEAD` request using this client.
+    pub fn head(&self, url: impl Into<String>) -> PendingRequest {
+        self.request(Method::HEAD, url)
+    }
+
+    /// Start a `POST` request using this client.
+    pub fn post(&self, url: impl Into<String>) -> PendingRequest {
+        self.request(Method::POST, url)
+    }
+
+    /// Start a `PUT` request using this client.
+    pub fn put(&self, url: impl Into<String>) -> PendingRequest {
+        self.request(Method::PUT, url)
+    }
+
+    /// Start a `PATCH` request using this client.
+    pub fn patch(&self, url: impl Into<String>) -> PendingRequest {
+        self.request(Method::PATCH, url)
+    }
+
+    /// Start a `DELETE` request using this client.
+    pub fn delete(&self, url: impl Into<String>) -> PendingRequest {
+        self.request(Method::DELETE, url)
+    }
+
+    /// Start a request with any method using this client. The request owns a shared handle,
+    /// so it can outlive this value. Clones of a client share its connection pool; changing
+    /// transport settings on one clone gives that clone a new pool.
+    pub fn request(&self, method: Method, url: impl Into<String>) -> PendingRequest {
+        PendingRequest {
+            method,
+            url: Some(url.into()),
+            client: Some(Arc::new(self.clone())),
+            ..PendingRequest::new()
+        }
+    }
+
+    /// Start a reusable request template using this client and base URL.
+    ///
+    /// ```no_run
+    /// use laravel::http::client::Client;
+    ///
+    /// # async fn example() -> laravel::Result<()> {
+    /// let api = Client::new().base_url("https://api.example.com").with_token("secret");
+    /// let response = api.get("/users").await?;
+    /// # Ok(()) }
+    /// ```
+    pub fn base_url(&self, url: impl Into<String>) -> PendingRequest {
+        PendingRequest {
+            base_url: Some(url.into()),
+            client: Some(Arc::new(self.clone())),
+            ..PendingRequest::new()
         }
     }
 
@@ -97,6 +171,7 @@ impl Client {
     #[must_use]
     pub fn connect_timeout(mut self, timeout: impl Into<ZonedArithmetic>) -> Self {
         self.connect_timeout = exact_duration(timeout);
+        self.transport = Arc::new(OnceLock::new());
         self
     }
 
@@ -117,6 +192,7 @@ impl Client {
         configure: impl Fn(reqwest::ClientBuilder) -> reqwest::ClientBuilder + Send + Sync + 'static,
     ) -> Self {
         self.configure_transport.push(Arc::new(configure));
+        self.transport = Arc::new(OnceLock::new());
         self
     }
 
@@ -166,16 +242,16 @@ impl Client {
     }
 
     /// What sending a request needs from the current application, for a helper called at
-    /// `caller`. The client is registered as an instance, so requests reach it without waiting
-    /// for a build, including from factories.
-    pub(super) fn current(helper: &str, caller: &Location<'_>) -> Sender {
+    /// `caller`. Use the explicit client when given, otherwise the registered instance, without
+    /// waiting for a factory. Fakes and file paths always come from the current application.
+    pub(super) fn current(helper: &str, caller: &Location<'_>, client: Option<Arc<Client>>) -> Sender {
         let Some(context) = Context::current() else {
             panic!(
                 "`{helper}` can only be used inside the application: while it handles a request, \
                  or in `Application::scope` (called at {caller})"
             )
         };
-        let Some(client) = context.services().built() else {
+        let Some(client) = client.or_else(|| context.services().built()) else {
             panic!(
                 "`{helper}` needs `laravel::http::client::Client` registered with `app.instance(..)` \
                  (called at {caller})"
@@ -229,6 +305,8 @@ impl Client {
                 files: Vec::new(),
             },
             body,
+            configure_transport: pending.configure_transport.clone(),
+            transport: OnceLock::new(),
         })
     }
 
@@ -328,7 +406,7 @@ impl Client {
     ) -> Result<Opened, Error> {
         let url = &request.head.url;
         let transport = self
-            .transport()
+            .transport(request)
             .map_err(|reason| Error::Connection(ConnectionError::unavailable(url, reason)))?;
 
         let mut builder = transport
@@ -373,8 +451,13 @@ impl Client {
         })
     }
 
-    fn transport(&self) -> Result<&reqwest::Client, String> {
-        if let Some(transport) = self.transport.get() {
+    fn transport<'a>(&'a self, request: &'a Prepared) -> Result<&'a reqwest::Client, String> {
+        let cache = if request.configure_transport.is_empty() {
+            &*self.transport
+        } else {
+            &request.transport
+        };
+        if let Some(transport) = cache.get() {
             return transport.as_ref().map_err(Clone::clone);
         }
 
@@ -383,14 +466,14 @@ impl Client {
         if !self.connect_timeout.is_zero() {
             builder = builder.connect_timeout(self.connect_timeout);
         }
-        for configure in &self.configure_transport {
+        for configure in self.configure_transport.iter().chain(&request.configure_transport) {
             builder = configure(builder);
         }
         let transport = builder
             .build()
             .map_err(|error| format!("the HTTP client couldn't be created: {error}"));
 
-        self.transport.get_or_init(|| transport).as_ref().map_err(Clone::clone)
+        cache.get_or_init(|| transport).as_ref().map_err(Clone::clone)
     }
 }
 
@@ -443,6 +526,8 @@ impl Sender {
 struct Prepared {
     head: Request,
     body: Outgoing,
+    configure_transport: Vec<ConfigureTransport>,
+    transport: OnceLock<Result<reqwest::Client, String>>,
 }
 
 /// A response as it begins, whose body may still be arriving.
