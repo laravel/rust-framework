@@ -335,8 +335,9 @@ pub fn fill<'a>(uri: &'a str, params: &mut Params) -> std::result::Result<String
         let (name, wildcard) = parameter
             .strip_prefix('*')
             .map_or((parameter, false), |name| (name, true));
-        let value = params.take(name);
-        if optional && (value.is_none() || value.as_deref() == Some("")) {
+        // An empty value would drop the segment and link to another route, so it counts as missing...
+        let value = params.take(name).filter(|value| !value.is_empty());
+        if optional && value.is_none() {
             omitted.get_or_insert(name);
             continue;
         }

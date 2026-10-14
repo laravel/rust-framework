@@ -347,6 +347,21 @@ async fn urls_given_more_parameters_than_the_route_has_fail() {
 }
 
 #[tokio::test]
+async fn empty_values_dont_fill_required_parameters() {
+    let app = configure(|route| {
+        route.get("/comments/{comment}", comment);
+    })
+    .create();
+    app.scope(async {
+        assert_eq!(
+            laravel::url::route(comment, "").unwrap_err().to_string(),
+            "Missing parameter `comment` for `integration::routing::comment` (/comments/{comment})"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn host_matching_respects_proxy_trust() {
     let app = configure(|route| {
         route.domain("{account}.example.com").group(|route| {
