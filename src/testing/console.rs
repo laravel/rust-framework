@@ -84,70 +84,6 @@ pub struct TestCommand {
 }
 
 impl TestCommand {
-    /// Deliver a simulated signal once a matching trap is registered and the handler yields.
-    ///
-    /// Signals are delivered in the supplied order, to this invocation only.
-    /// No OS handlers are installed and no real process signals are sent.
-    /// Unused signals fail the test after the command ends.
-    ///
-    /// ```no_run
-    /// # async fn example(app: laravel::Application) {
-    /// use laravel::console::Signal;
-    /// use laravel::testing::MakesConsoleRequests;
-    /// app.command("work").sends_signal(Signal::Interrupt).await.assert_successful();
-    /// # }
-    /// ```
-    #[must_use = "use the returned builder"]
-    pub fn sends_signal(mut self, signal: Signal) -> Self {
-        self.signals.push(signal);
-        self
-    }
-
-    /// Expect masked password input and supply its answer in invocation order.
-    /// The answer is redacted from expectation diagnostics and debug output.
-    ///
-    /// ```no_run
-    /// # async fn example(app: laravel::Application) {
-    /// use laravel::testing::MakesConsoleRequests;
-    /// app.command("login").expects_password("Password?", "test-secret").await.assert_successful();
-    /// # }
-    /// ```
-    #[must_use = "use the returned builder"]
-    pub fn expects_password(mut self, question: impl Into<String>, answer: impl Into<String>) -> Self {
-        self.prompts.push(ExpectedPrompt {
-            question: question.into(),
-            kind: ExpectedKind::Password,
-            answer: Answer::Secret(answer.into()),
-        });
-        self
-    }
-
-    /// Expect a multiselect and supply its values in invocation order.
-    /// Every answer must appear in the command's options, without duplicates.
-    /// Use the menu's stored value type, including for an empty iterator. String
-    /// literals also work with owned string menus; dynamically borrowed text
-    /// must be converted to an owned `String`.
-    ///
-    /// ```no_run
-    /// # async fn example(app: laravel::Application) {
-    /// use laravel::testing::MakesConsoleRequests;
-    /// app.command("setup").expects_multiselect("Roles?", ["editor"]).await.assert_successful();
-    /// # }
-    /// ```
-    #[must_use = "use the returned builder"]
-    pub fn expects_multiselect<I, S>(mut self, question: impl Into<String>, answers: I) -> Self
-    where
-        I: IntoIterator<Item = S>,
-        S: Send + 'static,
-    {
-        self.prompts.push(ExpectedPrompt {
-            question: question.into(),
-            kind: ExpectedKind::Multiselect,
-            answer: Answer::Multiple(ChoiceAnswer::new(answers.into_iter().collect::<Vec<S>>())),
-        });
-        self
-    }
-
     /// Expect a text question and supply its answer, in invocation order.
     /// Expectations are checked automatically after the command completes.
     #[must_use = "use the returned builder"]
@@ -193,6 +129,70 @@ impl TestCommand {
             kind: ExpectedKind::Choice,
             answer: Answer::Choice(ChoiceAnswer::new(answer)),
         });
+        self
+    }
+
+    /// Expect a multiselect and supply its values in invocation order.
+    /// Every answer must appear in the command's options, without duplicates.
+    /// Use the menu's stored value type, including for an empty iterator. String
+    /// literals also work with owned string menus; dynamically borrowed text
+    /// must be converted to an owned `String`.
+    ///
+    /// ```no_run
+    /// # async fn example(app: laravel::Application) {
+    /// use laravel::testing::MakesConsoleRequests;
+    /// app.command("setup").expects_multiselect("Roles?", ["editor"]).await.assert_successful();
+    /// # }
+    /// ```
+    #[must_use = "use the returned builder"]
+    pub fn expects_multiselect<I, S>(mut self, question: impl Into<String>, answers: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Send + 'static,
+    {
+        self.prompts.push(ExpectedPrompt {
+            question: question.into(),
+            kind: ExpectedKind::Multiselect,
+            answer: Answer::Multiple(ChoiceAnswer::new(answers.into_iter().collect::<Vec<S>>())),
+        });
+        self
+    }
+
+    /// Expect masked password input and supply its answer in invocation order.
+    /// The answer is redacted from expectation diagnostics and debug output.
+    ///
+    /// ```no_run
+    /// # async fn example(app: laravel::Application) {
+    /// use laravel::testing::MakesConsoleRequests;
+    /// app.command("login").expects_password("Password?", "test-secret").await.assert_successful();
+    /// # }
+    /// ```
+    #[must_use = "use the returned builder"]
+    pub fn expects_password(mut self, question: impl Into<String>, answer: impl Into<String>) -> Self {
+        self.prompts.push(ExpectedPrompt {
+            question: question.into(),
+            kind: ExpectedKind::Password,
+            answer: Answer::Secret(answer.into()),
+        });
+        self
+    }
+
+    /// Deliver a simulated signal once a matching trap is registered and the handler yields.
+    ///
+    /// Signals are delivered in the supplied order, to this invocation only.
+    /// No OS handlers are installed and no real process signals are sent.
+    /// Unused signals fail the test after the command ends.
+    ///
+    /// ```no_run
+    /// # async fn example(app: laravel::Application) {
+    /// use laravel::console::Signal;
+    /// use laravel::testing::MakesConsoleRequests;
+    /// app.command("work").sends_signal(Signal::Interrupt).await.assert_successful();
+    /// # }
+    /// ```
+    #[must_use = "use the returned builder"]
+    pub fn sends_signal(mut self, signal: Signal) -> Self {
+        self.signals.push(signal);
         self
     }
 }
@@ -241,27 +241,6 @@ pub struct TestCommandResult {
 }
 
 impl TestCommandResult {
-    /// Questions requested by the command, in invocation order.
-    /// Includes prompts answered by defaults or rejected as noninteractive.
-    #[must_use]
-    pub fn questions(&self) -> &[String] {
-        &self.questions
-    }
-
-    /// Assert that the command requested a question with this exact text.
-    ///
-    /// # Panics
-    /// Panics when the question was never requested.
-    #[track_caller]
-    pub fn assert_asked(&self, question: &str) -> &Self {
-        assert!(
-            self.questions.iter().any(|asked| asked == question),
-            "expected question {question:?}; asked: {:?}",
-            self.questions
-        );
-        self
-    }
-
     /// The command's numeric exit status.
     #[must_use]
     pub const fn exit_code(&self) -> u8 {
@@ -278,6 +257,13 @@ impl TestCommandResult {
     #[must_use]
     pub fn error_output(&self) -> &str {
         &self.error_output
+    }
+
+    /// Questions requested by the command, in invocation order.
+    /// Includes prompts answered by defaults or rejected as noninteractive.
+    #[must_use]
+    pub fn questions(&self) -> &[String] {
+        &self.questions
     }
 
     /// Assert the exact exit status.
@@ -343,6 +329,20 @@ impl TestCommandResult {
             self.error_output.contains(expected),
             "expected stderr to contain {expected:?}:\n{}",
             self.error_output
+        );
+        self
+    }
+
+    /// Assert that the command requested a question with this exact text.
+    ///
+    /// # Panics
+    /// Panics when the question was never requested.
+    #[track_caller]
+    pub fn assert_asked(&self, question: &str) -> &Self {
+        assert!(
+            self.questions.iter().any(|asked| asked == question),
+            "expected question {question:?}; asked: {:?}",
+            self.questions
         );
         self
     }
