@@ -16,7 +16,7 @@ use crate::context::Context;
 ///
 /// # Panics
 ///
-/// Panics outside an application context, or while the application boots.
+/// Panics outside an application context.
 ///
 /// ```
 /// use laravel::{Application, event};

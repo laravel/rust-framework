@@ -304,7 +304,7 @@ impl fmt::Debug for Dispatcher {
 /// # Panics
 ///
 /// Panics outside a request, command or [`Application::scope`](crate::Application::scope),
-/// or while the application boots, naming this helper.
+/// naming this helper.
 ///
 /// ```no_run
 /// async fn place_order() -> laravel::Result<()> {
@@ -370,8 +370,7 @@ pub(crate) async fn dispatch_observed<E: Send + Sync + 'static>(event: impl FnOn
 ///
 /// # Panics
 ///
-/// Panics outside a request, command or [`Application::scope`](crate::Application::scope),
-/// or while the application boots.
+/// Panics outside a request, command or [`Application::scope`](crate::Application::scope).
 ///
 /// ```no_run
 /// async fn place_order() -> laravel::Result<()> {

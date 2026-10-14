@@ -159,7 +159,7 @@ impl Registrar {
         &mut self.sessions
     }
 
-    /// Register named cache drivers; each store using one is created by its factory during boot.
+    /// Register named cache drivers; each store using one is created by its factory when it's first used.
     ///
     /// ```
     /// use laravel::{cache::MemoryStore, container::Registrar, foundation::ServiceProvider};
