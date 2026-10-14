@@ -17,7 +17,7 @@ use super::fake::{Answer, Fakes, Recording};
 use super::stream::{Body, StreamedResponse, within};
 use super::template;
 use super::{ConnectionError, Error, PendingRequest, Request, Response};
-use crate::cache::exact_duration;
+use crate::clock::exact_duration;
 use crate::container::{Inject, Registrar};
 use crate::context::Context;
 use crate::foundation::ServiceProvider;

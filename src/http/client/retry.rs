@@ -4,7 +4,7 @@ use std::time::Duration;
 use jiff::ZonedArithmetic;
 
 use super::Error;
-use crate::cache::exact_duration;
+use crate::clock::exact_duration;
 
 /// How long to wait between a request's attempts: the same delay each time, from a span such
 /// as `100.milliseconds()` or a `std::time::Duration`, or a growing one.

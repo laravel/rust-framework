@@ -128,7 +128,7 @@ impl Task {
     /// });
     /// ```
     pub fn without_overlapping_for(&mut self, duration: impl Into<ZonedArithmetic>) -> &mut Self {
-        self.overlap_expiration = Some(crate::cache::exact_duration(duration));
+        self.overlap_expiration = Some(crate::clock::exact_duration(duration));
         self
     }
 

@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use jiff::tz::TimeZone;
-use jiff::{Timestamp, Zoned};
+use jiff::{Timestamp, Zoned, ZonedArithmetic};
 
 use crate::context::Context;
 
@@ -45,9 +45,15 @@ pub fn system_now() -> SystemTime {
     Context::current().map_or_else(SystemTime::now, |context| context.clock().now())
 }
 
-/// [`system_now`] in UTC, for the framework's calendar arithmetic.
-pub fn system_now_in_utc() -> Zoned {
-    utc(system_now())
+/// A lifetime as an exact duration from now, on the application's clock. Calendar units count
+/// in UTC; a negative lifetime is zero, and one too long to represent is the longest duration.
+pub fn exact_duration(lifetime: impl Into<ZonedArithmetic>) -> Duration {
+    let now = utc(system_now());
+    let Ok(later) = now.checked_add(lifetime) else {
+        return Duration::MAX;
+    };
+
+    Duration::try_from(later.timestamp().duration_since(now.timestamp())).unwrap_or(Duration::ZERO)
 }
 
 fn utc(time: SystemTime) -> Zoned {

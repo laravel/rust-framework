@@ -592,7 +592,7 @@ fn failed_to_start(invocation: &Invocation, error: std::io::Error) -> crate::Err
 
 /// A time limit, where zero, or less, means no limit.
 fn limit(limit: impl Into<ZonedArithmetic>) -> Option<Duration> {
-    Some(crate::cache::exact_duration(limit)).filter(|limit| !limit.is_zero())
+    Some(crate::clock::exact_duration(limit)).filter(|limit| !limit.is_zero())
 }
 
 /// The arguments as one command line, quoted for a shell.

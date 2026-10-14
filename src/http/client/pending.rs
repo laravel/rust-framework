@@ -17,7 +17,7 @@ use serde_json::Value;
 use super::body::{FilePart, Payload, encode};
 use super::retry::{Backoff, Retry, RetryWhen};
 use super::{Attachment, Client, Error, Response, StreamedResponse};
-use crate::cache::exact_duration;
+use crate::clock::exact_duration;
 
 /// An outgoing request, as it's configured. Await it, or call [`send`](Self::send), to send it.
 ///

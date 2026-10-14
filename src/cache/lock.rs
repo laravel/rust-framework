@@ -9,8 +9,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use jiff::ZonedArithmetic;
 
-use super::repository::exact_duration;
 use super::store::ErasedStore;
+use crate::clock::exact_duration;
 use crate::error::{Error, Result};
 
 /// A named lock in a cache store, held by its owner until it's released or its duration passes.

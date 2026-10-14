@@ -340,7 +340,7 @@ impl DatabaseStore {
     /// ```
     #[must_use]
     pub fn prune_every(mut self, interval: impl Into<ZonedArithmetic>) -> Self {
-        self.prune_every = Some(crate::cache::exact_duration(interval)).filter(|interval| !interval.is_zero());
+        self.prune_every = Some(crate::clock::exact_duration(interval)).filter(|interval| !interval.is_zero());
         self
     }
 

@@ -62,7 +62,6 @@ pub use self::lock::{Block, Lock, LockTimeout};
 pub(crate) use self::memo::Memos;
 pub use self::memory::MemoryStore;
 pub use self::repository::Repository;
-pub(crate) use self::repository::exact_duration;
 pub use self::store::{NullStore, Store};
 
 /// The application's cache stores, by name. Looking a store up never opens its backend.
