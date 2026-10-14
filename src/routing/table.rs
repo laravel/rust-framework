@@ -369,8 +369,8 @@ pub fn fill<'a>(uri: &'a str, params: &mut Params) -> std::result::Result<String
 }
 
 /// A redirect route's destination, with the request's route parameters
-/// filled in where its path names them: `/old/{id}` to `/new/{id}`, or to
-/// `https://example.com/new/{id}`.
+/// filled in where it names them: `/old/{id}` to `/new/{id}`, to
+/// `https://example.com/new/{id}`, or to `/search?tag={tag}`.
 pub fn redirect_destination(destination: &str, params: &[(String, String)]) -> String {
     if !destination.contains('{') {
         return destination.to_owned();
@@ -380,10 +380,11 @@ pub fn redirect_destination(destination: &str, params: &[(String, String)]) -> S
     let path_start = destination.find("://").map_or(0, |scheme| {
         let authority = scheme + "://".len();
         destination[authority..]
-            .find('/')
-            .map_or(destination.len(), |slash| authority + slash)
+            .find(['/', '?', '#'])
+            .map_or(destination.len(), |end| authority + end)
     });
-    let (origin, path) = destination.split_at(path_start);
+    let (origin, rest) = destination.split_at(path_start);
+    let (path, suffix) = rest.split_at(query_start(rest));
 
     let named: Vec<(String, String)> = params
         .iter()
@@ -396,13 +397,58 @@ pub fn redirect_destination(destination: &str, params: &[(String, String)]) -> S
         })
         .cloned()
         .collect();
-
-    let mut params = Params {
+    let mut path_params = Params {
         positional: Vec::new(),
         named,
     };
 
-    fill(path, &mut params).map_or_else(|_| destination.to_owned(), |path| format!("{origin}{path}"))
+    match (fill(path, &mut path_params), fill_placeholders(suffix, params)) {
+        (Ok(path), Some(suffix)) => format!("{origin}{path}{suffix}"),
+        _ => destination.to_owned(),
+    }
+}
+
+/// Where a path's query string or fragment starts, past the `?` of optional parameters.
+fn query_start(path: &str) -> usize {
+    let mut in_placeholder = false;
+
+    for (index, character) in path.char_indices() {
+        match character {
+            '{' => in_placeholder = true,
+            '}' => in_placeholder = false,
+            '?' | '#' if !in_placeholder => return index,
+            _ => {}
+        }
+    }
+
+    path.len()
+}
+
+/// Fill the `{name}` placeholders of a redirect destination's query string
+/// and fragment, which have no segments: `?tag={tag}`. An absent optional
+/// parameter is empty, and an absent required one leaves `None`.
+fn fill_placeholders(text: &str, params: &[(String, String)]) -> Option<String> {
+    let mut filled = String::new();
+    let mut rest = text;
+
+    while let Some(start) = rest.find('{') {
+        let end = start + rest[start..].find('}')?;
+        let placeholder = rest[start + 1..end].trim_start_matches('*');
+        let (name, optional) = placeholder
+            .strip_suffix('?')
+            .map_or((placeholder, false), |name| (name, true));
+
+        filled.push_str(&rest[..start]);
+        match params.iter().find(|(key, _)| key == name) {
+            Some((_, value)) => filled.push_str(&encode_segment(value)),
+            None if optional => {}
+            None => return None,
+        }
+        rest = &rest[end + 1..];
+    }
+
+    filled.push_str(rest);
+    Some(filled)
 }
 
 /// A segment of a route's URI, in the router's syntax: static text, with

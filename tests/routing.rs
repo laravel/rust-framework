@@ -224,6 +224,26 @@ async fn redirect_routes_fill_in_absolute_destinations() {
 }
 
 #[tokio::test]
+async fn redirect_routes_keep_the_query_and_fragment_of_their_destination() {
+    let app = configure(|route| {
+        route.permanent_redirect("/posts/{post}", "/articles/{post}?ref=old#comments");
+        route.redirect("/tags/{tag}", "/search?tag={tag}&sort=new");
+        route.redirect("/blog/{*slug}", "https://blog.example.com/{*slug}?from={missing}");
+    })
+    .create();
+    app.get("/posts/a%20b")
+        .await
+        .assert_status(301)
+        .assert_header("location", "/articles/a%20b?ref=old#comments");
+    app.get("/tags/rust")
+        .await
+        .assert_header("location", "/search?tag=rust&sort=new");
+    app.get("/blog/hello")
+        .await
+        .assert_header("location", "https://blog.example.com/{*slug}?from={missing}");
+}
+
+#[tokio::test]
 async fn the_most_specific_route_matches_whatever_the_order() {
     let app = configure(|route| {
         route.get("/users/{user}", || async { "show" });
