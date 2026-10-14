@@ -15,12 +15,15 @@ pub(super) fn paths(uri: &str) -> Result<Vec<String>, String> {
     let mut first_optional = None;
     for segment in uri.trim_start_matches('/').split('/') {
         if segment.contains('?') {
-            let name = segment.strip_prefix('{').and_then(|name| name.strip_suffix("?}"));
-            if name.is_none_or(|name| name.is_empty() || name.contains(['{', '}', '*', '?'])) {
+            let Some(name) = segment
+                .strip_prefix('{')
+                .and_then(|name| name.strip_suffix("?}"))
+                .filter(|name| !name.is_empty() && !name.contains(['{', '}', '*', '?']))
+            else {
                 return Err("optional parameters must occupy a whole trailing segment: `{name?}`".to_owned());
-            }
+            };
             first_optional.get_or_insert(segments.len());
-            segments.push(format!("{{{}}}", name.unwrap()));
+            segments.push(format!("{{{name}}}"));
         } else {
             if first_optional.is_some() {
                 return Err("only trailing parameters may be optional".to_owned());

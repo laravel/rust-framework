@@ -224,6 +224,26 @@ async fn redirect_routes_fill_in_absolute_destinations() {
 }
 
 #[tokio::test]
+async fn redirect_routes_keep_the_query_and_fragment_of_their_destination() {
+    let app = configure(|route| {
+        route.permanent_redirect("/posts/{post}", "/articles/{post}?ref=old#comments");
+        route.redirect("/tags/{tag}", "/search?tag={tag}&sort=new");
+        route.redirect("/blog/{*slug}", "https://blog.example.com/{*slug}?from={missing}");
+    })
+    .create();
+    app.get("/posts/a%20b")
+        .await
+        .assert_status(301)
+        .assert_header("location", "/articles/a%20b?ref=old#comments");
+    app.get("/tags/rust")
+        .await
+        .assert_header("location", "/search?tag=rust&sort=new");
+    app.get("/blog/hello")
+        .await
+        .assert_header("location", "https://blog.example.com/{*slug}?from={missing}");
+}
+
+#[tokio::test]
 async fn the_most_specific_route_matches_whatever_the_order() {
     let app = configure(|route| {
         route.get("/users/{user}", || async { "show" });
@@ -342,6 +362,21 @@ async fn urls_given_more_parameters_than_the_route_has_fail() {
         );
         assert!(laravel::url::route(page, ("acme", 2, 3)).is_err());
         assert!(laravel::url::signed_route(comment, (1, 2)).is_err());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn empty_values_dont_fill_required_parameters() {
+    let app = configure(|route| {
+        route.get("/comments/{comment}", comment);
+    })
+    .create();
+    app.scope(async {
+        assert_eq!(
+            laravel::url::route(comment, "").unwrap_err().to_string(),
+            "Missing parameter `comment` for `integration::routing::comment` (/comments/{comment})"
+        );
     })
     .await;
 }

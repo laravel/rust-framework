@@ -126,6 +126,7 @@ The destination may use the route's parameters, which are filled in from the req
 ```rust
 route.permanent_redirect("/posts/{post}", "/articles/{post}");
 route.permanent_redirect("/blog/{*slug}", "https://blog.example.com/{*slug}");
+route.redirect("/tags/{tag}", "/search?tag={tag}");
 ```
 
 <a name="route-parameters"></a>

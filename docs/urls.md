@@ -106,7 +106,7 @@ Generating a route's URL returns a `laravel::Result`, since it can fail when:
 
 - the handler doesn't handle any route;
 - the handler handles several routes with different URIs or domains, so it's unclear which you mean. Give each route its own handler, or make the others [redirect routes](routing.md#redirect-routes);
-- a parameter is missing;
+- a parameter is missing or empty;
 - you pass more positional parameters than the route has placeholders, since the link would point somewhere else. Pass query parameters by name instead.
 
 In a handler, `?` turns a failure into an error response, which the [error handler](errors.md) reports and renders like any other error.

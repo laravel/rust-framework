@@ -203,7 +203,9 @@ impl Router {
         RouteGroup::new(self).middleware(middleware)
     }
 
-    /// Group routes, to share attributes set on the returned [`RouteGroup`].
+    /// Group routes, sharing the attributes of the group they're in. Start a
+    /// group with [`prefix`](Self::prefix), [`domain`](Self::domain) or
+    /// [`middleware`](Self::middleware) to add attributes.
     pub fn group(&mut self, routes: impl FnOnce(&mut Self)) {
         RouteGroup::new(self).group(routes);
     }
