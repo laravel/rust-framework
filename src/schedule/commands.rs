@@ -7,7 +7,6 @@ use futures_util::FutureExt;
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use jiff::{Timestamp, Unit, Zoned};
 use serde::Serialize;
-use tokio::process::Command as Process;
 use tokio::sync::{OnceCell, mpsc, watch};
 use tokio::time::Instant;
 
@@ -470,11 +469,7 @@ impl Work {
                 () = &mut timer => {
                     let minute = crate::now().timestamp().as_second().div_euclid(60);
                     if last_minute != Some(minute) {
-                        let mut command = Process::new(std::env::current_exe()?);
-                        command.arg("schedule:run").arg("--no-interaction")
-                            .current_dir(&app.config().app.base_path).stdin(Stdio::null()).kill_on_drop(true);
-                        if console.is_quiet() { command.arg("--quiet"); }
-                        let mut child = command.spawn()?;
+                        let mut child = spawn_run(app, console.is_quiet())?;
                         runs.push(async move { child.wait().await });
                         last_minute = Some(minute);
                     }
@@ -487,6 +482,22 @@ impl Work {
         }
         Ok(0)
     }
+}
+
+/// Start `schedule:run` in a fresh process of the application.
+fn spawn_run(app: &Application, quiet: bool) -> std::io::Result<tokio::process::Child> {
+    let mut command = tokio::process::Command::new(std::env::current_exe()?);
+    command
+        .arg("schedule:run")
+        .arg("--no-interaction")
+        .current_dir(&app.config().app.base_path)
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
+    if quiet {
+        command.arg("--quiet");
+    }
+
+    command.spawn()
 }
 
 fn until_next_minute() -> Duration {
