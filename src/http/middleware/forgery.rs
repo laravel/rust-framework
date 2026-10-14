@@ -90,17 +90,7 @@ impl PreventRequestForgery {
         let header = || request.header("x-csrf-token").filter(|token| !token.is_empty());
         let token = match field.or_else(header) {
             Some(token) => Some(token.to_owned()),
-            // Validate the encrypted cookie's name prefix so only the XSRF-TOKEN cookie's value is accepted...
-            None => match request.header("x-xsrf-token") {
-                Some(encrypted) => {
-                    let encrypter = request.encrypter()?;
-                    encrypter
-                        .decrypt_string(encrypted)
-                        .ok()
-                        .and_then(|value| validate_prefix(XSRF_COOKIE, &value, encrypter).map(str::to_owned))
-                }
-                None => None,
-            },
+            None => xsrf_token(request)?,
         };
 
         Ok(token.is_some_and(|token| bool::from(token.as_bytes().ct_eq(session.token().as_bytes()))))
@@ -155,4 +145,21 @@ fn has_input_body(request: &Request) -> bool {
         media_type.as_str(),
         "application/x-www-form-urlencoded" | "multipart/form-data" | "application/json"
     ) || media_type.ends_with("+json")
+}
+
+/// The token in the `X-XSRF-TOKEN` header, which holds the encrypted
+/// `XSRF-TOKEN` cookie.
+fn xsrf_token(request: &Request) -> Result<Option<String>> {
+    let Some(encrypted) = request.header("x-xsrf-token") else {
+        return Ok(None);
+    };
+
+    // Validate the encrypted cookie's name prefix so only the XSRF-TOKEN cookie's value is accepted...
+    let encrypter = request.encrypter()?;
+    let token = encrypter
+        .decrypt_string(encrypted)
+        .ok()
+        .and_then(|value| validate_prefix(XSRF_COOKIE, &value, encrypter).map(str::to_owned));
+
+    Ok(token)
 }
