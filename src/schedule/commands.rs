@@ -34,16 +34,17 @@ impl Run {
         let mut stop = trap_stop(&self)?;
         let now = crate::now().timestamp();
         let deadline = Instant::now() + remaining_minute(now);
+
         let due: Vec<_> = schedule
             .tasks
             .iter()
             .enumerate()
             .filter_map(|(index, task)| task.is_due(now, app.config()).then_some(index))
             .collect();
-        let mut failed = false;
         if due.is_empty() {
             console.info("No scheduled tasks are ready to run.")?;
         }
+
         let (output, mut messages) = mpsc::channel(32);
         let invocation = Invocation {
             app: app.clone(),
@@ -53,6 +54,7 @@ impl Run {
             minute: now,
             captured: console.is_captured(),
         };
+
         let mut running = FuturesUnordered::new();
         let mut active = vec![false; schedule.tasks.len()];
         let mut repeats = vec![None; schedule.tasks.len()];
@@ -60,6 +62,7 @@ impl Run {
         let mut initial = 0;
         let mut repeat_cursor = 0;
         let mut blocking = None;
+        let mut failed = false;
         let mut output_error = None;
 
         loop {
@@ -144,6 +147,7 @@ impl Run {
                 () = tokio::time::sleep_until(next), if !finished && blocking.is_none() && initial == due.len() => {}
             }
         }
+
         if let Some(error) = output_error {
             return Err(error);
         }
