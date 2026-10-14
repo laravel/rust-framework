@@ -96,6 +96,47 @@ pub trait MakesHttpRequests {
     }
 }
 
+impl MakesHttpRequests for Application {
+    fn request(&self, method: Method, uri: &str) -> TestRequest {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, host(uri, &self.config().app.url));
+        // Simulate a browser on the application's own pages for forgery protection...
+        headers.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
+
+        TestRequest {
+            application: self.clone(),
+            method,
+            uri: uri.to_owned(),
+            headers,
+            cookies: Vec::new(),
+            body: Bytes::new(),
+            attachments: Vec::new(),
+            session: None,
+            // Test requests originate from the local machine unless explicitly overridden...
+            ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            follow_redirects: false,
+        }
+    }
+}
+
+/// The `Host` a request to the URI goes to, as a browser would send it: a
+/// URL's own host, or else the application's.
+fn host(uri: &str, app_url: &str) -> HeaderValue {
+    let absolute = uri.parse::<http::Uri>().ok().filter(|uri| uri.scheme().is_some());
+    let host = match absolute.as_ref().and_then(http::Uri::authority) {
+        Some(authority) => authority.as_str(),
+        None => app_url
+            .split_once("://")
+            .map_or(app_url, |(_, rest)| rest)
+            .split('/')
+            .next()
+            .filter(|host| !host.is_empty())
+            .unwrap_or("localhost"),
+    };
+
+    HeaderValue::try_from(host).unwrap_or_else(|_| HeaderValue::from_static("localhost"))
+}
+
 /// Time travel, for testing what happens later, such as a signed URL or a
 /// session expiring, without waiting.
 ///
@@ -207,47 +248,6 @@ impl Application {
 
         self
     }
-}
-
-impl MakesHttpRequests for Application {
-    fn request(&self, method: Method, uri: &str) -> TestRequest {
-        let mut headers = HeaderMap::new();
-        headers.insert(header::HOST, host(uri, &self.config().app.url));
-        // Simulate a browser on the application's own pages for forgery protection...
-        headers.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
-
-        TestRequest {
-            application: self.clone(),
-            method,
-            uri: uri.to_owned(),
-            headers,
-            cookies: Vec::new(),
-            body: Bytes::new(),
-            attachments: Vec::new(),
-            session: None,
-            // Test requests originate from the local machine unless explicitly overridden...
-            ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
-            follow_redirects: false,
-        }
-    }
-}
-
-/// The `Host` a request to the URI goes to, as a browser would send it: a
-/// URL's own host, or else the application's.
-fn host(uri: &str, app_url: &str) -> HeaderValue {
-    let absolute = uri.parse::<http::Uri>().ok().filter(|uri| uri.scheme().is_some());
-    let host = match absolute.as_ref().and_then(http::Uri::authority) {
-        Some(authority) => authority.as_str(),
-        None => app_url
-            .split_once("://")
-            .map_or(app_url, |(_, rest)| rest)
-            .split('/')
-            .next()
-            .filter(|host| !host.is_empty())
-            .unwrap_or("localhost"),
-    };
-
-    HeaderValue::try_from(host).unwrap_or_else(|_| HeaderValue::from_static("localhost"))
 }
 
 /// A request to send to the application. Await it to get the response.
