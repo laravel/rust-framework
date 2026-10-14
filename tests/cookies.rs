@@ -144,8 +144,8 @@ async fn deletion_replaces_a_set_cookie_and_matches_its_scope() {
 async fn response_cookies_do_not_change_incoming_request_values() {
     app()
         .get("/api/read")
-        .unencrypted_cookie("theme", "light")
-        .unencrypted_cookie("tour", "seen")
+        .cookie("theme", "light")
+        .cookie("tour", "seen")
         .await
         .assert_ok();
 }

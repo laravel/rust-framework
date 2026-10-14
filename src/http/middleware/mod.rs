@@ -11,7 +11,7 @@ mod proxies;
 mod signature;
 mod spoofing;
 
-use std::any::{Any, TypeId, type_name};
+use std::any::{TypeId, type_name};
 use std::convert::Infallible;
 use std::fmt;
 use std::future::Future;
@@ -94,8 +94,6 @@ struct Entry {
     /// [`LimitUploads`], so routes can apply theirs before any middleware
     /// reads the body.
     limits: Limits,
-    /// The middleware itself, so the application can read its settings.
-    middleware: Arc<dyn Any + Send + Sync>,
     route: Arc<ApplyToRoute>,
     router: Arc<ApplyToRouter>,
 }
@@ -186,11 +184,6 @@ impl MiddlewareGroup {
         self.entries.iter().any(|entry| entry.ids.contains(&TypeId::of::<M>()))
     }
 
-    /// The group's first middleware of the given type.
-    pub(crate) fn find<M: 'static>(&self) -> Option<&M> {
-        self.entries.iter().find_map(|entry| entry.middleware.downcast_ref())
-    }
-
     /// The type names of the middleware, in order.
     pub fn names(&self) -> impl ExactSizeIterator<Item = &'static str> {
         self.entries.iter().map(|entry| entry.name)
@@ -277,7 +270,6 @@ impl MiddlewareGroup {
     pub(crate) fn of<M: Middleware>(middleware: M, ids: [TypeId; 2], name: &'static str) -> Self {
         let limits = Limits::of(&middleware);
         let middleware = Arc::new(middleware);
-        let erased: Arc<dyn Any + Send + Sync> = Arc::clone(&middleware) as _;
 
         let handle = move |request: axum::extract::Request, next: axum::middleware::Next| {
             let middleware = Arc::clone(&middleware);
@@ -297,7 +289,6 @@ impl MiddlewareGroup {
                 ids,
                 name,
                 limits,
-                middleware: erased,
                 route: Arc::new(move |route| route.route_layer(axum::middleware::from_fn(for_route.clone()))),
                 router: Arc::new(move |router| router.layer(axum::middleware::from_fn(handle.clone()))),
             }],
@@ -324,14 +315,13 @@ where
 {
     fn into_group(self) -> MiddlewareGroup {
         let for_route = self.0.clone();
-        let for_router = self.0.clone();
+        let for_router = self.0;
 
         MiddlewareGroup {
             entries: vec![Entry {
                 ids: [TypeId::of::<L>(), TypeId::of::<Self>()],
                 name: type_name::<L>(),
                 limits: Limits::default(),
-                middleware: Arc::new(self.0),
                 route: Arc::new(move |route| route.route_layer(for_route.clone())),
                 router: Arc::new(move |router| router.layer(for_router.clone())),
             }],

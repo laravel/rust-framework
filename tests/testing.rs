@@ -121,6 +121,9 @@ fn app() -> Application {
                             Json(json!({ "errors": errors })),
                         )
                     });
+                })
+                .routes(|route| {
+                    route.get("/plain/cookies/theme", theme);
                 });
         })
         .with_middleware(|middleware, _| {
@@ -416,22 +419,13 @@ async fn removed_cookies_arent_sent_back() {
         .assert_see("none");
 }
 
+#[rstest]
+#[case::web("/cookies/theme")]
+#[case::api("/api/cookies/theme")]
+#[case::no_group("/plain/cookies/theme")]
 #[tokio::test]
-async fn cookies_are_sent_encrypted() {
-    let app = app();
-
-    app.get("/cookies/theme")
-        .cookie("theme", "dark")
-        .await
-        .assert_see("dark");
-    app.get("/api/cookies/theme")
-        .unencrypted_cookie("theme", "dark")
-        .await
-        .assert_see("dark");
-    app.get("/cookies/theme")
-        .unencrypted_cookie("theme", "dark")
-        .await
-        .assert_see("none");
+async fn cookies_are_read_as_given_whether_the_route_decrypts_them_or_not(#[case] uri: &str) {
+    app().get(uri).cookie("theme", "dark").await.assert_see("dark");
 }
 
 #[rstest]
@@ -442,7 +436,7 @@ async fn cookies_are_sent_encrypted() {
     middleware.remove::<EncryptCookies>();
 })]
 #[tokio::test]
-async fn cookies_the_application_doesnt_encrypt_are_sent_as_they_are(#[case] configure: fn(&mut MiddlewareConfig)) {
+async fn cookies_the_application_doesnt_encrypt_are_read_as_given(#[case] configure: fn(&mut MiddlewareConfig)) {
     let app = Application::configure()
         .with_env(Env::from_iter([("APP_ENV", "testing")]))
         .with_config(|config, _| {
@@ -475,7 +469,7 @@ async fn response_cookies_are_sent_back_as_the_application_gave_them() {
 }
 
 #[tokio::test]
-async fn cookies_are_sent_encrypted_for_global_cookie_encryption() {
+async fn cookies_are_read_as_given_under_global_cookie_encryption() {
     let app = Application::configure()
         .with_env(Env::from_iter([("APP_ENV", "testing")]))
         .with_config(|config, _| {
@@ -498,21 +492,6 @@ async fn cookies_are_sent_encrypted_for_global_cookie_encryption() {
 }
 
 #[tokio::test]
-#[should_panic(expected = "Set `APP_KEY` first")]
-async fn cookies_cant_be_encrypted_without_a_key() {
-    let app = Application::configure()
-        .with_env(Env::from_iter([("APP_ENV", "testing")]))
-        .with_routing(|routing, _| {
-            routing.web(|route| {
-                route.get("/cookies/theme", theme);
-            });
-        })
-        .create();
-
-    app.get("/cookies/theme").cookie("theme", "dark").await;
-}
-
-#[tokio::test]
 async fn followed_redirects_send_back_every_cookie_set_on_the_way() {
     let app = app();
     let welcome = app.post("/cookies/login").follow_redirects().await;
@@ -523,6 +502,24 @@ async fn followed_redirects_send_back_every_cookie_set_on_the_way() {
         .with_cookies_from(&welcome)
         .await
         .assert_see("remember=1 theme=dark tour=");
+}
+
+#[tokio::test]
+async fn given_cookies_win_over_replayed_ones() {
+    let app = app();
+    let welcome = app.post("/cookies/login").follow_redirects().await;
+
+    app.get("/cookies/all")
+        .cookie("theme", "blue")
+        .cookie("tour", "seen")
+        .with_cookies_from(&welcome)
+        .await
+        .assert_see("remember=1 theme=blue tour=seen");
+    app.get("/cookies/all")
+        .with_cookies_from(&welcome)
+        .cookie("theme", "blue")
+        .await
+        .assert_see("remember=1 theme=blue tour=");
 }
 
 #[rstest]

@@ -61,6 +61,19 @@ impl CookiesDecrypted {
     }
 }
 
+/// The cookies a test request sends as plain text, which `EncryptCookies`
+/// passes on as they are.
+#[derive(Debug, Clone)]
+pub(crate) struct PlaintextCookies(pub(crate) Vec<(String, String)>);
+
+impl PlaintextCookies {
+    fn contains(&self, name: &str, value: &str) -> bool {
+        self.0
+            .iter()
+            .any(|(sent, sent_value)| sent == name && sent_value == value)
+    }
+}
+
 /// Whether a cookie is among those excepted from encryption.
 fn excepts(except: &[String], name: &str) -> bool {
     except.iter().any(|except| except == name)
@@ -84,10 +97,15 @@ impl EncryptCookies {
 
     /// Decrypt the request's cookies.
     fn decrypt(&self, request: &mut Request, encrypter: &Encrypter) {
+        let plaintext = request.extension::<PlaintextCookies>();
         let cookies: Vec<(String, String)> = parse(request.headers())
             .filter_map(|cookie| {
                 let (name, value) = cookie.name_value();
-                let value = self.decrypt_value(name, value, encrypter)?;
+                let value = if plaintext.is_some_and(|plaintext| plaintext.contains(name, value)) {
+                    value.to_owned()
+                } else {
+                    self.decrypt_value(name, value, encrypter)?
+                };
 
                 Some((name.to_owned(), value))
             })
@@ -144,7 +162,8 @@ impl EncryptCookies {
                 continue;
             }
 
-            cookie.set_value(self.encrypt_value(cookie.name(), cookie.value(), encrypter)?);
+            let plaintext = format!("{}{}", prefix(cookie.name(), encrypter.key()), cookie.value());
+            cookie.set_value(encrypter.encrypt_string(&plaintext)?);
 
             let encrypted = to_header(&cookie).ok_or_else(|| {
                 Error::msg(
@@ -157,16 +176,6 @@ impl EncryptCookies {
         }
 
         Ok(())
-    }
-
-    /// A cookie's value as the browser receives it: bound to the cookie's
-    /// name and encrypted, unless the cookie is excepted.
-    pub(crate) fn encrypt_value(&self, name: &str, value: &str, encrypter: &Encrypter) -> Result<String> {
-        if self.is_excepted(name) {
-            return Ok(value.to_owned());
-        }
-
-        Ok(encrypter.encrypt_string(&format!("{}{value}", prefix(name, encrypter.key())))?)
     }
 }
 

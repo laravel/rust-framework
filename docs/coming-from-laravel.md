@@ -380,7 +380,7 @@ See [HTTP Tests](testing.md).
 | `$this->travel(5)->minutes()`, `travelTo`, `freezeTime`, `travelBack` | `app.travel(5.minutes())`, `travel_to`, `freeze_time`, `travel_back` |
 | `$this->withSession([...])`, `assertSessionHas`, `assertSessionMissing` | `.with_session(json!({ .. }))`, `assert_session_has(key, value)`, `assert_session_missing` |
 | `$this->followingRedirects()->post(...)` | `app.post(..).follow_redirects().await` |
-| `$this->withCookie(...)`, `withUnencryptedCookie(...)` | `.cookie(name, value)`, `.unencrypted_cookie(name, value)` |
+| `$this->withCookie(...)`, `withUnencryptedCookie(...)` | `.cookie(name, value)` |
 | `assertCookie`, `assertCookieExpired` | `assert_cookie(name, value)`, `assert_cookie_expired(name)` |
 | `Http::withToken($token)->get($url)` | `client::get(url).with_token(token).await?`, from `laravel::http::client` |
 | `Http::post($url, [...])`, `Http::asForm()->post(...)` | `client::post(url).json(..)`, `.form(..)` |
@@ -683,7 +683,7 @@ The [scheduler](scheduling.md) keeps the one-minute `schedule:run` cron entry, r
 | `once` is keyed by its call site and captured variables, per object | By call site, per request, and a closure can't capture: use `once_for` with a key. An error result is kept too |
 | `assertSee` escapes its text, and `assertViewHas` sees shared data | `assert_see` matches the raw text, and `assert_view_has` sees the view's own data |
 | `assertJson` compares values loosely, so `'1'` matches `1` | [`assert_json`](testing.md#testing-json-apis) matches keys and lists the same way, but compares values exactly, as `assert_exact_json` and `assert_similar_json` do, so a string never matches a number |
-| `withCookie` encrypts every cookie, even one `EncryptCookies` excepts | [`cookie`](testing.md#cookies-and-sessions) sends cookies the application's `EncryptCookies` excepts as they are, and every cookie as it is when neither the global middleware nor the `web` group encrypts them |
+| `withCookie` encrypts the cookie, so a route that doesn't decrypt cookies reads the encrypted value | [`cookie`](testing.md#cookies-and-sessions) sends the plain value, which every route reads as given |
 | `followingRedirects` follows every redirect with a `GET`, sending only the test's own cookies | `follow_redirects` repeats the method and body for a `307` or `308`, and stops at a redirect to another scheme or host. It sends the cookies each response set, as a browser does, and `with_cookies_from` the final response sends all of them |
 
 <a name="differs-strings"></a>

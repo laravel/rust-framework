@@ -214,8 +214,9 @@ async fn cookie_sessions_refuse_a_session_cookie_left_unencrypted() {
         })
         .create();
     let forged = json!({ "id": "", "data": { "name": "Admin" }, "expires": u64::MAX }).to_string();
+    let cookie = cookie::Cookie::new("laravel_session", forged).encoded().to_string();
 
-    let response = app.get("/show").unencrypted_cookie("laravel_session", &forged).await;
+    let response = app.get("/show").header("cookie", &cookie).await;
 
     response.assert_status(500);
     assert!(!response.text().contains("Admin"), "{}", response.text());
@@ -633,16 +634,16 @@ async fn the_browser_only_sees_encrypted_cookies() {
 #[tokio::test]
 async fn encrypted_cookies_are_decrypted() {
     let app = app(Driver::Memory);
-    let theme = app.get("/cookie").await.cookie("theme").unwrap();
+    let page = app.get("/cookie").await;
 
-    app.get("/theme").cookie("theme", &theme).await.assert_see("dark");
+    app.get("/theme").with_cookies_from(&page).await.assert_see("dark");
 }
 
 #[tokio::test]
 async fn unencrypted_cookies_are_dropped() {
     app(Driver::Memory)
         .get("/theme")
-        .unencrypted_cookie("theme", "dark")
+        .header("cookie", "theme=dark")
         .await
         .assert_see("none");
 }
@@ -653,7 +654,7 @@ async fn values_encrypted_for_another_cookie_are_dropped() {
     let session = received_cookie(&app.get("/cookie").await, "laravel_session").unwrap();
 
     app.get("/theme")
-        .unencrypted_cookie("theme", &session)
+        .header("cookie", &format!("theme={session}"))
         .await
         .assert_see("none");
 }
@@ -661,13 +662,25 @@ async fn values_encrypted_for_another_cookie_are_dropped() {
 #[tokio::test]
 async fn response_cookies_are_sent_encrypted() {
     let app = app(Driver::Memory);
-    let theme = received_cookie(&app.get("/response-cookie").await, "theme").unwrap();
+    let response = app.get("/response-cookie").await;
 
-    assert_ne!(theme, "dark");
-    app.get("/theme")
-        .unencrypted_cookie("theme", &theme)
+    assert_ne!(received_cookie(&response, "theme").unwrap(), "dark");
+    app.get("/theme").with_cookies_from(&response).await.assert_see("dark");
+}
+
+#[rstest]
+#[case::memory(Driver::Memory)]
+#[case::file(Driver::File)]
+#[case::cookie(Driver::Cookie)]
+#[tokio::test]
+async fn sessions_continue_from_a_session_cookie_given_as_plain_text(#[case] driver: Driver) {
+    let app = app(driver);
+    let session = remember_taylor(&app).await.cookie("laravel_session").unwrap();
+
+    app.get("/show")
+        .cookie("laravel_session", &session)
         .await
-        .assert_see("dark");
+        .assert_json(json!({ "name": "Taylor", "status": "Saved!" }));
 }
 
 #[tokio::test]
@@ -712,12 +725,9 @@ async fn cookies_added_by_outer_middleware_are_sent_unencrypted() {
         })
         .create();
 
-    let theme = app.get("/response-cookie").await.cookie("theme").unwrap();
-    assert_eq!(theme, "light");
-    app.get("/theme")
-        .unencrypted_cookie("theme", &theme)
-        .await
-        .assert_see("none");
+    let response = app.get("/response-cookie").await;
+    assert_eq!(received_cookie(&response, "theme").as_deref(), Some("light"));
+    app.get("/theme").with_cookies_from(&response).await.assert_see("none");
 
     let saved = remember_taylor(&app).await;
     app.get("/show")
@@ -736,7 +746,7 @@ async fn cookies_added_by_outer_middleware_are_sent_unencrypted() {
 
     // Without the `web` group, cookies are sent as they are...
     assert_eq!(
-        app.get("/api/response-cookie").await.cookie("theme").as_deref(),
+        received_cookie(&app.get("/api/response-cookie").await, "theme").as_deref(),
         Some("light")
     );
 }
@@ -769,10 +779,7 @@ async fn inner_middleware_cookies_follow_encryption_policy(#[case] excepted: boo
         assert_eq!(theme, "light");
     } else {
         assert_ne!(theme, "light");
-        app.get("/theme")
-            .unencrypted_cookie("theme", &theme)
-            .await
-            .assert_see("light");
+        app.get("/theme").with_cookies_from(&response).await.assert_see("light");
     }
 
     assert_eq!(
@@ -790,7 +797,7 @@ async fn inner_middleware_cookies_follow_encryption_policy(#[case] excepted: boo
 async fn response_cookies_are_sent_without_the_web_group() {
     let response = app(Driver::Memory).get("/api/response-cookie").await;
 
-    assert_eq!(response.cookie("theme").as_deref(), Some("dark"));
+    assert_eq!(received_cookie(&response, "theme").as_deref(), Some("dark"));
 }
 
 #[tokio::test]
@@ -944,7 +951,7 @@ async fn excepted_cookies_are_sent_as_they_are() {
         .create();
 
     assert_eq!(
-        app.get("/response-cookie").await.cookie("theme").as_deref(),
+        received_cookie(&app.get("/response-cookie").await, "theme").as_deref(),
         Some("dark")
     );
     app.get("/theme").cookie("theme", "light").await.assert_see("light");

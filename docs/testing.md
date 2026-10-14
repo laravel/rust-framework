@@ -175,17 +175,15 @@ app.get("/cart")
 
 Just like a browser, cookies the response removed, such as with `without_cookie`, aren't sent back, and the cookies are sent as the browser received them, already encrypted.
 
-To send a cookie of your own, use `cookie`. It's encrypted just as your application encrypts the cookies it sets, so a route in the `web` group reads the value you gave:
+To send a cookie of your own, use `cookie` with its plain value. The route reads the value you gave, whether its middleware decrypts cookies, as the `web` group's `EncryptCookies` does, or not, as API routes don't:
 
 ```rust
 app.get("/").cookie("theme", "dark").await.assert_see("dark");
+
+app.get("/api/theme").cookie("theme", "dark").await.assert_see("dark");
 ```
 
-Cookies [excluded from encryption](cookies.md#excluding-cookies-from-encryption) are sent as they are, as are all cookies if neither the `web` group nor the global middleware has `EncryptCookies`. Routes that don't decrypt cookies, such as API routes by default, read them as they're sent, so send theirs with `unencrypted_cookie`, which sends a cookie without encrypting it:
-
-```rust
-app.get("/api/theme").unencrypted_cookie("theme", "dark").await.assert_see("dark");
-```
+A cookie you send with `cookie` takes the place of one with the same name from `with_cookies_from`.
 
 To check a cookie a response set, use `assert_cookie`, which compares the value your application gave it, already decrypted. And `assert_cookie_expired` asserts that the response removes one:
 
@@ -203,7 +201,7 @@ let theme = app.post("/theme").await.cookie("theme").unwrap();
 app.get("/").cookie("theme", &theme).await.assert_see("dark");
 ```
 
-The response's `cookies` method, on the other hand, returns every cookie with its value as the browser receives it. That means it's encrypted, unless the cookie is [excluded from encryption](cookies.md#excluding-cookies-from-encryption). Send such a value back with `unencrypted_cookie`.
+The response's `cookies` method, on the other hand, returns every cookie with its value as the browser receives it. That means it's encrypted, unless the cookie is [excluded from encryption](cookies.md#excluding-cookies-from-encryption).
 
 To start a request with some session data, use `with_session`. To check what the request left in the session, including flashed data such as a status message, use `assert_session_has` and `assert_session_missing`:
 
