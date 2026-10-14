@@ -233,7 +233,8 @@ impl PendingRequest {
     /// Fill the URL's `{name}` placeholders: pairs, a struct or a map, as for
     /// [`query`](Self::query). Each value is encoded as one path segment, so a value such as
     /// `../admin` can't change the path; `{+name}` inserts a value as it is, such as a whole
-    /// base URL. A placeholder without a value fails the request with [`Error::Invalid`].
+    /// base URL. A placeholder without a value, or a segment value that's empty, `.` or `..`,
+    /// fails the request with [`Error::Invalid`].
     ///
     /// ```no_run
     /// # async fn example(owner: &str, repo: &str) -> laravel::Result<()> {

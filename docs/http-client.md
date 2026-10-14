@@ -265,7 +265,7 @@ client::get("{+endpoint}/docs/{version}")
     .await?;
 ```
 
-A placeholder with no value, or a segment value of `.` or `..`, fails the request with an `Error::Invalid` naming it.
+A placeholder with no value, or a segment value that's empty, `.` or `..`, fails the request with an `Error::Invalid` naming it.
 
 <a name="timeouts"></a>
 ### Timeouts
