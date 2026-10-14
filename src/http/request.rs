@@ -197,25 +197,10 @@ impl Request {
             }
         })?;
 
-        let mut body = Map::new();
-
-        if (media_type == "application/json" || media_type.ends_with("+json")) && !bytes.is_empty() {
-            match serde_json::from_slice(&bytes) {
-                Ok(Value::Object(object)) => body = object,
-                Ok(_) => {}
-                Err(error) => {
-                    return Err(Error::msg(
-                        StatusCode::BAD_REQUEST,
-                        format!("Invalid JSON body: {error}"),
-                    ));
-                }
-            }
-        } else if media_type == "application/x-www-form-urlencoded" {
-            body = input::parse_form_body(&bytes, config_of(&self.parts.extensions).server.max_input_vars)?;
-        }
+        let max_fields = config_of(&self.parts.extensions).server.max_input_vars;
+        let body = body_input(&media_type, &bytes, max_fields)?;
 
         self.merge_body_input(body);
-
         self.loaded = Some(Loaded::Bytes(bytes));
         Ok(())
     }
@@ -1008,6 +993,28 @@ impl<S: Send + Sync> FromRequest<S> for Request {
         request.load_input().await?;
         Ok(request)
     }
+}
+
+/// A body's input, by its media type: a JSON object's fields, or a form's.
+/// Other bodies, and JSON that isn't an object, have none.
+fn body_input(media_type: &str, bytes: &[u8], max_fields: usize) -> Result<Map<String, Value>> {
+    let is_json = media_type == "application/json" || media_type.ends_with("+json");
+
+    if is_json && !bytes.is_empty() {
+        return match serde_json::from_slice(bytes) {
+            Ok(Value::Object(object)) => Ok(object),
+            Ok(_) => Ok(Map::new()),
+            Err(error) => Err(Error::msg(
+                StatusCode::BAD_REQUEST,
+                format!("Invalid JSON body: {error}"),
+            )),
+        };
+    }
+    if media_type == "application/x-www-form-urlencoded" {
+        return input::parse_form_body(bytes, max_fields);
+    }
+
+    Ok(Map::new())
 }
 
 /// Whether reading a body failed because it's over its limit, perhaps
