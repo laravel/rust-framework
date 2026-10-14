@@ -219,6 +219,13 @@ mod tests {
         );
     }
 
+    fn reported_client(request: &http::Request<Body>) -> Option<String> {
+        request
+            .extensions()
+            .get::<TrustedClient>()
+            .map(|client| client.0.to_string())
+    }
+
     fn client(proxies: &[&str], peer: &str, forwarded_for: &str) -> Option<String> {
         let mut request = request(peer);
         request
@@ -226,10 +233,7 @@ mod tests {
             .insert("x-forwarded-for", forwarded_for.parse().unwrap());
         TrustProxies::at(proxies).apply(&mut request);
 
-        request
-            .extensions()
-            .get::<TrustedClient>()
-            .map(|client| client.0.to_string())
+        reported_client(&request)
     }
 
     #[test]
@@ -263,13 +267,6 @@ mod tests {
             client(&["10.0.0.0/8"], "10.0.0.1", "10.0.0.9, 10.0.0.2").as_deref(),
             Some("10.0.0.9")
         );
-    }
-
-    fn reported_client(request: &http::Request<Body>) -> Option<String> {
-        request
-            .extensions()
-            .get::<TrustedClient>()
-            .map(|client| client.0.to_string())
     }
 
     #[test]
