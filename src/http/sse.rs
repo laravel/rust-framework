@@ -1,18 +1,18 @@
 //! Server-sent events: a response that pushes events to the browser over one
 //! long-lived connection, for its `EventSource` API.
 
-use crate::http::response_headers::PendingHeaders;
 use std::convert::Infallible;
 use std::time::Duration;
 
 use axum::response::sse::{self, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
 use futures_util::stream::{BoxStream, Stream, StreamExt};
 use http::HeaderValue;
 
+use super::response_headers::PendingHeaders;
 use crate::context::Context;
 use crate::error::Error;
 use crate::view::{Html, View};
-use axum::response::{IntoResponse, Response};
 
 /// A stream of server-sent events, as a response.
 ///

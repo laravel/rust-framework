@@ -1,6 +1,5 @@
 //! Streaming text and JSON responses.
 
-use crate::http::response_headers::PendingHeaders;
 use std::fmt;
 use std::panic::AssertUnwindSafe;
 
@@ -12,6 +11,7 @@ use serde::Serialize;
 use tokio::sync::mpsc;
 use tracing::Instrument;
 
+use super::response_headers::PendingHeaders;
 use crate::context::Context;
 use crate::error::{Error, Result};
 use crate::exceptions::panic;

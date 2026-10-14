@@ -1,6 +1,5 @@
 //! File responses and downloads.
 
-use crate::http::response_headers::PendingHeaders;
 use std::fmt::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -12,6 +11,7 @@ use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
 use super::request::config_of;
+use super::response_headers::PendingHeaders;
 
 /// A file from disk, as a response. Its content type comes from its
 /// extension, and it supports conditional and range requests, so browsers

@@ -1,12 +1,12 @@
 //! Downloads of generated content.
 
-use crate::http::response_headers::PendingHeaders;
 use axum::body::{Body, Bytes};
 use axum::response::{IntoResponse, Response};
 use futures_util::{Stream, StreamExt};
 use http::{HeaderValue, header};
 
 use super::file::content_disposition;
+use super::response_headers::PendingHeaders;
 
 /// Content made by the application, rather than a file on disk, sent as a
 /// download: an export, a generated PDF, a zip of a user's files. Its
