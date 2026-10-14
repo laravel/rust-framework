@@ -7,6 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use axum::extract::{FromRequestParts, RawPathParams};
+use axum::middleware::Next;
 use axum::response::IntoResponse;
 use axum::routing::{MethodFilter, MethodRouter};
 use http::{Method, StatusCode};
@@ -15,13 +16,14 @@ use serde::Serialize;
 use tower_http::services::ServeDir;
 
 use super::assets::{Assets, ServeAssets};
+use super::dispatch::DomainParams;
 use super::domain::Domain;
 use super::handler::{HandlerId, RouteHandler};
 use super::router::{ANY, Route, method_filter};
 use super::url::{Params, encode_segment};
 use crate::error::{Error, Result, abort};
 use crate::exceptions::ResponseBoundary;
-use crate::http::middleware::limits::{self, RouteLimits};
+use crate::http::middleware::limits::{self, Limits, RouteLimits};
 use crate::http::middleware::{MiddlewareConfig, MiddlewareGroup};
 
 /// The middleware group a route file's routes belong to.
@@ -741,38 +743,42 @@ fn compile_route(
     group_middleware
         .apply_to_route(handler)
         .route_layer(axum::middleware::from_fn(
-            move |request: axum::extract::Request, next: axum::middleware::Next| {
-                let route = Arc::clone(&identity);
-
-                async move {
-                    let (mut parts, body) = request.into_parts();
-                    let mut params: Vec<_> = RawPathParams::from_request_parts(&mut parts, &())
-                        .await
-                        .map(|params| {
-                            params
-                                .iter()
-                                .map(|(key, value)| (key.to_owned(), value.to_owned()))
-                                .collect()
-                        })
-                        .unwrap_or_default();
-
-                    if let Some(super::dispatch::DomainParams(domain)) =
-                        parts.extensions.remove::<super::dispatch::DomainParams>()
-                    {
-                        let mut combined = domain;
-                        combined.append(&mut params);
-                        params = combined;
-                    }
-                    tracing::Span::current().record("route", route.uri.as_str());
-                    parts.extensions.insert(CurrentRoute { route, params });
-                    if !limits.is_empty() {
-                        parts.extensions.insert(RouteLimits(limits));
-                    }
-
-                    next.run(axum::extract::Request::from_parts(parts, body)).await
-                }
+            move |request: axum::extract::Request, next: Next| {
+                with_current_route(request, next, Arc::clone(&identity), limits)
             },
         ))
+}
+
+/// Give a request the route it matched, with its domain parameters before
+/// its path parameters, and the route's body limits.
+async fn with_current_route(
+    request: axum::extract::Request,
+    next: Next,
+    route: Arc<RouteIdentity>,
+    limits: Limits,
+) -> axum::response::Response {
+    let (mut parts, body) = request.into_parts();
+    let mut params: Vec<_> = RawPathParams::from_request_parts(&mut parts, &())
+        .await
+        .map(|params| {
+            params
+                .iter()
+                .map(|(key, value)| (key.to_owned(), value.to_owned()))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    if let Some(DomainParams(mut domain)) = parts.extensions.remove::<DomainParams>() {
+        domain.append(&mut params);
+        params = domain;
+    }
+    tracing::Span::current().record("route", route.uri.as_str());
+    parts.extensions.insert(CurrentRoute { route, params });
+    if !limits.is_empty() {
+        parts.extensions.insert(RouteLimits(limits));
+    }
+
+    next.run(axum::extract::Request::from_parts(parts, body)).await
 }
 
 /// Check every route up front, collecting all problems with clear messages,
