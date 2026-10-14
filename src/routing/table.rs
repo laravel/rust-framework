@@ -665,27 +665,19 @@ fn compile_paths(
         router = router.route(&uri, method_router);
     }
 
-    let mut fallbacks: IndexMap<String, (Option<Group>, Route)> = IndexMap::new();
-    for (group, route) in files.fallbacks {
-        let prefix = route
-            .uri
-            .trim_end_matches("{fallback}")
-            .trim_end_matches('/')
-            .to_owned();
-        fallbacks.insert(prefix, (group, route));
-    }
-
     let mut fallback = axum::Router::new();
     let mut root_fallback = None;
-    for (prefix, (group, route)) in fallbacks {
+    for (group, route) in files.fallbacks {
+        let paths = super::pattern::fallback_paths(&route.uri).expect("validated fallback");
         let group_middleware = middleware_for_group(middleware, group).without(&route.excluded);
         let compiled = compile_route(route, group, &group_middleware, boundary);
-        if prefix.is_empty() {
+
+        if paths.is_empty() {
             root_fallback = Some(compiled);
         } else {
-            fallback = fallback
-                .route(&prefix, compiled.clone())
-                .route(&format!("{prefix}/{{*fallback}}"), compiled);
+            for path in paths {
+                fallback = fallback.route(&path, compiled.clone());
+            }
         }
     }
     let fallback =
