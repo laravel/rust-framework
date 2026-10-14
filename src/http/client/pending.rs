@@ -252,10 +252,13 @@ impl PendingRequest {
     }
 
     /// Send a JSON body.
-    pub fn json(self, body: impl Serialize) -> Self {
+    pub fn json(mut self, body: impl Serialize) -> Self {
         match serde_json::to_vec(&body) {
             Ok(json) => self.body(json, "application/json"),
-            Err(error) => self.invalid(format!("the JSON body can't be serialized: {error}")),
+            Err(error) => {
+                self.invalidate(format!("the JSON body can't be serialized: {error}"));
+                self
+            }
         }
     }
 
@@ -428,11 +431,6 @@ impl PendingRequest {
         let caller = Location::caller();
 
         async move { Client::current("laravel::http::client", caller).stream(self).await }
-    }
-
-    fn invalid(mut self, reason: String) -> Self {
-        self.invalidate(reason);
-        self
     }
 
     fn invalidate(&mut self, reason: String) {
