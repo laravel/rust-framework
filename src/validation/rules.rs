@@ -884,10 +884,6 @@ impl Rule {
         Self::Different(field.into())
     }
 
-    pub(super) fn stops_on_failure(&self) -> bool {
-        !matches!(self, Self::Custom(_)) && ValidationRule::implicit(self)
-    }
-
     /// Wrap an application or package rule for use in a [`super::Rules`] builder.
     ///
     /// ```
@@ -900,6 +896,10 @@ impl Rule {
     /// ```
     pub fn custom(rule: impl ValidationRule + 'static) -> Self {
         Self::Custom(CustomRule(Arc::new(rule)))
+    }
+
+    pub(super) fn stops_on_failure(&self) -> bool {
+        !matches!(self, Self::Custom(_)) && ValidationRule::implicit(self)
     }
 }
 
