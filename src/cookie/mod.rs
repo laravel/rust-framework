@@ -23,16 +23,14 @@
 mod builder;
 
 use std::borrow::Cow;
-
-pub use self::builder::Cookie;
-pub use crate::config::session::SameSite;
-
 use std::sync::Arc;
 
 use hmac::{Hmac, KeyInit, Mac};
 use http::{HeaderMap, HeaderValue, header};
 use sha1::Sha1;
 
+pub use self::builder::Cookie;
+pub use crate::config::session::SameSite;
 use crate::crypt::Encrypter;
 use crate::error::{Error, Result};
 use crate::http::middleware::{Middleware, Next};
@@ -143,7 +141,6 @@ impl EncryptCookies {
 
             if self.is_excepted(cookie.name()) {
                 headers.append(header::SET_COOKIE, value);
-
                 continue;
             }
 
@@ -198,7 +195,6 @@ pub(crate) fn attach(target: &mut impl crate::http::response_headers::HeaderTarg
 
     let Some(value) = to_header(&cookie) else {
         target.fail(format!("The `{}` cookie isn't a valid header", cookie.name()));
-
         return;
     };
 

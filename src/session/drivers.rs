@@ -4,12 +4,13 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
 
+use futures_util::future::BoxFuture;
+
 use super::middleware::Backend;
 use super::{FileStore, MemoryStore, SessionStore};
 use crate::config::session::Driver;
 use crate::container::{Registrar, Resolver};
 use crate::error::Result;
-use futures_util::future::BoxFuture;
 
 type Factory = Arc<dyn Fn(Resolver) -> BoxFuture<'static, Result<Backend>> + Send + Sync>;
 
