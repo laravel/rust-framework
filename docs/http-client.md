@@ -168,7 +168,7 @@ Attachment::from_data(png, "taylor.png")
 Attachment::from_path("storage/app/reports/q3.pdf")
 ```
 
-To forward a file your application just received, attach it as it is. It's streamed from where it was uploaded to, with its original name:
+To forward a file your application just received, attach it as it is. It's streamed from where it was uploaded to, with its original name. Send it while handling the request it came with, rather than in background work, since uploads are [deleted](requests.md#keeping-uploaded-files) once that request is done:
 
 ```rust
 let photo = request.file("photo").or_abort(422)?;
