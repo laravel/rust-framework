@@ -698,6 +698,18 @@ fn malformed_patterns_and_optional_route_conflicts_fail_at_startup() {
     assert!(error.to_string().contains("both the domain and path"), "{error}");
 }
 
+#[test]
+fn route_paths_with_text_after_a_parameter_fail_at_startup() {
+    for uri in ["/posts/{post}.html", "/files/{name}-{size}"] {
+        let error = configure(move |route| {
+            route.get(uri, || async {});
+        })
+        .try_create()
+        .unwrap_err();
+        assert!(error.to_string().contains("has text after a parameter"), "{error}");
+    }
+}
+
 #[tokio::test]
 async fn fallbacks_take_route_middleware_and_opt_out_of_their_groups() {
     struct Stamp(&'static str);

@@ -139,6 +139,8 @@ route.get("/users/{user}", users::show);
 route.get("/posts/{post}/comments/{comment}", comments::show);
 ```
 
+A parameter ends its segment, though text may come before it: `/users/user-{id}` matches `/users/user-42`. The router can't match text after a parameter, so a route such as `/posts/{post}.html` fails at startup. Capture the whole segment with `/posts/{post}` instead, and strip `.html` from the value in your handler.
+
 Handlers receive them with the `Params` extractor, typed however you like:
 
 ```rust
