@@ -8,6 +8,7 @@ mod handler;
 mod params;
 mod params_de;
 mod pattern;
+mod redirect;
 mod router;
 pub(crate) mod signed;
 pub(crate) mod table;
