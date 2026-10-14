@@ -116,7 +116,8 @@ impl Client {
     }
 
     /// See every response, including each retried attempt's and faked ones, such as to
-    /// record metrics.
+    /// record metrics. A [streamed](PendingRequest::stream) response from the network is seen
+    /// as it begins, without its body.
     #[must_use]
     pub fn after_response(mut self, hook: impl Fn(&Response) + Send + Sync + 'static) -> Self {
         self.after_response.push(Arc::new(hook));

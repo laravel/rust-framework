@@ -464,7 +464,7 @@ Application::configure()
     })
 ```
 
-`before_sending` hooks may change every request before it's sent, and run in the order you added them. `after_response` hooks see every response, including each retried attempt's and faked ones.
+`before_sending` hooks may change every request before it's sent, and run in the order you added them. `after_response` hooks see every response, including each retried attempt's and faked ones. They see a [streamed](#streaming-responses) response from the network as it begins, without its body.
 
 > [!NOTE]
 > Register the client with `instance`, not `singleton`. Requests reach it right away, without waiting for a factory, so they work in other services' factories too.
