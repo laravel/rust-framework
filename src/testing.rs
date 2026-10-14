@@ -1197,11 +1197,7 @@ impl TestResponse {
     pub fn assert_json_path(&self, path: &str, expected: impl Serialize) -> &Self {
         let expected = serde_json::to_value(expected).expect("the expected JSON should serialize");
         let actual = self.json();
-        let value = path.split('.').try_fold(&actual, |value, segment| match value {
-            Value::Object(object) => object.get(segment),
-            Value::Array(items) => segment.parse::<usize>().ok().and_then(|index| items.get(index)),
-            _ => None,
-        });
+        let value = descend(&actual, path.split('.'));
 
         assert!(
             value == Some(&expected),
@@ -1438,11 +1434,7 @@ impl TestResponse {
         let mut segments = key.split('.');
         let first = self.session.as_ref()?.get(segments.next()?)?;
 
-        segments.try_fold(first, |value, segment| match value {
-            Value::Object(object) => object.get(segment),
-            Value::Array(items) => segment.parse::<usize>().ok().and_then(|index| items.get(index)),
-            _ => None,
-        })
+        descend(first, segments)
     }
 
     /// Assert a session value, by dot-notation key, as the request left the
@@ -1763,6 +1755,15 @@ fn sorted(value: &Value) -> Value {
         }
         _ => value.clone(),
     }
+}
+
+/// The value at dot-notation segments below `value`, each an object's key or a list's index.
+fn descend<'a, 'k>(value: &'a Value, mut segments: impl Iterator<Item = &'k str>) -> Option<&'a Value> {
+    segments.try_fold(value, |value, segment| match value {
+        Value::Object(object) => object.get(segment),
+        Value::Array(items) => segment.parse::<usize>().ok().and_then(|index| items.get(index)),
+        _ => None,
+    })
 }
 
 fn pretty(value: &impl Serialize) -> String {
