@@ -111,8 +111,10 @@ impl Invalid for laravel::validation::ValidationError {
 /// cookie is excepted.
 pub fn received_cookie(response: &laravel::testing::TestResponse, name: &str) -> Option<String> {
     response
-        .cookies()
-        .into_iter()
-        .find(|(cookie, _)| cookie == name)
-        .map(|(_, value)| value)
+        .headers()
+        .get_all(laravel::http::header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| cookie::Cookie::parse_encoded(value.to_str().ok()?).ok())
+        .find(|cookie| cookie.name() == name)
+        .map(|cookie| cookie.value().to_owned())
 }

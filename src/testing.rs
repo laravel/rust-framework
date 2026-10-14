@@ -796,12 +796,13 @@ impl TestResponse {
         self.headers.get(name).and_then(|value| value.to_str().ok())
     }
 
-    /// The cookies the response sets, with their values as the browser
-    /// receives them (encrypted, by default), percent-decoded. To read one
-    /// as the application gave it, use [`cookie`](Self::cookie).
+    /// The cookies the response sets, by name, with the values the
+    /// application gave them: decrypted, if they're encrypted. The
+    /// `Set-Cookie` [`headers`](Self::headers) hold them as the browser
+    /// receives them.
     pub fn cookies(&self) -> Vec<(String, String)> {
         self.set_cookies()
-            .map(|cookie| (cookie.name().to_owned(), cookie.value().to_owned()))
+            .map(|cookie| (cookie.name().to_owned(), self.plaintext(&cookie)))
             .collect()
     }
 

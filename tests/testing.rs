@@ -531,6 +531,7 @@ async fn cookies_are_asserted_as_the_application_set_them(#[case] uri: &str, #[c
 
     assert_eq!(received_cookie(&response, "theme").as_deref() == Some("dark"), plain);
     assert_eq!(response.cookie("theme").as_deref(), Some("dark"));
+    assert!(response.cookies().contains(&("theme".to_owned(), "dark".to_owned())));
     response.assert_cookie("theme", "dark");
     let message = failure(|| {
         response.assert_cookie("theme", "light");

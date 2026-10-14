@@ -193,7 +193,7 @@ app.post("/theme").await.assert_cookie("theme", "dark");
 app.post("/tour/dismiss").await.assert_cookie_expired("tour");
 ```
 
-The response's `cookie` method returns a cookie's value the same way, decrypted, so you can send it back with the request's `cookie`:
+The response's `cookie` and `cookies` methods return the values the same way, decrypted, so you can send one back with the request's `cookie`:
 
 ```rust
 let theme = app.post("/theme").await.cookie("theme").unwrap();
@@ -201,7 +201,7 @@ let theme = app.post("/theme").await.cookie("theme").unwrap();
 app.get("/").cookie("theme", &theme).await.assert_see("dark");
 ```
 
-The response's `cookies` method, on the other hand, returns every cookie with its value as the browser receives it. That means it's encrypted, unless the cookie is [excluded from encryption](cookies.md#excluding-cookies-from-encryption).
+To see a cookie as the browser receives it, encrypted unless it's [excluded from encryption](cookies.md#excluding-cookies-from-encryption), read the response's `Set-Cookie` headers with `headers().get_all("set-cookie")`.
 
 To start a request with some session data, use `with_session`. To check what the request left in the session, including flashed data such as a status message, use `assert_session_has` and `assert_session_missing`:
 
@@ -362,7 +362,7 @@ let html = response.text();
 | `assert_nothing_reported()` | That no error was reported. |
 | `assert_body_failed()` | That the body failed part way, as a broken stream's does. |
 
-For anything the assertions don't cover, the response also has `status`, `header`, `headers`, `cookie`, `cookies`, `text`, `json` and `view_data`.
+For anything the assertions don't cover, the response also has `status`, `header`, `headers`, `cookie` and `cookies` (decrypted, as `assert_cookie` compares them), `text`, `json` and `view_data`.
 
 <a name="testing-errors"></a>
 ## Testing Errors
