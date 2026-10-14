@@ -24,6 +24,7 @@ mod console_presentation;
 mod console_signals;
 mod console_verbosity;
 mod container;
+mod container_discovery;
 mod context;
 mod context_values;
 mod cookies;

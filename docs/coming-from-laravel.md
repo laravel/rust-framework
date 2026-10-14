@@ -227,19 +227,20 @@ class AppServiceProvider extends ServiceProvider
 ```
 
 ```rust
-// src/app.rs
-Application::configure()
-    .with_services(|app| {
-        app.singleton(|app| async move {
-            Ok(Stripe::new(&app.config().section::<Services>().stripe_key))
-        });
-    })
-    .with_events(|events, _| {
-        events.listen(send_receipt);
-    })
+// src/services.rs
+#[singleton]
+async fn stripe(services: Section<Services>) -> laravel::Result<Stripe> {
+    Ok(Stripe::new(&services.stripe_key))
+}
+
+// src/listeners.rs
+#[listener]
+async fn send_receipt(event: Event<PaymentSucceeded>, mailer: Inject<Mailer>) -> laravel::Result<()> {
+    // ...
+}
 ```
 
-Instead of an `AppServiceProvider`, `src/app.rs` registers and boots your services directly, after every package's provider. The types keep the phases straight: `with_services` can't resolve services, since nothing can be built yet, while `booted` gets the container, building the services it resolves, for validation and initialization. Configure services in their factories. Packages, and larger applications that want to group things, still write [service providers](providers.md), with `register` and `boot` hooks.
+Instead of an `AppServiceProvider`, [service functions](container.md#service-functions) and [listeners](events.md#discovering-tagged-listeners) are found in your application automatically, after every package's provider. `src/app.rs` can register and boot services directly, too, with `with_services` and `booted`. The types keep the phases straight: `with_services` can't resolve services, since nothing can be built yet, while `booted` gets the container, building the services it resolves, for validation and initialization. Configure services in their factories. Packages, and larger applications that want to group things, still write [service providers](providers.md), with `register` and `boot` hooks.
 
 <a name="a-test"></a>
 ### A Test
@@ -324,7 +325,7 @@ See [HTTP Tests](testing.md).
 | `app(Stripe::class)`, `resolve(Stripe::class)` | `laravel::resolve::<Stripe>().await?` |
 | `app(Stripe::class)` in a test | `app.resolve::<Stripe>().await` |
 | `$this->swap(Stripe::class, $fake)` in a test | `app.swap(fake)`, or `app.swap_as(fake as Arc<dyn Billing>)` for a contract |
-| `$this->app->singleton(...)` | `app.singleton(\|app\| async { .. })` |
+| `$this->app->singleton(...)` | A [`#[singleton]`](container.md#service-functions) function, or `app.singleton(\|app\| async { .. })` |
 | `$request->input('user.name')` | `request.input("user.name")` |
 | `$request->boolean('subscribe')` | `request.boolean("subscribe")` |
 | `$request->date('since')`, `enum(..)`, `float(..)` | `request.get::<T>("since")?` |
@@ -677,7 +678,7 @@ The [scheduler](scheduling.md) keeps the one-minute `schedule:run` cron entry, r
 | `Process::run('ls -la')` runs a string with a shell, from the current directory, and `Process::fake([...])` runs unmatched commands for real | [Processes](processes.md) are argument lists, run without a shell unless you use `Process::shell`. They start in the base path, and a fake gives unmatched commands empty results. There are no pools, so run processes concurrently with `task::try_join!` |
 | Event facade fakes stay active until replaced or a scoped callback ends | [Event fakes](events.md#testing-events) belong to one application and last while their handle is alive; assertions inspect typed payloads |
 | `Event::fake([OrderPlaced::class])` and `Event::fakeExcept([OrderShipped::class])` | `event::fake().only::<OrderPlaced>()` and `event::fake().except::<OrderShipped>()`, chained once per type |
-| The container autowires classes, resolves interfaces, and has `bind`, `scoped`, `extend` and tags | Services are registered instances and singletons, found by type and built on first resolution. A factory that throws is called again on the next resolution, as in PHP Laravel |
+| The container autowires classes, resolves interfaces, and has `bind`, `scoped`, `extend` and tags | Services are registered instances and singletons, found by type and built on first resolution. Structs are built from their fields only when they [derive `Service`](container.md#services-built-from-their-fields), and trait contracts are registered explicitly. A factory that throws is called again on the next resolution, as in PHP Laravel |
 | `app()` and `resolve()` are synchronous, and throw when a service can't be built | `laravel::resolve::<T>()` is awaited, since it may build the service, and returns a `laravel::Result` |
 | Singleton services can be configured by changing their fields during boot | Services are shared as `Arc<T>` from construction onward, and boot hooks get a read-only container. Configure services in their factories, and keep per-user or per-tenant request state out of them |
 | `once` is keyed by its call site and captured variables, per object | By call site, per request, and a closure can't capture: use `once_for` with a key. An error result is kept too |

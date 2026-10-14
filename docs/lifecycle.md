@@ -27,7 +27,7 @@ When the application is created, by `run()` in your `main` function or `create()
 
 1. **Configuration.** The environment and the working directory's `.env` file are read. Every service provider sets its config defaults, then your config files run, so your application has the last word. If any environment variable is invalid, the application stops here and lists them all.
 2. **Providers register.** Each provider's `register` method runs, in order, with the final configuration. It declares services and configures the rest of the framework, such as events, sessions, the cache, routes, middleware, views, logging, error handling, commands and the schedule. Nothing is built yet.
-3. **Your application registers.** Your `with_services`, `with_routing`, `with_middleware` and other callbacks run after every provider, wherever they appear in the builder. Tagged listeners in your `app` crate are discovered just before your `with_events` callbacks run.
+3. **Your application registers.** Your [service functions](container.md#service-functions) are discovered, then your `with_services`, `with_routing`, `with_middleware` and other callbacks run after every provider, wherever they appear in the builder. Tagged listeners in your `app` crate are discovered just before your `with_events` callbacks run.
 4. **Everything is checked.** Conflicting routes, invalid commands or aliases, scheduled tasks for unknown commands, two log channels writing to the same place, and an unknown session or cache driver all stop the application, with a list of what's wrong.
 
 Because all of this happens when the application is created, it happens in every test too, so a mistake in your routes fails your test suite right away instead of in the middle of a request.

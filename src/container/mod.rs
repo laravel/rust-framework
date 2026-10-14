@@ -16,9 +16,10 @@
 //! [`resolve`].
 
 use std::any::{TypeId, type_name};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::future::Future;
+use std::marker::PhantomData;
 use std::ops::Deref;
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
@@ -105,6 +106,14 @@ pub struct Registrar {
     pub(crate) exceptions: Exceptions,
     pub(crate) commands: Commands,
     pub(crate) schedule: Schedule,
+    /// The crates whose services have been discovered.
+    discovered_crates: HashSet<String>,
+    /// The discovered registration running now, which what it binds is attributed to.
+    discovering: Option<&'static __Registration>,
+    /// Which discovered registration bound each key, per crate, to catch two binding the same one.
+    discovered: HashMap<(&'static str, TypeId), &'static str>,
+    /// Keys bound by two discovered registrations in the same crate, as startup errors.
+    pub(crate) conflicts: Vec<String>,
 }
 
 impl Registrar {
@@ -123,6 +132,10 @@ impl Registrar {
             exceptions: Exceptions::default(),
             commands: Commands::default(),
             schedule: Schedule::default(),
+            discovered_crates: HashSet::new(),
+            discovering: None,
+            discovered: HashMap::new(),
+            conflicts: Vec::new(),
         }
     }
 
@@ -323,6 +336,70 @@ impl Registrar {
         self.bind::<T>(Source::Factory(factory))
     }
 
+    /// Register this crate's [`#[singleton]`](singleton) functions and [`#[derive(Service)]`](Service)
+    /// types, and its [`#[listener]`](crate::event::listener) functions.
+    ///
+    /// Applications discover the `app` crate automatically: its services after providers
+    /// register theirs and before `with_services` callbacks, and its listeners as
+    /// [`Dispatcher::discover`] describes. Pass `env!("CARGO_CRATE_NAME")` from a package's
+    /// provider, or an application with a custom library name, to opt in. Each crate is
+    /// discovered once. Two of a crate's services registered under the same type stop the
+    /// application from starting.
+    ///
+    /// ```
+    /// use laravel::{container::Registrar, foundation::ServiceProvider};
+    /// struct BillingServiceProvider;
+    /// impl ServiceProvider for BillingServiceProvider {
+    ///     fn register(&self, app: &mut Registrar) {
+    ///         app.discover(env!("CARGO_CRATE_NAME"));
+    ///     }
+    /// }
+    /// ```
+    pub fn discover(&mut self, crate_name: &str) -> &mut Self {
+        self.discover_services(crate_name);
+        self.events.discover(crate_name);
+
+        self
+    }
+
+    /// Register this crate's discovered services, in Rust-path order, each attributed to its own path.
+    pub(crate) fn discover_services(&mut self, crate_name: &str) {
+        if !self.discovered_crates.insert(crate_name.to_owned()) {
+            return;
+        }
+
+        let mut services: Vec<_> = inventory::iter::<__Registration>
+            .into_iter()
+            .filter(|service| service.crate_name == crate_name)
+            .collect();
+        services.sort_unstable_by_key(|service| (service.name)());
+
+        let provider = self.provider;
+        for service in services {
+            self.discovering = Some(service);
+            self.provider = Some((service.name)());
+            (service.register)(self);
+        }
+        self.discovering = None;
+        self.provider = provider;
+    }
+
+    /// Register a discovered service's factory, returning a handle to add its contracts.
+    #[doc(hidden)]
+    pub fn __singleton<T, F, Fut>(&mut self, factory: F) -> __Singleton<'_, T>
+    where
+        T: Send + Sync + 'static,
+        F: Fn(Resolver) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<T>> + Send + 'static,
+    {
+        self.singleton(factory);
+
+        __Singleton {
+            registrar: self,
+            service: PhantomData,
+        }
+    }
+
     fn bind<T: ?Sized + 'static>(&mut self, source: Source) -> &mut Self {
         let binding = Binding {
             type_id: TypeId::of::<T>(),
@@ -330,6 +407,19 @@ impl Registrar {
             provider: self.provider,
             source,
         };
+
+        if let Some(service) = self.discovering {
+            let registered_by = (service.name)();
+            if let Some(previous) = self
+                .discovered
+                .insert((service.crate_name, binding.type_id), registered_by)
+            {
+                self.conflicts.push(format!(
+                    "`{}` is registered by both `{previous}` and `{registered_by}`",
+                    binding.name
+                ));
+            }
+        }
 
         match self
             .bindings
@@ -354,6 +444,131 @@ impl fmt::Debug for Registrar {
             .finish_non_exhaustive()
     }
 }
+
+/// A discovered service's registration, for adding the trait contracts it's also registered under.
+#[doc(hidden)]
+pub struct __Singleton<'a, T> {
+    registrar: &'a mut Registrar,
+    service: PhantomData<fn() -> T>,
+}
+
+impl<T: Send + Sync + 'static> __Singleton<'_, T> {
+    /// Register `C` as the same instance as the service, rather than one of its own.
+    #[doc(hidden)]
+    pub fn __contract<C: ?Sized + Send + Sync + 'static>(&mut self, coerce: fn(Arc<T>) -> Arc<C>) -> &mut Self {
+        self.registrar
+            .singleton_as(move |app| async move { Ok(coerce(app.resolve::<T>().await?)) });
+
+        self
+    }
+}
+
+/// Register an async function as the factory of the service it returns.
+///
+/// The function's arguments are resolved as the service is built: [`Inject<T>`] and `Arc<T>`
+/// for other services, [`Section<T>`](crate::config::Section) for a config section, and a
+/// [`Resolver`] for anything decided as it's built. It returns `laravel::Result<T>`, where `T`
+/// is the service, and runs the first time `T` is resolved, as a factory given to
+/// [`Registrar::singleton`] does.
+///
+/// Applications discover these functions in their `app` library crate, and packages opt in
+/// with [`Registrar::discover`]. Discovered services register after providers' and before the
+/// application's `with_services` callbacks, so the application can still replace them.
+///
+/// `#[singleton(as = dyn Trait)]` also registers the service under a trait contract, as the
+/// same instance; repeat `as = ..` for several.
+///
+/// ```
+/// use laravel::config::Section;
+/// use laravel::container::{Inject, singleton};
+///
+/// pub struct StripeConfig { key: String }
+/// pub struct HttpClient;
+/// pub struct Stripe { key: String }
+///
+/// pub trait Billing: Send + Sync {}
+/// impl Billing for Stripe {}
+///
+/// #[singleton(as = dyn Billing)]
+/// async fn stripe(config: Section<StripeConfig>, http: Inject<HttpClient>) -> laravel::Result<Stripe> {
+///     Ok(Stripe { key: config.key.clone() })
+/// }
+/// ```
+///
+/// ```compile_fail
+/// #[laravel::container::singleton]
+/// async fn invalid(number: u32) -> laravel::Result<String> { Ok(number.to_string()) }
+/// ```
+pub use laravel_omega_macros::singleton;
+
+/// Register a struct as a service, built from its fields when it's first resolved.
+///
+/// Each field is resolved as a [`#[singleton]`](singleton) function's arguments are: `Arc<T>`
+/// and [`Inject<T>`] for other services, [`Section<T>`](crate::config::Section) for a config
+/// section, or a [`Resolver`]. Mark a field `#[service(default)]` to start it from its type's
+/// [`Default`] instead, and the struct `#[service(as = dyn Trait)]` to also register it under a
+/// trait contract. It's discovered like `#[singleton]` functions.
+///
+/// ```
+/// use std::sync::Arc;
+/// use std::sync::atomic::AtomicU64;
+/// use laravel::container::Service;
+///
+/// pub struct Mailer;
+/// pub struct Stripe;
+///
+/// #[derive(Service)]
+/// pub struct Checkout {
+///     mailer: Arc<Mailer>,
+///     stripe: Arc<Stripe>,
+///     #[service(default)]
+///     orders: AtomicU64,
+/// }
+/// ```
+pub use laravel_omega_macros::Service;
+
+/// A value a [`#[singleton]`](singleton) function or [`#[derive(Service)]`](Service) struct
+/// receives as its service is built.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` can't be given to a service as it's built",
+    label = "expected `Inject<T>`, `Arc<T>`, `Section<T>` or `Resolver`",
+    note = "services receive other services as `Inject<T>` or `Arc<T>`, config sections as `Section<T>`, \
+            and a `Resolver` for anything else; mark a struct's field `#[service(default)]` to use its default"
+)]
+pub trait __Dependency: Sized + Send + 'static {
+    fn resolve(resolver: &Resolver) -> impl Future<Output = Result<Self>> + Send;
+}
+
+impl<T: ?Sized + Send + Sync + 'static> __Dependency for Inject<T> {
+    async fn resolve(resolver: &Resolver) -> Result<Self> {
+        resolver.resolve().await.map(Inject)
+    }
+}
+
+impl<T: ?Sized + Send + Sync + 'static> __Dependency for Arc<T> {
+    async fn resolve(resolver: &Resolver) -> Result<Self> {
+        resolver.resolve().await
+    }
+}
+
+impl __Dependency for Resolver {
+    async fn resolve(resolver: &Resolver) -> Result<Self> {
+        Ok(resolver.clone())
+    }
+}
+
+#[doc(hidden)]
+pub use inventory as __inventory;
+
+/// A discovered service: what [`Registrar::discover`] registers for its crate.
+#[doc(hidden)]
+pub struct __Registration {
+    pub crate_name: &'static str,
+    pub name: fn() -> &'static str,
+    pub register: fn(&mut Registrar),
+}
+inventory::collect!(__Registration);
 
 /// A registered service: how it's built, and how building it went.
 struct Slot {
@@ -1007,7 +1222,110 @@ pub(crate) fn built<T: ?Sized + Send + Sync + 'static>(helper: &str) -> Inject<T
 /// Why a service can't be found, and how to register it.
 fn unregistered(name: &str, needed_by: &str) -> Error {
     boot_error(format!(
-        "There's no `{name}` service{needed_by}: register it with `app.singleton(..)` or `app.instance(..)` \
-         (use `app.singleton_as(..)` or `app.instance_as(..)` for trait objects)"
+        "There's no `{name}` service{needed_by}: register it with a `#[singleton]` function, `app.singleton(..)` \
+         or `app.instance(..)` (use `#[singleton(as = ..)]`, `app.singleton_as(..)` or `app.instance_as(..)` for \
+         trait objects)"
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::foundation::{ServiceProvider, StartupError};
+
+    struct Discovered(&'static str);
+
+    inventory::submit! {
+        __Registration {
+            crate_name: "app",
+            name: || "app::discovered",
+            register: |app| { app.__singleton(|_| async { Ok(Discovered("discovered")) }); },
+        }
+    }
+
+    #[tokio::test]
+    async fn app_services_are_discovered_after_providers_and_before_application_callbacks() {
+        struct Package;
+        impl ServiceProvider for Package {
+            fn register(&self, app: &mut Registrar) {
+                app.instance(Discovered("provider"));
+            }
+        }
+        let discovered = crate::Application::configure()
+            .with_env(crate::config::Env::default())
+            .with_providers(|providers| {
+                providers.add(Package);
+            })
+            .create();
+        assert_eq!(discovered.resolve::<Discovered>().await.0.0, "discovered");
+
+        let replaced = crate::Application::configure()
+            .with_env(crate::config::Env::default())
+            .with_services(|app| {
+                app.instance(Discovered("application"));
+            })
+            .create();
+        assert_eq!(replaced.resolve::<Discovered>().await.0.0, "application");
+    }
+
+    struct Contested;
+    trait Contract: Send + Sync {}
+    impl Contract for Contested {}
+
+    inventory::submit! {
+        __Registration {
+            crate_name: "conflicting_package",
+            name: || "conflicting_package::first",
+            register: |app| { app.__singleton(|_| async { Ok(Contested) }).__contract::<dyn Contract>(|service| service); },
+        }
+    }
+    inventory::submit! {
+        __Registration {
+            crate_name: "conflicting_package",
+            name: || "conflicting_package::second",
+            register: |app| { app.__singleton(|_| async { Ok(Contested) }); },
+        }
+    }
+    inventory::submit! {
+        __Registration {
+            crate_name: "other_package",
+            name: || "other_package::replacement",
+            register: |app| { app.__singleton(|_| async { Ok(Contested) }); },
+        }
+    }
+
+    #[test]
+    fn two_discovered_services_of_one_type_in_a_crate_stop_the_application() {
+        struct Conflicting;
+        impl ServiceProvider for Conflicting {
+            fn register(&self, app: &mut Registrar) {
+                app.discover("conflicting_package").discover("conflicting_package");
+            }
+        }
+        let error = crate::Application::configure()
+            .with_env(crate::config::Env::default())
+            .with_providers(|providers| {
+                providers.add(Conflicting);
+            })
+            .try_create()
+            .unwrap_err();
+
+        assert_eq!(
+            error,
+            StartupError::Services(vec![format!(
+                "`{}` is registered by both `conflicting_package::first` and `conflicting_package::second`",
+                type_name::<Contested>()
+            )])
+        );
+    }
+
+    #[test]
+    fn a_crate_may_replace_another_crates_discovered_service() {
+        let mut registrar = Registrar::new(Arc::new(Config::default()));
+        registrar.discover("other_package");
+        registrar.discover_services("conflicting_package");
+
+        assert_eq!(registrar.conflicts.len(), 1, "{:?}", registrar.conflicts);
+        assert!(registrar.conflicts[0].contains("`conflicting_package::first` and `conflicting_package::second`"));
+    }
 }

@@ -139,7 +139,20 @@ fn register(&self, app: &mut Registrar) {
 }
 ```
 
-Applications can then take your service as an `Inject<Quotes>` argument, or replace it with their own in `with_services`. See the [service container documentation](container.md) for more.
+Or write it as a [service function](container.md#service-functions), and register your package's service functions, derived services and tagged listeners with `discover`:
+
+```rust
+#[singleton]
+async fn quotes(config: Section<InspireConfig>) -> laravel::Result<Quotes> {
+    Ok(Quotes::new(config.quotes.clone()))
+}
+
+fn register(&self, app: &mut Registrar) {
+    app.discover(env!("CARGO_CRATE_NAME"));
+}
+```
+
+Applications can then take your service as an `Inject<Quotes>` argument, or replace it with their own service function or in `with_services`. See the [service container documentation](container.md) for more.
 
 <a name="routes"></a>
 ## Routes

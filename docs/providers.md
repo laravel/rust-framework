@@ -65,7 +65,9 @@ The `config` method sets the defaults for the provider's own config sections, us
 
 The `register` method is where a provider does almost everything. It declares [services](container.md) and adds the package's routes, middleware, views, listeners and commands. The configuration is already final, so `app.config()` can decide what to register, or which implementation to build.
 
-`ServiceProvider` has just three hooks: `config`, `register` and `boot`. Besides `instance` and `singleton`, the `Registrar` gives you a builder for each part of the application: `events()`, `sessions()`, `cache()`, `routing()`, `middleware()`, `views()`, `logging()`, `exceptions()`, `commands()` and `schedule()`. The sections below show each one inside `register`.
+`ServiceProvider` has just three hooks: `config`, `register` and `boot`. Besides `instance`, `singleton` and `discover`, the `Registrar` gives you a builder for each part of the application: `events()`, `sessions()`, `cache()`, `routing()`, `middleware()`, `views()`, `logging()`, `exceptions()`, `commands()` and `schedule()`. The sections below show each one inside `register`.
+
+A package can write its services as [service functions](container.md#service-functions) and [derived services](container.md#services-built-from-their-fields), and register them all, along with its tagged listeners, by calling `app.discover(env!("CARGO_CRATE_NAME"))` here.
 
 Nothing is built during `register`, so you can't use services here. In fact, the `Registrar` has no way to resolve one, so there's no risk of using a service too early. A service is built the first time something resolves it: its factory resolves its dependencies then, and handlers and listeners receive theirs when they run.
 
@@ -160,7 +162,7 @@ fn register(&self, app: &mut Registrar) {
 }
 ```
 
-Listeners resolve their `Inject<T>` arguments when an event is dispatched. Only the `app` crate's `#[listener]` functions are discovered automatically. A package can discover its own by calling `app.events().discover(env!("CARGO_CRATE_NAME"))` here.
+Listeners resolve their `Inject<T>` arguments when an event is dispatched. Only the `app` crate's `#[listener]` functions are discovered automatically. A package can discover its own by calling `app.discover(env!("CARGO_CRATE_NAME"))` here, which also registers its [service functions](container.md#service-functions), or `app.events().discover(..)` for its listeners alone.
 
 <a name="the-commands-method"></a>
 ### Commands
@@ -254,12 +256,13 @@ Creating the application and booting it are separate steps. Creating it runs the
 
 1. Every provider's `config` sets its defaults, then your application's `with_config` runs.
 2. Every provider's `register` runs, in the order the providers were added.
-3. Your application's registration callbacks run: `with_services`, `with_events`, `with_sessions`, `with_cache`, `with_middleware`, `with_routing`, `with_views`, `with_logging`, `with_exceptions`, `with_commands` and `with_schedule`. The `app` crate's listeners are discovered just before `with_events`.
-4. The application checks what was registered, such as routes, commands, scheduled tasks, log channels and the configured session and cache drivers. No service is built.
+3. The `app` crate's [service functions](container.md#service-functions) and derived services are discovered.
+4. Your application's registration callbacks run: `with_services`, `with_events`, `with_sessions`, `with_cache`, `with_middleware`, `with_routing`, `with_views`, `with_logging`, `with_exceptions`, `with_commands` and `with_schedule`. The `app` crate's listeners are discovered just before `with_events`.
+5. The application checks what was registered, such as routes, commands, scheduled tasks, log channels and the configured session and cache drivers. No service is built.
 
 Then booting, on the first request or command:
 
-5. Every provider's `boot` runs, then your application's `booted` callbacks.
+6. Every provider's `boot` runs, then your application's `booted` callbacks.
 
 Services are built the first time they're resolved, whether by a boot hook, a request or a command, so a failing factory fails only what uses the service, and is tried again the next time. Every console command boots the application too; see [Console](console.md).
 

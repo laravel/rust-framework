@@ -303,8 +303,10 @@ impl ApplicationBuilder {
     }
 
     /// Register the application's services, as a provider's `register`
-    /// does. Runs after every service provider has registered its own, so
-    /// registering a type again replaces a package's service.
+    /// does. Runs after every service provider has registered its own, and
+    /// after the `app` crate's [`#[singleton]`](crate::container::singleton)
+    /// functions and [`#[derive(Service)]`](crate::container::Service) types are
+    /// discovered, so registering a type again replaces either.
     ///
     /// ```
     /// use laravel::Application;
@@ -575,8 +577,12 @@ impl ApplicationBuilder {
             provider.provider.register(&mut registrar);
         }
         registrar.provider(None);
+        registrar.discover_services("app");
         for register in self.services {
             register(&mut registrar);
+        }
+        if !registrar.conflicts.is_empty() {
+            return Err(StartupError::Services(std::mem::take(&mut registrar.conflicts)));
         }
 
         registrar.events.discover("app");
@@ -710,6 +716,9 @@ pub enum StartupError {
     /// Routes are invalid, such as two for the same method and URI.
     #[error("The application's routes are invalid:\n  - {}", .0.join("\n  - "))]
     Routes(Vec<String>),
+    /// Two discovered services in one crate are registered under the same type.
+    #[error("The application's services are invalid:\n  - {}", .0.join("\n  - "))]
+    Services(Vec<String>),
     /// Two log channels write to the same destination, such as `stderr`.
     #[error("The `{0}` log channel is listed twice: each destination may have one channel")]
     DuplicateLogChannel(&'static str),

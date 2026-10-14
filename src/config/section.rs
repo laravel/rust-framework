@@ -70,6 +70,17 @@ where
     }
 }
 
+impl<T: Send + Sync + 'static> crate::container::__Dependency for Section<T> {
+    async fn resolve(resolver: &crate::container::Resolver) -> Result<Self, Error> {
+        resolver
+            .config()
+            .sections
+            .shared()
+            .map(Section)
+            .ok_or_else(|| abort_with(500, missing::<T>()))
+    }
+}
+
 /// Why a section can't be found, and how to add it.
 pub(super) fn missing<T>() -> String {
     format!(

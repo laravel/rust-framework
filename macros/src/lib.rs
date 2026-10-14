@@ -10,6 +10,7 @@ mod from_row;
 mod json;
 mod listener;
 mod query;
+mod service;
 mod testing;
 mod validation;
 
@@ -75,6 +76,24 @@ pub fn command(args: TokenStream, input: TokenStream) -> TokenStream {
 pub fn listener(args: TokenStream, input: TokenStream) -> TokenStream {
     let args = parse_macro_input!(args as listener::Args);
     listener::expand(args, parse_macro_input!(input as syn::ItemFn))
+        .unwrap_or_else(|error| error.to_compile_error())
+        .into()
+}
+
+/// Register an async function as a service's factory, for discovery: `#[singleton]` or
+/// `#[singleton(as = dyn Trait)]`.
+#[proc_macro_attribute]
+pub fn singleton(args: TokenStream, input: TokenStream) -> TokenStream {
+    let contracts = parse_macro_input!(args as service::Contracts);
+    service::expand_singleton(contracts, parse_macro_input!(input as syn::ItemFn))
+        .unwrap_or_else(|error| error.to_compile_error())
+        .into()
+}
+
+/// Register a struct as a service built from its resolved fields, for discovery.
+#[proc_macro_derive(Service, attributes(service))]
+pub fn service(input: TokenStream) -> TokenStream {
+    service::expand_derive(parse_macro_input!(input as syn::DeriveInput))
         .unwrap_or_else(|error| error.to_compile_error())
         .into()
 }
