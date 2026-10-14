@@ -1,8 +1,8 @@
 //! Files compiled into the binary, so a deployed application has them:
 //! packages' views and assets, made with [`embed!`](crate::embed!).
 //!
-//! A Rust binary is deployed without its dependencies' sources,
-//! so packages embed their files instead.
+//! A Rust binary is deployed without its dependencies' sources, so
+//! packages embed their files instead.
 
 use std::borrow::Cow;
 use std::fmt;

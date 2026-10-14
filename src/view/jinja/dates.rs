@@ -1,5 +1,5 @@
-//! The `date` and `ago` filters: dates as people read them, in
-//! UTC unless explicitly converted for display.
+//! The `date` and `ago` filters: dates as people read them, in UTC unless
+//! explicitly converted for display.
 
 use jiff::civil::{Date, DateTime};
 use jiff::tz::TimeZone;

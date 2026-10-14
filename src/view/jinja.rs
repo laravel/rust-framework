@@ -44,18 +44,19 @@ impl fmt::Debug for Configures {
     }
 }
 
-/// Renders views in Jinja's syntax with `MiniJinja`: Laravel Omega's default engine,
-/// for `.html` files.
+/// Renders views in Jinja's syntax with `MiniJinja`: Laravel Omega's default
+/// engine, for `.html` files.
 ///
 /// Templates find each other with view names, as in
-/// `{% extends "layouts.app" %}`, and have Laravel Omega's helpers: the functions
-/// `vite(..)`, `vite_react_refresh()`, `url(..)`, `route(..)`, `vendor_asset(..)`, `csrf_token()`,
-/// `csrf_field()`, `session(name)`, `old(name)` and `attributes(..)`, and the filter `js`.
-/// Strings escape HTML special characters without escaping slashes, `None` prints
-/// nothing, and printing or looping over data a view wasn't given is an
-/// error.
+/// `{% extends "layouts.app" %}`, and have Laravel Omega's helpers: the
+/// functions `vite(..)`, `vite_react_refresh()`, `url(..)`, `route(..)`,
+/// `vendor_asset(..)`, `csrf_token()`, `csrf_field()`, `session(name)`,
+/// `old(name)` and `attributes(..)`, and the filter `js`. Strings escape
+/// HTML special characters without escaping slashes, `None` prints nothing,
+/// and printing or looping over data a view wasn't given is an error.
 ///
-/// Add filters and functions of your own with [`ViewConfig::minijinja`](super::ViewConfig::minijinja).
+/// Add filters and functions of your own with
+/// [`ViewConfig::minijinja`](super::ViewConfig::minijinja).
 /// [`configure`](Self::configure) configures an engine of its own, such as
 /// one registered for another extension.
 pub struct MiniJinja {
@@ -435,8 +436,8 @@ fn hidden_helpers(error: &minijinja::Error, template: &Template<'_>) -> Vec<&'st
         .collect()
 }
 
-/// An error of one of Laravel Omega's helpers, for `MiniJinja` to report with the
-/// template's name and line.
+/// An error of one of Laravel Omega's helpers, for `MiniJinja` to report
+/// with the template's name and line.
 fn helper_error(error: &crate::Error) -> minijinja::Error {
     minijinja::Error::new(ErrorKind::InvalidOperation, error.to_string())
 }

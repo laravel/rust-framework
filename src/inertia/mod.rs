@@ -165,9 +165,8 @@ pub trait Middleware: Send + Sync + 'static {
     /// The page component that renders errors, such as `Error`, with
     /// `status` and `message` props and the shared props. `None`, the
     /// default, renders errors as outside Inertia: with the application's
-    /// error views, or the built-in page. Requests that expect
-    /// JSON still get JSON, and server errors in debug mode still get the
-    /// debug page.
+    /// error views, or the built-in page. Requests that expect JSON still
+    /// get JSON, and server errors in debug mode still get the debug page.
     fn error_page(&self) -> Option<&str> {
         None
     }

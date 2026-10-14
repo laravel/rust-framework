@@ -47,9 +47,11 @@ use crate::session::Session;
 /// edited templates should show on the next render, without a restart.
 ///
 /// Errors in a template should be [`TemplateError`]s, so the debug page
-/// shows the file and line. Engines should offer templates Laravel Omega's helpers,
-/// in their own syntax: [`vite`](super::vite), [`js`](super::js),
-/// [`url::to`](crate::url::to), [`url::vendor_asset`](crate::url::vendor_asset), [`session::csrf_token`](crate::session::csrf_token),
+/// shows the file and line. Engines should offer templates Laravel Omega's
+/// helpers, in their own syntax: [`vite`](super::vite), [`js`](super::js),
+/// [`url::to`](crate::url::to),
+/// [`url::vendor_asset`](crate::url::vendor_asset),
+/// [`session::csrf_token`](crate::session::csrf_token),
 /// [`csrf_field`](crate::session::csrf_field), and the session's values,
 /// from [`Template::session`].
 pub trait Engine: Send + Sync + 'static {

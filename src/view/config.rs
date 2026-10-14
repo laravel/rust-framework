@@ -95,8 +95,8 @@ impl ViewConfig {
     }
 
     /// Share a value with every view the application renders, under the
-    /// given name. A view's own data takes its
-    /// place when they have the same name.
+    /// given name. A view's own data takes its place when they have the
+    /// same name.
     ///
     /// To share data with the views of one request, such as the signed-in
     /// user, call [`view::share`](super::share) from a middleware instead.

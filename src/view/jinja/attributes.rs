@@ -28,8 +28,8 @@ pub(super) fn attributes(given: Option<Value>) -> Result<Value, Error> {
 pub(super) struct TemplateAttributes(Attributes);
 
 impl TemplateAttributes {
-    /// The attributes' markup, for Laravel Omega's formatter, which displays it as
-    /// it is.
+    /// The attributes' markup, for Laravel Omega's formatter, which displays
+    /// it as it is.
     pub(super) fn markup(&self) -> String {
         self.0.to_string()
     }
