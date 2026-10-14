@@ -281,14 +281,12 @@ where
 
 /// Run synchronous work when `frame` commits, or now if it already has.
 pub fn defer_sync(frame: Arc<Frame>, work: impl FnOnce() -> Result<()> + Send + 'static) -> Result<()> {
-    defer(Some(frame), move || std::future::ready(work()), false)?.map_or_else(
-        || Ok(()),
-        |callback| {
-            callback()
-                .now_or_never()
-                .unwrap_or_else(|| unreachable!("synchronous work completes on its first poll"))
-        },
-    )
+    match defer(Some(frame), move || std::future::ready(work()), false)? {
+        Some(callback) => callback()
+            .now_or_never()
+            .unwrap_or_else(|| unreachable!("synchronous work completes on its first poll")),
+        None => Ok(()),
+    }
 }
 
 fn defer<F, Fut>(frame: Option<Arc<Frame>>, callback: F, rollback: bool) -> Result<Option<Callback>>
