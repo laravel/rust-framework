@@ -191,29 +191,7 @@ let user: User = github.get("/user").await?.json()?;
 let repos: Vec<Repo> = github.get("/user/repos").query([("per_page", 100)]).await?.json()?;
 ```
 
-For an API your application leans on heavily, wrap it in a service with the methods you need, and [register](container.md) it:
-
-```rust
-use laravel::http::client::{self, PendingRequest};
-
-pub struct GitHub {
-    http: PendingRequest,
-}
-
-impl GitHub {
-    pub fn new(token: &str) -> Self {
-        Self {
-            http: client::base_url("https://api.github.com").with_token(token).ensure_successful(),
-        }
-    }
-
-    pub async fn user(&self, login: &str) -> laravel::Result<User> {
-        Ok(self.http.get(format!("/users/{login}")).await?.json()?)
-    }
-}
-```
-
-Your handlers can then take an `Inject<GitHub>`, and your tests can [fake](#testing) its requests without changing it at all.
+To give an API its own methods, store a template in one of your [services](container.md). `client::fake()` still catches its requests, so your [tests](#testing) don't need to change it.
 
 <a name="timeouts"></a>
 ### Timeouts
