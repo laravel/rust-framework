@@ -129,12 +129,15 @@ impl FromStr for LogLevel {
     fn from_str(filter: &str) -> Result<Self, Self::Err> {
         const LEVELS: [&str; 6] = ["trace", "debug", "info", "warn", "error", "off"];
 
+        // `tracing` reads spaces around a comma as part of a module's name, which matches nothing...
+        let filter = filter.split(',').map(str::trim).collect::<Vec<_>>().join(",");
+
         // Map conventional severity names to the levels supported by `tracing`...
         let filter = match filter.to_ascii_lowercase().as_str() {
             "notice" => "info",
             "warning" => "warn",
             "critical" | "alert" | "emergency" => "error",
-            _ => filter,
+            _ => &filter,
         };
 
         let is_level = LEVELS.iter().any(|level| level.eq_ignore_ascii_case(filter));
@@ -355,6 +358,17 @@ mod tests {
             ("emergency", "error"),
         ] {
             assert_eq!(level.parse::<LogLevel>().unwrap().as_str(), closest);
+        }
+    }
+
+    #[test]
+    fn filters_may_have_spaces_around_their_commas() {
+        for filter in ["info ,my_app=debug", "info, my_app=debug", " info , my_app=debug "] {
+            assert_eq!(
+                filter.parse::<LogLevel>().unwrap().as_str(),
+                "info,my_app=debug",
+                "{filter:?}"
+            );
         }
     }
 
