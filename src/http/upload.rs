@@ -48,9 +48,9 @@ pub struct UploadedFile {
 
 impl UploadedFile {
     /// The file's name on the user's computer: the part of what the browser
-    /// sent after its last `/` or `\`, so it's
-    /// never a path to somewhere else. It's still the user's choice, such as
-    /// `..`, so never use it as a file name as it is.
+    /// sent after its last `/` or `\`, so it's never a path to somewhere
+    /// else. It's still the user's choice, such as `..`, so never use it as
+    /// a file name as it is.
     #[must_use]
     pub fn client_name(&self) -> &str {
         &self.client_name
@@ -119,8 +119,8 @@ impl fmt::Debug for UploadedFile {
 }
 
 /// A file name sent by a client, without the directories it may have sent
-/// with it: `C:\Users\taylor\photo.jpg` is
-/// `photo.jpg`, and `../../.env` is `.env`.
+/// with it: `C:\Users\taylor\photo.jpg` is `photo.jpg`, and `../../.env`
+/// is `.env`.
 fn base_name(name: &str) -> String {
     name.rsplit(['/', '\\']).next().unwrap_or_default().to_owned()
 }

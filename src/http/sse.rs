@@ -29,9 +29,9 @@ use crate::view::{Html, View};
 /// }
 /// ```
 ///
-/// Data sent without a name is an `update` event, and
-/// the stream ends with an `update` event of `</stream>`, which the
-/// `@laravel/stream` hooks listen for:
+/// Data sent without a name is an `update` event, and the stream ends with
+/// an `update` event of `</stream>`, which the `@laravel/stream` hooks
+/// listen for:
 ///
 /// ```no_run
 /// use laravel::http::Json;
@@ -47,6 +47,7 @@ use crate::view::{Html, View};
 /// Views are rendered as their events are sent. One that fails to render is
 /// reported, like any failure, and skipped: by then the response has begun,
 /// so it can't become an error page.
+///
 /// A comment is sent every 15 seconds on a quiet stream, so proxies don't
 /// close it, and the stream ends when the server begins to stop, so it
 /// doesn't hold up a deploy. It ends without its end event then, so browsers

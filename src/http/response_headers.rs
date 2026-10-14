@@ -1,6 +1,6 @@
 //! Cookies and headers sent with a response: `with_cookie`, `without_cookie`,
-//! `with_header` and `with_headers`, on every response type of Laravel Omega's, and through
-//! [`ResponseExt`] on the rest.
+//! `with_header` and `with_headers`, on every response type of Laravel
+//! Omega's, and through [`ResponseExt`] on the rest.
 
 use std::fmt;
 use std::sync::Arc;
@@ -118,10 +118,9 @@ macro_rules! pending_headers {
 
 pub(crate) use pending_headers;
 
-/// Cookie and header methods for a response
-/// type that is a [`HeaderTarget`], so every one of Laravel Omega's has the
-/// same methods, which return the type itself and so chain with its own in
-/// any order.
+/// Cookie and header methods for a response type that is a
+/// [`HeaderTarget`], so every one of Laravel Omega's has the same methods,
+/// which return the type itself and so chain with its own in any order.
 macro_rules! header_methods {
     () => {
         /// Send a cookie with this response. A `(name, value)` pair uses
@@ -157,8 +156,7 @@ macro_rules! header_methods {
         }
 
         /// Send a header with the response, replacing any of the same name,
-        /// including one the response would
-        /// otherwise have:
+        /// including one the response would otherwise have:
         ///
         /// ```
         /// use laravel::view::{View, view};
@@ -209,11 +207,10 @@ macro_rules! header_methods {
 
 pub(crate) use header_methods;
 
-/// Cookie and header methods for responses
-/// that aren't Laravel Omega's, such as `Json`, strings and tuples: each
-/// makes the response a [`Response`], which has the rest of the methods.
-/// Laravel Omega's own responses have these methods themselves, returning
-/// their own type.
+/// Cookie and header methods for responses that aren't Laravel Omega's,
+/// such as `Json`, strings and tuples: each makes the response a
+/// [`Response`], which has the rest of the methods. Laravel Omega's own
+/// responses have these methods themselves, returning their own type.
 ///
 /// ```
 /// use laravel::http::{Json, ResponseExt};
