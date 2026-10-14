@@ -264,22 +264,20 @@ impl<T> Default for Options<T> {
 
 impl<T> Options<T> {
     fn configuration(&self, question: &str, kind: ExpectedKind) -> Result<(), PromptError> {
-        let error = if (self.placeholder.is_some() || self.suggestions.is_some()) && kind != ExpectedKind::Text {
-            Some("placeholder and autocomplete are only available for text input")
+        let message = if (self.placeholder.is_some() || self.suggestions.is_some()) && kind != ExpectedKind::Text {
+            "placeholder and autocomplete are only available for text input"
         } else if self.multiline && kind != ExpectedKind::Text {
-            Some("multiline is only available for text input")
+            "multiline is only available for text input"
         } else if self.multiline && self.suggestions.is_some() {
-            Some("multiline input cannot use autocomplete")
+            "multiline input cannot use autocomplete"
         } else {
-            None
+            return Ok(());
         };
 
-        error.map_or(Ok(()), |message| {
-            Err(PromptError::InvalidConfiguration(
-                question.to_owned(),
-                message.to_owned(),
-            ))
-        })
+        Err(PromptError::InvalidConfiguration(
+            question.to_owned(),
+            message.to_owned(),
+        ))
     }
 
     fn validate(&self, question: &str, input: &dyn Input<T>, value: &T) -> Result<(), PromptError> {
