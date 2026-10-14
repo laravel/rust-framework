@@ -1,4 +1,4 @@
-//! Values keyed by their type: config sections and services.
+//! Values keyed by their type, such as config sections.
 
 use std::any::{Any, TypeId, type_name};
 use std::collections::HashMap;

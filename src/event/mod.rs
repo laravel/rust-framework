@@ -203,6 +203,7 @@ impl Dispatcher {
             .entry(TypeId::of::<E>())
             .or_default()
             .push(Registered { call, after_commit });
+
         self
     }
 
@@ -229,6 +230,7 @@ impl Dispatcher {
                 (listener.register)(self);
             }
         }
+
         self
     }
 
@@ -276,6 +278,7 @@ impl Dispatcher {
 
             call.await?;
         }
+
         Ok(())
     }
 }
@@ -304,7 +307,7 @@ impl fmt::Debug for Dispatcher {
 /// # Panics
 ///
 /// Panics outside a request, command or [`Application::scope`](crate::Application::scope),
-/// or while the application boots, naming this helper.
+/// naming this helper.
 ///
 /// ```no_run
 /// async fn place_order() -> laravel::Result<()> {
@@ -320,6 +323,7 @@ pub fn dispatch<E: Send + Sync + 'static>(event: E) -> impl Future<Output = Resu
     async move {
         let context = Context::expect_for("laravel::event::dispatch()", caller);
         let dispatcher = Dispatcher::of(context.services());
+
         #[cfg(feature = "database")]
         if waits_for_commit::<E>() {
             return crate::db::after_commit(move || async move { dispatcher.run(event).await }).await;
@@ -370,8 +374,7 @@ pub(crate) async fn dispatch_observed<E: Send + Sync + 'static>(event: impl FnOn
 ///
 /// # Panics
 ///
-/// Panics outside a request, command or [`Application::scope`](crate::Application::scope),
-/// or while the application boots.
+/// Panics outside a request, command or [`Application::scope`](crate::Application::scope).
 ///
 /// ```no_run
 /// async fn place_order() -> laravel::Result<()> {
@@ -385,6 +388,7 @@ pub fn dispatch_background<E: Send + Sync + 'static>(event: E) -> Result<()> {
     const HELPER: &str = "laravel::event::dispatch_background()";
     let context = Context::expect(HELPER);
     let dispatcher = Dispatcher::of(context.services());
+
     #[cfg(feature = "database")]
     if waits_for_commit::<E>()
         && let Some(frame) = crate::db::callbacks::current()
@@ -403,6 +407,7 @@ fn spawn<E: Send + Sync + 'static>(context: Context, dispatcher: Inject<Dispatch
         Ok(()) => return Ok(()),
         Err(event) => Arc::new(event),
     };
+
     #[cfg(feature = "database")]
     if let Some(frame) = crate::db::callbacks::current()
         && dispatcher.holds_listeners::<E>()
@@ -434,6 +439,7 @@ fn spawn<E: Send + Sync + 'static>(context: Context, dispatcher: Inject<Dispatch
     crate::task::run_background(context, &runtime, work, async move {
         dispatcher.run_listeners::<E>(event, |_| true).await
     });
+
     Ok(())
 }
 
@@ -451,6 +457,7 @@ fn admit(context: &Context) -> Result<(tokio::runtime::Handle, crate::foundation
             "Background event dispatch cannot start while the application is shutting down",
         )
     })?;
+
     Ok((runtime, work))
 }
 
@@ -474,11 +481,13 @@ pub trait ListenerResult: sealed::Result {
     #[doc(hidden)]
     fn into_result(self) -> Result<()>;
 }
+
 impl ListenerResult for () {
     fn into_result(self) -> Result<()> {
         Ok(())
     }
 }
+
 impl ListenerResult for Result<()> {
     fn into_result(self) -> Result<()> {
         self
@@ -489,17 +498,19 @@ impl ListenerResult for Result<()> {
 pub trait __Dependency: sealed::Dependency + Sized + Send + 'static {
     fn resolve(listener: &'static str) -> impl Future<Output = Result<Self>> + Send;
 }
+
 impl<T: ?Sized + Send + Sync + 'static> __Dependency for Inject<T> {
     fn resolve(listener: &'static str) -> impl Future<Output = Result<Self>> + Send {
         let context = Context::expect("event listener injection");
 
         async move {
-            container::inject(context.services())
+            container::inject_in(&context)
                 .await
                 .map_err(|error| error.for_boot(format!("Injecting event listener `{listener}` failed")))
         }
     }
 }
+
 mod sealed {
     pub trait Result {}
     impl Result for () {}
@@ -507,6 +518,7 @@ mod sealed {
     pub trait Dependency {}
     impl<T: ?Sized + Send + Sync + 'static> Dependency for crate::container::Inject<T> {}
 }
+
 macro_rules! listener {
     ($($arg:ident),*) => {
         impl<E, H, F, R, $($arg,)*> Listener<E, ($($arg,)*)> for H
@@ -522,6 +534,7 @@ macro_rules! listener {
         }
     }
 }
+
 listener!();
 listener!(A1);
 listener!(A1, A2);

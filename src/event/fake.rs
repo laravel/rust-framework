@@ -16,7 +16,7 @@ use crate::context::Context;
 ///
 /// # Panics
 ///
-/// Panics outside an application context, or while the application boots.
+/// Panics outside an application context.
 ///
 /// ```
 /// use laravel::{Application, event};
@@ -37,12 +37,14 @@ pub fn fake() -> EventFake {
     let context = Context::expect(HELPER);
     let dispatcher = Dispatcher::of(context.services());
     let recording = Arc::new(Recording::default());
+
     dispatcher
         .fakes
         .0
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .push(Arc::clone(&recording));
+
     EventFake {
         fakes: Arc::clone(&dispatcher.fakes),
         recording,

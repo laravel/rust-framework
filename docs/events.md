@@ -138,7 +138,7 @@ Outside a request or command, dispatch inside an application scope:
 app.scope(event::dispatch(order_placed)).await?;
 ```
 
-Service factories and boot hooks run before the application is ready, so dispatching from them panics with a message saying so.
+Boot hooks and service factories may dispatch events too. A listener that a factory waits for can't inject the service that factory is building, since it isn't built yet: resolving it fails as a [cycle](container.md#when-something-goes-wrong).
 
 <a name="failures-and-cancellation"></a>
 ### Failures and Cancellation

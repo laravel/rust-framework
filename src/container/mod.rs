@@ -159,7 +159,7 @@ impl Registrar {
         &mut self.sessions
     }
 
-    /// Register named cache drivers; each store using one is created by its factory during boot.
+    /// Register named cache drivers; each store using one is created by its factory when it's first used.
     ///
     /// ```
     /// use laravel::{cache::MemoryStore, container::Registrar, foundation::ServiceProvider};
@@ -555,7 +555,7 @@ impl Services {
             services: Arc::downgrade(&self.0),
             dependent: Some(slot.type_id),
         };
-        let (name, registered_by) = (slot.name, slot.registered_by());
+        let (type_id, name, registered_by) = (slot.type_id, slot.name, slot.registered_by());
         let slot = Arc::downgrade(slot);
         let app = self.0.app.clone();
 
@@ -566,7 +566,7 @@ impl Services {
 
             // A panicking factory fails like an erring one, naming the service and where it panicked...
             let build = async move { factory(resolver).await };
-            let built = Context::building(app)
+            let built = Context::building(app, type_id)
                 .scope(AssertUnwindSafe(build).catch_unwind())
                 .await
                 .unwrap_or_else(|panic| Err(panic::into_error(&*panic)))
@@ -590,10 +590,7 @@ impl Services {
             None => String::new(),
         };
 
-        boot_error(format!(
-            "There's no `{name}` service{needed_by}: register it with `app.singleton(..)` or `app.instance(..)` \
-             (use `app.singleton_as(..)` or `app.instance_as(..)` for trait objects)"
-        ))
+        unregistered(name, &needed_by)
     }
 
     fn name(&self, type_id: TypeId) -> &'static str {
@@ -609,6 +606,40 @@ impl fmt::Debug for Services {
 
         f.debug_list().entries(names).finish()
     }
+}
+
+/// A factory waiting for a service, until it's built or the wait is cancelled.
+struct Waiting {
+    services: Services,
+    edge: (TypeId, TypeId),
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        let mut waiting = self.services.0.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+
+        if let Some(position) = waiting.iter().position(|edge| *edge == self.edge) {
+            waiting.swap_remove(position);
+        }
+    }
+}
+
+/// The services from one to another through what each is waiting for,
+/// both included, if there's such a chain.
+fn dependency_chain(waiting: &[(TypeId, TypeId)], from: TypeId, to: TypeId) -> Option<Vec<TypeId>> {
+    if from == to {
+        return Some(vec![from]);
+    }
+
+    waiting
+        .iter()
+        .filter(|(dependent, _)| *dependent == from)
+        .find_map(|&(_, dependency)| {
+            let mut rest = dependency_chain(waiting, dependency, to)?;
+            rest.insert(0, from);
+
+            Some(rest)
+        })
 }
 
 /// Resolves the services a factory depends on, building each the first time it's resolved.
@@ -653,40 +684,6 @@ impl Resolver {
     pub(crate) fn built<T: ?Sized + Send + Sync + 'static>(&self) -> Option<Arc<T>> {
         Services(self.services.upgrade()?).built()
     }
-}
-
-/// A factory waiting for a service, until it's built or the wait is cancelled.
-struct Waiting {
-    services: Services,
-    edge: (TypeId, TypeId),
-}
-
-impl Drop for Waiting {
-    fn drop(&mut self) {
-        let mut waiting = self.services.0.waiting.lock().unwrap_or_else(PoisonError::into_inner);
-
-        if let Some(position) = waiting.iter().position(|edge| *edge == self.edge) {
-            waiting.swap_remove(position);
-        }
-    }
-}
-
-/// The services from one to another through what each is waiting for,
-/// both included, if there's such a chain.
-fn dependency_chain(waiting: &[(TypeId, TypeId)], from: TypeId, to: TypeId) -> Option<Vec<TypeId>> {
-    if from == to {
-        return Some(vec![from]);
-    }
-
-    waiting
-        .iter()
-        .filter(|(dependent, _)| *dependent == from)
-        .find_map(|&(_, dependency)| {
-            let mut rest = dependency_chain(waiting, dependency, to)?;
-            rest.insert(0, from);
-
-            Some(rest)
-        })
 }
 
 impl fmt::Debug for Resolver {
@@ -788,7 +785,7 @@ pub fn resolve<T: ?Sized + Send + Sync + 'static>() -> impl Future<Output = Resu
     let context = Context::expect("laravel::resolve()");
 
     async move {
-        if context.is_building() {
+        if context.service_being_built().is_some() {
             return Err(boot_error(
                 "`laravel::resolve()` can't be used while a service is built: factories resolve services \
                  from their `Resolver`",
@@ -876,7 +873,7 @@ where
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self> {
         let Some(services) = parts.extensions.get::<Services>() else {
-            return Err(boot_error(missing::<T>()));
+            return Err(unregistered(type_name::<T>(), ""));
         };
 
         services.resolve().await.map(Inject)
@@ -886,6 +883,16 @@ where
 /// A service, built first if it isn't yet, as [`Inject`] holds it.
 pub(crate) async fn inject<T: ?Sized + Send + Sync + 'static>(services: &Services) -> Result<Inject<T>> {
     services.resolve().await.map(Inject)
+}
+
+/// A service for code running in `context`, such as an event listener.
+pub(crate) async fn inject_in<T: ?Sized + Send + Sync + 'static>(context: &Context) -> Result<Inject<T>> {
+    // Inside a factory, wait as the factory would, so a cycle back to its service fails rather than hangs...
+    context
+        .services()
+        .resolve_for(context.service_being_built())
+        .await
+        .map(Inject)
 }
 
 /// A service the framework registers as an instance, for helpers that can't wait for one
@@ -908,10 +915,9 @@ pub(crate) fn built<T: ?Sized + Send + Sync + 'static>(helper: &str) -> Inject<T
 }
 
 /// Why a service can't be found, and how to register it.
-pub(crate) fn missing<T: ?Sized>() -> String {
-    format!(
-        "There's no `{}` service: register it with `app.singleton(..)` or `app.instance(..)` \
-         (use `app.singleton_as(..)` or `app.instance_as(..)` for trait objects)",
-        type_name::<T>()
-    )
+fn unregistered(name: &str, needed_by: &str) -> Error {
+    boot_error(format!(
+        "There's no `{name}` service{needed_by}: register it with `app.singleton(..)` or `app.instance(..)` \
+         (use `app.singleton_as(..)` or `app.instance_as(..)` for trait objects)"
+    ))
 }

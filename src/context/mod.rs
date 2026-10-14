@@ -20,6 +20,7 @@ mod body;
 mod once;
 mod values;
 
+use std::any::TypeId;
 use std::fmt;
 use std::panic::Location;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -72,6 +73,8 @@ tokio::task_local! {
 #[derive(Clone)]
 pub struct Context {
     state: Arc<State>,
+    /// The service whose factory waits for this work, if any.
+    building: Option<TypeId>,
     /// The database transaction the task is in, if any.
     #[cfg(feature = "database")]
     transaction: Option<Arc<crate::db::callbacks::Frame>>,
@@ -96,8 +99,6 @@ struct State {
     /// without copying.
     values: Mutex<Arc<Values>>,
     request: Option<RequestState>,
-    /// Whether a service's factory runs in this context.
-    building: bool,
 }
 
 /// What every context of an application shares.
@@ -156,15 +157,6 @@ impl RequestState {
 impl Context {
     /// A fresh context in the application: a request's, or with no request.
     pub(crate) fn new(app: Arc<Shared>, request: Option<RequestState>) -> Self {
-        Self::fresh(app, request, false)
-    }
-
-    /// A fresh context for a service's factory.
-    pub(crate) fn building(app: Arc<Shared>) -> Self {
-        Self::fresh(app, None, true)
-    }
-
-    fn fresh(app: Arc<Shared>, request: Option<RequestState>, building: bool) -> Self {
         Self {
             state: Arc::new(State {
                 app,
@@ -177,8 +169,8 @@ impl Context {
                 view_data: Mutex::default(),
                 values: Mutex::default(),
                 request,
-                building,
             }),
+            building: None,
             #[cfg(feature = "database")]
             transaction: None,
             #[cfg(feature = "database")]
@@ -186,9 +178,23 @@ impl Context {
         }
     }
 
-    /// Whether a service's factory runs in this context.
-    pub(crate) fn is_building(&self) -> bool {
-        self.state.building
+    /// A fresh context for a service's factory.
+    pub(crate) fn building(app: Arc<Shared>, service: TypeId) -> Self {
+        Self {
+            building: Some(service),
+            ..Self::new(app, None)
+        }
+    }
+
+    /// The service whose factory waits for this work, if any.
+    pub(crate) fn service_being_built(&self) -> Option<TypeId> {
+        self.building
+    }
+
+    /// This context, for work no factory waits for, such as background work.
+    pub(crate) fn without_factory(mut self) -> Self {
+        self.building = None;
+        self
     }
 
     /// The context of the work this task is doing, if any.
