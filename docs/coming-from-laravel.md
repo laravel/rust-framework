@@ -31,6 +31,7 @@
     - [The Console](#differs-console)
     - [Task Scheduling](#differs-scheduling)
     - [Services, `once` and Testing](#differs-services)
+    - [Strings](#differs-strings)
 - [What Isn't Here Yet](#what-isnt-here-yet)
 
 <a name="introduction"></a>
@@ -447,6 +448,7 @@ The [cache](cache.md) keeps Laravel Classic's named stores, `CACHE_STORE`, `CACH
 | PHP Laravel | Laravel Omega |
 | --- | --- |
 | The default store is `database` | `memory`, which needs no table; the database cache table has no migration yet, so create it from the [schema](cache.md#the-database-cache-table) |
+| The default `CACHE_PREFIX` is `Str::slug(APP_NAME)` and `-cache-`, as `laravel-cache-` | It's the app's name as `slug_with("_")`, without letters outside ASCII, and `_cache_`, as `laravel_cache_` |
 | The `array` driver keeps values in a PHP array for one request, unserialized by default | The `memory` driver keeps them as JSON for as long as the application runs, so it caches across requests within one process |
 | Values are PHP-serialized | Values are JSON, with Serde; reading a value as another type is an error, not a miss |
 | `null` means a miss, so `remember` runs again for a `null` result | `None` is cached like any other value |
@@ -476,6 +478,7 @@ The [HTTP client](http-client.md) keeps Laravel Classic's request methods, retri
 | --- | --- |
 | Options come before the verb: `Http::withToken($t)->post($url, $data)` | The verb comes first, like test requests: `client::post(url).with_token(t).json(data).await?`; a request without a URL is a template for others |
 | `post`, `put` and `patch` take the data, sent as JSON unless `asForm` | Bodies are explicit: `json`, `form` or `body`; query parameters use `query` |
+| Booleans in query parameters and form bodies are sent as `1` and `0` | They're sent as `true` and `false`; send `1` and `0` as numbers where an API expects them |
 | `timeout(3)` and `retry(3, 100)` take seconds and milliseconds, and `retry([100, 200])` lists the waits | `timeout(3.seconds())` and `retry(3, 100.milliseconds())` take spans or a `Duration`, and `Backoff::exponential(..)` grows the waits |
 | `throw()` fails on `4xx` and `5xx` responses | `ensure_successful()`, named like processes' and failing on any status outside `2xx` |
 | `ConnectionException` and `RequestException` | One `Error` enum: `Connection`, `Status` (holding the response), `Decode` and `Invalid` |
@@ -678,6 +681,13 @@ The [scheduler](scheduling.md) keeps the one-minute `schedule:run` cron entry, r
 | `assertSee` escapes its text, and `assertViewHas` sees shared data | `assert_see` matches the raw text, and `assert_view_has` sees the view's own data |
 | `assertJson` compares values loosely, so `'1'` matches `1` | [`assert_json`](testing.md#testing-json-apis) matches keys and lists the same way, but compares values exactly, as `assert_exact_json` and `assert_similar_json` do, so a string never matches a number |
 | `followingRedirects` follows every redirect with a `GET` | `follow_redirects` repeats the method and body for a `307` or `308`, and stops at a redirect to another scheme or host |
+
+<a name="differs-strings"></a>
+### Strings
+
+| PHP Laravel | Laravel Omega |
+| --- | --- |
+| `Str::slug` transliterates letters to ASCII, so `Café` is `cafe` | [`slug`](strings.md) keeps letters as they are, so `"Café".slug()` is `café` |
 
 <a name="what-isnt-here-yet"></a>
 ## What Isn't Here Yet
