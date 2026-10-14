@@ -26,6 +26,7 @@ impl<DB: Backend> Connection<DB> {
                 format!("Database connection `{}` does not use {}", entry.name, DB::NAME),
             ));
         }
+
         Ok(Self {
             entry,
             backend: std::marker::PhantomData,

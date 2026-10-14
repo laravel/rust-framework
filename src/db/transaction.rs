@@ -143,11 +143,13 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
             failed: Arc::new(AtomicBool::new(false)),
         };
         inner.ensure_valid()?;
+
         // An interrupted begin leaves server state uncertain, including the parent of a savepoint...
         inner.invalidated.uncertain();
         DB::TransactionManager::begin(&mut inner, None).await?;
         inner.open = true;
         inner.invalidated.clear();
+
         let active = ActiveTransaction::new(connection.entry.routing());
         Ok(Self {
             connection,
@@ -271,6 +273,7 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
             }
             return Err(error);
         }
+
         // Interrupted lifecycle commands leave the entire physical transaction's state uncertain...
         self.inner.invalidated.uncertain();
         if let Err(error) = DB::TransactionManager::commit(&mut self.inner).await {
@@ -285,6 +288,7 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
             }
             return Err(error);
         }
+
         self.inner.invalidated.clear();
         self.inner.open = false;
         drop(self.inner);
@@ -308,6 +312,7 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
             DB::TransactionManager::rollback(&mut self.inner).await?;
             self.inner.invalidated.clear();
         }
+
         self.inner.open = false;
         drop(self.inner);
         drop(self.active);
