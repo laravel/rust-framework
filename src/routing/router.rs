@@ -8,6 +8,7 @@ use axum::routing::{MethodFilter, MethodRouter};
 use http::{Method, StatusCode};
 
 use super::redirect;
+use super::resource::{Kind, Resource, ResourceRoutes};
 use super::table::CurrentRoute;
 use crate::http::middleware::{IntoMiddleware, MiddlewareGroup};
 use crate::http::redirect::Redirect;
@@ -135,6 +136,74 @@ impl Router {
         let index = self.routes.len();
         self.routes.push(route);
         &mut self.routes[index]
+    }
+
+    /// Register a [resource](Resource)'s routes, from its name, such as `photos`, or
+    /// `photos.comments` for comments on a photo. Each action the resource handles gets its
+    /// conventional route:
+    ///
+    /// ```
+    /// use laravel::routing::{Router, resource};
+    /// # mod photos {
+    /// #     pub async fn index() {}
+    /// #     pub async fn create() {}
+    /// #     pub async fn store() {}
+    /// #     pub async fn show() {}
+    /// #     pub async fn edit() {}
+    /// #     pub async fn update() {}
+    /// #     pub async fn destroy() {}
+    /// # }
+    ///
+    /// fn routes(route: &mut Router) {
+    ///     // GET /photos, GET /photos/create, POST /photos, GET /photos/{photo},
+    ///     // GET /photos/{photo}/edit, PUT and PATCH /photos/{photo}, DELETE /photos/{photo}
+    ///     route.resource("photos", resource!(photos::{index, create, store, show, edit, update, destroy}));
+    /// }
+    /// ```
+    ///
+    /// The parameter naming one resource is the singular of its segment, `{photo}` for `photos`.
+    pub fn resource(&mut self, name: &str, resource: Resource) -> ResourceRoutes<'_> {
+        ResourceRoutes::register(self, name, Kind::Many, resource)
+    }
+
+    /// Register a singleton [resource](Resource)'s routes: one that exists once, such as the
+    /// user's `profile`, so its URIs don't name it. It can't have an `index` action.
+    ///
+    /// ```
+    /// use laravel::routing::{Router, resource};
+    /// # mod profile {
+    /// #     pub async fn show() {}
+    /// #     pub async fn edit() {}
+    /// #     pub async fn update() {}
+    /// # }
+    ///
+    /// fn routes(route: &mut Router) {
+    ///     // GET /profile, GET /profile/edit, PUT and PATCH /profile
+    ///     route.singleton("profile", resource!(profile::{show, edit, update}));
+    /// }
+    /// ```
+    pub fn singleton(&mut self, name: &str, resource: Resource) -> ResourceRoutes<'_> {
+        ResourceRoutes::register(self, name, Kind::Singleton, resource)
+    }
+
+    /// Register a route, returning its position for a resource to configure it afterwards.
+    pub(super) fn on_index<H, T>(&mut self, methods: &[Method], uri: &str, handler: H) -> usize
+    where
+        H: Handler<T, ()>,
+        T: 'static,
+    {
+        self.on(methods, uri, handler);
+        self.routes.len() - 1
+    }
+
+    /// A route this router registered, by its position.
+    pub(super) fn route_at(&mut self, index: usize) -> &mut Route {
+        &mut self.routes[index]
+    }
+
+    /// The group's prefix, which the routes it registers start with.
+    pub(super) fn prefix_of_group(&self) -> &str {
+        &self.attributes.prefix
     }
 
     /// Redirect one URI to another with a `302 Found`. Parameters the
@@ -299,6 +368,7 @@ impl Router {
             handler_name: handler_name.to_owned(),
             handler_type: None,
             redirect_to: None,
+            problem: None,
             handler,
         }
     }
@@ -393,6 +463,8 @@ pub struct Route {
     pub(crate) handler_type: Option<TypeId>,
     /// A redirect route's destination, checked against its parameters at startup.
     pub(crate) redirect_to: Option<String>,
+    /// Why the route's definition can't work, such as a resource's invalid name, reported at startup.
+    pub(crate) problem: Option<String>,
     pub(crate) handler: MethodRouter,
 }
 

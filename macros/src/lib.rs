@@ -12,6 +12,7 @@ mod listener;
 mod middleware;
 mod once;
 mod query;
+mod resource;
 mod section;
 mod service;
 mod testing;
@@ -88,6 +89,15 @@ pub fn command(args: TokenStream, input: TokenStream) -> TokenStream {
 pub fn listener(args: TokenStream, input: TokenStream) -> TokenStream {
     let args = parse_macro_input!(args as listener::Args);
     listener::expand(args, parse_macro_input!(input as syn::ItemFn))
+        .unwrap_or_else(|error| error.to_compile_error())
+        .into()
+}
+
+/// A resource's handlers, from a module's handlers named after their actions:
+/// `resource!(photos::{index, show, store})`.
+#[proc_macro]
+pub fn resource(input: TokenStream) -> TokenStream {
+    resource::expand(parse_macro_input!(input as syn::UseTree))
         .unwrap_or_else(|error| error.to_compile_error())
         .into()
 }

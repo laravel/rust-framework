@@ -1,0 +1,285 @@
+//! Resource routes registered with `route.resource(..)` and `route.singleton(..)`.
+
+use laravel::Application;
+use laravel::config::Env;
+use laravel::foundation::ApplicationBuilder;
+use laravel::http::{HeaderValue, Method, Next, Request, Response, middleware};
+use laravel::routing::{Action, Resource, Router, resource};
+use laravel::testing::{MakesConsoleRequests, MakesHttpRequests};
+
+mod photos {
+    use laravel::routing::Params;
+
+    pub async fn index() -> &'static str {
+        "photos.index"
+    }
+    pub async fn create() -> &'static str {
+        "photos.create"
+    }
+    pub async fn store() -> &'static str {
+        "photos.store"
+    }
+    pub async fn show(Params(photo): Params<u64>) -> String {
+        format!("photos.show {photo}")
+    }
+    pub async fn edit(Params(photo): Params<u64>) -> String {
+        format!("photos.edit {photo}")
+    }
+    pub async fn update(Params(photo): Params<u64>) -> String {
+        format!("photos.update {photo}")
+    }
+    pub async fn destroy(Params(photo): Params<u64>) -> String {
+        format!("photos.destroy {photo}")
+    }
+}
+
+mod comments {
+    use laravel::routing::Params;
+
+    pub async fn index(Params(photo): Params<u64>) -> String {
+        format!("comments.index {photo}")
+    }
+    pub async fn store(Params(photo): Params<u64>) -> String {
+        format!("comments.store {photo}")
+    }
+    pub async fn show(Params(params): Params<Vec<u64>>) -> String {
+        format!("comments.show {params:?}")
+    }
+    pub async fn destroy(Params(params): Params<Vec<u64>>) -> String {
+        format!("comments.destroy {params:?}")
+    }
+}
+
+mod profile {
+    pub async fn index() {}
+    pub async fn create() -> &'static str {
+        "profile.create"
+    }
+    pub async fn store() -> &'static str {
+        "profile.store"
+    }
+    pub async fn show() -> &'static str {
+        "profile.show"
+    }
+    pub async fn edit() -> &'static str {
+        "profile.edit"
+    }
+    pub async fn update() -> &'static str {
+        "profile.update"
+    }
+    pub async fn destroy() -> &'static str {
+        "profile.destroy"
+    }
+}
+
+#[middleware]
+async fn tag_audited(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    response
+        .headers_mut()
+        .insert("x-audited", HeaderValue::from_static("yes"));
+    response
+}
+
+#[middleware]
+async fn tag_group(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    response
+        .headers_mut()
+        .insert("x-group", HeaderValue::from_static("yes"));
+    response
+}
+
+fn configure(routes: impl FnOnce(&mut Router) + 'static) -> ApplicationBuilder {
+    Application::configure()
+        .with_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.routes(routes);
+        })
+}
+
+#[tokio::test]
+async fn every_action_gets_its_conventional_route() {
+    let app = configure(|route| {
+        route.resource(
+            "photos",
+            resource!(photos::{index, create, store, show, edit, update, destroy}),
+        );
+    })
+    .create();
+
+    for (method, uri, expected) in [
+        (Method::GET, "/photos", "photos.index"),
+        (Method::GET, "/photos/create", "photos.create"),
+        (Method::POST, "/photos", "photos.store"),
+        (Method::GET, "/photos/7", "photos.show 7"),
+        (Method::GET, "/photos/7/edit", "photos.edit 7"),
+        (Method::PUT, "/photos/7", "photos.update 7"),
+        (Method::PATCH, "/photos/7", "photos.update 7"),
+        (Method::DELETE, "/photos/7", "photos.destroy 7"),
+    ] {
+        app.request(method.clone(), uri).await.assert_ok().assert_see(expected);
+    }
+
+    app.scope(async {
+        assert_eq!(
+            laravel::url::route(photos::show, 7).unwrap(),
+            "http://localhost/photos/7"
+        );
+        assert_eq!(
+            laravel::url::route(photos::edit, 7).unwrap(),
+            "http://localhost/photos/7/edit"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_resource_has_only_the_actions_it_lists() {
+    let app = configure(|route| {
+        route.resource("photos", resource!(photos::{index, show}));
+    })
+    .create();
+
+    app.get("/photos").await.assert_ok();
+    app.get("/photos/7").await.assert_ok();
+    app.post("/photos").await.assert_method_not_allowed();
+    app.delete("/photos/7").await.assert_method_not_allowed();
+    app.get("/photos/7/edit").await.assert_not_found();
+}
+
+#[tokio::test]
+async fn nested_resources_name_their_parents_unless_shallow() {
+    let app = configure(|route| {
+        route.resource("photos.comments", resource!(comments::{index, show}));
+        route.prefix("/shallow").group(|route| {
+            route
+                .resource(
+                    "photos.comments",
+                    Resource::new().store(comments::store).destroy(comments::destroy),
+                )
+                .shallow();
+        });
+    })
+    .create();
+
+    app.get("/photos/3/comments")
+        .await
+        .assert_ok()
+        .assert_see("comments.index 3");
+    app.get("/photos/3/comments/9")
+        .await
+        .assert_ok()
+        .assert_see("comments.show [3, 9]");
+    app.post("/shallow/photos/3/comments")
+        .await
+        .assert_ok()
+        .assert_see("comments.store 3");
+    app.delete("/shallow/comments/9")
+        .await
+        .assert_ok()
+        .assert_see("comments.destroy [9]");
+}
+
+#[tokio::test]
+async fn singletons_have_no_parameter_and_the_actions_they_list() {
+    let app = configure(|route| {
+        route.singleton("profile", resource!(profile::{show, edit, update}));
+        route.singleton("photos.thumbnail", resource!(profile::{create, store, show, destroy}));
+    })
+    .create();
+
+    app.get("/profile").await.assert_ok().assert_see("profile.show");
+    app.get("/profile/edit").await.assert_ok().assert_see("profile.edit");
+    app.put("/profile").await.assert_ok().assert_see("profile.update");
+    app.delete("/profile").await.assert_method_not_allowed();
+
+    app.get("/photos/3/thumbnail/create")
+        .await
+        .assert_ok()
+        .assert_see("profile.create");
+    app.post("/photos/3/thumbnail")
+        .await
+        .assert_ok()
+        .assert_see("profile.store");
+    app.delete("/photos/3/thumbnail")
+        .await
+        .assert_ok()
+        .assert_see("profile.destroy");
+}
+
+#[tokio::test]
+async fn parameters_can_be_renamed() {
+    let app = configure(|route| {
+        route.prefix("/admin").group(|route| {
+            route
+                .resource("photos", resource!(photos::{index, show}))
+                .parameters([("photos", "admin_photo")]);
+        });
+    })
+    .create();
+
+    app.get("/admin/photos/5").await.assert_ok().assert_see("photos.show 5");
+    let result = app.command("route:list --json").await;
+    result.assert_successful();
+    let routes: serde_json::Value = serde_json::from_str(result.output()).unwrap();
+    let uris: Vec<&str> = routes
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|route| route["uri"].as_str().unwrap())
+        .collect();
+    assert!(uris.contains(&"/admin/photos/{admin_photo}"), "{uris:?}");
+    assert!(uris.contains(&"/admin/photos"), "{uris:?}");
+}
+
+#[tokio::test]
+async fn middleware_applies_to_every_action_or_some() {
+    let app = configure(|route| {
+        route.middleware(tag_group).group(|route| {
+            route
+                .resource("photos", resource!(photos::{index, store, show, destroy}))
+                .middleware_for([Action::Store, Action::Destroy], tag_audited)
+                .without_middleware_for::<tag_group>(Action::Index);
+        });
+        route
+            .resource("albums", resource!(photos::{show}))
+            .middleware(tag_audited);
+        route.middleware(tag_group).group(|route| {
+            route
+                .resource("drafts", resource!(photos::{index}))
+                .without_middleware::<tag_group>();
+        });
+    })
+    .create();
+
+    app.post("/photos")
+        .await
+        .assert_header("x-audited", "yes")
+        .assert_header("x-group", "yes");
+    app.delete("/photos/1").await.assert_header("x-audited", "yes");
+    app.get("/photos/1")
+        .await
+        .assert_header_missing("x-audited")
+        .assert_header("x-group", "yes");
+    app.get("/photos").await.assert_header_missing("x-group");
+    app.get("/albums/1").await.assert_header("x-audited", "yes");
+    app.get("/drafts").await.assert_header_missing("x-group");
+}
+
+#[test]
+fn definitions_that_cant_work_stop_the_application() {
+    let error = configure(|route| {
+        route.singleton("profile", resource!(profile::{index, show}));
+        route.resource("photos..comments", resource!(comments::{index}));
+    })
+    .try_create()
+    .unwrap_err()
+    .to_string();
+
+    assert!(
+        error.contains("the singleton resource `profile` can't have an `index` action"),
+        "{error}"
+    );
+    assert!(error.contains("`photos..comments` isn't a resource name"), "{error}");
+}

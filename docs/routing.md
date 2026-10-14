@@ -229,6 +229,107 @@ pub async fn show(Params(params): Params<ArchiveParams>) -> String {
 
 Tuples work too, with an `Option` for each optional parameter: `Params<(u16, Option<u8>)>` on `/archive/{year}/{month?}` receives `(2026, None)` for `/archive/2026`. For a single optional parameter, use `Params<Option<T>>`. A tuple element that isn't an `Option` can't be absent, so a missing value is a `500`, like any type that doesn't fit the route. Invalid values still return a `404`. A route with optional parameters is still one route for URL generation and `route:list`. Registering another route for one of its paths and the same method is an error at startup.
 
+<a name="resource-routes"></a>
+## Resource Routes
+
+Most resources, such as photos, have the same routes for listing, creating, showing, updating and deleting them. Rather than registering each one, write a module of [handlers](handlers.md) named after those actions and register them together with `resource`. The `resource!` macro lists the handlers like a `use` declaration:
+
+```rust
+use laravel::routing::{Router, resource};
+
+use crate::http::handlers::photos;
+
+pub fn routes(route: &mut Router) {
+    route.resource("photos", resource!(photos::{index, create, store, show, edit, update, destroy}));
+}
+```
+
+That one line registers these routes:
+
+| Method | URI | Handler |
+| --- | --- | --- |
+| `GET` | `/photos` | `photos::index` |
+| `GET` | `/photos/create` | `photos::create` |
+| `POST` | `/photos` | `photos::store` |
+| `GET` | `/photos/{photo}` | `photos::show` |
+| `GET` | `/photos/{photo}/edit` | `photos::edit` |
+| `PUT`, `PATCH` | `/photos/{photo}` | `photos::update` |
+| `DELETE` | `/photos/{photo}` | `photos::destroy` |
+
+They're ordinary routes, so handlers take `Params<u64>` for the photo, `url::route(photos::show, photo.id)` links to them, and `route:list` lists them. Any name `resource!` doesn't know, such as a `publish` handler, fails to compile; register it with `route.post(..)` alongside the resource.
+
+The parameter is the singular of the resource's name, so `photos` has `{photo}` and `categories` has `{category}`. To name it yourself, such as for an irregular plural, use `parameters`:
+
+```rust
+route
+    .resource("users", resource!(admin::users::{index, show}))
+    .parameters([("users", "admin_user")]);   // /users/{admin_user}
+```
+
+When handlers have other names, build the resource with `Resource::new()`, whose methods are named after the actions: `Resource::new().index(photos::list).show(photos::view)`.
+
+<a name="partial-resources"></a>
+### Partial Resources
+
+A resource has only the actions you list. An API that doesn't render forms leaves out `create` and `edit`, and a read-only resource lists `index` and `show`:
+
+```rust
+route.resource("photos", resource!(photos::{index, store, show, update, destroy}));
+route.resource("invoices", resource!(invoices::{index, show}));
+```
+
+<a name="nested-resources"></a>
+### Nested Resources
+
+A resource that belongs to another, such as a photo's comments, is named with a dot. Its URIs start with the parent's:
+
+```rust
+route.resource("photos.comments", resource!(comments::{index, store, show, destroy}));
+// GET /photos/{photo}/comments, GET /photos/{photo}/comments/{comment}, ...
+```
+
+Handlers receive both parameters, as `Params<(u64, u64)>`. When a comment's ID is enough to find it, `shallow` leaves the parent out of the routes for one existing comment, while listing and storing keep it:
+
+```rust
+route.resource("photos.comments", resource!(comments::{index, store, show, destroy})).shallow();
+// GET /photos/{photo}/comments, POST /photos/{photo}/comments,
+// GET /comments/{comment}, DELETE /comments/{comment}
+```
+
+<a name="singleton-resources"></a>
+### Singleton Resources
+
+Some resources exist only once, such as the signed-in user's profile, so their URIs don't name one. Register them with `singleton`, which takes the same actions, except `index`:
+
+```rust
+route.singleton("profile", resource!(profile::{show, edit, update}));
+// GET /profile, GET /profile/edit, PUT and PATCH /profile
+
+route.singleton("photos.thumbnail", resource!(thumbnails::{create, store, show, destroy}));
+// GET /photos/{photo}/thumbnail/create, POST /photos/{photo}/thumbnail, ...
+```
+
+A singleton with an `index` action, or a resource whose name isn't segments separated by dots, stops the application from starting.
+
+<a name="resource-middleware"></a>
+### Resource Middleware
+
+`resource` and `singleton` return the resource's routes, so you may add [middleware](middleware.md) to all of them, or only to some actions, and opt some out of a group's middleware:
+
+```rust
+use laravel::routing::Action;
+
+route.middleware(authenticate).group(|route| {
+    route
+        .resource("photos", resource!(photos::{index, create, store, show, edit, update, destroy}))
+        .middleware(log_access)
+        .middleware_for([Action::Store, Action::Update, Action::Destroy], ensure_verified)
+        .without_middleware_for::<authenticate>([Action::Index, Action::Show]);
+});
+```
+
+`without_middleware::<T>()` opts every action out.
+
 <a name="routes-are-identified-by-their-handlers"></a>
 ## Routes are identified by their handlers
 

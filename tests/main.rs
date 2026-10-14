@@ -60,6 +60,7 @@ mod once_attribute;
 mod postgres_proxy;
 mod processes;
 mod requests;
+mod resources;
 mod root_views;
 mod routing;
 mod schedule;

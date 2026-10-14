@@ -700,6 +700,10 @@ fn validate(routes: &[(Option<Group>, Route)], domain: Option<&Domain>, problems
     let mut methods_by_uri: IndexMap<String, Vec<(&Method, &str)>> = IndexMap::new();
 
     for (_, route) in routes {
+        if let Some(problem) = &route.problem {
+            problems.push(format!("`{}` ({}): {problem}", route.uri, route.handler_name));
+            continue;
+        }
         let paths = match super::pattern::paths(&route.uri) {
             Ok(paths) => paths,
             Err(error) => {
