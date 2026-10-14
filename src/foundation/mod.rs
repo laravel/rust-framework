@@ -214,9 +214,9 @@ impl Application {
         &self.shared.clock
     }
 
-    /// How the `web` group encrypts cookies, if it does.
-    pub(crate) fn web_cookies(&self) -> Option<&EncryptCookies> {
-        self.shared.web_cookies.as_ref()
+    /// How the global middleware or the `web` group encrypts cookies, if they do.
+    pub(crate) fn cookie_encryption(&self) -> Option<&EncryptCookies> {
+        self.shared.cookie_encryption.as_ref()
     }
 
     /// Begin to stop, as the server does on a signal.
@@ -664,7 +664,9 @@ impl ApplicationBuilder {
             services: Services::new(Weak::clone(shared), Arc::clone(&config), bindings),
             boot: Arc::new(Boot::new(Weak::clone(shared), providers, self.booted)),
             encrypter: AppEncrypter::new(encrypter),
-            web_cookies: middleware.web.find::<EncryptCookies>().cloned(),
+            cookie_encryption: (middleware.global.find::<EncryptCookies>())
+                .or_else(|| middleware.web.find::<EncryptCookies>())
+                .cloned(),
             config,
             views,
             assets,

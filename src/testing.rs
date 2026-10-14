@@ -295,9 +295,10 @@ impl TestRequest {
     /// # }
     /// ```
     ///
-    /// Cookies excepted from the `web` group's
-    /// [`EncryptCookies`](crate::cookie::EncryptCookies) are sent as they
-    /// are, as is every cookie when the group doesn't encrypt them. Routes
+    /// Cookies excepted from the application's
+    /// [`EncryptCookies`](crate::cookie::EncryptCookies), in the global
+    /// middleware or else the `web` group, are sent as they are, as is every
+    /// cookie when neither encrypts them. Routes
     /// that don't decrypt cookies, such as API routes, read them as they're
     /// sent: give those an [`unencrypted_cookie`](Self::unencrypted_cookie).
     ///
@@ -675,7 +676,7 @@ impl TestRequest {
     /// A cookie's value as the browser sends it: encrypted, if the
     /// application encrypts it.
     fn sent_value(&self, cookie: &RequestCookie) -> String {
-        let Some(encryption) = self.application.web_cookies().filter(|_| cookie.encrypt) else {
+        let Some(encryption) = self.application.cookie_encryption().filter(|_| cookie.encrypt) else {
             return cookie.value.clone();
         };
 
@@ -685,7 +686,7 @@ impl TestRequest {
             .and_then(|encrypter| encryption.encrypt_value(&cookie.name, &cookie.value, encrypter))
             .unwrap_or_else(|error| {
                 panic!(
-                    "The `{}` cookie can't be encrypted, so send it with `unencrypted_cookie`: {error}",
+                    "The `{}` cookie can't be encrypted. {error} Set `APP_KEY` first, or, for a route that doesn't decrypt cookies, send it with `unencrypted_cookie`.",
                     cookie.name
                 )
             })
@@ -809,19 +810,30 @@ impl TestResponse {
     }
 
     /// The cookies the response sets, with their values as the browser
-    /// receives them (encrypted, by default), percent-decoded.
+    /// receives them (encrypted, by default), percent-decoded. To read one
+    /// as the application gave it, use [`cookie`](Self::cookie).
     pub fn cookies(&self) -> Vec<(String, String)> {
         self.set_cookies()
             .map(|cookie| (cookie.name().to_owned(), cookie.value().to_owned()))
             .collect()
     }
 
-    /// The value of a cookie the response sets.
+    /// The value the application gave a cookie the response sets:
+    /// decrypted, if it's encrypted, so it can be sent back with
+    /// [`TestRequest::cookie`].
+    ///
+    /// ```no_run
+    /// # use laravel::testing::MakesHttpRequests;
+    /// # async fn test(app: laravel::Application) {
+    /// let theme = app.post("/theme").await.cookie("theme").unwrap();
+    ///
+    /// app.get("/").cookie("theme", &theme).await.assert_see(&theme);
+    /// # }
+    /// ```
     pub fn cookie(&self, name: &str) -> Option<String> {
-        self.cookies()
-            .into_iter()
-            .find(|(cookie, _)| cookie == name)
-            .map(|(_, value)| value)
+        self.set_cookies()
+            .find(|cookie| cookie.name() == name)
+            .map(|cookie| self.plaintext(&cookie))
     }
 
     fn set_cookies(&self) -> impl Iterator<Item = cookie::Cookie<'static>> {

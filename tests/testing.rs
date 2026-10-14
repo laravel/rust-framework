@@ -1,6 +1,8 @@
 //! The test client: requests sent as a browser sends them, and assertions
 //! that fail when they should, saying why.
 
+use crate::support::received_cookie;
+
 use std::panic::AssertUnwindSafe;
 
 use bytes::Bytes;
@@ -461,6 +463,56 @@ async fn cookies_the_application_doesnt_encrypt_are_sent_as_they_are(#[case] con
 }
 
 #[tokio::test]
+async fn response_cookies_are_sent_back_as_the_application_gave_them() {
+    let app = app();
+    let theme = app.get("/cookies/set").await.cookie("theme").unwrap();
+
+    assert_eq!(theme, "dark");
+    app.get("/cookies/theme")
+        .cookie("theme", &theme)
+        .await
+        .assert_see("dark");
+}
+
+#[tokio::test]
+async fn cookies_are_sent_encrypted_for_global_cookie_encryption() {
+    let app = Application::configure()
+        .with_env(Env::from_iter([("APP_ENV", "testing")]))
+        .with_config(|config, _| {
+            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
+        })
+        .with_routing(|routing, _| {
+            routing.routes(|route| {
+                route.get("/cookies/theme", theme);
+            });
+        })
+        .with_middleware(|middleware, _| {
+            middleware.remove::<EncryptCookies>().append(EncryptCookies::default());
+        })
+        .create();
+
+    app.get("/cookies/theme")
+        .cookie("theme", "dark")
+        .await
+        .assert_see("dark");
+}
+
+#[tokio::test]
+#[should_panic(expected = "Set `APP_KEY` first")]
+async fn cookies_cant_be_encrypted_without_a_key() {
+    let app = Application::configure()
+        .with_env(Env::from_iter([("APP_ENV", "testing")]))
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route.get("/cookies/theme", theme);
+            });
+        })
+        .create();
+
+    app.get("/cookies/theme").cookie("theme", "dark").await;
+}
+
+#[tokio::test]
 async fn followed_redirects_send_back_every_cookie_set_on_the_way() {
     let app = app();
     let welcome = app.post("/cookies/login").follow_redirects().await;
@@ -480,7 +532,8 @@ async fn followed_redirects_send_back_every_cookie_set_on_the_way() {
 async fn cookies_are_asserted_as_the_application_set_them(#[case] uri: &str, #[case] plain: bool) {
     let response = app().get(uri).await;
 
-    assert_eq!(response.cookie("theme").as_deref() == Some("dark"), plain);
+    assert_eq!(received_cookie(&response, "theme").as_deref() == Some("dark"), plain);
+    assert_eq!(response.cookie("theme").as_deref(), Some("dark"));
     response.assert_cookie("theme", "dark");
     let message = failure(|| {
         response.assert_cookie("theme", "light");

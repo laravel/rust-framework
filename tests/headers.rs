@@ -11,7 +11,7 @@ use laravel::testing::MakesHttpRequests;
 use laravel::view::{data, view};
 use laravel::{Application, Redirect, Response};
 use serde_json::json;
-use support::{TempDir, WithDir};
+use support::{TempDir, WithDir, received_cookie};
 
 fn app() -> WithDir {
     let root = TempDir::with_files(
@@ -223,7 +223,7 @@ async fn response_types_carry_cookies_through_finishing_and_encryption() {
     }
     for path in paths {
         let response = app.get(path).await;
-        let theme = response.cookie("theme").expect("the response carries its cookie");
+        let theme = received_cookie(&response, "theme").expect("the response carries its cookie");
         assert_ne!(theme, "dark", "{path} must encrypt cookies");
     }
 }

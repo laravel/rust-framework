@@ -107,8 +107,8 @@ pub(crate) struct Shared {
     pub(crate) routes: Arc<RouteTable>,
     pub(crate) config: Arc<Config>,
     pub(crate) encrypter: AppEncrypter,
-    /// How the `web` group encrypts cookies, if it does, which test requests send theirs as.
-    pub(crate) web_cookies: Option<crate::cookie::EncryptCookies>,
+    /// How the global middleware or the `web` group encrypts cookies, if they do, which test requests send theirs as.
+    pub(crate) cookie_encryption: Option<crate::cookie::EncryptCookies>,
     pub(crate) services: Services,
     pub(crate) boot: Arc<Boot>,
     pub(crate) views: Views,
@@ -479,7 +479,7 @@ impl Shared {
             commands: Commands::default(),
             routes: Arc::default(),
             encrypter: AppEncrypter::new(Err(crate::crypt::KeyError::Missing)),
-            web_cookies: None,
+            cookie_encryption: None,
             services: Services::new(std::sync::Weak::clone(shared), Arc::clone(&config), Vec::new()),
             boot: Arc::new(Boot::new(
                 std::sync::Weak::clone(shared),

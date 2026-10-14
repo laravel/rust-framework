@@ -1,5 +1,7 @@
 #![cfg(feature = "inertia")]
 
+use crate::support::received_cookie;
+
 use laravel::config::Env;
 use laravel::config::session::Driver;
 use laravel::crypt::{Cipher, Encrypter};
@@ -352,7 +354,7 @@ async fn inertia_pages_keep_response_cookies_when_the_placeholder_is_finished() 
         .assert_inertia()
         .component("Home")
         .equals("greeting", "Hello");
-    let theme = response.cookie("theme").expect("the page carries its cookie");
+    let theme = received_cookie(&response, "theme").expect("the page carries its cookie");
     assert_ne!(theme, "dark");
     app.get("/theme").with_cookies_from(&response).await.assert_see("dark");
     assert!(response.headers().get_all("set-cookie").iter().any(|value| {
