@@ -298,16 +298,45 @@ async fn redirects_to_the_root_route_match_their_assertions() {
 async fn redirect_routes_fill_in_absolute_destinations() {
     let app = configure(|route| {
         route.permanent_redirect("/blog/{*slug}", "https://blog.example.com/{*slug}");
-        route.redirect("/away", "https://example.org/{nothing}");
+        route.redirect("/feed/{*slug}", "https://blog.example.com/{*slug}.xml");
+        route.redirect("/away", "https://example.org/{{nothing}}");
     })
     .create();
     app.get("/blog/2026/hello%20world")
         .await
         .assert_status(301)
         .assert_header("location", "https://blog.example.com/2026/hello%20world");
+    app.get("/feed/2026/hello")
+        .await
+        .assert_redirect_to("https://blog.example.com/2026/hello.xml");
     app.get("/away")
         .await
         .assert_redirect_to("https://example.org/{nothing}");
+}
+
+#[tokio::test]
+async fn redirect_routes_keep_the_text_around_their_placeholders() {
+    let app = configure(|route| {
+        route.redirect("/posts/{post}", "/posts/{post}.html");
+        route.redirect("/images/{name}/{size}", "/files/{name}-{size}.png");
+        route.redirect("/docs/{version}/{*page}", "/v{version}/docs/{*page}.html");
+        route.redirect("/archive/{year}/{month?}", "/archive/{year}/month-{month?}");
+    })
+    .create();
+    app.get("/posts/hello").await.assert_redirect_to("/posts/hello.html");
+    app.get("/posts/a%20b").await.assert_redirect_to("/posts/a%20b.html");
+    app.get("/images/logo/2x")
+        .await
+        .assert_redirect_to("/files/logo-2x.png");
+    app.get("/docs/12/guide/routing")
+        .await
+        .assert_redirect_to("/v12/docs/guide/routing.html");
+    app.get("/archive/2026/10")
+        .await
+        .assert_redirect_to("/archive/2026/month-10");
+    app.get("/archive/2026")
+        .await
+        .assert_redirect_to("/archive/2026/month-");
 }
 
 #[tokio::test]
@@ -315,7 +344,7 @@ async fn redirect_routes_keep_the_query_and_fragment_of_their_destination() {
     let app = configure(|route| {
         route.permanent_redirect("/posts/{post}", "/articles/{post}?ref=old#comments");
         route.redirect("/tags/{tag}", "/search?tag={tag}&sort=new");
-        route.redirect("/blog/{*slug}", "https://blog.example.com/{*slug}?from={missing}");
+        route.redirect("/blog/{*slug}", "https://blog.example.com/?post={*slug}#top");
     })
     .create();
     app.get("/posts/a%20b")
@@ -325,9 +354,9 @@ async fn redirect_routes_keep_the_query_and_fragment_of_their_destination() {
     app.get("/tags/rust")
         .await
         .assert_header("location", "/search?tag=rust&sort=new");
-    app.get("/blog/hello")
+    app.get("/blog/2026/hello")
         .await
-        .assert_header("location", "https://blog.example.com/{*slug}?from={missing}");
+        .assert_header("location", "https://blog.example.com/?post=2026%2Fhello#top");
 }
 
 #[tokio::test]
@@ -696,6 +725,70 @@ fn malformed_patterns_and_optional_route_conflicts_fail_at_startup() {
     .try_create()
     .unwrap_err();
     assert!(error.to_string().contains("both the domain and path"), "{error}");
+}
+
+#[test]
+fn redirect_destinations_the_route_cant_fill_fail_at_startup() {
+    for (from, to, message) in [
+        (
+            "/away",
+            "https://example.org/{nothing}",
+            "the route has no `nothing` parameter",
+        ),
+        (
+            "/blog/{*slug}",
+            "/posts/{*slug}?from={source}",
+            "the route has no `source` parameter",
+        ),
+        (
+            "/old/{page?}",
+            "/posts/{page}",
+            "`page` is optional in the route, so write `{page?}`",
+        ),
+        (
+            "/old/{post}/{page?}",
+            "/posts/{page?}/{post}",
+            "`{page?}` can be left out, but not while `{post}` after it is filled in",
+        ),
+        ("/old/{post}", "/posts/{post", "a `{` is never closed"),
+        (
+            "/old/{account}",
+            "https://{account}.example.com",
+            "the destination's scheme and host can't use parameters",
+        ),
+    ] {
+        let error = configure(move |route| {
+            route.redirect(from, to);
+        })
+        .try_create()
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("`{from}` redirects to `{to}`: {message}")),
+            "{error}"
+        );
+    }
+
+    configure(|route| {
+        route.domain("{account}.example.com").group(|route| {
+            route.redirect("/old/{post}", "/{account}/posts/{post}");
+        });
+    })
+    .try_create()
+    .unwrap();
+}
+
+#[test]
+fn route_paths_with_text_after_a_parameter_fail_at_startup() {
+    for uri in ["/posts/{post}.html", "/files/{name}-{size}"] {
+        let error = configure(move |route| {
+            route.get(uri, || async {});
+        })
+        .try_create()
+        .unwrap_err();
+        assert!(error.to_string().contains("has text after a parameter"), "{error}");
+    }
 }
 
 #[tokio::test]

@@ -373,86 +373,6 @@ pub fn fill<'a>(uri: &'a str, params: &mut Params) -> std::result::Result<String
     Ok(path)
 }
 
-/// A redirect route's destination, with the request's route parameters
-/// filled in where it names them: `/old/{id}` to `/new/{id}`, to
-/// `https://example.com/new/{id}`, or to `/search?tag={tag}`.
-pub fn redirect_destination(destination: &str, params: &[(String, String)]) -> String {
-    if !destination.contains('{') {
-        return destination.to_owned();
-    }
-
-    // Keep an absolute destination's scheme and host as they are...
-    let path_start = destination.find("://").map_or(0, |scheme| {
-        let authority = scheme + "://".len();
-        destination[authority..]
-            .find(['/', '?', '#'])
-            .map_or(destination.len(), |end| authority + end)
-    });
-    let (origin, rest) = destination.split_at(path_start);
-    let (path, suffix) = rest.split_at(query_start(rest));
-
-    let named: Vec<(String, String)> = params
-        .iter()
-        .filter(|(name, _)| {
-            path.split('/')
-                .any(|segment| Segment::parse(segment).name() == Some(name.as_str()))
-        })
-        .cloned()
-        .collect();
-    let mut path_params = Params {
-        positional: Vec::new(),
-        named,
-    };
-
-    match (fill(path, &mut path_params), fill_placeholders(suffix, params)) {
-        (Ok(path), Some(suffix)) => format!("{origin}{path}{suffix}"),
-        _ => destination.to_owned(),
-    }
-}
-
-/// Where a path's query string or fragment starts, past the `?` of optional parameters.
-fn query_start(path: &str) -> usize {
-    let mut in_placeholder = false;
-
-    for (index, character) in path.char_indices() {
-        match character {
-            '{' => in_placeholder = true,
-            '}' => in_placeholder = false,
-            '?' | '#' if !in_placeholder => return index,
-            _ => {}
-        }
-    }
-
-    path.len()
-}
-
-/// Fill the `{name}` placeholders of a redirect destination's query string
-/// and fragment, which have no segments: `?tag={tag}`. An absent optional
-/// parameter is empty, and an absent required one leaves `None`.
-fn fill_placeholders(text: &str, params: &[(String, String)]) -> Option<String> {
-    let mut filled = String::new();
-    let mut rest = text;
-
-    while let Some(start) = rest.find('{') {
-        let end = start + rest[start..].find('}')?;
-        let placeholder = rest[start + 1..end].trim_start_matches('*');
-        let (name, optional) = placeholder
-            .strip_suffix('?')
-            .map_or((placeholder, false), |name| (name, true));
-
-        filled.push_str(&rest[..start]);
-        match params.iter().find(|(key, _)| key == name) {
-            Some((_, value)) => filled.push_str(&encode_segment(value)),
-            None if optional => {}
-            None => return None,
-        }
-        rest = &rest[end + 1..];
-    }
-
-    filled.push_str(rest);
-    Some(filled)
-}
-
 /// A segment of a route's URI, in the router's syntax: static text, with
 /// `{{` and `}}` for braces, then perhaps a parameter, which runs to the
 /// segment's end: `{user}`, `user-{id}`, or the wildcard `{*path}`.
@@ -790,17 +710,30 @@ fn validate(routes: &[(Option<Group>, Route)], domain: Option<&Domain>, problems
                 continue;
             }
         };
+        let path_parameters: Vec<_> = route
+            .uri
+            .split('/')
+            .filter_map(|segment| Some((Segment::parse(segment).name()?, segment.ends_with("?}"))))
+            .collect();
         if let Some(domain) = domain {
-            let path_names = route
-                .uri
-                .split('/')
-                .filter_map(|segment| Segment::parse(segment).name())
-                .collect::<Vec<_>>();
-            for name in domain.parameters().filter(|name| path_names.contains(name)) {
+            for name in domain
+                .parameters()
+                .filter(|name| path_parameters.iter().any(|(path_name, _)| path_name == name))
+            {
                 problems.push(format!(
                     "`{}`: parameter `{name}` appears in both the domain and path",
                     route.uri
                 ));
+            }
+        }
+        if let Some(destination) = &route.redirect_to {
+            let domain_parameters = domain.into_iter().flat_map(Domain::parameters);
+            let parameters: Vec<_> = domain_parameters
+                .map(|name| (name, false))
+                .chain(path_parameters)
+                .collect();
+            if let Err(error) = super::redirect::check(destination, &parameters) {
+                problems.push(format!("`{}` redirects to `{destination}`: {error}", route.uri));
             }
         }
         if method_filter(&route.methods).is_none() {

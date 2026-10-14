@@ -121,13 +121,26 @@ Use `permanent_redirect` to return a `301` instead:
 route.permanent_redirect("/here", "/there");
 ```
 
-The destination may use the route's parameters, which are filled in from the request:
+The destination may use the route's parameters, which are filled in from the request. A placeholder can sit anywhere in the destination, with text around it, and each value is percent-encoded as it's filled in:
 
 ```rust
 route.permanent_redirect("/posts/{post}", "/articles/{post}");
+route.permanent_redirect("/p/{post}", "/posts/{post}.html");
+route.redirect("/images/{name}/{size}", "/files/{name}-{size}.png");
 route.permanent_redirect("/blog/{*slug}", "https://blog.example.com/{*slug}");
 route.redirect("/tags/{tag}", "/search?tag={tag}");
 ```
+
+So `/p/hello` redirects to `/posts/hello.html`. A wildcard keeps the slashes between the segments it captured, so `/blog/2026/hello` redirects to `https://blog.example.com/2026/hello`. An absolute destination keeps its scheme and host as written; only its path, query string and fragment take parameters.
+
+Write an [optional parameter](#optional-parameters) as `{name?}` in the destination too. When the request leaves it out, a placeholder that is a whole segment is dropped along with its slash, and one within a segment, or in the query string, is left empty:
+
+```rust
+route.permanent_redirect("/old/{page?}", "/posts/{page?}"); // /old to /posts, /old/2 to /posts/2
+route.redirect("/archive/{year}/{month?}", "/archive?year={year}&month={month?}");
+```
+
+Destinations are checked at startup, and the application refuses to start if a placeholder names a parameter the route doesn't have, or one that may have no value: write a parameter that's optional in the route as `{name?}`, and don't fill in a segment after one that may be left out, as `/posts/{page?}/{post}` would for `/old/{post}/{page?}`. For a literal brace, write `{{` or `}}`.
 
 <a name="route-parameters"></a>
 ## Route Parameters
@@ -138,6 +151,8 @@ Sometimes you will need to capture segments of the URI, such as a user's ID. You
 route.get("/users/{user}", users::show);
 route.get("/posts/{post}/comments/{comment}", comments::show);
 ```
+
+A parameter ends its segment, though text may come before it: `/users/user-{id}` matches `/users/user-42`. The router can't match text after a parameter, so a route such as `/posts/{post}.html` fails at startup. Capture the whole segment with `/posts/{post}` instead, and strip `.html` from the value in your handler.
 
 Handlers receive them with the `Params` extractor, typed however you like:
 
