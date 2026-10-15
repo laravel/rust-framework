@@ -1,41 +1,41 @@
 # Console
 
 - [Introduction](#introduction)
-- [Writing Commands](#writing-commands)
-    - [Arguments and Options](#arguments-and-options)
-    - [Command Dependencies](#command-dependencies)
-    - [Command Structs](#command-structs)
-    - [Output and Exit Status](#output-and-exit-status)
-    - [Background Work](#background-work)
-- [Quiet and Verbose Output](#quiet-and-verbose-output)
-- [Interacting with Users](#interacting-with-users)
-    - [Multiline Input](#multiline-input)
-    - [Passwords and Validation](#passwords-and-validation)
-    - [Option Labels and Hints](#option-labels-and-hints)
-    - [Typed Choices](#typed-choices)
-    - [Multiple and Searchable Choices](#multiple-and-searchable-choices)
-    - [Autocomplete and Notes](#autocomplete-and-notes)
-    - [Running Unattended](#running-unattended)
-- [Showing Progress](#showing-progress)
-    - [Processing Collections](#processing-collections)
-    - [Running Work with a Spinner](#running-work-with-a-spinner)
-    - [Grouped Progress](#grouped-progress)
-    - [Stopping Long-Running Work](#stopping-long-running-work)
-- [Trapping Signals](#trapping-signals)
-- [Registering Commands](#registering-commands)
-- [Inspecting Registered Commands](#inspecting-registered-commands)
-- [Testing Commands](#testing-commands)
-- [Serving Your Application](#serving-your-application)
-    - [Stopping Gracefully](#stopping-gracefully)
+- [Writing commands](#writing-commands)
+    - [Arguments and options](#arguments-and-options)
+    - [Command dependencies](#command-dependencies)
+    - [Command structs](#command-structs)
+    - [Output and exit status](#output-and-exit-status)
+    - [Background work](#background-work)
+- [Quiet and verbose output](#quiet-and-verbose-output)
+- [Interacting with users](#interacting-with-users)
+    - [Multiline input](#multiline-input)
+    - [Passwords and validation](#passwords-and-validation)
+    - [Option labels and hints](#option-labels-and-hints)
+    - [Typed choices](#typed-choices)
+    - [Multiple and searchable choices](#multiple-and-searchable-choices)
+    - [Autocomplete and notes](#autocomplete-and-notes)
+    - [Running unattended](#running-unattended)
+- [Showing progress](#showing-progress)
+    - [Processing collections](#processing-collections)
+    - [Running work with a spinner](#running-work-with-a-spinner)
+    - [Grouped progress](#grouped-progress)
+    - [Stopping long-running work](#stopping-long-running-work)
+- [Trapping signals](#trapping-signals)
+- [Registering commands](#registering-commands)
+- [Inspecting registered commands](#inspecting-registered-commands)
+- [Testing commands](#testing-commands)
+- [Serving your application](#serving-your-application)
+    - [Stopping gracefully](#stopping-gracefully)
     - [Logging](#logging)
-- [Listing Routes](#listing-routes)
-- [Generating an Encryption Key](#generating-an-encryption-key)
-- [Serving the Application Yourself](#serving-the-application-yourself)
+- [Listing routes](#listing-routes)
+- [Generating an encryption key](#generating-an-encryption-key)
+- [Serving the application yourself](#serving-the-application-yourself)
 
 <a name="introduction"></a>
 ## Introduction
 
-PHP Laravel ships with Artisan, its command line interface. In Laravel Omega, your application's own binary is its console. Run it without a command and it serves your application. Give it a command and it runs that instead:
+Laravel Classic ships with Artisan, its command line interface. In Laravel Omega, your application's own binary is its console. Run it without a command and it serves your application. Give it a command and it runs that command instead:
 
 ```shell
 cargo run                          # serve the application
@@ -47,12 +47,12 @@ cargo run -- --help                # show console help
 
 The `--` tells Cargo that the rest of the arguments are for your application rather than for Cargo.
 
-Because commands run inside your application's binary, they see its routes, configuration and providers. Every invocation boots the application first, even for help and listings, and gives the command a fresh [application context](context.md), so `config`, `resolve`, URLs and `once` all work. Booting runs providers' boot hooks, but doesn't build services nothing resolves, so a command that never uses the database never connects to it. There's no HTTP request, so request-only helpers aren't available. If the application fails to boot, the command exits with status `1`.
+Because commands run inside your application's binary, they see its routes, configuration, and providers. Every invocation boots the application first, even for help and listings, and gives the command a fresh [application context](context.md), so `config`, `resolve`, URLs, and `once` all work. Booting runs the providers' boot hooks but doesn't build services that nothing resolves, so a command that never uses the database never connects to it. A command has no HTTP request, so request-only helpers aren't available. If the application fails to boot, the command exits with status `1`.
 
 <a name="writing-commands"></a>
-## Writing Commands
+## Writing commands
 
-A command is an async function marked with `#[command]`, named as you'd type it. Its arguments are the command's input, parsed from the command line into typed values by [clap](https://docs.rs/clap/latest/clap/_derive/), which Laravel Omega re-exports:
+A command is an async function marked with `#[command]` and named as you'd type it. Its arguments are the command's input. [clap](https://docs.rs/clap/latest/clap/_derive/), which Laravel Omega re-exports, parses them from the command line into typed values:
 
 ```rust
 use laravel::console::{Console, command};
@@ -76,50 +76,50 @@ pub async fn send_emails(
 }
 ```
 
-That's all: your application finds its commands by itself, as described in [Registering Commands](#registering-commands). Run it like any other:
+You don't need to register it. Your application finds its commands by itself, as described in [Registering commands](#registering-commands). Run it like any other command:
 
 ```shell
 cargo run -- mail:send 42 --queue=high
 cargo run -- mail:send --help
 ```
 
-The function's doc comment becomes the command's description in `list` and `--help`, and its first paragraph is the summary. Each argument's doc comment describes it.
+The function's doc comment becomes the command's description in `list` and `--help`, and its first paragraph is the summary. Each argument's doc comment describes that argument.
 
 <a name="arguments-and-options"></a>
-### Arguments and Options
+### Arguments and options
 
-A plain argument, like `user`, is a positional argument. `#[arg(..)]` takes any of clap's [argument options](https://docs.rs/clap/latest/clap/_derive/#arg-attributes), so `#[arg(long)]` makes it an option, `#[arg(short, long)]` adds a short flag, and `default_value`, `value_enum`, `env` and the rest work as they do on a clap struct. The argument's type decides the rest:
+A plain argument, like `user`, is a positional argument. `#[arg(..)]` takes any of clap's [argument options](https://docs.rs/clap/latest/clap/_derive/#arg-attributes). For example, `#[arg(long)]` makes the argument an option, `#[arg(short, long)]` adds a short flag, and `default_value`, `value_enum`, `env`, and the rest work as they do on a clap struct. The argument's type decides how it appears on the command line:
 
 | Type | On the command line |
 | --- | --- |
-| `u64`, `String`, `PathBuf` and other parsed types | A required value |
+| `u64`, `String`, `PathBuf`, and other parsed types | A required value |
 | `Option<T>` | An optional value |
 | `bool` with `#[arg(long)]` | A switch, such as `--force` |
 | `Vec<T>` | A repeated value, such as `--cc a@example.com --cc b@example.com` |
 | An enum deriving `clap::ValueEnum`, with `#[arg(value_enum)]` | One of its variants, listed in `--help` |
 | A struct deriving `clap::Args`, with `#[command(flatten)]` | A group of options several commands share |
 
-Options for the command itself follow its name, such as an alias, a hidden command or help shown after the options:
+Options for the command itself follow its name, such as an alias, a hidden command, or help text shown after the options:
 
 ```rust
 #[command("mail:send", visible_alias = "mail", after_help = "Emails are queued.")]
 ```
 
-Any of clap's [command options](https://docs.rs/clap/latest/clap/_derive/#command-attributes) work there. For options that can't be used together, add `conflicts_with = "other"` to one of them. Import `clap` from `laravel::console` when you derive its traits; you don't need your own clap dependency.
+Any of clap's [command options](https://docs.rs/clap/latest/clap/_derive/#command-attributes) work there. For options that can't be used together, add `conflicts_with = "other"` to one of them. When you derive clap's traits, import `clap` from `laravel::console`. You don't need your own clap dependency.
 
 <a name="command-dependencies"></a>
-### Command Dependencies
+### Command dependencies
 
-Besides its input, a command may take one `&mut Console` for [output](#output-and-exit-status) and prompts, one `&Application`, [services](container.md) as `Inject<T>` and [config sections](configuration.md#your-own-config-sections) as `Section<T>`, in any order. These aren't command-line arguments. If a service isn't registered, the command fails with instructions to register it.
+Besides its input, a command may take one `&mut Console` for [output](#output-and-exit-status) and prompts, one `&Application`, [services](container.md) as `Inject<T>`, and [config sections](configuration.md#your-own-config-sections) as `Section<T>`, in any order. These parameters aren't command-line arguments. If a service isn't registered, the command fails with instructions to register it.
 
-The function stays an ordinary function, so you may call it yourself. Define command functions at the top level of a module, rather than inside another function.
+The function stays an ordinary function, so you can call it yourself. Define command functions at the top level of a module, not inside another function.
 
-Keep commands focused on coordinating input, services and output, and put reusable behavior in [services](container.md), just as you would for HTTP handlers.
+Keep commands focused on coordinating input, services, and output, and put reusable behavior in [services](container.md), as you would for HTTP handlers.
 
 <a name="command-structs"></a>
-### Command Structs
+### Command structs
 
-A command may also be a struct deriving `clap::Parser`, with `#[command]` on its `handle` method's impl. Its fields are the input, and `handle` takes the same dependencies as a command function. Unlike command functions, command structs are [registered](#registering-commands) with `add`:
+A command can also be a struct that derives `clap::Parser`, with `#[command]` on the impl that holds its `handle` method. The struct's fields are the input, and `handle` takes the same dependencies as a command function. Unlike command functions, command structs need [registering](#registering-commands) with `add`:
 
 ```rust
 use laravel::console::{Console, clap};
@@ -149,9 +149,9 @@ impl SendEmails {
 ```
 
 <a name="output-and-exit-status"></a>
-### Output and Exit Status
+### Output and exit status
 
-The console separates messages from results. Messages go to stderr, styled with [Cliclack](https://github.com/fadeevab/cliclack)'s markers on a terminal:
+The console separates messages from results. Messages go to stderr, and on a terminal they carry [Cliclack](https://github.com/fadeevab/cliclack)'s markers:
 
 ```rust
 console.info("Importing users...")?;
@@ -161,7 +161,7 @@ console.step("Installing dependencies...")?;
 console.success("Installed.")?;
 ```
 
-Results go to stdout through `line`, unstyled, so they stay clean when piped. Use `new_line` for a blank line:
+Results go to stdout through `line`, without styling, so they stay clean when piped. Use `new_line` for a blank line:
 
 ```rust
 console.line("Import complete.")?;
@@ -169,25 +169,25 @@ console.new_line()?;
 console.line("Next steps...")?;
 ```
 
-`console.table` also writes to stdout. The header and each row are arrays with the same length. The compiler checks the cell count. The number of rows can vary at runtime. Tables wrap to the terminal's width:
+`console.table` also writes to stdout. The header and each row are arrays of the same length, so the compiler checks the cell count, while the number of rows can vary at runtime. Tables wrap to the terminal's width:
 
 ```rust
 console.table(["Name", "Queue"], [["Taylor", "high"], ["Jess", "default"]])?;
 ```
 
-Each output method returns an I/O result, so use `?`. Styling is dropped when output is redirected or captured in tests, or when `NO_COLOR=1` is set. `line` preserves any escape sequences you pass, so for custom colors you may add `console = "0.16"` to your dependencies and style the text yourself:
+Each output method returns an I/O result, so use `?`. The console drops styling when output is redirected or captured in tests, or when `NO_COLOR=1` is set. `line` preserves any escape sequences you pass, so for custom colors you can add `console = "0.16"` to your dependencies and style the text yourself:
 
 ```rust
 console.line(console::style("Hello!").cyan().bold().to_string())?;
 console.line(format!("Status: {}", console::style("ready").green()))?;
 ```
 
-A handler returning `()` or `Ok(())` exits with status `0`. To choose another status, return `u8` or `laravel::Result<u8>`. Errors and panics print their message to stderr, exit with status `1`, and follow your [exception reporting](errors.md#reporting-errors) policy. Invalid arguments exit with status `2`. If nobody reads the output, such as with `cargo run -- route:list | head`, the command ends quietly with status `141`, as `SIGPIPE` would, without reporting an error.
+A handler that returns `()` or `Ok(())` exits with status `0`. To choose another status, return `u8` or `laravel::Result<u8>`. Errors and panics print their message to stderr, exit with status `1`, and follow your [exception reporting](errors.md#reporting-errors) policy. Invalid arguments exit with status `2`. If nothing reads the output, as in `cargo run -- route:list | head`, the command ends quietly with status `141`, as `SIGPIPE` would, and reports no error.
 
 <a name="background-work"></a>
-### Background Work
+### Background work
 
-A command may start [background work](tasks.md#managed-background-work) with `task::background` or `event::dispatch_background`, including from [scheduled callbacks](scheduling.md). When the command finishes, the application stops accepting new background work and waits for what's already running before the process exits:
+A command can start [background work](tasks.md#managed-background-work) with `task::background` or `event::dispatch_background`, including from [scheduled callbacks](scheduling.md). When the command finishes, the application stops accepting new background work and waits for the work that's already running before the process exits:
 
 ```rust
 async fn handle(self, console: &mut Console) -> laravel::Result<()> {
@@ -197,12 +197,12 @@ async fn handle(self, console: &mut Console) -> laravel::Result<()> {
 }
 ```
 
-The wait lasts up to `SERVER_SHUTDOWN_TIMEOUT`, 20 seconds by default, the same grace period the server uses when [stopping gracefully](#stopping-gracefully). Work still running at the deadline, or when Ctrl+C or `SIGTERM` arrives during the wait, is cut off with a warning in the log. A command without background work exits immediately.
+The wait lasts up to `SERVER_SHUTDOWN_TIMEOUT`, 20 seconds by default. The server uses the same grace period when [stopping gracefully](#stopping-gracefully). The application cuts off work that is still running at the deadline, or when Ctrl+C or `SIGTERM` arrives during the wait, and logs a warning. A command without background work exits immediately.
 
 Background failures go to your [exception handler](errors.md#reporting-errors), as on the server, but never change the command's exit status. Nested invocations and [command tests](#testing-commands) don't wait.
 
 <a name="quiet-and-verbose-output"></a>
-## Quiet and Verbose Output
+## Quiet and verbose output
 
 Every command accepts the global `--quiet` (`-q`) and `--verbose` (`-v`) options, before or after the command name, without declaring fields for them:
 
@@ -213,7 +213,7 @@ cargo run -q -- mail:send 42 -vvv
 cargo run -q -- mail:send 42 --quiet
 ```
 
-The `-q` before `--` quiets Cargo's build messages; the options after `--` apply to your application.
+The `-q` before `--` quiets Cargo's build messages. The options after `--` apply to your application.
 
 | Option | `Verbosity` | Output |
 | --- | --- | --- |
@@ -223,7 +223,7 @@ The `-q` before `--` quiets Cargo's build messages; the options after `--` apply
 | `-vv` | `VeryVerbose` | Also includes very verbose details. |
 | `-vvv` or higher | `Debug` | Also includes debugging details. |
 
-The detail methods write plain lines to stderr, shown only at their level or higher:
+The detail methods write plain lines to stderr, and each one shows only at its level or higher:
 
 ```rust
 console.info("Importing users...")?;
@@ -241,14 +241,14 @@ if console.is_verbose() {
 }
 ```
 
-`is_verbose()`, `is_very_verbose()` and `is_debug()` are true at their level and above, and `is_quiet()` checks quiet mode. For an exact level, compare `console.verbosity()` with a `laravel::console::Verbosity` variant.
+`is_verbose()`, `is_very_verbose()`, and `is_debug()` return true at their level and above, and `is_quiet()` checks for quiet mode. For an exact level, compare `console.verbosity()` with a `laravel::console::Verbosity` variant.
 
-Quiet mode hides everything except `console.error` and command failures, including tables, help and progress, though the work behind progress displays still runs. It doesn't change exit statuses, error reporting or [logging](logging.md). Quiet and verbose can't be combined. The `quiet`, `verbose` and `no-interaction` options, including `-q`, `-v` and `-n`, are reserved, so your commands can't define their own.
+Quiet mode hides everything except `console.error` and command failures, including tables, help, and progress, though the work behind a progress display still runs. It doesn't change exit statuses, error reporting, or [logging](logging.md). You can't combine quiet and verbose. The framework reserves the `quiet`, `verbose`, and `no-interaction` options, including `-q`, `-v`, and `-n`, so your commands can't define their own.
 
 <a name="interacting-with-users"></a>
-## Interacting with Users
+## Interacting with users
 
-Your commands can ask questions with `ask`, `confirm` and `choice`. Prompts use [Cliclack](https://github.com/fadeevab/cliclack): text is editable, confirmations take yes or no, and choices show an arrow-key menu:
+Your commands can ask questions with `ask`, `confirm`, and `choice`. Prompts use [Cliclack](https://github.com/fadeevab/cliclack). Text answers are editable, confirmations take yes or no, and choices show an arrow-key menu:
 
 ```rust
 let name = console.ask("What is your name?").default("Taylor").await?;
@@ -259,15 +259,15 @@ if console.confirm("Send the emails?").default(false).await? {
 }
 ```
 
-`ask` and `choice` return strings, and `confirm` returns a boolean. A choice's default is a value rather than an index, and must be one of the options. Options must be unique, and an empty menu is an error.
+`ask` and `choice` return strings, and `confirm` returns a boolean. A choice's default is a value, not an index, and must be one of the options. Options must be unique, and an empty menu is an error.
 
-Prompts write to stderr, so stdout stays free for results and can be piped. Pressing Ctrl+C cancels a prompt with `PromptError::Cancelled`, and propagating that error exits with status `130` without reporting a failure.
+Prompts write to stderr, so stdout stays free for results and can be piped. Pressing Ctrl+C cancels a prompt with `PromptError::Cancelled`. If you propagate that error, the command exits with status `130` without reporting a failure.
 
 > [!WARNING]
-> Always await a prompt to completion. Input runs on a worker that can't be interrupted, so a prompt future dropped early, such as by `tokio::time::timeout`, leaves the terminal waiting for input.
+> Always await a prompt to completion. Input runs on a worker that can't be interrupted, so if a prompt future is dropped early, for example by `tokio::time::timeout`, the terminal keeps waiting for input.
 
 <a name="multiline-input"></a>
-### Multiline Input
+### Multiline input
 
 Add `.multiline()` to `ask` for a longer answer:
 
@@ -279,12 +279,12 @@ let description = console.ask("Describe your project")
     .await?;
 ```
 
-Enter inserts a newline. Press **Escape** to preview the answer and **Enter** to submit it, or keep typing to resume editing. Escape from the preview cancels. Multiline answers support the same defaults and validation as other text, but can't be combined with autocomplete.
+Enter inserts a newline. Press **Escape** to preview the answer and **Enter** to submit it, or keep typing to resume editing. Pressing Escape from the preview cancels the prompt. Multiline answers support the same defaults and validation as other text, but you can't combine them with autocomplete.
 
 <a name="passwords-and-validation"></a>
-### Passwords and Validation
+### Passwords and validation
 
-Use `password` for masked input. Text and passwords accept empty answers unless you call `required(true)`, which also rejects whitespace. A required confirmation must be answered "Yes". For anything more, add a `validate` callback:
+Use `password` for masked input. Text and password prompts accept empty answers unless you call `required(true)`, which also rejects whitespace. A required confirmation must be answered "Yes". For other checks, add a `validate` callback:
 
 ```rust
 let email = console.ask("Email?")
@@ -303,14 +303,14 @@ let password = console.password("Password?")
     .await?;
 ```
 
-On a terminal, the user can correct an invalid answer. Defaults and scripted test answers must pass the same validation. Validation callbacks are synchronous, must be `Send + Sync + 'static`, and run in the command's application context, so `config` works. Resolve any services they need before asking.
+On a terminal, the user can correct an invalid answer. Defaults and scripted test answers must pass the same validation. Validation callbacks are synchronous, must be `Send + Sync + 'static`, and run in the command's application context, so `config` works. Resolve any services they need before you ask.
 
-Password defaults stay hidden and answers are redacted from debug output. Keep passwords out of your own output and validation messages.
+Password defaults stay hidden, and the console redacts answers from debug output. Keep passwords out of your own output and validation messages.
 
 <a name="option-labels-and-hints"></a>
-### Option Labels and Hints
+### Option labels and hints
 
-When an option's label should differ from the value you store, pass `Choice` options, optionally with a `hint`:
+When an option's label should differ from the value you store, pass `Choice` options. Each one can also carry a `hint`:
 
 ```rust
 use laravel::console::Choice;
@@ -321,12 +321,12 @@ let environment = console.choice("Environment?", [
 ]).default("staging").await?;
 ```
 
-This returns `"production"` or `"staging"`. Defaults, validators and test answers all use values, never labels. Labels may repeat, but values must be unique.
+This prompt returns `"production"` or `"staging"`. Defaults, validators, and test answers all use values, never labels. Labels may repeat, but values must be unique.
 
 <a name="typed-choices"></a>
-### Typed Choices
+### Typed choices
 
-`Choice<T>` keeps your value's type, so menus can return enum variants, IDs or other application values directly:
+`Choice<T>` keeps your value's type, so menus can return enum variants, IDs, or other application values directly:
 
 ```rust
 use laravel::console::Choice;
@@ -368,7 +368,7 @@ let ids: Vec<u64> = console.multiselect("Records?", [
 Plain string options such as `["default", "high"]` return owned `String`s, but `Choice::new("high", "High")` stores a `&str`. Use `Choice::new("high".to_owned(), "High")` when you want a `String`.
 
 <a name="multiple-and-searchable-choices"></a>
-### Multiple and Searchable Choices
+### Multiple and searchable choices
 
 Use `multiselect` to let the user pick several values. Space toggles an option and Enter submits:
 
@@ -379,14 +379,14 @@ let roles = console.multiselect("Which roles?", ["admin", "editor", "viewer"])
     .await?;
 ```
 
-With string options, this returns a `Vec<String>` in menu order. An empty selection is allowed unless you set `required(true)`. Defaults must belong to the menu and can't contain duplicates. To default to nothing, pass an explicit empty default such as `.default(Vec::<String>::new())`.
+With string options, `multiselect` returns a `Vec<String>` in menu order. An empty selection is allowed unless you set `required(true)`. Defaults must belong to the menu and can't contain duplicates. To default to nothing, pass an explicit empty default such as `.default(Vec::<String>::new())`.
 
-Add `.searchable()` to `choice` or `multiselect` to filter options by typing. Both accept `.validate(...)`; a rejected selection reopens the menu.
+Add `.searchable()` to `choice` or `multiselect` to filter options as the user types. Both accept `.validate(...)`, and a rejected selection reopens the menu.
 
 <a name="autocomplete-and-notes"></a>
-### Autocomplete and Notes
+### Autocomplete and notes
 
-Text prompts can suggest answers from an array, a vector or a synchronous closure:
+Text prompts can suggest answers from an array, a vector, or a synchronous closure:
 
 ```rust
 let language = console.ask("Language?")
@@ -401,9 +401,9 @@ let project = console.ask("Project?")
     .await?;
 ```
 
-Down selects a suggestion, Tab accepts it and Enter submits. Suggestions don't restrict the answer, so add validation if you need to, and keep suggestion closures quick. `.placeholder(...)` shows a hint without making it the default.
+Down selects a suggestion, Tab accepts it, and Enter submits. Suggestions don't restrict the answer, so add validation if you need it, and keep suggestion closures fast. `.placeholder(...)` shows a hint without making it the default.
 
-Placeholders and autocomplete apply only to `ask`, and search only to menus. Unsupported combinations return `PromptError::InvalidConfiguration`.
+Placeholders and autocomplete apply only to `ask`, and search applies only to menus. Unsupported combinations return `PromptError::InvalidConfiguration`.
 
 To show a titled message on stderr, use a note:
 
@@ -412,20 +412,20 @@ console.note("Next steps", "Review your configuration, then run the import.")?;
 ```
 
 <a name="running-unattended"></a>
-### Running Unattended
+### Running unattended
 
-Pass `--no-interaction` (or `-n`) to answer every prompt with its default. The same happens automatically when stdin or stderr isn't a terminal. In this mode, every prompt needs an explicit `.default(...)`, including confirmations. Without one, it returns `PromptError::NonInteractive`, which exits with status `1`.
+Pass `--no-interaction`, or `-n`, to answer every prompt with its default. The console does the same when stdin or stderr isn't a terminal. In this mode, every prompt needs an explicit `.default(...)`, including confirmations. A prompt without one returns `PromptError::NonInteractive`, which exits with status `1`.
 
-Quiet mode doesn't skip prompts, so combine both for unattended runs:
+Quiet mode doesn't skip prompts, so combine both options for unattended runs:
 
 ```shell
 cargo run -q -- mail:send 42 --quiet --no-interaction
 ```
 
-For your own terminal UI, `console.is_interactive()` tells you whether a real terminal is available. It's false with `--no-interaction` and in tests.
+For your own terminal UI, `console.is_interactive()` tells you whether a real terminal is available. It returns false with `--no-interaction` and in tests.
 
 <a name="showing-progress"></a>
-## Showing Progress
+## Showing progress
 
 For long-running work, show a spinner when you don't know how much is left, or a progress bar when you do:
 
@@ -442,20 +442,20 @@ for record in records {
 progress.finish("Imported.")?;
 ```
 
-`with_message` updates the label and `with_hint` shows subdued text below the bar, and both chain:
+`with_message` updates the label, `with_hint` shows subdued text below the bar, and the two calls chain:
 
 ```rust
 progress.with_message("Importing users").with_hint("Saving profiles...");
 ```
 
-`position` and `length` report progress so far and the total. End a display with `finish`, `cancel` or `fail`. These only change what's displayed; return a status or error from your handler to set the exit status.
+`position` and `length` report the progress so far and the total. End a display with `finish`, `cancel`, or `fail`. These methods change only what's displayed. To set the exit status, return a status or error from your handler.
 
-A progress display borrows the console until it ends, so other output can't interrupt it. If it's dropped unfinished, such as when an error is returned, it cleans up and shows a cancellation message. When stderr is redirected or captured, or with `--no-interaction`, progress prints plain start and finish lines. Input doesn't matter, so `cat users.csv | cargo run -- users:import` still animates in a terminal.
+A progress display borrows the console until it ends, so other output can't interrupt it. If the display is dropped unfinished, for example when your handler returns an error, it cleans up and shows a cancellation message. When stderr is redirected or captured, or with `--no-interaction`, progress prints plain start and finish lines. Input doesn't affect this, so `cat users.csv | cargo run -- users:import` still animates in a terminal.
 
 <a name="processing-collections"></a>
-### Processing Collections
+### Processing collections
 
-`progress_each` processes a collection one item at a time, advancing after each successful callback:
+`progress_each` processes a collection one item at a time and advances after each successful callback:
 
 ```rust
 let updated = console.progress_each("Updating users", users, |user, mut progress| async move {
@@ -467,12 +467,12 @@ let updated = console.progress_each("Updating users", users, |user, mut progress
 }).await?;
 ```
 
-The callback returns `laravel::Result<T>`, and `progress_each` returns a `Vec<T>` in input order. The total comes from the input's `ExactSizeIterator`, so vectors, arrays, slices and ranges work directly. For streams or iterators of unknown length, use a spinner or a manual progress bar.
+The callback returns `laravel::Result<T>`, and `progress_each` returns a `Vec<T>` in input order. The total comes from the input's `ExactSizeIterator`, so vectors, arrays, slices, and ranges work directly. For streams or iterators of unknown length, use a spinner or a manual progress bar.
 
-The `progress` argument updates the display's message and hint; use `_progress` if you don't need it. The first error stops iteration and is returned unchanged.
+The `progress` argument updates the display's message and hint. Name it `_progress` if you don't need it. The first error stops iteration, and `progress_each` returns that error unchanged.
 
 <a name="running-work-with-a-spinner"></a>
-### Running Work with a Spinner
+### Running work with a spinner
 
 `spin` runs an async closure behind a spinner and returns its result:
 
@@ -482,10 +482,10 @@ let connection = console.spin("Connecting...", || async {
 }).await?;
 ```
 
-The closure returns `laravel::Result<T>` and runs on the command's task, so injected services and helpers work as usual. If it fails, the spinner shows a failure message and the error is returned. The console stays borrowed while the closure runs, so finish any prompts first.
+The closure returns `laravel::Result<T>` and runs on the command's task, so injected services and helpers work as usual. If the closure fails, the spinner shows a failure message and `spin` returns the error. The console stays borrowed while the closure runs, so finish any prompts first.
 
 <a name="grouped-progress"></a>
-### Grouped Progress
+### Grouped progress
 
 `progress_group` shows several progress bars and spinners under one heading, and they can run at the same time:
 
@@ -514,18 +514,18 @@ imported?;
 group.finish("Deployment prepared.")?;
 ```
 
-Children work like standalone progress displays. Finish or drop them all before finishing the group. The group's final status shows a failure if any child failed, otherwise a cancellation if any was cancelled. Using `tokio::join!` requires a Tokio dependency with the `macros` feature.
+Each child works like a standalone progress display. Finish or drop every child before you finish the group. The group's final status shows a failure if any child failed, and otherwise a cancellation if any child was cancelled. To use `tokio::join!`, add a Tokio dependency with the `macros` feature.
 
-To see these features together, try the framework's example:
+The framework's `console` example shows these features together:
 
 ```shell
 cargo run --example console -- console:showcase
 ```
 
 <a name="stopping-long-running-work"></a>
-### Stopping Long-Running Work
+### Stopping long-running work
 
-`console.shutdown()` waits for Ctrl+C, or SIGTERM on Unix. Create the future before a progress display borrows the console:
+`console.shutdown()` waits for Ctrl+C, or for `SIGTERM` on Unix. Create the future before a progress display borrows the console:
 
 ```rust
 let shutdown = console.shutdown();
@@ -543,12 +543,12 @@ tokio::select! {
 }
 ```
 
-When the signal arrives, the work future is dropped. If the work should finish its current item and clean up first, use a [trap](#trapping-signals) instead. In tests, the `shutdown()` future never completes.
+When the signal arrives, `tokio::select!` drops the work future. If the work should finish its current item and clean up first, use a [trap](#trapping-signals) instead. In tests, the `shutdown()` future never completes.
 
 <a name="trapping-signals"></a>
-## Trapping Signals
+## Trapping signals
 
-Operating systems send signals to ask a process to stop, reload or otherwise react. To run code when your command receives one, call `console.trap`. For example, a worker can stop gracefully on Ctrl+C or SIGTERM:
+Operating systems send signals to ask a process to stop, reload, or react in some other way. To run code when your command receives a signal, call `console.trap`. For example, a worker can stop gracefully on Ctrl+C or `SIGTERM`:
 
 ```rust
 use laravel::console::{Console, Signal, command};
@@ -571,31 +571,31 @@ pub async fn work(worker: Inject<Worker>, console: &mut Console) -> laravel::Res
 }
 ```
 
-A [command struct](#command-structs) may call `self.trap` instead, with the `Command` trait imported.
+A [command struct](#command-structs) can call `self.trap` instead, with the `Command` trait imported.
 
-Here `Worker` is your own service: `request_stop` tells `run` to finish its current job and return, and the handler then cleans up with `flush`. The framework doesn't cancel the handler or pick an exit status for you. Returning `Ok(())` is a successful stop, while returning `PromptError::Cancelled` exits with status `130`.
+In this example, `Worker` is your own service. `request_stop` tells `run` to finish its current job and return, and the handler then cleans up with `flush`. The framework doesn't cancel the handler or pick an exit status for you. Returning `Ok(())` is a successful stop, and returning `PromptError::Cancelled` exits with status `130`.
 
-`Signal::Interrupt` handles Ctrl+C on both Unix and Windows. On Unix, you may also trap `Terminate`, `Hangup`, `Quit`, `User1` and `User2`, or another catchable signal with `Signal::Unix(number)`. Traps work for any action, not just stopping:
+`Signal::Interrupt` handles Ctrl+C on both Unix and Windows. On Unix, you can also trap `Terminate`, `Hangup`, `Quit`, `User1`, and `User2`, or any other catchable signal with `Signal::Unix(number)`. A trap can do more than stop the command. This one asks a service to reload its settings:
 
 ```rust
 console.trap(Signal::Hangup, move |_| settings.request_reload())?;
 ```
 
-Callbacks are synchronous `FnMut` closures that own their captures, so clone any service they need. They run on the command's task in its application context, between awaits, so keep them short and do async cleanup in the handler. A loop that never yields will keep them from running.
+Callbacks are synchronous `FnMut` closures that own their captures, so clone any service they need. They run on the command's task, in its application context, between awaits. Keep them short and do async cleanup in the handler. A loop that never yields keeps them from running.
 
-A few more details:
+A few more rules apply to traps:
 
-- Multiple traps add up, running in registration order each time a signal arrives. The OS may merge repeated signals, so don't count them.
-- Traps are removed when the command finishes, fails or is cancelled. A panicking callback fails the command with status `1`.
-- Trapping fails for an empty selection or a signal that can't be caught, such as SIGKILL.
+- Traps add up. Each time a signal arrives, every matching trap runs in registration order. The operating system may merge repeated signals, so don't count them.
+- The framework removes traps when the command finishes, fails, or is cancelled. A panicking callback fails the command with status `1`.
+- Trapping fails for an empty selection or for a signal that can't be caught, such as `SIGKILL`.
 - Register traps after your prompts. Trapping Ctrl+C doesn't change how prompts are cancelled.
 
 <a name="registering-commands"></a>
-## Registering Commands
+## Registering commands
 
-Your application's command functions are found automatically. Laravel Omega registers every `#[command]` function in your application's library, the crate named `app` by the skeleton's `Cargo.toml`, as it does [event listeners](events.md#discovering-tagged-listeners). Put them in any module, such as one file per command in `src/console/`, as long as the module is declared with `mod` so it's compiled. Two with the same name stop the application from starting.
+Laravel Omega finds your application's command functions automatically. It registers every `#[command]` function in your application's library, the crate that the skeleton's `Cargo.toml` names `app`, as it does for [event listeners](events.md#discovering-tagged-listeners). Put them in any module, such as one file per command in `src/console/`, as long as you declare the module with `mod` so it's compiled. If two commands have the same name, the application doesn't start.
 
-Register [command structs](#command-structs), commands from elsewhere, and replacements in `src/app.rs` with `add`. A command function's name is its type, so `add::<send_emails>()` works too:
+Register [command structs](#command-structs), commands from elsewhere, and replacements in `src/app.rs` with `add`. A command function's name is also its type, so `add::<send_emails>()` works too:
 
 ```rust
 Application::configure()
@@ -604,7 +604,7 @@ Application::configure()
     })
 ```
 
-Packages register their commands through their [service provider](providers.md#the-commands-method), one by one or all at once with `discover`:
+Packages register their commands through their [service provider](providers.md#the-commands-method), one by one, or all at once with `discover`:
 
 ```rust
 fn register(&self, app: &mut Registrar) {
@@ -613,14 +613,14 @@ fn register(&self, app: &mut Registrar) {
 }
 ```
 
-Framework commands register first, then providers' commands, then your application's discovered commands, then its `with_commands` callbacks. Configuration is final at this point, but no service can be resolved yet. Registering a name again replaces the earlier command, including in listings and help.
+Framework commands register first, then providers' commands, then your application's discovered commands, and then its `with_commands` callbacks. Configuration is final at this point, but no service can be resolved yet. Registering a name again replaces the earlier command, including in listings and help.
 
-To run commands on a recurring schedule, register them with `with_schedule` or `Registrar::schedule()`. [Task Scheduling](scheduling.md) covers this and the built-in `schedule:run`, `schedule:list` and `schedule:work` commands.
+To run commands on a recurring schedule, register them with `with_schedule` or `Registrar::schedule()`. [Task scheduling](scheduling.md) covers scheduling and the built-in `schedule:run`, `schedule:list`, and `schedule:work` commands.
 
 <a name="inspecting-registered-commands"></a>
-## Inspecting Registered Commands
+## Inspecting registered commands
 
-`laravel::console::commands()` returns the application's complete Clap definition, including framework, package and application commands with their arguments and help:
+`laravel::console::commands()` returns the application's complete clap definition, including framework, package, and application commands with their arguments and help:
 
 ```rust
 let definition = laravel::console::commands();
@@ -632,12 +632,12 @@ for command in definition.get_subcommands() {
 let mail = definition.find_subcommand("mail:send");
 ```
 
-It returns an owned copy, so changing it doesn't affect registration. It works anywhere with an application context, including HTTP handlers and `Application::scope`. The built-in `list` and `help` commands use it too.
+The definition is an owned copy, so changing it doesn't affect registration. `commands()` works anywhere with an application context, including HTTP handlers and `Application::scope`. The built-in `list` and `help` commands use it too.
 
 <a name="testing-commands"></a>
-## Testing Commands
+## Testing commands
 
-Import `MakesConsoleRequests` to run a command in-process:
+To run a command in-process, import `MakesConsoleRequests`:
 
 ```rust
 use laravel::testing::MakesConsoleRequests;
@@ -648,13 +648,13 @@ app.command("mail:send 42 --queue=high")
     .assert_error_output_contains("Sent.");
 ```
 
-Each run boots normally with a fresh context and captures stdout and stderr separately. It doesn't start a subprocess, install logging, handle real signals, export `.env` into the environment or wait for [background work](#background-work).
+Each run boots normally with a fresh context and captures stdout and stderr separately. It doesn't start a subprocess, install logging, handle real signals, export `.env` into the environment, or wait for [background work](#background-work).
 
-The string is split with shell-style quoting, without running a shell or expanding variables. For exact arguments, including non-UTF-8 paths, use `command_args(["mail:send", "42", "--queue=high"])`.
+The runner splits the string with shell-style quoting, without running a shell or expanding variables. For exact arguments, including non-UTF-8 paths, use `command_args(["mail:send", "42", "--queue=high"])`.
 
-Results provide `output`, `error_output`, `exit_code`, `assert_exit_code`, `assert_failed`, `assert_output_contains` and `assert_error_output_contains`. Remember that `line` and tables go to stdout, while `info`, `warn`, `error`, `step`, `success`, notes and progress go to stderr.
+Results provide `output`, `error_output`, `exit_code`, `assert_exit_code`, `assert_failed`, `assert_output_contains`, and `assert_error_output_contains`. `line` and tables go to stdout, while `info`, `warn`, `error`, `step`, `success`, notes, and progress go to stderr.
 
-To answer prompts, script the answers before awaiting the command:
+To answer prompts, script the answers before you await the command:
 
 ```rust
 app.command("mail:send")
@@ -667,9 +667,9 @@ app.command("mail:send")
     .assert_error_output_contains("Sent.");
 ```
 
-Expectations match the question, prompt type and order. Unused expectations, unexpected prompts, answers outside a menu's options, answers that fail validation and other prompt errors, such as an invalid default, all fail the test, even if the command handles the error. The failure message includes the exit status and both output streams, so you can see when a bad argument or boot failure kept the command from asking. Without scripted answers, prompts use their defaults. An empty scripted answer to a text or password prompt also uses its default, as pressing Enter does. `questions()` returns every question asked, in order.
+Expectations match the question, the prompt type, and the order. The test fails on unused expectations, unexpected prompts, answers outside a menu's options, answers that fail validation, and other prompt errors such as an invalid default, even if the command handles the error. The failure message includes the exit status and both output streams, so you can see when a bad argument or a boot failure kept the command from asking. Without scripted answers, prompts use their defaults. An empty scripted answer to a text or password prompt also uses the default, as pressing Enter does. `questions()` returns every question asked, in order.
 
-Use `expects_password` and `expects_multiselect` for the other prompt types. Autocomplete uses `expects_question`, and searchable menus use `expects_choice`:
+Use `expects_password` and `expects_multiselect` for the other prompt types. Autocomplete prompts use `expects_question`, and searchable menus use `expects_choice`:
 
 ```rust
 app.command("user:create")
@@ -679,7 +679,7 @@ app.command("user:create")
     .assert_successful();
 ```
 
-For typed menus, answer with the stored values, using the menu's exact type (`20u64`, not `20u32`). A type mismatch fails with a message naming both types:
+For typed menus, answer with the stored values, using the menu's exact type, such as `20u64` rather than `20u32`. A type mismatch fails with a message that names both types:
 
 ```rust
 app.command("setup")
@@ -700,7 +700,7 @@ app.command("work")
     .assert_successful();
 ```
 
-The signal is delivered once a matching trap is registered and the handler yields. Chain calls to send several signals in order. Signals that are never delivered fail the test.
+The runner delivers the signal once a matching trap is registered and the handler yields. Chain calls to send several signals in order. Signals that are never delivered fail the test.
 
 Framework commands use the same runner:
 
@@ -710,10 +710,10 @@ app.command("key:generate --show").await.assert_successful();
 ```
 
 > [!WARNING]
-> Commands do their real work in tests. `key:generate` without `--show` writes `.env` in the working directory, so test file-writing commands in a subprocess with an isolated directory. `serve` can't run in-process and exits with status `1`; use [HTTP tests](testing.md#making-requests) instead.
+> Commands do their real work in tests. `key:generate` without `--show` writes `.env` in the working directory, so test commands that write files in a subprocess with an isolated directory. `serve` can't run in-process and exits with status `1`. Use [HTTP tests](testing.md#making-requests) instead.
 
 <a name="serving-your-application"></a>
-## Serving Your Application
+## Serving your application
 
 The `serve` command runs when you don't name one. It boots your application and serves it on `127.0.0.1:8000` until you press Ctrl+C:
 
@@ -722,10 +722,10 @@ cargo run
 cargo run -- serve --host=0.0.0.0 --port=8080
 ```
 
-The host and port come from the `server` section of your [configuration](configuration.md#the-built-in-sections), set by `SERVER_HOST` and `SERVER_PORT`, and the options override them. In a container, listen on every interface with `SERVER_HOST=0.0.0.0`. If your application can't boot, such as when a provider's `boot` fails, the command explains why and exits rather than serving a broken application.
+The host and port come from the `server` section of your [configuration](configuration.md#the-built-in-sections), which `SERVER_HOST` and `SERVER_PORT` set, and the options override them. In a container, listen on every interface with `SERVER_HOST=0.0.0.0`. If your application can't boot, for example because a provider's `boot` fails, the command explains why and exits instead of serving a broken application.
 
 <a name="stopping-gracefully"></a>
-### Stopping Gracefully
+### Stopping gracefully
 
 When the server receives Ctrl+C, or the `SIGTERM` that process managers and container orchestrators send, it stops accepting connections and gives requests in progress time to finish:
 
@@ -734,23 +734,23 @@ INFO laravel::server: Stopping: finishing requests in progress, for up to 20s
 INFO laravel::server: Stopped
 ```
 
-[Event streams](responses.md#event-streams) end right away, and browsers reconnect to the new server. After `SERVER_SHUTDOWN_TIMEOUT` seconds, 20 by default, unfinished handlers return `503` and remaining response bodies are cut off. Keep this below your process manager's termination grace period, so the application has time to stop itself.
+[Event streams](responses.md#event-streams) end right away, and browsers reconnect to the new server. After `SERVER_SHUTDOWN_TIMEOUT` seconds, 20 by default, unfinished handlers return `503` and the server cuts off the remaining response bodies. Keep this timeout below your process manager's termination grace period, so the application has time to stop itself.
 
-Open [database pools](database.md#laziness-and-dynamic-connections) close once requests and background work finish, within the same grace period, plus up to one extra second for remaining work to release its connections. After a console command, `Application::run` closes them once the command's [background work](#background-work) finishes or is cut off. Blocking work, such as a `task::spawn_blocking` closure, can't be cut off, so the process waits up to one more second for it and then exits without it.
+Open [database pools](database.md#laziness-and-dynamic-connections) close once requests and background work finish, within the same grace period, plus up to one extra second for remaining work to release its connections. After a console command, `Application::run` closes the pools once the command's [background work](#background-work) finishes or is cut off. Blocking work, such as a `task::spawn_blocking` closure, can't be cut off, so the process waits up to one more second for it and then exits without it.
 
 <a name="logging"></a>
 ### Logging
 
-Every command installs your application's [logger](logging.md) first. If a channel can't be written, such as a `daily` channel whose `storage/logs` directory isn't writable, the command exits with status `1` and says why, rather than running without logs. While serving, it logs each request with its status and duration, along with any failures. `LOG_LEVEL`, or `RUST_LOG`, controls what's shown, and defaults to `info`:
+Every command installs your application's [logger](logging.md) first. If a channel can't be written, such as a `daily` channel whose `storage/logs` directory isn't writable, the command exits with status `1` and says why, instead of running without logs. While serving, the application logs each request with its status and duration, along with any failures. `LOG_LEVEL`, or `RUST_LOG`, controls what's shown, and defaults to `info`:
 
 ```shell
 LOG_LEVEL=debug cargo run
 ```
 
 <a name="listing-routes"></a>
-## Listing Routes
+## Listing routes
 
-The `route:list` command lists every route your application defines, including those its packages add:
+The `route:list` command lists every route your application defines, including the routes its packages add:
 
 ```shell
 cargo run -- route:list
@@ -764,7 +764,7 @@ cargo run -- route:list
 | `--json` | Prints the routes as JSON, for other tools to read. |
 
 <a name="generating-an-encryption-key"></a>
-## Generating an Encryption Key
+## Generating an encryption key
 
 The `key:generate` command sets `APP_KEY` in your `.env` file to a new, random [encryption key](encryption.md). If you don't have a `.env` file yet, it starts from your `.env.example`:
 
@@ -772,12 +772,12 @@ The `key:generate` command sets `APP_KEY` in your `.env` file to a new, random [
 cargo run -- key:generate
 ```
 
-If a key is already set, the command refuses to replace it, since everything encrypted with the old key, such as your users' sessions, would become unreadable. If you really mean to, pass `--force`. To print a new key without writing it anywhere, pass `--show`.
+If a key is already set, the command refuses to replace it, because everything encrypted with the old key, such as your users' sessions, would become unreadable. To replace it anyway, pass `--force`. To print a new key without writing it anywhere, pass `--show`.
 
 <a name="serving-the-application-yourself"></a>
-## Serving the Application Yourself
+## Serving the application yourself
 
-If you'd rather serve your application from your own code, such as alongside other services in one process, call `serve`. Unlike `Application::run`, it doesn't load `.env` into the process environment or install logging, though it still reads `.env` for your configuration:
+To serve your application from your own code, for example alongside other services in one process, call `serve`. Unlike `Application::run`, it doesn't load `.env` into the process environment or install logging, though it still reads `.env` for your configuration:
 
 ```rust
 #[tokio::main]
@@ -786,7 +786,7 @@ async fn main() -> std::io::Result<()> {
 }
 ```
 
-Or take the underlying Axum router and serve it however you like. Boot the application first, so its services are ready before the first request:
+You can also take the underlying Axum router and serve it however you like. Boot the application first, so its services are ready before the first request:
 
 ```rust
 let app = app::create();
@@ -795,4 +795,4 @@ app.boot().await?;
 let router = app.into_router();
 ```
 
-When you serve the router yourself, shutdown is up to you too. Drain your own work, then call `DatabaseManager::shutdown()` with a deadline of your choosing to close database pools.
+When you serve the router yourself, shutdown is up to you too. Drain your own work, then call `DatabaseManager::shutdown()` with a deadline of your choosing to close the database pools.

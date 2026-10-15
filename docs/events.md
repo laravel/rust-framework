@@ -1,31 +1,31 @@
 # Events
 
 - [Introduction](#introduction)
-- [Defining Events and Listeners](#defining-events-and-listeners)
-- [Registering Listeners](#registering-listeners)
-- [Discovering Tagged Listeners](#discovering-tagged-listeners)
-- [Dispatching Events](#dispatching-events)
-    - [Failures and Cancellation](#failures-and-cancellation)
-    - [Background Dispatch](#background-dispatch)
-- [Database Transactions](#database-transactions)
-    - [Dispatching Events After Commit](#dispatching-events-after-commit)
-    - [Handling Events After Commit](#handling-events-after-commit)
-    - [Commit Behavior](#commit-behavior)
-- [Testing Events](#testing-events)
-    - [Faking Selected Events](#faking-selected-events)
-    - [Fake Lifetime and Isolation](#fake-lifetime-and-isolation)
+- [Defining events and listeners](#defining-events-and-listeners)
+- [Registering listeners](#registering-listeners)
+- [Discovering tagged listeners](#discovering-tagged-listeners)
+- [Dispatching events](#dispatching-events)
+    - [Failures and cancellation](#failures-and-cancellation)
+    - [Background dispatch](#background-dispatch)
+- [Database transactions](#database-transactions)
+    - [Dispatching events after commit](#dispatching-events-after-commit)
+    - [Handling events after commit](#handling-events-after-commit)
+    - [Commit behavior](#commit-behavior)
+- [Testing events](#testing-events)
+    - [Faking selected events](#faking-selected-events)
+    - [Fake lifetime and isolation](#fake-lifetime-and-isolation)
 
 <a name="introduction"></a>
 ## Introduction
 
-Events are a simple way to decouple the parts of your application. When something happens, such as an order being placed, you dispatch an event, and any number of listeners react to it independently. Your order code doesn't need to know that a receipt gets emailed or an audit log gets written.
+Events let you decouple the parts of your application. When something happens, such as a customer placing an order, you dispatch an event, and any number of listeners react to it independently. Your order code doesn't need to know that a receipt gets emailed or an audit log gets written.
 
-In Laravel Omega, an event is a plain Rust struct carrying the data, and listeners are async functions. Mark a listener with `#[listener]` and it's discovered automatically, or register functions and closures yourself.
+In Laravel Omega, an event is a plain Rust struct that carries the data, and listeners are async functions. Mark a listener with `#[listener]` and Laravel Omega discovers it for you, or register functions and closures yourself.
 
 <a name="defining-events-and-listeners"></a>
-## Defining Events and Listeners
+## Defining events and listeners
 
-Events need no derives or framework trait. Their data must be `Send + Sync + 'static`, so use owned values rather than borrowing from a request:
+Events need no derives or framework trait. Their data must be `Send + Sync + 'static`, so use owned values instead of borrowing from a request:
 
 ```rust
 pub struct OrderPlaced {
@@ -51,10 +51,10 @@ async fn send_receipt(
 
 `Event<T>` dereferences to your struct. Every listener shares the same payload, so your event doesn't need `Clone` or `Serialize`.
 
-Listeners run in the dispatching task's application context, so configuration, tracing and `once` memos work as usual, and injected services are the same instances your handlers receive. If a service is missing, dispatch returns an error naming the listener and the service.
+Listeners run in the dispatching task's application context, so configuration, tracing, and `once` memos work as usual, and injected services are the same instances your handlers receive. If a service is missing, dispatch returns an error naming the listener and the service.
 
 <a name="registering-listeners"></a>
-## Registering Listeners
+## Registering listeners
 
 To register listeners yourself, use `with_events` in `src/app.rs`. The event type is inferred from each function's first argument:
 
@@ -66,7 +66,7 @@ Application::configure()
     })
 ```
 
-Closures work too, as long as they're `Send + Sync + 'static`. Registering the same listener twice runs it twice.
+Closures work too, as long as they're `Send + Sync + 'static`. If you register the same listener twice, it runs twice.
 
 Packages register listeners through `app.events()` in their service provider's `register` method:
 
@@ -76,12 +76,12 @@ fn register(&self, app: &mut Registrar) {
 }
 ```
 
-Providers register first, in provider order, then the application's tagged listeners are discovered, then your `with_events` callbacks run. Configuration is final at this point, but services haven't been built yet, so listeners resolve their services when they run. Once the application is created, its listeners are fixed.
+Providers register their listeners first, in provider order. Laravel Omega then discovers the application's tagged listeners, and finally your `with_events` callbacks run. Configuration is final at this point, but services aren't built yet, so listeners resolve their services when they run. Once the application is created, you can't add or remove listeners.
 
 <a name="discovering-tagged-listeners"></a>
-## Discovering Tagged Listeners
+## Discovering tagged listeners
 
-Rather than registering a listener by hand, you may mark it with the `#[listener]` attribute:
+Instead of registering a listener by hand, you may mark it with the `#[listener]` attribute:
 
 ```rust
 use laravel::event::{Event, listener};
@@ -92,7 +92,7 @@ async fn record_order(event: Event<OrderPlaced>, audit: Inject<AuditLog>) {
 }
 ```
 
-Laravel Omega discovers tagged functions in your application's library, the crate named `app` by `[lib] name = "app"` in the skeleton's `Cargo.toml`. Put them in any module, such as `src/listeners/`, as long as the module is declared with `mod` so it's compiled. Listeners must be async, and can't be generic or unsafe.
+Laravel Omega discovers tagged functions in your application's library, the crate named `app` by `[lib] name = "app"` in the skeleton's `Cargo.toml`. Put them in any module, such as `src/listeners/`, as long as you declare the module with `mod` so it's compiled. Listeners must be async, and can't be generic or unsafe.
 
 If your application's library has a different name, enable discovery for it:
 
@@ -103,15 +103,15 @@ Application::configure()
     })
 ```
 
-Packages opt in the same way, by calling `app.events().discover(env!("CARGO_CRATE_NAME"))` from their provider's `register` method. Discovered listeners are registered once per crate, in Rust path order.
+Packages opt in the same way, by calling `app.events().discover(env!("CARGO_CRATE_NAME"))` from their provider's `register` method. Laravel Omega registers discovered listeners once per crate, in Rust path order.
 
 > [!WARNING]
 > Don't also pass a tagged listener to `listen`, or it will run twice.
 
 <a name="dispatching-events"></a>
-## Dispatching Events
+## Dispatching events
 
-Dispatch an event with `laravel::event::dispatch` from a handler, service or console command:
+Dispatch an event with `laravel::event::dispatch` from a handler, service, or console command:
 
 ```rust
 use laravel::event;
@@ -122,7 +122,7 @@ event::dispatch(OrderPlaced {
 }).await?;
 ```
 
-Listeners for that exact type run one after another, in registration order, and must be awaited to run at all. Listeners may dispatch other events, and an event without listeners simply succeeds.
+Listeners for that exact type run one after another, in registration order. They run only when you await the dispatch. Listeners may dispatch other events, and dispatching an event without listeners succeeds.
 
 To handle a failure without failing the request, report it yourself:
 
@@ -138,19 +138,19 @@ Outside a request or command, dispatch inside an application scope:
 app.scope(event::dispatch(order_placed)).await?;
 ```
 
-Boot hooks and service factories may dispatch events too. A listener that a factory waits for can't inject the service that factory is building, since it isn't built yet: resolving it fails as a [cycle](container.md#when-something-goes-wrong).
+Boot hooks and service factories may dispatch events too. A listener that a factory waits for can't inject the service that factory is building, because that service doesn't exist yet. Resolving it fails as a [cycle](container.md#when-something-goes-wrong).
 
 <a name="failures-and-cancellation"></a>
-### Failures and Cancellation
+### Failures and cancellation
 
-The first listener error stops dispatch and is returned to the caller unchanged. Later listeners don't run, and earlier ones aren't undone. Returned from an HTTP handler, the error goes through normal [exception handling](errors.md).
+The first listener error stops dispatch, and `dispatch` returns that error to the caller unchanged. Later listeners don't run, and nothing undoes the work of earlier ones. If an HTTP handler returns the error, it goes through normal [exception handling](errors.md).
 
-There's no way for a listener to stop propagation, so put authorization and validation before the operation that raises the event. If the dispatch future is cancelled, such as when a request times out, the current listener is dropped and the rest are skipped.
+A listener can't stop propagation, so put authorization and validation before the operation that raises the event. If the dispatch future is cancelled, such as when a request times out, the current listener is dropped and the rest don't run.
 
 Listeners don't roll back a database transaction they run in. To wait for the transaction's outcome, [hold them until it commits](#database-transactions).
 
 <a name="background-dispatch"></a>
-### Background Dispatch
+### Background dispatch
 
 When a request should finish without waiting for its listeners, dispatch in the background:
 
@@ -158,20 +158,20 @@ When a request should finish without waiting for its listeners, dispatch in the 
 event::dispatch_background(order_placed)?;
 ```
 
-There's no `.await`: the work is scheduled immediately with the caller's context and tracing span, and the result only says whether scheduling succeeded. Listener errors and panics are reported through the application's exception handler, and the first failure still skips later listeners.
+There's no `.await`. The call schedules the work immediately with the caller's context and tracing span, and its result says only whether scheduling succeeded. The application's exception handler reports listener errors and panics, and the first failure still skips later listeners.
 
-During graceful shutdown, the server waits for background events up to its deadline, then cancels the rest. [Console commands](console.md#background-work) wait the same way when they finish. New background dispatches are rejected once shutdown begins, and a Tokio runtime is required.
+During graceful shutdown, the server waits for background events up to its deadline, then cancels the rest. [Console commands](console.md#background-work) wait the same way when they finish. Once shutdown begins, `dispatch_background` rejects new events. Background dispatch requires a Tokio runtime.
 
 > [!WARNING]
-> Background events run in the current process, with no durable storage or retries. Nested and test command invocations, and custom runtimes, don't wait for them, so use awaited dispatch when completion matters.
+> Background events run in the current process, with no durable storage or retries. Nested command invocations, test command invocations, and custom runtimes don't wait for them, so await `dispatch` when completion matters.
 
 <a name="database-transactions"></a>
-## Database Transactions
+## Database transactions
 
-Listeners often send emails or call other services. Inside a database transaction, that work could act on data that later rolls back. To avoid that, Laravel Omega can hold an event, or individual listeners, until the transaction commits.
+Listeners often send emails or call other services. Inside a database transaction, that work could act on data that later rolls back. To prevent this, Laravel Omega can hold an event, or individual listeners, until the transaction commits.
 
 <a name="dispatching-events-after-commit"></a>
-### Dispatching Events After Commit
+### Dispatching events after commit
 
 To hold every dispatch of an event, mark the event type with `#[after_commit]`:
 
@@ -194,10 +194,10 @@ connection.transaction(|tx| Box::pin(async move {
 })).await?;
 ```
 
-Inside the transaction, `dispatch` returns as soon as the event is held. `dispatch_background` holds the event the same way and schedules it when the transaction commits. Generic event types can't be marked.
+Inside the transaction, `dispatch` returns as soon as it holds the event. `dispatch_background` holds the event the same way and schedules it when the transaction commits. You can't mark generic event types.
 
 <a name="handling-events-after-commit"></a>
-### Handling Events After Commit
+### Handling events after commit
 
 When only some listeners should wait, mark those listeners instead:
 
@@ -211,20 +211,20 @@ async fn send_receipt(event: Event<OrderPlaced>, mailer: Inject<Mailer>) -> lara
 }
 ```
 
-To register one yourself, use `events.listen_after_commit(send_receipt)`. The event's other listeners still run immediately, in registration order, while each marked listener waits for the outermost transaction to commit and is discarded on rollback. With no transaction in progress, a marked listener runs in turn like any other. In a background dispatch, the marked listeners run in their own background task once the transaction commits.
+To register one yourself, use `events.listen_after_commit(send_receipt)`. The event's other listeners still run immediately, in registration order. Each marked listener waits for the outermost transaction to commit, and Laravel Omega discards it if the transaction rolls back. With no transaction in progress, a marked listener runs in turn like any other. In a background dispatch, the marked listeners run in their own background task once the transaction commits.
 
 <a name="commit-behavior"></a>
-### Commit Behavior
+### Commit behavior
 
-Held listeners run after the transaction commits and its connection is released, so they can query the committed data. They run in the order they were held, alongside other [`db::after_commit`](database.md#after-commit-work-from-business-logic) work, and follow the same rules:
+Held listeners run after the transaction commits and releases its connection, so they can query the committed data. They run in the order they were held, alongside other [`db::after_commit`](database.md#after-commit-work-from-business-logic) work, and follow the same rules:
 
-- The first error, including a background dispatch that can't be scheduled because the application is shutting down, is returned from the transaction helper as `laravel::db::AfterCommitError`. The data stays committed, and the transaction isn't retried.
-- Work held in a savepoint waits for the outermost commit, and is discarded if that savepoint rolls back.
-- Work belongs to the transaction of the current task, including tasks spawned with `task::spawn`. Manual transactions only hold work inside `tx.scope`.
+- The transaction helper returns the first error as `laravel::db::AfterCommitError`. A background dispatch that can't be scheduled because the application is shutting down counts as an error. The data stays committed, and the transaction isn't retried.
+- Work held in a savepoint waits for the outermost commit, and Laravel Omega discards it if that savepoint rolls back.
+- Work belongs to the transaction of the current task, including tasks spawned with `task::spawn`. Manual transactions hold work only inside `tx.scope`.
 - Held work lives in memory, so it's lost if the process exits before the listeners finish.
 
 <a name="testing-events"></a>
-## Testing Events
+## Testing events
 
 Call `event::fake()` to record dispatched events without running their listeners, then make assertions on the handle it returns:
 
@@ -248,12 +248,12 @@ async fn placing_an_order_dispatches_an_event(app: Application) {
 }
 ```
 
-You may also use `assert_not_dispatched::<T>()`, `assert_not_dispatched_where` to check that no payload matches a predicate, and `assert_nothing_dispatched()`. A failing assertion names the event type and how many were dispatched. To inspect payloads yourself, `events.dispatched::<OrderPlaced>()` returns a `Vec<Event<OrderPlaced>>` in dispatch order.
+You may also use `assert_not_dispatched::<T>()`, `assert_nothing_dispatched()`, and `assert_not_dispatched_where`, which checks that no payload matches a predicate. A failing assertion names the event type and how many of that type were dispatched. To inspect payloads yourself, `events.dispatched::<OrderPlaced>()` returns a `Vec<Event<OrderPlaced>>` in dispatch order.
 
 Fakes check that your code emits an event. Test listeners themselves separately, with normal dispatch and test implementations of their services.
 
 <a name="faking-selected-events"></a>
-### Faking Selected Events
+### Faking selected events
 
 To fake only some events, select their types before exercising the application:
 
@@ -263,16 +263,16 @@ let events = event::fake()
     .only::<OrderCancelled>();
 ```
 
-Other events run their listeners normally and aren't recorded. `assert_nothing_dispatched` only checks the selected types.
+Other events run their listeners normally and aren't recorded. `assert_nothing_dispatched` checks only the selected types.
 
-To fake every event except some, which run their listeners as usual, use `except`:
+To fake every event except some, use `except`. The excepted events run their listeners as usual:
 
 ```rust
 let events = event::fake().except::<OrderShipped>();
 ```
 
 <a name="fake-lifetime-and-isolation"></a>
-### Fake Lifetime and Isolation
+### Fake lifetime and isolation
 
 The fake stays active while its handle is alive. Dropping it restores normal dispatch:
 
@@ -287,6 +287,6 @@ The fake stays active while its handle is alive. Dropping it restores normal dis
 event::dispatch(another_order_placed).await?;
 ```
 
-Fakes belong to the application, so they cover its requests, commands and scopes, and separate test applications never share one. Nested fakes keep separate recordings, with the newest in control until it's dropped. `#[laravel::test]` provides the application context for you; with an application you create yourself, install and use the fake inside `app.scope(async { ... })`.
+Fakes belong to the application, so they cover its requests, commands, and scopes, and separate test applications never share one. Nested fakes keep separate recordings, and the newest one is in control until you drop it. `#[laravel::test]` provides the application context for you. With an application you create yourself, install and use the fake inside `app.scope(async { ... })`.
 
-A faked `dispatch_background` records the event before returning and doesn't run listeners, though dispatches rejected at shutdown aren't recorded. Inside a transaction, [`#[after_commit]`](#dispatching-events-after-commit) events are recorded when it commits, and not at all if it rolls back.
+A faked `dispatch_background` records the event before returning and doesn't run listeners. Dispatches rejected at shutdown aren't recorded. Inside a transaction, the fake records [`#[after_commit]`](#dispatching-events-after-commit) events when the transaction commits, and not at all if it rolls back.

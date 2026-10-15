@@ -1,23 +1,23 @@
 # Views
 
 - [Introduction](#introduction)
-- [Creating and Rendering Views](#creating-and-rendering-views)
-    - [Nested View Directories](#nested-view-directories)
-    - [Returning Views From Handlers](#returning-views-from-handlers)
-- [Passing Data to Views](#passing-data-to-views)
-    - [Sharing Data With All Views](#sharing-data-with-all-views)
-    - [Passing Markup](#passing-markup)
-- [Rendering Fragments](#rendering-fragments)
-- [Reloading Views](#reloading-views)
-- [Views From Packages](#views-from-packages)
-- [Testing Views](#testing-views)
-- [Other Template Engines](#other-template-engines)
-- [Coming From PHP Laravel](#coming-from-laravel)
+- [Creating and rendering views](#creating-and-rendering-views)
+    - [Nested view directories](#nested-view-directories)
+    - [Returning views from handlers](#returning-views-from-handlers)
+- [Passing data to views](#passing-data-to-views)
+    - [Sharing data with all views](#sharing-data-with-all-views)
+    - [Passing markup](#passing-markup)
+- [Rendering fragments](#rendering-fragments)
+- [Reloading views](#reloading-views)
+- [Views from packages](#views-from-packages)
+- [Testing views](#testing-views)
+- [Other template engines](#other-template-engines)
+- [Coming from Laravel Classic](#coming-from-laravel)
 
 <a name="introduction"></a>
 ## Introduction
 
-Of course, it's not practical to build entire HTML documents as strings in your handlers. Views let you keep your HTML in separate files, in `resources/views`. Out of the box, they're [templates](templates.md) written in [Jinja](https://jinja.palletsprojects.com)'s syntax and rendered by [MiniJinja](https://docs.rs/minijinja). If you know Blade, you'll feel right at home: `{{ }}` displays data, layouts are extended and their blocks filled, and every value is escaped.
+It isn't practical to build entire HTML documents as strings in your handlers. Views let you keep your HTML in separate files, in `resources/views`. By default, they're [templates](templates.md) written in [Jinja](https://jinja.palletsprojects.com)'s syntax and rendered by [MiniJinja](https://docs.rs/minijinja). If you know Blade, the syntax will look familiar. `{{ }}` displays data, a template extends a layout and fills its blocks, and every value is escaped.
 
 ```html
 <!-- resources/views/greeting.html -->
@@ -35,9 +35,9 @@ This page covers rendering views from your Rust code and giving them data. To le
 > New Laravel Omega applications render their pages with [Inertia](inertia.md) and React. Views are for applications that send HTML from the server, and for the HTML parts of any application, such as Inertia's [root view](inertia.md#the-root-view).
 
 <a name="creating-and-rendering-views"></a>
-## Creating and Rendering Views
+## Creating and rendering views
 
-You may create a view by placing a file with the `.html` extension in `resources/views`. Then render it with the `view` function:
+To create a view, place a file with the `.html` extension in `resources/views`. Then render it with the `view` function:
 
 ```rust
 use laravel::view::{View, data, view};
@@ -54,9 +54,9 @@ view("about", ())
 ```
 
 <a name="nested-view-directories"></a>
-### Nested View Directories
+### Nested view directories
 
-Views may be nested in subdirectories of `resources/views`. As in PHP Laravel, use "dot" notation to name them, so `resources/views/admin/profile.html` is `admin.profile`:
+Views may live in subdirectories of `resources/views`. As in Laravel Classic, use "dot" notation to name them, so `resources/views/admin/profile.html` is `admin.profile`:
 
 ```rust
 view("admin.profile", data! { user })
@@ -65,13 +65,13 @@ view("admin.profile", data! { user })
 Templates refer to each other by the same names, as in `{% extends "layouts.app" %}`.
 
 <a name="returning-views-from-handlers"></a>
-### Returning Views From Handlers
+### Returning views from handlers
 
-A `View` is a response, so you may simply return it from a handler. It's rendered and sent with a `text/html` content type. If it fails to render, because it doesn't exist, has a syntax error or displays data it wasn't given, the response is a `500` and the [debug page](errors.md#debug-mode) shows the template's file and line.
+A `View` is a response, so you may return it from a handler. Laravel Omega renders it and sends it with a `text/html` content type. A view fails to render if it doesn't exist, has a syntax error, or displays data it wasn't given. In that case the response is a `500`, and the [debug page](errors.md#debug-mode) shows the template's file and line.
+
+A page that needs no data of its own doesn't need a handler either. [`route.view("/about", "about")`](routing.md#view-and-inertia-routes) renders the `about` view.
 
 To render a view to a string yourself, call `render`:
-
-A page that needs no data of its own doesn't need a handler either: [`route.view("/about", "about")`](routing.md#view-and-inertia-routes) renders the `about` view.
 
 ```rust
 let html = view("emails.welcome", data! { user }).render()?;
@@ -81,7 +81,7 @@ let text: String = html.into_string();
 To check whether a view exists, use `laravel::view::exists("emails.welcome")`.
 
 <a name="passing-data-to-views"></a>
-## Passing Data to Views
+## Passing data to views
 
 The `data!` macro builds a view's data. It takes variables by name, `name => value` pairs, and `"name" => value` pairs for names that aren't Rust identifiers:
 
@@ -91,7 +91,7 @@ let users = users.all().await;
 view("users.index", data! { users, title => "Users", "page-class" => "wide" })
 ```
 
-The data may also be any type that derives `Serialize`, which keeps a view's data typed and in one place:
+The data may also be any type that derives `Serialize`. A struct keeps a view's data typed and in one place:
 
 ```rust
 #[derive(Serialize)]
@@ -106,9 +106,9 @@ view("dashboard", Dashboard { user, orders })
 Each field becomes a variable, so the data must serialize to a map, as structs and `data!` do. A value that can't be serialized, such as a map with compound keys, fails the render with an error naming it.
 
 <a name="sharing-data-with-all-views"></a>
-### Sharing Data With All Views
+### Sharing data with all views
 
-Occasionally, you may need to share data with every view your application renders. You may do so in `with_views` in `src/app.rs`, or through `app.views()` in a service provider's `register`:
+Sometimes every view your application renders needs the same data. Share it in `with_views` in `src/app.rs`, or through `app.views()` in a service provider's `register` method:
 
 ```rust
 Application::configure()
@@ -117,7 +117,7 @@ Application::configure()
     })
 ```
 
-For data that depends on the request, such as the signed-in user, call `laravel::view::share` from a [middleware](middleware.md). It's shared with that request's views only:
+For data that depends on the request, such as the signed-in user, call `laravel::view::share` from a [middleware](middleware.md). Only that request's views receive it:
 
 ```rust
 #[middleware]
@@ -131,9 +131,9 @@ pub async fn share_user(request: Request, next: Next) -> laravel::Result<Respons
 When names collide, a view's own data wins over data shared for the request, which wins over data shared by the application.
 
 <a name="passing-markup"></a>
-### Passing Markup
+### Passing markup
 
-Templates escape everything they display. To pass markup your handler built, such as HTML rendered from trusted Markdown, use `with_html` instead. It's displayed as is, like PHP Laravel's `HtmlString`, and replaces any data with the same name:
+Templates escape everything they display. To pass markup your handler built, such as HTML rendered from trusted Markdown, use `with_html` instead. Templates display that markup as is, like Laravel Classic's `HtmlString`, and it replaces any data with the same name:
 
 ```rust
 view("posts.show", data! { post }).with_html("body", markdown_to_html(&post.body))
@@ -147,9 +147,9 @@ view("posts.show", data! { post }).with_html("body", markdown_to_html(&post.body
 > Only pass markup you trust this way. Anything a user typed could inject scripts into your page.
 
 <a name="rendering-fragments"></a>
-## Rendering Fragments
+## Rendering fragments
 
-Sometimes a client only needs one part of a page, such as the results of a search. Rather than splitting the view, you may render just one of its blocks, so one view serves both the whole page and the part:
+Sometimes a client needs only one part of a page, such as the results of a search. Instead of splitting the view, you may render one of its blocks, so one view serves both the whole page and the part:
 
 ```html
 <!-- resources/views/users/index.html -->
@@ -184,14 +184,14 @@ pub async fn index(users: Inject<Users>, request: Request) -> View {
 Submitting the form to `/users?q=Alice` returns the whole page, while `/users?q=Alice&fragment=results` returns only the `results` block, for your JavaScript to insert into the page. Use `fragment_if` to choose between the block and the whole page, or `.fragment("results")` when a handler always returns the block.
 
 <a name="reloading-views"></a>
-## Reloading Views
+## Reloading views
 
-In [debug mode](configuration.md), views are read every time they render, so your changes show up as soon as you refresh. Otherwise, each view is compiled once, the first time it renders, and kept until the application restarts.
+In [debug mode](configuration.md), Laravel Omega reads views every time they render, so your changes show up as soon as you refresh. Otherwise, it compiles each view once, the first time it renders, and keeps it until the application restarts.
 
 <a name="views-from-packages"></a>
-## Views From Packages
+## Views from packages
 
-A package embeds its views in the binary with `laravel::embed!` and registers them under a namespace through `app.views()` in its service provider's `register`, like PHP Laravel's `loadViewsFrom`:
+A package embeds its views in the binary with `laravel::embed!` and registers them under a namespace through `app.views()` in its service provider's `register` method, like Laravel Classic's `loadViewsFrom`:
 
 ```rust
 fn register(&self, app: &mut Registrar) {
@@ -199,14 +199,14 @@ fn register(&self, app: &mut Registrar) {
 }
 ```
 
-The package's views are named with its namespace, so `billing::invoice` is the package's `resources/views/invoice.html`. To customize one, put your own version in `resources/views/vendor/billing`, which Laravel Omega checks first.
+A package's view names start with its namespace, so `billing::invoice` is the package's `resources/views/invoice.html`. To customize one, put your own version in `resources/views/vendor/billing`, which Laravel Omega checks first.
 
-Since a Rust binary is deployed without its dependencies' sources, embedding means a deployed binary always has its packages' views. In [debug mode](#reloading-views), they're read from the package's directory while it exists, so package authors see their edits without a rebuild.
+You deploy a Rust binary without its dependencies' sources, so embedding is what gives a deployed binary its packages' views. In [debug mode](#reloading-views), Laravel Omega reads them from the package's directory while it exists, so package authors see their edits without a rebuild.
 
 `namespace` also takes a directory, such as `views.namespace("mail", "resources/mail")`, for your own views that live outside `resources/views`.
 
 <a name="testing-views"></a>
-## Testing Views
+## Testing views
 
 In your [HTTP tests](testing.md), you may assert on which view a response rendered, and with what data:
 
@@ -221,9 +221,9 @@ app.get("/users")
 `assert_view_has` compares the view's own serialized data, not data [shared](#sharing-data-with-all-views) with every view.
 
 <a name="other-template-engines"></a>
-## Other Template Engines
+## Other template engines
 
-Each view is rendered by the engine registered for its file extension. MiniJinja renders `.html` views, and a package may add an engine for another kind of template, such as `.tera` files, by implementing `laravel::view::Engine`:
+The engine registered for a view's file extension renders that view. MiniJinja renders `.html` views, and a package may add an engine for another kind of template, such as `.tera` files, by implementing `laravel::view::Engine`:
 
 ```rust
 use laravel::view::{Engine, Html, Template};
@@ -244,18 +244,18 @@ fn register(&self, app: &mut Registrar) {
 }
 ```
 
-A view named without its extension, such as `users.index`, is looked up with the most recently added engine's extension first. MiniJinja may be registered for other extensions too, such as `views.engine("jinja", MiniJinja::new())`.
+When a view name has no extension, such as `users.index`, Laravel Omega tries the most recently added engine's extension first. You may register MiniJinja for other extensions too, such as `views.engine("jinja", MiniJinja::new())`.
 
 An engine receives everything it needs through `Template`:
 
-- `source()` is the template itself. Read templates through it, and the templates they refer to through `ViewFile::contents`, never from `path()`, since package views are embedded in the binary.
-- `data()` is the view's data with shared data merged in. `data_layers()` gives the application, request and view layers separately, for engines that can layer them without copying.
+- `source()` is the template itself. Read templates through it, and the templates they refer to through `ViewFile::contents`, never from `path()`, because package views are embedded in the binary.
+- `data()` is the view's data with shared data merged in. `data_layers()` gives the application, request, and view layers separately, for engines that can layer them without copying.
 - `finder()` finds the templates a template refers to by view name, and lists the view directories and namespaces.
 - `markup()` is the markup given with `with_html`, which the engine must display unescaped.
 - `session()` is the request's session, for the engine's own `session(..)` helper, on routes that start one.
 - `debug()` says whether to reread templates on every render.
 
-Report template errors as `laravel::view::TemplateError`, with the file, line and contents, so the [debug page](errors.md#debug-mode) shows the source around the line, even for views embedded in a binary that aren't on disk:
+Report template errors as `laravel::view::TemplateError`, with the file, line, and contents, so the [debug page](errors.md#debug-mode) shows the source around the line, even for views embedded in a binary that aren't on disk:
 
 ```rust
 TemplateError::new(message, template.path()).line(line).contents(template.source()?)
@@ -266,9 +266,9 @@ Engines should also offer Laravel Omega's helpers in their own syntax: `laravel:
 To drop MiniJinja entirely, turn off Laravel Omega's default features and keep the ones you use: `laravel-omega = { path = "../omega-framework", default-features = false, features = ["inertia"] }`.
 
 <a name="coming-from-laravel"></a>
-## Coming From PHP Laravel
+## Coming from Laravel Classic
 
-| PHP Laravel | Laravel Omega |
+| Laravel Classic | Laravel Omega |
 | --- | --- |
 | `view('users.index', [...])` | `view("users.index", data! { .. })` |
 | `view(...)->with('key', $value)` | `data! { key => value }`, or `with_html` for markup |
@@ -279,4 +279,4 @@ To drop MiniJinja entirely, turn off Laravel Omega's default features and keep t
 | `View::addExtension(...)` | `views.engine("ext", engine)` |
 | `assertViewIs`, `assertViewHas`, `assertViewMissing` | `assert_view_is`, `assert_view_has`, `assert_view_missing` |
 
-For Blade's syntax, see [Coming From Blade](templates.md#coming-from-blade).
+For Blade's syntax, see [Coming from Blade](templates.md#coming-from-blade).

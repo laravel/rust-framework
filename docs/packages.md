@@ -1,8 +1,8 @@
-# Package Development
+# Package development
 
 - [Introduction](#introduction)
-- [Creating a Package](#creating-a-package)
-- [Service Providers](#service-providers)
+- [Creating a package](#creating-a-package)
+- [Service providers](#service-providers)
 - [Commands](#commands)
 - [Configuration](#configuration)
 - [Services](#services)
@@ -10,22 +10,22 @@
 - [Middleware](#middleware)
 - [Views](#views)
 - [Assets](#assets)
-    - [Building Assets with Vite](#building-assets-with-vite)
+    - [Building assets with Vite](#building-assets-with-vite)
 - [Logging](#logging)
 - [Errors](#errors)
-- [Checks at Boot](#checks-at-boot)
-- [Installing a Package](#installing-a-package)
-- [Testing Packages](#testing-packages)
+- [Checks at boot](#checks-at-boot)
+- [Installing a package](#installing-a-package)
+- [Testing packages](#testing-packages)
 
 <a name="introduction"></a>
 ## Introduction
 
-Packages are the primary way of adding functionality to Laravel Omega. A package might be anything from a client for a payment provider to a complete admin panel. Under the covers, a package is an ordinary Rust crate that depends on `laravel` and plugs itself into an application through a [service provider](providers.md).
+Packages are the main way to add functionality to Laravel Omega. A package might be a client for a payment provider or a complete admin panel. Either way, it's an ordinary Rust crate that depends on `laravel` and plugs into an application through a [service provider](providers.md).
 
-Throughout this page, we'll build on `laravel-omega-package`, a small package of inspiring quotes, much like PHP Laravel's `php artisan inspire`. It adds configuration, a service, routes, middleware, a view and a stylesheet, so it's a handy tour of everything a package can do.
+Throughout this page, we'll build on `laravel-omega-package`, a small package of inspiring quotes, much like Laravel Classic's `php artisan inspire`. It adds configuration, a service, routes, middleware, a view, and a stylesheet, so it touches everything a package can do.
 
 <a name="creating-a-package"></a>
-## Creating a Package
+## Creating a package
 
 A package is a library crate that depends on `laravel`. Turn off Laravel Omega's default features and enable only the ones your package uses:
 
@@ -36,12 +36,12 @@ laravel-omega = { path = "../omega-framework", default-features = false }
 
 For now, packages depend on the framework by path. Published packages will use versions.
 
-Cargo combines every crate's features, so a package that keeps the defaults would turn on Inertia and MiniJinja in every application that installs it. Enable `inertia` only if your package uses `laravel::inertia`, and `minijinja` only if it uses the MiniJinja engine directly. Shipping `.html` views doesn't need it, since they're rendered by whichever engine the application registered.
+Cargo combines every crate's features, so a package that keeps the defaults would turn on Inertia and MiniJinja in every application that installs it. Enable `inertia` only if your package uses `laravel::inertia`, and `minijinja` only if it uses the MiniJinja engine directly. Shipping `.html` views doesn't need `minijinja`, because the engine the application registered renders them.
 
 <a name="service-providers"></a>
-## Service Providers
+## Service providers
 
-A service provider is the connection point between your package and Laravel Omega. Everything your package adds to an application goes through it:
+A service provider connects your package to Laravel Omega. Everything your package adds to an application goes through it:
 
 ```rust
 use laravel::prelude::*;
@@ -61,7 +61,7 @@ impl ServiceProvider for InspireServiceProvider {
 }
 ```
 
-Each method is optional, so implement only the ones you need. Most of what a package adds goes in `register`, through builders such as `app.routing()` and `app.views()`. The sections below show them one at a time, but your provider combines them in a single `register` method. The [service provider documentation](providers.md) covers each builder and the order everything runs in.
+Each method is optional, so implement only the ones you need. Most of what a package adds goes in `register`, through builders such as `app.routing()` and `app.views()`. The sections below show the builders one at a time, but your provider combines them in a single `register` method. [Service providers](providers.md) covers each builder and the order everything runs in.
 
 <a name="commands"></a>
 ## Commands
@@ -74,12 +74,12 @@ fn register(&self, app: &mut Registrar) {
 }
 ```
 
-Your commands receive `Inject<T>` services just like route handlers, since every console invocation boots the application, even for help and listings. An application can replace one of your commands by registering its own with the same name in `with_commands`. You don't need a direct `clap` dependency or any extra framework feature.
+Your commands receive `Inject<T>` services the same way route handlers do, because every console invocation boots the application, even for help and listings. An application can replace one of your commands by registering its own command with the same name in `with_commands`. You don't need a direct `clap` dependency or any extra framework feature.
 
 <a name="configuration"></a>
 ## Configuration
 
-A package's configuration is a [config section](configuration.md#your-own-config-sections) of its own, derived just like an application's, with your defaults and the environment variables that override them:
+A package's configuration is a [config section](configuration.md#your-own-config-sections) of its own. You derive it the same way an application does, with your defaults and the environment variables that override them:
 
 ```rust
 use laravel::config::Section;
@@ -101,20 +101,20 @@ fn config(&self, config: &mut Config, env: &Env) {
 }
 ```
 
-Or set one yourself, with `config.set(InspireConfig::from_env(env))`.
+To set one section yourself, call `config.set(InspireConfig::from_env(env))`.
 
-The application's own configuration runs afterwards, so it always has the last word. It may change a single setting with `section_mut`, keeping the rest of your defaults, much like a published config file in PHP Laravel:
+The application's own configuration runs afterwards, so it always has the last word. It may change a single setting with `section_mut` and keep the rest of your defaults, much like a published config file in Laravel Classic:
 
 ```rust
 config.section_mut::<InspireConfig>().header = false;
 ```
 
-Or it may replace the whole section with `config.set(InspireConfig { .. })`. Your section must implement `Clone` for `section_mut` to work. Invalid environment variables your package reads are reported alongside the application's when it starts.
+It may also replace the whole section with `config.set(InspireConfig { .. })`. Your section must implement `Clone` for `section_mut` to work. When the application starts, it reports invalid environment variables that your package reads alongside its own.
 
 <a name="services"></a>
 ## Services
 
-Register your package's services in `register`. A singleton's factory runs the first time the service is resolved, and sees the final configuration, including the application's changes:
+Register your package's services in `register`. A singleton's factory runs the first time something resolves the service, and it sees the final configuration, including the application's changes:
 
 ```rust
 fn register(&self, app: &mut Registrar) {
@@ -126,7 +126,7 @@ fn register(&self, app: &mut Registrar) {
 }
 ```
 
-Or write it as a [service function](container.md#service-functions), and register your package's service functions, derived services and tagged listeners with `discover`:
+You can also write it as a [service function](container.md#service-functions). Register your package's service functions, derived services, and tagged listeners with `discover`:
 
 ```rust
 #[singleton]
@@ -139,7 +139,7 @@ fn register(&self, app: &mut Registrar) {
 }
 ```
 
-Applications can then take your service as an `Inject<Quotes>` argument, or replace it with their own service function or in `with_services`. See the [service container documentation](container.md) for more.
+Applications can then take your service as an `Inject<Quotes>` argument, or replace it with their own service function or in `with_services`. See [Service container](container.md) for more.
 
 <a name="routes"></a>
 ## Routes
@@ -159,12 +159,12 @@ pub async fn inspire(quotes: Inject<Quotes>) -> String {
 }
 ```
 
-Make your handlers public. [Routes are identified by their handlers](routing.md#routes-are-identified-by-their-handlers), so that's how applications link to your routes: `laravel::url::route(laravel_omega_package::inspire, ())`.
+Make your handlers public. [Routes are identified by their handlers](routing.md#routes-are-identified-by-their-handlers), so applications link to your routes through them, as in `laravel::url::route(laravel_omega_package::inspire, ())`.
 
 <a name="middleware"></a>
 ## Middleware
 
-Add middleware through `app.middleware()`. Configuration is already final, so you can add only what's enabled instead of checking on every request:
+Add middleware through `app.middleware()`. Configuration is already final, so you can add only the middleware that's enabled instead of checking on every request:
 
 ```rust
 fn register(&self, app: &mut Registrar) {
@@ -181,9 +181,9 @@ The application's `with_middleware` runs afterwards, so it can remove yours with
 <a name="views"></a>
 ## Views
 
-A Rust binary is deployed without its dependencies' source files, so a package embeds its files in the binary with `laravel::embed!`. The macro takes a directory relative to your package's `Cargo.toml` and skips files whose names start with a dot.
+A Rust binary ships without its dependencies' source files, so a package embeds its files in the binary with `laravel::embed!`. The macro takes a directory relative to your package's `Cargo.toml` and skips files whose names start with a dot.
 
-To ship views, embed them and register them under a namespace through `app.views()`, like PHP Laravel's `loadViewsFrom`:
+To ship views, embed them and register them under a namespace through `app.views()`, like Laravel Classic's `loadViewsFrom`:
 
 ```rust
 fn register(&self, app: &mut Registrar) {
@@ -191,21 +191,21 @@ fn register(&self, app: &mut Registrar) {
 }
 ```
 
-Your views are then named with the namespace, as in `view("inspire::quote", data! { quote })`. An application may override one by placing its own file in `resources/views/vendor/inspire`. The same builder can also share data with every view or add a [template engine](views.md#other-template-engines).
+Your views then take the namespace in their names, as in `view("inspire::quote", data! { quote })`. An application may override one by placing its own file in `resources/views/vendor/inspire`. The same builder can also share data with every view or add a [template engine](views.md#other-template-engines).
 
-Your `.html` views are rendered by the application's engine, so your package doesn't need the `minijinja` feature. Its tests do, though, as a dev-dependency:
+The application's engine renders your `.html` views, so your package doesn't need the `minijinja` feature. Its tests do, though, as a dev-dependency:
 
 ```toml
 [dev-dependencies]
 laravel-omega = { path = "../omega-framework", default-features = false, features = ["minijinja"] }
 ```
 
-In debug mode, views are read from your package's directory rather than the binary, so your edits show up without a rebuild. New files are different: Cargo can't watch a directory, so touch a source file or rebuild to include them.
+In debug mode, Laravel Omega reads views from your package's directory instead of the binary, so your edits show up without a rebuild. New files are different. Cargo can't watch a directory, so touch a source file or rebuild to include them.
 
 <a name="assets"></a>
 ## Assets
 
-A package's stylesheets, scripts and images are embedded the same way, and Laravel Omega serves them at `/vendor/<namespace>/<path>`. Register them through `app.routing()`:
+A package embeds its stylesheets, scripts, and images the same way, and Laravel Omega serves them at `/vendor/<namespace>/<path>`. Register them through `app.routing()`:
 
 ```rust
 fn register(&self, app: &mut Registrar) {
@@ -219,14 +219,14 @@ Link to an asset with `vendor_asset`, in Rust or in a view:
 <link rel="stylesheet" href="{{ vendor_asset("inspire", "inspire.css") }}">
 ```
 
-The URL includes a hash of the file, as in `/vendor/inspire/inspire.css?id=34b6aba9…`, so browsers can cache it for a long time and still pick up changes. Unlike PHP Laravel, there's nothing to publish again when an application updates your package.
+The URL includes a hash of the file, as in `/vendor/inspire/inspire.css?id=34b6aba9…`, so browsers can cache it for a long time and still pick up changes. Unlike in Laravel Classic, there's nothing to publish again when an application updates your package.
 
-An application may replace one of your assets by placing its own file in `public/vendor/inspire`, which is served first.
+An application may replace one of your assets by placing its own file in `public/vendor/inspire`. Laravel Omega serves that file first.
 
 <a name="building-assets-with-vite"></a>
-### Building Assets with Vite
+### Building assets with Vite
 
-A package may have its own Vite setup. You build its JavaScript and CSS before publishing, include the built files in the crate, and embed them like any other assets. Applications using your package don't need Node or Vite at all.
+A package may have its own Vite setup. You build its JavaScript and CSS before publishing, include the built files in the crate, and embed them like any other assets. Applications that use your package don't need Node or Vite.
 
 For a single JavaScript entry point, this Vite 8 configuration produces a predictable `dist/app.js` and, if the entry imports CSS, `dist/style.css`:
 
@@ -254,12 +254,12 @@ export default defineConfig({
 A few notes on this configuration:
 
 - Import your stylesheet from the entry point, such as `import '../css/app.css'`. Vite extracts it into its own file.
-- Disabling code splitting bundles dynamic imports too, so there's no lazy loading. Stick to one entry point.
+- Disabling code splitting also bundles dynamic imports, so there's no lazy loading. Use one entry point.
 - `base` matches the URL prefix your package serves its files from, so references to fonts and images resolve.
 - `publicDir: false` turns off Vite's public directory. Import assets from your source files instead.
 - With Vite 7, use `rollupOptions` instead of `rolldownOptions`, and `inlineDynamicImports: true` instead of `codeSplitting: false`.
 
-Images, fonts and workers may still be separate files, so embed the whole build directory.
+Images, fonts, and workers may still be separate files, so embed the whole build directory.
 
 Register the built directory in your provider:
 
@@ -269,18 +269,18 @@ fn register(&self, app: &mut Registrar) {
 }
 ```
 
-Your views can then link to the known filenames, with no manifest needed:
+Your views can then link to the known filenames without a manifest:
 
 ```html
 <link rel="stylesheet" href="{{ vendor_asset("dashboard", "style.css") }}">
 <script type="module" src="{{ vendor_asset("dashboard", "app.js") }}"></script>
 ```
 
-Leave out the stylesheet tag if your build doesn't produce CSS. Since `vendor_asset` adds a content hash to each URL, these fixed filenames still bust the cache when your package updates.
+Leave out the stylesheet tag if your build doesn't produce CSS. Because `vendor_asset` adds a content hash to each URL, browsers still fetch the new files when your package updates, even though the filenames stay fixed.
 
-#### Including the Build in the Published Crate
+#### Including the build in the published crate
 
-Cargo must also include the built files in your published crate, so `embed!` can read them when an application compiles your package. Add an explicit `include` list to your `[package]` section, covering every file your crate needs:
+Cargo must also include the built files in your published crate, so `embed!` can read them when an application compiles your package. Add an explicit `include` list to your `[package]` section that covers every file your crate needs:
 
 ```toml
 [package]
@@ -288,7 +288,7 @@ Cargo must also include the built files in your published crate, so `embed!` can
 include = ["src/**", "resources/views/**", "dist/**", "Cargo.toml", "README.md", "LICENSE"]
 ```
 
-An explicit list includes `dist` even if Git ignores it. Remember any build script or other compile-time files, too. Then run your Vite build and check the package contents before publishing:
+An explicit list includes `dist` even if Git ignores it. List any build script or other compile-time files too. Then run your Vite build and check the package contents before publishing:
 
 ```bash
 npx vite build
@@ -300,7 +300,7 @@ The output should list `dist/app.js`, `dist/style.css` if you have one, and ever
 <a name="logging"></a>
 ## Logging
 
-A package may send the application's logs somewhere of its own, such as an error tracker, by adding a `tracing` layer through `app.logging()`, only when it's enabled:
+A package may send the application's logs to a destination of its own, such as an error tracker, by adding a `tracing` layer through `app.logging()`. Add the layer only when it's enabled:
 
 ```rust
 fn register(&self, app: &mut Registrar) {
@@ -310,12 +310,12 @@ fn register(&self, app: &mut Registrar) {
 }
 ```
 
-The layer receives events alongside the application's log channels, and the application's `with_logging` runs afterwards. See [Sending Logs Elsewhere](logging.md#sending-logs-elsewhere) for more.
+The layer receives events alongside the application's log channels, and the application's `with_logging` runs afterwards. See [Sending logs elsewhere](logging.md#sending-logs-elsewhere) for more.
 
 <a name="errors"></a>
 ## Errors
 
-A package configures how its errors are reported and rendered through `app.exceptions()`, the same `Exceptions` builder an application's `with_exceptions` receives. For example, you may give an expected error its status code, so applications don't have to:
+A package configures how its errors are reported and rendered through `app.exceptions()`, the same `Exceptions` builder that an application's `with_exceptions` receives. For example, you may give an expected error its status code, so applications don't have to:
 
 ```rust
 fn register(&self, app: &mut Registrar) {
@@ -323,12 +323,12 @@ fn register(&self, app: &mut Registrar) {
 }
 ```
 
-Your package may also render its errors with a [renderer](errors.md#rendering-errors). The application's `with_exceptions` runs afterwards and takes precedence, so it can always restyle your errors, or return `None` from its renderer to leave some of them to yours.
+Your package may also render its errors with a [renderer](errors.md#rendering-errors). The application's `with_exceptions` runs afterwards and takes precedence. It can always restyle your errors, or return `None` from its renderer to leave some of them to yours.
 
 <a name="checks-at-boot"></a>
-## Checks at Boot
+## Checks at boot
 
-A provider's `boot` method runs when the application boots, and returning an error stops the application from starting. That makes it the right place to catch misconfiguration early. For example, when its header is on, the quotes package refuses to start if a quote can't be sent in a header:
+A provider's `boot` method runs when the application boots, and returning an error stops the application from starting. Use it to catch misconfiguration early. For example, when its header is on, the quotes package refuses to start if a quote can't be sent in a header:
 
 ```rust
 async fn boot(&self, app: &Container) -> laravel::Result<()> {
@@ -347,7 +347,7 @@ async fn boot(&self, app: &Container) -> laravel::Result<()> {
 The error message names your provider, so developers can tell where the problem came from.
 
 <a name="installing-a-package"></a>
-## Installing a Package
+## Installing a package
 
 To install a package, add it to your application's dependencies, then register its provider in `src/app.rs`:
 
@@ -358,12 +358,12 @@ Application::configure()
     })
 ```
 
-Your application's own callbacks run after every provider, so it can replace anything a package configures or registers.
+Your application's own callbacks run after every provider, so the application can replace anything a package configures or registers.
 
 <a name="testing-packages"></a>
-## Testing Packages
+## Testing packages
 
-A package's tests build a small application around it, just as a real application would use it:
+A package's tests build a small application around the package, the same way a real application uses it:
 
 ```rust
 use laravel::config::session::Driver;
@@ -390,4 +390,4 @@ async fn the_package_route_responds_with_a_quote(app: Application) {
 }
 ```
 
-The `#[laravel::test]` attribute calls your factory, boots the application and runs the test in its context. Web routes need an encryption key, and the `memory` session driver keeps sessions in memory. For more examples, `laravel-omega-package`'s own tests cover configuration, middleware, views, assets and boot checks. See [Testing](testing.md) for everything the test client can do.
+The `#[laravel::test]` attribute calls your factory, boots the application, and runs the test in its context. Web routes need an encryption key, and the `memory` session driver keeps sessions in memory. For more examples, see `laravel-omega-package`'s own tests, which cover configuration, middleware, views, assets, and boot checks. See [Testing](testing.md) for everything the test client can do.

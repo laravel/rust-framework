@@ -1,24 +1,24 @@
 # Handlers
 
 - [Introduction](#introduction)
-- [Writing Handlers](#writing-handlers)
-    - [Basic Handlers](#basic-handlers)
-    - [Handlers and Routes](#handlers-and-routes)
-- [Handler Arguments](#handler-arguments)
-- [Coming From Controllers](#coming-from-controllers)
+- [Writing handlers](#writing-handlers)
+    - [Basic handlers](#basic-handlers)
+    - [Handlers and routes](#handlers-and-routes)
+- [Handler arguments](#handler-arguments)
+- [Coming from controllers](#coming-from-controllers)
 
 <a name="introduction"></a>
 ## Introduction
 
-Instead of defining all of your request handling logic as closures in your route files, you may wish to organize it into handlers. A handler is simply an async function that handles a request, and related handlers group naturally into a module, such as `users`. The application skeleton keeps these modules in `src/http/handlers`.
+Instead of defining all of your request handling logic as closures in your route files, you can organize it into handlers. A handler is an async function that handles a request. Related handlers live together in a module, such as `users`, and the application skeleton keeps these modules in `src/http/handlers`.
 
 <a name="writing-handlers"></a>
-## Writing Handlers
+## Writing handlers
 
 <a name="basic-handlers"></a>
-### Basic Handlers
+### Basic handlers
 
-Let's take a look at a module with handlers for listing, showing and creating users:
+Let's look at a module with handlers for listing, showing, and creating users:
 
 ```rust
 // src/http/handlers/users.rs
@@ -50,7 +50,7 @@ pub mod welcome;
 ```
 
 <a name="handlers-and-routes"></a>
-### Handlers and Routes
+### Handlers and routes
 
 Once you've written a handler, point a route at it by its path:
 
@@ -64,10 +64,10 @@ pub fn routes(route: &mut Router) {
 }
 ```
 
-When an incoming request matches the route's URI, the handler is called with the arguments it asks for. Since [routes are identified by their handlers](routing.md#routes-are-identified-by-their-handlers), `users::show` is also how you link to that route: `laravel::url::route(users::show, user.id)`.
+When an incoming request matches the route's URI, Laravel Omega calls the handler with the arguments it asks for. Since [routes are identified by their handlers](routing.md#routes-are-identified-by-their-handlers), `users::show` is also how you link to that route: `laravel::url::route(users::show, user.id)`.
 
 <a name="handler-arguments"></a>
-## Handler Arguments
+## Handler arguments
 
 A handler asks for what it needs through its arguments, which are extractors. These are the ones you'll use most:
 
@@ -84,8 +84,8 @@ A handler asks for what it needs through its arguments, which are extractors. Th
 Any Axum extractor works too, as does any type of your own that implements Axum's `FromRequestParts` or `FromRequest`.
 
 <a name="coming-from-controllers"></a>
-## Coming From Controllers
+## Coming from controllers
 
-If you're coming from PHP Laravel, a module of handlers is your controller, and each handler is one of its actions. Rust doesn't need a class for this. A module groups handlers just as well, and each handler asks for its dependencies directly instead of through a constructor. Laravel Omega calls them handlers, as Axum does.
+If you're coming from Laravel Classic, a module of handlers is your controller, and each handler is one of its actions. Rust doesn't need a class for this. A module groups handlers just as well, and each handler asks for its dependencies directly instead of through a constructor. Laravel Omega calls them handlers, as Axum does.
 
-Need the equivalent of an invokable controller? Just put a single handler in a module of its own.
+Need the equivalent of an invokable controller? Put a single handler in a module of its own.

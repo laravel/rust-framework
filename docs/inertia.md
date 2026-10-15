@@ -1,34 +1,34 @@
 # Inertia
 
 - [Introduction](#introduction)
-- [The Inertia Middleware](#the-inertia-middleware)
-    - [Shared Data](#shared-data)
-- [Rendering Pages](#rendering-pages)
+- [The Inertia middleware](#the-inertia-middleware)
+    - [Shared data](#shared-data)
+- [Rendering pages](#rendering-pages)
     - [Props](#props)
-    - [Lazy, Deferred and Other Props](#lazy-deferred-and-other-props)
+    - [Lazy, deferred, and other props](#lazy-deferred-and-other-props)
 - [Forms](#forms)
-    - [Validation Errors](#validation-errors)
-    - [Flash Data](#flash-data)
+    - [Validation errors](#validation-errors)
+    - [Flash data](#flash-data)
     - [Redirects](#redirects)
-- [Error Pages](#error-pages)
-    - [Rendering an Error as a Page](#rendering-an-error-as-a-page)
-- [The Root View](#the-root-view)
-    - [Rendering the Root View Yourself](#rendering-the-root-view-yourself)
-- [Asset Versioning](#asset-versioning)
-- [Server-Side Rendering](#server-side-rendering)
-- [Testing Pages](#testing-pages)
+- [Error pages](#error-pages)
+    - [Rendering an error as a page](#rendering-an-error-as-a-page)
+- [The root view](#the-root-view)
+    - [Rendering the root view yourself](#rendering-the-root-view-yourself)
+- [Asset versioning](#asset-versioning)
+- [Server-side rendering](#server-side-rendering)
+- [Testing pages](#testing-pages)
 
 <a name="introduction"></a>
 ## Introduction
 
-[Inertia](https://inertiajs.com) lets you build a modern single-page application with React, Vue or Svelte, while keeping the routing, controllers and data loading of a classic server-side application. There's no API to build: your handlers render page components, with the data they need as props.
+[Inertia](https://inertiajs.com) lets you build a modern single-page application with React, Vue, or Svelte, while keeping the routing, controllers, and data loading of a classic server-side application. There's no API to build. Your handlers render page components and pass the data they need as props.
 
-Inertia support is built into Laravel Omega and on by default. The [application skeleton](installation.md) comes set up with React, TypeScript, Tailwind and Vite Plus, so you can start building pages right away.
+Inertia support is built into Laravel Omega and on by default. The [application skeleton](installation.md) comes set up with React, TypeScript, Tailwind, and Vite Plus, so you can start building pages right away.
 
 <a name="the-inertia-middleware"></a>
-## The Inertia Middleware
+## The Inertia middleware
 
-Just like in PHP Laravel, your application has a `HandleInertiaRequests` middleware in `src/http/middleware`. You customize Inertia by implementing methods of the `inertia::Middleware` trait, each of which has a sensible default:
+As in Laravel Classic, your application has a `HandleInertiaRequests` middleware in `src/http/middleware`. You customize Inertia by implementing methods of the `inertia::Middleware` trait, and each method has a default:
 
 ```rust
 use laravel::Request;
@@ -49,7 +49,7 @@ impl inertia::Middleware for HandleInertiaRequests {
 }
 ```
 
-The middleware is added to the `web` [middleware group](middleware.md#middleware-groups) in `src/app.rs`:
+The skeleton adds the middleware to the `web` [middleware group](middleware.md#middleware-groups) in `src/app.rs`:
 
 ```rust
 .with_middleware(|middleware, _| {
@@ -59,14 +59,14 @@ The middleware is added to the `web` [middleware group](middleware.md#middleware
 })
 ```
 
-It keeps its own type, so `web.remove::<HandleInertiaRequests>()` still finds it and `route:list` shows it by name.
+`inertia::middleware` keeps your middleware's own type, so `web.remove::<HandleInertiaRequests>()` still finds it and `route:list` shows it by name.
 
 <a name="shared-data"></a>
-### Shared Data
+### Shared data
 
-The props returned by `share` are given to every page, which makes it the place for data your layouts need, such as the application's name or the signed-in user. It's asynchronous, so it may load data, and it returns a `laravel::Result`, so `?` works inside it.
+Every page receives the props that `share` returns, so `share` is the place for data your layouts need, such as the application's name or the signed-in user. It's asynchronous, so it may load data, and it returns a `laravel::Result`, so `?` works inside it.
 
-`share` runs on every request, before your handler and before any middleware added to the `web` group after Inertia's. So it sees the request as it arrived, which is right for a status message flashed by the previous request. A value your handler changes, or one that's expensive to compute, belongs in a [lazy](#lazy-deferred-and-other-props) prop, which is computed when a page renders. Clones of the session share its data, so a lazy prop can keep one:
+`share` runs on every request, before your handler and before any middleware added to the `web` group after Inertia's. It sees the request as it arrived, which is what you want for a status message that the previous request flashed. A value your handler changes, or one that's expensive to compute, belongs in a [lazy](#lazy-deferred-and-other-props) prop, which Inertia computes when a page renders. Clones of the session share its data, so a lazy prop can keep one:
 
 ```rust
 async fn share(&self, request: &Request) -> laravel::Result<Props> {
@@ -81,10 +81,10 @@ async fn share(&self, request: &Request) -> laravel::Result<Props> {
 }
 ```
 
-When `share` fails, the request fails with it. The error renders as errors outside Inertia do, with your [error views](errors.md#error-pages) or the built-in page, rather than as your Inertia [error page](#error-pages), since that page would share the same props. JSON requests still get JSON, and failures still get the debug page in debug mode.
+When `share` fails, the request fails with it. The error renders the same way as errors outside Inertia, with your [error views](errors.md#error-pages) or the built-in page, instead of as your Inertia [error page](#error-pages), because that page would share the same props. JSON requests still get JSON, and failures still get the debug page in debug mode.
 
 <a name="rendering-pages"></a>
-## Rendering Pages
+## Rendering pages
 
 To render a page, call `inertia::render` with a page component's name and its props:
 
@@ -98,7 +98,7 @@ pub async fn show(users: Inject<Users>, Params(id): Params<u64>) -> laravel::Res
 }
 ```
 
-`inertia::render`, `inertia::flash` and `inertia::location` work with the current request's Inertia, so your handler doesn't need to take it as an argument. On a route without Inertia's middleware, such as an `api` route, they return a server error. For Inertia's other options, such as `clear_history` and `encrypt_history`, take the request's `Inertia` as a handler argument.
+`inertia::render`, `inertia::flash`, and `inertia::location` work with the current request's Inertia, so your handler doesn't need to take it as an argument. On a route without Inertia's middleware, such as an `api` route, they return a server error. For Inertia's other options, such as `clear_history` and `encrypt_history`, take the request's `Inertia` as a handler argument.
 
 Page components live in `resources/js/pages`, so `Users/Show` renders `resources/js/pages/Users/Show.tsx`.
 
@@ -119,21 +119,21 @@ struct ShowProps {
 inertia::render("Users/Show", ShowProps { user, can_edit: true })
 ```
 
-A struct documents what each page receives, which pairs nicely with the page component's TypeScript types.
+A struct documents what each page receives, and you can mirror it in the page component's TypeScript types.
 
 <a name="lazy-deferred-and-other-props"></a>
-### Lazy, Deferred and Other Props
+### Lazy, deferred, and other props
 
-Inertia's prop types let you control when data is loaded and how the client combines it:
+Inertia's prop types control when a prop's data loads and how the client combines it:
 
 | Prop | Behavior |
 | --- | --- |
 | `inertia::lazy(\|\| async { .. })` | Computed only when the prop is part of the response. |
-| `inertia::optional(..)` | Only sent when a partial reload asks for it. |
-| `inertia::defer(..)` | Left out of the first render; the page fetches it right after. |
+| `inertia::optional(..)` | Sent only when a partial reload asks for it. |
+| `inertia::defer(..)` | Left out of the first render. The page fetches it right after. |
 | `inertia::always(value)` | Sent with every response, even partial reloads that didn't ask for it. |
-| `inertia::merge(value)` | Appended to its value on the page, such as for "load more" lists. |
-| `inertia::once(..)` | Resolved once, and remembered by the page. |
+| `inertia::merge(value)` | Appended to its existing value on the page, as in "load more" lists. |
+| `inertia::once(..)` | Resolved once and remembered by the page. |
 | `inertia::scroll(paginator)` | A page of results for Inertia's `<InfiniteScroll>`. |
 
 ```rust
@@ -146,7 +146,7 @@ inertia::render("Dashboard", props! {
 
 Sibling props resolve concurrently. See the [Inertia library's documentation](https://github.com/inertiajs/inertia-omega#props) for every option.
 
-For a prop that may fail, use `inertia::try_lazy`, whose callback returns a `laravel::Result`. Its error is handled just like one returned from your handler, so `abort` works inside it too. To keep a failing prop from failing the whole page, mark it `.rescue()`, and Inertia's client is told the prop failed instead.
+For a prop that may fail, use `inertia::try_lazy`, whose callback returns a `laravel::Result`. Laravel Omega handles its error the same way as an error your handler returns, so `abort` works inside it too. To keep a failing prop from failing the whole page, mark it `.rescue()`. The response then tells Inertia's client that the prop failed.
 
 ```rust
 "invoice" => inertia::try_lazy(move || async move {
@@ -158,9 +158,9 @@ For a prop that may fail, use `inertia::try_lazy`, whose callback returns a `lar
 ## Forms
 
 <a name="validation-errors"></a>
-### Validation Errors
+### Validation errors
 
-Validate with [typed validation](validation.md), using `Valid<T>` or `request.validate::<T>().await?`. When validation fails, the user is redirected back and the errors arrive in the page's `errors` prop, ready for Inertia's form helpers, which keep their own input state.
+Validate with [typed validation](validation.md), using `Valid<T>` or `request.validate::<T>().await?`. When validation fails, Laravel Omega redirects the user back, and the errors arrive in the page's `errors` prop. Inertia's form helpers read them from there and keep their own input state.
 
 For errors you discover in the handler itself, redirect back with them:
 
@@ -172,12 +172,12 @@ return Ok(Redirect::back().with_errors(errors));
 ```
 
 > [!NOTE]
-> Inertia's own `back_with_errors` and `ValidationErrors` are meant for plain Axum applications and the `validator` and `garde` integrations. In Laravel Omega, use `Redirect::back().with_errors(..)`.
+> Inertia's own `back_with_errors` and `ValidationErrors` are for plain Axum applications and the `validator` and `garde` integrations. In Laravel Omega, use `Redirect::back().with_errors(..)`.
 
 <a name="flash-data"></a>
-### Flash Data
+### Flash data
 
-Flash data is delivered to the next page in its `flash` field rather than its props, so it isn't kept in the browser's history. It's perfect for notifications such as toasts:
+Flash data reaches the next page in its `flash` field instead of its props, so the browser's history doesn't keep it. Use it for notifications such as toasts:
 
 ```rust
 inertia::flash("toast", "User created!")?;
@@ -185,12 +185,12 @@ inertia::flash("toast", "User created!")?;
 Ok(Redirect::back())
 ```
 
-The value can be anything that serializes to JSON. If it can't be serialized, such as a map with keys that aren't strings, `flash` returns an error, so the request fails rather than losing the message.
+The value can be anything that serializes to JSON. If serialization fails, as it does for a map with keys that aren't strings, `flash` returns an error, so the request fails instead of losing the message.
 
 <a name="redirects"></a>
 ### Redirects
 
-Redirect with [`Redirect`](responses.md#redirects), as you would anywhere else. Inertia needs a `303` redirect after a `PUT`, `PATCH` or `DELETE` request so the browser follows it with a `GET`. Laravel Omega takes care of this for you by turning a `302` after those requests into a `303`.
+Redirect with [`Redirect`](responses.md#redirects), as you would anywhere else. Inertia needs a `303` redirect after a `PUT`, `PATCH`, or `DELETE` request so the browser follows it with a `GET`. Laravel Omega turns a `302` after those requests into a `303` for you.
 
 To send the user to an external URL or force a full page load, use `location`:
 
@@ -199,7 +199,7 @@ inertia::location("https://billing.stripe.com/...")
 ```
 
 <a name="error-pages"></a>
-## Error Pages
+## Error pages
 
 Your application's errors may render as an Inertia page, so they share your layout. Return the page component's name from your middleware's `error_page` method, as the skeleton does:
 
@@ -214,7 +214,7 @@ impl inertia::Middleware for HandleInertiaRequests {
 The `Error` component receives `status` and `message` props, along with your shared props. Requests that expect JSON still get JSON, and failures in [debug mode](errors.md#debug-mode) still show the debug page. To render "not found" pages with it too, add a fallback route to your web routes: `route.fallback(|| async { laravel::abort(404) })`.
 
 <a name="rendering-an-error-as-a-page"></a>
-### Rendering an Error as a Page
+### Rendering an error as a page
 
 To give one type of error a page of its own, such as a declined card with a link to update it, register a [renderer](errors.md#rendering-errors) that renders it with the request's Inertia:
 
@@ -236,7 +236,7 @@ Application::configure()
 `request.inertia()` is `None` on routes without Inertia's middleware, so `?` leaves those errors to the default rendering. `request.expects_json()` is true for every request to an `api` route, so those get JSON too.
 
 <a name="the-root-view"></a>
-## The Root View
+## The root view
 
 The first visit to your application renders the root view, the HTML document your pages live in. By default, it's the `app` [view](views.md) in `resources/views/app.html`:
 
@@ -255,24 +255,24 @@ The first visit to your application renders the root view, the HTML document you
 </html>
 ```
 
-| PHP Laravel | Laravel Omega | What it renders |
+| Laravel Classic | Laravel Omega | What it renders |
 | --- | --- | --- |
 | `@inertia` | `{{ inertia }}` | The page itself. |
 | `@inertiaHead` | `{{ inertia_head }}` | The `<head>` tags of a server-side rendered page, or a `<title>` with your application's name. |
-| `$page` | `{{ page }}` | The page object, with its `component`, `props`, `url` and `version`. |
+| `$page` | `{{ page }}` | The page object, with its `component`, `props`, `url`, and `version`. |
 | `@vite([...])` | `{{ vite(...) }}` | The asset tags for your Vite entry points. |
 | `@viteReactRefresh` | `{{ vite_react_refresh() }}` | React Fast Refresh, while Vite's development server runs. |
 
-It's a view like any other. It sees the data [shared with every view](views.md#sharing-data-with-all-views), it may extend a layout, and mistakes in it show on the debug page with their file and line. You may also pass it data for a single response with `with_view_data`:
+The root view is a view like any other. It sees the data [shared with every view](views.md#sharing-data-with-all-views), it may extend a layout, and mistakes in it show on the debug page with their file and line. You may also pass it data for a single response with `with_view_data`:
 
 ```rust
 inertia::render("Dashboard", props! {})?.with_view_data("theme", "dark")
 ```
 
 <a name="rendering-the-root-view-yourself"></a>
-### Rendering the Root View Yourself
+### Rendering the root view yourself
 
-The root view is rendered by your middleware's `root_view` method, so you may render it however you like. To use another view, give its name to `page.view(..)`:
+Your middleware's `root_view` method renders the root view, so you decide how it renders. To use another view, give its name to `page.view(..)`:
 
 ```rust
 use laravel::inertia::RootPage;
@@ -284,7 +284,7 @@ impl inertia::Middleware for HandleInertiaRequests {
 }
 ```
 
-`RootPage` also exposes the parts themselves, `page.head()`, `page.body()` and `page.page()`, so you can build the document without the view system at all:
+`RootPage` also exposes the parts themselves, `page.head()`, `page.body()`, and `page.page()`, so you can build the document without the view system at all:
 
 ```rust
 fn root_view(&self, page: &RootPage<'_>) -> laravel::Result<Html> {
@@ -296,26 +296,26 @@ fn root_view(&self, page: &RootPage<'_>) -> laravel::Result<Html> {
 }
 ```
 
-Assets come from Vite's development server while it runs, and from your build's manifest otherwise. In [debug mode](configuration.md#debug-mode), the root view, the manifest and Vite's `public/hot` file are checked on every request, so you never need to restart after editing the root view, rebuilding or starting Vite. Outside debug mode they're read once, so restart your application after rebuilding your assets.
+Assets come from Vite's development server while it runs, and from your build's manifest otherwise. In [debug mode](configuration.md#debug-mode), Laravel Omega checks the root view, the manifest, and Vite's `public/hot` file on every request, so you never need to restart after editing the root view, rebuilding, or starting Vite. Outside debug mode, it reads them once, so restart your application after rebuilding your assets.
 
 <a name="asset-versioning"></a>
-## Asset Versioning
+## Asset versioning
 
-When you deploy new assets, Inertia reloads the page on the next visit so users pick them up. By default, the asset version is a hash of your Vite manifest, so every new build is a new version with nothing for you to do. To use a version of your own, return it from your middleware's `version` method.
+When you deploy new assets, Inertia reloads the page on the next visit so users pick them up. By default, the asset version is a hash of your Vite manifest, so every new build gets a new version without any work from you. To use a version of your own, return it from your middleware's `version` method.
 
 <a name="server-side-rendering"></a>
-## Server-Side Rendering
+## Server-side rendering
 
-Server-side rendering pre-renders your pages on the server, so the first visit arrives as complete HTML. Pages appear faster and are friendlier to search engines. SSR is off by default in the skeleton. Turn it on with `INERTIA_SSR=true`.
+Server-side rendering pre-renders your pages on the server, so the first visit arrives as complete HTML. Pages appear sooner, and search engines can read them without running JavaScript. SSR is off by default in the skeleton. Turn it on with `INERTIA_SSR=true`.
 
-In development, pages are rendered through Vite. In production, build the SSR bundle with `npm run build:ssr` and run it alongside your application with `node bootstrap/ssr/app.js`. Build it before starting your application, since outside debug mode Laravel Omega only checks for the bundle once.
+In development, Vite renders your pages. In production, build the SSR bundle with `npm run build:ssr` and run it alongside your application with `node bootstrap/ssr/app.js`. Build it before starting your application, because outside debug mode Laravel Omega checks for the bundle only once.
 
-If the SSR server is down or a page fails to render, the page simply renders in the browser instead. A slow SSR server can still delay the response until its timeout.
+If the SSR server is down or a page fails to render, the page renders in the browser instead. A slow SSR server can still delay the response until its timeout.
 
 <a name="testing-pages"></a>
-## Testing Pages
+## Testing pages
 
-In your [HTTP tests](testing.md), you may assert on the page a response rendered with `assert_inertia`:
+In your [HTTP tests](testing.md), use `assert_inertia` to assert on the page that a response rendered:
 
 ```rust
 app.get("/users/1")

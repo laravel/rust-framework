@@ -1,11 +1,11 @@
-# Laravel Omega Documentation
+# Laravel Omega documentation
 
-Welcome to Laravel Omega! It brings Laravel's expressive APIs, conventions and frontend tooling to Rust, with typed configuration and async handlers.
+Welcome to Laravel Omega! It brings Laravel Classic's APIs, conventions, and frontend tooling to Rust, with typed configuration and async handlers.
 
-If you're new here, start with [Installation](installation.md), then read [Routing](routing.md). Already know PHP Laravel? [Coming From PHP Laravel](coming-from-laravel.md) translates what you know, and each page points out where Laravel Omega does things differently.
+If you're new here, start with [Installation](installation.md), then read [Routing](routing.md). Already know Laravel Classic? [Coming from Laravel Classic](coming-from-laravel.md) maps what you know to Laravel Omega, and each page points out where Laravel Omega works differently.
 
 <a name="the-prelude"></a>
-### The Prelude
+### The prelude
 
 Most examples in these docs assume Laravel Omega's prelude, which imports the types you'll use most in one line:
 
@@ -13,37 +13,37 @@ Most examples in these docs assume Laravel Omega's prelude, which imports the ty
 use laravel::prelude::*;
 ```
 
-The prelude brings in `Application`, `Request`, `Redirect`, `Router`, `Json`, `StatusCode`, `Middleware`, `Session`, the service provider and container types, the `OrAbort` and [`Str`](strings.md) traits, and the `MakesHttpRequests` and `MakesConsoleRequests` traits for [tests](testing.md), among others. It leaves out `Result` and `Error`, which would shadow the standard library's, so write those as `laravel::Result` and `laravel::Error`.
+The prelude brings in `Application`, `Request`, `Redirect`, `Router`, `Json`, `StatusCode`, `Middleware`, `Session`, the service provider and container types, the `OrAbort` and [`Str`](strings.md) traits, and the `MakesHttpRequests` and `MakesConsoleRequests` traits for [tests](testing.md), among others. It leaves out `Result` and `Error` because they would shadow the standard library's types, so write those as `laravel::Result` and `laravel::Error`.
 
 Examples also assume your own application's types, such as `User` and `Users`, and import `serde::{Deserialize, Serialize}` and `serde_json::json` where needed.
 
-## Getting Started
+## Getting started
 
 - [Installation](installation.md)
-- [Coming From PHP Laravel](coming-from-laravel.md)
+- [Coming from Laravel Classic](coming-from-laravel.md)
 - [Configuration](configuration.md)
-- [Directory Structure](structure.md)
+- [Directory structure](structure.md)
 
-## Architecture Concepts
+## Architecture concepts
 
-- [Request Lifecycle](lifecycle.md)
-- [Service Container](container.md)
-- [Service Providers](providers.md)
-- [The Context](context.md)
+- [Request lifecycle](lifecycle.md)
+- [Service container](container.md)
+- [Service providers](providers.md)
+- [The context](context.md)
 
-## The Basics
+## The basics
 
 - [Routing](routing.md)
 - [Middleware](middleware.md)
-- [CSRF Protection](csrf.md)
+- [CSRF protection](csrf.md)
 - [Handlers](handlers.md)
 - [Requests](requests.md)
 - [Validation](validation.md)
 - [Responses](responses.md)
-- [URL Generation](urls.md)
+- [URL generation](urls.md)
 - [Session](session.md)
 - [Cookies](cookies.md)
-- [Error Handling](errors.md)
+- [Error handling](errors.md)
 - [Logging](logging.md)
 - [Database](database.md)
 
@@ -53,18 +53,18 @@ Examples also assume your own application's types, such as `User` and `Users`, a
 - [Views](views.md)
 - [Templates](templates.md)
 
-## Digging Deeper
+## Digging deeper
 
 - [Cache](cache.md)
-- [Concurrency and Tasks](tasks.md)
+- [Concurrency and tasks](tasks.md)
 - [Events](events.md)
-- [HTTP Client](http-client.md)
+- [HTTP client](http-client.md)
 - [Processes](processes.md)
 - [Console](console.md)
-- [Task Scheduling](scheduling.md)
-- [Dates and Time](time.md)
+- [Task scheduling](scheduling.md)
+- [Dates and time](time.md)
 - [Strings](strings.md)
-- [Package Development](packages.md)
+- [Package development](packages.md)
 
 ## Security
 
@@ -75,6 +75,6 @@ Examples also assume your own application's types, such as `User` and `Users`, a
 - [Testing](testing.md)
 
 <a name="whats-next"></a>
-## What's Next
+## What's next
 
-Laravel Omega is young, and some of what you'd expect from PHP Laravel isn't here yet: resource routes, route model binding, route parameter constraints, rate limiting, a database query builder and ORM, queues, a `schedule:interrupt` command and maintenance mode. For now, the [database](database.md) gives you named connections and raw SQL through SQLx. [Validation](validation.md) covers the common rules, but the full rule catalog, database rules and translations are still to come.
+Laravel Omega is young, and some of what you'd expect from Laravel Classic isn't here yet: resource routes, route model binding, route parameter constraints, rate limiting, a database query builder and ORM, queues, a `schedule:interrupt` command, and maintenance mode. For now, the [database](database.md) gives you named connections and raw SQL through SQLx. [Validation](validation.md) covers the common rules, but the full rule catalog, database rules, and translations aren't built yet.

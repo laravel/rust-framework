@@ -1,42 +1,42 @@
-# CSRF Protection
+# CSRF protection
 
 - [Introduction](#introduction)
-- [How Laravel Omega Protects Your Application](#how-laravel-protects-your-application)
-    - [The Browser's Word](#the-browsers-word)
-    - [CSRF Tokens](#csrf-tokens)
-- [Sending the Token](#sending-the-token)
+- [How Laravel Omega protects your application](#how-laravel-protects-your-application)
+    - [The browser's word](#the-browsers-word)
+    - [CSRF tokens](#csrf-tokens)
+- [Sending the token](#sending-the-token)
     - [Forms](#forms)
     - [JavaScript and Inertia](#javascript-and-inertia)
-- [Excluding URIs From Protection](#excluding-uris-from-protection)
-- [Stricter Protection](#stricter-protection)
+- [Excluding URIs from protection](#excluding-uris-from-protection)
+- [Stricter protection](#stricter-protection)
 - [Testing](#testing)
 
 <a name="introduction"></a>
 ## Introduction
 
-Cross-site request forgeries are a type of malicious exploit where another site makes a user's browser submit requests to your application, carrying the user's cookies. Thankfully, Laravel Omega makes it easy to protect your application from these attacks.
+In a cross-site request forgery, another site makes a user's browser submit requests to your application, carrying the user's cookies. Laravel Omega protects your application from these attacks by default.
 
-Imagine your application has a `/user/email` route that accepts a `POST` request to change the authenticated user's email address. Without CSRF protection, a malicious website could create an HTML form that points to your `/user/email` route and submits the attacker's own email address. If one of your users visits that website while logged into your application, their email address would be changed.
+Imagine your application has a `/user/email` route that accepts a `POST` request to change the authenticated user's email address. Without CSRF protection, a malicious website could create an HTML form that points to your `/user/email` route and submits the attacker's own email address. If one of your users visited that website while logged into your application, the form would change their email address.
 
-The `web` middleware group checks every `POST`, `PUT`, `PATCH` and `DELETE` request for you, along with any other method except `GET`, `HEAD` and `OPTIONS`. Stateless `api` routes aren't checked.
+The `web` middleware group checks every `POST`, `PUT`, `PATCH`, and `DELETE` request for you, along with any other method except `GET`, `HEAD`, and `OPTIONS`. It doesn't check stateless `api` routes.
 
 <a name="how-laravel-protects-your-application"></a>
-## How Laravel Omega Protects Your Application
+## How Laravel Omega protects your application
 
-The `PreventRequestForgery` middleware, included in the `web` [middleware group](middleware.md#middleware-groups), combines two defenses: the browser's own report of where a request came from, and a token stored in the user's session.
+The `PreventRequestForgery` middleware, included in the `web` [middleware group](middleware.md#middleware-groups), combines two defenses. The first is the browser's own report of where a request came from, and the second is a token stored in the user's session.
 
 <a name="the-browsers-word"></a>
-### The Browser's Word
+### The browser's word
 
-Modern browsers tell your application where a request came from in the `Sec-Fetch-Site` header. When it says `same-origin`, meaning one of your own pages sent it, the request is allowed right away. That covers nearly every request, with nothing for you to do.
+Modern browsers tell your application where a request came from in the `Sec-Fetch-Site` header. When the header says `same-origin`, meaning one of your own pages sent the request, the middleware allows the request right away. That covers nearly every request, and you don't need to do anything for it.
 
 <a name="csrf-tokens"></a>
-### CSRF Tokens
+### CSRF tokens
 
-When `Sec-Fetch-Site` is missing or doesn't vouch for the request, the request must carry the CSRF token from the user's [session](session.md). A malicious website can't read your user's session, so it can't forge this token. A request without a valid token is rejected with a `419` response.
+When `Sec-Fetch-Site` is missing or says anything else, the request must carry the CSRF token from the user's [session](session.md). A malicious website can't read your user's session, so it can't forge this token. The middleware rejects a request without a valid token with a `419` response.
 
 <a name="sending-the-token"></a>
-## Sending the Token
+## Sending the token
 
 <a name="forms"></a>
 ### Forms
@@ -50,21 +50,21 @@ An HTML form sends the token in a hidden `_token` field. In a [view](templates.m
 </form>
 ```
 
-`csrf_token()` returns just the token. In Rust, use `laravel::session::csrf_token()` and `laravel::session::csrf_field()`. Since they read the session, they only work in `web` routes.
+`csrf_token()` returns the token alone. In Rust, use `laravel::session::csrf_token()` and `laravel::session::csrf_field()`. They read the session, so they work only in `web` routes.
 
 <a name="javascript-and-inertia"></a>
 ### JavaScript and Inertia
 
-You usually don't need to do anything for JavaScript requests. Laravel Omega includes the token in an `XSRF-TOKEN` cookie on each response, and popular HTTP clients, including Axios and the [Inertia](inertia.md) client, automatically send it back in an `X-XSRF-TOKEN` header.
+You usually don't need to do anything for JavaScript requests. Laravel Omega includes the token in an `XSRF-TOKEN` cookie on each response, and HTTP clients such as Axios and the [Inertia](inertia.md) client send it back in an `X-XSRF-TOKEN` header automatically.
 
-You may also send the token yourself in an `X-CSRF-TOKEN` header. If a request carries more than one, the `_token` field wins, then `X-CSRF-TOKEN`, then `X-XSRF-TOKEN`. The `_token` field is only looked for in form and JSON bodies; any other body, such as a file your route streams, is left for the route to read, so send the token in a header. Read the token each time you send a request, rather than once when the page loads, since logging in regenerates it.
+You may also send the token yourself in an `X-CSRF-TOKEN` header. If a request carries more than one token, the `_token` field wins, then `X-CSRF-TOKEN`, then `X-XSRF-TOKEN`. The middleware looks for the `_token` field only in form and JSON bodies. It leaves any other body, such as a file your route streams, for the route to read, so send the token in a header for those requests. Read the token each time you send a request, rather than once when the page loads, because logging in regenerates it.
 
 <a name="excluding-uris-from-protection"></a>
-## Excluding URIs From Protection
+## Excluding URIs from protection
 
-Sometimes you may wish to exclude a set of URIs from CSRF protection. Webhooks are the classic example: services like Stripe can't know your user's CSRF token, so verify them with the provider's signature instead.
+Sometimes you need to exclude a set of URIs from CSRF protection. Webhooks are the common case. Services like Stripe can't know your user's CSRF token, so verify their requests with the provider's signature instead.
 
-To exclude URIs, replace the middleware with one that excepts them, where `*` is a wildcard:
+To exclude URIs, replace the middleware with one that lists them in `except`, where `*` is a wildcard:
 
 ```rust
 use laravel::http::middleware::PreventRequestForgery;
@@ -83,15 +83,15 @@ route
 ```
 
 <a name="stricter-protection"></a>
-## Stricter Protection
+## Stricter protection
 
-If your application is only served over HTTPS and only supports modern browsers, you may rely on the browser's word alone, and turn away anything it doesn't vouch for with a `403`:
+If you serve your application only over HTTPS and support only modern browsers, you may rely on `Sec-Fetch-Site` alone and reject every request it doesn't mark as `same-origin` with a `403`:
 
 ```rust
 middleware.replace(PreventRequestForgery::new().origin_only());
 ```
 
-On the other hand, if your application spans several subdomains that post to each other, allow requests from the same site, too:
+If your application spans several subdomains that post to each other, allow requests from the same site too:
 
 ```rust
 middleware.replace(PreventRequestForgery::new().allow_same_site());
