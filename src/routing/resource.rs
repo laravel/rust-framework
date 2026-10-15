@@ -91,23 +91,8 @@ impl Actions for &[Action] {
 type Register = Box<dyn FnOnce(&mut Router, &[Method], &str) -> usize>;
 
 /// A resource's handlers, one for each action it handles. The [`resource!`](crate::routing::resource)
-/// macro builds one from a module's handlers, named after their actions:
-///
-/// ```
-/// use laravel::routing::{Router, resource};
-///
-/// mod photos {
-///     pub async fn index() -> &'static str { "Photos" }
-///     pub async fn show() -> &'static str { "A photo" }
-///     pub async fn store() -> &'static str { "Stored" }
-/// }
-///
-/// fn routes(route: &mut Router) {
-///     route.resource("photos", resource!(photos::{index, show, store}));
-/// }
-/// ```
-///
-/// Or build one yourself, such as for handlers with other names:
+/// macro builds one from a module's handlers named after their actions. Build one yourself for
+/// handlers with other names:
 ///
 /// ```
 /// # use laravel::routing::{Resource, Router};
@@ -126,17 +111,12 @@ macro_rules! actions {
     ($($name:ident => $action:ident: $description:literal),* $(,)?) => {
         $(
             #[doc = $description]
-            pub fn $name<H, T>(mut self, handler: H) -> Self
+            pub fn $name<H, T>(self, handler: H) -> Self
             where
                 H: Handler<T, ()>,
                 T: 'static,
             {
-                self.handlers.retain(|(action, _)| *action != Action::$action);
-                self.handlers.push((
-                    Action::$action,
-                    Box::new(move |router: &mut Router, methods: &[Method], uri: &str| router.on_index(methods, uri, handler)),
-                ));
-                self
+                self.action(Action::$action, handler)
             }
         )*
     };
@@ -146,6 +126,19 @@ impl Resource {
     /// A resource with no actions yet.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn action<H, T>(mut self, action: Action, handler: H) -> Self
+    where
+        H: Handler<T, ()>,
+        T: 'static,
+    {
+        self.handlers.retain(|(existing, _)| *existing != action);
+        self.handlers.push((
+            action,
+            Box::new(move |router: &mut Router, methods: &[Method], uri: &str| router.on_index(methods, uri, handler)),
+        ));
+        self
     }
 
     actions! {
@@ -164,6 +157,38 @@ impl fmt::Debug for Resource {
         f.debug_list()
             .entries(self.handlers.iter().map(|(action, _)| action))
             .finish()
+    }
+}
+
+#[doc(hidden)]
+pub struct __Missing;
+
+#[doc(hidden)]
+pub struct __Probe<T>(pub T);
+
+#[doc(hidden)]
+pub trait __SkipAction {
+    fn __action(&self, resource: Resource, action: Action) -> Resource;
+}
+
+impl __SkipAction for __Probe<__Missing> {
+    fn __action(&self, resource: Resource, _: Action) -> Resource {
+        resource
+    }
+}
+
+#[doc(hidden)]
+pub trait __AddAction<T> {
+    fn __action(&self, resource: Resource, action: Action) -> Resource;
+}
+
+impl<H, T> __AddAction<T> for &__Probe<H>
+where
+    H: Handler<T, ()>,
+    T: 'static,
+{
+    fn __action(&self, resource: Resource, action: Action) -> Resource {
+        resource.action(action, self.0.clone())
     }
 }
 
@@ -190,8 +215,8 @@ pub(super) enum Kind {
 /// # }
 ///
 /// fn routes(route: &mut Router) {
-///     route
-///         .resource("photos.comments", resource!(comments::{index, store, show, destroy}))
+///     resource!(comments)
+///         .name("photos.comments")
 ///         .shallow()
 ///         .middleware_for([Action::Store, Action::Destroy], authenticate)
 ///         .without_middleware_for::<PreventRequestForgery>(Action::Store);
@@ -265,6 +290,33 @@ impl<'a> ResourceRoutes<'a> {
         self
     }
 
+    /// Name the resource, rather than after its module: `.name("photos.comments")` for comments
+    /// on a photo, with URIs such as `/photos/{photo}/comments`.
+    pub fn name(&mut self, name: &str) -> &mut Self {
+        self.name = name.trim_matches('/').to_owned();
+        self.rebuild();
+        self.check();
+        self
+    }
+
+    /// Leave out some of the module's actions: `.except(Action::Destroy)` or
+    /// `.except([Action::Create, Action::Edit])`.
+    pub fn except(&mut self, actions: impl Actions) -> &mut Self {
+        let actions = actions.into_actions();
+        // The resource's routes are the router's last, so removing them moves no other route...
+        for position in (0..self.routes.len()).rev() {
+            let (action, index) = self.routes[position];
+            if actions.contains(&action) {
+                self.router.remove_at(index);
+                self.routes.remove(position);
+                for (_, later) in &mut self.routes[position..] {
+                    *later -= 1;
+                }
+            }
+        }
+        self
+    }
+
     /// For a nested resource, such as `photos.comments`, register the actions on one existing
     /// resource without their parent: `/comments/{comment}` rather than
     /// `/photos/{photo}/comments/{comment}`. Listing, creating and storing keep the parent.
@@ -326,9 +378,7 @@ impl<'a> ResourceRoutes<'a> {
                 None
             };
 
-            if problem.is_some() {
-                self.router.route_at(*index).problem = problem;
-            }
+            self.router.route_at(*index).problem = problem;
         }
     }
 

@@ -77,4 +77,4 @@ Examples also assume your own application's types, such as `User` and `Users`, a
 <a name="whats-next"></a>
 ## What's next
 
-Laravel Omega is young, and some features aren't built yet: resource routes, route model binding, route parameter constraints, rate limiting, a database query builder and ORM, queues, a `schedule:interrupt` command, and maintenance mode. For now, the [database](database.md) gives you named connections and raw SQL through SQLx. [Validation](validation.md) covers the common rules, but the full rule catalog, database rules, and translations aren't built yet.
+Laravel Omega is young, and some features aren't built yet: route model binding, route parameter constraints, rate limiting, a database query builder and ORM, queues, a `schedule:interrupt` command, and maintenance mode. For now, the [database](database.md) gives you named connections and raw SQL through SQLx. [Validation](validation.md) covers the common rules, but the full rule catalog, database rules, and translations aren't built yet.

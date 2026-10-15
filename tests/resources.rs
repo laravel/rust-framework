@@ -4,7 +4,7 @@ use laravel::Application;
 use laravel::config::Env;
 use laravel::foundation::ApplicationBuilder;
 use laravel::http::{HeaderValue, Method, Next, Request, Response, middleware};
-use laravel::routing::{Action, Resource, Router, resource};
+use laravel::routing::{Action, Resource, Router, resource, singleton};
 use laravel::testing::{MakesConsoleRequests, MakesHttpRequests};
 
 mod photos {
@@ -31,7 +31,21 @@ mod photos {
     pub async fn destroy(Params(photo): Params<u64>) -> String {
         format!("photos.destroy {photo}")
     }
+    pub async fn publish() -> &'static str {
+        "photos.publish"
+    }
 }
+
+mod blog_posts {
+    use laravel::routing::Params;
+
+    pub async fn show(Params(post): Params<u64>) -> String {
+        format!("blog_posts.show {post}")
+    }
+}
+
+use photos as albums;
+use photos as drafts;
 
 mod comments {
     use laravel::routing::Params;
@@ -101,10 +115,9 @@ fn configure(routes: impl FnOnce(&mut Router) + 'static) -> ApplicationBuilder {
 #[tokio::test]
 async fn every_action_gets_its_conventional_route() {
     let app = configure(|route| {
-        route.resource(
-            "photos",
-            resource!(photos::{index, create, store, show, edit, update, destroy}),
-        );
+        resource!(photos);
+        resource!(blog_posts);
+        route.post("/publish", photos::publish);
     })
     .create();
 
@@ -120,6 +133,11 @@ async fn every_action_gets_its_conventional_route() {
     ] {
         app.request(method.clone(), uri).await.assert_ok().assert_see(expected);
     }
+    app.post("/photos/7/publish").await.assert_not_found();
+    app.get("/blog-posts/3")
+        .await
+        .assert_ok()
+        .assert_see("blog_posts.show 3");
 
     app.scope(async {
         assert_eq!(
@@ -137,10 +155,16 @@ async fn every_action_gets_its_conventional_route() {
 #[tokio::test]
 async fn a_resource_has_only_the_actions_it_lists() {
     let app = configure(|route| {
-        route.resource("photos", resource!(photos::{index, show}));
+        resource!(photos::{index, show});
+        resource!(albums).except([Action::Show, Action::Edit]);
     })
     .create();
 
+    app.get("/albums").await.assert_ok();
+    app.delete("/albums/7").await.assert_ok();
+    app.get("/albums/7").await.assert_method_not_allowed();
+    app.get("/albums/7/edit").await.assert_not_found();
+    app.get("/albums/create").await.assert_ok().assert_see("photos.create");
     app.get("/photos").await.assert_ok();
     app.get("/photos/7").await.assert_ok();
     app.post("/photos").await.assert_method_not_allowed();
@@ -151,7 +175,7 @@ async fn a_resource_has_only_the_actions_it_lists() {
 #[tokio::test]
 async fn nested_resources_name_their_parents_unless_shallow() {
     let app = configure(|route| {
-        route.resource("photos.comments", resource!(comments::{index, show}));
+        resource!(comments::{index, show}).name("photos.comments");
         route.prefix("/shallow").group(|route| {
             route
                 .resource(
@@ -184,8 +208,8 @@ async fn nested_resources_name_their_parents_unless_shallow() {
 #[tokio::test]
 async fn singletons_have_no_parameter_and_the_actions_they_list() {
     let app = configure(|route| {
-        route.singleton("profile", resource!(profile::{show, edit, update}));
-        route.singleton("photos.thumbnail", resource!(profile::{create, store, show, destroy}));
+        singleton!(profile::{show, edit, update});
+        singleton!(profile::{create, store, show, destroy}).name("photos.thumbnail");
     })
     .create();
 
@@ -212,9 +236,7 @@ async fn singletons_have_no_parameter_and_the_actions_they_list() {
 async fn parameters_can_be_renamed() {
     let app = configure(|route| {
         route.prefix("/admin").group(|route| {
-            route
-                .resource("photos", resource!(photos::{index, show}))
-                .parameters([("photos", "admin_photo")]);
+            resource!(photos::{index, show}).parameters([("photos", "admin_photo")]);
         });
     })
     .create();
@@ -237,18 +259,13 @@ async fn parameters_can_be_renamed() {
 async fn middleware_applies_to_every_action_or_some() {
     let app = configure(|route| {
         route.middleware(tag_group).group(|route| {
-            route
-                .resource("photos", resource!(photos::{index, store, show, destroy}))
+            resource!(photos::{index, store, show, destroy})
                 .middleware_for([Action::Store, Action::Destroy], tag_audited)
                 .without_middleware_for::<tag_group>(Action::Index);
         });
-        route
-            .resource("albums", resource!(photos::{show}))
-            .middleware(tag_audited);
+        resource!(albums::{show}).middleware(tag_audited);
         route.middleware(tag_group).group(|route| {
-            route
-                .resource("drafts", resource!(photos::{index}))
-                .without_middleware::<tag_group>();
+            resource!(drafts::{index}).without_middleware::<tag_group>();
         });
     })
     .create();
@@ -270,8 +287,8 @@ async fn middleware_applies_to_every_action_or_some() {
 #[test]
 fn definitions_that_cant_work_stop_the_application() {
     let error = configure(|route| {
-        route.singleton("profile", resource!(profile::{index, show}));
-        route.resource("photos..comments", resource!(comments::{index}));
+        singleton!(profile);
+        resource!(comments).name("photos..comments");
     })
     .try_create()
     .unwrap_err()

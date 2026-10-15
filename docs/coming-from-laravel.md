@@ -311,6 +311,11 @@ To learn more about HTTP tests, see [Testing](testing.md).
 | `Process::run(...)->throw()` | `process::run(...).await?.ensure_successful()?` |
 | `Route::get('/', ...)` | `route.get("/", ...)`, in a route file |
 | `Route::view('/about', 'about')`, `Route::inertia('/about', 'About')` | [`route.view("/about", "about")`](routing.md#view-and-inertia-routes), `route.inertia("/about", "About")`, without data or props of their own |
+| `Route::resource('photos', PhotoController::class)` | [`resource!(photos)`](routing.md#resource-routes), for a module of handlers named after the actions |
+| `->only([...])`, `->except([...])`, `Route::apiResource(..)` | `resource!(photos::{index, show})`, `.except(Action::Destroy)`, or a module without `create` and `edit` |
+| `Route::singleton('profile', ...)`, `->creatable()` | `singleton!(profile)`, creatable when the module has `create` and `store` |
+| `Route::resource('photos.comments', ..)`, `->shallow()`, `->parameters([...])` | `resource!(comments).name("photos.comments")`, `.shallow()`, `.parameters([("users", "admin_user")])` |
+| `->middlewareFor('show', 'auth')`, `->withoutMiddlewareFor('index', 'auth')` | `.middleware_for(Action::Show, authenticate)`, `.without_middleware_for::<authenticate>(Action::Index)` |
 | `->name('users.show')` | Not needed, since handlers identify routes |
 | `route('users.show', $user)` | `laravel::url::route(users::show, user.id)?`, or `{{ route("users::show", user) }}` in a template |
 | `url('/about')` | `laravel::url::to("/about")` |
@@ -802,4 +807,4 @@ The [scheduler](scheduling.md) keeps the one-minute `schedule:run` cron entry, r
 <a name="what-isnt-here-yet"></a>
 ## What isn't here yet
 
-Laravel Omega is young, and some things you'll reach for aren't built yet. They include Eloquent and a query builder, resource routes, route model binding, route parameter constraints, rate limiting, the rest of the validation rule catalog, queues, shared scheduler controls such as `schedule:interrupt`, maintenance mode, and authentication. In the meantime, [database support](database.md) gives you named SQLx connections for raw SQL, opened on first use. For the rest, you can use Rust crates and integrate them through services and middleware. The [documentation index](README.md#whats-next) keeps the full list.
+Laravel Omega is young, and some things you'll reach for aren't built yet. They include Eloquent and a query builder, route model binding, route parameter constraints, rate limiting, the rest of the validation rule catalog, queues, shared scheduler controls such as `schedule:interrupt`, maintenance mode, and authentication. In the meantime, [database support](database.md) gives you named SQLx connections for raw SQL, opened on first use. For the rest, you can use Rust crates and integrate them through services and middleware. The [documentation index](README.md#whats-next) keeps the full list.

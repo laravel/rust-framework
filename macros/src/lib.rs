@@ -93,11 +93,18 @@ pub fn listener(args: TokenStream, input: TokenStream) -> TokenStream {
         .into()
 }
 
-/// A resource's handlers, from a module's handlers named after their actions:
-/// `resource!(photos::{index, show, store})`.
+/// Register a module's handlers as a resource on the caller's `route`: `resource!(photos)`.
 #[proc_macro]
 pub fn resource(input: TokenStream) -> TokenStream {
-    resource::expand(parse_macro_input!(input as syn::UseTree))
+    resource::expand(resource::Kind::Resource, parse_macro_input!(input as syn::UseTree))
+        .unwrap_or_else(|error| error.to_compile_error())
+        .into()
+}
+
+/// Register a module's handlers as a singleton resource on the caller's `route`: `singleton!(profile)`.
+#[proc_macro]
+pub fn singleton_resource(input: TokenStream) -> TokenStream {
+    resource::expand(resource::Kind::Singleton, parse_macro_input!(input as syn::UseTree))
         .unwrap_or_else(|error| error.to_compile_error())
         .into()
 }

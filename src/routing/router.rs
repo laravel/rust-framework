@@ -140,24 +140,19 @@ impl Router {
 
     /// Register a [resource](Resource)'s routes, from its name, such as `photos`, or
     /// `photos.comments` for comments on a photo. Each action the resource handles gets its
-    /// conventional route:
+    /// conventional route. The [`resource!`](crate::routing::resource) macro calls this with a
+    /// module's handlers:
     ///
     /// ```
-    /// use laravel::routing::{Router, resource};
+    /// use laravel::routing::{Resource, Router};
     /// # mod photos {
-    /// #     pub async fn index() {}
-    /// #     pub async fn create() {}
-    /// #     pub async fn store() {}
-    /// #     pub async fn show() {}
-    /// #     pub async fn edit() {}
-    /// #     pub async fn update() {}
-    /// #     pub async fn destroy() {}
+    /// #     pub async fn list() {}
+    /// #     pub async fn view() {}
     /// # }
     ///
     /// fn routes(route: &mut Router) {
-    ///     // GET /photos, GET /photos/create, POST /photos, GET /photos/{photo},
-    ///     // GET /photos/{photo}/edit, PUT and PATCH /photos/{photo}, DELETE /photos/{photo}
-    ///     route.resource("photos", resource!(photos::{index, create, store, show, edit, update, destroy}));
+    ///     // GET /photos and GET /photos/{photo}...
+    ///     route.resource("photos", Resource::new().index(photos::list).show(photos::view));
     /// }
     /// ```
     ///
@@ -170,16 +165,15 @@ impl Router {
     /// user's `profile`, so its URIs don't name it. It can't have an `index` action.
     ///
     /// ```
-    /// use laravel::routing::{Router, resource};
+    /// use laravel::routing::{Resource, Router};
     /// # mod profile {
-    /// #     pub async fn show() {}
-    /// #     pub async fn edit() {}
-    /// #     pub async fn update() {}
+    /// #     pub async fn view() {}
+    /// #     pub async fn save() {}
     /// # }
     ///
     /// fn routes(route: &mut Router) {
-    ///     // GET /profile, GET /profile/edit, PUT and PATCH /profile
-    ///     route.singleton("profile", resource!(profile::{show, edit, update}));
+    ///     // GET /profile, and PUT and PATCH /profile...
+    ///     route.singleton("profile", Resource::new().show(profile::view).update(profile::save));
     /// }
     /// ```
     pub fn singleton(&mut self, name: &str, resource: Resource) -> ResourceRoutes<'_> {
@@ -199,6 +193,11 @@ impl Router {
     /// A route this router registered, by its position.
     pub(super) fn route_at(&mut self, index: usize) -> &mut Route {
         &mut self.routes[index]
+    }
+
+    /// Remove a route this router registered, by its position.
+    pub(super) fn remove_at(&mut self, index: usize) {
+        self.routes.remove(index);
     }
 
     /// The group's prefix, which the routes it registers start with.
