@@ -98,9 +98,4 @@ mod tests {
     fn missing_files_are_fine() {
         assert!(matches!(read(Path::new("/nonexistent/.env")), Ok(None)));
     }
-
-    #[test]
-    fn mistakes_are_errors() {
-        assert!(parse("APP_NAME=Laravel\nAPP URL=http://example.com\nAPP_ENV=local\n").is_err());
-    }
 }

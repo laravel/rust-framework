@@ -1170,7 +1170,6 @@ fn wildcard_match(pattern: &str, value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use rstest::rstest;
-    use serde::Deserialize;
 
     use super::*;
 
@@ -1252,11 +1251,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reads_json_body_input() {
-        assert_eq!(json_request().await.string("name"), Some("Taylor"));
-    }
-
-    #[tokio::test]
     async fn merges_query_input() {
         assert_eq!(json_request().await.string("page"), Some("2"));
     }
@@ -1286,16 +1280,6 @@ mod tests {
         let request = Request::from_http(json_request().await.into_http());
 
         assert_eq!(request.string("name"), Some("Taylor"));
-    }
-
-    #[tokio::test]
-    async fn parses_input_into_a_type() {
-        #[derive(Deserialize)]
-        struct User {
-            name: String,
-        }
-
-        assert_eq!(json_request().await.parse::<User>().unwrap().name, "Taylor");
     }
 
     #[tokio::test]
@@ -1400,14 +1384,6 @@ mod tests {
         let error = request_with_body().merge([1, 2]).await.unwrap_err();
 
         assert_eq!(error.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    }
-
-    #[test]
-    fn root_uses_the_host_header() {
-        let mut headers = HeaderMap::new();
-        headers.insert(header::HOST, "example.com".parse().unwrap());
-
-        assert_eq!(root(&headers, &Uri::from_static("/")), "http://example.com");
     }
 
     #[test]

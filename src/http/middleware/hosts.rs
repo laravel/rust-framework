@@ -134,6 +134,7 @@ mod tests {
     #[case::deep_subdomain("*.example.com", "a.b.example.com", true)]
     #[case::not_the_parent("*.example.com", "example.com", false)]
     #[case::not_a_lookalike("*.example.com", "evilexample.com", false)]
+    #[case::bare_dot("*.example.com", ".example.com", false)]
     fn hosts_match_patterns(#[case] pattern: &str, #[case] host: &str, #[case] expected: bool) {
         assert_eq!(matches(pattern, host), expected);
     }
@@ -155,16 +156,6 @@ mod tests {
         assert!(!trust.trusts("example.com", "https://app.test"));
         assert!(!trust.trusts("app.test", "https://app.test"));
         assert!(TrustHosts::only(["*"]).trusts("anything.test", "https://app.test"));
-    }
-
-    #[rstest]
-    #[case::subdomain("api.example.com", true)]
-    #[case::nested("a.b.example.com", true)]
-    #[case::bare_dot(".example.com", false)]
-    #[case::suffix_only("evilexample.com", false)]
-    #[case::itself("example.com", false)]
-    fn wildcards_match_subdomains_only(#[case] host: &str, #[case] trusted: bool) {
-        assert_eq!(matches("*.example.com", host), trusted);
     }
 
     #[test]

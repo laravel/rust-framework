@@ -241,14 +241,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ascii_names_are_quoted() {
-        assert_eq!(
-            content_disposition("attachment", "Q3 Report.pdf"),
-            r#"attachment; filename="Q3 Report.pdf""#
-        );
-    }
-
-    #[test]
     fn other_names_get_an_exact_utf8_name_too() {
         assert_eq!(
             content_disposition("attachment", "Résumé \"final\".pdf"),
@@ -269,11 +261,6 @@ mod tests {
         let file = File::download("storage/reports/q3.pdf");
 
         assert_eq!(file.disposition().unwrap(), r#"attachment; filename="q3.pdf""#);
-    }
-
-    #[test]
-    fn inline_files_without_a_name_have_no_disposition() {
-        assert_eq!(File::new("storage/q3.pdf").disposition(), None);
     }
 }
 

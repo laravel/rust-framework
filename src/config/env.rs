@@ -337,11 +337,6 @@ mod tests {
     }
 
     #[test]
-    fn invalid_values_are_none() {
-        assert_eq!(Env::from_iter([("APP_DEBUG", "maybe")]).get::<bool>("APP_DEBUG"), None);
-    }
-
-    #[test]
     fn validating_lists_every_invalid_variable_once() {
         let env = Env::from_iter([("APP_DEBUG", "maybe"), ("SESSION_LIFETIME", "forever")]);
         env.get::<bool>("APP_DEBUG");

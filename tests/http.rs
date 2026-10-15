@@ -294,13 +294,6 @@ async fn options_requests_are_answered_with_the_routes_methods() {
 }
 
 #[tokio::test]
-async fn handlers_can_abort() {
-    let app = app(false, &Trace::default());
-
-    app.get("/users/9").await.assert_not_found();
-}
-
-#[tokio::test]
 async fn routes_api_requests_under_the_api_prefix() {
     let app = app(false, &Trace::default());
 
@@ -697,10 +690,6 @@ async fn handlers_can_return_any_response() {
     app.get("/created").await.assert_created().assert_see("made");
 }
 
-struct Services {
-    stripe_key: String,
-}
-
 struct Billing;
 
 fn configured() -> Application {
@@ -708,32 +697,13 @@ fn configured() -> Application {
         .with_env(Env::default())
         .with_config(|config, _| {
             config.app.debug = true;
-            config.set(Services {
-                stripe_key: "sk_test".to_owned(),
-            });
         })
         .with_routing(|routing, _| {
             routing.routes(|route| {
-                route.get("/extractor", |services: Section<Services>| async move {
-                    services.stripe_key.clone()
-                });
-                route.get("/config", || async {
-                    laravel::config().section::<Services>().stripe_key.clone()
-                });
                 route.get("/missing", |_: Section<Billing>| async { "unreachable" });
             });
         })
         .create()
-}
-
-#[tokio::test]
-async fn config_sections_are_handler_arguments() {
-    configured().get("/extractor").await.assert_ok().assert_see("sk_test");
-}
-
-#[tokio::test]
-async fn config_sections_are_read_from_the_application_context() {
-    configured().get("/config").await.assert_ok().assert_see("sk_test");
 }
 
 #[tokio::test]

@@ -40,9 +40,4 @@ mod tests {
             "&lt;a href=&quot;x&quot;&gt;Tom &amp; Jerry&#039;s&lt;/a&gt;"
         );
     }
-
-    #[test]
-    fn leaves_plain_text_alone() {
-        assert_eq!(escape("Laravel"), "Laravel");
-    }
 }

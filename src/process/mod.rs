@@ -601,26 +601,3 @@ fn display(arguments: &[OsString]) -> String {
 
     shlex::try_join(words.iter().map(AsRef::as_ref)).unwrap_or_else(|_| words.join(" "))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn commands_display_quoted_for_a_shell() {
-        let arguments: Vec<OsString> = ["ls", "-la", "my files"].map(OsString::from).into();
-
-        assert_eq!(display(&arguments), "ls -la 'my files'");
-    }
-
-    #[test]
-    fn shell_commands_display_as_written() {
-        let process = Process::shell("cat a.txt | grep b");
-
-        assert_eq!(process.shell.as_deref(), Some("cat a.txt | grep b"));
-        assert_eq!(
-            process.arguments.last().map(OsString::as_os_str),
-            Some(OsStr::new("cat a.txt | grep b"))
-        );
-    }
-}

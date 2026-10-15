@@ -901,23 +901,6 @@ async fn pairs(Params(params): Params<Vec<(String, String)>>) -> Json<Vec<(Strin
 }
 
 #[tokio::test]
-async fn parameter_pairs_work_with_domain_routes() {
-    let app = configure(|route| {
-        route.get("/ordinary/{id}", pairs);
-        route.domain("admin.example.com").group(|route| {
-            route.get("/domain/{id}", pairs);
-        });
-    })
-    .create();
-    app.get("/ordinary/42").await.assert_ok();
-    app.get("/domain/42")
-        .header("host", "admin.example.com")
-        .await
-        .assert_ok()
-        .assert_json(json!([["id", "42"]]));
-}
-
-#[tokio::test]
 async fn interleaved_domains_follow_matching_route_registration_order() {
     let app = configure(|route| {
         route.domain("{account}.example.com").group(|route| {

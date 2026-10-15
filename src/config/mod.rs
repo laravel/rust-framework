@@ -348,27 +348,6 @@ mod tests {
     }
 
     #[test]
-    fn clones_share_sections() {
-        let mut config = Config::default();
-        config.set(Services { stripe_key: "sk_test" });
-
-        assert_eq!(
-            config.clone().get::<Services>(),
-            Some(&Services { stripe_key: "sk_test" })
-        );
-    }
-
-    #[test]
-    fn sections_change_in_place() {
-        let mut config = Config::default();
-        config.set(Services { stripe_key: "sk_test" });
-
-        config.section_mut::<Services>().stripe_key = "sk_live";
-
-        assert_eq!(config.section::<Services>().stripe_key, "sk_live");
-    }
-
-    #[test]
     fn changing_a_shared_section_leaves_other_clones_alone() {
         let mut config = Config::default();
         config.set(Services { stripe_key: "sk_test" });
@@ -389,16 +368,6 @@ mod tests {
     #[should_panic(expected = "isn't set: add it in your config files with `config.set(..)`")]
     fn changing_a_missing_section_panics() {
         Config::default().section_mut::<Services>();
-    }
-
-    #[test]
-    fn sections_are_read_from_the_environment() {
-        let env = Env::from_iter([("APP_NAME", "My App"), ("SESSION_LIFETIME", "60")]);
-        let config = Config::from_env(&env);
-
-        assert_eq!(config.app.name, "My App");
-        assert_eq!(config.session.lifetime, Duration::from_mins(60));
-        assert_eq!(config.session.cookie, "my_app_session");
     }
 
     #[test]

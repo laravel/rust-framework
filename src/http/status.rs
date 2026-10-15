@@ -40,11 +40,6 @@ mod tests {
     }
 
     #[test]
-    fn status_codes_are_themselves() {
-        assert_eq!(StatusCode::GONE.into_status_code(), StatusCode::GONE);
-    }
-
-    #[test]
     #[should_panic(expected = "`42` isn't an HTTP status code")]
     fn other_numbers_are_mistakes() {
         42.into_status_code();

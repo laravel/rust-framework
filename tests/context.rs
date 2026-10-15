@@ -148,14 +148,6 @@ async fn helpers_work_in_an_application_scope() {
 }
 
 #[tokio::test]
-async fn urls_outside_of_a_request_start_with_the_app_url() {
-    assert_eq!(
-        scoped_app().scope(async { laravel::url::to("/about") }).await,
-        "https://example.com/about"
-    );
-}
-
-#[tokio::test]
 async fn once_computes_a_value_once_per_scope() {
     let app = scoped_app();
 

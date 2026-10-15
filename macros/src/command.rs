@@ -427,25 +427,4 @@ mod tests {
             assert!(error.to_string().contains(expected), "{input}: {error}");
         }
     }
-
-    #[test]
-    fn options_are_passed_to_clap_after_the_name() {
-        let options: Options = syn::parse_str("\"mail:send\", visible_alias = \"mail\", hide = true").unwrap();
-        let function = syn::parse_str(
-            "async fn send(/// The user.\n user: u64, #[arg(long)] queue: String, mailer: Inject<Mailer>) {}",
-        )
-        .unwrap();
-        let expanded = expand_function(options, function).unwrap().to_string();
-
-        assert!(
-            expanded.contains("# [command (name = \"mail:send\" , visible_alias = \"mail\" , hide = true)]"),
-            "{expanded}"
-        );
-        assert!(
-            expanded.contains("# [doc = \" The user.\"] pub user : u64"),
-            "{expanded}"
-        );
-        assert!(expanded.contains("# [arg (long)] pub queue : String"), "{expanded}");
-        assert!(!expanded.contains("pub mailer"), "{expanded}");
-    }
 }

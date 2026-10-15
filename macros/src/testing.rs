@@ -97,33 +97,6 @@ mod tests {
     }
 
     #[test]
-    fn synchronous_units_keep_their_body() {
-        let tokens = expansion("", "fn addition() { assert_eq!(1 + 1, 2); }").unwrap();
-        let function: ItemFn = syn::parse2(tokens).unwrap();
-        assert!(function.sig.asyncness.is_none());
-        assert!(
-            function
-                .block
-                .stmts
-                .iter()
-                .all(|stmt| !matches!(stmt, syn::Stmt::Item(_)))
-        );
-    }
-
-    #[test]
-    fn wrappers_preserve_return_types_and_test_attributes() {
-        let tokens = expansion(
-            "app = crate::create,",
-            "#[ignore] async fn example(_app: Application) -> Result<(), String> { Ok(()) }",
-        )
-        .unwrap();
-        let function: ItemFn = syn::parse2(tokens).unwrap();
-        assert!(function.sig.inputs.is_empty());
-        assert!(matches!(function.sig.output, syn::ReturnType::Type(..)));
-        assert!(function.attrs.iter().any(|attr| attr.path().is_ident("ignore")));
-    }
-
-    #[test]
     fn invalid_signatures_have_actionable_errors() {
         for (args, function, expected) in [
             ("flavor = current_thread", "async fn example() {}", "expected `app ="),

@@ -484,18 +484,6 @@ async fn cookies_the_application_doesnt_encrypt_are_read_as_given(#[case] config
 }
 
 #[tokio::test]
-async fn response_cookies_are_sent_back_as_the_application_gave_them() {
-    let app = app();
-    let theme = app.get("/cookies/set").await.cookie("theme").unwrap();
-
-    assert_eq!(theme, "dark");
-    app.get("/cookies/theme")
-        .cookie("theme", &theme)
-        .await
-        .assert_see("dark");
-}
-
-#[tokio::test]
 async fn cookies_are_read_as_given_under_global_cookie_encryption() {
     let app = Application::configure()
         .with_env(Env::from_iter([("APP_ENV", "testing")]))

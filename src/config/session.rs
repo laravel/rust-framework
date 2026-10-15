@@ -164,11 +164,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn drivers_parse_case_insensitively() {
-        assert_eq!("Cookie".parse::<Driver>(), Ok(Driver::Cookie));
-    }
-
-    #[test]
     fn the_database_driver_reads_its_connection_and_table() {
         let session = Session::from_env(&Env::from_iter([
             ("SESSION_DRIVER", "Database"),

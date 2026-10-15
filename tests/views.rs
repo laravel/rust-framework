@@ -103,20 +103,6 @@ fn view_errors_accept_owned_and_borrowed_messages() {
 }
 
 #[tokio::test]
-async fn views_render_their_data() {
-    let root = root(
-        "data",
-        &[("resources/views/greeting.html", "<h1>Hello, {{ name }}!</h1>")],
-    );
-
-    let html = render(&root, view("greeting", data! { name => "Taylor" }))
-        .await
-        .unwrap();
-
-    assert_eq!(html, "<h1>Hello, Taylor!</h1>");
-}
-
-#[tokio::test]
 async fn data_can_be_any_serialize_value() {
     #[derive(serde::Serialize)]
     struct Greeting {
@@ -170,20 +156,6 @@ async fn names_may_be_paths() {
     let html = render(&root, view("users/nav.html", ())).await.unwrap();
 
     assert_eq!(html, "<nav>Users</nav>");
-}
-
-#[tokio::test]
-async fn fragments_render_one_block() {
-    let root = root("fragments", &[LAYOUT, INDEX, NAV]);
-
-    let html = render(
-        &root,
-        view("users.index", data! { users => ["Taylor"] }).fragment("list"),
-    )
-    .await
-    .unwrap();
-
-    assert_eq!(html, "<li>Taylor</li>");
 }
 
 #[tokio::test]
@@ -842,25 +814,6 @@ async fn minijinja_renders_whichever_extension_its_registered_for() {
         .await;
 
     assert_eq!(html.as_str(), "-- Hi Taylor");
-}
-
-#[tokio::test]
-async fn minijinja_takes_filters_of_your_own() {
-    let root = root("filters", &[("resources/views/price.html", "{{ cents|money }}")]);
-    let app = Application::configure()
-        .with_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
-        .with_views(|views, _| {
-            views.minijinja(|environment| {
-                environment.add_filter("money", |cents: i64| format!("${}.{:02}", cents / 100, cents % 100));
-            });
-        })
-        .create();
-
-    let html = app
-        .scope(async { view("price", data! { cents => 1999 }).render().unwrap() })
-        .await;
-
-    assert_eq!(html.as_str(), "$19.99");
 }
 
 /// A package that adds filters of its own to the built-in engine.

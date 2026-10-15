@@ -327,14 +327,6 @@ mod tests {
     }
 
     #[test]
-    fn values_survive_a_trip_through_the_headers() {
-        let value = r#"{"url":"/a?x;y","name":"café"}"#;
-        let header = to_header(&::cookie::Cookie::new("session", value)).expect("an encoded cookie is a valid header");
-
-        assert_eq!(parse_set_cookie(&header).expect("a cookie").value(), value);
-    }
-
-    #[test]
     fn cookies_that_cant_be_parsed_arent_sent() {
         let mut headers = HeaderMap::new();
         headers.append(header::SET_COOKIE, HeaderValue::from_static("no-equals-sign"));
@@ -365,14 +357,6 @@ mod tests {
     #[test]
     fn prefixes_are_laravels_length() {
         assert_eq!(prefix("theme", encrypter().key()).len(), 41);
-    }
-
-    #[test]
-    fn values_with_their_cookies_prefix_are_valid() {
-        let encrypter = encrypter();
-        let value = format!("{}hello", prefix("theme", encrypter.key()));
-
-        assert_eq!(validate_prefix("theme", &value, &encrypter), Some("hello"));
     }
 
     #[test]

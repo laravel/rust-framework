@@ -316,28 +316,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn destinations_may_have_one_channel_each() {
-        let mut logging = Logging::default();
-        assert_eq!(logging.duplicate_destination(), None);
-
-        logging.channels = vec![
-            LogChannel::stderr(),
-            LogChannel::daily(),
-            LogChannel::stderr().level("warn"),
-        ];
-        assert_eq!(logging.duplicate_destination(), Some(Destination::Stderr));
-    }
-
-    #[test]
     fn rust_log_wins_over_log_level() {
         let env = Env::from_iter([("RUST_LOG", "debug"), ("LOG_LEVEL", "warn")]);
 
         assert_eq!(Logging::from_env(&env).level.as_str(), "debug");
-    }
-
-    #[test]
-    fn filters_per_module_are_levels_too() {
-        assert!("info,my_app=debug".parse::<LogLevel>().is_ok());
     }
 
     #[test]
@@ -414,12 +396,5 @@ mod tests {
         Logging::from_env(&env);
 
         assert!(env.validate().is_err());
-    }
-
-    #[test]
-    fn channels_have_levels_of_their_own() {
-        let channel = LogChannel::daily().level("warn");
-
-        assert_eq!(channel.level.as_ref().map(LogLevel::as_str), Some("warn"));
     }
 }

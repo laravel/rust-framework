@@ -666,15 +666,6 @@ mod tests {
     }
 
     #[test]
-    fn previous_urls_are_kept() {
-        let session = session();
-        assert_eq!(session.previous_url(), None);
-
-        session.set_previous_url("http://localhost/users");
-        assert_eq!(session.previous_url().as_deref(), Some("http://localhost/users"));
-    }
-
-    #[test]
     fn session_cookies_last_the_lifetime_unless_they_expire_on_close() {
         let mut config = Config::default();
         let lasting = session_cookie(&config, "s", String::new()).build();

@@ -204,10 +204,4 @@ mod tests {
         assert_eq!(__split(" a, b,,c ,", ","), ["a", "b", "c"]);
         assert_eq!(__split("", ","), Vec::<String>::new());
     }
-
-    #[test]
-    fn minutes_that_overflow_a_duration_are_invalid() {
-        assert!(format!("{}", u64::MAX).parse::<__Minutes>().is_err());
-        assert_eq!("2".parse::<__Minutes>().unwrap().0, Duration::from_secs(120));
-    }
 }

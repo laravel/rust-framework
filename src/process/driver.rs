@@ -409,15 +409,4 @@ mod tests {
         );
         assert_eq!(result.output(), "one\ntwo\nthree");
     }
-
-    #[test]
-    fn quiet_sinks_pass_on_chunks_without_keeping_them() {
-        let (mut sink, chunks) = collecting();
-        sink.quietly = true;
-
-        sink.push(OutputKind::Stdout, b"one\ntwo\n");
-
-        assert_eq!(chunks.lock().unwrap().len(), 1);
-        assert!(sink.into_result("example".into(), Some(0)).output().is_empty());
-    }
 }

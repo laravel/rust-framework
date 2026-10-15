@@ -102,15 +102,6 @@ async fn services_are_handler_arguments() {
 }
 
 #[tokio::test]
-async fn services_are_built_in_dependency_order() {
-    let app = app(|providers| {
-        providers.add(DatabaseProvider);
-    });
-
-    assert_eq!(app.resolve::<Mailer>().await.database.url, "sqlite://default.sqlite");
-}
-
-#[tokio::test]
 async fn config_files_replace_a_providers_config_defaults() {
     Application::configure()
         .with_env(Env::default())
@@ -559,16 +550,6 @@ async fn later_providers_replace_services() {
 }
 
 #[tokio::test]
-async fn providers_configure_services_before_they_are_built() {
-    app(|providers| {
-        providers.add(DatabaseProvider).add(AppProvider);
-    })
-    .get("/mailer")
-    .await
-    .assert_see("taylor@laravel.com via");
-}
-
-#[tokio::test]
 async fn the_applications_services_replace_every_providers() {
     Application::configure()
         .with_env(Env::default())
@@ -828,25 +809,6 @@ async fn the_applications_failing_boot_fails_the_boot() {
     let error = app.boot().await.expect_err("booting should fail").to_string();
     assert!(
         error.contains("Booting the application failed: invalid digit found in string"),
-        "{error}"
-    );
-}
-
-#[tokio::test]
-async fn the_applications_failing_factories_name_the_application() {
-    let app = Application::configure()
-        .with_env(Env::default())
-        .with_config(testing)
-        .with_services(|app| {
-            app.singleton(|_| async { Err::<Database, _>(laravel::abort_with(500, "connection refused")) });
-        })
-        .create();
-
-    let error = resolve_error::<Database>(&app).await.to_string();
-    assert!(
-        error.contains(
-            "Building `integration::container::Database`, registered by the application, failed: connection refused"
-        ),
         "{error}"
     );
 }

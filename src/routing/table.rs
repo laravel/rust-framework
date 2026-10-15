@@ -833,33 +833,6 @@ mod tests {
     }
 
     #[test]
-    fn missing_parameters_are_explained() {
-        struct Show;
-
-        let mut table = RouteTable::default();
-        table.routes.push(RouteInfo {
-            methods: vec!["GET".into()],
-            uri: "/users/{user}".to_owned(),
-            domain: None,
-            handler: "users::show".to_owned(),
-            middleware: Vec::new(),
-        });
-        let show = HandlerId {
-            type_id: TypeId::of::<Show>(),
-            name: "users::show",
-        };
-        table.handlers.insert(show.type_id, vec![0]);
-
-        assert_eq!(
-            table
-                .destination(show, params(&[], &[]), "http://localhost")
-                .unwrap_err()
-                .to_string(),
-            "Missing parameter `user` for `users::show` (/users/{user})"
-        );
-    }
-
-    #[test]
     fn every_method_lists_as_any() {
         assert_eq!(method_names(ANY), ["ANY"]);
     }

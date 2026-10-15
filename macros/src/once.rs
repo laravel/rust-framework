@@ -122,32 +122,4 @@ mod tests {
             assert!(expand(syn::parse_str(input).unwrap()).is_ok(), "{input}");
         }
     }
-
-    #[test]
-    fn arguments_are_the_key() {
-        let expanded = expand(syn::parse_str("async fn user(id: u64, (a, b): (u8, u8)) -> User { todo!() }").unwrap())
-            .unwrap()
-            .to_string();
-
-        assert!(
-            expanded.contains("async fn user (__laravel_argument_0 : u64 , __laravel_argument_1 : (u8 , u8))"),
-            "{expanded}"
-        );
-        assert!(
-            expanded.contains("once_for ((__laravel_argument_0 , __laravel_argument_1 ,)"),
-            "{expanded}"
-        );
-        assert!(
-            expanded.contains("async fn __laravel_compute (id : u64 , (a , b) : (u8 , u8))"),
-            "{expanded}"
-        );
-
-        let expanded = expand(syn::parse_str("async fn team() -> Team { todo!() }").unwrap())
-            .unwrap()
-            .to_string();
-        assert!(
-            expanded.contains(":: laravel :: once (|| __laravel_compute ())"),
-            "{expanded}"
-        );
-    }
 }

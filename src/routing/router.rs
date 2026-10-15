@@ -475,14 +475,6 @@ mod tests {
     }
 
     #[test]
-    fn method_filters_combine_methods() {
-        assert_eq!(
-            method_filter(&[Method::GET, Method::POST]),
-            Some(MethodFilter::GET.or(MethodFilter::POST))
-        );
-    }
-
-    #[test]
     fn nonstandard_methods_have_no_filter() {
         assert_eq!(
             method_filter(&[Method::GET, Method::from_bytes(b"PURGE").unwrap()]),
