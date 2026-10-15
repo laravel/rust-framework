@@ -102,13 +102,11 @@ async fn insert_and_dispatch(tx: &mut db::Transaction<'_, Sqlite>, id: i64) -> l
 async fn place_order(records: Inject<Records>) -> laravel::Result<&'static str> {
     create_orders().await?;
     db::connection_for::<Sqlite>()?
-        .transaction(move |tx| {
-            Box::pin(async move {
-                insert_and_dispatch(tx, 1).await?;
-                event::dispatch(OrderAudited { id: 1 }).await?;
-                assert_eq!(records.all(), ["audited 1"]);
-                Ok(())
-            })
+        .transaction(async move |tx| {
+            insert_and_dispatch(tx, 1).await?;
+            event::dispatch(OrderAudited { id: 1 }).await?;
+            assert_eq!(records.all(), ["audited 1"]);
+            Ok(())
         })
         .await?;
     Ok("placed")
@@ -117,11 +115,9 @@ async fn place_order(records: Inject<Records>) -> laravel::Result<&'static str> 
 async fn fail_order() -> laravel::Result<&'static str> {
     create_orders().await?;
     db::connection_for::<Sqlite>()?
-        .transaction(|tx| {
-            Box::pin(async move {
-                insert_and_dispatch(tx, 2).await?;
-                Err(laravel::Error::msg(409, "Order rejected"))
-            })
+        .transaction(async |tx| {
+            insert_and_dispatch(tx, 2).await?;
+            Err(laravel::Error::msg(409, "Order rejected"))
         })
         .await
 }
@@ -178,14 +174,12 @@ async fn events_held_by_another_connections_transaction_dispatch_when_it_commits
     let result: laravel::Result<()> = app
         .scope(async {
             db::connection_for::<Sqlite>()?
-                .transaction(|_| {
-                    Box::pin(async move {
-                        db::named_for::<Sqlite>("reporting")?
-                            .transaction(|_| Box::pin(event::dispatch(ReportFiled { id: 1 })))
-                            .await?;
-                        event::dispatch(ReportFiled { id: 2 }).await?;
-                        Err(laravel::Error::msg(409, "Roll back the outer transaction"))
-                    })
+                .transaction(async |_| {
+                    db::named_for::<Sqlite>("reporting")?
+                        .transaction(async |_| event::dispatch(ReportFiled { id: 1 }).await)
+                        .await?;
+                    event::dispatch(ReportFiled { id: 2 }).await?;
+                    Err(laravel::Error::msg(409, "Roll back the outer transaction"))
                 })
                 .await
         })
@@ -202,21 +196,19 @@ async fn savepoint_events_wait_for_the_root_and_rolled_back_savepoints_discard_t
     app.scope(async {
         create_orders().await?;
         db::connection_for::<Sqlite>()?
-            .transaction(|tx| {
-                Box::pin(async move {
-                    let mut committed = tx.begin().await?;
-                    committed
-                        .scope(|savepoint| Box::pin(insert_and_dispatch(savepoint, 4)))
-                        .await?;
-                    committed.commit().await?;
+            .transaction(async |tx| {
+                let mut committed = tx.begin().await?;
+                committed
+                    .scope(async |savepoint| insert_and_dispatch(savepoint, 4).await)
+                    .await?;
+                committed.commit().await?;
 
-                    let mut rolled_back = tx.begin().await?;
-                    rolled_back
-                        .scope(|savepoint| Box::pin(insert_and_dispatch(savepoint, 5)))
-                        .await?;
-                    rolled_back.rollback().await?;
-                    Ok(())
-                })
+                let mut rolled_back = tx.begin().await?;
+                rolled_back
+                    .scope(async |savepoint| insert_and_dispatch(savepoint, 5).await)
+                    .await?;
+                rolled_back.rollback().await?;
+                Ok(())
             })
             .await
     })
@@ -247,11 +239,9 @@ async fn listener_failures_after_commit_keep_committed_data() -> laravel::Result
         create_orders().await?;
         let connection = db::connection_for::<Sqlite>()?;
         let error = connection
-            .transaction(|tx| {
-                Box::pin(async move {
-                    tx.query("INSERT INTO orders (id) VALUES (6)").insert().await?;
-                    event::dispatch(Rejected).await
-                })
+            .transaction(async |tx| {
+                tx.query("INSERT INTO orders (id) VALUES (6)").insert().await?;
+                event::dispatch(Rejected).await
             })
             .await
             .unwrap_err();
@@ -271,23 +261,19 @@ async fn background_dispatch_is_scheduled_at_commit_and_discarded_on_rollback() 
         create_orders().await?;
         let connection = db::connection_for::<Sqlite>()?;
         let rejected: laravel::Result<()> = connection
-            .transaction(|tx| {
-                Box::pin(async move {
-                    tx.query("INSERT INTO orders (id) VALUES (7)").insert().await?;
-                    OrderPlaced { id: 7 }.dispatch_background()?;
-                    Err(laravel::Error::msg(409, "Order rejected"))
-                })
+            .transaction(async |tx| {
+                tx.query("INSERT INTO orders (id) VALUES (7)").insert().await?;
+                OrderPlaced { id: 7 }.dispatch_background()?;
+                Err(laravel::Error::msg(409, "Order rejected"))
             })
             .await;
         assert!(rejected.is_err());
 
         connection
-            .transaction(|tx| {
-                Box::pin(async move {
-                    tx.query("INSERT INTO orders (id) VALUES (8)").insert().await?;
-                    OrderPlaced { id: 8 }.dispatch_background()?;
-                    Ok(())
-                })
+            .transaction(async |tx| {
+                tx.query("INSERT INTO orders (id) VALUES (8)").insert().await?;
+                OrderPlaced { id: 8 }.dispatch_background()?;
+                Ok(())
             })
             .await
     })
@@ -308,12 +294,10 @@ async fn fakes_record_marked_events_when_the_transaction_commits() -> laravel::R
         let events = Arc::new(event::fake());
         let connection = db::connection_for::<Sqlite>()?;
         let rejected: laravel::Result<()> = connection
-            .transaction(|tx| {
-                Box::pin(async move {
-                    insert_and_dispatch(tx, 9).await?;
-                    event::dispatch_background(OrderPlaced { id: 10 })?;
-                    Err(laravel::Error::msg(409, "Order rejected"))
-                })
+            .transaction(async |tx| {
+                insert_and_dispatch(tx, 9).await?;
+                event::dispatch_background(OrderPlaced { id: 10 })?;
+                Err(laravel::Error::msg(409, "Order rejected"))
             })
             .await;
         assert!(rejected.is_err());
@@ -322,13 +306,11 @@ async fn fakes_record_marked_events_when_the_transaction_commits() -> laravel::R
         connection
             .transaction({
                 let events = Arc::clone(&events);
-                move |tx| {
-                    Box::pin(async move {
-                        insert_and_dispatch(tx, 11).await?;
-                        event::dispatch_background(OrderPlaced { id: 12 })?;
-                        events.assert_nothing_dispatched();
-                        Ok(())
-                    })
+                async move |tx| {
+                    insert_and_dispatch(tx, 11).await?;
+                    event::dispatch_background(OrderPlaced { id: 12 })?;
+                    events.assert_nothing_dispatched();
+                    Ok(())
                 }
             })
             .await?;
@@ -376,11 +358,9 @@ async fn record_shipment(event: Event<OrderShipped>, records: Inject<Records>) {
 
 async fn ship(id: i64, outcome: laravel::Result<()>) -> laravel::Result<()> {
     db::connection_for::<Sqlite>()?
-        .transaction(move |_| {
-            Box::pin(async move {
-                event::dispatch(OrderShipped { id }).await?;
-                outcome
-            })
+        .transaction(async move |_| {
+            event::dispatch(OrderShipped { id }).await?;
+            outcome
         })
         .await
 }
@@ -403,12 +383,10 @@ async fn after_commit_listeners_wait_while_the_others_run_immediately() -> larav
         db::connection_for::<Sqlite>()?
             .transaction({
                 let records = records.clone();
-                move |_| {
-                    Box::pin(async move {
-                        event::dispatch(OrderShipped { id: 2 }).await?;
-                        assert_eq!(records.all(), ["shipped 1", "shipped 2"]);
-                        Ok(())
-                    })
+                async move |_| {
+                    event::dispatch(OrderShipped { id: 2 }).await?;
+                    assert_eq!(records.all(), ["shipped 1", "shipped 2"]);
+                    Ok(())
                 }
             })
             .await?;
@@ -459,12 +437,10 @@ async fn background_after_commit_listeners_are_scheduled_separately_at_commit() 
         let connection = db::connection_for::<Sqlite>()?;
         let shipped = wait_for(1);
         let rejected: laravel::Result<()> = connection
-            .transaction(move |_| {
-                Box::pin(async move {
-                    event::dispatch_background(OrderShipped { id: 5 })?;
-                    shipped.await;
-                    Err(laravel::Error::msg(409, "Shipment rejected"))
-                })
+            .transaction(async move |_| {
+                event::dispatch_background(OrderShipped { id: 5 })?;
+                shipped.await;
+                Err(laravel::Error::msg(409, "Shipment rejected"))
             })
             .await;
         assert!(rejected.is_err());
@@ -472,14 +448,12 @@ async fn background_after_commit_listeners_are_scheduled_separately_at_commit() 
         let shipped = wait_for(2);
         let records = records.clone();
         connection
-            .transaction(move |_| {
-                Box::pin(async move {
-                    event::dispatch_background(OrderShipped { id: 6 })?;
-                    shipped.await;
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                    assert_eq!(records.all(), ["shipped 5", "shipped 6"]);
-                    Ok(())
-                })
+            .transaction(async move |_| {
+                event::dispatch_background(OrderShipped { id: 6 })?;
+                shipped.await;
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                assert_eq!(records.all(), ["shipped 5", "shipped 6"]);
+                Ok(())
             })
             .await
     })

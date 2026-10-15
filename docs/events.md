@@ -191,11 +191,11 @@ pub struct OrderPlaced {
 Dispatching it inside a [transaction](database.md#transactions) holds the event until the outermost transaction commits, and discards it if the transaction rolls back. With no transaction in progress, the event dispatches immediately:
 
 ```rust
-connection.transaction(|tx| Box::pin(async move {
+connection.transaction(async |tx| {
     let order = tx.query("INSERT INTO orders (total) VALUES (?)").bind(total).insert().await?;
     OrderPlaced { order_id: order.last_insert_rowid() }.dispatch().await?;
     Ok(())
-})).await?;
+}).await?;
 ```
 
 Inside the transaction, `dispatch` returns as soon as it holds the event. `dispatch_background` holds the event the same way and schedules it when the transaction commits. Generic event types can't wait for commit.

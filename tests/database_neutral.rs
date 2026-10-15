@@ -171,8 +171,8 @@ async fn primitive_and_transaction_contract(connection: AnyConnection) -> larave
     assert_eq!(
         tokio::spawn(async move {
             background
-                .transaction_with_attempts(1, |tx| {
-                    Box::pin(async move { tx.query("SELECT COUNT(*) FROM neutral_records").scalar::<i64>().await })
+                .transaction_with_attempts(1, async |tx| {
+                    tx.query("SELECT COUNT(*) FROM neutral_records").scalar::<i64>().await
                 })
                 .await
         })
@@ -181,20 +181,18 @@ async fn primitive_and_transaction_contract(connection: AnyConnection) -> larave
     );
     let committed = Arc::clone(&callbacks);
     connection
-        .transaction(move |tx| {
+        .transaction(async move |tx| {
             let committed = Arc::clone(&committed);
-            Box::pin(async move {
-                let active = false;
-                db::query!(tx, "UPDATE neutral_records SET active = {active}")
-                    .update()
-                    .await?;
-                db::after_commit(move || async move {
-                    committed.fetch_add(1, Ordering::SeqCst);
-                    Ok(())
-                })
+            let active = false;
+            db::query!(tx, "UPDATE neutral_records SET active = {active}")
+                .update()
                 .await?;
+            db::after_commit(move || async move {
+                committed.fetch_add(1, Ordering::SeqCst);
                 Ok(())
             })
+            .await?;
+            Ok(())
         })
         .await?;
     assert_eq!(callbacks.load(Ordering::SeqCst), 1);
@@ -229,15 +227,13 @@ async fn primitive_and_transaction_contract(connection: AnyConnection) -> larave
 
     let rolled_back = Arc::clone(&callbacks);
     let error = connection
-        .transaction(move |tx| {
-            Box::pin(async move {
-                tx.query("DELETE FROM neutral_records").delete().await?;
-                tx.after_rollback(move || async move {
-                    rolled_back.fetch_add(10, Ordering::SeqCst);
-                    Ok(())
-                })?;
-                Err::<(), _>(laravel::Error::msg(422, "cancel operation"))
-            })
+        .transaction(async move |tx| {
+            tx.query("DELETE FROM neutral_records").delete().await?;
+            tx.after_rollback(move || async move {
+                rolled_back.fetch_add(10, Ordering::SeqCst);
+                Ok(())
+            })?;
+            Err::<(), _>(laravel::Error::msg(422, "cancel operation"))
         })
         .await
         .unwrap_err();
@@ -553,12 +549,10 @@ async fn typed_returning_contract(connection: &AnyConnection) -> laravel::Result
         );
 
         let result = connection
-            .transaction(|tx| {
-                Box::pin(async move {
-                    tx.query("UPDATE neutral_returned SET label = 'rollback' RETURNING label AS id, label, roles")
-                        .update_returning_all_as::<Record>()
-                        .await
-                })
+            .transaction(async |tx| {
+                tx.query("UPDATE neutral_returned SET label = 'rollback' RETURNING label AS id, label, roles")
+                    .update_returning_all_as::<Record>()
+                    .await
             })
             .await;
         assert!(result.is_err());

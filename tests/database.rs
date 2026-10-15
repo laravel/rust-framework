@@ -290,18 +290,27 @@ async fn read_write_application(sticky: bool) -> laravel::Result<(Application, t
                     Ok::<_, laravel::Error>(value(&db::connection_for::<Sqlite>()?).await?.to_string())
                 });
                 route.get("/transaction", || async {
+                    // Handlers need `Send` futures, including closures that borrow locals...
                     let connection = db::connection_for::<Sqlite>()?;
+                    let id = 1_i64;
+                    connection
+                        .transaction_with_attempts(2, async |tx| {
+                            tx.query("UPDATE records SET value = 55 WHERE id = ?")
+                                .bind(id)
+                                .update()
+                                .await?;
+                            Ok(())
+                        })
+                        .await?;
                     let value = connection
-                        .transaction(|tx| {
-                            Box::pin(async move {
-                                tx.query("UPDATE records SET value = 55 WHERE id = 1").update().await?;
-                                Ok(tx
-                                    .query("SELECT value FROM records WHERE id = 1")
-                                    .select_one()
-                                    .await?
-                                    .unwrap()
-                                    .try_get::<i64, _>("value")?)
-                            })
+                        .transaction(async |tx| {
+                            Ok(tx
+                                .query("SELECT value FROM records WHERE id = ?")
+                                .bind(id)
+                                .select_one()
+                                .await?
+                                .unwrap()
+                                .try_get::<i64, _>("value")?)
                         })
                         .await?;
                     Ok::<_, laravel::Error>(value.to_string())
@@ -496,23 +505,19 @@ async fn transactions_pin_the_writer_and_savepoints_do_not_commit_the_outer_tran
         assert_eq!(value(&connection).await?, 7);
 
         let result = connection
-            .transaction(|tx| {
-                Box::pin(async move {
-                    tx.query("UPDATE records SET value = 70 WHERE id = 1").update().await?;
-                    Err::<(), _>(laravel::Error::msg(409, "cancel transfer"))
-                })
+            .transaction(async |tx| {
+                tx.query("UPDATE records SET value = 70 WHERE id = 1").update().await?;
+                Err::<(), _>(laravel::Error::msg(409, "cancel transfer"))
             })
             .await;
         assert!(result.unwrap_err().to_string().contains("cancel transfer"));
         assert_eq!(value(&connection).await?, 41);
         connection.set_record_modification_state(false);
         let (started, written) = tokio::sync::oneshot::channel();
-        let mut canceled = Box::pin(connection.transaction(|tx| {
-            Box::pin(async move {
-                tx.query("UPDATE records SET value = 90 WHERE id = 1").update().await?;
-                started.send(()).unwrap();
-                std::future::pending::<laravel::Result<()>>().await
-            })
+        let mut canceled = Box::pin(connection.transaction(async |tx| {
+            tx.query("UPDATE records SET value = 90 WHERE id = 1").update().await?;
+            started.send(()).unwrap();
+            std::future::pending::<laravel::Result<()>>().await
         }));
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
             tokio::select! {
@@ -845,61 +850,57 @@ async fn after_commit_preserves_nested_order_and_discards_rolled_back_descendant
     connection
         .transaction({
             let records = Arc::clone(&records);
-            move |tx| {
-                Box::pin(async move {
-                    record_after_commit(Arc::clone(&records), 10).await?;
-                    let mut child = tx.begin().await?;
-                    child
-                        .scope({
-                            let records = Arc::clone(&records);
-                            move |_| {
-                                Box::pin(async move {
-                                    record_after_commit(Arc::clone(&records), 20).await?;
-                                    record_after_commit(records, 21).await
-                                })
-                            }
-                        })
-                        .await?;
-                    child.commit().await?;
+            async move |tx| {
+                record_after_commit(Arc::clone(&records), 10).await?;
+                let mut child = tx.begin().await?;
+                child
+                    .scope({
+                        let records = Arc::clone(&records);
+                        async move |_| {
+                            record_after_commit(Arc::clone(&records), 20).await?;
+                            record_after_commit(records, 21).await
+                        }
+                    })
+                    .await?;
+                child.commit().await?;
 
-                    let mut failed = tx.begin().await?;
-                    failed
-                        .after_commit({
-                            let records = Arc::clone(&records);
-                            move || async move {
-                                records.lock().unwrap().push(30);
-                                Ok(())
-                            }
-                        })
-                        .await?;
-                    let grandchild = failed.begin().await?;
-                    grandchild
-                        .after_commit({
-                            let records = Arc::clone(&records);
-                            move || async move {
-                                records.lock().unwrap().push(40);
-                                Ok(())
-                            }
-                        })
-                        .await?;
-                    grandchild.commit().await?;
-                    failed.rollback().await?;
+                let mut failed = tx.begin().await?;
+                failed
+                    .after_commit({
+                        let records = Arc::clone(&records);
+                        move || async move {
+                            records.lock().unwrap().push(30);
+                            Ok(())
+                        }
+                    })
+                    .await?;
+                let grandchild = failed.begin().await?;
+                grandchild
+                    .after_commit({
+                        let records = Arc::clone(&records);
+                        move || async move {
+                            records.lock().unwrap().push(40);
+                            Ok(())
+                        }
+                    })
+                    .await?;
+                grandchild.commit().await?;
+                failed.rollback().await?;
 
-                    let sibling = tx.begin().await?;
-                    sibling
-                        .after_commit({
-                            let records = Arc::clone(&records);
-                            move || async move {
-                                records.lock().unwrap().push(50);
-                                Ok(())
-                            }
-                        })
-                        .await?;
-                    sibling.commit().await?;
-                    record_after_commit(Arc::clone(&records), 11).await?;
-                    assert!(records.lock().unwrap().is_empty());
-                    Ok(())
-                })
+                let sibling = tx.begin().await?;
+                sibling
+                    .after_commit({
+                        let records = Arc::clone(&records);
+                        move || async move {
+                            records.lock().unwrap().push(50);
+                            Ok(())
+                        }
+                    })
+                    .await?;
+                sibling.commit().await?;
+                record_after_commit(Arc::clone(&records), 11).await?;
+                assert!(records.lock().unwrap().is_empty());
+                Ok(())
             }
         })
         .await?;
@@ -908,18 +909,16 @@ async fn after_commit_preserves_nested_order_and_discards_rolled_back_descendant
     let result: laravel::Result<()> = connection
         .transaction({
             let records = Arc::clone(&records);
-            move |tx| {
-                Box::pin(async move {
-                    let child = tx.begin().await?;
-                    child
-                        .after_commit(move || async move {
-                            records.lock().unwrap().push(60);
-                            Ok(())
-                        })
-                        .await?;
-                    child.commit().await?;
-                    Err(laravel::Error::msg(400, "Rollback outer transaction"))
-                })
+            async move |tx| {
+                let child = tx.begin().await?;
+                child
+                    .after_commit(move || async move {
+                        records.lock().unwrap().push(60);
+                        Ok(())
+                    })
+                    .await?;
+                child.commit().await?;
+                Err(laravel::Error::msg(400, "Rollback outer transaction"))
             }
         })
         .await;
@@ -944,28 +943,24 @@ async fn ambient_callbacks_are_isolated_between_joined_transactions_and_inherite
             first.scope({
                 let records = Arc::clone(&records);
                 let barrier = Arc::clone(&barrier);
-                move |_| {
+                async move |_| {
                     let inherited = laravel::task::spawn(record_after_commit(Arc::clone(&records), 0));
-                    Box::pin(async move {
-                        inherited.await??;
-                        record_after_commit(Arc::clone(&records), 1).await?;
-                        barrier.wait().await;
-                        laravel::task::spawn(record_after_commit(Arc::clone(&records), 2)).await??;
-                        let context =
-                            laravel::task::spawn_blocking(|| laravel::context::Context::current().unwrap()).await?;
-                        context.scope(record_after_commit(records, 3)).await?;
-                        Ok(laravel::context::Context::current().unwrap())
-                    })
+                    inherited.await??;
+                    record_after_commit(Arc::clone(&records), 1).await?;
+                    barrier.wait().await;
+                    laravel::task::spawn(record_after_commit(Arc::clone(&records), 2)).await??;
+                    let context =
+                        laravel::task::spawn_blocking(|| laravel::context::Context::current().unwrap()).await?;
+                    context.scope(record_after_commit(records, 3)).await?;
+                    Ok(laravel::context::Context::current().unwrap())
                 }
             }),
             second.scope({
                 let records = Arc::clone(&records);
-                move |_| {
-                    Box::pin(async move {
-                        barrier.wait().await;
-                        record_after_commit(records, 4).await?;
-                        Ok(laravel::context::Context::current().unwrap())
-                    })
+                async move |_| {
+                    barrier.wait().await;
+                    record_after_commit(records, 4).await?;
+                    Ok(laravel::context::Context::current().unwrap())
                 }
             })
         );
@@ -1184,21 +1179,17 @@ async fn postgres_commit_failure_retries_without_retaining_failed_attempt_callba
         )
         .unprepared()
         .await?;
-    let mut attempts = 0;
+    let attempts = AtomicUsize::new(0);
     let records = Arc::new(Mutex::new(Vec::new()));
     connection
-        .transaction_with_attempts(3, |tx| {
-            attempts += 1;
-            let attempt = attempts;
-            let records = Arc::clone(&records);
-            Box::pin(async move {
-                tx.query("INSERT INTO omega_retry_records VALUES (42)").insert().await?;
-                record_after_commit(records, attempt).await?;
-                Ok(())
-            })
+        .transaction_with_attempts(3, async |tx| {
+            let attempt = attempts.fetch_add(1, Ordering::SeqCst) as i64 + 1;
+            tx.query("INSERT INTO omega_retry_records VALUES (42)").insert().await?;
+            record_after_commit(Arc::clone(&records), attempt).await?;
+            Ok(())
         })
         .await?;
-    assert_eq!(attempts, 2);
+    assert_eq!(attempts.into_inner(), 2);
     assert_eq!(*records.lock().unwrap(), [2]);
     assert_eq!(
         connection
@@ -1232,32 +1223,28 @@ async fn released_savepoint_contexts_forward_to_the_parent_and_other_connections
         let child = connection
             .transaction({
                 let records = Arc::clone(&records);
-                move |tx| {
-                    Box::pin(async move {
-                        record_after_commit(Arc::clone(&records), 1).await?;
-                        let mut savepoint = tx.begin().await?;
-                        let context = savepoint
-                            .scope({
-                                let records = Arc::clone(&records);
-                                move |_| {
-                                    Box::pin(async move {
-                                        record_after_commit(records, 2).await?;
-                                        Ok(laravel::context::Context::current().unwrap())
-                                    })
-                                }
-                            })
-                            .await?;
-                        savepoint.commit().await?;
-                        context.scope(record_after_commit(Arc::clone(&records), 3)).await?;
-                        let child = db::named_for::<Sqlite>("reporting")?.begin().await?;
-                        child
-                            .after_commit(move || async move {
-                                records.lock().unwrap().push(4);
-                                Ok(())
-                            })
-                            .await?;
-                        Ok(child)
-                    })
+                async move |tx| {
+                    record_after_commit(Arc::clone(&records), 1).await?;
+                    let mut savepoint = tx.begin().await?;
+                    let context = savepoint
+                        .scope({
+                            let records = Arc::clone(&records);
+                            async move |_| {
+                                record_after_commit(records, 2).await?;
+                                Ok(laravel::context::Context::current().unwrap())
+                            }
+                        })
+                        .await?;
+                    savepoint.commit().await?;
+                    context.scope(record_after_commit(Arc::clone(&records), 3)).await?;
+                    let child = db::named_for::<Sqlite>("reporting")?.begin().await?;
+                    child
+                        .after_commit(move || async move {
+                            records.lock().unwrap().push(4);
+                            Ok(())
+                        })
+                        .await?;
+                    Ok(child)
                 }
             })
             .await?;
@@ -1297,37 +1284,33 @@ async fn transactions_begun_inside_another_transactions_closure_keep_their_own_c
             .transaction({
                 let records = Arc::clone(&records);
                 let reporting = reporting.clone();
-                move |_| {
-                    Box::pin(async move {
-                        record_after_commit(Arc::clone(&records), 1).await?;
-                        reporting
-                            .transaction({
-                                let records = Arc::clone(&records);
-                                move |tx| {
-                                    Box::pin(async move {
-                                        tx.query("CREATE TABLE notes (body TEXT)").statement().await?;
-                                        record_after_commit(Arc::clone(&records), 2).await?;
-                                        rollback(records, -2).await?;
-                                        assert_rejects_nested_begin().await
-                                    })
-                                }
-                            })
-                            .await?;
-                        assert_eq!(*records.lock().unwrap(), [2]);
+                async move |_| {
+                    record_after_commit(Arc::clone(&records), 1).await?;
+                    reporting
+                        .transaction({
+                            let records = Arc::clone(&records);
+                            async move |tx| {
+                                tx.query("CREATE TABLE notes (body TEXT)").statement().await?;
+                                record_after_commit(Arc::clone(&records), 2).await?;
+                                rollback(records, -2).await?;
+                                assert_rejects_nested_begin().await
+                            }
+                        })
+                        .await?;
+                    assert_eq!(*records.lock().unwrap(), [2]);
 
-                        reporting
-                            .transaction_with_attempts(2, {
-                                let records = Arc::clone(&records);
-                                move |_| Box::pin(record_after_commit(Arc::clone(&records), 3))
-                            })
-                            .await?;
-                        assert_eq!(*records.lock().unwrap(), [2, 3]);
-                        assert_rejects_nested_begin().await?;
+                    reporting
+                        .transaction_with_attempts(2, {
+                            let records = Arc::clone(&records);
+                            async move |_| record_after_commit(Arc::clone(&records), 3).await
+                        })
+                        .await?;
+                    assert_eq!(*records.lock().unwrap(), [2, 3]);
+                    assert_rejects_nested_begin().await?;
 
-                        record_after_commit(Arc::clone(&records), 4).await?;
-                        rollback(Arc::clone(&records), -1).await?;
-                        Err(laravel::Error::msg(409, "Roll back the outer transaction"))
-                    })
+                    record_after_commit(Arc::clone(&records), 4).await?;
+                    rollback(Arc::clone(&records), -1).await?;
+                    Err(laravel::Error::msg(409, "Roll back the outer transaction"))
                 }
             })
             .await;
@@ -1389,69 +1372,70 @@ async fn mysql_nested_deadlock_discards_the_lease_and_retries_the_root_transacti
         .update()
         .await?;
     let (done, completion) = tokio::sync::oneshot::channel();
-    let mut peer = Some((peer, done));
+    let peer = Mutex::new(Some((peer, done)));
     let records = Arc::new(Mutex::new(Vec::new()));
-    let mut attempts = 0;
+    let attempts = AtomicUsize::new(0);
     tokio::time::timeout(
         Duration::from_secs(10),
-        connection.transaction_with_attempts(3, |tx| {
-            attempts += 1;
-            let attempt = attempts;
-            let peer = if attempt == 1 { peer.take() } else { None };
+        connection.transaction_with_attempts(3, async |tx| {
+            let attempt = attempts.fetch_add(1, Ordering::SeqCst) as i64 + 1;
+            let peer = if attempt == 1 {
+                peer.lock().unwrap().take()
+            } else {
+                None
+            };
             let records = Arc::clone(&records);
-            Box::pin(async move {
-                record_after_commit(Arc::clone(&records), attempt).await?;
-                let rollback_records = Arc::clone(&records);
-                db::after_rollback(move || async move {
-                    rollback_records.lock().unwrap().push(-attempt);
+            record_after_commit(Arc::clone(&records), attempt).await?;
+            let rollback_records = Arc::clone(&records);
+            db::after_rollback(move || async move {
+                rollback_records.lock().unwrap().push(-attempt);
+                Ok(())
+            })
+            .await?;
+            tx.query("UPDATE omega_retry_records SET value = value + 1 WHERE id = 1")
+                .update()
+                .await?;
+            if let Some((mut peer, done)) = peer {
+                let (started, waiting) = tokio::sync::oneshot::channel();
+                tokio::spawn(async move {
+                    let result = async {
+                        let mut query = Box::pin(
+                            peer.query("UPDATE omega_retry_records SET value = value + 1 WHERE id = 1")
+                                .update(),
+                        );
+                        assert!(
+                            tokio::time::timeout(Duration::from_millis(100), &mut query)
+                                .await
+                                .is_err()
+                        );
+                        started.send(()).unwrap();
+                        query.await?;
+                        peer.commit().await
+                    }
+                    .await;
+                    done.send(result).unwrap();
+                });
+                waiting.await?;
+            }
+            let mut child = tx.begin().await?;
+            child
+                .after_commit(move || async move {
+                    records.lock().unwrap().push(100 + attempt);
                     Ok(())
                 })
                 .await?;
-                tx.query("UPDATE omega_retry_records SET value = value + 1 WHERE id = 1")
-                    .update()
-                    .await?;
-                if let Some((mut peer, done)) = peer {
-                    let (started, waiting) = tokio::sync::oneshot::channel();
-                    tokio::spawn(async move {
-                        let result = async {
-                            let mut query = Box::pin(
-                                peer.query("UPDATE omega_retry_records SET value = value + 1 WHERE id = 1")
-                                    .update(),
-                            );
-                            assert!(
-                                tokio::time::timeout(Duration::from_millis(100), &mut query)
-                                    .await
-                                    .is_err()
-                            );
-                            started.send(()).unwrap();
-                            query.await?;
-                            peer.commit().await
-                        }
-                        .await;
-                        done.send(result).unwrap();
-                    });
-                    waiting.await?;
-                }
-                let mut child = tx.begin().await?;
-                child
-                    .after_commit(move || async move {
-                        records.lock().unwrap().push(100 + attempt);
-                        Ok(())
-                    })
-                    .await?;
-                child
-                    .query("UPDATE omega_retry_records SET value = value + 1 WHERE id = 2")
-                    .update()
-                    .await?;
-                child.commit().await?;
-                Ok(())
-            })
+            child
+                .query("UPDATE omega_retry_records SET value = value + 1 WHERE id = 2")
+                .update()
+                .await?;
+            child.commit().await?;
+            Ok(())
         }),
     )
     .await
     .unwrap()?;
     completion.await??;
-    assert_eq!(attempts, 2);
+    assert_eq!(attempts.into_inner(), 2);
     assert_eq!(*records.lock().unwrap(), [-1, 102, 2]);
     for id in [1_i32, 2] {
         assert_eq!(
@@ -1485,29 +1469,27 @@ async fn after_commit_failure_keeps_committed_data_and_never_retries_the_body() 
             let records = Arc::clone(&records);
             let attempts = Arc::clone(&attempts);
             let connection = connection.clone();
-            move |tx| {
+            async move |tx| {
                 attempts.fetch_add(1, Ordering::SeqCst);
                 let records = Arc::clone(&records);
                 let connection = connection.clone();
-                Box::pin(async move {
-                    tx.query("INSERT INTO records VALUES (42)").insert().await?;
-                    db::after_commit(move || async move {
-                        assert_eq!(
-                            connection
-                                .query("SELECT value FROM records")
-                                .select_one()
-                                .await?
-                                .unwrap()
-                                .try_get::<i64, _>("value")?,
-                            42
-                        );
-                        record_after_commit(Arc::clone(&records), 1).await?;
-                        Err(laravel::Error::msg(500, "Deferred work failed"))
-                    })
-                    .await?;
-                    db::after_commit(|| async { panic!("Must stop at first callback failure") }).await?;
-                    Ok(())
+                tx.query("INSERT INTO records VALUES (42)").insert().await?;
+                db::after_commit(move || async move {
+                    assert_eq!(
+                        connection
+                            .query("SELECT value FROM records")
+                            .select_one()
+                            .await?
+                            .unwrap()
+                            .try_get::<i64, _>("value")?,
+                        42
+                    );
+                    record_after_commit(Arc::clone(&records), 1).await?;
+                    Err(laravel::Error::msg(500, "Deferred work failed"))
                 })
+                .await?;
+                db::after_commit(|| async { panic!("Must stop at first callback failure") }).await?;
+                Ok(())
             }
         })
         .await
@@ -1536,12 +1518,10 @@ async fn failed_commit_cancellation_and_panic_discard_callbacks_and_roll_back() 
     let result = connection
         .transaction({
             let records = Arc::clone(&records);
-            move |tx| {
-                Box::pin(async move {
-                    tx.query("INSERT INTO children VALUES (42)").insert().await?;
-                    record_after_commit(records, 1).await?;
-                    Ok(())
-                })
+            async move |tx| {
+                tx.query("INSERT INTO children VALUES (42)").insert().await?;
+                record_after_commit(records, 1).await?;
+                Ok(())
             }
         })
         .await;
@@ -1550,12 +1530,10 @@ async fn failed_commit_cancellation_and_panic_discard_callbacks_and_roll_back() 
 
     let mut canceled = Box::pin(connection.transaction({
         let records = Arc::clone(&records);
-        move |tx| {
-            Box::pin(async move {
-                tx.query("INSERT INTO parents VALUES (7)").insert().await?;
-                record_after_commit(records, 2).await?;
-                std::future::pending::<laravel::Result<()>>().await
-            })
+        async move |tx| {
+            tx.query("INSERT INTO parents VALUES (7)").insert().await?;
+            record_after_commit(records, 2).await?;
+            std::future::pending::<laravel::Result<()>>().await
         }
     }));
     assert!(
@@ -1566,12 +1544,10 @@ async fn failed_commit_cancellation_and_panic_discard_callbacks_and_roll_back() 
     drop(canceled);
     let panicked = std::panic::AssertUnwindSafe(connection.transaction::<(), _>({
         let records = Arc::clone(&records);
-        move |tx| {
-            Box::pin(async move {
-                tx.query("INSERT INTO parents VALUES (8)").insert().await?;
-                record_after_commit(records, 3).await?;
-                panic!("Abort transaction")
-            })
+        async move |tx| {
+            tx.query("INSERT INTO parents VALUES (8)").insert().await?;
+            record_after_commit(records, 3).await?;
+            panic!("Abort transaction")
         }
     }))
     .catch_unwind()
@@ -1611,34 +1587,32 @@ async fn retries_roll_back_busy_attempts_and_only_dispatch_successful_attempt_ca
             let attempts = Arc::clone(&attempts);
             let lock = Arc::clone(&lock);
             let records = Arc::clone(&records);
-            move |tx| {
+            async move |tx| {
                 let attempt = attempts.fetch_add(1, Ordering::SeqCst) as i64 + 1;
                 let lock = Arc::clone(&lock);
                 let records = Arc::clone(&records);
-                Box::pin(async move {
-                    tx.query("PRAGMA busy_timeout = 0").statement().await?;
-                    record_after_commit(Arc::clone(&records), attempt).await?;
-                    let child = tx.begin().await?;
-                    child
-                        .after_commit(move || async move {
-                            records.lock().unwrap().push(100 + attempt);
-                            Ok(())
-                        })
-                        .await?;
-                    child.commit().await?;
-                    let result = tx
-                        .query("UPDATE records SET value = value + 1 WHERE id = 1")
-                        .update()
-                        .await;
-                    if attempt == 1 {
-                        let error = result.unwrap_err();
-                        assert!(error.is::<sqlx::Error>());
-                        lock.lock().await.take().unwrap().rollback().await?;
-                        return Err(error);
-                    }
-                    result?;
-                    Ok(())
-                })
+                tx.query("PRAGMA busy_timeout = 0").statement().await?;
+                record_after_commit(Arc::clone(&records), attempt).await?;
+                let child = tx.begin().await?;
+                child
+                    .after_commit(move || async move {
+                        records.lock().unwrap().push(100 + attempt);
+                        Ok(())
+                    })
+                    .await?;
+                child.commit().await?;
+                let result = tx
+                    .query("UPDATE records SET value = value + 1 WHERE id = 1")
+                    .update()
+                    .await;
+                if attempt == 1 {
+                    let error = result.unwrap_err();
+                    assert!(error.is::<sqlx::Error>());
+                    lock.lock().await.take().unwrap().rollback().await?;
+                    return Err(error);
+                }
+                result?;
+                Ok(())
             }
         })
         .await?;
@@ -1664,14 +1638,12 @@ async fn retries_roll_back_busy_attempts_and_only_dispatch_successful_attempt_ca
         .transaction_with_attempts(3, {
             let attempts = Arc::clone(&attempts);
             let records = Arc::clone(&records);
-            move |tx| {
+            async move |tx| {
                 attempts.fetch_add(1, Ordering::SeqCst);
                 let records = Arc::clone(&records);
-                Box::pin(async move {
-                    record_after_commit(records, 9).await?;
-                    tx.query("UPDATE records SET value = 100 WHERE id = 1").update().await?;
-                    Ok(())
-                })
+                record_after_commit(records, 9).await?;
+                tx.query("UPDATE records SET value = 100 WHERE id = 1").update().await?;
+                Ok(())
             }
         })
         .await;
@@ -1681,38 +1653,32 @@ async fn retries_roll_back_busy_attempts_and_only_dispatch_successful_attempt_ca
     locked.rollback().await?;
     attempts.store(0, Ordering::SeqCst);
     let result = connection
-        .transaction_with_attempts(3, |tx| {
+        .transaction_with_attempts(3, async |tx| {
             attempts.fetch_add(1, Ordering::SeqCst);
-            Box::pin(async move {
-                tx.query("INSERT INTO missing_table VALUES (1)").insert().await?;
-                Ok(())
-            })
+            tx.query("INSERT INTO missing_table VALUES (1)").insert().await?;
+            Ok(())
         })
         .await;
     assert!(result.is_err());
     assert_eq!(attempts.load(Ordering::SeqCst), 1);
     assert!(
         connection
-            .transaction_with_attempts::<(), _>(0, |_| {
-                Box::pin(async { panic!("Zero attempts must not execute the body") })
-            })
+            .transaction_with_attempts::<(), _>(0, async |_| { panic!("Zero attempts must not execute the body") })
             .await
             .is_err()
     );
     connection
         .transaction({
             let connection = connection.clone();
-            move |_| {
-                Box::pin(async move {
-                    let nested = connection.transaction_with_attempts::<(), _>(2, |_| {
-                        Box::pin(async { panic!("Nested retries must not execute the body") })
-                    });
-                    let nested = tokio::time::timeout(Duration::from_secs(5), nested)
-                        .await
-                        .expect("a nested retry must not wait for the pool's only connection");
-                    assert!(nested.is_err());
-                    Ok(())
-                })
+            async move |_| {
+                let nested = connection.transaction_with_attempts::<(), _>(2, async |_| {
+                    panic!("Nested retries must not execute the body")
+                });
+                let nested = tokio::time::timeout(Duration::from_secs(5), nested)
+                    .await
+                    .expect("a nested retry must not wait for the pool's only connection");
+                assert!(nested.is_err());
+                Ok(())
             }
         })
         .await?;

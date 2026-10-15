@@ -686,16 +686,16 @@ This replays the query once after reconnecting. Use it only for idempotent queri
 A transaction pins one writer connection. The `transaction` method commits when your closure succeeds and rolls back when it returns an error:
 
 ```rust
-connection.transaction(|tx| Box::pin(async move {
+connection.transaction(async |tx| {
     tx.query("UPDATE accounts SET balance = balance - ? WHERE id = ?")
         .bind(25_i64).bind(1_i64).update().await?;
     tx.query("UPDATE accounts SET balance = balance + ? WHERE id = ?")
         .bind(25_i64).bind(2_i64).update().await?;
     Ok(())
-})).await?;
+}).await?;
 ```
 
-The `Box::pin` lets the closure borrow the transaction across awaits and keeps the future `Send` for HTTP handlers. The closure can also return a value.
+The closure is an async closure, so it can borrow the transaction and your local variables across awaits. It can also return a value.
 
 > [!WARNING]
 > Queries join the transaction only when they run through it, using `tx.query(...)` or `db::query!(tx, ...)`. A query through the connection, or a connection-free `db::query!`, runs on a separate pooled connection. With a pool size of one, that query waits for the transaction's connection and may time out. Likewise, calling `transaction` or `begin` on another connection inside the closure starts a separate transaction. On the same connection it returns an error straight away, because a second writer would wait for the transaction around it. Use `tx.begin()` to nest.
@@ -725,14 +725,14 @@ Once a transaction fails in a way that leaves its state uncertain, such as a tim
 `transaction_with_attempts` retries the closure when the database reports a deadlock or similar conflict:
 
 ```rust
-connection.transaction_with_attempts(3, |tx| Box::pin(async move {
+connection.transaction_with_attempts(3, async |tx| {
     tx.query("UPDATE accounts SET balance = balance + 1 WHERE id = ?")
         .bind(42_i64).update().await?;
     Ok(())
-})).await?;
+}).await?;
 ```
 
-The number counts total attempts, including the first. Each attempt creates a new future, so clone any owned values the body needs inside the closure, before `Box::pin`. `transaction_with_attempts` always begins a transaction of its own, so it can also retry inside another connection's transaction closure. A savepoint can't retry by itself. There's no backoff between attempts.
+The number counts total attempts, including the first. Each attempt runs a fresh copy of the closure, so it must be `Clone`. Borrowing local variables works, but mutating them doesn't: to count attempts, use an atomic such as `AtomicUsize`. `transaction_with_attempts` always begins a transaction of its own, so it can also retry inside another connection's transaction closure. A savepoint can't retry by itself. There's no backoff between attempts.
 
 Retries cover these errors:
 
@@ -757,22 +757,22 @@ async fn announce_order(order_id: i64) -> laravel::Result<()> {
     }).await
 }
 
-connection.transaction(|tx| Box::pin(async move {
+connection.transaction(async |tx| {
     tx.query("INSERT INTO orders (id) VALUES (?)").bind(42_i64).insert().await?;
     announce_order(42).await?;
     Ok(())
-})).await?;
+}).await?;
 ```
 
 With no transaction in progress, the callback runs immediately. The transaction helpers set this up for you. With a manual transaction, register directly with `tx.after_commit(...)`, or wrap business logic in `tx.scope` so `db::after_commit` can find it:
 
 ```rust
 let mut tx = connection.begin().await?;
-tx.scope(|tx| Box::pin(async move {
+tx.scope(async |tx| {
     tx.query("INSERT INTO orders (id) VALUES (?)").bind(43_i64).insert().await?;
     announce_order(43).await?;
     Ok(())
-})).await?;
+}).await?;
 tx.after_commit(|| async { Ok(()) }).await?;
 tx.commit().await?;
 ```
@@ -782,16 +782,16 @@ Savepoints work the same way. Work registered in a savepoint waits for the outer
 `db::after_commit`, `db::after_rollback`, and held events don't name a connection. They belong to the innermost transaction whose closure or `scope` is running, whatever its connection. A transaction you begin on another connection inside a transaction's closure commits on its own, so its callbacks run when it commits or rolls back, and the outer transaction's outcome doesn't affect them:
 
 ```rust
-connection.transaction(|tx| Box::pin(async move {
+connection.transaction(async |tx| {
     tx.query("INSERT INTO orders (id) VALUES (?)").bind(44_i64).insert().await?;
-    db::named("audit")?.transaction(|audit| Box::pin(async move {
+    db::named("audit")?.transaction(async |audit| {
         audit.query("INSERT INTO entries (order_id) VALUES (?)").bind(44_i64).insert().await?;
         // Runs when the audit transaction commits.
         announce_order(44).await
-    })).await?;
+    }).await?;
     // Waits for the outer transaction again.
     announce_order(44).await
-})).await?;
+}).await?;
 ```
 
 Callbacks run after the commit, once the connection has been released, so they can query the committed data or start new transactions. They must be `Send + 'static`, so capture owned values. The first callback error stops the rest and returns an `AfterCommitError`, but the data stays committed.
@@ -809,14 +809,14 @@ To hold an event's listeners until commit, mark the event with [`#[event(after_c
 Likewise, `db::after_rollback` registers work to run if the transaction rolls back:
 
 ```rust
-connection.transaction(|tx| Box::pin(async move {
+connection.transaction(async |tx| {
     db::after_rollback(|| async {
         tracing::info!("Transaction rolled back");
         Ok(())
     }).await?;
     tx.query("INSERT INTO orders (id) VALUES (?)").bind(42_i64).insert().await?;
     Ok(())
-})).await?;
+}).await?;
 ```
 
 Outside a transaction, it does nothing. You can also register synchronously with `tx.after_rollback(callback)?`. Callbacks run when a rollback is awaited, including for failed retry attempts, and a successful commit discards them. A failing callback returns an `AfterRollbackError`. Dropped or cancelled transactions, and commits whose outcome is unknown, discard rollback callbacks without running them.

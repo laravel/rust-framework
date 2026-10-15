@@ -39,8 +39,6 @@ mod value;
 
 use std::sync::Arc;
 
-use futures_util::future::BoxFuture;
-
 use crate::config::database::ConnectionConfig;
 use crate::{Error, Result};
 
@@ -182,19 +180,20 @@ impl AnyConnection {
     /// Returns startup, callback, commit, rollback or deferred callback failures.
     pub async fn transaction<T, F>(&self, callback: F) -> Result<T>
     where
-        F: for<'tx> FnOnce(&'tx mut AnyTransaction<'static>) -> BoxFuture<'tx, Result<T>>,
+        F: AsyncFnOnce(&mut AnyTransaction<'_>) -> Result<T>,
     {
-        super::transaction::run_once(|| self.begin(), callback).await
+        super::transaction::run_once(self.begin(), callback).await
     }
 
     /// Retry the complete transaction after a classified concurrency failure.
-    /// Attempts include the first; confirmed commits and deferred callback failures never retry.
+    /// Attempts include the first, each calling a fresh clone of the closure; confirmed commits and
+    /// deferred callback failures never retry.
     ///
     /// # Errors
     /// Returns invalid attempt counts, exhaustion or non-retryable errors.
     pub async fn transaction_with_attempts<T, F>(&self, attempts: u32, callback: F) -> Result<T>
     where
-        F: for<'tx> FnMut(&'tx mut AnyTransaction<'static>) -> BoxFuture<'tx, Result<T>>,
+        F: AsyncFnOnce(&mut AnyTransaction<'_>) -> Result<T> + Clone,
     {
         super::transaction::run(
             attempts,

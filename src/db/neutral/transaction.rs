@@ -1,7 +1,5 @@
 use std::sync::Arc;
 
-use futures_util::future::BoxFuture;
-
 use crate::{Error, Result};
 
 use super::super::callbacks::{self, Frame};
@@ -15,12 +13,12 @@ use super::AnyQuery;
 /// ```no_run
 /// # async fn example() -> laravel::Result<()> {
 /// let connection = laravel::db::connection()?;
-/// connection.transaction(|tx| Box::pin(async move {
+/// connection.transaction(async |tx| {
 ///     let name = "Taylor";
 ///     laravel::db::query!(tx, "INSERT INTO users (name) VALUES ({name})").insert().await?;
 ///     laravel::db::after_commit(|| async { Ok(()) }).await?;
 ///     Ok(())
-/// })).await?;
+/// }).await?;
 /// # Ok(()) }
 /// ```
 pub enum AnyTransaction<'c> {
@@ -69,7 +67,7 @@ impl AnyTransaction<'_> {
     /// Returns callback errors without automatically finishing the transaction.
     pub async fn scope<T, F>(&mut self, callback: F) -> Result<T>
     where
-        F: for<'tx> FnOnce(&'tx mut Self) -> BoxFuture<'tx, Result<T>>,
+        F: AsyncFnOnce(&mut AnyTransaction<'_>) -> Result<T>,
     {
         callbacks::scope(Some(self.frame()), async move { callback(self).await }).await
     }

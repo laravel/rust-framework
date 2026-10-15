@@ -482,37 +482,33 @@ async fn global_rollback_callbacks_release_the_writer_and_keep_failed_commit_err
     connection.query("CREATE TABLE parents (id INTEGER PRIMARY KEY); CREATE TABLE children (parent INTEGER REFERENCES parents(id) DEFERRABLE INITIALLY DEFERRED)").unprepared().await?;
     let callbacks = Arc::new(AtomicUsize::new(0));
     let result = connection
-        .transaction(|tx| {
+        .transaction(async |tx| {
             let callbacks = Arc::clone(&callbacks);
             let connection = connection.clone();
-            Box::pin(async move {
-                db::after_rollback(move || async move {
-                    assert_eq!(
-                        connection
-                            .query("SELECT COUNT(*) FROM children")
-                            .scalar::<i64>()
-                            .await?,
-                        Some(0)
-                    );
-                    callbacks.fetch_add(1, Ordering::SeqCst);
-                    Ok(())
-                })
-                .await?;
-                tx.query("INSERT INTO children VALUES (999)").insert().await?;
+            db::after_rollback(move || async move {
+                assert_eq!(
+                    connection
+                        .query("SELECT COUNT(*) FROM children")
+                        .scalar::<i64>()
+                        .await?,
+                    Some(0)
+                );
+                callbacks.fetch_add(1, Ordering::SeqCst);
                 Ok(())
             })
+            .await?;
+            tx.query("INSERT INTO children VALUES (999)").insert().await?;
+            Ok(())
         })
         .await;
     assert!(result.unwrap_err().is::<sqlx::Error>());
     assert_eq!(callbacks.load(Ordering::SeqCst), 1);
     let attempts = Arc::new(AtomicUsize::new(0));
     let error = connection
-        .transaction_with_attempts(3, |tx| {
+        .transaction_with_attempts(3, async |tx| {
             attempts.fetch_add(1, Ordering::SeqCst);
-            Box::pin(async move {
-                tx.after_rollback(|| async { Err(sqlx::Error::Io(std::io::ErrorKind::BrokenPipe.into()).into()) })?;
-                Err::<(), _>(laravel::Error::msg(500, "body fails"))
-            })
+            tx.after_rollback(|| async { Err(sqlx::Error::Io(std::io::ErrorKind::BrokenPipe.into()).into()) })?;
+            Err::<(), _>(laravel::Error::msg(500, "body fails"))
         })
         .await
         .unwrap_err();
@@ -561,42 +557,40 @@ async fn locked_table_errors_retry_the_root_and_drain_only_failed_attempt_rollba
         .query("CREATE TABLE records (value INTEGER); INSERT INTO records VALUES (0)")
         .unprepared()
         .await?;
-    let mut reader = Some(connection.begin().await?);
+    let reader = Mutex::new(Some(connection.begin().await?));
     let log = Arc::new(Mutex::new(Vec::new()));
-    let mut attempts = 0;
+    let attempts = AtomicUsize::new(0);
     connection
-        .transaction_with_attempts(3, |tx| {
-            attempts += 1;
-            let mut reader = reader.take();
+        .transaction_with_attempts(3, async |tx| {
+            attempts.fetch_add(1, Ordering::SeqCst);
+            let mut reader = reader.lock().unwrap().take();
             let callback = notice(&log, "rolled-back-attempt");
-            Box::pin(async move {
-                tx.after_rollback(callback)?;
-                if let Some(reader) = &mut reader {
-                    reader
-                        .query("CREATE INDEX locked_index ON records (value)")
-                        .statement()
-                        .await?;
-                }
-                let result = tx.query("UPDATE records SET value = value + 11").update().await;
-                if let Some(reader) = reader {
-                    let error = result
-                        .as_ref()
-                        .expect_err("shared-cache schema lock prevents preparation");
-                    let code = error
-                        .downcast_ref::<sqlx::Error>()
-                        .unwrap()
-                        .as_database_error()
-                        .unwrap()
-                        .code()
-                        .unwrap();
-                    assert_eq!(code.parse::<u32>().unwrap() & 0xff, 6);
-                    reader.rollback().await?;
-                }
-                result.map(|_| ())
-            })
+            tx.after_rollback(callback)?;
+            if let Some(reader) = &mut reader {
+                reader
+                    .query("CREATE INDEX locked_index ON records (value)")
+                    .statement()
+                    .await?;
+            }
+            let result = tx.query("UPDATE records SET value = value + 11").update().await;
+            if let Some(reader) = reader {
+                let error = result
+                    .as_ref()
+                    .expect_err("shared-cache schema lock prevents preparation");
+                let code = error
+                    .downcast_ref::<sqlx::Error>()
+                    .unwrap()
+                    .as_database_error()
+                    .unwrap()
+                    .code()
+                    .unwrap();
+                assert_eq!(code.parse::<u32>().unwrap() & 0xff, 6);
+                reader.rollback().await?;
+            }
+            result.map(|_| ())
         })
         .await?;
-    assert_eq!(attempts, 2);
+    assert_eq!(attempts.into_inner(), 2);
     assert_eq!(*log.lock().unwrap(), ["rolled-back-attempt"]);
     assert_eq!(
         connection.query("SELECT value FROM records").scalar::<i64>().await?,

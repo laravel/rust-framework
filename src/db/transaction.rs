@@ -2,7 +2,6 @@ use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
-use futures_util::future::BoxFuture;
 use sqlx::pool::PoolConnection;
 use sqlx_core::transaction::TransactionManager;
 
@@ -52,48 +51,38 @@ pub(super) trait ManagedTransaction: Sized {
     fn rollback_after_error(self, error: &Error) -> impl Future<Output = Result<()>>;
 }
 
-pub(super) async fn run_once<T, Tx, F, BeginFuture>(begin: impl FnMut() -> BeginFuture, callback: F) -> Result<T>
+pub(super) async fn run_once<T, Tx, F>(begin: impl Future<Output = Result<Tx>>, callback: F) -> Result<T>
 where
     Tx: ManagedTransaction,
-    BeginFuture: Future<Output = Result<Tx>>,
-    F: for<'tx> FnOnce(&'tx mut Tx) -> BoxFuture<'tx, Result<T>>,
+    F: AsyncFnOnce(&mut Tx) -> Result<T>,
 {
-    let mut callback = Some(callback);
-    run(
-        1,
-        begin,
-        |tx| callback.take().expect("a single attempt calls its callback once")(tx),
-        |_| false,
-    )
-    .await
+    let mut transaction = begin.await?;
+    match callbacks::scope(Some(transaction.frame()), callback(&mut transaction)).await {
+        Ok(value) => transaction.commit().await.map(|()| value),
+        Err(error) => {
+            transaction.rollback_after_error(&error).await?;
+            Err(error)
+        }
+    }
 }
 
-pub(super) async fn run<T, Tx, F, Begin, BeginFuture>(
+// Each attempt calls a fresh clone, since stable Rust can't prove an `AsyncFnMut` future is `Send`...
+pub(super) async fn run<T, Tx, F, BeginFuture>(
     attempts: u32,
-    mut begin: Begin,
-    mut callback: F,
+    mut begin: impl FnMut() -> BeginFuture,
+    callback: F,
     retryable: impl Fn(&Error) -> bool,
 ) -> Result<T>
 where
     Tx: ManagedTransaction,
-    Begin: FnMut() -> BeginFuture,
     BeginFuture: Future<Output = Result<Tx>>,
-    F: for<'tx> FnMut(&'tx mut Tx) -> BoxFuture<'tx, Result<T>>,
+    F: AsyncFnOnce(&mut Tx) -> Result<T> + Clone,
 {
     if attempts == 0 {
         return Err(Error::msg(500, "Transaction attempts must be positive"));
     }
     for attempt in 1..=attempts {
-        let mut transaction = begin().await?;
-        let result = callbacks::scope(Some(transaction.frame()), async { callback(&mut transaction).await }).await;
-        let result = match result {
-            Ok(value) => transaction.commit().await.map(|()| value),
-            Err(error) => {
-                transaction.rollback_after_error(&error).await?;
-                Err(error)
-            }
-        };
-        match result {
+        match run_once(begin(), callback.clone()).await {
             Err(error) if attempt < attempts && retryable(&error) => {}
             result => return result,
         }
@@ -201,11 +190,11 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
     /// # #[cfg(feature = "database-sqlite")]
     /// # async fn example(connection: laravel::db::Connection<laravel::db::sqlx::Sqlite>) -> laravel::Result<()> {
     /// let mut tx = connection.begin().await?;
-    /// tx.scope(|tx| Box::pin(async move {
+    /// tx.scope(async |tx| {
     ///     tx.query("INSERT INTO notes (body) VALUES (?)").bind("A note").insert().await?;
     ///     laravel::db::after_commit(|| async { Ok(()) }).await?;
     ///     Ok(())
-    /// })).await?;
+    /// }).await?;
     /// tx.commit().await?;
     /// # Ok(()) }
     /// ```
@@ -214,7 +203,7 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
     /// Returns the closure's error. The caller still owns commit or rollback.
     pub async fn scope<T, F>(&mut self, callback: F) -> Result<T>
     where
-        F: for<'tx> FnOnce(&'tx mut Self) -> BoxFuture<'tx, Result<T>>,
+        F: AsyncFnOnce(&mut Transaction<'_, DB>) -> Result<T>,
     {
         callbacks::scope(
             Some(Arc::clone(&self.callbacks.frame)),

@@ -2,7 +2,6 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use futures_util::future::BoxFuture;
 use sqlx::Pool;
 use sqlx::pool::PoolConnection;
 
@@ -157,13 +156,13 @@ impl<DB: Backend> Connection<DB> {
     /// ```no_run
     /// # #[cfg(feature = "database-sqlite")]
     /// # async fn example(connection: laravel::db::Connection<laravel::db::sqlx::Sqlite>) -> laravel::Result<()> {
-    /// connection.transaction(|tx| Box::pin(async move {
+    /// connection.transaction(async |tx| {
     ///     tx.query("UPDATE accounts SET balance = balance - ? WHERE id = ?")
     ///         .bind(25_i64).bind(1_i64).update().await?;
     ///     tx.query("UPDATE accounts SET balance = balance + ? WHERE id = ?")
     ///         .bind(25_i64).bind(2_i64).update().await?;
     ///     Ok(())
-    /// })).await?;
+    /// }).await?;
     /// # Ok(()) }
     /// ```
     ///
@@ -171,23 +170,24 @@ impl<DB: Backend> Connection<DB> {
     /// Returns begin, callback, commit or rollback failures. Dropping a canceled callback queues rollback.
     pub async fn transaction<T, F>(&self, callback: F) -> Result<T>
     where
-        F: for<'tx> FnOnce(&'tx mut Transaction<'static, DB>) -> BoxFuture<'tx, Result<T>>,
+        F: AsyncFnOnce(&mut Transaction<'_, DB>) -> Result<T>,
     {
-        super::transaction::run_once(|| self.begin(), callback).await
+        super::transaction::run_once(self.begin(), callback).await
     }
 
     /// Retry the complete transaction after a database deadlock, serialization failure or SQLite busy error.
     /// `attempts` counts the initial attempt and must be positive. This works inside another connection's
     /// transaction closure too, since this transaction commits independently of it.
-    /// Each failed attempt rolls back and discards callbacks before another attempt begins.
+    /// Each failed attempt rolls back and discards callbacks before another attempt begins, and each
+    /// attempt calls a fresh clone of the closure.
     ///
     /// ```no_run
     /// # #[cfg(feature = "database-sqlite")]
     /// # async fn example(connection: laravel::db::Connection<laravel::db::sqlx::Sqlite>) -> laravel::Result<()> {
-    /// connection.transaction_with_attempts(3, |tx| Box::pin(async move {
+    /// connection.transaction_with_attempts(3, async |tx| {
     ///     tx.query("UPDATE accounts SET balance = balance + 1 WHERE id = ?").bind(1_i64).update().await?;
     ///     Ok(())
-    /// })).await?;
+    /// }).await?;
     /// # Ok(()) }
     /// ```
     ///
@@ -196,7 +196,7 @@ impl<DB: Backend> Connection<DB> {
     /// failures and lost-connection errors are never retried. External side effects must be retry-safe.
     pub async fn transaction_with_attempts<T, F>(&self, attempts: u32, callback: F) -> Result<T>
     where
-        F: for<'tx> FnMut(&'tx mut Transaction<'static, DB>) -> BoxFuture<'tx, Result<T>>,
+        F: AsyncFnOnce(&mut Transaction<'_, DB>) -> Result<T> + Clone,
     {
         super::transaction::run(attempts, || self.begin(), callback, DB::retryable).await
     }
