@@ -81,7 +81,7 @@ pub fn config(env: &Env) -> Cache {
 The prefix applies to every store, so applications that share a store don't read each other's keys. A store's name isn't part of its keys, so two stores that use the same table share their values.
 
 > [!NOTE]
-> The default store must exist once the application boots. If `CACHE_STORE` names a store that doesn't exist, such as Laravel Classic's `array` or `file`, the application stops before it serves a request or runs a command. Laravel Omega creates each store on first use, and no store connects to its backend until you read or write a value, so an unreachable cache server never stops the application from booting.
+> The default store must exist once the application boots. If `CACHE_STORE` names a store that doesn't exist, the application stops before it serves a request or runs a command. Laravel Omega creates each store on first use, and no store connects to its backend until you read or write a value, so an unreachable cache server never stops the application from booting.
 
 <a name="drivers"></a>
 ### Drivers

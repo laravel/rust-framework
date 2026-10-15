@@ -109,7 +109,7 @@ Process::new(["bash", "import.sh"]).timeout(5.minutes()).run().await?;
 Process::new(["bash", "import.sh"]).forever().run().await?;
 ```
 
-As in Laravel Classic, a zero timeout also means no limit, so `timeout(0.seconds())` behaves like `forever`. A negative span counts as zero.
+A zero timeout also means no limit, so `timeout(0.seconds())` behaves like `forever`. A negative span counts as zero.
 
 `idle_timeout` stops a process that goes too long without writing anything. The `ProcessTimedOut` error's `is_idle()` tells you which limit the process hit:
 

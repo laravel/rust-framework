@@ -87,7 +87,7 @@ pub async fn find_user(id: u64) -> laravel::Result<Option<User>> {
 <a name="adding-values"></a>
 ## Adding values
 
-Like Laravel Classic's `Context` facade, the context can hold values of your own, such as the tenant a request is for. Every log message written in the context carries them:
+The context can also hold values of your own, such as the tenant a request is for. Every log message written in the context carries them:
 
 ```rust
 laravel::context::add("tenant", "acme");

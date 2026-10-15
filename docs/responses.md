@@ -243,7 +243,7 @@ Laravel Omega resolves relative paths, such as `storage/invoices/1234.pdf`, agai
 <a name="downloads-of-generated-content"></a>
 ### Downloads of generated content
 
-For content your application generates, such as a PDF or an export, return a `Download`, like Laravel Classic's `streamDownload`. Give it bytes, a string, any body, or a stream of chunks. Laravel Omega sends a stream's chunks as they're made, so a large export doesn't need to fit in memory:
+For content your application generates, such as a PDF or an export, return a `Download`. Give it bytes, a string, any body, or a stream of chunks. Laravel Omega sends a stream's chunks as they're made, so a large export doesn't need to fit in memory:
 
 ```rust
 use laravel::http::Download;
@@ -267,7 +267,7 @@ The content type comes from the download's name unless you set one with `content
 
 Streaming sends a response in chunks as they're generated, so the client can start reading before the whole response is ready, and you never hold all of it in memory. Use it for large exports and AI answers that arrive token by token.
 
-Return a `Streamed`, like Laravel Classic's `response()->stream()`, with a stream of chunks:
+Return a `Streamed` with a stream of chunks:
 
 ```rust
 use laravel::http::Streamed;
@@ -300,7 +300,7 @@ The built-in middleware, including the `web` group's sessions, cookies, and Iner
 <a name="streamed-json-responses"></a>
 ### Streamed JSON responses
 
-To send a large list as JSON without holding it all in memory, return a `JsonStream`, like Laravel Classic's `response()->streamJson()`, with a stream of items. Laravel Omega serializes each item as it sends it, and `key` wraps the list in an object:
+To send a large list as JSON without holding it all in memory, return a `JsonStream` with a stream of items. Laravel Omega serializes each item as it sends it, and `key` wraps the list in an object:
 
 ```rust
 use laravel::http::JsonStream;
@@ -315,7 +315,7 @@ If an item fails to serialize, Laravel Omega reports the error and ends the resp
 <a name="event-streams"></a>
 ### Event streams
 
-Server-sent events push updates to the browser over a single long-lived connection, and the browser reads them with its `EventSource` API. Return an `EventStream`, like Laravel Classic's `response()->eventStream()`, with a stream of events:
+Server-sent events push updates to the browser over a single long-lived connection, and the browser reads them with its `EventSource` API. Return an `EventStream` with a stream of events:
 
 ```rust
 use laravel::http::sse::{Event, EventStream};

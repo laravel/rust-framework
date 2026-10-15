@@ -31,12 +31,11 @@
 - [Whitespace and raw blocks](#whitespace-and-raw-blocks)
 - [What isn't supported](#what-isnt-supported)
 - [Debugging templates](#debugging-templates)
-- [Coming from Blade](#coming-from-blade)
 
 <a name="introduction"></a>
 ## Introduction
 
-Laravel Omega's [views](views.md) are templates that [MiniJinja](https://docs.rs/minijinja) renders. MiniJinja is a Rust implementation of the [Jinja](https://jinja.palletsprojects.com) template language. If you know Blade, you'll find most of what you use every day. `{{ }}` displays data, `{% %}` holds control structures, pages extend layouts and fill their blocks, and every value is escaped:
+Laravel Omega's [views](views.md) are templates that [MiniJinja](https://docs.rs/minijinja) renders. MiniJinja is a Rust implementation of the [Jinja](https://jinja.palletsprojects.com) template language. `{{ }}` displays data, `{% %}` holds control structures, pages extend layouts and fill their blocks, and every value is escaped:
 
 ```html
 <!-- resources/views/users/index.html -->
@@ -76,9 +75,9 @@ Hello, {{ name|upper }}. You have {{ orders|length }} orders.
 <a name="escaping"></a>
 ### Escaping
 
-Everything you display is escaped for HTML, as with Blade's `{{ }}`, so data can't inject markup into your page. A value of `None` displays nothing. Booleans display as `true` and `false`, where Blade displays `1` and nothing. That's handy for attributes such as `aria-expanded="{{ open }}"`.
+Everything you display is escaped for HTML, so data can't inject markup into your page. A value of `None` displays nothing. Booleans display as `true` and `false`. That's handy for attributes such as `aria-expanded="{{ open }}"`.
 
-To display a value without escaping it, like Blade's `{!! !!}`, use the `safe` filter:
+To display a value without escaping it, use the `safe` filter:
 
 ```html
 <article>{{ post.body_html|safe }}</article>
@@ -92,7 +91,7 @@ Lists and maps display in a debugging form, such as `["a", "b"]`. To display one
 <a name="missing-data"></a>
 ### Missing data
 
-Displaying or looping over a variable the view wasn't given is an error, not an empty string. That way, a misspelled name shows up the first time the view renders, with its file and line on the [debug page](errors.md#debug-mode). To check for data that may be missing, use `is defined`, like Blade's `@isset`. Unlike `@isset`, `is defined` counts a value of `None` as defined, so add `and user is not none` to rule it out too:
+Displaying or looping over a variable the view wasn't given is an error, not an empty string. That way, a misspelled name shows up the first time the view renders, with its file and line on the [debug page](errors.md#debug-mode). To check for data that may be missing, use `is defined`. It counts a value of `None` as defined, so add `and user is not none` to rule it out too:
 
 ```html
 {% if user is defined %}
@@ -153,7 +152,7 @@ Reach a field with a dot, or with brackets when its name isn't a valid identifie
 | `and` `or` `not` | Logic. |
 | `in` | Membership in a list, string, or map: `"admin" in roles`. |
 | `~` | Joins values as strings: `"Order #" ~ order.id`. |
-| `x if condition else y` | A conditional value, like PHP's `? :` ternary: `{{ "Active" if user.active else "Inactive" }}`. |
+| `x if condition else y` | A conditional value: `{{ "Active" if user.active else "Inactive" }}`. |
 | `x is test` | A [test](#tests), such as `count is odd`. |
 | `x\|filter` | A [filter](#filters), such as `name\|upper`. |
 
@@ -163,7 +162,7 @@ Reach a field with a dot, or with brackets when its name isn't a valid identifie
 <a name="if-statements"></a>
 ### If statements
 
-`if`, `elif`, and `else` work like Blade's `@if`, `@elseif`, and `@else`:
+`if`, `elif`, and `else` choose what to render:
 
 ```html
 {% if orders|length == 1 %}
@@ -175,12 +174,12 @@ Reach a field with a dot, or with brackets when its name isn't a valid identifie
 {% endif %}
 ```
 
-For Blade's `@unless`, use `not`, as in `{% if not user.verified %}`.
+To render something unless a condition holds, use `not`, as in `{% if not user.verified %}`.
 
 <a name="loops"></a>
 ### Loops
 
-`for` loops over a list, like Blade's `@foreach`. Its `else` branch renders when there's nothing to loop over, like `@forelse`:
+`for` loops over a list. Its `else` branch renders when there's nothing to loop over:
 
 ```html
 <ul>
@@ -200,7 +199,7 @@ To loop over a map, use the `items` filter to get its keys and values together:
 {% endfor %}
 ```
 
-A loop can skip items with a condition, and `{% continue %}` and `{% break %}` work as they do in Blade:
+A loop can skip items with a condition. `{% continue %}` moves on to the next item, and `{% break %}` ends the loop:
 
 ```html
 {% for user in users if user.active %}
@@ -225,12 +224,12 @@ For nested data, such as a tree of categories, a `recursive` loop can call itsel
 <a name="the-loop-variable"></a>
 ### The loop variable
 
-Inside a loop, the `loop` variable describes the current iteration, like Blade's `$loop`:
+Inside a loop, the `loop` variable describes the current iteration:
 
 | Property | |
 | --- | --- |
-| `loop.index` | The current iteration, starting at 1, like `$loop->iteration`. |
-| `loop.index0` | The current index, starting at 0, like `$loop->index`. |
+| `loop.index` | The current iteration, starting at 1. |
+| `loop.index0` | The current index, starting at 0. |
 | `loop.revindex`, `loop.revindex0` | The iterations remaining, counting down to 1, or to 0. |
 | `loop.first`, `loop.last` | Whether this is the first, or the last, iteration. |
 | `loop.length` | The number of items. |
@@ -432,7 +431,7 @@ Most pages share a layout. Define it once, with `block` tags that mark the parts
 </html>
 ```
 
-A page extends the layout and fills its blocks, like Blade's `@extends` and `@section`:
+A page extends the layout and fills its blocks:
 
 ```html
 <!-- resources/views/users/index.html -->
@@ -450,7 +449,7 @@ A page extends the layout and fills its blocks, like Blade's `@extends` and `@se
 {% endblock %}
 ```
 
-A block can keep the layout's content and add to it with `{{ super() }}`, like Blade's `@parent`. Layouts can extend other layouts, and you can render any block on its own as a [fragment](views.md#rendering-fragments).
+A block can keep the layout's content and add to it with `{{ super() }}`. Layouts can extend other layouts, and you can render any block on its own as a [fragment](views.md#rendering-fragments).
 
 <a name="including-views"></a>
 ### Including views
@@ -474,7 +473,7 @@ To include a view that may not exist, add `ignore missing`, as in `{% include "p
 <a name="components-with-macros"></a>
 ## Components with macros
 
-Macros are reusable pieces of markup that take arguments, much like Blade components. Arguments can have defaults, and you can pass them by position or by name. Define your macros in their own view and import them where you need them:
+Macros are reusable pieces of markup that take arguments, so you can use them as components. Arguments can have defaults, and you can pass them by position or by name. Define your macros in their own view and import them where you need them:
 
 ```html
 <!-- resources/views/components.html -->
@@ -501,12 +500,12 @@ Macros are reusable pieces of markup that take arguments, much like Blade compon
 {% endcall %}
 ```
 
-`call` passes markup to a macro, which displays it with `caller()`, like a Blade component's `$slot`. To import macros by name, use `from`, as in `{% from "components" import button, card %}`.
+`call` passes markup to a macro, which displays it with `caller()`. To import macros by name, use `from`, as in `{% from "components" import button, card %}`.
 
 <a name="component-attributes"></a>
 ### Component attributes
 
-Components usually accept extra HTML attributes for their element, such as a class or a data attribute. Take them as a map and display them with `attributes(..)`, like Blade's `$attributes`. Its `merge` method sets the component's defaults. A given `class` or `style` is added to the defaults, while any other attribute replaces its default:
+Components usually accept extra HTML attributes for their element, such as a class or a data attribute. Take them as a map and display them with `attributes(..)`. Its `merge` method sets the component's defaults. A given `class` or `style` is added to the defaults, while any other attribute replaces its default:
 
 ```html
 <!-- resources/views/components/button.html -->
@@ -542,7 +541,7 @@ You pass attributes as a map because a macro accepts only the arguments it names
 
 - Text and numbers are escaped. A value marked `safe` isn't, except for `"`, which would end the attribute.
 - `true` displays the bare name, as in `disabled`, while `false`, `none`, or a missing value leaves the attribute out.
-- `class` can be a list of classes and maps of classes to conditions, like Blade's `@class`: `["btn", {"active": is_active}]`. Any other list or map value is an error.
+- `class` can be a list of classes and maps of classes to conditions: `["btn", {"active": is_active}]`. Any other list or map value is an error.
 
 To skip escaping, such as for text that already holds entities, mark individual values `safe` in the map. Filters apply before `~`, so wrap a value you build in parentheses. Otherwise, only its last part is safe:
 
@@ -584,7 +583,7 @@ Attribute names that aren't valid HTML, such as a name with a space or a quote, 
 <a name="assets-with-vite"></a>
 ### Assets with Vite
 
-The `vite` function renders the tags for your [Vite](https://vite.dev) entry points, like Blade's `@vite` directive. While the dev server runs with `npm run dev`, the tags point at it for hot reloading. Otherwise, they point at your build from `npm run build`:
+The `vite` function renders the tags for your [Vite](https://vite.dev) entry points. While the dev server runs with `npm run dev`, the tags point at it for hot reloading. Otherwise, they point at your build from `npm run build`:
 
 ```html
 <head>
@@ -635,7 +634,7 @@ View data with the same name as a helper, such as a `url` you display, takes the
 <a name="forms-and-csrf"></a>
 ### Forms and CSRF
 
-Forms that post to routes in the `web` group need the session's [CSRF token](csrf.md). `csrf_field()` renders a hidden field for it, like Blade's `@csrf`:
+Forms that post to routes in the `web` group need the session's [CSRF token](csrf.md). `csrf_field()` renders a hidden field for it:
 
 ```html
 <form method="POST" action="/profile">
@@ -655,7 +654,7 @@ When a form fails validation, the re-rendered view receives `errors` with each f
 {% endif %}
 ```
 
-To keep what the user typed, use `old(..)`, like Laravel Classic's `old()` helper. After a failed validation redirects back, `old(..)` returns the value the field was submitted with, or else its second argument. Name a nested field with dots, as in `old("address.city")`. Password fields are never kept:
+To keep what the user typed, use `old(..)`. After a failed validation redirects back, `old(..)` returns the value the field was submitted with, or else its second argument. Name a nested field with dots, as in `old("address.city")`. Password fields are never kept:
 
 ```html
 <input name="email" value="{{ old("email", user.email) }}">
@@ -679,7 +678,7 @@ The `session` function reads a value from the [session](session.md), such as a f
 <a name="passing-data-to-scripts"></a>
 ### Passing data to scripts
 
-To hand data to JavaScript, use the `js` filter, like Blade's `Js::from`. It always produces a `` JSON.parse(`…`) `` expression, which is safe anywhere in the page, both in scripts and in attributes such as Alpine's `x-data`:
+To hand data to JavaScript, use the `js` filter. It always produces a `` JSON.parse(`…`) `` expression, which is safe anywhere in the page, both in scripts and in attributes such as Alpine's `x-data`:
 
 ```html
 <div x-data="{ points: {{ points|js }} }"></div>
@@ -711,7 +710,7 @@ A `-` inside a tag's delimiter removes the whitespace on that side, including ne
 </ul>
 ```
 
-To output template syntax as it is, such as for a JavaScript framework that uses the same braces, wrap it in a `raw` block, like Blade's `@verbatim`:
+To output template syntax as it is, such as for a JavaScript framework that uses the same braces, wrap it in a `raw` block:
 
 ```html
 {% raw %}
@@ -722,14 +721,14 @@ To output template syntax as it is, such as for a JavaScript framework that uses
 <a name="what-isnt-supported"></a>
 ## What isn't supported
 
-If you're coming from Jinja or Blade, a few things work differently:
+A few things that Jinja and other template languages offer work differently here:
 
 - **Methods of values.** Templates can't call methods such as `name.upper()`. Use [filters](#filters), and add your own for anything missing.
 - **Filters beyond the built-in ones.** Jinja filters such as `truncate`, `wordcount`, and `striptags` aren't built in. Add them from [`minijinja-contrib`](https://docs.rs/minijinja-contrib), or write your own.
-- **Arbitrary code.** Templates have no equivalent of Blade's `@php`. Templates display data, and logic belongs in your handler.
-- **Blade-style components.** Tags such as `<x-button>` don't work. Use [macros](#components-with-macros).
-- **Stacks.** Blade's `@push` and `@stack` have no equivalent. Use blocks, which a page fills, or pass what a layout needs as data.
-- **Translations.** Laravel Classic's `__()` and Jinja's `{% trans %}` aren't available.
+- **Arbitrary code.** Templates can't run code of their own. They display data, and logic belongs in your handler.
+- **Component tags.** Tags such as `<x-button>` don't work. Use [macros](#components-with-macros).
+- **Stacks.** A view can't push content into a stack that a layout displays elsewhere. Use blocks, which a page fills, or pass what a layout needs as data.
+- **Translations.** Templates have no translation helper, and Jinja's `{% trans %}` isn't available.
 
 <a name="debugging-templates"></a>
 ## Debugging templates
@@ -741,41 +740,3 @@ To see everything a template can see, display `debug()`:
 ```html
 <pre>{{ debug() }}</pre>
 ```
-
-<a name="coming-from-blade"></a>
-## Coming from Blade
-
-| Blade | Laravel Omega |
-| --- | --- |
-| `{{ $name }}` | `{{ name }}` |
-| `{!! $html !!}` | `{{ html\|safe }}` |
-| `{{-- comment --}}` | `{# comment #}` |
-| `@if`, `@elseif`, `@else`, `@endif` | `{% if %}`, `{% elif %}`, `{% else %}`, `{% endif %}` |
-| `@unless` | `{% if not .. %}` |
-| `@isset($user)` | `{% if user is defined and user is not none %}` |
-| `@foreach`, `@forelse`, `@empty` | `{% for %}`, with `{% else %}` for none |
-| `@continue`, `@break` | `{% continue %}`, `{% break %}` |
-| `$loop->iteration`, `$loop->index`, `$loop->first` | `loop.index`, `loop.index0`, `loop.first` |
-| `@php $x = ...; @endphp` | `{% set x = ... %}` |
-| `@extends('layouts.app')` | `{% extends "layouts.app" %}` |
-| `@section`, `@yield` | `{% block %}`, in both the page and the layout |
-| `@parent` | `{{ super() }}` |
-| `@include('partials.nav')` | `{% include "partials.nav" %}` |
-| `@include('partials.nav', [...])` | `{% with .. %}{% include "partials.nav" %}{% endwith %}` |
-| `@includeIf('partials.promo')` | `{% include "partials.promo" ignore missing %}` |
-| `<x-button>` components | Macros, with `{% call %}` for their slot |
-| `$attributes->merge([...])` | `attributes(attrs).merge(...)` |
-| `@class([...])` | A `class` list given to `attributes(..)` or `merge` |
-| `@verbatim` | `{% raw %}` |
-| `@vite([...])` | `{{ vite(...) }}` |
-| `@viteReactRefresh` | `{{ vite_react_refresh() }}` |
-| `@csrf` | `{{ csrf_field() }}` |
-| `Js::from($data)` | `{{ data\|js }}` |
-| `session('status')` | `{{ session("status") }}` |
-| `old('email', $user->email)` | `{{ old("email", user.email) }}` |
-| `url('/about')` | `{{ url("/about") }}` |
-| `route('posts.show', $post)` | `{{ route("posts::show", post) }}` |
-| `asset('vendor/courier/app.css')` | `{{ vendor_asset("courier", "app.css") }}` |
-| `@dump($var)` | `{{ debug() }}` |
-| `$post->created_at->format('F j, Y')` | `{{ post.created_at\|date("%B %-d, %Y") }}`, or `\|date` alone |
-| `$post->created_at->diffForHumans()` | `{{ post.created_at\|ago }}` |

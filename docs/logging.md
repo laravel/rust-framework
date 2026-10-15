@@ -41,7 +41,7 @@ The `logging` section of your [configuration](configuration.md) controls logging
 <a name="log-levels"></a>
 ### Log levels
 
-The level decides which messages Laravel Omega writes: `trace`, `debug`, `info`, `warn`, `error`, or `off`. It writes messages at the given level and above, so `info` writes `info`, `warn`, and `error` messages. Laravel Classic's levels work too, and each maps to the closest one. `notice` is `info`, `warning` is `warn`, and `critical`, `alert`, and `emergency` are `error`.
+The level decides which messages Laravel Omega writes: `trace`, `debug`, `info`, `warn`, `error`, or `off`. It writes messages at the given level and above, so `info` writes `info`, `warn`, and `error` messages. Five more names work too, each mapped to the closest level. `notice` is `info`, `warning` is `warn`, and `critical`, `alert`, and `emergency` are `error`.
 
 You may also give each module its own level with `tracing`'s filter syntax. Use it to get more detail from your own code while keeping a noisy dependency quiet:
 
@@ -71,7 +71,7 @@ Channels decide where Laravel Omega writes your logs:
 | `stdout` | Standard output. |
 | `daily` | A file per day in `storage/logs`, such as `laravel.2026-10-04.log`, keeping the last `LOG_DAILY_DAYS` days, or every day with `LOG_DAILY_DAYS=0`. |
 
-To write to more than one, list them, much like Laravel Classic's `stack` channel. A new application writes to both your terminal and a daily file:
+To write to more than one, list them. A new application writes to both your terminal and a daily file:
 
 ```ini
 LOG_CHANNEL=stderr,daily
@@ -168,7 +168,7 @@ pub async fn show(id: RequestId) -> String {
 <a name="adding-context"></a>
 ### Adding context
 
-Your application knows things about a request that Laravel Omega doesn't, such as which tenant the user belongs to. Like Laravel Classic's `Context` facade, `laravel::context::add` attaches a value to every message written afterwards while handling the request. That includes any reported failure. A middleware is a good place to add it:
+Your application knows things about a request that Laravel Omega doesn't, such as which tenant the user belongs to. `laravel::context::add` attaches a value to every message written afterwards while handling the request. That includes any reported failure. A middleware is a good place to add it:
 
 ```rust
 use laravel::http::{Next, Request, Response, middleware};

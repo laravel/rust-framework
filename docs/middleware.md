@@ -30,7 +30,7 @@ Middleware inspect and filter the HTTP requests that enter your application. For
 <a name="defining-middleware"></a>
 ## Defining middleware
 
-A middleware is an async function marked with `#[middleware]`. It receives the request and `next`, the rest of the application, and returns the response. If you've written middleware in Laravel Classic, it looks familiar:
+A middleware is an async function marked with `#[middleware]`. It receives the request and `next`, the rest of the application, and returns the response:
 
 ```rust
 use laravel::http::{Next, Request, Response, middleware};
@@ -212,7 +212,7 @@ Because global middleware run before routing, they can change how a request is r
 <a name="middleware-parameters"></a>
 ## Middleware parameters
 
-In Laravel Classic, middleware receive parameters as strings, such as `throttle:60,1`. In Laravel Omega, a middleware that takes parameters is a struct that implements `Middleware`. Its parameters are fields, so the compiler checks them:
+A middleware that takes parameters is a struct that implements `Middleware`. Its parameters are fields, so the compiler checks them:
 
 ```rust
 pub struct EnsureUserHasRole {
@@ -253,7 +253,7 @@ A wrapped layer keeps its own type, so `middleware.remove::<CompressionLayer>()`
 <a name="laravels-default-middleware"></a>
 ## Laravel Omega's default middleware
 
-Like Laravel Classic, Laravel Omega includes the middleware most applications need:
+Laravel Omega includes the middleware most applications need:
 
 | Middleware | Where | What it does |
 | --- | --- | --- |
@@ -368,7 +368,7 @@ route.get("/reports/export", reports::export).middleware(Timeout::after(Duration
 <a name="cache-headers"></a>
 ## Cache headers
 
-To let browsers and CDNs cache a route's responses, add `CacheHeaders`, the counterpart of Laravel Classic's `cache.headers`, to the route or a group. It offers the `Cache-Control` directives `public`, `private`, `no_cache`, `no_store`, `must_revalidate`, `immutable`, `max_age`, and `s_maxage`. With `etag`, each response gets an `ETag` of its contents, and a client that already has those contents gets a `304 Not Modified` response without the body:
+To let browsers and CDNs cache a route's responses, add `CacheHeaders` to the route or a group. It offers the `Cache-Control` directives `public`, `private`, `no_cache`, `no_store`, `must_revalidate`, `immutable`, `max_age`, and `s_maxage`. With `etag`, each response gets an `ETag` of its contents, and a client that already has those contents gets a `304 Not Modified` response without the body:
 
 ```rust
 use std::time::Duration;

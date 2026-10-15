@@ -12,12 +12,11 @@
 - [Views from packages](#views-from-packages)
 - [Testing views](#testing-views)
 - [Other template engines](#other-template-engines)
-- [Coming from Laravel Classic](#coming-from-laravel)
 
 <a name="introduction"></a>
 ## Introduction
 
-It isn't practical to build entire HTML documents as strings in your handlers. Views let you keep your HTML in separate files, in `resources/views`. By default, they're [templates](templates.md) written in [Jinja](https://jinja.palletsprojects.com)'s syntax and rendered by [MiniJinja](https://docs.rs/minijinja). If you know Blade, the syntax will look familiar. `{{ }}` displays data, a template extends a layout and fills its blocks, and every value is escaped.
+It isn't practical to build entire HTML documents as strings in your handlers. Views let you keep your HTML in separate files, in `resources/views`. By default, they're [templates](templates.md) written in [Jinja](https://jinja.palletsprojects.com)'s syntax and rendered by [MiniJinja](https://docs.rs/minijinja). `{{ }}` displays data, a template extends a layout and fills its blocks, and every value is escaped.
 
 ```html
 <!-- resources/views/greeting.html -->
@@ -56,7 +55,7 @@ view("about", ())
 <a name="nested-view-directories"></a>
 ### Nested view directories
 
-Views may live in subdirectories of `resources/views`. As in Laravel Classic, use "dot" notation to name them, so `resources/views/admin/profile.html` is `admin.profile`:
+Views may live in subdirectories of `resources/views`. Use "dot" notation to name them, so `resources/views/admin/profile.html` is `admin.profile`:
 
 ```rust
 view("admin.profile", data! { user })
@@ -133,7 +132,7 @@ When names collide, a view's own data wins over data shared for the request, whi
 <a name="passing-markup"></a>
 ### Passing markup
 
-Templates escape everything they display. To pass markup your handler built, such as HTML rendered from trusted Markdown, use `with_html` instead. Templates display that markup as is, like Laravel Classic's `HtmlString`, and it replaces any data with the same name:
+Templates escape everything they display. To pass markup your handler built, such as HTML rendered from trusted Markdown, use `with_html` instead. Templates display that markup as is, and it replaces any data with the same name:
 
 ```rust
 view("posts.show", data! { post }).with_html("body", markdown_to_html(&post.body))
@@ -191,7 +190,7 @@ In [debug mode](configuration.md), Laravel Omega reads views every time they ren
 <a name="views-from-packages"></a>
 ## Views from packages
 
-A package embeds its views in the binary with `laravel::embed!` and registers them under a namespace through `app.views()` in its service provider's `register` method, like Laravel Classic's `loadViewsFrom`:
+A package embeds its views in the binary with `laravel::embed!` and registers them under a namespace through `app.views()` in its service provider's `register` method:
 
 ```rust
 fn register(&self, app: &mut Registrar) {
@@ -264,19 +263,3 @@ TemplateError::new(message, template.path()).line(line).contents(template.source
 Engines should also offer Laravel Omega's helpers in their own syntax: `laravel::view::vite`, `laravel::view::vite_react_refresh`, `laravel::view::js`, `laravel::url::to`, `laravel::url::vendor_asset`, `laravel::session::csrf_token`, `laravel::session::csrf_field`, the session's values and old input from `template.session()`, and `laravel::view::Attributes` for components' attributes.
 
 To drop MiniJinja entirely, turn off Laravel Omega's default features and keep the ones you use: `laravel-omega = { path = "../omega-framework", default-features = false, features = ["inertia"] }`.
-
-<a name="coming-from-laravel"></a>
-## Coming from Laravel Classic
-
-| Laravel Classic | Laravel Omega |
-| --- | --- |
-| `view('users.index', [...])` | `view("users.index", data! { .. })` |
-| `view(...)->with('key', $value)` | `data! { key => value }`, or `with_html` for markup |
-| `new HtmlString($html)` | `with_html("name", Html::raw(html))` |
-| `View::share('key', $value)` | `views.share("key", value)`, or `laravel::view::share(..)` for one request |
-| `View::exists('users.index')` | `laravel::view::exists("users.index")` |
-| `$this->loadViewsFrom(...)` | `app.views().namespace("billing", laravel::embed!("resources/views"))`, in a provider's `register` |
-| `View::addExtension(...)` | `views.engine("ext", engine)` |
-| `assertViewIs`, `assertViewHas`, `assertViewMissing` | `assert_view_is`, `assert_view_has`, `assert_view_missing` |
-
-For Blade's syntax, see [Coming from Blade](templates.md#coming-from-blade).

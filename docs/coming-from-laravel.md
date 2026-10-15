@@ -15,6 +15,8 @@
     - [Your application's services](#your-applications-services)
     - [A test](#a-test)
 - [The translation table](#the-translation-table)
+    - [Blade templates](#translation-blade)
+    - [Carbon dates](#translation-carbon)
 - [Behavior that differs](#behavior-that-differs)
     - [Configuration and the environment](#differs-configuration)
     - [Database connections](#differs-database)
@@ -24,6 +26,7 @@
     - [Requests and input](#differs-requests)
     - [Responses and errors](#differs-responses)
     - [Sessions, cookies, and CSRF](#differs-sessions)
+    - [Encryption](#differs-encryption)
     - [Middleware and proxies](#differs-middleware)
     - [Validation](#differs-validation)
     - [Views and templates](#differs-views)
@@ -276,12 +279,20 @@ To learn more about HTTP tests, see [Testing](testing.md).
 | --- | --- |
 | `bootstrap/app.php` | `src/app.rs`, with `Application::configure()` |
 | `bootstrap/providers.php` | `with_providers` in `src/app.rs` |
+| `artisan`, `public/index.php` | `src/main.rs` |
+| `tests/TestCase.php` | `src/testing.rs` |
+| `app/Console/Commands`, `routes/console.php` | `src/console/` |
+| `app/Events`, `app/Listeners` | `src/events/`, `src/listeners/` |
+| `routes/web.php`, `routes/api.php` | `src/routes/web.rs`, `src/routes/api.rs` |
+| `app/Http/Controllers` | `src/http/handlers/` |
+| `app/Http/Middleware` | `src/http/middleware/` |
 | `AppServiceProvider` | `with_services` and `booted` in `src/app.rs` |
 | `config/*.php` | `.env`, and functions in `src/config/*.rs` that return typed sections when you need code |
 | `config('app.name')` | `laravel::config().app.name` |
 | `env('KEY', $default)` | `env.get("KEY").unwrap_or(default)`, in a config file |
 | `Env::getOrFail('KEY')` | [`env.require("KEY")`](configuration.md#required-variables), which stops startup when the variable is missing |
-| `Str::snake($value)`, `Str::slug($value)` | `value.snake()`, `value.slug()`, from the [`Str`](strings.md) trait in the prelude |
+| `Str::snake($value)`, `kebab`, `studly`, `camel`, `slug` | `value.snake()`, `kebab()`, `studly()`, `camel()`, `slug()`, from the [`Str`](strings.md) trait in the prelude, or as functions, such as `Str::snake("createdAt")` |
+| `Str::slug($value, '_')` | `value.slug_with("_")` |
 | `App\` namespace | The `app` crate |
 | `base_path()`, `storage_path(..)` | `config.app.base_path`, `config.app.storage_path(..)` |
 | `php artisan serve` | `cargo run`, which stops gracefully on `SIGTERM` |
@@ -330,6 +341,7 @@ To learn more about HTTP tests, see [Testing](testing.md).
 | `resources/views/errors/404.blade.php` | `resources/views/errors/404.html`, and `4xx.html` and `5xx.html` for a whole class of statuses |
 | Controller classes | Modules of handler functions |
 | Constructor injection | `Inject<T>` handler arguments |
+| An invokable controller | A module with a single handler |
 | `app(Stripe::class)`, `resolve(Stripe::class)` | `laravel::resolve::<Stripe>().await?` |
 | `app(Stripe::class)` in a test | `app.resolve::<Stripe>().await` |
 | `$this->swap(Stripe::class, $fake)` in a test | `app.swap(fake)`, or `app.swap_as(fake as Arc<dyn Billing>)` for a contract |
@@ -349,6 +361,9 @@ To learn more about HTTP tests, see [Testing](testing.md).
 | `old('name')` | `request.old("name")`, or `old('name', default)` in a template |
 | `@error('name')` | `{% if errors.name %}{{ errors.name[0] }}{% endif %}` |
 | `$request->merge([...])` | `request.merge(json!({ .. })).await?` |
+| `TransformsRequest` middleware | `request.transform_input(\|input\| ..)` in a middleware |
+| `max_file_uploads` and `max_input_vars` in `php.ini` | `SERVER_MAX_FILE_UPLOADS` and `SERVER_MAX_INPUT_VARS`, 20 and 1,000 by default |
+| `DB::select('select * from users where email = ?', [$email])` | `db::query!("SELECT * FROM users WHERE email = {email}").select().await?` |
 | `abort(404)` | `laravel::abort!(404)` |
 | `abort(429, headers: [...])` | `laravel::abort(429).with_header(..)` |
 | An exception's `render()` or status | `exceptions.status::<E>(402)` |
@@ -358,6 +373,7 @@ To learn more about HTTP tests, see [Testing](testing.md).
 | `Context::add('tenant', $tenant)`, `get`, `addHidden` | `laravel::context::add("tenant", tenant)`, `get::<T>(..)`, `add_hidden` |
 | `report($e)` | `laravel::report(error)` |
 | `LOG_STACK=daily,stderr` | `LOG_CHANNEL=daily,stderr` |
+| `LOG_LEVEL=notice`, `warning`, `critical`, `alert`, `emergency` | The closest level. `notice` is `info`, `warning` is `warn`, and the rest are `error` |
 | A Sentry log channel | `with_logging(..)`, adding Sentry's `tracing` layer |
 | `$exceptions->report(fn (Throwable $e) => ...)` | `exceptions.report_all(\|error\| ..)` |
 | `withRouting(health: '/up')` | `routing.health("/up")` |
@@ -365,18 +381,23 @@ To learn more about HTTP tests, see [Testing](testing.md).
 | `$middleware->trustHosts()` | On by default outside `local` and `testing`, and configured with `middleware.trust_hosts([..])` |
 | `@method('DELETE')` | A hidden `_method` field, as in Laravel Classic |
 | `abort_if(...)` | `laravel::abort_if(..)?` |
-| `findOrFail` | `.or_abort(404)?` |
+| `findOrFail`, `firstOrFail` | `.or_abort(404)?` |
 | `->withExceptions(...)` | `.with_exceptions(..)` |
 | `$exceptions->render(fn (CardDeclined $e, Request $request) => ...)` | `exceptions.render(\|error: &CardDeclined, request, status\| ..)` |
 | `$exceptions->shouldRenderJsonWhen(fn ($request) => $request->is('api/*'))` | Nothing, since `api` routes always expect JSON |
 | `$request->session()->flash(...)`, `session()->flash(...)` | `request.session()?.flash(..)` |
+| `SessionHandlerInterface` | `laravel::session::SessionStore` |
 | `$request->cookie(...)`, `$response->withCookie(...)`, `$response->withoutCookie(...)` | `request.cookie(..)`, `response.with_cookie(..)`, `response.without_cookie(..)` |
 | `cookie('remember', '1', 60 * 24 * 30)`, `Cookie::forever(...)` | `Cookie::new("remember", "1").max_age(30.days())`, `.forever()` |
 | `Crypt::encryptString(...)` | `laravel::crypt::encrypt_string(..)` |
 | `once(fn () => ...)` | A [`#[laravel::once]`](context.md#memoizing-with-once) function, or `laravel::once(\|\| async { .. }).await` |
 | `Inertia::render('Page', [...])`, `inertia('Page', [...])` | `inertia::render("Page", props! { .. })` |
 | `HandleInertiaRequests::share()` | `inertia::Middleware::share` |
-| `view('users.index', [...])` and Blade | `view("users.index", data! { .. })`, with Jinja templates. See [Coming from Blade](templates.md#coming-from-blade) |
+| `view('users.index', [...])` and Blade | `view("users.index", data! { .. })`, with Jinja templates. See [Blade templates](#translation-blade) |
+| `view(...)->with('key', $value)` | `data! { key => value }`, or `with_html` for markup |
+| `new HtmlString($html)` | `with_html("name", Html::raw(html))` |
+| `View::exists('users.index')` | `laravel::view::exists("users.index")` |
+| `View::addExtension(...)` | `views.engine("ext", engine)` |
 | `@vite([...])` | `{{ vite(...) }}`, in a view |
 | `@csrf`, `csrf_token()` | `{{ csrf_field() }}` and `{{ csrf_token() }}` in a view, or `laravel::session::csrf_token()` in Rust |
 | `View::share(...)` | `views.share(..)` in `with_views`, or `laravel::view::share(..)` for one request |
@@ -384,6 +405,8 @@ To learn more about HTTP tests, see [Testing](testing.md).
 | `$this->loadViewsFrom(...)` | `app.views().namespace("courier", laravel::embed!("resources/views"))`, in a provider's `register` |
 | `$this->publishes([... => public_path('vendor/courier')])` | `routing.assets("courier", laravel::embed!("public"))`, which serves the files from the binary, so there's nothing to publish |
 | `$this->get('/')->assertOk()` | `app.get("/").await.assert_ok()` |
+| `assertViewIs`, `assertViewHas`, `assertViewMissing` | `assert_view_is`, `assert_view_has`, `assert_view_missing` |
+| `assertInvalid(['name' => 'required'])` | `assert_invalid_messages(&[("name", "required")])` |
 | `$this->withServerVariables(['REMOTE_ADDR' => '10.0.0.1'])` | `.with_ip([10, 0, 0, 1])` |
 | `now()` | `laravel::now()`, which returns a `laravel::time::Zoned`. See [Dates and time](time.md) |
 | `$this->travel(5)->minutes()`, `travelTo`, `freezeTime`, `travelBack` | `app.travel(5.minutes())`, `travel_to`, `freeze_time`, `travel_back` |
@@ -397,6 +420,68 @@ To learn more about HTTP tests, see [Testing](testing.md).
 | `$response->throw()->json()` | `response.ensure_successful()?.json::<T>()?` |
 | `Http::fake([...])`, `Http::assertSent(...)` | `client::fake().with(..)`, `http.assert_sent(..)` |
 | `dd($value)` | `dbg!(value)` |
+
+<a name="translation-blade"></a>
+### Blade templates
+
+Laravel Omega's [templates](templates.md) use Jinja syntax instead of Blade's. Everything you display is escaped for HTML, as with Blade's `{{ }}`. There's no `@php` for arbitrary code, so logic belongs in your handler, and templates display the data it passes.
+
+| Blade | Laravel Omega |
+| --- | --- |
+| `{{ $name }}` | `{{ name }}` |
+| `{!! $html !!}` | `{{ html\|safe }}` |
+| `{{-- comment --}}` | `{# comment #}` |
+| `{{ $active ? 'On' : 'Off' }}` | `{{ "On" if active else "Off" }}` |
+| `@if`, `@elseif`, `@else`, `@endif` | `{% if %}`, `{% elif %}`, `{% else %}`, `{% endif %}` |
+| `@unless` | `{% if not .. %}` |
+| `@isset($user)` | `{% if user is defined and user is not none %}`, since `is defined` alone counts `None` as defined |
+| `@foreach`, `@forelse`, `@empty` | `{% for %}`, with `{% else %}` for none |
+| `@continue`, `@break` | `{% continue %}`, `{% break %}` |
+| `$loop->iteration`, `$loop->index`, `$loop->first` | `loop.index`, `loop.index0`, `loop.first` |
+| `@php $x = ...; @endphp` | `{% set x = ... %}` |
+| `@extends('layouts.app')` | `{% extends "layouts.app" %}` |
+| `@section`, `@yield` | `{% block %}`, in both the page and the layout |
+| `@parent` | `{{ super() }}` |
+| `@push`, `@stack` | No equivalent. Use blocks, which a page fills, or pass what a layout needs as data |
+| `@include('partials.nav')` | `{% include "partials.nav" %}` |
+| `@include('partials.nav', [...])` | `{% with .. %}{% include "partials.nav" %}{% endwith %}` |
+| `@includeIf('partials.promo')` | `{% include "partials.promo" ignore missing %}` |
+| `<x-button>` components | [Macros](templates.md#components-with-macros), with `{% call %}` for their slot |
+| `$attributes->merge([...])` | `attributes(attrs).merge(...)` |
+| `@class([...])` | A `class` list given to `attributes(..)` or `merge` |
+| `@verbatim` | `{% raw %}` |
+| `@viteReactRefresh` | `{{ vite_react_refresh() }}` |
+| `@inertia`, `@inertiaHead` | `{{ inertia }}`, `{{ inertia_head }}`, in the Inertia root view |
+| `$page` in the Inertia root view | `{{ page }}`, with its `component`, `props`, `url`, and `version` |
+| `Js::from($data)` | `{{ data\|js }}` |
+| `session('status')` | `{{ session("status") }}` |
+| `url('/about')` | `{{ url("/about") }}` |
+| `asset('vendor/courier/app.css')` | `{{ vendor_asset("courier", "app.css") }}` |
+| `@dump($var)` | `{{ debug() }}` |
+| `__('Welcome')`, `@lang` | Not available yet, and neither is Jinja's `{% trans %}` |
+
+The [translation table](#the-translation-table) covers `@vite`, `@csrf`, `@error`, `@method`, `old`, and `route`, and [Views and templates](#differs-views) lists the template behavior that differs.
+
+<a name="translation-carbon"></a>
+### Carbon dates
+
+Laravel Omega uses [Jiff](time.md) for dates. Like Carbon, Jiff understands timezones and daylight saving time. A `Zoned` is like a Carbon instance, a `Timestamp` is like a Unix timestamp, and a `civil::Date` is a calendar date without a time, like `Carbon::parse('2026-10-05')->startOfDay()`.
+
+Carbon's dates are mutable unless you use `CarbonImmutable`. Jiff's are always immutable, so each method returns a new date.
+
+| Carbon | Laravel Omega |
+| --- | --- |
+| `->addDays(3)`, `->subWeek()` | `.checked_add(3.days())?`, `.checked_sub(1.week())?` |
+| `->addMonthNoOverflow()` | `.checked_add(1.month())?`, since months never overflow |
+| `->startOfDay()`, `->endOfMonth()` | `.start_of_day()?`, `.last_of_month()?` |
+| `->diffInDays($other)` | `.until((Unit::Day, &other))?.get_days()` |
+| `->diffForHumans()` | `{{ date\|ago }}` in a view |
+| `->isPast()` | `date < laravel::now()` |
+| `->setTimezone('Asia/Tokyo')` | `.in_tz("Asia/Tokyo")?` |
+| `Carbon::parse('2026-10-05')` | `"2026-10-05".parse::<civil::Date>()?` |
+| `->timestamp` | `.timestamp().as_second()` |
+
+The translation table covers `now()` and time travel in tests. Formatting and the app timezone differ, as [Views and templates](#differs-views) and [Services, `once`, and testing](#differs-services) describe.
 
 <a name="behavior-that-differs"></a>
 ## Behavior that differs
@@ -417,13 +502,13 @@ Laravel Omega aims to feel like Laravel Classic without copying it. Some differe
 | A log file that can't be written fails the request that logs | It stops every command, including `serve`, from starting |
 | `yes`, `on`, `no`, and `off` are plain strings | They're booleans, as are `1` and `0` |
 | `.env` replaces only `${NAME}` and keeps any other `$` | `.env` also replaces `$NAME` in unquoted and double-quoted values, so single-quote a value that contains `$`, such as a password |
-| `APP_NAME=` is an empty string | An empty value is no value, so the default applies |
+| `APP_NAME=` is an empty string | An empty value is no value, like `null` and `empty`, so the default applies |
 | `.env.testing` is read when `APP_ENV=testing`, and `--env` picks another file | Startup reads only `.env` in the working directory. The skeleton's tests build their own environment |
 | A broken setting fails when it's used | A broken setting or route stops the application and every command, including `key:generate`, from starting. A missing or invalid `APP_KEY` fails only what needs encryption |
 | The session cookie is named `Str::slug(APP_NAME)` followed by `-session`, as in `laravel-session` | It's the app's name as `slug_with("_")`, without letters outside ASCII, followed by `_session`, as in `laravel_session` |
 | Cookies are `Secure` when the request is HTTPS, unless `SESSION_SECURE_COOKIE` says otherwise | They're `Secure` when `APP_URL` is `https://`, unless `SESSION_SECURE_COOKIE` says otherwise |
 | CORS also covers `sanctum/csrf-cookie`, sends `Max-Age: 0`, and answers preflights with `204` | CORS covers only `api/*`, sends no `Max-Age`, and answers preflights with `200` |
-| CORS origin patterns match anywhere in the origin, unless they say otherwise | They match the whole origin |
+| CORS origin patterns match anywhere in the origin, unless they say otherwise, so `example\.com` also allows `https://example.com.attacker.dev` | They match the whole origin, as if wrapped in `^` and `$` |
 | Inertia's SSR is on by default, with `INERTIA_SSR_ENABLED` | It's off by default, with `INERTIA_SSR` |
 
 <a name="differs-database"></a>
@@ -447,7 +532,7 @@ Read and write routing, sticky reads, zero-row updates, and sticky state after a
 | A transaction started inside another on the same connection becomes a savepoint | Inside a transaction's closure, `connection.transaction` or `begin` on the same connection returns an error, and `tx.begin()` creates the savepoint. On another connection, it starts a separate transaction with its own callbacks and retries |
 | Callback exceptions propagate after commit | A failing callback returns an `AfterCommitError`. The data is already committed, and the transaction is never retried |
 | PDO connection state follows transaction depth | Laravel Omega holds the physical connection and uses SQLx's transaction manager. An InnoDB deadlock invalidates every savepoint, so Laravel Omega discards the connection and returns the deadlock, rather than masking it with savepoint cleanup errors |
-| Connectors apply Laravel Classic's session defaults | SQLx's defaults stand unless you configure them, with native SQLx builders and ordered `initialize` SQL that runs on each new physical connection |
+| Connectors apply Laravel Classic's SQL modes, isolation level, timezone, and SQLite pragmas | SQLx's defaults stand unless you configure them, with native SQLx builders and ordered `initialize` SQL that runs on each new physical connection. For example, SQLite foreign keys stay off unless you enable them |
 | Connections keep query logs and a cumulative duration, with threshold handlers | Listeners see each query's metadata and timing. Your own tooling keeps history and totals. Bindings are redacted unless disclosed with `bind_visible` |
 | Rollback callbacks run synchronously during rollback | Async `after_rollback` callbacks run when a rollback is awaited, including for failed retry attempts. Dropping or canceling a transaction, or an unknown commit outcome, discards them. A failure returns an `AfterRollbackError` |
 
@@ -477,6 +562,7 @@ The [cache](cache.md) keeps Laravel Classic's named stores, `CACHE_STORE`, `CACH
 | Events come in pairs, `RetrievingKey` before `CacheHit` and `WritingKey` before `KeyWritten`, with `KeyWriteFailed` and `KeyForgetFailed` for failures | `CacheHit`, `CacheMissed`, `KeyWritten`, `KeyForgotten`, and `CacheFlushed` carry the operation's `duration` instead. A failed operation returns its error |
 | `Cache::extend('mongo', fn ($app, $config) => ...)` with an array of settings | `app.cache().extend("mongo", \|app, definition\| async { .. })`, registered like session drivers. A store's own settings are the driver's type, read with `definition.settings::<T>()`, and factories run on the store's first operation |
 | `Cache::memo()` forgets a value written through the memoized repository, but not one written through `Cache::put` | Any write to the store forgets the memoized value, so a request always reads its own writes |
+| `CACHE_STORE` can name the `array` or `file` store | Neither store exists, so naming one stops the application from starting |
 | A `failover` store whose stores aren't defined fails on first use | Unknown stores, and failover stores that lead back to themselves, stop the application from starting |
 | Tags, `funnel`, `withoutOverlapping`, and file, Redis, Memcached, and DynamoDB stores | Not yet implemented |
 
@@ -521,7 +607,7 @@ The [HTTP client](http-client.md) keeps Laravel Classic's request methods, retri
 | `route()` can be relative | URLs from `route()` are always absolute |
 | Positional parameters without a placeholder are added to the query string | They're an error, since the link would be wrong. Pass query parameters by name |
 | Query strings encode spaces as `%20`, and parameters keep `/` and `@` | Spaces are `+`, and `/` and `@` in a parameter are encoded |
-| Signed URLs can be relative, and their parameters are sorted | They're absolute, with parameters in the order given. Absolute links that Laravel Classic signs validate here, and the other way around |
+| Signed URLs can be relative, and their parameters are sorted | They're absolute, with parameters in the order given. When both applications share an `APP_KEY`, absolute links that Laravel Classic signs validate here, and the other way around |
 | Optional route parameters can have defaults on handler arguments | Trailing whole segments are optional. Handlers use `Option` fields or `Params<Option<T>>` and choose defaults in Rust |
 | Domain placeholders can appear within a host label | Domain parameters capture whole labels, and the host pattern has no scheme or port |
 | URL parameter defaults can be set for the request | Domain parameters must be given explicitly when generating a URL |
@@ -565,6 +651,15 @@ The [HTTP client](http-client.md) keeps Laravel Classic's request methods, retri
 | `invalidate()` leaves the session without a CSRF token until `regenerateToken()` | It generates a new one |
 | The `cookie` driver keeps the session ID in the session cookie and the data in a second cookie, named by the ID | The session cookie holds both, so cookie sessions can't be shared with a Laravel Classic application. Other drivers' session cookies can |
 | The `sessions` table's `payload` is base64 and its `last_activity` an `INTEGER` | The `payload` is the JSON as it is, and `last_activity` is a `BIGINT`, so it lasts past 2038. Payloads are JSON rather than PHP's `serialize`, so a table can't be shared with a Laravel Classic application. `user_id` stays `NULL` until there's authentication |
+
+<a name="differs-encryption"></a>
+### Encryption
+
+Laravel Omega's encrypted payloads match Laravel Classic's `Crypt`, and Laravel Omega's tests check them against payloads from Laravel Classic's own encrypter. When both applications share an `APP_KEY`, a string that one encrypts decrypts in the other.
+
+| Laravel Classic | Laravel Omega |
+| --- | --- |
+| `Crypt::encrypt` serializes values other than strings with PHP's `serialize` | [`encrypt`](encryption.md#encrypting-other-types) serializes them as JSON, so only strings are interchangeable |
 
 <a name="differs-middleware"></a>
 ### Middleware and proxies
@@ -620,6 +715,7 @@ The [HTTP client](http-client.md) keeps Laravel Classic's request methods, retri
 | `$errors` is a `ViewErrorBag` flashed across redirects, with `@error` | `errors` maps each field to its messages, as in `errors.email[0]`, shared from the session or given with `View::with_errors` |
 | `@method`, `asset()`, composers, and creators | Not yet |
 | `{{ 10.0 }}` prints `10`, and a `true` attribute is `disabled="disabled"` | `10.0`, and a bare `disabled` |
+| `{{ true }}` prints `1`, and `{{ false }}` prints nothing | They print `true` and `false` |
 | Registering a view namespace again adds paths | It replaces them |
 | A Blade directive's line leaves no blank line | Use `{%-` and `-%}` to trim |
 | Dates are Carbon objects, formatted with PHP's letters: `->format('F j, Y')` | Dates are [Jiff's](time.md), formatted with strftime's directives: `.strftime("%B %-d, %Y")`, or `\|date("%B %-d, %Y")` in a template |
@@ -689,7 +785,7 @@ The [scheduler](scheduling.md) keeps the one-minute `schedule:run` cron entry, r
 | `Event::fake([OrderPlaced::class])` and `Event::fakeExcept([OrderShipped::class])` | `event::fake().only::<OrderPlaced>()` and `event::fake().except::<OrderShipped>()`, chained once per type |
 | The container autowires classes, resolves interfaces, and has `bind`, `scoped`, `extend`, and tags | Services are registered instances and singletons, found by type and built on first resolution. Structs are built from their fields only when they [derive `Service`](container.md#services-built-from-their-fields), and trait contracts are registered explicitly. A factory that fails is called again on the next resolution, as in Laravel Classic |
 | `app()` and `resolve()` are synchronous, and throw when a service can't be built | `laravel::resolve::<T>()` is awaited, since it may build the service, and returns a `laravel::Result` |
-| Singleton services can be configured by changing their fields during boot | Services are shared as `Arc<T>` from construction onward, and boot hooks get a read-only container. Configure services in their factories, and keep per-user or per-tenant request state out of them |
+| Each request has the process to itself, and singleton services can be configured by changing their fields during boot | Services are shared as `Arc<T>` from construction onward, by every request on many threads at once, and boot hooks get a read-only container. Configure services in their factories, and keep per-user or per-tenant request state out of them. A service whose state changes as requests use it has to handle concurrent changes itself |
 | `once` is keyed by its call site and captured variables, per object | It's keyed by call site, per request. A `#[laravel::once]` function is keyed by its arguments, and a `once` closure can't capture variables, so use `once_for` with a key. An error result is kept too |
 | `assertSee` escapes its text, and `assertViewHas` sees shared data | `assert_see` matches the raw text, and `assert_view_has` sees the view's own data |
 | `assertJson` compares values loosely, so `'1'` matches `1` | [`assert_json`](testing.md#testing-json-apis) matches keys and lists the same way, but compares values exactly, as `assert_exact_json` and `assert_similar_json` do, so a string never matches a number |
@@ -706,4 +802,4 @@ The [scheduler](scheduling.md) keeps the one-minute `schedule:run` cron entry, r
 <a name="what-isnt-here-yet"></a>
 ## What isn't here yet
 
-Laravel Omega is young, and some things you'll reach for aren't built yet. They include Eloquent and a query builder, the rest of the validation rule catalog, queues, shared scheduler controls, and authentication. In the meantime, [database support](database.md) gives you named SQLx connections for raw SQL, opened on first use. For the rest, you can use Rust crates and integrate them through services and middleware. The [documentation index](README.md#whats-next) keeps the full list.
+Laravel Omega is young, and some things you'll reach for aren't built yet. They include Eloquent and a query builder, resource routes, route model binding, route parameter constraints, rate limiting, the rest of the validation rule catalog, queues, shared scheduler controls such as `schedule:interrupt`, maintenance mode, and authentication. In the meantime, [database support](database.md) gives you named SQLx connections for raw SQL, opened on first use. For the rest, you can use Rust crates and integrate them through services and middleware. The [documentation index](README.md#whats-next) keeps the full list.

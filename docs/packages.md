@@ -22,7 +22,7 @@
 
 Packages are the main way to add functionality to Laravel Omega. A package might be a client for a payment provider or a complete admin panel. Either way, it's an ordinary Rust crate that depends on `laravel` and plugs into an application through a [service provider](providers.md).
 
-Throughout this page, we'll build on `laravel-omega-package`, a small package of inspiring quotes, much like Laravel Classic's `php artisan inspire`. It adds configuration, a service, routes, middleware, a view, and a stylesheet, so it touches everything a package can do.
+Throughout this page, we'll build on `laravel-omega-package`, a small package of inspiring quotes. It adds configuration, a service, routes, middleware, a view, and a stylesheet, so it touches everything a package can do.
 
 <a name="creating-a-package"></a>
 ## Creating a package
@@ -103,7 +103,7 @@ fn config(&self, config: &mut Config, env: &Env) {
 
 To set one section yourself, call `config.set(InspireConfig::from_env(env))`.
 
-The application's own configuration runs afterwards, so it always has the last word. It may change a single setting with `section_mut` and keep the rest of your defaults, much like a published config file in Laravel Classic:
+The application's own configuration runs afterwards, so it always has the last word. It may change a single setting with `section_mut` and keep the rest of your defaults:
 
 ```rust
 config.section_mut::<InspireConfig>().header = false;
@@ -183,7 +183,7 @@ The application's `with_middleware` runs afterwards, so it can remove yours with
 
 A Rust binary ships without its dependencies' source files, so a package embeds its files in the binary with `laravel::embed!`. The macro takes a directory relative to your package's `Cargo.toml` and skips files whose names start with a dot.
 
-To ship views, embed them and register them under a namespace through `app.views()`, like Laravel Classic's `loadViewsFrom`:
+To ship views, embed them and register them under a namespace through `app.views()`:
 
 ```rust
 fn register(&self, app: &mut Registrar) {
@@ -219,7 +219,7 @@ Link to an asset with `vendor_asset`, in Rust or in a view:
 <link rel="stylesheet" href="{{ vendor_asset("inspire", "inspire.css") }}">
 ```
 
-The URL includes a hash of the file, as in `/vendor/inspire/inspire.css?id=34b6aba9…`, so browsers can cache it for a long time and still pick up changes. Unlike in Laravel Classic, there's nothing to publish again when an application updates your package.
+The URL includes a hash of the file, as in `/vendor/inspire/inspire.css?id=34b6aba9…`, so browsers can cache it for a long time and still pick up changes. The assets live in the binary, so an application that updates your package gets the new files without copying anything.
 
 An application may replace one of your assets by placing its own file in `public/vendor/inspire`. Laravel Omega serves that file first.
 

@@ -181,7 +181,7 @@ pub async fn show_comment(Params((post, comment)): Params<(u64, u64)>) -> String
 }
 ```
 
-If a parameter doesn't parse into its type, such as `/users/taylor` for a `u64`, the request is a `404` and your handler never runs. The type does the job of Laravel Classic's `where` constraint. A type that doesn't fit the route at all, such as two values for one parameter, or a struct field the route has no parameter for, is a bug in your code. The response is a `500` that names the problem.
+If a parameter doesn't parse into its type, such as `/users/taylor` for a `u64`, the request is a `404` and your handler never runs. The type acts as the parameter's constraint. A type that doesn't fit the route at all, such as two values for one parameter, or a struct field the route has no parameter for, is a bug in your code. The response is a `500` that names the problem.
 
 > [!NOTE]
 > Prefer `Params` over Axum's `Path`. `Params` includes domain parameters and understands optional ones, while `Path` reads only path parameters and rejects invalid values with a plain-text `400`.
@@ -232,7 +232,7 @@ Tuples work too, with an `Option` for each optional parameter: `Params<(u16, Opt
 <a name="routes-are-identified-by-their-handlers"></a>
 ## Routes are identified by their handlers
 
-In Laravel Classic, you name a route and generate URLs to it by that name. Laravel Omega routes don't have names. Instead, **a route is identified by its handler**:
+Laravel Omega routes don't have names. Instead, **a route is identified by its handler**:
 
 ```rust
 let url = laravel::url::route(users::show, 1)?;          // http://localhost/users/1
@@ -337,7 +337,7 @@ A fallback in your web route file runs the `web` middleware group, like the file
 route.fallback(|| async { laravel::abort(404) });
 ```
 
-A fallback handles only URIs under its group's prefix and domain, so your API's fallback handles `/api/..` and your web fallback handles everything else. Unlike Laravel Classic's, a fallback answers every method, not only `GET`. Fallbacks run after ordinary routes and [static files](#static-files), and `route:list` shows them at `{prefix}/{fallback}`.
+A fallback handles only URIs under its group's prefix and domain, so your API's fallback handles `/api/..` and your web fallback handles everything else. A fallback answers every method, not only `GET`. Fallbacks run after ordinary routes and [static files](#static-files), and `route:list` shows them at `{prefix}/{fallback}`.
 
 Like any other route, a fallback can add [middleware](middleware.md#assigning-middleware-to-routes) or opt out of its group's. For example, a web fallback that skips request forgery protection answers a cross-site `POST` to an unknown URI with a `404` rather than a `419`:
 
@@ -457,10 +457,10 @@ pub fn configure(config: &mut Config, env: &Env) {
 | `max_age` | How long browsers may cache a preflight's answer | none |
 | `credentials` | Whether requests may carry cookies | `false` |
 
-Browsers refuse wildcards when `credentials` is on, so "any" then echoes the requesting origin, method, and headers instead. As in Laravel Classic's `config/cors.php`, a list containing `*` allows anything, too.
+Browsers refuse wildcards when `credentials` is on, so "any" then echoes the requesting origin, method, and headers instead. A list containing `*` allows anything, too.
 
 > [!NOTE]
-> An origin pattern must match the whole origin, as if wrapped in `^` and `$`. Laravel Classic's patterns match anywhere, so `example\.com` there also allows `https://example.com.attacker.dev`.
+> An origin pattern must match the whole origin, as if wrapped in `^` and `$`, so `example\.com` doesn't allow `https://example.com.attacker.dev`.
 
 <a name="checking-your-routes"></a>
 ## Checking your routes

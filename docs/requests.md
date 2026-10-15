@@ -26,7 +26,7 @@
 <a name="introduction"></a>
 ## Introduction
 
-Laravel Omega's `Request` gives you everything the client sent: its input, headers, cookies, and uploaded files. If you've used Laravel Classic's request API, you'll recognize its helpers.
+Laravel Omega's `Request` gives you everything the client sent: its input, headers, cookies, and uploaded files.
 
 <a name="typed-validated-input"></a>
 ## Typed, validated input
@@ -141,7 +141,7 @@ match request.prefers(&["text/html", "text/markdown"]) {
 
 A client asking for a JSON type such as `application/vnd.api+json` prefers `"json"` too. `prefers` returns `None` when the client accepts none of the types or sent no `Accept` header. `accepts(&["text/csv"])` tells you whether the client accepts any of the given types, and `acceptable_types()` lists every type the client accepts, most preferred first.
 
-The [error handler](errors.md) uses `expects_json` to choose between a JSON error and an HTML page. Unlike Laravel Classic's `expectsJson`, `expects_json` is always true for routes in the `api` group, so API clients get JSON errors even without an `Accept` header.
+The [error handler](errors.md) uses `expects_json` to choose between a JSON error and an HTML page. `expects_json` is always true for routes in the `api` group, so API clients get JSON errors even without an `Accept` header.
 
 <a name="input"></a>
 ## Input
@@ -163,7 +163,7 @@ let name = request.input("user.name");
 let first_tag = request.input("tags.0");
 ```
 
-As in PHP, Laravel Omega ignores form fields nested more than 64 levels deep.
+Laravel Omega ignores form fields nested more than 64 levels deep.
 
 To read only the query string, use `query`:
 
@@ -254,7 +254,7 @@ pub async fn store(request: Request) -> laravel::Result<Redirect> {
 
 `parse` reads form text as whatever type the field asks for, so `age=42` becomes a `u32`, and a checked checkbox's `on` becomes `true`. Nested fields such as `address[city]` or `items[0][sku]` deserialize into nested structs and lists.
 
-If the input doesn't fit, `parse` fails with [`InvalidInput`](errors.md#invalid-input), a `422` error that names every wrong field. It uses Laravel Classic's messages, such as "The email field is required." A `null` field counts as missing unless its type is an `Option`. Remember that `ConvertEmptyStringsToNull` turns empty fields into `null`. In input of more than about a thousand values, the error names only the first missing fields, so a large request can't make decoding slow.
+If the input doesn't fit, `parse` fails with [`InvalidInput`](errors.md#invalid-input), a `422` error that names every wrong field. Its messages read like "The email field is required." A `null` field counts as missing unless its type is an `Option`. Remember that `ConvertEmptyStringsToNull` turns empty fields into `null`. In input of more than about a thousand values, the error names only the first missing fields, so a large request can't make decoding slow.
 
 <a name="the-raw-body-and-json"></a>
 ### The raw body and JSON
@@ -327,7 +327,7 @@ for photo in request.files("photos") {
 
 `all_files` returns every uploaded file along with its name.
 
-A form with uploads can be up to 16 MB, so give routes that accept large files a [`LimitUploads`](middleware.md#body-size) of their own, such as `.middleware(LimitUploads::megabytes(100))`. As in PHP, a form can also upload at most 20 files and send at most 1,000 other fields. The `server` section's [`max_file_uploads` and `max_input_vars`](configuration.md) options change these limits. A form over any limit gets a `413` response.
+A form with uploads can be up to 16 MB, so give routes that accept large files a [`LimitUploads`](middleware.md#body-size) of their own, such as `.middleware(LimitUploads::megabytes(100))`. A form can also upload at most 20 files and send at most 1,000 other fields. The `server` section's [`max_file_uploads` and `max_input_vars`](configuration.md) options change these limits. A form over any limit gets a `413` response.
 
 <a name="file-names-types-and-extensions"></a>
 ### File names, types, and extensions
@@ -341,7 +341,7 @@ let content_type = avatar.content_type();       // Some("image/png")
 let extension = avatar.extension();             // Some("png")
 ```
 
-As in Laravel Classic, Laravel Omega detects `content_type` and `extension` from the file's bytes rather than from the name the user supplied. They're `None` for formats it doesn't recognize, such as plain text. Detection identifies the format but doesn't validate the contents.
+Laravel Omega detects `content_type` and `extension` from the file's bytes rather than from the name the user supplied. They're `None` for formats it doesn't recognize, such as plain text. Detection identifies the format but doesn't validate the contents.
 
 > [!WARNING]
 > `client_name`, `client_extension`, and `client_content_type` return what the user's browser claimed. Never trust them to decide what a file is, and never use the client name as a path.
@@ -364,7 +364,7 @@ Name the copy yourself, as above, rather than with `client_name`.
 > `TMPDIR` changes the temporary directory. Some containers keep it in memory, so make sure it has room for your largest uploads.
 
 > [!NOTE]
-> Laravel Classic's `store` and `storeAs` methods, which save files to a filesystem disk, aren't available yet.
+> Laravel Omega can't save uploads to a filesystem disk yet.
 
 <a name="input-in-middleware"></a>
 ## Input in middleware
@@ -393,7 +393,7 @@ input.remove("internal");
 <a name="transforming-input"></a>
 ### Transforming input
 
-To change input whenever it's read, without reading the body only for that, use `transform_input`, much like Laravel Classic's `TransformsRequest`. The transform runs on any input read so far, and again on the body once the request reads it. Transforms run in the order middleware added them:
+To change input whenever it's read, without reading the body only for that, use `transform_input`. The transform runs on any input read so far, and again on the body once the request reads it. Transforms run in the order middleware added them:
 
 ```rust
 #[middleware]

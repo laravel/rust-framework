@@ -41,7 +41,7 @@ When `Sec-Fetch-Site` is missing or says anything else, the request must carry t
 <a name="forms"></a>
 ### Forms
 
-An HTML form sends the token in a hidden `_token` field. In a [view](templates.md#forms-and-csrf), `csrf_field()` renders it for you, like Blade's `@csrf`:
+An HTML form sends the token in a hidden `_token` field. In a [view](templates.md#forms-and-csrf), `csrf_field()` renders it for you:
 
 ```html
 <form method="POST" action="/profile">

@@ -28,7 +28,7 @@ Inertia support is built into Laravel Omega and on by default. The [application 
 <a name="the-inertia-middleware"></a>
 ## The Inertia middleware
 
-As in Laravel Classic, your application has a `HandleInertiaRequests` middleware in `src/http/middleware`. You customize Inertia by implementing methods of the `inertia::Middleware` trait, and each method has a default:
+Your application has a `HandleInertiaRequests` middleware in `src/http/middleware`. You customize Inertia by implementing methods of the `inertia::Middleware` trait, and each method has a default:
 
 ```rust
 use laravel::Request;
@@ -255,13 +255,13 @@ The first visit to your application renders the root view, the HTML document you
 </html>
 ```
 
-| Laravel Classic | Laravel Omega | What it renders |
-| --- | --- | --- |
-| `@inertia` | `{{ inertia }}` | The page itself. |
-| `@inertiaHead` | `{{ inertia_head }}` | The `<head>` tags of a server-side rendered page, or a `<title>` with your application's name. |
-| `$page` | `{{ page }}` | The page object, with its `component`, `props`, `url`, and `version`. |
-| `@vite([...])` | `{{ vite(...) }}` | The asset tags for your Vite entry points. |
-| `@viteReactRefresh` | `{{ vite_react_refresh() }}` | React Fast Refresh, while Vite's development server runs. |
+| In the root view | What it renders |
+| --- | --- |
+| `{{ inertia }}` | The page itself. |
+| `{{ inertia_head }}` | The `<head>` tags of a server-side rendered page, or a `<title>` with your application's name. |
+| `{{ page }}` | The page object, with its `component`, `props`, `url`, and `version`. |
+| `{{ vite(...) }}` | The asset tags for your Vite entry points. |
+| `{{ vite_react_refresh() }}` | React Fast Refresh, while Vite's development server runs. |
 
 The root view is a view like any other. It sees the data [shared with every view](views.md#sharing-data-with-all-views), it may extend a layout, and mistakes in it show on the debug page with their file and line. You may also pass it data for a single response with `with_view_data`:
 

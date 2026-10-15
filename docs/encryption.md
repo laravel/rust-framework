@@ -8,7 +8,6 @@
     - [Decrypting a value](#decrypting-a-value)
     - [Encrypting other types](#encrypting-other-types)
     - [An encrypter of your own](#an-encrypter-of-your-own)
-- [Compatibility with Laravel Classic](#compatibility-with-laravel)
 
 <a name="introduction"></a>
 ## Introduction
@@ -100,10 +99,3 @@ let payload = encrypter.encrypt_string("my secret")?;
 ```
 
 `Encrypter::generate_key(cipher)` generates a random key in the `base64:...` format `APP_KEY` uses. That string isn't raw bytes, so don't pass it to `new`. To build an encrypter from an encoded key and its cipher, use `Encrypter::from_config(&app_config)` with an `App` configuration section.
-
-<a name="compatibility-with-laravel"></a>
-## Compatibility with Laravel Classic
-
-Laravel Omega's payloads match Laravel Classic's `Crypt`, and Laravel Omega's tests check them against payloads from Laravel Classic's own encrypter. If both applications share a key, a string encrypted by one decrypts in the other.
-
-Only strings are interchangeable, though. Laravel Classic serializes other values with PHP's `serialize`, while Laravel Omega uses JSON.

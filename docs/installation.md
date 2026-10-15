@@ -10,19 +10,18 @@
 <a name="meet-laravel"></a>
 ## Meet Laravel Omega
 
-Laravel Omega is a web application framework for Rust, with the expressive, elegant APIs you know from Laravel Classic. It handles what every web application needs, like routing, middleware, sessions, encryption, error handling, and testing, so you can focus on what your application does.
+Laravel Omega is a web application framework for Rust, with expressive, elegant APIs. It handles what every web application needs, like routing, middleware, sessions, encryption, error handling, and testing, so you can focus on what your application does.
 
 Laravel Omega is built on [Axum](https://docs.rs/axum), so any Axum extractor or Tower layer works in your application. Day to day, you'll use Laravel Omega's own router, request, middleware, and test client. When you need Axum directly, Laravel Omega re-exports it as `laravel::axum`.
 
 <a name="why-laravel"></a>
 ### Why Laravel Omega?
 
-If you love Laravel Classic, you'll recognize the pieces: service providers, a service container, `bootstrap/app.php`-style configuration, `abort(404)`, flash data, `once`, and HTTP tests that read like sentences. If you love Rust, you'll find those ideas expressed the way you'd expect:
+Laravel Omega gives you the pieces a web application is built from: service providers, a service container, an application builder, `abort(404)`, flash data, `once`, and HTTP tests that read like sentences. If you love Rust, you'll find those ideas expressed the way you'd expect:
 
 - **Mistakes surface early.** Laravel Omega checks your routes when the application starts and lists every problem at once. A link to a handler you renamed doesn't compile.
 - **Configuration is typed.** Settings are fields, not string keys. An invalid environment variable stops the application with an error that names the variable, instead of being ignored.
 - **Costs are visible.** Nothing reads a request body unless something asks for it, and an `.await` marks every place that might.
-- **It's compatible with Laravel Classic's encryption.** Laravel Omega encrypts data exactly as Laravel Classic does, so the two can share encrypted values.
 
 <a name="creating-an-application"></a>
 ## Creating an application
@@ -41,7 +40,7 @@ cargo run -- key:generate
 The `key:generate` command sets `APP_KEY` in your `.env` file. This key encrypts your cookies and sessions, so keep it secret. If you ever need to change it, follow the [key rotation guide](encryption.md#gracefully-rotating-encryption-keys).
 
 > [!NOTE]
-> The skeleton's library is always named `app`, whatever you call your project, much like Laravel Classic's `App` namespace. To rename your project, change the `name` in the `[package]` section of `Cargo.toml`.
+> The skeleton's library is always named `app`, whatever you call your project. To rename your project, change the `name` in the `[package]` section of `Cargo.toml`.
 
 <a name="running-the-application"></a>
 ### Running the application

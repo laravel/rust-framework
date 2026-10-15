@@ -78,7 +78,7 @@ Response::new("Saved")
 | --- | --- | --- |
 | `max_age(span)` | `Max-Age` | Keeps it for this long, given as a span or a `std::time::Duration`. Calendar units count from `laravel::now()`. |
 | `expires(time)` | `Expires` | Keeps it until a time, given as a `Zoned` or a `Timestamp`. |
-| `forever()` | `Max-Age` | Keeps it for 400 days, like Laravel Classic's `Cookie::forever`. |
+| `forever()` | `Max-Age` | Keeps it for 400 days, as long as browsers allow. |
 | `path(path)`, `domain(domain)` | `Path`, `Domain` | Where it's sent. |
 | `secure(bool)` | `Secure` | Sent only over HTTPS. |
 | `http_only(bool)` | `HttpOnly` | Hidden from JavaScript. `false` lets scripts read it. |

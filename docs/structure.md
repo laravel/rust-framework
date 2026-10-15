@@ -8,7 +8,7 @@
 <a name="introduction"></a>
 ## Introduction
 
-The skeleton gives your routes, handlers, middleware, and frontend files familiar places to live. The layout suits applications large and small, but you can organize your modules however you like.
+The skeleton gives your routes, handlers, middleware, and frontend files a predictable place to live. The layout suits applications large and small, but you can organize your modules however you like.
 
 Here's everything a new application starts with:
 
@@ -99,19 +99,19 @@ A few more appear once you start working, and Git ignores all of them: Cargo's `
 <a name="the-src-directory"></a>
 ## The `src` directory
 
-| Path | Laravel Classic's | What it holds |
-| --- | --- | --- |
-| `src/main.rs` | `artisan`, `public/index.php` | The binary, which serves your application or runs a [console command](console.md). |
-| `src/app.rs` | `bootstrap/app.php`, `bootstrap/providers.php`, `app/Providers` | Configures your application: its config, commands, schedule, packages' [service providers](providers.md), routes, and middleware. `app::configure()` returns the builder, and `app::create()` builds it. |
-| `src/testing.rs` | `tests/TestCase.php` | Creates an isolated application for `#[laravel::test]`. Customize its test configuration here. |
-| `src/config/` | `config/*.php` | Your [config files](configuration.md#config-files). A new application configures its cache stores, CORS, and database connections here, and `.env` and Laravel Omega's defaults cover the rest. |
-| `src/console/` | `app/Console/Commands`, `routes/console.php` | Your [console commands](console.md#writing-commands), such as the example `inspire` command, and the [schedule](scheduling.md) that runs them. |
-| `src/events/` | `app/Events` | Your [events](events.md). |
-| `src/listeners/` | `app/Listeners` | Their listeners, [discovered](events.md#discovering-tagged-listeners) by their `#[listener]` attribute. |
-| `src/routes/web.rs` | `routes/web.php` | Web routes, with sessions, cookies, and Inertia. |
-| `src/routes/api.rs` | `routes/api.php` | API routes, prefixed with `/api` and stateless. |
-| `src/http/handlers/` | `app/Http/Controllers` | Your [handlers](handlers.md): async functions, in a module per resource. |
-| `src/http/middleware/` | `app/Http/Middleware` | Your [middleware](middleware.md), including `HandleInertiaRequests`, which shares data with every page. |
+| Path | What it holds |
+| --- | --- |
+| `src/main.rs` | The binary, which serves your application or runs a [console command](console.md). |
+| `src/app.rs` | Configures your application: its config, commands, schedule, packages' [service providers](providers.md), routes, and middleware. `app::configure()` returns the builder, and `app::create()` builds it. |
+| `src/testing.rs` | Creates an isolated application for `#[laravel::test]`. Customize its test configuration here. |
+| `src/config/` | Your [config files](configuration.md#config-files). A new application configures its cache stores, CORS, and database connections here, and `.env` and Laravel Omega's defaults cover the rest. |
+| `src/console/` | Your [console commands](console.md#writing-commands), such as the example `inspire` command, and the [schedule](scheduling.md) that runs them. |
+| `src/events/` | Your [events](events.md). |
+| `src/listeners/` | Their listeners, [discovered](events.md#discovering-tagged-listeners) by their `#[listener]` attribute. |
+| `src/routes/web.rs` | Web routes, with sessions, cookies, and Inertia. |
+| `src/routes/api.rs` | API routes, prefixed with `/api` and stateless. |
+| `src/http/handlers/` | Your [handlers](handlers.md): async functions, in a module per resource. |
+| `src/http/middleware/` | Your [middleware](middleware.md), including `HandleInertiaRequests`, which shares data with every page. |
 
 <a name="the-resources-directory"></a>
 ## The `resources` directory

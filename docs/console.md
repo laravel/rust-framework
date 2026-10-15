@@ -35,7 +35,7 @@
 <a name="introduction"></a>
 ## Introduction
 
-Laravel Classic ships with Artisan, its command line interface. In Laravel Omega, your application's own binary is its console. Run it without a command and it serves your application. Give it a command and it runs that command instead:
+In Laravel Omega, your application's own binary is its console. Run it without a command and it serves your application. Give it a command and it runs that command instead:
 
 ```shell
 cargo run                          # serve the application
@@ -390,7 +390,7 @@ Text prompts can suggest answers from an array, a vector, or a synchronous closu
 
 ```rust
 let language = console.ask("Language?")
-    .autocomplete(["Rust", "PHP", "TypeScript"])
+    .autocomplete(["Rust", "Go", "TypeScript"])
     .default("Rust")
     .await?;
 

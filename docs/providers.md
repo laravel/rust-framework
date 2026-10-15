@@ -194,7 +194,7 @@ Providers' tasks come first, in the order the providers were added, followed by 
 <a name="registering-providers"></a>
 ## Registering providers
 
-Register providers in `src/app.rs` with `with_providers`, which plays the part of Laravel Classic's `bootstrap/providers.php`:
+Register providers in `src/app.rs` with `with_providers`:
 
 ```rust
 Application::configure()
@@ -209,7 +209,7 @@ Providers run in the order they're added, so add packages first and your own pro
 <a name="your-application-doesnt-need-one"></a>
 ## Your application doesn't need one
 
-Laravel Classic applications start with an `AppServiceProvider`. Laravel Omega applications don't need one, because the application builder can do anything a provider can:
+Laravel Omega applications don't need an `AppServiceProvider`, because the application builder can do anything a provider can:
 
 | Provider hook or builder used in `register` | In `src/app.rs` |
 | --- | --- |

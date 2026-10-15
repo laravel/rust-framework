@@ -30,7 +30,7 @@
 
 When you start a new Laravel Omega project, error handling is already set up for you. Laravel Omega logs failures and renders every error as a response: JSON for clients that expect it, and a page for everyone else.
 
-You can customize how errors are reported and rendered in `src/app.rs`, with `with_exceptions`. The name follows Laravel Classic's exception handler, but in Rust, errors are plain values returned through `Result`.
+You can customize how errors are reported and rendered in `src/app.rs`, with `with_exceptions`. Errors are plain values returned through `Result`.
 
 <a name="returning-errors"></a>
 ## Returning errors
@@ -126,7 +126,7 @@ laravel::abort_unless(user.is_admin(), 403)?;
 <a name="missing-values"></a>
 ### Missing values
 
-To turn a missing value into an HTTP error, like Laravel Classic's `firstOrFail`, use `or_abort` from the `OrAbort` trait, which the [prelude](README.md#the-prelude) includes:
+To turn a missing value into an HTTP error, use `or_abort` from the `OrAbort` trait, which the [prelude](README.md#the-prelude) includes:
 
 ```rust
 let user = users.find(id).await?.or_abort(404)?;
@@ -154,7 +154,7 @@ return Err(laravel::abort(429).with_header(header::RETRY_AFTER, "60"));
 <a name="invalid-input"></a>
 ## Invalid input
 
-When a request's input isn't valid, return `InvalidInput` with a message for each field that's wrong. It responds with a `422 Unprocessable Content`, and JSON clients get the same shape as Laravel Classic's validation errors:
+When a request's input isn't valid, return `InvalidInput` with a message for each field that's wrong. It responds with a `422 Unprocessable Content`, and JSON clients get a `message` and an `errors` object that lists each field's messages:
 
 ```rust
 use laravel::validation::InvalidInput;
@@ -183,7 +183,7 @@ Laravel Omega treats an error according to its status:
 - **Failures.** A failure has a server status, such as `500` or `503`, and means something went wrong in your application. Laravel Omega reports it, which means it logs the failure and passes it to your [reporters](#reporting-errors), and hides its details from users.
 - **Expected outcomes.** An expected outcome has any other status, usually a client status such as `404`, `403`, or invalid input's `422`. It means the request couldn't be fulfilled through no fault of your application. Laravel Omega doesn't report it and shows its message, because you wrote that message for the user. An `abort(304)` is an expected outcome too.
 
-Laravel Classic never reports its HTTP exceptions. Laravel Omega does report `abort(500)`, because it's a failure.
+Laravel Omega reports `abort(500)` too, because it's a failure.
 
 Every report includes the error's `location`, which is the `?` that converted it or the `abort` that created it.
 
@@ -220,7 +220,7 @@ Laravel Omega renders an error where it happens, with the request as the handler
 <a name="debug-mode"></a>
 ### Debug mode
 
-With `APP_DEBUG=true`, failures render a detailed page instead, modeled on Laravel Classic's. The page shows the error, its type and where it was made, the errors that caused it, the route, and the request. JSON responses gain the error's type, `file`, `line`, and causes. Expected outcomes, such as a `404`, render normally even in debug mode, because there's nothing to debug.
+With `APP_DEBUG=true`, failures render a detailed page instead. The page shows the error, its type and where it was made, the errors that caused it, the route, and the request. JSON responses gain the error's type, `file`, `line`, and causes. Expected outcomes, such as a `404`, render normally even in debug mode, because there's nothing to debug.
 
 The page is self-contained, so it works without your application's asset build or any external requests. It follows your system's light or dark appearance.
 
@@ -270,7 +270,7 @@ Laravel Omega reads a [streamed response](responses.md#streamed-responses) after
 <a name="customizing-the-error-handler"></a>
 ## Customizing the error handler
 
-You configure error handling in `src/app.rs`, much like Laravel Classic's `withExceptions`. The closure also receives your application's configuration, so you can, for example, report to an error tracker only when one is configured:
+You configure error handling in `src/app.rs` with `with_exceptions`. The closure also receives your application's configuration, so you can, for example, report to an error tracker only when one is configured:
 
 ```rust
 Application::configure()

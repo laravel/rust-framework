@@ -45,7 +45,7 @@ let driver = env.get("SESSION_DRIVER").unwrap_or(Driver::File);
 let domain: Option<String> = env.get("SESSION_DOMAIN");
 ```
 
-`get` reads any type that implements `FromStr`. Booleans accept more spellings than Rust's own parsing: `true` and `false` in any case, `1` and `0`, `on` and `off`, and `yes` and `no`. As in Laravel Classic, `null` and `empty` mean no value, so `SESSION_DOMAIN=null` is the same as leaving the variable out. Laravel Omega removes matching quotes around a value, so `APP_NAME="My App"` is `My App`, even when a tool such as `docker run --env-file` passes the quotes along.
+`get` reads any type that implements `FromStr`. Booleans accept more spellings than Rust's own parsing: `true` and `false` in any case, `1` and `0`, `on` and `off`, and `yes` and `no`. `null` and `empty` mean no value, so `SESSION_DOMAIN=null` is the same as leaving the variable out. Laravel Omega removes matching quotes around a value, so `APP_NAME="My App"` is `My App`, even when a tool such as `docker run --env-file` passes the quotes along.
 
 In `.env`, unquoted and double-quoted values can refer to other variables as `$NAME` or `${NAME}`. A reference to a variable that isn't set becomes empty. Put a value that contains a `$`, such as a password, in single quotes:
 
@@ -99,7 +99,7 @@ if matches!(config.app.env, Environment::Local | Environment::Staging) {
 <a name="config-files"></a>
 ## Config files
 
-Each section's `from_env` method reads its environment variables over defaults close to Laravel Classic's, so most applications need little configuration. [Coming from Laravel Classic](coming-from-laravel.md#behavior-that-differs) lists the defaults that differ. To change a setting, write a config file, which is a function that takes the environment and returns the section.
+Each section's `from_env` method reads its environment variables over the section's `Default` values. To change a setting, write a config file, which is a function that takes the environment and returns the section.
 
 For example, to store sessions in files rather than cookies unless `SESSION_DRIVER` says otherwise:
 
@@ -149,7 +149,7 @@ Config files run after every [service provider](providers.md) sets its defaults,
 <a name="accessing-configuration-values"></a>
 ## Accessing configuration values
 
-Like Laravel Classic's `config` helper, `laravel::config()` returns the configuration anywhere in your application: handlers, middleware, console commands, and [`app.scope(..)`](context.md#working-outside-a-request). Its keys are fields, so a typo doesn't compile:
+`laravel::config()` returns the configuration anywhere in your application: handlers, middleware, console commands, and [`app.scope(..)`](context.md#working-outside-a-request). Its keys are fields, so a typo doesn't compile:
 
 ```rust
 let name = &laravel::config().app.name;
@@ -161,7 +161,7 @@ Service providers run during setup, before the application is ready, so they rec
 <a name="your-own-config-sections"></a>
 ## Your own config sections
 
-Like Laravel Classic's `config/services.php`, your application can have sections of its own. A section is an ordinary Rust type. Derive `Section`, and name the environment variable each field reads from:
+Your application can have config sections of its own. A section is an ordinary Rust type. Derive `Section`, and name the environment variable each field reads from:
 
 ```rust
 // src/config/services.rs
@@ -266,8 +266,8 @@ These tables list the variables Laravel Omega's own sections read, along with th
 | `host` | `SERVER_HOST` | `127.0.0.1` |
 | `port` | `SERVER_PORT` | `8000` |
 | `shutdown_timeout` | `SERVER_SHUTDOWN_TIMEOUT`, in seconds | 20 seconds |
-| `max_file_uploads` | `SERVER_MAX_FILE_UPLOADS`, PHP's `max_file_uploads` | `20` |
-| `max_input_vars` | `SERVER_MAX_INPUT_VARS`, PHP's `max_input_vars`, for form bodies | `1000` |
+| `max_file_uploads` | `SERVER_MAX_FILE_UPLOADS`, files per request | `20` |
+| `max_input_vars` | `SERVER_MAX_INPUT_VARS`, fields other than files per form body | `1000` |
 
 [Serving your application](console.md#serving-your-application) explains how the server uses them.
 

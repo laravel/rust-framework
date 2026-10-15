@@ -243,7 +243,7 @@ app.get("/api/users/1")
     .assert_json(json!({ "name": "Taylor" }));
 ```
 
-`assert_json` matches lists item by item from the start, as in Laravel Classic. The response's list must begin with the items you give, in order, but can have more after them. So this test asserts that the first users are Taylor and Abigail:
+`assert_json` matches lists item by item from the start. The response's list must begin with the items you give, in order, but can have more after them. So this test asserts that the first users are Taylor and Abigail:
 
 ```rust
 app.get("/api/users")
@@ -491,7 +491,7 @@ async fn invitations_expire_after_a_day(app: laravel::Application) {
 }
 ```
 
-`travel` takes a span in any unit, including calendar units such as `1.month()` counted in UTC, or a `std::time::Duration`. As in Laravel Classic, time then stays where it traveled to. You can also use these methods:
+`travel` takes a span in any unit, including calendar units such as `1.month()` counted in UTC, or a `std::time::Duration`. Time then stays where it traveled to. You can also use these methods:
 
 - `travel_to(time)` travels to an instant, such as a `Zoned` or a `Timestamp`. A `Zoned` keeps its instant but not its timezone, and `laravel::now()` stays in UTC.
 - `freeze_time()` stops time where it is.

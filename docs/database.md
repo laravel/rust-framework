@@ -53,7 +53,7 @@ DB_CONNECTION=sqlite
 DATABASE_URL=sqlite://storage/app/database.sqlite?mode=rwc
 ```
 
-`config.database.default` holds a connection name, not a driver. You can define as many connections as you like, including several that use the same driver. Unlike Laravel Classic, Laravel Omega describes each connection with a URL rather than separate `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, and `DB_PASSWORD` settings:
+`config.database.default` holds a connection name, not a driver. You can define as many connections as you like, including several that use the same driver. Laravel Omega describes each connection with a single URL:
 
 ```rust
 use laravel::config::Env;
@@ -111,7 +111,7 @@ let sqlite = ConnectionConfig::new("sqlite://storage/app/database.sqlite?mode=rw
 `initialize` runs trusted SQL, in order, on every newly opened physical connection, including replacements after a reconnect. It doesn't run on ordinary checkouts. If it fails, the pool never hands out that connection. As with queries, wrap dynamically built initialization SQL in `AssertSqlSafe`.
 
 > [!NOTE]
-> Laravel Omega keeps SQLx's defaults rather than applying Laravel Classic's SQL modes, isolation level, timezone, or SQLite pragmas. For example, SQLite foreign keys stay off unless you enable them as shown above.
+> Laravel Omega keeps SQLx's defaults for SQL modes, isolation level, timezone, and SQLite pragmas. For example, SQLite foreign keys stay off unless you enable them as shown above.
 
 <a name="read-and-write-connections"></a>
 ## Read and write connections
@@ -170,7 +170,7 @@ connection.use_write_connection_when_reading(false);
 
 Passing `false` removes only your override. `has_modified_records()` inspects the current state, and `set_record_modification_state(false)` clears it. These setters require an application context.
 
-Sticky bookkeeping doesn't prove that a failed write had no effect. If you catch a write error and then read to check what happened, force the writer explicitly. For a closer look at how this compares to Laravel Classic, see [Coming from Laravel Classic](coming-from-laravel.md#differs-database).
+Sticky bookkeeping doesn't prove that a failed write had no effect. If you catch a write error and then read to check what happened, force the writer explicitly.
 
 <a name="raw-queries"></a>
 ## Running queries
@@ -187,7 +187,7 @@ let user = db::query!("SELECT id, name FROM users WHERE email = {email}")
     .await?;
 ```
 
-That's the same as writing `?` placeholders and passing the bindings separately, as you might with Laravel Classic's `DB::select`, but you can't get the order wrong.
+That's the same as writing `?` placeholders and passing the bindings separately, but you can't get the order wrong.
 
 <a name="running-a-select-query"></a>
 ### Running a select query
@@ -678,7 +678,7 @@ let count = connection.query("SELECT COUNT(*) FROM users")
     .retry_on_lost_connection().scalar::<i64>().await?;
 ```
 
-This replays the query once after reconnecting. Use it only for idempotent queries, because even a `SELECT` can call a function with side effects. Laravel Omega never replays transactions, cursors, or commits. Unlike Laravel Classic, which may replay a lost write, Laravel Omega replays a query only when you opt in.
+This replays the query once after reconnecting. Use it only for idempotent queries, because even a `SELECT` can call a function with side effects. Laravel Omega never replays transactions, cursors, or commits.
 
 <a name="transactions"></a>
 ## Transactions

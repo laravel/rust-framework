@@ -44,7 +44,7 @@ The container identifies each service by its type, so there are no string keys t
 <a name="how-services-are-built"></a>
 ## How services are built
 
-As in Laravel Classic, the container builds a service the first time something asks for it, and then shares it:
+The container builds a service the first time something asks for it, and then shares it:
 
 1. **Register.** Providers declare services on a `Registrar`. Next, Laravel Omega discovers your application's [service functions](#service-functions), and then your application's `with_services` callbacks run. Configuration is already final. Nothing is built yet, and the `Registrar` has no way to resolve a service, so no code can use a service too early.
 2. **Resolve.** The first time a handler, middleware, command, boot hook, or another service's factory resolves a service, its factory runs. Every later resolution, and every resolution made while the service is being built, receives the same instance.
@@ -420,7 +420,7 @@ async fn index(users: Inject<UserRepository>) -> Json<Vec<User>> {
 <a name="anywhere-else"></a>
 ### Anywhere else
 
-Code without handler arguments, such as [middleware](middleware.md) or the closures given to [`once`](context.md#memoizing-with-once), can use `laravel::resolve`, Laravel Omega's version of Laravel Classic's `app()`. Resolving may build the service, so you `.await` it. Building may fail, so `laravel::resolve` returns a `laravel::Result`:
+Code without handler arguments, such as [middleware](middleware.md) or the closures given to [`once`](context.md#memoizing-with-once), can use `laravel::resolve`. Resolving may build the service, so you `.await` it. Building may fail, so `laravel::resolve` returns a `laravel::Result`:
 
 ```rust
 pub async fn current_plan() -> laravel::Result<Option<Plan>> {
@@ -465,7 +465,7 @@ Code that holds an application it created itself can ask it for a service with `
 <a name="services-are-shared"></a>
 ## Services are shared
 
-The container builds a service once per application, and every request shares it, on many threads at once. `Arc<T>` and `Inject<T>` let you read a service, but not change its fields. In Laravel Classic, a service can change its own properties, because each request has the process to itself. In Laravel Omega, a service whose state changes as requests use it has to handle concurrent changes itself.
+The container builds a service once per application, and every request shares it, on many threads at once. `Arc<T>` and `Inject<T>` let you read a service, but not change its fields. A service whose state changes as requests use it has to handle concurrent changes itself.
 
 So keep application-wide infrastructure and settings in services, and pass the current user, tenant, and other per-request state into their methods. Don't store per-request state as "current" fields on a shared service.
 
@@ -561,7 +561,7 @@ app.post("/checkout").await.assert_redirect();
 billing.assert_charged(2_000);
 ```
 
-Everything that resolves the service from then on receives the fake: handlers, middleware, commands, and other services' factories. As in Laravel Classic, services already built with the original keep it, so swap a service before the requests that use it. The real service's factory never runs unless something resolved it first.
+Everything that resolves the service from then on receives the fake: handlers, middleware, commands, and other services' factories. Services already built with the original keep it, so swap a service before the requests that use it. The real service's factory never runs unless something resolved it first.
 
 <a name="when-something-goes-wrong"></a>
 ## When something goes wrong

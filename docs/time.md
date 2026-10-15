@@ -11,20 +11,19 @@
 - [Storing and serializing dates](#storing-and-serializing-dates)
 - [Dates in views](#dates-in-views)
 - [Testing](#testing)
-- [Coming from Carbon](#coming-from-carbon)
 
 <a name="introduction"></a>
 ## Introduction
 
-Working with dates is part of nearly every application, whether you're showing when a post was published or checking whether an invitation has expired. Laravel Classic uses [Carbon](https://carbon.nesbot.com) for this. Laravel Omega uses [Jiff](https://docs.rs/jiff), re-exported as `laravel::time`, so you don't need a separate dependency. Like Carbon, Jiff understands timezones and daylight saving time, and its arithmetic follows the calendar. For example, a month after January 31 is the end of February.
+Working with dates is part of nearly every application, whether you're showing when a post was published or checking whether an invitation has expired. Laravel Omega uses [Jiff](https://docs.rs/jiff), re-exported as `laravel::time`, so you don't need a separate dependency. Jiff understands timezones and daylight saving time, and its arithmetic follows the calendar. For example, a month after January 31 is the end of February.
 
 You'll mostly use three of its types:
 
-| Type | | Like |
-| --- | --- | --- |
-| `Zoned` | A moment in a timezone, for showing and calculating dates. `laravel::now()` returns one. | A Carbon instance |
-| `Timestamp` | A moment without a timezone, for storing and comparing. | A Unix timestamp |
-| `civil::Date` | A date on the calendar, without a time, such as a birthday. | `Carbon::parse('2026-10-05')->startOfDay()` |
+| Type | |
+| --- | --- |
+| `Zoned` | A moment in a timezone, for showing and calculating dates. `laravel::now()` returns one. |
+| `Timestamp` | A moment without a timezone, for storing and comparing, like a Unix timestamp. |
+| `civil::Date` | A date on the calendar, without a time, such as a birthday. |
 
 <a name="the-current-time"></a>
 ## The current time
@@ -44,7 +43,7 @@ Always read the time with `laravel::now()`, not Jiff's `Zoned::now()` or the sta
 <a name="formatting-dates"></a>
 ## Formatting dates
 
-To format a date, use `strftime` with the familiar `%` directives:
+To format a date, use `strftime` with `%` directives:
 
 ```rust
 let now = laravel::now();
@@ -60,7 +59,7 @@ Jiff's documentation lists [every directive](https://docs.rs/jiff/latest/jiff/fm
 <a name="date-arithmetic"></a>
 ## Date arithmetic
 
-Add and subtract time with `checked_add` and `checked_sub`. With `ToSpan` in scope, you can build spans from integers in any unit:
+Add and subtract time with `checked_add` and `checked_sub`. Dates are immutable, so each method returns a new date. With `ToSpan` in scope, you can build spans from integers in any unit:
 
 ```rust
 use laravel::time::ToSpan;
@@ -75,7 +74,7 @@ now.checked_add(1.month())?;                  // January 31 → February 28
 
 They're "checked" because a result outside the range Jiff supports is an error rather than a panic, so `?` handles it. Calendar units follow the date's timezone, so adding a day across a daylight saving change still gives the same time of day, even when that day is 23 or 25 hours long.
 
-To move to the start or end of a period, as with Carbon's `startOfDay`, use these methods:
+To move to the start or end of a period, use these methods:
 
 ```rust
 now.start_of_day()?;
@@ -107,7 +106,7 @@ use laravel::time::Unit;
 let days = laravel::now().until((Unit::Day, &deadline))?.get_days();
 ```
 
-In a view, the [`ago` filter](#dates-in-views) describes the difference in words, like Carbon's `diffForHumans`.
+In a view, the [`ago` filter](#dates-in-views) describes the difference in words, such as "3 minutes ago".
 
 <a name="timezones"></a>
 ## Timezones
@@ -185,24 +184,3 @@ app.travel_back();
 ```
 
 See [Time travel](testing.md#time-travel) for details.
-
-<a name="coming-from-carbon"></a>
-## Coming from Carbon
-
-| Carbon | Laravel Omega |
-| --- | --- |
-| `now()` | `laravel::now()` |
-| `->format('F j, Y')` | `.strftime("%B %-d, %Y")` |
-| `->addDays(3)`, `->subWeek()` | `.checked_add(3.days())?`, `.checked_sub(1.week())?` |
-| `->addMonthNoOverflow()` | `.checked_add(1.month())?`. Months never overflow. |
-| `->startOfDay()`, `->endOfMonth()` | `.start_of_day()?`, `.last_of_month()?` |
-| `->diffInDays($other)` | `.until((Unit::Day, &other))?.get_days()` |
-| `->diffForHumans()` | `{{ date\|ago }}` in a view |
-| `->isPast()` | `date < laravel::now()` |
-| `->setTimezone('Asia/Tokyo')` | `.in_tz("Asia/Tokyo")?` |
-| `Carbon::parse('2026-10-05')` | `"2026-10-05".parse::<civil::Date>()?` |
-| `->timestamp` | `.timestamp().as_second()` |
-| `config('app.timezone')` | None. Laravel Omega uses UTC, so convert with `.in_tz(...)`. |
-| `$this->travel(5)->minutes()` | `app.travel(5.minutes())` |
-
-Carbon's dates are mutable unless you use `CarbonImmutable`. Jiff's are always immutable, so each method returns a new date.

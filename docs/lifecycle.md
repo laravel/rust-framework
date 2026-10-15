@@ -21,7 +21,7 @@ You use a tool with more confidence once you know how it works. This guide follo
 <a name="creating-the-application"></a>
 ### Creating the application
 
-Your application begins in `src/app.rs`, with `Application::configure()`. Like Laravel Classic's `bootstrap/app.php`, it describes your application: its config files, service providers, routes, middleware, and error handling. The builder only collects your choices. Nothing runs until the application is created.
+Your application begins in `src/app.rs`, with `Application::configure()`. It describes your application: its config files, service providers, routes, middleware, and error handling. The builder only collects your choices. Nothing runs until the application is created.
 
 You create the application with `run()` in your `main` function or with `create()` in your tests. Laravel Omega then puts it together in this order:
 

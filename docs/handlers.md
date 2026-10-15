@@ -5,7 +5,6 @@
     - [Basic handlers](#basic-handlers)
     - [Handlers and routes](#handlers-and-routes)
 - [Handler arguments](#handler-arguments)
-- [Coming from controllers](#coming-from-controllers)
 
 <a name="introduction"></a>
 ## Introduction
@@ -82,10 +81,3 @@ A handler asks for what it needs through its arguments, which are extractors. Th
 | `Json<T>` | A JSON body, deserialized into `T`. |
 
 Any Axum extractor works too, as does any type of your own that implements Axum's `FromRequestParts` or `FromRequest`.
-
-<a name="coming-from-controllers"></a>
-## Coming from controllers
-
-If you're coming from Laravel Classic, a module of handlers is your controller, and each handler is one of its actions. Rust doesn't need a class for this. A module groups handlers just as well, and each handler asks for its dependencies directly instead of through a constructor. Laravel Omega calls them handlers, as Axum does.
-
-Need the equivalent of an invokable controller? Put a single handler in a module of its own.

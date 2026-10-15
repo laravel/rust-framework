@@ -157,9 +157,6 @@ A `std::time::Duration` or `SystemTime` works too.
 
 Laravel Omega signs URLs with your application's `APP_KEY`, so signing fails without one. The `signature` and `expires` query parameters are reserved, so don't use those names for your own parameters.
 
-> [!NOTE]
-> Laravel Omega and Laravel Classic applications that share an `APP_KEY` accept each other's absolute signed URLs, which helps while you migrate. The URLs may differ in query order and encoding. Laravel Omega doesn't support Laravel Classic's relative signed URLs.
-
 <a name="validating-signed-route-requests"></a>
 ### Validating signed route requests
 

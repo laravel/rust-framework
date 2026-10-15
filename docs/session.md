@@ -86,7 +86,7 @@ Laravel Omega treats a session that has been idle longer than `SESSION_LIFETIME`
 <a name="interacting-with-the-session"></a>
 ## Interacting with the session
 
-As in Laravel Classic, you reach the session through the request, in handlers and middleware alike:
+You reach the session through the request, in handlers and middleware alike:
 
 ```rust
 use laravel::Request;
@@ -202,7 +202,7 @@ Until it's regenerated or invalidated, a session keeps its ID, `session.id()`, f
 <a name="session-stores-of-your-own"></a>
 ## Session stores of your own
 
-To keep sessions somewhere the built-in drivers don't cover, such as Redis, implement the `laravel::session::SessionStore` trait, Laravel Omega's version of Laravel Classic's `SessionHandlerInterface`:
+To keep sessions somewhere the built-in drivers don't cover, such as Redis, implement the `laravel::session::SessionStore` trait:
 
 | Method | Contract |
 | --- | --- |
