@@ -4,20 +4,9 @@ use syn::{Ident, UseTree};
 
 const ACTIONS: [&str; 7] = ["index", "create", "store", "show", "edit", "update", "destroy"];
 
-/// Which router method the macro registers with.
-#[derive(Clone, Copy)]
-pub(crate) enum Kind {
-    Resource,
-    Singleton,
-}
-
 /// Expand `resource!(photos)` or `resource!(photos::{index, show})` into a registration on the
 /// caller's `route`, named after the module.
-pub(crate) fn expand(kind: Kind, tree: UseTree) -> syn::Result<TokenStream> {
-    let macro_name = match kind {
-        Kind::Resource => "resource",
-        Kind::Singleton => "singleton",
-    };
+pub(crate) fn expand(tree: UseTree) -> syn::Result<TokenStream> {
     let mut path = Vec::new();
     let mut tree = &tree;
     let listed: Option<Vec<&Ident>> = loop {
@@ -48,9 +37,7 @@ pub(crate) fn expand(kind: Kind, tree: UseTree) -> syn::Result<TokenStream> {
             other => {
                 return Err(syn::Error::new_spanned(
                     other,
-                    format!(
-                        "name the handlers' module, such as `{macro_name}!(photos)`, or list its actions, such as `{macro_name}!(photos::{{index, show}})`"
-                    ),
+                    "name the handlers' module, such as `resource!(photos)`, or list its actions, such as `resource!(photos::{index, show})`",
                 ));
             }
         }
@@ -58,7 +45,7 @@ pub(crate) fn expand(kind: Kind, tree: UseTree) -> syn::Result<TokenStream> {
     let name = name(&path).ok_or_else(|| {
         syn::Error::new_spanned(
             path.last().expect("a use tree names at least one segment"),
-            format!("name the handlers' module, such as `{macro_name}!(photos)`"),
+            "name the handlers' module, such as `resource!(photos)`",
         )
     })?;
     let resource = match listed {
@@ -66,10 +53,8 @@ pub(crate) fn expand(kind: Kind, tree: UseTree) -> syn::Result<TokenStream> {
         None => found_actions(&path),
     };
     let route = Ident::new("route", Span::call_site());
-    let method = format_ident!("{macro_name}");
-
     Ok(quote! {
-        #route.#method(#name, #resource)
+        #route.resource(#name, #resource)
     })
 }
 
@@ -162,12 +147,9 @@ mod tests {
 
     #[test]
     fn listed_handlers_become_their_actions_on_the_callers_router() {
-        let expanded = expand(
-            Kind::Resource,
-            syn::parse_str("http::handlers::photos::{index, show}").unwrap(),
-        )
-        .unwrap()
-        .to_string();
+        let expanded = expand(syn::parse_str("http::handlers::photos::{index, show}").unwrap())
+            .unwrap()
+            .to_string();
         assert_eq!(
             expanded,
             "route . resource (\"photos\" , :: laravel :: routing :: Resource :: new () . index (http :: handlers :: photos :: index) . show (http :: handlers :: photos :: show))"
@@ -184,9 +166,7 @@ mod tests {
             ("self::admin::users::{index}", "admin.users"),
             ("super::blog_posts", "blog-posts"),
         ] {
-            let expanded = expand(Kind::Resource, syn::parse_str(input).unwrap())
-                .unwrap()
-                .to_string();
+            let expanded = expand(syn::parse_str(input).unwrap()).unwrap().to_string();
             assert!(
                 expanded.starts_with(&format!("route . resource (\"{expected}\" ,")),
                 "{input}: {expanded}"
@@ -196,13 +176,10 @@ mod tests {
 
     #[test]
     fn names_come_from_the_module_with_dashes_for_underscores() {
-        let expanded = expand(Kind::Singleton, syn::parse_str("handlers::blog_posts").unwrap())
+        let expanded = expand(syn::parse_str("handlers::blog_posts").unwrap())
             .unwrap()
             .to_string();
-        assert!(
-            expanded.starts_with("route . singleton (\"blog-posts\" ,"),
-            "{expanded}"
-        );
+        assert!(expanded.starts_with("route . resource (\"blog-posts\" ,"), "{expanded}");
         assert!(expanded.contains("use handlers :: blog_posts :: * ;"), "{expanded}");
     }
 
@@ -218,7 +195,7 @@ mod tests {
             ("crate::http::handlers", "name the handlers' module"),
             ("photos::super::comments", "name the handlers' module"),
         ] {
-            let error = expand(Kind::Resource, syn::parse_str(input).unwrap()).unwrap_err();
+            let error = expand(syn::parse_str(input).unwrap()).unwrap_err();
             assert!(error.to_string().contains(message), "{input}: {error}");
         }
     }

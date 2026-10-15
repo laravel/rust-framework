@@ -102,7 +102,7 @@ type Register = Box<dyn FnOnce(&mut Router, &[Method], &str) -> usize>;
 /// }
 /// ```
 #[derive(Default)]
-#[must_use = "a resource does nothing until it's registered with `route.resource(..)` or `route.singleton(..)`"]
+#[must_use = "a resource does nothing until it's registered with `route.resource(..)`"]
 pub struct Resource {
     handlers: Vec<(Action, Register)>,
 }
@@ -192,13 +192,6 @@ where
     }
 }
 
-/// Whether the resource is one of many, with a parameter naming each, or the only one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Kind {
-    Many,
-    Singleton,
-}
-
 /// A resource's registered routes, to configure further.
 ///
 /// ```
@@ -225,20 +218,20 @@ pub struct ResourceRoutes<'a> {
     router: &'a mut Router,
     name: String,
     prefix: String,
-    kind: Kind,
+    single: bool,
     shallow: bool,
     parameters: HashMap<String, String>,
     routes: Vec<(Action, usize)>,
 }
 
 impl<'a> ResourceRoutes<'a> {
-    pub(super) fn register(router: &'a mut Router, name: &str, kind: Kind, resource: Resource) -> Self {
+    pub(super) fn register(router: &'a mut Router, name: &str, resource: Resource) -> Self {
         let prefix = router.prefix_of_group().to_owned();
         let mut routes = Self {
             router,
             name: name.trim_matches('/').to_owned(),
             prefix,
-            kind,
+            single: false,
             shallow: false,
             parameters: HashMap::new(),
             routes: Vec::new(),
@@ -316,6 +309,29 @@ impl<'a> ResourceRoutes<'a> {
         self
     }
 
+    /// Make this the only resource of its kind, such as the user's `profile`, so its URIs don't
+    /// name one: `/profile` and `/profile/edit`. It can't have an `index` action.
+    ///
+    /// ```
+    /// use laravel::routing::{Router, resource};
+    /// # mod profile {
+    /// #     pub async fn show() {}
+    /// #     pub async fn edit() {}
+    /// #     pub async fn update() {}
+    /// # }
+    ///
+    /// fn routes(route: &mut Router) {
+    ///     // GET /profile, GET /profile/edit, and PUT and PATCH /profile...
+    ///     resource!(profile).single();
+    /// }
+    /// ```
+    pub fn single(&mut self) -> &mut Self {
+        self.single = true;
+        self.rebuild();
+        self.check();
+        self
+    }
+
     /// For a nested resource, such as `photos.comments`, register the actions on one existing
     /// resource without their parent: `/comments/{comment}` rather than
     /// `/photos/{photo}/comments/{comment}`. Listing, creating and storing keep the parent.
@@ -368,9 +384,9 @@ impl<'a> ResourceRoutes<'a> {
                     "`{}` isn't a resource name: name it like `photos`, or `photos.comments` for a nested resource",
                     self.name
                 ))
-            } else if self.kind == Kind::Singleton && *action == Action::Index {
+            } else if self.single && *action == Action::Index {
                 Some(format!(
-                    "the singleton resource `{}` can't have an `index` action, since there's only one",
+                    "the single resource `{}` can't have an `index` action, since there's only one: leave it out with `.except(Action::Index)`",
                     self.name
                 ))
             } else {
@@ -388,11 +404,12 @@ impl<'a> ResourceRoutes<'a> {
             return String::new();
         };
 
-        let own = match self.kind {
-            Kind::Many if action.is_member() => format!("/{last}/{{{}}}", self.parameter(last)),
-            Kind::Many | Kind::Singleton => format!("/{last}"),
+        let own = if action.is_member() && !self.single {
+            format!("/{last}/{{{}}}", self.parameter(last))
+        } else {
+            format!("/{last}")
         };
-        let shallow = self.shallow && self.kind == Kind::Many && action.is_member();
+        let shallow = self.shallow && !self.single && action.is_member();
         let mut uri: Vec<String> = Vec::new();
         if !shallow {
             uri.extend(
@@ -422,7 +439,7 @@ impl fmt::Debug for ResourceRoutes<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ResourceRoutes")
             .field("name", &self.name)
-            .field("kind", &self.kind)
+            .field("single", &self.single)
             .field("shallow", &self.shallow)
             .field(
                 "actions",

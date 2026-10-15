@@ -1,10 +1,10 @@
-//! Resource routes registered with `route.resource(..)` and `route.singleton(..)`.
+//! Resource routes registered with `resource!(..)`.
 
 use laravel::Application;
 use laravel::config::Env;
 use laravel::foundation::ApplicationBuilder;
 use laravel::http::{HeaderValue, Method, Next, Request, Response, middleware};
-use laravel::routing::{Action, Router, resource, singleton};
+use laravel::routing::{Action, Router, resource};
 use laravel::testing::{MakesConsoleRequests, MakesHttpRequests};
 
 mod photos {
@@ -205,10 +205,12 @@ async fn nested_resources_name_their_parents_unless_shallow() {
 }
 
 #[tokio::test]
-async fn singletons_have_no_parameter_and_the_actions_they_list() {
+async fn single_resources_have_no_parameter_and_the_actions_they_list() {
     let app = configure(|route| {
-        singleton!(profile::{show, edit, update});
-        singleton!(profile::{create, store, show, destroy}).name("photos.thumbnail");
+        resource!(profile::{show, edit, update}).single();
+        resource!(profile::{create, store, show, destroy})
+            .name("photos.thumbnail")
+            .single();
     })
     .create();
 
@@ -286,7 +288,7 @@ async fn middleware_applies_to_every_action_or_some() {
 #[test]
 fn definitions_that_cant_work_stop_the_application() {
     let error = configure(|route| {
-        singleton!(profile);
+        resource!(profile).single();
         resource!(photos::comments).name("photos..comments");
     })
     .try_create()
@@ -294,7 +296,7 @@ fn definitions_that_cant_work_stop_the_application() {
     .to_string();
 
     assert!(
-        error.contains("the singleton resource `profile` can't have an `index` action"),
+        error.contains("the single resource `profile` can't have an `index` action"),
         "{error}"
     );
     assert!(error.contains("`photos..comments` isn't a resource name"), "{error}");

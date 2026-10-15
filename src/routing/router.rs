@@ -8,7 +8,7 @@ use axum::routing::{MethodFilter, MethodRouter};
 use http::{Method, StatusCode};
 
 use super::redirect;
-use super::resource::{Kind, Resource, ResourceRoutes};
+use super::resource::{Resource, ResourceRoutes};
 use super::table::CurrentRoute;
 use crate::http::middleware::{IntoMiddleware, MiddlewareGroup};
 use crate::http::redirect::Redirect;
@@ -158,26 +158,7 @@ impl Router {
     ///
     /// The parameter naming one resource is the singular of its segment, `{photo}` for `photos`.
     pub fn resource(&mut self, name: &str, resource: Resource) -> ResourceRoutes<'_> {
-        ResourceRoutes::register(self, name, Kind::Many, resource)
-    }
-
-    /// Register a singleton [resource](Resource)'s routes: one that exists once, such as the
-    /// user's `profile`, so its URIs don't name it. It can't have an `index` action.
-    ///
-    /// ```
-    /// use laravel::routing::{Resource, Router};
-    /// # mod profile {
-    /// #     pub async fn view() {}
-    /// #     pub async fn save() {}
-    /// # }
-    ///
-    /// fn routes(route: &mut Router) {
-    ///     // GET /profile, and PUT and PATCH /profile...
-    ///     route.singleton("profile", Resource::new().show(profile::view).update(profile::save));
-    /// }
-    /// ```
-    pub fn singleton(&mut self, name: &str, resource: Resource) -> ResourceRoutes<'_> {
-        ResourceRoutes::register(self, name, Kind::Singleton, resource)
+        ResourceRoutes::register(self, name, resource)
     }
 
     /// Register a route, returning its position for a resource to configure it afterwards.

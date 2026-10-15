@@ -313,7 +313,7 @@ To learn more about HTTP tests, see [Testing](testing.md).
 | `Route::view('/about', 'about')`, `Route::inertia('/about', 'About')` | [`route.view("/about", "about")`](routing.md#view-and-inertia-routes), `route.inertia("/about", "About")`, without data or props of their own |
 | `Route::resource('photos', PhotoController::class)` | [`resource!(photos)`](routing.md#resource-routes), for a module of handlers named after the actions |
 | `->only([...])`, `->except([...])`, `Route::apiResource(..)` | `resource!(photos::{index, show})`, `.except(Action::Destroy)`, or a module without `create` and `edit` |
-| `Route::singleton('profile', ...)`, `->creatable()` | `singleton!(profile)`, creatable when the module has `create` and `store` |
+| `Route::singleton('profile', ...)`, `->creatable()` | `resource!(profile).single()`, creatable when the module has `create` and `store` |
 | `Route::resource('photos.comments', ..)`, `->shallow()`, `->parameters([...])` | `resource!(photos::comments)` for `handlers/photos/comments.rs`, `.shallow()`, `.parameters([("users", "admin_user")])` |
 | `->middlewareFor('show', 'auth')`, `->withoutMiddlewareFor('index', 'auth')` | `.middleware_for(Action::Show, authenticate)`, `.without_middleware_for::<authenticate>(Action::Index)` |
 | `->name('users.show')` | Not needed, since handlers identify routes |

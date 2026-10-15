@@ -10,7 +10,7 @@
 - [Resource routes](#resource-routes)
     - [Partial resources](#partial-resources)
     - [Nested resources](#nested-resources)
-    - [Singleton resources](#singleton-resources)
+    - [Single resources](#single-resources)
     - [Resource middleware](#resource-middleware)
 - [Routes are identified by their handlers](#routes-are-identified-by-their-handlers)
 - [Route groups](#route-groups)
@@ -317,27 +317,25 @@ resource!(photos::comments).shallow();
 // GET /comments/{comment}, DELETE /comments/{comment}
 ```
 
-<a name="singleton-resources"></a>
-### Singleton resources
+<a name="single-resources"></a>
+### Single resources
 
-Some resources exist only once, such as the signed-in user's profile, so their URIs don't name one. Register them with `singleton!`, which takes the same actions, except `index`:
+Some resources exist only once, such as the signed-in user's profile, so their URIs don't name one. Mark them with `single`. They take the same actions, except `index`:
 
 ```rust
-use laravel::routing::singleton;
-
-singleton!(profile);
+resource!(profile).single();
 // GET /profile, GET /profile/edit, PUT and PATCH /profile
 
-singleton!(photos::thumbnail);
+resource!(photos::thumbnail).single();
 // GET /photos/{photo}/thumbnail/create, POST /photos/{photo}/thumbnail, ...
 ```
 
-A singleton with an `index` action, or a resource whose name isn't segments separated by dots, stops the application from starting.
+A single resource with an `index` action, or a resource whose name isn't segments separated by dots, stops the application from starting.
 
 <a name="resource-middleware"></a>
 ### Resource middleware
 
-`resource!` and `singleton!` return the resource's routes. You can add [middleware](middleware.md) to all of them or only to some actions, and opt some out of a group's middleware:
+`resource!` returns the resource's routes. You can add [middleware](middleware.md) to all of them or only to some actions, and opt some out of a group's middleware:
 
 ```rust
 use laravel::routing::Action;

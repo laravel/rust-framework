@@ -68,22 +68,3 @@ pub(crate) use self::table::{Group, RouteFiles};
 /// }
 /// ```
 pub use laravel_omega_macros::resource;
-
-/// Register a module of handlers as a [singleton](Router::singleton) resource on the router
-/// named `route`: `singleton!(profile)`. It works like [`resource!`], except a singleton
-/// can't have an `index` action.
-///
-/// ```
-/// use laravel::routing::{Router, singleton};
-///
-/// mod profile {
-///     pub async fn show() -> &'static str { "Your profile" }
-///     pub async fn update() -> &'static str { "Updated" }
-/// }
-///
-/// fn routes(route: &mut Router) {
-///     // GET /profile, and PUT and PATCH /profile...
-///     singleton!(profile);
-/// }
-/// ```
-pub use laravel_omega_macros::singleton_resource as singleton;
