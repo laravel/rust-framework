@@ -55,15 +55,12 @@ pub(crate) fn expand(kind: Kind, tree: UseTree) -> syn::Result<TokenStream> {
             }
         }
     };
-    let module = *path.last().expect("a use tree names at least one segment");
-    if ["crate", "self", "super"].contains(&module.to_string().as_str()) {
-        return Err(syn::Error::new_spanned(
-            module,
+    let name = name(&path).ok_or_else(|| {
+        syn::Error::new_spanned(
+            path.last().expect("a use tree names at least one segment"),
             format!("name the handlers' module, such as `{macro_name}!(photos)`"),
-        ));
-    }
-
-    let name = module.to_string().replace('_', "-");
+        )
+    })?;
     let resource = match listed {
         Some(handlers) => listed_actions(&path, handlers)?,
         None => found_actions(&path),
@@ -74,6 +71,30 @@ pub(crate) fn expand(kind: Kind, tree: UseTree) -> syn::Result<TokenStream> {
     Ok(quote! {
         #route.#method(#name, #resource)
     })
+}
+
+/// The resource's name from its module's path: the segments after any `crate`, `self` or `super`
+/// and the last `handlers`, joined with dots, so `handlers::photos::comments` is `photos.comments`.
+fn name(path: &[&Ident]) -> Option<String> {
+    let segments: Vec<String> = path.iter().map(ToString::to_string).collect();
+    let start = segments
+        .iter()
+        .rposition(|segment| segment == "handlers")
+        .map_or(0, |handlers| handlers + 1);
+    let segments: Vec<String> = segments[start..]
+        .iter()
+        .skip_while(|segment| ["crate", "self", "super"].contains(&segment.as_str()))
+        .map(|segment| segment.replace('_', "-"))
+        .collect();
+    if segments.is_empty()
+        || segments
+            .iter()
+            .any(|segment| ["crate", "self", "super"].contains(&segment.as_str()))
+    {
+        return None;
+    }
+
+    Some(segments.join("."))
 }
 
 /// A `Resource` with each listed handler as the action of the same name.
@@ -154,15 +175,35 @@ mod tests {
     }
 
     #[test]
+    fn names_nest_the_modules_after_the_handlers_module() {
+        for (input, expected) in [
+            ("photos", "photos"),
+            ("photos::comments", "photos.comments"),
+            ("crate::http::handlers::photos::comments", "photos.comments"),
+            ("laravel_omega_package::handlers::photos", "photos"),
+            ("self::admin::users::{index}", "admin.users"),
+            ("super::blog_posts", "blog-posts"),
+        ] {
+            let expanded = expand(Kind::Resource, syn::parse_str(input).unwrap())
+                .unwrap()
+                .to_string();
+            assert!(
+                expanded.starts_with(&format!("route . resource (\"{expected}\" ,")),
+                "{input}: {expanded}"
+            );
+        }
+    }
+
+    #[test]
     fn names_come_from_the_module_with_dashes_for_underscores() {
-        let expanded = expand(Kind::Singleton, syn::parse_str("admin::blog_posts").unwrap())
+        let expanded = expand(Kind::Singleton, syn::parse_str("handlers::blog_posts").unwrap())
             .unwrap()
             .to_string();
         assert!(
             expanded.starts_with("route . singleton (\"blog-posts\" ,"),
             "{expanded}"
         );
-        assert!(expanded.contains("use admin :: blog_posts :: * ;"), "{expanded}");
+        assert!(expanded.contains("use handlers :: blog_posts :: * ;"), "{expanded}");
     }
 
     #[test]
@@ -174,6 +215,8 @@ mod tests {
             ("photos::*", "name the handlers' module"),
             ("photos::{admin::index}", "by their action names"),
             ("super", "name the handlers' module"),
+            ("crate::http::handlers", "name the handlers' module"),
+            ("photos::super::comments", "name the handlers' module"),
         ] {
             let error = expand(Kind::Resource, syn::parse_str(input).unwrap()).unwrap_err();
             assert!(error.to_string().contains(message), "{input}: {error}");

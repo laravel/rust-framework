@@ -207,16 +207,15 @@ pub(super) enum Kind {
 /// # use laravel::http::{Next, Request, Response, middleware};
 /// # #[middleware]
 /// # async fn authenticate(request: Request, next: Next) -> Response { next.run(request).await }
-/// # mod comments {
+/// # mod photos { pub mod comments {
 /// #     pub async fn index() {}
 /// #     pub async fn store() {}
 /// #     pub async fn show() {}
 /// #     pub async fn destroy() {}
-/// # }
+/// # } }
 ///
 /// fn routes(route: &mut Router) {
-///     resource!(comments)
-///         .name("photos.comments")
+///     resource!(photos::comments)
 ///         .shallow()
 ///         .middleware_for([Action::Store, Action::Destroy], authenticate)
 ///         .without_middleware_for::<PreventRequestForgery>(Action::Store);
@@ -290,8 +289,8 @@ impl<'a> ResourceRoutes<'a> {
         self
     }
 
-    /// Name the resource, rather than after its module: `.name("photos.comments")` for comments
-    /// on a photo, with URIs such as `/photos/{photo}/comments`.
+    /// Name the resource, rather than after its module's path: `.name("photos.comments")` for
+    /// comments on a photo, with URIs such as `/photos/{photo}/comments`.
     pub fn name(&mut self, name: &str) -> &mut Self {
         self.name = name.trim_matches('/').to_owned();
         self.rebuild();

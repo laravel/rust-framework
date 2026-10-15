@@ -265,12 +265,12 @@ A module without `create` and `edit`, as an API's usually is, gets the other fiv
 
 They're ordinary routes. Handlers take `Params<u64>` for the photo, `url::route(photos::show, photo.id)` links to them, and `route:list` lists them.
 
-`resource!` registers on the router named `route`, which the route files and groups' closures name it. The resource is named after the module, with dashes for underscores, so `blog_posts` routes `/blog-posts/{blog_post}`.
+`resource!` registers on the router named `route`, which the route files and groups' closures name it. The resource is named after the module's path from your handlers, with dashes for underscores. `blog_posts` routes `/blog-posts/{blog_post}`, and `crate::http::handlers::photos` is `photos`, because everything up to `handlers` is left out. To name a resource yourself, use `.name("photos")`.
 
 The parameter is the singular of the resource's name, so `photos` has `{photo}` and `categories` has `{category}`. To name it yourself, such as for an irregular plural, use `parameters`:
 
 ```rust
-resource!(admin::users).parameters([("users", "admin_user")]);   // /users/{admin_user}
+resource!(users).parameters([("users", "admin_user")]);   // /users/{admin_user}
 ```
 
 When handlers have other names, build the resource with `Resource::new()`, whose methods are named after the actions: `route.resource("photos", Resource::new().index(photos::list).show(photos::view))`.
@@ -290,17 +290,29 @@ A listed name that isn't an action, or one listed twice, fails to compile.
 <a name="nested-resources"></a>
 ### Nested resources
 
-A resource that belongs to another, such as a photo's comments, is named with a dot. Its URIs start with the parent's:
+A resource that belongs to another, such as a photo's comments, lives in its parent's module, in `src/http/handlers/photos/comments.rs`. Its URIs start with the parent's:
 
 ```rust
-resource!(comments).name("photos.comments");
+resource!(photos::comments);
 // GET /photos/{photo}/comments, GET /photos/{photo}/comments/{comment}, ...
 ```
+
+Each module after `handlers` is a level of nesting. So a folder that only groups handlers, such as `admin`, needs importing past it, or `admin::users` routes `/admin/{admin}/users`:
+
+```rust
+use crate::http::handlers::admin::users;
+
+route.prefix("/admin").group(|route| {
+    resource!(users);   // /admin/users, /admin/users/{user}, ...
+});
+```
+
+Resources in other modules are named with dots: `resource!(replies).name("photos.comments.replies")`.
 
 Handlers receive both parameters, as `Params<(u64, u64)>`. When a comment's ID is enough to find it, `shallow` leaves the parent out of the routes for one existing comment. Listing, creating and storing keep it:
 
 ```rust
-resource!(comments).name("photos.comments").shallow();
+resource!(photos::comments).shallow();
 // GET /photos/{photo}/comments, POST /photos/{photo}/comments,
 // GET /comments/{comment}, DELETE /comments/{comment}
 ```
@@ -316,7 +328,7 @@ use laravel::routing::singleton;
 singleton!(profile);
 // GET /profile, GET /profile/edit, PUT and PATCH /profile
 
-singleton!(thumbnails).name("photos.thumbnail");
+singleton!(photos::thumbnail);
 // GET /photos/{photo}/thumbnail/create, POST /photos/{photo}/thumbnail, ...
 ```
 

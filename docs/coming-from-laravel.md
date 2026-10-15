@@ -314,7 +314,7 @@ To learn more about HTTP tests, see [Testing](testing.md).
 | `Route::resource('photos', PhotoController::class)` | [`resource!(photos)`](routing.md#resource-routes), for a module of handlers named after the actions |
 | `->only([...])`, `->except([...])`, `Route::apiResource(..)` | `resource!(photos::{index, show})`, `.except(Action::Destroy)`, or a module without `create` and `edit` |
 | `Route::singleton('profile', ...)`, `->creatable()` | `singleton!(profile)`, creatable when the module has `create` and `store` |
-| `Route::resource('photos.comments', ..)`, `->shallow()`, `->parameters([...])` | `resource!(comments).name("photos.comments")`, `.shallow()`, `.parameters([("users", "admin_user")])` |
+| `Route::resource('photos.comments', ..)`, `->shallow()`, `->parameters([...])` | `resource!(photos::comments)` for `handlers/photos/comments.rs`, `.shallow()`, `.parameters([("users", "admin_user")])` |
 | `->middlewareFor('show', 'auth')`, `->withoutMiddlewareFor('index', 'auth')` | `.middleware_for(Action::Show, authenticate)`, `.without_middleware_for::<authenticate>(Action::Index)` |
 | `->name('users.show')` | Not needed, since handlers identify routes |
 | `route('users.show', $user)` | `laravel::url::route(users::show, user.id)?`, or `{{ route("users::show", user) }}` in a template |

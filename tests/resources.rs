@@ -4,7 +4,7 @@ use laravel::Application;
 use laravel::config::Env;
 use laravel::foundation::ApplicationBuilder;
 use laravel::http::{HeaderValue, Method, Next, Request, Response, middleware};
-use laravel::routing::{Action, Resource, Router, resource, singleton};
+use laravel::routing::{Action, Router, resource, singleton};
 use laravel::testing::{MakesConsoleRequests, MakesHttpRequests};
 
 mod photos {
@@ -34,35 +34,39 @@ mod photos {
     pub async fn publish() -> &'static str {
         "photos.publish"
     }
+
+    pub mod comments {
+        use laravel::routing::Params;
+
+        pub async fn index(Params(photo): Params<u64>) -> String {
+            format!("comments.index {photo}")
+        }
+        pub async fn store(Params(photo): Params<u64>) -> String {
+            format!("comments.store {photo}")
+        }
+        pub async fn show(Params(params): Params<Vec<u64>>) -> String {
+            format!("comments.show {params:?}")
+        }
+        pub async fn destroy(Params(params): Params<Vec<u64>>) -> String {
+            format!("comments.destroy {params:?}")
+        }
+    }
 }
 
-mod blog_posts {
-    use laravel::routing::Params;
+mod http {
+    pub mod handlers {
+        pub mod blog_posts {
+            use laravel::routing::Params;
 
-    pub async fn show(Params(post): Params<u64>) -> String {
-        format!("blog_posts.show {post}")
+            pub async fn show(Params(post): Params<u64>) -> String {
+                format!("blog_posts.show {post}")
+            }
+        }
     }
 }
 
 use photos as albums;
 use photos as drafts;
-
-mod comments {
-    use laravel::routing::Params;
-
-    pub async fn index(Params(photo): Params<u64>) -> String {
-        format!("comments.index {photo}")
-    }
-    pub async fn store(Params(photo): Params<u64>) -> String {
-        format!("comments.store {photo}")
-    }
-    pub async fn show(Params(params): Params<Vec<u64>>) -> String {
-        format!("comments.show {params:?}")
-    }
-    pub async fn destroy(Params(params): Params<Vec<u64>>) -> String {
-        format!("comments.destroy {params:?}")
-    }
-}
 
 mod profile {
     pub async fn index() {}
@@ -116,7 +120,7 @@ fn configure(routes: impl FnOnce(&mut Router) + 'static) -> ApplicationBuilder {
 async fn every_action_gets_its_conventional_route() {
     let app = configure(|route| {
         resource!(photos);
-        resource!(blog_posts);
+        resource!(http::handlers::blog_posts);
         route.post("/publish", photos::publish);
     })
     .create();
@@ -175,14 +179,9 @@ async fn a_resource_has_only_the_actions_it_lists() {
 #[tokio::test]
 async fn nested_resources_name_their_parents_unless_shallow() {
     let app = configure(|route| {
-        resource!(comments::{index, show}).name("photos.comments");
+        resource!(photos::comments::{index, show});
         route.prefix("/shallow").group(|route| {
-            route
-                .resource(
-                    "photos.comments",
-                    Resource::new().store(comments::store).destroy(comments::destroy),
-                )
-                .shallow();
+            resource!(photos::comments::{store, destroy}).shallow();
         });
     })
     .create();
@@ -288,7 +287,7 @@ async fn middleware_applies_to_every_action_or_some() {
 fn definitions_that_cant_work_stop_the_application() {
     let error = configure(|route| {
         singleton!(profile);
-        resource!(comments).name("photos..comments");
+        resource!(photos::comments).name("photos..comments");
     })
     .try_create()
     .unwrap_err()

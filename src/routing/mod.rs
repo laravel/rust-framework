@@ -31,8 +31,12 @@ pub(crate) use self::table::{Group, RouteFiles};
 ///
 /// Each of the module's public functions named after an action becomes that action's route.
 /// The actions are `index`, `create`, `store`, `show`, `edit`, `update` and `destroy`, and the
-/// module's other functions are left alone. The resource is named after the module, with
-/// dashes for underscores, so `blog_posts` routes `/blog-posts`.
+/// module's other functions are left alone.
+///
+/// The resource is named after the module's path, after any `crate`, `self` or `super` and up
+/// to the last `handlers` module, with dashes for underscores. So `blog_posts` routes
+/// `/blog-posts`, and `handlers::photos::comments` is nested in photos, routing
+/// `/photos/{photo}/comments`.
 ///
 /// ```
 /// use laravel::routing::{Router, resource};
