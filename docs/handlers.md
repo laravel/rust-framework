@@ -37,7 +37,7 @@ pub async fn show(users: Inject<Users>, Params(id): Params<u64>) -> laravel::Res
 pub async fn store(users: Inject<Users>, request: Request) -> laravel::Result<Redirect> {
     let user = users.create(request.parse()?).await?;
 
-    Redirect::route(show, user.id)
+    Ok(Redirect::route(show, user.id))
 }
 ```
 

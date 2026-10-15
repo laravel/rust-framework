@@ -20,7 +20,7 @@ async fn store(request: Request) -> laravel::Result<Redirect> {
     let name = request.string("name").or_abort(422)?;
     // ...
 
-    Redirect::route(home, ())
+    Ok(Redirect::route(home, ()))
 }
 ```
 

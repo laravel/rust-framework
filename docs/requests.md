@@ -43,7 +43,7 @@ struct NewUser {
     name: String,
 }
 
-pub async fn store(Valid(user): Valid<NewUser>) -> laravel::Result<Redirect> {
+pub async fn store(Valid(user): Valid<NewUser>) -> Redirect {
     // Store the user...
     Redirect::route(users::index, ())
 }
@@ -66,7 +66,7 @@ pub async fn store(request: Request) -> laravel::Result<Redirect> {
 
     // Store the user...
 
-    Redirect::route(users::index, ())
+    Ok(Redirect::route(users::index, ()))
 }
 ```
 

@@ -117,7 +117,7 @@ async fn echo(request: Request) -> Json<serde_json::Value> {
     }))
 }
 
-async fn store_user() -> laravel::Result<Redirect> {
+async fn store_user() -> Redirect {
     Redirect::route(show_user, 2)
 }
 
@@ -185,7 +185,9 @@ fn app(debug: bool, trace: &Trace) -> Application {
                     route.permanent_redirect("/posts/{post}/comments/{comment}", "/articles/{post}/notes/{comment}");
                     route.redirect("/docs/{*page}", "/manual/{*page}");
                     route.get("/unrouted", || async { laravel::url::route(unrouted, ()) });
-                    route.get("/redirect-unrouted", || async { Redirect::route(unrouted, ()) });
+                    route.get("/redirect-unrouted", || async {
+                        Redirect::route(unrouted, ()).with("status", "Lost")
+                    });
                     route.get("/ambiguous", || async { laravel::url::route(home, ()) });
                     route.get("/missing-parameter", || async { laravel::url::route(show_user, ()) });
 

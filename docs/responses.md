@@ -66,7 +66,7 @@ You may also add headers with `with_header`, or several at once with `with_heade
 ```rust
 view("reports.show", data! { report }).with_header("cache-control", "no-store")
 
-Redirect::route(reports::index, ())?
+Redirect::route(reports::index, ())
     .with_header("x-report-id", report.id.to_string())
     .with("status", "Report saved!")
 
@@ -147,11 +147,11 @@ More often, you'll redirect to one of your application's routes, which you ident
 pub async fn store(request: Request) -> laravel::Result<Redirect> {
     let user = create_user(request.parse()?).await?;
 
-    Redirect::route(users::show, user.id)
+    Ok(Redirect::route(users::show, user.id))
 }
 ```
 
-Generating a route's URL can fail, for example when a parameter is missing, so `Redirect::route` returns a `laravel::Result`, the same as [`laravel::url::route`](urls.md). Return it directly, as above, or use `?`.
+`Redirect::route` takes parameters the same way as [`laravel::url::route`](urls.md), and returns a `Redirect` you can chain on, such as `.with(..)`. If the URL can't be built, for example when a parameter is missing, the response is that error instead, as if you had returned it with `?`.
 
 <a name="redirecting-back"></a>
 ### Redirecting back

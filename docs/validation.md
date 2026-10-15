@@ -54,7 +54,7 @@ struct NewUser {
     nickname: Option<String>,
 }
 
-pub async fn store(Valid(user): Valid<NewUser>) -> laravel::Result<Redirect> {
+pub async fn store(Valid(user): Valid<NewUser>) -> Redirect {
     // Store the user...
     Redirect::route(users::index, ())
 }

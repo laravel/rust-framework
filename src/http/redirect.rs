@@ -20,15 +20,16 @@ use crate::validation::InvalidInput;
 /// use laravel::Redirect;
 ///
 /// # mod users { pub async fn show() {} }
-/// async fn store() -> laravel::Result<Redirect> {
+/// async fn store() -> Redirect {
 ///     // ...
-///     Redirect::route(users::show, 1)
+///     Redirect::route(users::show, 1).with("status", "User created!")
 /// }
 /// ```
 #[derive(Debug)]
 #[must_use = "a redirect does nothing unless it is returned"]
 pub struct Redirect {
-    target: String,
+    /// A failed route URL is kept for the response, so redirects chain without `?`...
+    target: Result<String>,
     status: StatusCode,
     flash: Vec<(String, Value)>,
     headers: PendingHeaders,
@@ -40,30 +41,31 @@ impl Redirect {
     /// Redirect to a path or URL.
     pub fn to(uri: impl Into<String>) -> Self {
         Self {
-            target: uri.into(),
+            target: Ok(uri.into()),
             status: StatusCode::FOUND,
             flash: Vec::new(),
             headers: PendingHeaders::default(),
         }
     }
 
-    /// Redirect to the route a handler handles. Return it from a handler
-    /// that returns `laravel::Result<Redirect>`, or use `?`.
+    /// Redirect to the route a handler handles, with parameters as [`route`] takes them.
     ///
-    /// # Errors
-    ///
-    /// Fails as [`route`] does: when the handler handles no route, or
-    /// routes with different URIs, or when a parameter is missing or has no placeholder.
+    /// When the URL can't be built, such as when the handler handles no route
+    /// or a parameter is missing, the response is that error instead, reported
+    /// and rendered by the exception handler like an error returned with `?`.
     ///
     /// # Panics
     ///
     /// Panics outside of the application: see [`Context`].
     #[track_caller]
-    pub fn route<H, T>(handler: H, parameters: impl RouteParams) -> Result<Self>
+    pub fn route<H, T>(handler: H, parameters: impl RouteParams) -> Self
     where
         H: RouteHandler<T>,
     {
-        route(handler, parameters).map(Self::to)
+        Self {
+            target: route(handler, parameters),
+            ..Self::to(String::new())
+        }
     }
 
     /// Redirect back to the previous page: the request's `Referer`, or else
@@ -138,16 +140,20 @@ impl Redirect {
         self.status(StatusCode::MOVED_PERMANENTLY)
     }
 
-    /// The URL being redirected to.
+    /// The URL being redirected to, or `None` when a route's URL couldn't be built.
     #[must_use]
-    pub fn target(&self) -> &str {
-        &self.target
+    pub fn target(&self) -> Option<&str> {
+        self.target.as_deref().ok()
     }
 }
 
 impl IntoResponse for Redirect {
     fn into_response(self) -> Response {
-        match HeaderValue::try_from(&self.target) {
+        let target = match self.target {
+            Ok(target) => target,
+            Err(error) => return error.into_response(),
+        };
+        match HeaderValue::try_from(&target) {
             Ok(location) => {
                 let mut response = self
                     .headers
@@ -159,7 +165,7 @@ impl IntoResponse for Redirect {
             }
             Err(_) => Error::msg(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Can't redirect to `{}`: it isn't a valid header value", self.target),
+                format!("Can't redirect to `{target}`: it isn't a valid header value"),
             )
             .into_response(),
         }

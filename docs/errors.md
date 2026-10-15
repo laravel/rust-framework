@@ -80,7 +80,7 @@ Application::configure()
 pub async fn checkout(stripe: Inject<Stripe>, request: Request) -> laravel::Result<Redirect> {
     stripe.charge(request.parse()?).await?;   // a `PaymentFailed` responds with a `402`
 
-    Ok(Redirect::route(orders::index, ())?)
+    Ok(Redirect::route(orders::index, ()))
 }
 ```
 

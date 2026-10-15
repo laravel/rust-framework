@@ -176,7 +176,7 @@ struct NewUser {
 pub async fn store(users: Inject<Users>, request: Request) -> laravel::Result<Redirect> {
     let user = users.create(request.parse::<NewUser>()?).await?;
 
-    Ok(Redirect::route(show, user.id)?.with("status", "User created!"))
+    Ok(Redirect::route(show, user.id).with("status", "User created!"))
 }
 ```
 
@@ -319,7 +319,7 @@ To learn more about HTTP tests, see [Testing](testing.md).
 | `->middleware('signed')` | `.middleware(ValidateSignature::new())` |
 | `$request->hasValidSignature()` | `request.has_valid_signature()` |
 | `ValidateSignature::except([...])` | `APP_SIGNED_URL_IGNORE=utm_source,..` |
-| `redirect()->route(...)` | `Redirect::route(users::show, user.id)?` |
+| `redirect()->route(...)` | `Redirect::route(users::show, user.id)` |
 | `back()` | `Redirect::back()` |
 | `->with('status', ...)` | `.with("status", ..)` on a `Redirect` |
 | `response()->download($path, $name)` | `File::download(path).name(name)` |
