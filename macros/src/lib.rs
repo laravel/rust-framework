@@ -1,11 +1,11 @@
 //! Laravel Omega's procedural macros. Use them through the `laravel` crate, which
 //! re-exports them as `laravel::embed!`, `#[laravel::test]`, `#[laravel::console::command]`,
-//! `#[laravel::event::listener]`, `#[laravel::event::after_commit]`,
+//! `#[laravel::event::listener]`, `laravel::event::Event`,
 //! `laravel::validation::Validate`, and `laravel::db::{query!, FromRow, Json, Enum}`.
 
-mod after_commit;
 mod command;
 mod database_enum;
+mod event;
 mod from_row;
 mod json;
 mod listener;
@@ -144,15 +144,11 @@ pub fn once(args: TokenStream, input: TokenStream) -> TokenStream {
         .into()
 }
 
-/// Defer an event's dispatch until the active database transaction commits.
-#[proc_macro_attribute]
-pub fn after_commit(args: TokenStream, input: TokenStream) -> TokenStream {
-    if !args.is_empty() {
-        return syn::Error::new(proc_macro2::Span::call_site(), "`after_commit` takes no arguments")
-            .to_compile_error()
-            .into();
-    }
-    after_commit::expand(parse_macro_input!(input as syn::DeriveInput))
+/// Give an event type `dispatch` and `dispatch_background` methods, and hold it until commit with
+/// `#[event(after_commit)]`. Use through `laravel::event::Event`.
+#[proc_macro_derive(Event, attributes(event))]
+pub fn event(input: TokenStream) -> TokenStream {
+    event::expand(parse_macro_input!(input as syn::DeriveInput))
         .unwrap_or_else(|error| error.to_compile_error())
         .into()
 }

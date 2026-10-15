@@ -798,7 +798,7 @@ Callbacks run after the commit, once the connection has been released, so they c
 
 Work spawned with `task::spawn` or `task::spawn_blocking` belongs to the same transaction, but raw `tokio::spawn` tasks don't. Await any spawned work that registers callbacks before the transaction finishes.
 
-To hold an event's listeners until commit, mark the event with [`#[after_commit]`](events.md#dispatching-events-after-commit), or individual listeners with `#[listener(after_commit)]`.
+To hold an event's listeners until commit, mark the event with [`#[event(after_commit)]`](events.md#dispatching-events-after-commit), or individual listeners with `#[listener(after_commit)]`.
 
 > [!NOTE]
 > After-commit callbacks live in memory. If the process exits before they run, they're lost.

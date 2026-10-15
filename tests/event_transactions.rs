@@ -6,16 +6,18 @@ use laravel::config::Env;
 use laravel::config::database::ConnectionConfig;
 use laravel::container::Inject;
 use laravel::db::{self, sqlx::Sqlite};
-use laravel::event::{self, Event, after_commit};
+use laravel::event::{self, Event};
 use laravel::testing::MakesHttpRequests;
 use tokio::sync::Notify;
 
-#[after_commit]
+#[derive(Event)]
+#[event(after_commit)]
 struct OrderPlaced {
     id: i64,
 }
 
-#[after_commit]
+#[derive(Event)]
+#[event(after_commit)]
 #[cfg(any())]
 struct Excluded(DoesNotExist);
 
@@ -23,7 +25,8 @@ struct OrderAudited {
     id: i64,
 }
 
-#[after_commit]
+#[derive(Event)]
+#[event(after_commit)]
 struct ReportFiled {
     id: i64,
 }
@@ -93,7 +96,7 @@ async fn create_orders() -> laravel::Result<()> {
 
 async fn insert_and_dispatch(tx: &mut db::Transaction<'_, Sqlite>, id: i64) -> laravel::Result<()> {
     tx.query("INSERT INTO orders (id) VALUES (?)").bind(id).insert().await?;
-    event::dispatch(OrderPlaced { id }).await
+    OrderPlaced { id }.dispatch().await
 }
 
 async fn place_order(records: Inject<Records>) -> laravel::Result<&'static str> {
@@ -145,7 +148,7 @@ async fn marked_events_dispatch_immediately_without_a_transaction() -> laravel::
     let app = application();
     app.scope(async {
         create_orders().await?;
-        event::dispatch(OrderPlaced { id: 3 }).await
+        OrderPlaced { id: 3 }.dispatch().await
     })
     .await?;
     assert_eq!(app.resolve::<Records>().await.all(), ["placed 3 (0 stored)"]);
@@ -224,7 +227,8 @@ async fn savepoint_events_wait_for_the_root_and_rolled_back_savepoints_discard_t
 
 #[tokio::test]
 async fn listener_failures_after_commit_keep_committed_data() -> laravel::Result<()> {
-    #[after_commit]
+    #[derive(Event)]
+    #[event(after_commit)]
     struct Rejected;
 
     let app = Application::configure()
@@ -270,7 +274,7 @@ async fn background_dispatch_is_scheduled_at_commit_and_discarded_on_rollback() 
             .transaction(|tx| {
                 Box::pin(async move {
                     tx.query("INSERT INTO orders (id) VALUES (7)").insert().await?;
-                    event::dispatch_background(OrderPlaced { id: 7 })?;
+                    OrderPlaced { id: 7 }.dispatch_background()?;
                     Err(laravel::Error::msg(409, "Order rejected"))
                 })
             })
@@ -281,7 +285,7 @@ async fn background_dispatch_is_scheduled_at_commit_and_discarded_on_rollback() 
             .transaction(|tx| {
                 Box::pin(async move {
                     tx.query("INSERT INTO orders (id) VALUES (8)").insert().await?;
-                    event::dispatch_background(OrderPlaced { id: 8 })?;
+                    OrderPlaced { id: 8 }.dispatch_background()?;
                     Ok(())
                 })
             })

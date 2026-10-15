@@ -3,12 +3,13 @@
 //! Tagged listeners in the `app` crate are discovered automatically. Register
 //! other listeners with [`ApplicationBuilder::with_events`](crate::foundation::ApplicationBuilder::with_events).
 //! Dispatching awaits listeners in registration order and returns the first failure.
-//! Events marked [`#[after_commit]`](after_commit), and listeners registered with
+//! Events marked [`#[event(after_commit)]`](derive@Event), and listeners registered with
 //! [`Dispatcher::listen_after_commit`], wait for the active database transaction to commit.
 //!
 //! ```
-//! use laravel::{Application, event::{self, Event}};
+//! use laravel::{Application, event::Event};
 //!
+//! #[derive(Event)]
 //! struct OrderPlaced { id: u64 }
 //! async fn record_order(event: Event<OrderPlaced>) { assert_eq!(event.id, 42); }
 //!
@@ -17,7 +18,7 @@
 //!     .with_events(|events, _| { events.listen(record_order); })
 //!     .create();
 //! laravel::testing::__run(async {
-//!     app.scope(event::dispatch(OrderPlaced { id: 42 })).await.unwrap();
+//!     app.scope(OrderPlaced { id: 42 }.dispatch()).await.unwrap();
 //! });
 //! ```
 
@@ -71,25 +72,38 @@ use crate::context::Context;
 /// ```
 pub use laravel_omega_macros::listener;
 
-/// Dispatch this event only after the active database transaction commits.
+/// Give an event type `dispatch` and `dispatch_background` methods.
 ///
-/// Inside a transaction, [`dispatch`] and [`dispatch_background`] defer the whole
-/// dispatch until the outermost transaction commits; rolling back discards it.
-/// Without an active transaction, the event dispatches immediately. Generic
-/// event types are not supported.
+/// `OrderPlaced { .. }.dispatch().await?` is [`dispatch`], and
+/// `.dispatch_background()?` is [`dispatch_background`]. Any `Send + Sync + 'static`
+/// type can be dispatched with those functions; the derive adds the methods and
+/// marks the type as an event.
 ///
-/// ```
-/// use laravel::event::after_commit;
+/// `#[event(after_commit)]` holds every dispatch until the active database
+/// transaction commits, and discards it if the transaction rolls back. Without an
+/// active transaction, the event dispatches immediately. Generic event types can't
+/// wait for commit.
 ///
-/// #[after_commit]
+/// ```no_run
+/// use laravel::event::Event;
+///
+/// #[derive(Event)]
+/// #[event(after_commit)]
 /// struct OrderPlaced { id: u64 }
+///
+/// async fn place_order() -> laravel::Result<()> {
+///     OrderPlaced { id: 42 }.dispatch().await?;
+///     OrderPlaced { id: 42 }.dispatch_background()?;
+///     Ok(())
+/// }
 /// ```
 ///
 /// ```compile_fail
-/// #[laravel::event::after_commit]
+/// #[derive(laravel::event::Event)]
+/// #[event(after_commit)]
 /// struct Invalid<T>(T);
 /// ```
-pub use laravel_omega_macros::after_commit;
+pub use laravel_omega_macros::Event;
 
 /// A read-only handle to an event shared by every listener of one dispatch.
 ///
@@ -293,7 +307,7 @@ impl fmt::Debug for Dispatcher {
 
 /// Await every listener for this exact event type, in registration order.
 ///
-/// Inside a database transaction, an [`#[after_commit]`](after_commit) event
+/// Inside a database transaction, an [`#[event(after_commit)]`](derive@Event) event
 /// is held until commit; listener failures then return [`AfterCommitError`](crate::db::AfterCommitError)
 /// from the transaction. With no listeners, succeeds. The first error stops dispatch and returns to
 /// the caller; earlier side effects are not undone. Cancellation drops the
@@ -359,7 +373,7 @@ pub(crate) async fn dispatch_observed<E: Send + Sync + 'static>(event: impl FnOn
 
 /// Dispatch in a background task without waiting for listener completion.
 ///
-/// Inside a database transaction, an [`#[after_commit]`](after_commit) event
+/// Inside a database transaction, an [`#[event(after_commit)]`](derive@Event) event
 /// is scheduled when the transaction commits, and discarded if it rolls back.
 /// Keeps the caller's context and tracing span. Listener errors and panics are
 /// reported through the exception handler. Work is allowed to finish during
@@ -559,7 +573,7 @@ pub struct __AfterCommit {
 }
 inventory::collect!(__AfterCommit);
 
-/// Whether `E` is marked with `#[after_commit]`.
+/// Whether `E` is marked with `#[event(after_commit)]`.
 #[cfg(feature = "database")]
 fn waits_for_commit<E: 'static>() -> bool {
     static EVENTS: std::sync::LazyLock<HashSet<TypeId>> = std::sync::LazyLock::new(|| {

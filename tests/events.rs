@@ -20,6 +20,7 @@ impl Records {
         self.0.lock().unwrap().clone()
     }
 }
+#[derive(Event)]
 struct OrderPlaced {
     id: u64,
 }
@@ -40,7 +41,7 @@ async fn record(event: Event<OrderPlaced>, records: Inject<Records>) {
     records.push(event.id.to_string());
 }
 async fn place_order() -> laravel::Result<&'static str> {
-    event::dispatch(OrderPlaced { id: 42 }).await?;
+    OrderPlaced { id: 42 }.dispatch().await?;
     Ok("placed")
 }
 
@@ -70,6 +71,26 @@ async fn handlers_dispatch_to_functions_with_injected_services() {
         .create();
     app.post("/orders").await.assert_ok().assert_see("placed");
     assert_eq!(app.resolve::<Records>().await.all(), ["42", "receipt 42"]);
+}
+
+#[tokio::test]
+async fn derived_generic_events_dispatch_themselves() {
+    #[derive(Event)]
+    struct Imported<T>(T);
+
+    let app = configure()
+        .with_events(|events, _| {
+            events.listen(|event: Event<Imported<u64>>, records: Inject<Records>| async move {
+                records.push(format!("imported {}", event.0));
+            });
+        })
+        .create();
+    app.scope(async {
+        Imported(7_u64).dispatch().await.unwrap();
+        Imported("unheard").dispatch().await.unwrap();
+    })
+    .await;
+    assert_eq!(app.resolve::<Records>().await.all(), ["imported 7"]);
 }
 
 #[tokio::test]

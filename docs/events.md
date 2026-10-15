@@ -25,9 +25,12 @@ In Laravel Omega, an event is a plain Rust struct that carries the data, and lis
 <a name="defining-events-and-listeners"></a>
 ## Defining events and listeners
 
-Events need no derives or framework trait. Their data must be `Send + Sync + 'static`, so use owned values instead of borrowing from a request:
+An event is a struct that derives `Event`. Its data must be `Send + Sync + 'static`, so use owned values instead of borrowing from a request:
 
 ```rust
+use laravel::event::Event;
+
+#[derive(Event)]
 pub struct OrderPlaced {
     pub order_id: u64,
     pub email: String,
@@ -111,15 +114,13 @@ Packages opt in the same way, by calling `app.events().discover(env!("CARGO_CRAT
 <a name="dispatching-events"></a>
 ## Dispatching events
 
-Dispatch an event with `laravel::event::dispatch` from a handler, service, or console command:
+Dispatch an event from a handler, service, or console command by calling `dispatch` on it:
 
 ```rust
-use laravel::event;
-
-event::dispatch(OrderPlaced {
+OrderPlaced {
     order_id: order.id,
     email: order.email.clone(),
-}).await?;
+}.dispatch().await?;
 ```
 
 Listeners for that exact type run one after another, in registration order. They run only when you await the dispatch. Listeners may dispatch other events, and dispatching an event without listeners succeeds.
@@ -127,7 +128,7 @@ Listeners for that exact type run one after another, in registration order. They
 To handle a failure without failing the request, report it yourself:
 
 ```rust
-if let Err(error) = event::dispatch(order_placed).await {
+if let Err(error) = order_placed.dispatch().await {
     laravel::report(error);
 }
 ```
@@ -135,8 +136,10 @@ if let Err(error) = event::dispatch(order_placed).await {
 Outside a request or command, dispatch inside an application scope:
 
 ```rust
-app.scope(event::dispatch(order_placed)).await?;
+app.scope(order_placed.dispatch()).await?;
 ```
+
+The `dispatch` and `dispatch_background` methods come from `#[derive(Event)]`. Types without the derive dispatch through the functions of the same name, such as `laravel::event::dispatch(order_placed)`, which is useful for types from other crates.
 
 Boot hooks and service factories may dispatch events too. A listener that a factory waits for can't inject the service that factory is building, because that service doesn't exist yet. Resolving it fails as a [cycle](container.md#when-something-goes-wrong).
 
@@ -155,7 +158,7 @@ Listeners don't roll back a database transaction they run in. To wait for the tr
 When a request should finish without waiting for its listeners, dispatch in the background:
 
 ```rust
-event::dispatch_background(order_placed)?;
+order_placed.dispatch_background()?;
 ```
 
 There's no `.await`. The call schedules the work immediately with the caller's context and tracing span, and its result says only whether scheduling succeeded. The application's exception handler reports listener errors and panics, and the first failure still skips later listeners.
@@ -173,12 +176,13 @@ Listeners often send emails or call other services. Inside a database transactio
 <a name="dispatching-events-after-commit"></a>
 ### Dispatching events after commit
 
-To hold every dispatch of an event, mark the event type with `#[after_commit]`:
+To hold every dispatch of an event, mark the event type with `#[event(after_commit)]`:
 
 ```rust
-use laravel::event::after_commit;
+use laravel::event::Event;
 
-#[after_commit]
+#[derive(Event)]
+#[event(after_commit)]
 pub struct OrderPlaced {
     pub order_id: i64,
 }
@@ -189,12 +193,12 @@ Dispatching it inside a [transaction](database.md#transactions) holds the event 
 ```rust
 connection.transaction(|tx| Box::pin(async move {
     let order = tx.query("INSERT INTO orders (total) VALUES (?)").bind(total).insert().await?;
-    event::dispatch(OrderPlaced { order_id: order.last_insert_rowid() }).await?;
+    OrderPlaced { order_id: order.last_insert_rowid() }.dispatch().await?;
     Ok(())
 })).await?;
 ```
 
-Inside the transaction, `dispatch` returns as soon as it holds the event. `dispatch_background` holds the event the same way and schedules it when the transaction commits. You can't mark generic event types.
+Inside the transaction, `dispatch` returns as soon as it holds the event. `dispatch_background` holds the event the same way and schedules it when the transaction commits. Generic event types can't wait for commit.
 
 <a name="handling-events-after-commit"></a>
 ### Handling events after commit
@@ -279,14 +283,14 @@ The fake stays active while its handle is alive. Dropping it restores normal dis
 ```rust
 {
     let events = event::fake();
-    event::dispatch(order_placed).await?;
+    order_placed.dispatch().await?;
     events.assert_dispatched::<OrderPlaced>();
 }
 
 // Listeners run again.
-event::dispatch(another_order_placed).await?;
+another_order_placed.dispatch().await?;
 ```
 
 Fakes belong to the application, so they cover its requests, commands, and scopes, and separate test applications never share one. Nested fakes keep separate recordings, and the newest one is in control until you drop it. `#[laravel::test]` provides the application context for you. With an application you create yourself, install and use the fake inside `app.scope(async { ... })`.
 
-A faked `dispatch_background` records the event before returning and doesn't run listeners. Dispatches rejected at shutdown aren't recorded. Inside a transaction, the fake records [`#[after_commit]`](#dispatching-events-after-commit) events when the transaction commits, and not at all if it rolls back.
+A faked `dispatch_background` records the event before returning and doesn't run listeners. Dispatches rejected at shutdown aren't recorded. Inside a transaction, the fake records [`#[event(after_commit)]`](#dispatching-events-after-commit) events when the transaction commits, and not at all if it rolls back.
