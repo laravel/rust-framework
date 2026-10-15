@@ -8,10 +8,10 @@
 - [Route parameters](#route-parameters)
     - [Optional parameters](#optional-parameters)
 - [Resource routes](#resource-routes)
-    - [Partial resources](#partial-resources)
-    - [Nested resources](#nested-resources)
-    - [Single resources](#single-resources)
-    - [Resource middleware](#resource-middleware)
+    - [Register only some actions](#partial-resources)
+    - [Nest a resource in its parent's module](#nested-resources)
+    - [Mark a resource as single](#single-resources)
+    - [Add middleware to some actions](#resource-middleware)
 - [Routes are identified by their handlers](#routes-are-identified-by-their-handlers)
 - [Route groups](#route-groups)
     - [Prefixes](#prefixes)
@@ -237,7 +237,7 @@ Tuples work too, with an `Option` for each optional parameter: `Params<(u16, Opt
 <a name="resource-routes"></a>
 ## Resource routes
 
-Most resources, such as photos, have the same routes for listing, creating, showing, updating and deleting them. Write a module of [handlers](handlers.md) named after those actions, and register them together with `resource!`:
+Most resources, such as photos, need the same routes for listing, creating, showing, updating, and deleting them. Write a module of [handlers](handlers.md) named after those actions, and register the module with `resource!`:
 
 ```rust
 use laravel::routing::{Router, resource};
@@ -249,7 +249,7 @@ pub fn routes(route: &mut Router) {
 }
 ```
 
-Each public function in `photos` named after an action gets that action's route:
+Each public function in `photos` that has an action's name gets that action's route:
 
 | Method | URI | Handler |
 | --- | --- | --- |
@@ -261,43 +261,53 @@ Each public function in `photos` named after an action gets that action's route:
 | `PUT`, `PATCH` | `/photos/{photo}` | `photos::update` |
 | `DELETE` | `/photos/{photo}` | `photos::destroy` |
 
-A module without `create` and `edit`, as an API's usually is, gets the other five routes. Other functions in the module are left alone, so register a `publish` handler with `route.post(..)` alongside the resource.
+An API module usually has no `create` or `edit`, so it gets the other five routes. `resource!` ignores the module's other functions. Register a `publish` handler yourself, with `route.post(..)`.
 
-They're ordinary routes. Handlers take `Params<u64>` for the photo, `url::route(photos::show, photo.id)` links to them, and `route:list` lists them.
+The routes are ordinary routes. Handlers take `Params<u64>` for the photo, `url::route(photos::show, photo.id)` links to them, and `route:list` lists them.
 
-`resource!` registers on the router named `route`, which the route files and groups' closures name it. The resource is named after the module's path from your handlers, with dashes for underscores. `blog_posts` routes `/blog-posts/{blog_post}`, and `crate::http::handlers::photos` is `photos`, because everything up to `handlers` is left out. To name a resource yourself, use `.name("photos")`.
+`resource!` registers the routes on the variable named `route`. The route files and the skeleton's group closures already use that name.
 
-The parameter is the singular of the resource's name, so `photos` has `{photo}` and `categories` has `{category}`. To name it yourself, such as for an irregular plural, use `parameters`:
+The macro names the resource after the module's path. It drops everything up to the last `handlers` module and writes underscores as dashes. So `crate::http::handlers::photos` is `photos`, and `blog_posts` routes `/blog-posts/{blog_post}`. To choose the name yourself, call `.name("photos")`.
+
+The parameter is the singular of the resource's name, so `photos` has `{photo}` and `categories` has `{category}`. To choose the parameter yourself, such as for an irregular plural, call `parameters`:
 
 ```rust
 resource!(users).parameters([("users", "admin_user")]);   // /users/{admin_user}
 ```
 
-When handlers have other names, build the resource with `Resource::new()`, whose methods are named after the actions: `route.resource("photos", Resource::new().index(photos::list).show(photos::view))`.
+If your handlers have other names, build the resource with `Resource::new()`. Its methods have the actions' names: `route.resource("photos", Resource::new().index(photos::list).show(photos::view))`.
 
 <a name="partial-resources"></a>
-### Partial resources
+### Register only some actions
 
-To register only some of a module's actions, list them like a `use` declaration, or leave some out with `except`:
+To register some of a module's actions, list them like a `use` declaration. To leave a few out, call `except`:
 
 ```rust
 resource!(invoices::{index, show});
 resource!(photos).except([Action::Create, Action::Edit]);
 ```
 
-A listed name that isn't an action, or one listed twice, fails to compile.
+A listed name that isn't an action fails to compile. So does a name listed twice.
 
 <a name="nested-resources"></a>
-### Nested resources
+### Nest a resource in its parent's module
 
-A resource that belongs to another, such as a photo's comments, lives in its parent's module, in `src/http/handlers/photos/comments.rs`. Its URIs start with the parent's:
+A resource that belongs to another one, such as a photo's comments, lives in its parent's module, in `src/http/handlers/photos/comments.rs`. Its URIs start with the parent's URI:
 
 ```rust
 resource!(photos::comments);
 // GET /photos/{photo}/comments, GET /photos/{photo}/comments/{comment}, ...
 ```
 
-Each module after `handlers` is a level of nesting. So a folder that only groups handlers, such as `admin`, needs importing past it, or `admin::users` routes `/admin/{admin}/users`:
+Handlers receive both parameters, as `Params<(u64, u64)>`. If a comment's ID is enough to find the comment, call `shallow`. The routes for one comment then leave out the photo. Listing, creating, and storing keep it:
+
+```rust
+resource!(photos::comments).shallow();
+// GET /photos/{photo}/comments, POST /photos/{photo}/comments,
+// GET /comments/{comment}, DELETE /comments/{comment}
+```
+
+Each module after `handlers` adds a level of nesting. So `resource!(admin::users)` routes `/admin/{admin}/users`. If a folder such as `admin` only groups handlers, import the module inside it, and add the prefix with a group:
 
 ```rust
 use crate::http::handlers::admin::users;
@@ -307,20 +317,12 @@ route.prefix("/admin").group(|route| {
 });
 ```
 
-Resources in other modules are named with dots: `resource!(replies).name("photos.comments.replies")`.
-
-Handlers receive both parameters, as `Params<(u64, u64)>`. When a comment's ID is enough to find it, `shallow` leaves the parent out of the routes for one existing comment. Listing, creating and storing keep it:
-
-```rust
-resource!(photos::comments).shallow();
-// GET /photos/{photo}/comments, POST /photos/{photo}/comments,
-// GET /comments/{comment}, DELETE /comments/{comment}
-```
+If a nested resource's module isn't inside its parent's module, name it with dots: `resource!(replies).name("photos.comments.replies")`.
 
 <a name="single-resources"></a>
-### Single resources
+### Mark a resource as single
 
-Some resources exist only once, such as the signed-in user's profile, so their URIs don't name one. Mark them with `single`. They take the same actions, except `index`:
+Some resources exist only once, such as the signed-in user's profile, so their URIs don't name one. Call `single` on them. A single resource takes every action except `index`:
 
 ```rust
 resource!(profile).single();
@@ -330,12 +332,12 @@ resource!(photos::thumbnail).single();
 // GET /photos/{photo}/thumbnail/create, POST /photos/{photo}/thumbnail, ...
 ```
 
-A single resource with an `index` action, or a resource whose name isn't segments separated by dots, stops the application from starting.
+The application doesn't start if a single resource has an `index` action. It also doesn't start if a name passed to `.name(..)` isn't segments separated by dots.
 
 <a name="resource-middleware"></a>
-### Resource middleware
+### Add middleware to some actions
 
-`resource!` returns the resource's routes. You can add [middleware](middleware.md) to all of them or only to some actions, and opt some out of a group's middleware:
+`resource!` returns the resource's routes. Add [middleware](middleware.md) to all of them with `middleware`, or to some actions with `middleware_for`. To opt actions out of a group's middleware, call `without_middleware_for`:
 
 ```rust
 use laravel::routing::Action;

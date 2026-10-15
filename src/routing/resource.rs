@@ -12,7 +12,7 @@ use crate::http::middleware::{IntoMiddleware, MiddlewareGroup};
 
 /// One of a resource's conventional actions.
 ///
-/// | Action | Method | URI | Singleton URI |
+/// | Action | Method | URI | Single URI |
 /// | --- | --- | --- | --- |
 /// | `Index` | `GET` | `/photos` | |
 /// | `Create` | `GET` | `/photos/create` | `/profile/create` |
@@ -309,8 +309,8 @@ impl<'a> ResourceRoutes<'a> {
         self
     }
 
-    /// Make this the only resource of its kind, such as the user's `profile`, so its URIs don't
-    /// name one: `/profile` and `/profile/edit`. It can't have an `index` action.
+    /// Make this a single resource, such as the user's `profile`, so its URIs don't name one:
+    /// `/profile` and `/profile/edit`. A single resource can't have an `index` action.
     ///
     /// ```
     /// use laravel::routing::{Router, resource};
@@ -334,7 +334,7 @@ impl<'a> ResourceRoutes<'a> {
 
     /// For a nested resource, such as `photos.comments`, register the actions on one existing
     /// resource without their parent: `/comments/{comment}` rather than
-    /// `/photos/{photo}/comments/{comment}`. Listing, creating and storing keep the parent.
+    /// `/photos/{photo}/comments/{comment}`. Listing, creating, and storing keep the parent.
     pub fn shallow(&mut self) -> &mut Self {
         self.shallow = true;
         self.rebuild();

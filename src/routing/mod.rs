@@ -26,17 +26,17 @@ pub use self::router::{Route, RouteGroup, Router};
 pub use self::table::{CurrentRoute, RouteInfo, RouteTable};
 pub(crate) use self::table::{Group, RouteFiles};
 
-/// Register a module of handlers as a resource on the router named `route`, such as the
-/// routes function's argument: `resource!(photos)`.
+/// Register a module of handlers as a resource: `resource!(photos)`. The macro registers the
+/// routes on the variable named `route`, such as the routes function's argument.
 ///
-/// Each of the module's public functions named after an action becomes that action's route.
-/// The actions are `index`, `create`, `store`, `show`, `edit`, `update` and `destroy`, and the
-/// module's other functions are left alone.
+/// Each public function in the module that has an action's name gets that action's route.
+/// The actions are `index`, `create`, `store`, `show`, `edit`, `update`, and `destroy`. The macro
+/// ignores the module's other functions.
 ///
-/// The resource is named after the module's path, after any `crate`, `self` or `super` and up
-/// to the last `handlers` module, with dashes for underscores. So `blog_posts` routes
-/// `/blog-posts`, and `handlers::photos::comments` is nested in photos, routing
-/// `/photos/{photo}/comments`.
+/// The macro names the resource after the module's path. It drops a leading `crate`, `self`, or
+/// `super`, drops everything up to the last `handlers` module, and writes underscores as
+/// dashes. So `blog_posts` routes `/blog-posts`, and `handlers::photos::comments` is nested in
+/// `photos`, at `/photos/{photo}/comments`.
 ///
 /// ```
 /// use laravel::routing::{Router, resource};
@@ -52,10 +52,10 @@ pub(crate) use self::table::{Group, RouteFiles};
 /// }
 /// ```
 ///
-/// To register only some of them, list them like a `use` declaration:
-/// `resource!(photos::{index, show})`. A listed name that isn't an action, or one listed twice,
-/// fails to compile. It returns the [`ResourceRoutes`], to name the resource otherwise, leave
-/// actions out, or add middleware.
+/// To register only some actions, list them like a `use` declaration:
+/// `resource!(photos::{index, show})`. A listed name that isn't an action fails to compile, and
+/// so does a name listed twice. The macro returns the [`ResourceRoutes`], so you can rename the
+/// resource, leave actions out, or add middleware.
 ///
 /// ```compile_fail
 /// # use laravel::routing::{Router, resource};
