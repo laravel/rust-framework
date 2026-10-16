@@ -1,0 +1,155 @@
+//! Password hashing: `laravel::hash`, configured by `BCRYPT_ROUNDS`.
+
+use laravel::Application;
+use laravel::config::{Env, Hashing};
+use laravel::hash::{self, PasswordHash, PasswordTooLong};
+use laravel::http::StatusCode;
+
+fn app(rounds: &str) -> Application {
+    Application::configure()
+        .with_env(Env::from_iter([("BCRYPT_ROUNDS", rounds)]))
+        .create()
+}
+
+#[tokio::test]
+async fn passwords_hash_as_2y_with_the_configured_rounds_and_check() {
+    app("5")
+        .scope(async {
+            let hash = hash::make("secret-password").await?;
+
+            assert!(hash.as_str().starts_with("$2y$05$"), "{}", hash.as_str());
+            assert_eq!(hash.as_str().len(), 60);
+            assert!(hash::check("secret-password", &hash).await);
+            assert!(!hash::check("secret-passwore", &hash).await);
+            assert_ne!(hash::make("secret-password").await?, hash, "each hash has its own salt");
+            Ok::<_, laravel::Error>(())
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn hashes_need_rehashing_unless_they_are_2y_with_the_configured_rounds() {
+    let hash = app("4").scope(hash::make("secret-password")).await.unwrap();
+    let as_2b = hash.as_str().replacen("$2y$", "$2b$", 1);
+
+    app("4")
+        .scope(async {
+            assert!(!hash::needs_rehash(&hash));
+            assert!(hash::needs_rehash(&as_2b));
+            assert!(hash::needs_rehash(""));
+            assert!(hash::needs_rehash("secret-password"));
+        })
+        .await;
+    app("5").scope(async { assert!(hash::needs_rehash(&hash)) }).await;
+}
+
+#[tokio::test]
+async fn passwords_over_72_bytes_are_refused_rather_than_cut_short() {
+    app("4")
+        .scope(async {
+            let at_limit = "é".repeat(36);
+            let hash = hash::make(&at_limit).await.unwrap();
+            assert!(hash::check(&at_limit, &hash).await);
+
+            let error = hash::make(&format!("{at_limit}a")).await.unwrap_err();
+            assert!(error.is::<PasswordTooLong>());
+            assert_eq!(error.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        })
+        .await;
+}
+
+#[test]
+fn rounds_default_to_12_and_must_be_ones_bcrypt_accepts() {
+    assert_eq!(Hashing::default().rounds, 12);
+    assert_eq!(Hashing::from_env(&Env::default()).rounds, 12);
+
+    for invalid in ["3", "32", "twelve"] {
+        let env = Env::from_iter([("BCRYPT_ROUNDS", invalid)]);
+
+        assert_eq!(Hashing::from_env(&env).rounds, 12);
+        assert!(env.validate().unwrap_err().to_string().contains("BCRYPT_ROUNDS"));
+    }
+}
+
+#[tokio::test]
+async fn rounds_set_out_of_range_in_code_fail_to_hash() {
+    let app = Application::configure()
+        .with_env(Env::default())
+        .with_config(|config, _| config.hashing.rounds = 40)
+        .create();
+
+    let error = app.scope(hash::make("secret-password")).await.unwrap_err();
+
+    assert_eq!(error.status(), StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[test]
+fn stored_hashes_are_redacted_in_debug_output() {
+    #[derive(Debug)]
+    #[allow(dead_code)]
+    struct User {
+        email: String,
+        password: PasswordHash,
+    }
+    let user = User {
+        email: "taylor@example.com".into(),
+        password: "$2y$04$a00sXhTyLarJluVqJv6oIe39zZcRUDrmRAo3aeIuOn4SVlee0IjP2".into(),
+    };
+
+    let output = format!("{user:?}");
+
+    assert!(output.contains("password: PasswordHash([redacted])"), "{output}");
+    assert!(!output.contains("$2y$"));
+}
+
+#[cfg(feature = "database-sqlite")]
+#[tokio::test]
+async fn stored_hashes_bind_and_decode_as_text() -> laravel::Result<()> {
+    use laravel::config::database::{ConnectionConfig, Database};
+    use laravel::db::{self, DatabaseManager};
+
+    #[derive(db::FromRow)]
+    struct User {
+        password: PasswordHash,
+        previous_password: Option<PasswordHash>,
+    }
+
+    let mut config = ConnectionConfig::new("sqlite::memory:");
+    config.max_connections = 1;
+    let connection = DatabaseManager::new(&Database::default(), "/tmp").connect(config)?;
+    let password = PasswordHash::from("$2y$04$a00sXhTyLarJluVqJv6oIe39zZcRUDrmRAo3aeIuOn4SVlee0IjP2");
+    let previous_password: Option<PasswordHash> = None;
+
+    db::query!(
+        connection,
+        "CREATE TABLE users (password TEXT NOT NULL, previous_password TEXT)"
+    )
+    .statement()
+    .await?;
+    db::query!(connection, "INSERT INTO users VALUES ({password}, {previous_password})")
+        .insert()
+        .await?;
+    let user = db::query!(connection, "SELECT * FROM users")
+        .select_one_as::<User>()
+        .await?
+        .unwrap();
+    let pool = connection.typed::<db::sqlx::Sqlite>()?.pool().await?;
+    let native: PasswordHash = db::sqlx::query_scalar("SELECT password FROM users")
+        .fetch_one(&pool)
+        .await?;
+    db::sqlx::query("INSERT INTO users (password) VALUES (?)")
+        .bind(&native)
+        .execute(&pool)
+        .await?;
+    let count: i64 = db::sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE password = ?")
+        .bind(native.clone())
+        .fetch_one(&pool)
+        .await?;
+
+    assert_eq!(user.password, password);
+    assert_eq!(user.previous_password, None);
+    assert_eq!(native, password);
+    assert_eq!(count, 2);
+    Ok(())
+}

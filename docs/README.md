@@ -69,6 +69,7 @@ Examples also assume your own application's types, such as `User` and `Users`, a
 ## Security
 
 - [Encryption](encryption.md)
+- [Hashing](hashing.md)
 
 ## Testing
 

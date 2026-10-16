@@ -54,6 +54,7 @@ mod error;
 pub mod event;
 pub mod exceptions;
 pub mod foundation;
+pub mod hash;
 mod html;
 pub mod http;
 #[cfg(feature = "inertia")]

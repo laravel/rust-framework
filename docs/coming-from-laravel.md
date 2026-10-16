@@ -27,6 +27,7 @@
     - [Responses and errors](#differs-responses)
     - [Sessions, cookies, and CSRF](#differs-sessions)
     - [Encryption](#differs-encryption)
+    - [Hashing](#differs-hashing)
     - [Middleware and proxies](#differs-middleware)
     - [Validation](#differs-validation)
     - [Views and templates](#differs-views)
@@ -390,6 +391,8 @@ To learn more about HTTP tests, see [Testing](testing.md).
 | `$request->cookie(...)`, `$response->withCookie(...)`, `$response->withoutCookie(...)` | `request.cookie(..)`, `response.with_cookie(..)`, `response.without_cookie(..)` |
 | `cookie('remember', '1', 60 * 24 * 30)`, `Cookie::forever(...)` | `Cookie::new("remember", "1").max_age(30.days())`, `.forever()` |
 | `Crypt::encryptString(...)` | `laravel::crypt::encrypt_string(..)` |
+| `Hash::make(...)`, `Hash::check(...)`, `Hash::needsRehash(...)` | `laravel::hash::make(..).await?`, `hash::check(..).await`, `hash::needs_rehash(..)` |
+| `'password' => 'hashed'` cast, `$hidden = ['password']` | A `PasswordHash` field, which can't be serialized |
 | `once(fn () => ...)` | A [`#[laravel::once]`](context.md#memoizing-with-once) function, or `laravel::once(\|\| async { .. }).await` |
 | `Inertia::render('Page', [...])`, `inertia('Page', [...])` | `inertia::render("Page", props! { .. })` |
 | `HandleInertiaRequests::share()` | `inertia::Middleware::share` |
@@ -661,6 +664,17 @@ Laravel Omega's encrypted payloads match Laravel Classic's `Crypt`, and Laravel 
 | --- | --- |
 | `Crypt::encrypt` serializes values other than strings with PHP's `serialize` | [`encrypt`](encryption.md#encrypting-other-types) serializes them as JSON, so only strings are interchangeable |
 
+<a name="differs-hashing"></a>
+### Hashing
+
+Laravel Omega's bcrypt hashes are the same `$2y$` hashes Laravel Classic makes, and its tests check them against hashes from PHP's `password_hash`. A users table works in both applications, in both directions. Laravel Omega only hashes with bcrypt: there's no Argon2 driver or `HASH_DRIVER`.
+
+| Laravel Classic | Laravel Omega |
+| --- | --- |
+| A password over 72 bytes hashes by its first 72 bytes, unless `BCRYPT_LIMIT` is set | [`make`](hashing.md#password-length) refuses it with a `422` `PasswordTooLong` error. `check` still verifies such passwords by their first 72 bytes, so existing hashes keep working |
+| With `HASH_VERIFY`, on by default, `Hash::check` throws for a hash that isn't `$2y$` bcrypt | `check` returns `false` for a hash that isn't bcrypt, and verifies `$2a$` and `$2b$` hashes. `needs_rehash` is `true` for them, as `password_needs_rehash` is, so they become `$2y$` at the next login |
+| `Hash::make($value, ['rounds' => 10])` | Rounds come only from `config.hashing.rounds` |
+
 <a name="differs-middleware"></a>
 ### Middleware and proxies
 
@@ -802,4 +816,4 @@ The [scheduler](scheduling.md) keeps the one-minute `schedule:run` cron entry, r
 <a name="what-isnt-here-yet"></a>
 ## What isn't here yet
 
-Laravel Omega is young, and some things you'll reach for aren't built yet. They include Eloquent and a query builder, resource routes, route model binding, route parameter constraints, rate limiting, the rest of the validation rule catalog, queues, shared scheduler controls such as `schedule:interrupt`, maintenance mode, and authentication. In the meantime, [database support](database.md) gives you named SQLx connections for raw SQL, opened on first use. For the rest, you can use Rust crates and integrate them through services and middleware. The [documentation index](README.md#whats-next) keeps the full list.
+Laravel Omega is young, and some things you'll reach for aren't built yet. They include Eloquent and a query builder, resource routes, route model binding, route parameter constraints, rate limiting, the rest of the validation rule catalog, queues, shared scheduler controls such as `schedule:interrupt`, maintenance mode, and authentication beyond [password hashing](hashing.md). In the meantime, [database support](database.md) gives you named SQLx connections for raw SQL, opened on first use. For the rest, you can use Rust crates and integrate them through services and middleware. The [documentation index](README.md#whats-next) keeps the full list.

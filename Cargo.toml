@@ -111,6 +111,7 @@ url = "2"
 ulid = { version = "1", default-features = false, features = ["std", "serde"] }
 uuid = { version = "1", default-features = false, features = ["std", "serde"] }
 laravel-omega-vite = { path = "../omega-vite" }
+bcrypt = "0.19"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

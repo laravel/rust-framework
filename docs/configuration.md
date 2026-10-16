@@ -17,7 +17,7 @@
 <a name="introduction"></a>
 ## Introduction
 
-All of Laravel Omega's configuration lives in one typed value, `laravel::config::Config`. It has a section for each part of the framework (`app`, `server`, `session`, `cache`, `database`, `cors`, `logging`, and `inertia`), and it has room for sections of your own, such as your third-party credentials.
+All of Laravel Omega's configuration lives in one typed value, `laravel::config::Config`. It has a section for each part of the framework (`app`, `server`, `session`, `cache`, `database`, `cors`, `hashing`, `logging`, and `inertia`), and it has room for sections of your own, such as your third-party credentials.
 
 Every setting is a typed field rather than a string key, so the compiler catches a misspelled setting. Config files are plain Rust functions, so they can use the same types and functions as the rest of your application.
 
@@ -299,6 +299,14 @@ These tables list the variables Laravel Omega's own sections read, along with th
 | `stores` | `DB_CACHE_CONNECTION`, `DB_CACHE_TABLE`, `DB_CACHE_LOCK_CONNECTION` and `DB_CACHE_LOCK_TABLE`, for the `database` store | `memory`, `database`, `null`, and `failover` over `database` then `memory` |
 
 [Cache](cache.md#configuration) describes the stores.
+
+`config.hashing` reads this variable:
+
+| Field | Variable | Default |
+| --- | --- | --- |
+| `rounds` | `BCRYPT_ROUNDS`, between 4 and 31 | `12` |
+
+[Hashing](hashing.md#configuration) explains the rounds.
 
 [Database](database.md#configuration) covers `config.database`, [Logging](logging.md#configuration) covers `config.logging`, and [CORS](routing.md#cors) covers `config.cors`.
 

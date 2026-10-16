@@ -31,6 +31,7 @@ pub mod cors;
 pub mod database;
 pub(crate) mod dotenv;
 mod env;
+pub mod hashing;
 #[cfg(feature = "inertia")]
 pub mod inertia;
 pub mod logging;
@@ -43,6 +44,7 @@ pub use self::app::App;
 pub use self::cache::Cache;
 pub use self::cors::Cors;
 pub use self::env::{Env, InvalidEnv};
+pub use self::hashing::Hashing;
 #[cfg(feature = "inertia")]
 pub use self::inertia::Inertia;
 pub use self::logging::Logging;
@@ -150,6 +152,8 @@ pub struct Config {
     pub database: database::Database,
     /// Cross-origin resource sharing, for the paths that allow it.
     pub cors: Cors,
+    /// Password hashing.
+    pub hashing: Hashing,
     /// Inertia.
     #[cfg(feature = "inertia")]
     pub inertia: Inertia,
@@ -174,6 +178,7 @@ impl Config {
             #[cfg(feature = "database")]
             database: database::Database::from_env(env),
             cors: Cors::default(),
+            hashing: Hashing::from_env(env),
             #[cfg(feature = "inertia")]
             inertia: Inertia::from_env(env),
             logging: Logging::from_env(env),
