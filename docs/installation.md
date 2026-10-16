@@ -52,7 +52,7 @@ npm install
 npm run dev
 ```
 
-Your application is now running at `http://127.0.0.1:8000`. When you change your Rust code or `.env`, the server rebuilds and restarts on its own, and any compile errors appear in the terminal. To run either process separately, use `npm run dev:server` or `npm run dev:vite`. Plain `cargo run` starts the application without watching for changes.
+Your application is now running at `http://127.0.0.1:8000`. When you change your Rust code or `.env`, the server rebuilds and restarts on its own, and the page in your browser [refreshes](templates.md#assets-with-vite) once it's back up. Any compile errors appear in the terminal. To run either process separately, use `npm run dev:server` or `npm run dev:vite`. Plain `cargo run` starts the application without watching for changes.
 
 While Vite runs, it applies frontend edits in the browser through hot reloading, and the page refreshes when files in `resources/views/` change. Server-side rendering is off by default. To render pages on the server through Vite too, set `INERTIA_SSR=true` in `.env`.
 

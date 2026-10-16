@@ -593,6 +593,19 @@ The `vite` function renders the tags for your [Vite](https://vite.dev) entry poi
 
 `vite` also accepts a list, as in `{{ vite(["resources/css/app.css", "resources/js/app.ts"]) }}`. For React, put `{{ vite_react_refresh() }}` before it.
 
+While the dev server runs in debug mode, the page also reloads once your application restarts with new code. Before reloading, it dispatches a cancelable `laravel:restarted` event on the `document`, so a page can refresh its data its own way. An [Inertia](inertia.md) app can reload its props instead, keeping the page's state:
+
+```ts
+import { router } from '@inertiajs/react';
+
+document.addEventListener('laravel:restarted', (event) => {
+    event.preventDefault();
+    router.reload();
+});
+```
+
+Pages that also render on the server should only add the listener in the browser, where `document` exists.
+
 <a name="urls"></a>
 ### URLs
 

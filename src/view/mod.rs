@@ -459,6 +459,11 @@ pub fn share(name: &str, value: impl Serialize) {
 /// (`npm run dev`), and from the build manifest otherwise
 /// (`npm run build`). In templates, it's `vite(..)`.
 ///
+/// While the dev server runs in debug mode, the page also reloads once the
+/// application restarts with new code. Before reloading, it dispatches a
+/// cancelable `laravel:restarted` event on the `document`, so a page can
+/// refresh its data its own way instead.
+///
 /// # Panics
 ///
 /// Panics outside of the application.
@@ -469,7 +474,14 @@ where
     S: AsRef<str>,
 {
     let context = Context::expect("laravel::view::vite()");
-    Html::raw(assets(context.config()).tags(entries))
+    let assets = assets(context.config());
+
+    let mut tags = assets.tags(entries);
+    if context.config().app.debug && assets.is_running_hot() {
+        tags.push_str(&crate::foundation::reload::script());
+    }
+
+    Html::raw(tags)
 }
 
 /// React Fast Refresh's preamble, needed before a React app's asset tags

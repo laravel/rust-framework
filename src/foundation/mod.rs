@@ -8,6 +8,7 @@ pub(crate) use console::shutdown_signal;
 mod kernel;
 mod logging;
 mod provider;
+pub(crate) mod reload;
 mod shutdown;
 
 use std::future::Future;

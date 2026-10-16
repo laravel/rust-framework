@@ -13,7 +13,9 @@ use laravel::{Application, Request};
 
 use crate::support;
 
+use http_body_util::BodyExt;
 use support::TempDir;
+use tower::ServiceExt;
 
 /// A temporary application root holding the given files.
 fn root(name: &str, files: &[(&str, &str)]) -> TempDir {
@@ -462,6 +464,50 @@ async fn vite_tags_point_at_the_dev_server_while_it_runs() {
         html.contains(r#"src="http://localhost:5173/resources/js/app.ts""#),
         "{html}"
     );
+}
+
+#[tokio::test]
+async fn pages_reload_once_the_server_restarts_while_vite_runs_in_debug() {
+    let hot = root("vite-reload", &vite_files(true));
+    let built = root("vite-reload-built", &vite_files(false));
+    let head = |app: Application| async move {
+        app.scope(async { view("head", ()).render().unwrap().into_string() })
+            .await
+    };
+
+    assert!(!head(app(&hot, false)).await.contains("EventSource"));
+    assert!(!head(app(&built, true)).await.contains("EventSource"));
+
+    let app = app(&hot, true);
+    let html = head(app.clone()).await;
+    assert!(html.contains(r#"new EventSource("/_laravel/reload")"#), "{html}");
+    assert!(html.contains("laravel:restarted"), "{html}");
+
+    // The page knows the process that rendered it, so only the next one's ID reloads it...
+    let response = app.into_router().oneshot(get("/_laravel/reload")).await.unwrap();
+    assert_eq!(response.headers()["content-type"], "text/event-stream");
+    let frame = tokio::time::timeout(std::time::Duration::from_secs(2), response.into_body().frame())
+        .await
+        .expect("the ID should arrive while the stream stays open")
+        .unwrap()
+        .unwrap();
+    let event = String::from_utf8(frame.into_data().unwrap().to_vec()).unwrap();
+    let boot = event.strip_prefix("event: boot\ndata: ").unwrap().trim_end();
+    assert!(html.contains(&format!(r#"let boot = "{boot}";"#)), "{html}\n{event}");
+}
+
+#[tokio::test]
+async fn the_reload_stream_is_only_answered_in_debug_mode() {
+    let root = root("vite-reload-production", &vite_files(true));
+
+    app(&root, false).get("/_laravel/reload").await.assert_not_found();
+}
+
+fn get(uri: &str) -> http::Request<laravel::axum::body::Body> {
+    http::Request::get(uri)
+        .header("host", "localhost")
+        .body(laravel::axum::body::Body::empty())
+        .unwrap()
 }
 
 #[tokio::test]
