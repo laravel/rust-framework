@@ -27,7 +27,6 @@
     - [Responses and errors](#differs-responses)
     - [Sessions, cookies, and CSRF](#differs-sessions)
     - [Encryption](#differs-encryption)
-    - [Hashing](#differs-hashing)
     - [Middleware and proxies](#differs-middleware)
     - [Validation](#differs-validation)
     - [Views and templates](#differs-views)
@@ -391,8 +390,6 @@ To learn more about HTTP tests, see [Testing](testing.md).
 | `$request->cookie(...)`, `$response->withCookie(...)`, `$response->withoutCookie(...)` | `request.cookie(..)`, `response.with_cookie(..)`, `response.without_cookie(..)` |
 | `cookie('remember', '1', 60 * 24 * 30)`, `Cookie::forever(...)` | `Cookie::new("remember", "1").max_age(30.days())`, `.forever()` |
 | `Crypt::encryptString(...)` | `laravel::crypt::encrypt_string(..)` |
-| `Hash::make(...)`, `Hash::check(...)`, `Hash::needsRehash(...)` | `laravel::hash::make(..).await?`, `hash::check(..).await`, `hash::needs_rehash(..)` |
-| `'password' => 'hashed'` cast, `$hidden = ['password']` | `hash::make(..)` before you store the password, and a `PasswordHash` field, which doesn't implement `Serialize` |
 | `once(fn () => ...)` | A [`#[laravel::once]`](context.md#memoizing-with-once) function, or `laravel::once(\|\| async { .. }).await` |
 | `Inertia::render('Page', [...])`, `inertia('Page', [...])` | `inertia::render("Page", props! { .. })` |
 | `HandleInertiaRequests::share()` | `inertia::Middleware::share` |
@@ -664,17 +661,6 @@ Laravel Omega's encrypted payloads match Laravel Classic's `Crypt`, and Laravel 
 | --- | --- |
 | `Crypt::encrypt` serializes values other than strings with PHP's `serialize` | [`encrypt`](encryption.md#encrypting-other-types) serializes them as JSON, so only strings are interchangeable |
 
-<a name="differs-hashing"></a>
-### Hashing
-
-Laravel Omega makes the same `$2y$` bcrypt hashes as Laravel Classic, and Laravel Omega's tests verify hashes from PHP's `password_hash`. Each application verifies the other's hashes, so both can share one users table. Laravel Omega hashes only with bcrypt. It has no Argon2 driver and no `HASH_DRIVER` variable.
-
-| Laravel Classic | Laravel Omega |
-| --- | --- |
-| `Hash::make` hashes the first 72 bytes of a longer password, unless `BCRYPT_LIMIT` is set | [`make`](hashing.md#password-length) refuses a password over 72 bytes with a `422` `PasswordTooLong` error. `check` still compares the first 72 bytes of a longer password, so existing hashes keep working |
-| `HASH_VERIFY` is on by default, so `Hash::check` throws for a hash that isn't a `$2y$` hash | `check` returns `false` for a hash from another algorithm, and verifies `$2a$` and `$2b$` hashes. `needs_rehash` returns `true` for those, as `password_needs_rehash` does, so an application that rehashes at login replaces them with `$2y$` hashes |
-| `Hash::make($value, ['rounds' => 10])` | `make` always uses `config.hashing.rounds` |
-
 <a name="differs-middleware"></a>
 ### Middleware and proxies
 
@@ -816,4 +802,4 @@ The [scheduler](scheduling.md) keeps the one-minute `schedule:run` cron entry, r
 <a name="what-isnt-here-yet"></a>
 ## What isn't here yet
 
-Laravel Omega is young, and some things you'll reach for aren't built yet. They include Eloquent and a query builder, resource routes, route model binding, route parameter constraints, rate limiting, the rest of the validation rule catalog, queues, shared scheduler controls such as `schedule:interrupt`, maintenance mode, and authentication beyond [password hashing](hashing.md). In the meantime, [database support](database.md) gives you named SQLx connections for raw SQL, opened on first use. For the rest, you can use Rust crates and integrate them through services and middleware. The [documentation index](README.md#whats-next) keeps the full list.
+Laravel Omega is young, and some things you'll reach for aren't built yet. They include Eloquent and a query builder, resource routes, route model binding, route parameter constraints, rate limiting, the rest of the validation rule catalog, queues, shared scheduler controls such as `schedule:interrupt`, maintenance mode, and authentication. In the meantime, [database support](database.md) gives you named SQLx connections for raw SQL, opened on first use. For the rest, you can use Rust crates and integrate them through services and middleware. The [documentation index](README.md#whats-next) keeps the full list.
