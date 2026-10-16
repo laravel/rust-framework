@@ -39,30 +39,36 @@ There's no query builder, ORM, or migration runner yet. For now, you write SQL y
 <a name="drivers"></a>
 ### Drivers
 
-Each driver is a Cargo feature, so your build compiles only the drivers you use: `database-postgres`, `database-sqlite`, or `database-mysql`, which also serves MariaDB. The skeleton enables PostgreSQL in its `Cargo.toml`, and you can list more than one:
+Each database driver is a Cargo feature on `laravel-omega`. A connection URL's scheme picks the driver:
+
+| Feature | Driver | URL schemes |
+| --- | --- | --- |
+| `database-postgres` | PostgreSQL | `postgres://`, `postgresql://` |
+| `database-sqlite` | SQLite | `sqlite:` |
+| `database-mysql` | MySQL and MariaDB | `mysql://`, `mariadb://` |
+
+No driver is on by default, so your application compiles only the drivers it enables. The skeleton enables `database-postgres`. To add a driver, list its feature in `Cargo.toml`:
 
 ```toml
 [dependencies]
 laravel-omega = { path = "../omega-framework", features = ["database-postgres", "database-sqlite"] }
 ```
 
-Without a driver feature, `laravel::db` and the `database` cache store and session driver aren't available.
+Without a driver feature, the `laravel::db` module doesn't exist. The `database` session driver then stops the application at startup, and the `database` cache store returns an error on first use. Both errors name the driver features.
 
-Laravel Omega re-exports SQLx itself as `laravel::db::sqlx`.
-
-A connection URL's scheme picks its driver, using the schemes SQLx accepts: `sqlite:`, `postgres://` or `postgresql://`, and `mysql://` or `mariadb://`.
+Laravel Omega re-exports SQLx as `laravel::db::sqlx`.
 
 <a name="configuration"></a>
 ## Configuration
 
-Your application's database settings live in `src/config/database.rs`. The skeleton defines a `postgres` connection. The `DB_CONNECTION` environment variable chooses the default connection, which is `postgres` out of the box. `DATABASE_URL` replaces that connection's URL while keeping its other settings, or defines the connection if the config file doesn't:
+Your application's database settings live in `src/config/database.rs`. The skeleton defines one connection, named `postgres`. The `DB_CONNECTION` environment variable chooses the default connection, and the skeleton's `.env.example` sets it to `postgres`. `DATABASE_URL` replaces the default connection's URL and keeps its other settings. If the config file doesn't define that connection, `DATABASE_URL` defines it:
 
 ```ini
 DB_CONNECTION=postgres
 DATABASE_URL=postgres://postgres@127.0.0.1/laravel
 ```
 
-To use SQLite instead, enable the `database-sqlite` feature in place of `database-postgres` and point both variables at it:
+To use SQLite instead, replace `database-postgres` with `database-sqlite` in `Cargo.toml`, then set both variables:
 
 ```ini
 DB_CONNECTION=sqlite

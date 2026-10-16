@@ -518,7 +518,7 @@ Read and write routing, sticky reads, zero-row updates, and sticky state after a
 
 | Laravel Classic | Laravel Omega |
 | --- | --- |
-| New applications default to SQLite, and every bundled driver is available | New applications default to PostgreSQL. Each driver compiles in only when the application enables its Cargo feature, which keeps builds smaller and faster. The skeleton enables `database-postgres`; add `database-sqlite` or `database-mysql` for the others |
+| New applications default to SQLite, and every bundled driver is available | New applications default to PostgreSQL. Each driver is a Cargo feature, and none is on by default, so a build skips the drivers an application doesn't use. The skeleton enables `database-postgres`. Add `database-sqlite` or `database-mysql` for the other drivers |
 | Sticky and forced-write flags live on a mutable connection object | They're scoped to one request, command, or application scope, per logical connection, so shared pools never leak them between requests |
 | Queries through a connection join its active transaction automatically | A query joins a transaction by borrowing its `Transaction`. Other pool queries never join it, though their reads go to the writer while a transaction is active in their scope |
 | `statement` marks the connection modified after PDO prepares and binds, before execution | SQLx prepares and executes in one step, so Laravel Omega marks the connection after acquiring it and encoding values. A server preparation failure can enable sticky reads too |
