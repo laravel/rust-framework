@@ -29,7 +29,7 @@ name = "testing_attribute"
 path = "tests/testing_attribute.rs"
 
 [features]
-default = ["inertia", "minijinja", "database-postgres"]
+default = ["inertia", "minijinja"]
 ## First-party Inertia support: `laravel::inertia`.
 inertia = ["dep:inertia-omega"]
 ## The built-in view engine: MiniJinja, for `.html` views in Jinja's syntax.

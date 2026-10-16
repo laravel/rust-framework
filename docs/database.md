@@ -39,12 +39,14 @@ There's no query builder, ORM, or migration runner yet. For now, you write SQL y
 <a name="drivers"></a>
 ### Drivers
 
-The PostgreSQL driver is enabled by default. Each driver adds to your build's compile time and size, so the SQLite and MySQL drivers are opt-in, and the MySQL driver also serves MariaDB. Enable the `database-sqlite` or `database-mysql` feature to use them, or turn off the default features and keep only the drivers you need:
+Each driver is a Cargo feature, so your build compiles only the drivers you use: `database-postgres`, `database-sqlite`, or `database-mysql`, which also serves MariaDB. The skeleton enables PostgreSQL in its `Cargo.toml`, and you can list more than one:
 
 ```toml
 [dependencies]
-laravel-omega = { path = "../omega-framework", features = ["database-sqlite"] }
+laravel-omega = { path = "../omega-framework", features = ["database-postgres", "database-sqlite"] }
 ```
+
+Without a driver feature, `laravel::db` and the `database` cache store and session driver aren't available.
 
 Laravel Omega re-exports SQLx itself as `laravel::db::sqlx`.
 
@@ -60,7 +62,7 @@ DB_CONNECTION=postgres
 DATABASE_URL=postgres://postgres@127.0.0.1/laravel
 ```
 
-To use SQLite instead, enable the `database-sqlite` feature and point both variables at it:
+To use SQLite instead, enable the `database-sqlite` feature in place of `database-postgres` and point both variables at it:
 
 ```ini
 DB_CONNECTION=sqlite
