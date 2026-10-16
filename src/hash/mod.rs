@@ -1,9 +1,9 @@
 //! Password hashing with bcrypt.
 //!
 //! [`make`] hashes a password with the configured [rounds](crate::config::Hashing::rounds),
-//! [`check`] verifies a password against a stored hash, and [`needs_rehash`] says when a stored
-//! hash should be replaced with a new one. Hashing is slow by design, so `make` and `check` run on
-//! Tokio's blocking pool instead of stalling the task serving the request.
+//! [`check`] verifies a password against a stored hash, and [`needs_rehash`] says when to replace
+//! a stored hash. Bcrypt is slow on purpose, so `make` and `check` run it on Tokio's blocking pool,
+//! and the runtime's worker threads keep serving other requests.
 //!
 //! ```no_run
 //! # async fn example() -> laravel::Result<()> {
@@ -64,9 +64,9 @@ pub async fn make(password: &str) -> crate::Result<PasswordHash> {
 
 /// Whether a password matches a stored hash, verified on Tokio's blocking pool.
 ///
-/// An empty hash, a malformed one, or one that isn't bcrypt's is never a match. As bcrypt only
-/// uses a password's first [`MAX_PASSWORD_BYTES`], a longer password is checked by those, so
-/// hashes made elsewhere from long passwords still verify.
+/// An empty hash, a malformed hash, or a hash from another algorithm never matches. Bcrypt uses
+/// only a password's first [`MAX_PASSWORD_BYTES`], so `check` compares those bytes of a longer
+/// password, and hashes that other applications made from long passwords still verify.
 ///
 /// ```no_run
 /// # async fn example(stored: String) {
@@ -93,8 +93,9 @@ pub async fn check(password: &str, hash: impl AsRef<str>) -> bool {
         .unwrap_or(false)
 }
 
-/// Whether a stored hash should be replaced, because it isn't a `$2y$` bcrypt hash with the
-/// configured rounds. Hash the password again after checking it, and store the new hash.
+/// Whether to replace a stored hash. It's `true` unless the hash is a `$2y$` bcrypt hash with the
+/// configured rounds. After [`check`] accepts the password, hash it again with [`make`] and store
+/// the new hash.
 ///
 /// ```no_run
 /// # async fn example(password: &str, stored: laravel::hash::PasswordHash) -> laravel::Result<()> {
@@ -137,16 +138,16 @@ fn cost(hash: &str) -> Option<u32> {
 
 /// A password over [`MAX_PASSWORD_BYTES`], which [`make`] refuses to hash.
 ///
-/// Validate passwords' length before hashing them. A rule such as `max_length = 72` counts
-/// characters, so a password of many multi-byte characters can still fail here.
+/// Validate a password's length before hashing it. A `max_length = 72` rule counts characters,
+/// not bytes, so a password with multi-byte characters can pass the rule and still fail here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("The password may not be longer than 72 bytes.")]
 pub struct PasswordTooLong;
 
 /// A stored password hash, as a user's `password` column holds.
 ///
-/// It formats as `PasswordHash([redacted])` in debug output and doesn't implement `Serialize`, so
-/// a struct holding one can't put it in a JSON response or a log line by accident. With the
+/// Its debug output is `PasswordHash([redacted])`, and it doesn't implement `Serialize`, so a
+/// struct that holds one can't put the hash in a JSON response or a log line by accident. With the
 /// `database` feature, it binds and decodes as text.
 ///
 /// ```

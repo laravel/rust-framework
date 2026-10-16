@@ -14,8 +14,9 @@ use super::{Env, Section};
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Section)]
 pub struct Hashing {
-    /// Bcrypt's cost, from `BCRYPT_ROUNDS`: each extra round doubles the time a hash takes.
-    /// It's between 4 and 31, and a value outside that range stops the application from starting.
+    /// Bcrypt's cost, from `BCRYPT_ROUNDS`. Each extra round doubles the time a hash takes.
+    /// The rounds must be between 4 and 31, and a `BCRYPT_ROUNDS` outside that range stops the
+    /// application from starting.
     #[env(with = rounds_from_env, default = 12)]
     pub rounds: u32,
 }

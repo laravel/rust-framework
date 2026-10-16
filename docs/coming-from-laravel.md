@@ -392,7 +392,7 @@ To learn more about HTTP tests, see [Testing](testing.md).
 | `cookie('remember', '1', 60 * 24 * 30)`, `Cookie::forever(...)` | `Cookie::new("remember", "1").max_age(30.days())`, `.forever()` |
 | `Crypt::encryptString(...)` | `laravel::crypt::encrypt_string(..)` |
 | `Hash::make(...)`, `Hash::check(...)`, `Hash::needsRehash(...)` | `laravel::hash::make(..).await?`, `hash::check(..).await`, `hash::needs_rehash(..)` |
-| `'password' => 'hashed'` cast, `$hidden = ['password']` | A `PasswordHash` field, which can't be serialized |
+| `'password' => 'hashed'` cast, `$hidden = ['password']` | `hash::make(..)` before you store the password, and a `PasswordHash` field, which doesn't implement `Serialize` |
 | `once(fn () => ...)` | A [`#[laravel::once]`](context.md#memoizing-with-once) function, or `laravel::once(\|\| async { .. }).await` |
 | `Inertia::render('Page', [...])`, `inertia('Page', [...])` | `inertia::render("Page", props! { .. })` |
 | `HandleInertiaRequests::share()` | `inertia::Middleware::share` |
@@ -667,13 +667,13 @@ Laravel Omega's encrypted payloads match Laravel Classic's `Crypt`, and Laravel 
 <a name="differs-hashing"></a>
 ### Hashing
 
-Laravel Omega's bcrypt hashes are the same `$2y$` hashes Laravel Classic makes, and its tests check them against hashes from PHP's `password_hash`. A users table works in both applications, in both directions. Laravel Omega only hashes with bcrypt: there's no Argon2 driver or `HASH_DRIVER`.
+Laravel Omega makes the same `$2y$` bcrypt hashes as Laravel Classic, and Laravel Omega's tests verify hashes from PHP's `password_hash`. Each application verifies the other's hashes, so both can share one users table. Laravel Omega hashes only with bcrypt. It has no Argon2 driver and no `HASH_DRIVER` variable.
 
 | Laravel Classic | Laravel Omega |
 | --- | --- |
-| A password over 72 bytes hashes by its first 72 bytes, unless `BCRYPT_LIMIT` is set | [`make`](hashing.md#password-length) refuses it with a `422` `PasswordTooLong` error. `check` still verifies such passwords by their first 72 bytes, so existing hashes keep working |
-| With `HASH_VERIFY`, on by default, `Hash::check` throws for a hash that isn't `$2y$` bcrypt | `check` returns `false` for a hash that isn't bcrypt, and verifies `$2a$` and `$2b$` hashes. `needs_rehash` is `true` for them, as `password_needs_rehash` is, so they become `$2y$` at the next login |
-| `Hash::make($value, ['rounds' => 10])` | Rounds come only from `config.hashing.rounds` |
+| `Hash::make` hashes the first 72 bytes of a longer password, unless `BCRYPT_LIMIT` is set | [`make`](hashing.md#password-length) refuses a password over 72 bytes with a `422` `PasswordTooLong` error. `check` still compares the first 72 bytes of a longer password, so existing hashes keep working |
+| `HASH_VERIFY` is on by default, so `Hash::check` throws for a hash that isn't a `$2y$` hash | `check` returns `false` for a hash from another algorithm, and verifies `$2a$` and `$2b$` hashes. `needs_rehash` returns `true` for those, as `password_needs_rehash` does, so an application that rehashes at login replaces them with `$2y$` hashes |
+| `Hash::make($value, ['rounds' => 10])` | `make` always uses `config.hashing.rounds` |
 
 <a name="differs-middleware"></a>
 ### Middleware and proxies
