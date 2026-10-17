@@ -1258,6 +1258,43 @@ async fn released_savepoint_contexts_forward_to_the_parent_and_other_connections
     .await
 }
 
+#[tokio::test]
+async fn background_work_begins_its_own_transaction_after_the_one_it_started_in() -> laravel::Result<()> {
+    let app = application();
+    app.scope(async {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        db::connection_for::<Sqlite>()?
+            .transaction(async move |_| {
+                let started = Arc::new(tokio::sync::Notify::new());
+                laravel::task::background({
+                    let started = Arc::clone(&started);
+                    async move {
+                        started.notify_one();
+                        let result = db::connection_for::<Sqlite>()?
+                            .transaction(async |tx| {
+                                tx.query("SELECT 1").statement().await?;
+                                Ok(())
+                            })
+                            .await;
+                        let _ = sender.send(result.map_err(|error| error.to_string()));
+                        Ok(())
+                    }
+                })?;
+                started.notified().await;
+                Ok(())
+            })
+            .await?;
+
+        let result = tokio::time::timeout(Duration::from_secs(5), receiver)
+            .await
+            .expect("the background transaction finishes")
+            .expect("the background work reports its result");
+        assert_eq!(result, Ok(()));
+        Ok(())
+    })
+    .await
+}
+
 /// A second writer on the default connection would wait for the transaction around it, so begin fails fast.
 async fn assert_rejects_nested_begin() -> laravel::Result<()> {
     let connection = db::connection_for::<Sqlite>()?;

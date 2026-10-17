@@ -127,7 +127,10 @@ pub(crate) fn run_background(
     work: Background,
     future: impl Future<Output = Result<()>> + Send + 'static,
 ) {
+    // Nothing awaits background work, so it belongs to no factory and no transaction...
     let context = context.without_factory();
+    #[cfg(feature = "database")]
+    let context = context.without_database_transaction();
     let cut_off = context.cutting_off();
     runtime.spawn(
         context

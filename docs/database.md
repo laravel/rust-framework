@@ -818,7 +818,7 @@ connection.transaction(async |tx| {
 
 Callbacks run after the commit, once the connection has been released, so they can query the committed data or start new transactions. They must be `Send + 'static`, so capture owned values. The first callback error stops the rest and returns an `AfterCommitError`, but the data stays committed.
 
-Work spawned with `task::spawn` or `task::spawn_blocking` belongs to the same transaction, but raw `tokio::spawn` tasks don't. Await any spawned work that registers callbacks before the transaction finishes.
+Work spawned with `task::spawn` or `task::spawn_blocking` belongs to the same transaction, but raw `tokio::spawn` tasks don't. Await any spawned work that registers callbacks before the transaction finishes. Nothing awaits `task::background` work, so it never belongs to the transaction it starts in: its callbacks run straight away, and it can begin transactions of its own on the same connection.
 
 To hold an event's listeners until commit, mark the event with [`#[event(after_commit)]`](events.md#dispatching-events-after-commit), or individual listeners with `#[listener(after_commit)]`.
 
