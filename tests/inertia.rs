@@ -93,6 +93,13 @@ fn app() -> Application {
                     inertia::flash("positions", positions)?;
                     Ok::<_, laravel::Error>(laravel::Redirect::back())
                 });
+                route.post("/profile", || async {
+                    laravel::Redirect::to("/status").with("status", "Profile saved!")
+                });
+                route.get("/status", |inertia: Inertia, request: Request| async move {
+                    let status = request.session()?.get::<String>("status");
+                    Ok::<_, laravel::Error>(inertia.render("Status", props! { "status" => status }))
+                });
                 route.get("/helpers/location", || async {
                     inertia::location("https://example.com/pay")
                 });
@@ -159,6 +166,27 @@ async fn outdated_assets_reload_the_page() {
         .await
         .assert_status(409)
         .assert_header("x-inertia-location", "http://localhost/");
+}
+
+#[tokio::test]
+async fn session_flash_data_survives_an_outdated_assets_reload() {
+    let app = app();
+    let saved = app.post("/profile").header("x-inertia", "true").await;
+    let reload = app
+        .get("/status")
+        .header("x-inertia", "true")
+        .header("x-inertia-version", "old")
+        .with_cookies_from(&saved)
+        .await;
+    reload.assert_status(409);
+
+    app.get("/status")
+        .header("x-inertia", "true")
+        .header("x-inertia-version", "1")
+        .with_cookies_from(&reload)
+        .await
+        .assert_inertia()
+        .equals("status", "Profile saved!");
 }
 
 #[tokio::test]

@@ -125,9 +125,9 @@ impl Middleware for StartSession {
             }
         }
 
-        // Version reloads haven't rendered a page; preserve validation data until the following full-page visit...
+        // Version reloads haven't rendered a page; keep flash data for the following full-page visit...
         if response.status() == http::StatusCode::CONFLICT && response.headers().contains_key("x-inertia-location") {
-            session.keep(&["errors", "_old_input"]);
+            session.reflash();
         }
 
         let saved = session.save();
