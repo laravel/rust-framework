@@ -315,6 +315,24 @@ async fn redirect_routes_fill_in_absolute_destinations() {
 }
 
 #[tokio::test]
+async fn redirect_routes_keep_wildcard_destinations_on_the_site() {
+    let app = configure(|route| {
+        route.permanent_redirect("/blog/{*slug}", "/{*slug}");
+        route.redirect("/go/{*path}", "{*path}");
+    })
+    .create();
+
+    app.get("/blog/2026/hello").await.assert_redirect_to("/2026/hello");
+    app.get("/blog/%2Fevil.example")
+        .await
+        .assert_redirect_to("/evil.example");
+    app.get("/blog//evil.example").await.assert_redirect_to("/evil.example");
+    app.get("/go/%2F%2Fevil.example")
+        .await
+        .assert_redirect_to("/evil.example");
+}
+
+#[tokio::test]
 async fn redirect_routes_keep_the_text_around_their_placeholders() {
     let app = configure(|route| {
         route.redirect("/posts/{post}", "/posts/{post}.html");

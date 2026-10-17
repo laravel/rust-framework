@@ -192,6 +192,10 @@ impl<'a> Template<'a> {
         if path.is_empty() && self.segments.len() > 1 {
             path.push('/');
         }
+        // A wildcard value may start with slashes, and `//host` would leave the site...
+        if self.origin.is_empty() && path.starts_with("//") {
+            path = format!("/{}", path.trim_start_matches('/'));
+        }
 
         let mut suffix = String::new();
         for part in &self.suffix {
