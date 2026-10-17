@@ -22,6 +22,7 @@ mod values;
 
 use std::fmt;
 use std::panic::Location;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use serde::Serialize;
@@ -73,13 +74,20 @@ tokio::task_local! {
 pub struct Context {
     state: Arc<State>,
     /// What the factory waiting for this work builds, if any.
-    building: Option<Product>,
+    building: Option<Building>,
     /// The database transaction the task is in, if any.
     #[cfg(feature = "database")]
     transaction: Option<Arc<crate::db::callbacks::Frame>>,
     /// The connections the task's queries use by default.
     #[cfg(feature = "database")]
     database_defaults: crate::db::defaults::Defaults,
+}
+
+/// A factory's build, shared with the tasks it spawns.
+#[derive(Clone)]
+struct Building {
+    product: Product,
+    done: Arc<AtomicBool>,
 }
 
 struct State {
@@ -180,14 +188,28 @@ impl Context {
     /// A fresh context for a factory, such as a service's.
     pub(crate) fn building(app: Arc<Shared>, product: Product) -> Self {
         Self {
-            building: Some(product),
+            building: Some(Building {
+                product,
+                done: Arc::default(),
+            }),
             ..Self::new(app, None)
         }
     }
 
-    /// What the factory waiting for this work builds, if any.
+    /// What the factory waiting for this work builds, if any, until its build is done.
     pub(crate) fn being_built(&self) -> Option<&Product> {
-        self.building.as_ref()
+        self.building
+            .as_ref()
+            .filter(|building| !building.done.load(Ordering::Acquire))
+            .map(|building| &building.product)
+    }
+
+    /// Note that the factory this context was made for is done, so tasks it spawned
+    /// that outlive it resolve services as any other task does.
+    pub(crate) fn finish_building(&self) {
+        if let Some(building) = &self.building {
+            building.done.store(true, Ordering::Release);
+        }
     }
 
     /// This context, for work no factory waits for, such as background work.

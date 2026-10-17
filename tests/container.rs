@@ -1011,6 +1011,45 @@ async fn a_build_that_stops_being_awaited_is_resumed() {
     assert_eq!(builds.load(Ordering::SeqCst), 1);
 }
 
+/// A service whose factory starts a worker that outlives the build.
+struct Flusher {
+    flush: Arc<tokio::sync::Notify>,
+    worker: Mutex<Option<tokio::task::JoinHandle<laravel::Result<()>>>>,
+}
+
+#[tokio::test]
+async fn tasks_a_factory_spawns_resolve_services_after_the_build() {
+    let app = Application::configure()
+        .with_env(Env::default())
+        .with_services(|services| {
+            services.singleton(|_| async { Ok(Pool) });
+            services.singleton(|_| async {
+                let flush = Arc::new(tokio::sync::Notify::new());
+                let worker = laravel::task::spawn({
+                    let flush = Arc::clone(&flush);
+                    async move {
+                        flush.notified().await;
+                        laravel::resolve::<Pool>().await.map(drop)
+                    }
+                });
+                Ok(Flusher {
+                    flush,
+                    worker: Mutex::new(Some(worker)),
+                })
+            });
+        })
+        .create();
+
+    let flusher = app.resolve::<Flusher>().await;
+    flusher.flush.notify_one();
+    let worker = flusher.worker.lock().unwrap().take().expect("a worker");
+
+    worker
+        .await
+        .unwrap()
+        .expect("the worker resolves a service once the build is done");
+}
+
 /// Registers a service whose factory panics.
 struct Panics;
 
