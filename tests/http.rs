@@ -125,6 +125,7 @@ async fn urls() -> laravel::Result<Json<serde_json::Value>> {
     Ok(Json(json!({
         "show": laravel::url::route(show_user, 1)?,
         "named": laravel::url::route(show_user, [("user", "2"), ("tab", "posts")])?,
+        "uuid": laravel::url::route(show_user, uuid::Uuid::nil())?,
         "url": laravel::url::to("/about"),
         "after_static_text": laravel::url::route(show_invoice, [("invoice", "42")])?,
     })))
@@ -435,6 +436,7 @@ async fn generates_urls() {
     app.get("/urls").await.assert_json(json!({
         "show": "http://localhost/users/1",
         "named": "http://localhost/users/2?tab=posts",
+        "uuid": "http://localhost/users/00000000-0000-0000-0000-000000000000",
         "url": "http://localhost/about",
         "after_static_text": "http://localhost/invoices/invoice-42",
     }));

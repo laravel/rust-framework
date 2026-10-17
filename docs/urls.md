@@ -39,7 +39,7 @@ Templates can't name a function, so they use the handler's path instead: `{{ rou
 Parameters fill the route's `{placeholders}` in order. Pass a single value, a tuple of values, or `()` for none:
 
 ```rust
-laravel::url::route(home, ())?;                         // "http://example.com/"
+laravel::url::route(home, ())?;                         // "http://example.com"
 laravel::url::route(users::show, 1)?;                   // "http://example.com/users/1"
 laravel::url::route(comments::show, (1, 2))?;           // "http://example.com/posts/1/comments/2"
 ```
@@ -85,7 +85,7 @@ Positional parameters fill the domain first, then the path. Laravel Omega never 
 <a name="your-own-types-as-parameters"></a>
 ### Your own types as parameters
 
-Strings and integers work as parameters without any setup. To pass your own types, such as models, implement `RouteParam`:
+Strings, integers, UUIDs and ULIDs work as parameters without any setup. To pass your own types, such as models, implement `RouteParam`:
 
 ```rust
 use laravel::url::RouteParam;
