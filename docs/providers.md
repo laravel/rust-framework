@@ -65,7 +65,7 @@ The `config` method sets the defaults for the provider's own config sections, us
 
 The `register` method is where a provider does almost everything. It declares [services](container.md) and adds the package's routes, middleware, views, listeners, and commands. The configuration is already final, so you can read `app.config()` to decide what to register or which implementation to build.
 
-`ServiceProvider` has three hooks: `config`, `register`, and `boot`. Besides `instance`, `singleton`, and `discover`, the `Registrar` gives you a builder for each part of the application: `events()`, `sessions()`, `cache()`, `routing()`, `middleware()`, `views()`, `logging()`, `exceptions()`, `commands()`, and `schedule()`. The sections below show each one inside `register`.
+`ServiceProvider` has three hooks: `config`, `register`, and `boot`. Besides `instance`, `singleton`, and `discover`, the `Registrar` gives you a builder for each part of the application: `events()`, `sessions()`, `cache()`, `routing()`, `middleware()`, `views()`, `logging()`, `exceptions()`, `commands()`, `schedule()`, and `ticks()`. The sections below show each one inside `register`.
 
 A package can write its services as [service functions](container.md#service-functions) and [derived services](container.md#services-built-from-their-fields), and register them all, along with its tagged listeners, by calling `app.discover(env!("CARGO_CRATE_NAME"))` here.
 
@@ -191,6 +191,19 @@ fn register(&self, app: &mut Registrar) {
 
 Providers' tasks come first, in the order the providers were added, followed by your application's `with_schedule` callbacks. A task resolves its services when it runs, not when it's registered.
 
+<a name="the-ticks-method"></a>
+### Ticks
+
+Use `app.ticks()` to add [ticks](tasks.md#ticks), which repeat while the server runs:
+
+```rust
+fn register(&self, app: &mut Registrar) {
+    app.ticks().every(30.seconds(), refresh_flags).name("flags:refresh").immediately();
+}
+```
+
+Providers' ticks come first, followed by your application's `with_ticks` callbacks. Two ticks can't share a name, so prefix a package's tick names with the package name, as in `flags:refresh`.
+
 <a name="registering-providers"></a>
 ## Registering providers
 
@@ -223,6 +236,7 @@ Laravel Omega applications don't need an `AppServiceProvider`, because the appli
 | `app.exceptions()` | `with_exceptions` |
 | `app.commands()` | `with_commands` |
 | `app.schedule()` | `with_schedule` |
+| `app.ticks()` | `with_ticks` |
 | `app.events()` | `with_events` |
 | `app.sessions()` | `with_sessions` |
 | `app.cache()` | `with_cache` |
@@ -257,8 +271,8 @@ Creating the application and booting it are separate steps. Creating it runs the
 1. Every provider's `config` sets its defaults, then Laravel Omega reads your application's [derived sections](configuration.md#your-own-config-sections), then your application's `with_config` runs.
 2. Every provider's `register` runs, in the order the providers were added.
 3. Laravel Omega discovers the `app` crate's [service functions](container.md#service-functions) and derived services.
-4. Your application's registration callbacks run: `with_services`, `with_events`, `with_sessions`, `with_cache`, `with_middleware`, `with_routing`, `with_views`, `with_logging`, `with_exceptions`, `with_commands`, and `with_schedule`. Laravel Omega discovers the `app` crate's listeners just before `with_events`.
-5. The application checks what was registered, such as routes, commands, scheduled tasks, log channels, and the configured session and cache drivers. It builds no services.
+4. Your application's registration callbacks run: `with_services`, `with_events`, `with_sessions`, `with_cache`, `with_middleware`, `with_routing`, `with_views`, `with_logging`, `with_exceptions`, `with_commands`, `with_schedule`, and `with_ticks`. Laravel Omega discovers the `app` crate's listeners just before `with_events`.
+5. The application checks what was registered, such as routes, commands, scheduled tasks, ticks, log channels, and the configured session and cache drivers. It builds no services.
 
 Booting happens later, on the first request or command:
 

@@ -5,6 +5,7 @@
 - [Spawned tasks](#spawned-tasks)
 - [Blocking work](#blocking-work)
 - [Managed background work](#managed-background-work)
+- [Ticks](#ticks)
 - [Context and shared state](#context-and-shared-state)
 
 <a name="introduction"></a>
@@ -12,7 +13,7 @@
 
 Sometimes a request needs to do several independent things at once, such as counting users while it counts orders. Other times it needs to hand off slow work so the response doesn't wait for it. The `laravel::task` module covers these cases. Unlike raw Tokio, its helpers carry Laravel Omega's application context and tracing span into the work they run, so `resolve`, `config`, and logging keep working.
 
-For most requests, `join!` or `try_join!` is all you need. Use `spawn` to schedule work independently, `spawn_blocking` for synchronous code, and `background` for fire-and-forget work that the application waits for when it shuts down.
+For most requests, `join!` or `try_join!` is all you need. Use `spawn` to schedule work independently, `spawn_blocking` for synchronous code, and `background` for fire-and-forget work that the application waits for when it shuts down. For work that repeats while the server runs, define a [tick](#ticks).
 
 <a name="concurrent-operations"></a>
 ## Concurrent operations
@@ -91,6 +92,63 @@ During graceful shutdown, the server waits for accepted background work up to it
 
 > [!WARNING]
 > Background work isn't a durable queue. There are no retries, and nothing survives the process exiting. Nested and test command invocations, and custom runtimes, don't wait for it, so await any work that must complete.
+
+<a name="ticks"></a>
+## Ticks
+
+A tick runs a callback at an interval in each server process. Use ticks for state the process keeps in memory, such as flushing buffered view counts or refreshing feature flags. Define them with `with_ticks` in `src/app.rs`:
+
+```rust
+use laravel::container::Inject;
+use laravel::time::ToSpan;
+
+async fn flush_view_counts(counts: Inject<ViewCounts>) -> laravel::Result<()> {
+    counts.flush().await
+}
+
+Application::configure()
+    .with_ticks(|ticks, _| {
+        ticks.every(10.seconds(), flush_view_counts).name("flush-view-counts").run_on_shutdown();
+    })
+```
+
+A provider adds ticks with `app.ticks()` in `register`.
+
+The callback is an async function or closure that returns `()` or `laravel::Result<()>`. Its arguments are `Inject<T>` services, resolved on each tick. Creating the application checks that each of those services is registered, so a missing one fails your tests, not a server ten seconds after a deploy.
+
+Each tick runs in a context of its own, where `resolve`, `config`, and `once` work as they do in a request. Its log lines carry a `tick` span with the tick's name, whatever the log level. An error or panic goes to the application's [exception reporting](errors.md#reporting-errors), and the next tick runs as usual.
+
+The interval counts from when the previous tick finishes, so ticks never overlap. A tick that takes 3 seconds every 10 seconds starts about 13 seconds after the last one started. These methods adjust a tick:
+
+| Method | Effect |
+| --- | --- |
+| `name("flush-view-counts")` | Names the tick for log lines and `Application::tick`. Without a name, log lines show a function's path, or the file and line that add a closure. |
+| `immediately()` | Runs the first tick as soon as the server starts, not one interval later. The server takes requests without waiting for it. |
+| `jitter(2.seconds())` | Waits up to 2 seconds longer or shorter than the interval, at random, before each tick. Servers deployed together then don't all hit a shared service at the same moment. The jitter must be shorter than the interval. |
+| `run_on_shutdown()` | Runs the tick once more when the server stops, after the requests in progress and their background work finish, and before database connections close. Use it to flush what that work buffered. |
+
+The application checks intervals, jitter, and names when it starts. A zero interval, a jitter as long as the interval, an empty name, two ticks with one name, or an unregistered service stop it with `StartupError::Ticks`.
+
+Only `serve` runs ticks. Console commands, the scheduler, and tests don't. When the server stops, it stops starting ticks. It waits for the requests in progress, their background work, and any tick in progress, and then runs the `run_on_shutdown` ticks. The whole shutdown, ticks included, takes at most `SERVER_SHUTDOWN_TIMEOUT`. At that deadline, the server cuts off any tick still running.
+
+> [!NOTE]
+> Every server process runs every tick. For work that should run once across all servers, or at a time of day, use the [scheduler](scheduling.md) instead.
+
+### Testing ticks
+
+Tests run one tick by name with `Application::tick`, which returns the callback's result:
+
+```rust
+#[laravel::test]
+async fn flushing_saves_view_counts(app: Application) -> laravel::Result<()> {
+    app.tick("flush-view-counts").await?;
+
+    // Assert on what the tick saved...
+    Ok(())
+}
+```
+
+`Application::tick` panics when no tick has that name.
 
 <a name="context-and-shared-state"></a>
 ## Context and shared state

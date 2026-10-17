@@ -12,9 +12,10 @@ use tokio::process::Command;
 use tokio::time::Instant;
 
 use super::expression::Expression;
-use super::{Action, Call, Callback, CallbackResult, Filter, FilterResult, Hook, TaskInfo, TaskResult, callback};
+use super::{Action, Call, Filter, FilterResult, Hook, TaskInfo, TaskResult, callback};
 use crate::config::Config;
 use crate::console::{Commands, Console};
+use crate::container::{Callback, CallbackResult};
 use crate::context::Context;
 use crate::event::{Event, Listener};
 use crate::{Application, Result};
@@ -212,7 +213,7 @@ impl Task {
         H: Callback<Args>,
         H::Output: CallbackResult,
     {
-        self.before.push(callback::boxed_call(callback));
+        self.before.push(crate::container::boxed(callback));
         self
     }
 

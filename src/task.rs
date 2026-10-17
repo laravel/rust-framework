@@ -1,8 +1,11 @@
 //! Concurrent operations and tasks that keep the application's context and tracing span.
 //!
 //! Use [`join!`] or [`try_join!`] for concurrent work within the calling task,
-//! [`spawn`] for an independently scheduled task, and [`background`] for
-//! best-effort work managed by the application's shutdown lifecycle.
+//! [`spawn`] for an independently scheduled task, [`background`] for
+//! best-effort work managed by the application's shutdown lifecycle, and
+//! [`Ticks`] for work that repeats while the server runs.
+
+pub(crate) mod ticks;
 
 use std::panic::AssertUnwindSafe;
 
@@ -15,6 +18,7 @@ use crate::Result;
 use crate::context::Context;
 use crate::foundation::Background;
 
+pub use self::ticks::{Tick, Ticks};
 pub use tokio::{join, try_join};
 
 /// Spawn an async task with the caller's context and tracing span.

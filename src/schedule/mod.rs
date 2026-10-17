@@ -22,10 +22,9 @@ mod expression;
 mod frequencies;
 mod task;
 
-pub use callback::{Callback, CallbackResult, FilterResult};
+pub use callback::FilterResult;
 pub use task::Task;
 
-use std::any::type_name;
 use std::ffi::OsString;
 use std::fmt;
 use std::path::PathBuf;
@@ -36,9 +35,10 @@ use serde::Serialize;
 
 use crate::Result;
 use crate::console::Commands;
+use crate::container::{self, Callback, CallbackResult};
 use crate::event::Event;
 
-type Call = Box<dyn Fn() -> BoxFuture<'static, Result<()>> + Send + Sync>;
+type Call = container::BoxedCall;
 type Filter = Box<dyn Fn() -> BoxFuture<'static, Result<bool>> + Send + Sync>;
 type Hook = Box<dyn Fn(Event<TaskResult>) -> BoxFuture<'static, Result<()>> + Send + Sync>;
 
@@ -91,15 +91,9 @@ impl Schedule {
         H: Callback<Args>,
         H::Output: CallbackResult,
     {
-        let description = match type_name::<H>() {
-            name if name.ends_with("{{closure}}") => {
-                let location = std::panic::Location::caller();
-                format!("Closure at: {}:{}", location.file(), location.line())
-            }
-            name => name.to_owned(),
-        };
+        let description = container::describe::<H>(std::panic::Location::caller());
 
-        self.push(description, Action::Call(callback::boxed_call(callback)))
+        self.push(description, Action::Call(container::boxed(callback)))
     }
 
     /// Schedule a registered application command in a fresh application process.

@@ -15,6 +15,13 @@
 //! argument, and middleware, and anything else running in the application, call
 //! [`resolve`].
 
+mod callback;
+
+pub(crate) use callback::{BoxedCall, boxed, describe};
+pub use callback::{Callback, CallbackResult};
+#[doc(hidden)]
+pub use callback::{Dependency, Requirement};
+
 use std::any::{TypeId, type_name};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -40,6 +47,7 @@ use crate::foundation::{LogLayers, Routing};
 use crate::http::MiddlewareConfig;
 use crate::schedule::Schedule;
 use crate::session::Drivers;
+use crate::task::Ticks;
 use crate::type_map::Shared;
 use crate::view::ViewConfig;
 
@@ -106,6 +114,7 @@ pub struct Registrar {
     pub(crate) exceptions: Exceptions,
     pub(crate) commands: Commands,
     pub(crate) schedule: Schedule,
+    pub(crate) ticks: Ticks,
     /// The crates whose services have been discovered.
     discovered_crates: HashSet<String>,
     /// The discovered registration running now, which what it binds is attributed to.
@@ -132,6 +141,7 @@ impl Registrar {
             exceptions: Exceptions::default(),
             commands: Commands::default(),
             schedule: Schedule::default(),
+            ticks: Ticks::default(),
             discovered_crates: HashSet::new(),
             discovering: None,
             discovered: HashMap::new(),
@@ -246,6 +256,22 @@ impl Registrar {
     /// ```
     pub const fn schedule(&mut self) -> &mut Schedule {
         &mut self.schedule
+    }
+
+    /// Add ticks, which repeat while the application serves, before the application's.
+    ///
+    /// ```
+    /// use laravel::time::ToSpan;
+    /// use laravel::{container::Registrar, foundation::ServiceProvider};
+    /// struct Package;
+    /// impl ServiceProvider for Package {
+    ///     fn register(&self, app: &mut Registrar) {
+    ///         app.ticks().every(30.seconds(), || async {}).name("package:refresh");
+    ///     }
+    /// }
+    /// ```
+    pub const fn ticks(&mut self) -> &mut Ticks {
+        &mut self.ticks
     }
 
     /// Register a service that's already built.
@@ -668,6 +694,11 @@ impl Services {
             .unwrap_or_else(PoisonError::into_inner)
             .get(&type_id)
             .cloned()
+    }
+
+    /// Whether a service is registered, built or not.
+    pub(crate) fn is_registered(&self, type_id: TypeId) -> bool {
+        self.slot(type_id).is_some()
     }
 
     /// A service, built first if it isn't yet.
@@ -1221,7 +1252,7 @@ pub(crate) fn built<T: ?Sized + Send + Sync + 'static>(helper: &str) -> Inject<T
 }
 
 /// Why a service can't be found, and how to register it.
-fn unregistered(name: &str, needed_by: &str) -> Error {
+pub(crate) fn unregistered(name: &str, needed_by: &str) -> Error {
     boot_error(format!(
         "There's no `{name}` service{needed_by}: register it with a `#[singleton]` function, `app.singleton(..)` \
          or `app.instance(..)` (use `#[singleton(as = ..)]`, `app.singleton_as(..)` or `app.instance_as(..)` for \

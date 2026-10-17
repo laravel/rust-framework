@@ -1,12 +1,16 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use laravel::Application;
 use laravel::config::Env;
+use laravel::container::{Inject, Registrar};
 use laravel::context::{self, Context};
+use laravel::foundation::{ServiceProvider, StartupError};
 use laravel::http::Json;
 use laravel::task;
 use laravel::testing::MakesHttpRequests;
+use laravel::time::ToSpan;
 use serde_json::json;
 use tokio::sync::{Notify, oneshot};
 
@@ -217,4 +221,98 @@ fn task_helpers_name_missing_context() {
         let message = panic.downcast_ref::<String>().unwrap();
         assert!(message.contains(helper));
     }
+}
+
+struct Counter(AtomicUsize);
+
+struct CountsTicks;
+
+impl ServiceProvider for CountsTicks {
+    fn register(&self, app: &mut Registrar) {
+        app.instance(Counter(AtomicUsize::new(0)));
+        app.ticks().every(1.minute(), count).name("count");
+    }
+}
+
+async fn count(counter: Inject<Counter>) {
+    assert!(Context::current().is_some());
+    counter.0.fetch_add(1, Ordering::SeqCst);
+}
+
+#[tokio::test]
+async fn tests_run_a_named_tick_with_its_services_and_get_its_errors_and_panics() {
+    let app = app()
+        .with_providers(|providers| {
+            providers.add(CountsTicks);
+        })
+        .with_ticks(|ticks, _| {
+            ticks
+                .every(1.minute(), || async {
+                    Err::<(), _>(laravel::Error::msg(500, "tick error"))
+                })
+                .name("fail");
+            ticks
+                .every(1.minute(), || async { panic!("tick panic") as () })
+                .name("panic");
+        })
+        .create();
+
+    app.tick("count").await.unwrap();
+    app.tick("count").await.unwrap();
+    assert_eq!(app.resolve::<Counter>().await.0.load(Ordering::SeqCst), 2);
+    assert!(app.tick("fail").await.unwrap_err().to_string().contains("tick error"));
+    assert!(app.tick("panic").await.unwrap_err().to_string().contains("tick panic"));
+}
+
+#[tokio::test]
+#[should_panic(expected = "No tick is named `missing`")]
+async fn running_an_unknown_tick_names_it() {
+    let _ = app().create().tick("missing").await;
+}
+
+fn startup_error(configure: impl FnOnce(&mut laravel::task::Ticks) + 'static) -> String {
+    let error = app()
+        .with_ticks(move |ticks, _| configure(ticks))
+        .try_create()
+        .unwrap_err();
+    assert!(matches!(error, StartupError::Ticks(_)));
+    error.to_string()
+}
+
+#[test]
+fn invalid_ticks_stop_the_application_from_starting() {
+    let error = startup_error(|ticks| {
+        ticks.every(0.seconds(), || async {});
+    });
+    assert!(error.contains("interval must be longer than zero"), "{error}");
+
+    let error = startup_error(|ticks| {
+        ticks.every(10.seconds(), || async {}).jitter(10.seconds());
+    });
+    assert!(
+        error.contains("jitter of 10s must be shorter than its interval of 10s"),
+        "{error}"
+    );
+
+    let error = startup_error(|ticks| {
+        ticks.every(10.seconds(), || async {}).name("");
+    });
+    assert!(error.contains("name must not be empty"), "{error}");
+
+    let error = startup_error(|ticks| {
+        ticks.every(10.seconds(), || async {}).name("flush");
+        ticks.every(20.seconds(), || async {}).name("flush");
+    });
+    assert!(error.contains("Two ticks are named `flush`"), "{error}");
+
+    struct Mailer;
+    let error = startup_error(|ticks| {
+        ticks
+            .every(1.minute(), |_: Inject<Mailer>| async {})
+            .name("send-digests");
+    });
+    assert!(
+        error.contains("Mailer` service, which the tick `send-digests` needs"),
+        "{error}"
+    );
 }

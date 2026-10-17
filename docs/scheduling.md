@@ -304,6 +304,8 @@ Repeats are best-effort. The scheduler skips a repeat that comes due while the p
 
 Keep sub-minute tasks short, and use [`on_one_runner`](#running-on-one-runner) when several servers run the scheduler.
 
+For work that repeats inside each server process, such as flushing view counts buffered in memory, use a [tick](tasks.md#ticks) instead. Ticks run inside `serve` and need no cron entry.
+
 > [!NOTE]
 > Laravel Omega has no `schedule:interrupt` command yet. When you deploy, signal old scheduler processes directly, or let their minute run out.
 

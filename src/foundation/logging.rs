@@ -179,7 +179,7 @@ fn channel_layer(channel: &LogChannel, config: &Logging, writer: NonBlocking, an
         .unwrap_or(&config.level)
         .filter()
         .or(filter_fn(|metadata| {
-            metadata.is_span() && metadata.target() == REQUEST_TARGET
+            metadata.is_span() && matches!(metadata.target(), REQUEST_TARGET | TICK_TARGET)
         }));
     let layer = tracing_subscriber::fmt::layer().with_writer(writer);
 
@@ -279,6 +279,9 @@ impl<'writer, const CHANNEL: usize> FormatFields<'writer> for ChannelFields<CHAN
 /// The target of the request's span.
 const REQUEST_TARGET: &str = "laravel::request";
 
+/// The target of a tick's span.
+pub(crate) const TICK_TARGET: &str = "laravel::tick";
+
 #[cfg(test)]
 mod tests {
     use std::io;
@@ -304,20 +307,22 @@ mod tests {
     }
 
     #[test]
-    fn channels_tag_events_in_spans_of_their_own_with_the_request_whatever_their_level() {
+    fn channels_tag_events_in_spans_of_their_own_with_the_request_or_tick_whatever_their_level() {
         let lines = Lines::default();
         let (writer, guard) = tracing_appender::non_blocking(lines.clone());
         let channel = LogChannel::stderr().level("warn").format(LogFormat::Json);
         let layer = channel_layer(&channel, &Logging::default(), writer, false);
 
         tracing::subscriber::with_default(Registry::default().with(layer), || {
-            let request = tracing::info_span!(target: "laravel::request", "request", id = "abc");
-            let _request = request.enter();
-            let charge = tracing::info_span!("charge", cents = 500);
-            let _charge = charge.enter();
+            {
+                let _request = tracing::info_span!(target: "laravel::request", "request", id = "abc").entered();
+                let _charge = tracing::info_span!("charge", cents = 500).entered();
 
-            tracing::info!("charging");
-            tracing::warn!("the card was declined");
+                tracing::info!("charging");
+                tracing::warn!("the card was declined");
+            }
+            let _tick = tracing::info_span!(target: TICK_TARGET, "tick", tick = "flush-view-counts").entered();
+            tracing::warn!("the flush failed");
         });
         drop(guard);
 
@@ -327,9 +332,11 @@ mod tests {
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
 
-        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines.len(), 2, "{lines:?}");
         assert_eq!(lines[0]["fields"]["message"], "the card was declined");
         assert_eq!(lines[0]["spans"][0]["id"], "abc");
+        assert_eq!(lines[1]["fields"]["message"], "the flush failed");
+        assert_eq!(lines[1]["spans"][0]["tick"], "flush-view-counts");
     }
 
     #[test]

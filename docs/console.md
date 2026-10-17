@@ -736,6 +736,8 @@ INFO laravel::server: Stopped
 
 [Event streams](responses.md#event-streams) end right away, and browsers reconnect to the new server. After `SERVER_SHUTDOWN_TIMEOUT` seconds, 20 by default, unfinished handlers return `503` and the server cuts off the remaining response bodies. Keep this timeout below your process manager's termination grace period, so the application has time to stop itself.
 
+[Ticks](tasks.md#ticks) stop repeating as soon as the server begins to stop. Once requests, background work, and ticks in progress finish, the server runs the ticks marked `run_on_shutdown`, within the same grace period.
+
 Open [database pools](database.md#laziness-and-dynamic-connections) close once requests and background work finish, within the same grace period, plus up to one extra second for remaining work to release its connections. After a console command, `Application::run` closes the pools once the command's [background work](#background-work) finishes or is cut off. Blocking work, such as a `task::spawn_blocking` closure, can't be cut off, so the process waits up to one more second for it and then exits without it.
 
 <a name="logging"></a>

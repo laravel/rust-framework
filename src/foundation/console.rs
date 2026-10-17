@@ -186,6 +186,7 @@ impl Application {
         let address = listener.local_addr()?;
         let grace = self.config().server.shutdown_timeout;
         let shared = Arc::clone(&self.shared);
+        let ticks = crate::task::ticks::start(&self.shared);
 
         console.info(format!(
             "\n  {} is running at http://{address}\n\n  Press Ctrl+C to stop the server\n",
@@ -217,7 +218,9 @@ impl Application {
             result = async {
                 let result = server.as_mut().await;
                 if result.is_err() { self.shared.shutdown.cut_off(); }
+                // Background work and ticks in progress may buffer what the shutdown ticks flush...
                 self.shared.shutdown.background_finished().await;
+                ticks.finish(&self.shared).await;
                 close_database(&self.shared).await;
                 result
             } => {
@@ -871,6 +874,202 @@ mod tests {
                 .expect("server did not panic")
                 .unwrap();
             assert_eq!(dropped.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    /// Serve `app` on another task until the returned sender stops it.
+    fn serving(
+        app: Application,
+    ) -> (
+        tokio::sync::oneshot::Sender<()>,
+        tokio::task::JoinHandle<std::io::Result<()>>,
+    ) {
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+            app.serve_on(listener, &mut Console::captured(), async {
+                let _ = stopped.await;
+            })
+            .await
+        });
+        (stop, server)
+    }
+
+    async fn stopped(server: tokio::task::JoinHandle<std::io::Result<()>>) -> std::io::Result<()> {
+        tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .expect("shutdown is bounded")
+            .expect("server did not panic")
+    }
+
+    #[tokio::test]
+    async fn serving_repeats_ticks_through_failures_then_runs_shutdown_ticks_once() {
+        use crate::time::ToSpan;
+
+        struct Ticked(AtomicUsize);
+        let reported = Arc::new(AtomicUsize::new(0));
+        let flushed = Arc::new(AtomicUsize::new(0));
+        let app = Application::configure()
+            .with_env(crate::config::Env::default())
+            .with_services(|services| {
+                services.instance(Ticked(AtomicUsize::new(0)));
+            })
+            .with_exceptions({
+                let reported = Arc::clone(&reported);
+                move |exceptions, _| {
+                    exceptions.report_all(move |error| {
+                        assert!(error.to_string().contains("tick error"));
+                        assert_eq!(
+                            crate::context::get::<String>("job").as_deref(),
+                            Some("count"),
+                            "reported in the tick's context"
+                        );
+                        reported.fetch_add(1, Ordering::SeqCst);
+                    });
+                }
+            })
+            .with_ticks({
+                let flushed = Arc::clone(&flushed);
+                move |ticks, _| {
+                    ticks
+                        .every(20.milliseconds(), |ticked: Inject<Ticked>| async move {
+                            crate::context::add("job", "count");
+                            ticked.0.fetch_add(1, Ordering::SeqCst);
+                            Err::<(), _>(crate::Error::msg(500, "tick error"))
+                        })
+                        .immediately();
+                    ticks
+                        .every(1.hour(), move || {
+                            let flushed = Arc::clone(&flushed);
+                            async move {
+                                flushed.fetch_add(1, Ordering::SeqCst);
+                            }
+                        })
+                        .run_on_shutdown();
+                }
+            })
+            .create();
+        let ticked = app.resolve::<Ticked>().await;
+        let (stop, server) = serving(app);
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while reported.load(Ordering::SeqCst) < 3 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("failing ticks keep repeating");
+        assert_eq!(flushed.load(Ordering::SeqCst), 0);
+        stop.send(()).unwrap();
+        stopped(server).await.unwrap();
+        assert_eq!(flushed.load(Ordering::SeqCst), 1);
+
+        let total = ticked.0.load(Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert_eq!(ticked.0.load(Ordering::SeqCst), total, "ticks stop with the server");
+    }
+
+    #[tokio::test]
+    async fn shutdown_ticks_flush_what_background_work_from_requests_buffered() {
+        use crate::time::ToSpan;
+
+        struct Buffer(AtomicUsize);
+        let flushed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let app = Application::configure()
+            .with_env(crate::config::Env::default())
+            .with_services(|services| {
+                services.instance(Buffer(AtomicUsize::new(0)));
+            })
+            .with_ticks({
+                let flushed = Arc::clone(&flushed);
+                move |ticks, _| {
+                    ticks
+                        .every(1.hour(), move |buffer: Inject<Buffer>| {
+                            let flushed = Arc::clone(&flushed);
+                            async move { flushed.lock().unwrap().push(buffer.0.swap(0, Ordering::SeqCst)) }
+                        })
+                        .run_on_shutdown();
+                }
+            })
+            .create();
+        let buffer = app.resolve::<Buffer>().await;
+        app.scope(async {
+            crate::task::background(async {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                crate::resolve::<Buffer>().await?.0.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            })
+            .unwrap();
+        })
+        .await;
+        let (stop, server) = serving(app);
+
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        stop.send(()).unwrap();
+        stopped(server).await.unwrap();
+        assert_eq!(
+            *flushed.lock().unwrap(),
+            [1],
+            "the shutdown tick flushed the background work's count"
+        );
+        assert_eq!(buffer.0.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn shutdown_waits_for_a_tick_in_progress_within_its_deadline() {
+        use crate::time::ToSpan;
+
+        for complete in [true, false] {
+            let entered = Arc::new(Notify::new());
+            let release = Arc::new(Notify::new());
+            let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let app = Application::configure()
+                .with_env(crate::config::Env::default())
+                .with_config(|config, _| {
+                    config.server.shutdown_timeout = Duration::from_millis(200);
+                })
+                .with_ticks({
+                    let (entered, release, events) = (Arc::clone(&entered), Arc::clone(&release), Arc::clone(&events));
+                    move |ticks, _| {
+                        let held = Arc::clone(&events);
+                        ticks
+                            .every(1.hour(), move || {
+                                let (entered, release, events) =
+                                    (Arc::clone(&entered), Arc::clone(&release), Arc::clone(&held));
+                                async move {
+                                    entered.notify_one();
+                                    release.notified().await;
+                                    events.lock().unwrap().push("held");
+                                }
+                            })
+                            .immediately();
+                        ticks
+                            .every(1.hour(), move || {
+                                let events = Arc::clone(&events);
+                                async move { events.lock().unwrap().push("final") }
+                            })
+                            .run_on_shutdown();
+                    }
+                })
+                .create();
+            let (stop, mut server) = serving(app);
+            tokio::time::timeout(Duration::from_secs(5), entered.notified())
+                .await
+                .unwrap();
+
+            stop.send(()).unwrap();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert!(!server.is_finished(), "a tick in progress holds the server open");
+            if complete {
+                release.notify_one();
+            }
+            let result = tokio::time::timeout(Duration::from_secs(5), &mut server).await;
+            if result.is_err() {
+                server.abort();
+            }
+            result.expect("shutdown is bounded").unwrap().unwrap();
+            let expected: &[&str] = if complete { &["held", "final"] } else { &[] };
+            assert_eq!(*events.lock().unwrap(), expected);
         }
     }
 }

@@ -6,7 +6,7 @@ mod console;
 mod inspiring;
 pub(crate) use console::shutdown_signal;
 mod kernel;
-mod logging;
+pub(crate) mod logging;
 mod provider;
 pub(crate) mod reload;
 mod shutdown;
@@ -41,6 +41,7 @@ use crate::routing::assets::Assets;
 use crate::routing::{Group, RouteFiles, RouteTable, Router, join, table};
 use crate::schedule::Schedule;
 use crate::session::Drivers;
+use crate::task::Ticks;
 use crate::view::ViewConfig;
 
 /// A Laravel Omega application.
@@ -100,6 +101,7 @@ impl Application {
             sessions: Vec::new(),
             cache: Vec::new(),
             schedule: Vec::new(),
+            ticks: Vec::new(),
         }
     }
 
@@ -188,6 +190,45 @@ impl Application {
         }
     }
 
+    /// Run the [tick](crate::task::Ticks) named `name` once, in a context of
+    /// its own, the way the server runs it, and return its result.
+    /// Ticks don't run on their own in tests.
+    ///
+    /// # Errors
+    ///
+    /// Returns the tick's error, a panic in the tick as an error, or an
+    /// error resolving a service it injects.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the application fails to boot, or no tick has this name.
+    ///
+    /// ```
+    /// use laravel::time::ToSpan;
+    ///
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() -> laravel::Result<()> {
+    /// let app = laravel::Application::configure()
+    ///     .with_ticks(|ticks, _| {
+    ///         ticks.every(1.minute(), || async {}).name("prune-cache");
+    ///     })
+    ///     .create();
+    ///
+    /// app.tick("prune-cache").await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn tick(&self, name: &str) -> crate::Result<()> {
+        if let Err(error) = self.boot().await {
+            panic!("The application failed to boot: {error}");
+        }
+
+        match crate::task::ticks::run_named(&self.shared, name).await {
+            Some(result) => result,
+            None => panic!("No tick is named `{name}`"),
+        }
+    }
+
     /// The explicitly registered service providers, in order, excluding internal providers.
     #[must_use]
     pub const fn providers(&self) -> &Providers {
@@ -260,6 +301,7 @@ type SessionsFile = Box<dyn FnOnce(&mut Drivers, &Config)>;
 type CacheFile = Box<dyn FnOnce(&mut crate::cache::Drivers, &Config)>;
 type CommandsFile = Box<dyn FnOnce(&mut Commands, &Config)>;
 type ScheduleFile = Box<dyn FnOnce(&mut Schedule, &Config)>;
+type TicksFile = Box<dyn FnOnce(&mut Ticks, &Config)>;
 
 /// Configures an [`Application`].
 #[must_use = "an application builder does nothing until `.create()` is called"]
@@ -280,6 +322,7 @@ pub struct ApplicationBuilder {
     sessions: Vec<SessionsFile>,
     cache: Vec<CacheFile>,
     schedule: Vec<ScheduleFile>,
+    ticks: Vec<TicksFile>,
 }
 
 impl ApplicationBuilder {
@@ -488,6 +531,21 @@ impl ApplicationBuilder {
         self
     }
 
+    /// Add ticks, which repeat while the application serves, after every provider's,
+    /// with final configuration.
+    ///
+    /// ```
+    /// use laravel::time::ToSpan;
+    ///
+    /// laravel::Application::configure().with_ticks(|ticks, _| {
+    ///     ticks.every(30.seconds(), || async {}).name("refresh-flags").immediately();
+    /// });
+    /// ```
+    pub fn with_ticks(mut self, configure: impl FnOnce(&mut Ticks, &Config) + 'static) -> Self {
+        self.ticks.push(Box::new(configure));
+        self
+    }
+
     /// Build the application, then run the console command given on the
     /// command line, serving the application by default, as
     /// [`Application::run`] does. This is a binary's `main`:
@@ -636,6 +694,12 @@ impl ApplicationBuilder {
             .map_err(StartupError::Schedule)?;
         let schedule = std::mem::take(&mut registrar.schedule);
         registrar.instance(schedule);
+        for configure in self.ticks {
+            configure(&mut registrar.ticks, &config);
+        }
+        registrar.ticks.validate().map_err(StartupError::Ticks)?;
+        let ticks = std::mem::take(&mut registrar.ticks);
+        registrar.instance(ticks);
         registrar.register_events();
 
         let Registrar {
@@ -680,6 +744,7 @@ impl ApplicationBuilder {
             let manager = CacheManager::new(&shared.config.cache, drivers, shared.services.resolver());
             shared.services.insert(Arc::new(manager));
         }
+        crate::task::ticks::check_dependencies(&shared).map_err(StartupError::Ticks)?;
         let router = middleware.global.apply_to_router(router);
         let kernel = Kernel {
             app: Arc::clone(&shared),
@@ -707,6 +772,10 @@ pub enum StartupError {
     /// A scheduled task contains invalid frequencies, options or an unknown command.
     #[error("The application's schedule is invalid: {0}")]
     Schedule(String),
+    /// A tick's name, interval or jitter is invalid, two ticks have the same name,
+    /// or a tick injects a service that isn't registered.
+    #[error("The application's ticks are invalid: {0}")]
+    Ticks(String),
     /// The selected session driver is not registered.
     #[error("The application's session driver is invalid: {0}")]
     Session(String),
