@@ -329,7 +329,7 @@ Every route limits how large a request's body can be and how long handling the r
 
 A body read into memory, such as JSON, a URL-encoded form, or a raw body, can be up to 2 MB, because parsed JSON takes many times its size in memory. A multipart form, whose files stream to disk, can be up to 16 MB. A larger body gets a `413 Payload Too Large` response, whether the application reads it as [input](requests.md#input) or through an extractor such as `Json`.
 
-`LimitBody` sets the limit for bodies read into memory, and `LimitUploads` sets the limit for multipart forms. Because the limits are separate, a route that accepts large uploads doesn't accept equally large JSON:
+`LimitBody` sets the limit for bodies read into memory, and `LimitUploads` sets the limit for multipart forms. A multipart form's text fields are read into memory, so together they're held to `LimitBody` as well. Because the limits are separate, a route that accepts large uploads doesn't accept equally large JSON or text:
 
 ```rust
 use laravel::http::middleware::{LimitBody, LimitUploads};

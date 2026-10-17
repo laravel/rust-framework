@@ -4,7 +4,7 @@ use laravel::config::Env;
 use laravel::config::session::Driver;
 use laravel::crypt::{Cipher, Encrypter};
 use laravel::http::client::Attachment;
-use laravel::http::middleware::LimitUploads;
+use laravel::http::middleware::{LimitBody, LimitUploads};
 use laravel::http::{HeaderValue, Json, Middleware, Next, Response};
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
@@ -103,6 +103,12 @@ fn app_with(configure: impl FnOnce(&mut laravel::config::Config) + 'static) -> A
                         request.file("video").map_or(0, |file| file.size()).to_string()
                     })
                     .middleware(LimitUploads::bytes(10_000));
+                route
+                    .post("/notes", |request: Request| async move {
+                        request.string("note").map_or(0, str::len).to_string()
+                    })
+                    .middleware(LimitUploads::bytes(10_000))
+                    .middleware(LimitBody::bytes(100));
             });
             routing.api(|route: &mut Router| {
                 route.delete("/posts/1", || async { "deleted" });
@@ -215,6 +221,22 @@ async fn uploads_are_held_to_the_routes_upload_limit() {
         .attach("avatar", Attachment::from_data(vec![0; 1000], "photo.png"))
         .await
         .assert_status(413);
+}
+
+#[tokio::test]
+async fn text_fields_are_held_to_the_body_limit_and_files_to_the_upload_limit() {
+    let app = app();
+    app.post("/notes")
+        .form([("note", "x".repeat(60)), ("title", "y".repeat(60))])
+        .attach("photo", Attachment::from_data(vec![0; 5000], "photo.png"))
+        .await
+        .assert_status(413);
+    app.post("/notes")
+        .form([("note", "x".repeat(60))])
+        .attach("photo", Attachment::from_data(vec![0; 5000], "photo.png"))
+        .await
+        .assert_ok()
+        .assert_see("60");
 }
 
 #[tokio::test]

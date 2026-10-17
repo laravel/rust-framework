@@ -179,12 +179,19 @@ pub fn max_body(extensions: &http::Extensions, headers: &HeaderMap) -> Option<us
             .unwrap_or(LimitUploads::DEFAULT)
             .max()
     } else {
-        route
-            .body
-            .or_else(|| extensions.get().copied())
-            .unwrap_or(LimitBody::DEFAULT)
-            .max()
+        max_in_memory(extensions)
     }
+}
+
+/// The most bytes a request may read into memory, including a multipart form's text fields.
+pub(crate) fn max_in_memory(extensions: &http::Extensions) -> Option<usize> {
+    let route = extensions.get::<RouteLimits>().map(|route| route.0).unwrap_or_default();
+
+    route
+        .body
+        .or_else(|| extensions.get().copied())
+        .unwrap_or(LimitBody::DEFAULT)
+        .max()
 }
 
 /// Whether a request's body is a multipart form.

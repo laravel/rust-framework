@@ -174,7 +174,8 @@ impl Request {
     /// Fails with `413 Payload Too Large` when the body is over its
     /// [`LimitBody`](crate::http::middleware::LimitBody), 2 MB unless one says
     /// otherwise, or a multipart form is over its
-    /// [`LimitUploads`](crate::http::middleware::LimitUploads), 16 MB, or a form has more fields
+    /// [`LimitUploads`](crate::http::middleware::LimitUploads), 16 MB, or its text fields
+    /// together are over the `LimitBody`, or a form has more fields
     /// or files than the `server` section allows, or `400 Bad Request` when it
     /// can't be read or isn't valid for its content type.
     pub async fn load_input(&mut self) -> Result<()> {
@@ -194,7 +195,9 @@ impl Request {
         if media_type == "multipart/form-data" {
             let content_type = self.header(header::CONTENT_TYPE).unwrap_or_default().to_owned();
             let server = &config_of(&self.parts.extensions).server;
-            let (body, files, length) = upload::read(body, &content_type, limit, server).await?;
+            let text_limit =
+                crate::http::middleware::limits::max_in_memory(&self.parts.extensions).unwrap_or(usize::MAX);
+            let (body, files, length) = upload::read(body, &content_type, limit, text_limit, server).await?;
             self.merge_body_input(body);
             self.files = files;
             self.loaded = Some(Loaded::Multipart { length });

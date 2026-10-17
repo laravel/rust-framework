@@ -161,11 +161,12 @@ impl Files {
 const SNIFFED: usize = 8192;
 
 /// Read a `multipart/form-data` body: its text fields as input, as a form's
-/// would be, and its files into temporary files.
+/// would be, up to `text_limit` bytes together, and its files into temporary files.
 pub async fn read(
     body: Body,
     content_type: &str,
     limit: usize,
+    text_limit: usize,
     server: &crate::config::Server,
 ) -> Result<(Map<String, Value>, Files, usize)> {
     let boundary = multer::parse_boundary(content_type)
@@ -176,6 +177,7 @@ pub async fn read(
     let mut fields = Vec::new();
     let mut files: Vec<(String, UploadedFile)> = Vec::new();
     let mut read = 0;
+    let mut text_read = 0;
 
     while let Some(mut field) = multipart.next_field().await.map_err(|error| multipart_error(&error))? {
         let Some(name) = field.name().map(str::to_owned) else {
@@ -186,9 +188,20 @@ pub async fn read(
             if fields.len() >= server.max_input_vars {
                 return Err(input::too_many_fields(server.max_input_vars));
             }
-            let text = field.text().await.map_err(|error| multipart_error(&error))?;
+            // Text is kept in memory, so it's held to the in-memory limit rather than the upload limit...
+            let mut text = Vec::new();
+            while let Some(chunk) = next_chunk(&mut field).await? {
+                text_read += chunk.len();
+                if text_read > text_limit {
+                    return Err(Error::msg(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        "The form's text fields are over the body limit",
+                    ));
+                }
+                text.extend_from_slice(&chunk);
+            }
             read += text.len();
-            fields.push((name, text));
+            fields.push((name, String::from_utf8_lossy(&text).into_owned()));
             continue;
         };
         let first_chunk = next_chunk(&mut field).await?;
