@@ -747,8 +747,10 @@ impl ParsedRules {
         if matches!(ty, Type::Path(path) if path.path.segments.last().is_some_and(|segment| segment.ident == "String"))
             && !self.builtins.contains("string")
         {
-            self.rules
-                .insert(self.required_position, quote!(::laravel::validation::Rule::String));
+            self.rules.insert(
+                self.required_position,
+                quote!(::laravel::validation::Rule::custom(::laravel::validation::__StringType)),
+            );
         }
     }
 }

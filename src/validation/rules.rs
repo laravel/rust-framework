@@ -1046,6 +1046,23 @@ impl ValidationRule for Rule {
     }
 }
 
+/// The type check the derive gives a `String` field without a `string` rule. It leaves null to
+/// decoding, which reports the non-optional field as required.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct __StringType;
+
+impl ValidationRule for __StringType {
+    async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
+        match field.value {
+            Some(value) if !value.is_null() && !value.is_string() => Err(RuleError::invalid(
+                field.message(&super::messages::Message::new("string")),
+            )),
+            _ => Ok(()),
+        }
+    }
+}
+
 /// An opaque custom rule, created by [`Rule::custom`].
 ///
 /// Use the constructor with a [`ValidationRule`] implementation; it stores

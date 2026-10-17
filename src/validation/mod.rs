@@ -49,6 +49,8 @@ mod presence;
 mod rules;
 mod text;
 use messages::{Message, Presentation};
+#[doc(hidden)]
+pub use rules::__StringType;
 pub use rules::{CustomRule, Rule};
 
 mod rule_error;

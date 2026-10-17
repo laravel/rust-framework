@@ -22,6 +22,13 @@ struct NewUser {
     nickname: Option<String>,
 }
 
+#[derive(Debug, Deserialize, Serialize, Validate)]
+struct Address {
+    #[validate(required)]
+    city: String,
+    country: String,
+}
+
 async fn store(Valid(user): Valid<NewUser>) -> Json<NewUser> {
     Json(user)
 }
@@ -43,6 +50,10 @@ fn app() -> Application {
                 route.post("/users", store);
                 route.get("/users", store);
                 route.post("/manual", manual);
+                route.post(
+                    "/addresses",
+                    |Valid(address): Valid<Address>| async move { Json(address) },
+                );
             });
             routing.web(|route: &mut Router| {
                 route.post("/users", store);
@@ -106,6 +117,28 @@ async fn rules_and_decoding_errors_are_reported_together() {
                 "nickname": ["The nickname field must be a string."],
             }
         }));
+}
+
+#[tokio::test]
+async fn blank_and_null_strings_without_rules_are_required() {
+    let app = app();
+    let required = json!({ "country": ["The country field is required."] });
+
+    app.post("/api/addresses")
+        .form([("city", "Paris"), ("country", "")])
+        .await
+        .assert_status(422)
+        .assert_json_path("errors", &required);
+    app.post("/api/addresses")
+        .json(json!({ "city": "Paris", "country": null }))
+        .await
+        .assert_status(422)
+        .assert_json_path("errors", &required);
+    app.post("/api/addresses")
+        .json(json!({ "city": "Paris", "country": 33 }))
+        .await
+        .assert_status(422)
+        .assert_json_path("errors", json!({ "country": ["The country field must be a string."] }));
 }
 
 #[tokio::test]
