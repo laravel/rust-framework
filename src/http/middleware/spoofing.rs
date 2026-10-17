@@ -54,7 +54,7 @@ async fn spoofed(request: &mut Request) -> Result<Option<Method>> {
 
     if media_type == "multipart/form-data" && !request.is_loaded() {
         let content_type = request.header(header::CONTENT_TYPE).unwrap_or_default().to_owned();
-        let (method, body) = upload::peek_method(request.take_body(), &content_type).await;
+        let (method, body) = upload::peek_field(request.take_body(), &content_type, "_method").await;
         request.set_body(body);
 
         return Ok(method

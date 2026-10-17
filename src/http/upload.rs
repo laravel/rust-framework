@@ -318,17 +318,18 @@ fn multipart_error(error: &multer::Error) -> Error {
     }
 }
 
-/// How much of a multipart body is read, at most, looking for `_method`.
+/// How much of a multipart body is read, at most, looking for a field.
 const PEEKED: usize = 64 * 1024;
 
-/// The `_method` field of a multipart body, if it comes before any file,
-/// without consuming the body: the body returned replays what was read in
-/// front of the rest. So `SpoofMethods`, which runs before routing, writes
-/// no files, and the route reads the upload once, under its own limit.
+/// A text field of a multipart body, such as `_method` or `_token`, if it
+/// comes before any file, without consuming the body: the body returned
+/// replays what was read in front of the rest. So middleware writes no files,
+/// and the route reads the upload once, under its own limit, even through an
+/// extractor that streams it.
 ///
 /// One parser reads the body as it arrives, so each byte is parsed once,
 /// however the client splits it up.
-pub async fn peek_method(body: Body, content_type: &str) -> (Option<String>, Body) {
+pub async fn peek_field(body: Body, content_type: &str, name: &str) -> (Option<String>, Body) {
     let Ok(boundary) = multer::parse_boundary(content_type) else {
         return (None, body);
     };
@@ -340,7 +341,7 @@ pub async fn peek_method(body: Body, content_type: &str) -> (Option<String>, Bod
         failed: None,
     }));
 
-    let method = {
+    let value = {
         let source = Arc::clone(&peeking);
         let stream = futures_util::stream::poll_fn(move |cx| {
             source.lock().unwrap_or_else(PoisonError::into_inner).poll_next(cx)
@@ -351,9 +352,9 @@ pub async fn peek_method(body: Body, content_type: &str) -> (Option<String>, Bod
         loop {
             match multipart.next_field().await {
                 Ok(Some(field)) if field.file_name().is_none() => {
-                    let is_method = field.name() == Some("_method");
+                    let is_wanted = field.name() == Some(name);
                     match field.text().await {
-                        Ok(method) if is_method => break Some(method),
+                        Ok(value) if is_wanted => break Some(value),
                         Ok(_) => {}
                         Err(_) => break None,
                     }
@@ -372,7 +373,7 @@ pub async fn peek_method(body: Body, content_type: &str) -> (Option<String>, Bod
         .chain(futures_util::stream::iter(failed.map(Err)))
         .chain(rest.into_data_stream());
 
-    (method, Body::from_stream(replayed))
+    (value, Body::from_stream(replayed))
 }
 
 /// A body being peeked at: what's left of it, and what's been read.
@@ -451,10 +452,12 @@ mod tests {
     async fn a_trickled_body_is_parsed_once_and_replayed_whole() {
         let form = form(60_000);
 
-        let (method, body) =
-            tokio::time::timeout(Duration::from_secs(5), peek_method(in_pieces(&form, 1), CONTENT_TYPE))
-                .await
-                .expect("each byte is parsed once, not once for every byte after it");
+        let (method, body) = tokio::time::timeout(
+            Duration::from_secs(5),
+            peek_field(in_pieces(&form, 1), CONTENT_TYPE, "_method"),
+        )
+        .await
+        .expect("each byte is parsed once, not once for every byte after it");
 
         assert_eq!(method.as_deref(), Some("PUT"));
         assert_eq!(replayed(body).await, form);
@@ -464,7 +467,7 @@ mod tests {
     async fn only_so_much_is_read_looking_for_the_method() {
         let form = form(PEEKED + 1);
 
-        let (method, body) = peek_method(in_pieces(&form, 1024), CONTENT_TYPE).await;
+        let (method, body) = peek_field(in_pieces(&form, 1024), CONTENT_TYPE, "_method").await;
 
         assert_eq!(method, None);
         assert_eq!(replayed(body).await, form);

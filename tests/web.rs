@@ -10,6 +10,7 @@ use std::time::Duration;
 use laravel::config::session::Driver;
 use laravel::config::{Config, Env};
 use laravel::crypt::{Cipher, Encrypter};
+use laravel::http::client::Attachment;
 use laravel::http::middleware::{LimitBody, Middleware, Next, PreventRequestForgery, TrimStrings};
 use laravel::http::{HeaderValue, Json, Response, header};
 use laravel::routing::Router;
@@ -121,6 +122,14 @@ fn routes(route: &mut Router) {
     route
         .post("/stream", || async { "streamed" })
         .middleware(LimitBody::bytes(10));
+    route.post("/uploads", |mut multipart: axum::extract::Multipart| async move {
+        let mut fields = Vec::new();
+        while let Some(field) = multipart.next_field().await? {
+            let name = field.name().unwrap_or_default().to_owned();
+            fields.push(format!("{name}:{}", field.bytes().await?.len()));
+        }
+        Ok::<_, laravel::Error>(fields.join(","))
+    });
     route.get("/url", || async { laravel::url::to("/home") });
     route.post("/saved", || async {
         Redirect::to("/show").with("status", "Saved with the redirect!")
@@ -886,6 +895,31 @@ async fn raw_bodies_are_left_for_the_route_to_read() {
         .await
         .assert_ok()
         .assert_see("streamed");
+}
+
+#[tokio::test]
+async fn multipart_forms_are_left_for_the_route_to_read() {
+    let app = app(Driver::Memory);
+    let page = app.get("/token").await;
+    let token = page.text();
+    let upload = || {
+        app.post("/uploads")
+            .header("sec-fetch-site", "cross-site")
+            .with_cookies_from(&page)
+            .attach("photo", Attachment::from_data(vec![1; 1000], "photo.png"))
+    };
+
+    upload()
+        .form([("_token", token.as_str())])
+        .await
+        .assert_ok()
+        .assert_see(&format!("_token:{},photo:1000", token.len()));
+    upload()
+        .header("x-csrf-token", &token)
+        .await
+        .assert_ok()
+        .assert_see("photo:1000");
+    upload().form([("_token", "forged")]).await.assert_status(419);
 }
 
 #[tokio::test]

@@ -6,7 +6,7 @@ use subtle::ConstantTimeEq;
 use super::{Middleware, Next};
 use crate::cookie::{to_header, validate_prefix};
 use crate::error::{Result, abort_with};
-use crate::http::{Request, Response};
+use crate::http::{Request, Response, upload};
 use crate::session::{Session, session_cookie};
 
 /// The cookie JavaScript clients read the CSRF token from.
@@ -81,19 +81,46 @@ impl PreventRequestForgery {
     /// field, or else its `X-CSRF-TOKEN` header, or else its `X-XSRF-TOKEN`
     /// header, in that order.
     async fn tokens_match(request: &mut Request, session: &Session) -> Result<bool> {
-        // Leave other bodies unread, so a route that streams one doesn't have it buffered first...
-        if has_input_body(request) {
-            request.load_input().await?;
-        }
-
-        let field = request.string("_token").filter(|token| !token.is_empty());
-        let header = || request.header("x-csrf-token").filter(|token| !token.is_empty());
-        let token = match field.or_else(header) {
-            Some(token) => Some(token.to_owned()),
-            None => xsrf_token(request)?,
-        };
+        let token = Self::token(request).await?;
 
         Ok(token.is_some_and(|token| bool::from(token.as_bytes().ct_eq(session.token().as_bytes()))))
+    }
+
+    async fn token(request: &mut Request) -> Result<Option<String>> {
+        let is_unread_multipart =
+            request.media_type().eq_ignore_ascii_case("multipart/form-data") && !request.is_loaded();
+
+        let field = if is_unread_multipart {
+            // Peek, so a route that streams the form itself still gets the whole body...
+            let content_type = request.header(header::CONTENT_TYPE).unwrap_or_default().to_owned();
+            let (token, body) = upload::peek_field(request.take_body(), &content_type, "_token").await;
+            request.set_body(body);
+            token
+        } else {
+            // Leave other bodies unread, so a route that streams one doesn't have it buffered first...
+            if has_input_body(request) {
+                request.load_input().await?;
+            }
+            request.string("_token").map(str::to_owned)
+        };
+
+        if let Some(token) = field.filter(|token| !token.is_empty()) {
+            return Ok(Some(token));
+        }
+        if let Some(token) = request.header("x-csrf-token").filter(|token| !token.is_empty()) {
+            return Ok(Some(token.to_owned()));
+        }
+        if let Some(token) = xsrf_token(request)? {
+            return Ok(Some(token));
+        }
+
+        // A `_token` after the form's first file isn't peeked at, so read the whole form for it...
+        if is_unread_multipart {
+            request.load_input().await?;
+            return Ok(request.string("_token").map(str::to_owned));
+        }
+
+        Ok(None)
     }
 }
 
