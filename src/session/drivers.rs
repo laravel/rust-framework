@@ -90,20 +90,12 @@ impl Drivers {
     }
 }
 
-#[cfg(any(
-    feature = "database-sqlite",
-    feature = "database-postgres",
-    feature = "database-mysql"
-))]
+#[cfg(feature = "database")]
 fn register_database(app: &mut Registrar) -> Result<()> {
     super::database::register(app)
 }
 
-#[cfg(not(any(
-    feature = "database-sqlite",
-    feature = "database-postgres",
-    feature = "database-mysql"
-)))]
+#[cfg(not(feature = "database"))]
 fn register_database(_app: &mut Registrar) -> Result<()> {
     Err(anyhow::anyhow!(
         "The database session driver needs a database driver feature: `database-sqlite`, `database-postgres` or `database-mysql`"

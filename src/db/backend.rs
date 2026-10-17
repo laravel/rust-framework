@@ -57,11 +57,7 @@ fn has_scheme(url: &str, schemes: &[&str]) -> bool {
     url.split_once(':').is_some_and(|(scheme, _)| schemes.contains(&scheme))
 }
 
-#[cfg(any(
-    feature = "database-sqlite",
-    feature = "database-postgres",
-    feature = "database-mysql"
-))]
+#[cfg(feature = "database")]
 fn connect_options<DB: Backend>(source: &Source) -> Result<<DB::Connection as sqlx::Connection>::Options> {
     match source {
         Source::Url(url) => Ok(url.parse()?),

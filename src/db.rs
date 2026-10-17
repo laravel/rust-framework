@@ -19,20 +19,12 @@ mod connection;
 pub(crate) mod defaults;
 mod diagnostics;
 mod literal;
-#[cfg(any(
-    feature = "database-sqlite",
-    feature = "database-postgres",
-    feature = "database-mysql"
-))]
+#[cfg(feature = "database")]
 mod neutral;
 mod pools;
 mod query;
 pub(crate) mod routing;
-#[cfg(any(
-    feature = "database-sqlite",
-    feature = "database-postgres",
-    feature = "database-mysql"
-))]
+#[cfg(feature = "database")]
 pub(crate) mod template;
 mod transaction;
 
@@ -57,24 +49,12 @@ pub use self::connection::Connection;
 pub use self::diagnostics::{Binding, QueryInfo, is_lost_connection, is_unique_violation};
 pub use self::literal::Literal;
 #[doc(hidden)]
-#[cfg(any(
-    feature = "database-sqlite",
-    feature = "database-postgres",
-    feature = "database-mysql"
-))]
+#[cfg(feature = "database")]
 pub use self::neutral::Nullable as __Nullable;
 #[doc(hidden)]
-#[cfg(any(
-    feature = "database-sqlite",
-    feature = "database-postgres",
-    feature = "database-mysql"
-))]
+#[cfg(feature = "database")]
 pub use self::neutral::{__DecodeSealed, __decode_enum};
-#[cfg(any(
-    feature = "database-sqlite",
-    feature = "database-postgres",
-    feature = "database-mysql"
-))]
+#[cfg(feature = "database")]
 pub use self::neutral::{
     AnyConnection, AnyQuery, AnyQueryResult, AnyResultSet, AnyRow, AnyTransaction, ColumnIndex, Decode, Driver,
     FromRow, JsonElement, Value,
@@ -87,7 +67,7 @@ pub use self::transaction::Transaction;
 /// Use `db::Json` for enums with associated data or structured representations.
 ///
 /// ```no_run
-/// # #[cfg(any(feature = "database-sqlite", feature = "database-postgres", feature = "database-mysql"))]
+/// # #[cfg(feature = "database")]
 /// # async fn example() -> laravel::Result<()> {
 /// use laravel::db;
 /// #[derive(serde::Serialize, serde::Deserialize, db::Enum)]
@@ -113,7 +93,7 @@ pub use laravel_omega_macros::FromRow;
 /// Derive direct JSON binding for serializable application types.
 ///
 /// ```no_run
-/// # #[cfg(any(feature = "database-sqlite", feature = "database-postgres", feature = "database-mysql"))]
+/// # #[cfg(feature = "database")]
 /// # async fn example() -> laravel::Result<()> {
 /// use laravel::db;
 /// #[derive(serde::Serialize, db::Json)]
@@ -158,7 +138,7 @@ pub use laravel_omega_macros::Json;
 /// ```
 ///
 /// ```no_run
-/// # #[cfg(any(feature = "database-sqlite", feature = "database-postgres", feature = "database-mysql"))]
+/// # #[cfg(feature = "database")]
 /// # async fn example() -> laravel::Result<()> {
 /// let email = "taylor@example.com";
 /// let user = laravel::db::query!("SELECT id FROM users WHERE email = {email}")
@@ -171,7 +151,7 @@ pub use laravel_omega_macros::Json;
 ///
 /// ```no_run
 /// # struct NewUser { name: String, email: String }
-/// # #[cfg(any(feature = "database-sqlite", feature = "database-postgres", feature = "database-mysql"))]
+/// # #[cfg(feature = "database")]
 /// # async fn bulk(users: Vec<NewUser>) -> laravel::Result<()> {
 /// use laravel::db;
 /// let inserted = db::query!("INSERT INTO users (name, email) VALUES {...users(name, email)}")
@@ -565,11 +545,7 @@ pub fn manager() -> Inject<DatabaseManager> {
 /// Fails for missing definitions or unsupported/disabled drivers.
 /// # Panics
 /// Panics outside an application context.
-#[cfg(any(
-    feature = "database-sqlite",
-    feature = "database-postgres",
-    feature = "database-mysql"
-))]
+#[cfg(feature = "database")]
 #[track_caller]
 pub fn connection() -> Result<AnyConnection> {
     manager().connection()
@@ -581,11 +557,7 @@ pub fn connection() -> Result<AnyConnection> {
 /// Fails for missing definitions or unsupported/disabled drivers.
 /// # Panics
 /// Panics outside an application context.
-#[cfg(any(
-    feature = "database-sqlite",
-    feature = "database-postgres",
-    feature = "database-mysql"
-))]
+#[cfg(feature = "database")]
 #[track_caller]
 pub fn named(name: &str) -> Result<AnyConnection> {
     manager().named(name)

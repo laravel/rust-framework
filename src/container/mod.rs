@@ -990,11 +990,7 @@ impl Resolver {
     }
 
     /// A service that's already built, for code that can't wait for one to be built.
-    #[cfg(any(
-        feature = "database-sqlite",
-        feature = "database-postgres",
-        feature = "database-mysql"
-    ))]
+    #[cfg(feature = "database")]
     pub(crate) fn built<T: ?Sized + Send + Sync + 'static>(&self) -> Option<Arc<T>> {
         Services(self.services.upgrade()?).built()
     }

@@ -22,11 +22,7 @@
 //! Stores are created on first use, and connect to their backend only when a value is read or
 //! written, so an unreachable database never stops the application from booting.
 
-#[cfg(any(
-    feature = "database-sqlite",
-    feature = "database-postgres",
-    feature = "database-mysql"
-))]
+#[cfg(feature = "database")]
 mod database;
 mod drivers;
 pub mod events;
@@ -48,7 +44,7 @@ use jiff::ZonedArithmetic;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::config::cache::{Cache as CacheConfig, DatabaseStore as DatabaseStoreConfig, StoreConfig};
+use crate::config::cache::{Cache as CacheConfig, StoreConfig};
 use crate::console::{Console, clap};
 use crate::container::{Inject, Registrar, Resolver};
 use crate::foundation::ServiceProvider;
@@ -244,7 +240,21 @@ impl CacheManager {
         match config {
             StoreConfig::Memory => Ok(Arc::new(MemoryStore::default())),
             StoreConfig::Null => Ok(Arc::new(NullStore)),
+            #[cfg(feature = "database")]
             StoreConfig::Database(store) => self.create_database_store(store),
+            // Without a driver, each operation fails, so a failover store moves on to its next store...
+            #[cfg(not(feature = "database"))]
+            StoreConfig::Database(_) => Ok(Arc::new(lazy::LazyStore::new(
+                StoreDefinition::new(name, config.clone()),
+                Arc::new(|_, _| {
+                    Box::pin(std::future::ready(Err(Error::msg(
+                        500,
+                        "The database cache store needs a database driver feature: `database-sqlite`, \
+                         `database-postgres` or `database-mysql`",
+                    ))))
+                }),
+                self.services.clone(),
+            ))),
             StoreConfig::Failover(failover) => {
                 let stores = failover
                     .stores
@@ -264,29 +274,13 @@ impl CacheManager {
         }
     }
 
-    #[cfg(any(
-        feature = "database-sqlite",
-        feature = "database-postgres",
-        feature = "database-mysql"
-    ))]
-    fn create_database_store(&self, config: &DatabaseStoreConfig) -> Result<Arc<dyn ErasedStore>> {
+    #[cfg(feature = "database")]
+    fn create_database_store(&self, config: &crate::config::cache::DatabaseStore) -> Result<Arc<dyn ErasedStore>> {
         let Some(database) = self.services.built::<crate::db::DatabaseManager>() else {
             return Err(Error::msg(500, "The database cache store needs the database manager"));
         };
 
         Ok(database::DatabaseStore::new(database, config)?)
-    }
-
-    #[cfg(not(any(
-        feature = "database-sqlite",
-        feature = "database-postgres",
-        feature = "database-mysql"
-    )))]
-    fn create_database_store(&self, _config: &DatabaseStoreConfig) -> Result<Arc<dyn ErasedStore>> {
-        Err(Error::msg(
-            500,
-            "The database cache store needs a database driver feature: `database-sqlite`, `database-postgres` or `database-mysql`",
-        ))
     }
 }
 

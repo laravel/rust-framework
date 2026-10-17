@@ -34,7 +34,7 @@ default = ["inertia", "minijinja"]
 inertia = ["dep:inertia-omega"]
 ## The built-in view engine: MiniJinja, for `.html` views in Jinja's syntax.
 minijinja = ["dep:minijinja"]
-## Named, lazy database connections: `laravel::db`.
+## Named, lazy database connections: `laravel::db`. Enable it through a driver feature below.
 database = ["dep:sqlx", "dep:sqlx-core", "dep:async-stream", "dep:chrono"]
 ## SQLite database connections.
 database-sqlite = ["database", "sqlx/sqlite"]

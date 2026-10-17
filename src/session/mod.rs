@@ -19,11 +19,7 @@
 //! in the encrypted session cookie itself, in files, in a database table, or
 //! in memory.
 
-#[cfg(any(
-    feature = "database-sqlite",
-    feature = "database-postgres",
-    feature = "database-mysql"
-))]
+#[cfg(feature = "database")]
 mod database;
 mod drivers;
 mod middleware;

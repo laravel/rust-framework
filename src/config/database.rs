@@ -10,7 +10,7 @@ use super::Env;
 ///
 /// | Field | Variable | Default |
 /// | --- | --- | --- |
-/// | `default` | `DB_CONNECTION` | `sqlite` |
+/// | `default` | `DB_CONNECTION` | `postgres` |
 /// | `connections` | `DATABASE_URL`, for the default connection | none |
 ///
 /// No database is opened while reading configuration.

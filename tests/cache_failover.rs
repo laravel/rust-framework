@@ -242,11 +242,6 @@ async fn locks_use_the_first_store_that_works() -> laravel::Result<()> {
     .await
 }
 
-#[cfg(any(
-    feature = "database-sqlite",
-    feature = "database-postgres",
-    feature = "database-mysql"
-))]
 #[tokio::test]
 async fn the_default_failover_store_falls_back_to_memory() -> laravel::Result<()> {
     let app = Application::configure()
