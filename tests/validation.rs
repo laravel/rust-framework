@@ -64,6 +64,14 @@ fn app() -> Application {
                         "old": request.old("name"),
                     }))
                 });
+                route.post("/login", |request: Request| async move {
+                    let _email = request.string("email");
+                    Err::<(), laravel::Error>(
+                        InvalidInput::new()
+                            .with("email", "These credentials do not match our records.")
+                            .into(),
+                    )
+                });
                 route.post("/custom", || async {
                     Redirect::back().with_errors(InvalidInput::new().with("name", "Already used."))
                 });
@@ -170,6 +178,26 @@ async fn browser_forms_redirect_with_errors_and_old_input_for_one_request() {
         .with_cookies_from(&next)
         .await
         .assert_json(json!({ "errors": null, "old": null }));
+}
+
+#[tokio::test]
+async fn invalid_input_from_a_handler_redirects_like_validation_does() {
+    let app = app();
+    let response = app
+        .post("/login")
+        .header("referer", "/form")
+        .form([("email", "taylor@laravel.com"), ("password", "secret")])
+        .await;
+
+    response
+        .assert_redirect_to("/form")
+        .assert_session_has_errors(&["email"])
+        .assert_session_has("_old_input.email", "taylor@laravel.com")
+        .assert_session_missing("_old_input.password");
+    app.post("/api/manual")
+        .json(json!({ "name": "longer" }))
+        .await
+        .assert_status(422);
 }
 
 #[tokio::test]

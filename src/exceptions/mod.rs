@@ -299,13 +299,14 @@ impl ExceptionHandler {
 
         if status == StatusCode::UNPROCESSABLE_ENTITY
             && let Some(invalid) = error.downcast_ref::<InvalidInput>()
-            && let Some(input) = &invalid.input
             && !request.expects_json()
             && request.session().is_ok()
         {
+            let input = crate::context::Context::current().and_then(|context| context.form_input());
+
             return crate::Redirect::back()
                 .with_errors(invalid)
-                .with_input(input)
+                .with_input(input.as_deref().unwrap_or_else(|| request.all()))
                 .into_response();
         }
 

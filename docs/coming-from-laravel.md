@@ -620,7 +620,7 @@ The [HTTP client](http-client.md) keeps Laravel Classic's request methods, retri
 | Laravel Classic | Laravel Omega |
 | --- | --- |
 | `$file->store('avatars')` saves an upload to a disk | Not yet. Copy the file from its `path` |
-| Invalid input in a form redirects back with its errors and old input | [`Valid<T>`](validation.md) and `request.validate()` redirect too. `request.parse()` only decodes, so its errors are a `422` page. JSON requests get the same `422` JSON as in Laravel Classic |
+| Invalid input in a form redirects back with its errors and old input | So does any `InvalidInput`, whether from [`Valid<T>`](validation.md), `request.validate()`, `request.parse()`, or the handler itself. JSON requests get the same `422` JSON as in Laravel Classic |
 | A body that isn't valid JSON is ignored | It's a `400`. Laravel Omega parses `application/json` and `+json` media types as JSON |
 | A JSON body that's a list or a single value is input, keyed `0`, `1`, … | It isn't input. Read it with `request.json::<T>()?` |
 | `items[0][name]` is an array | It's an object keyed `"0"` |

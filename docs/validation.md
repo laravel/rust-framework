@@ -919,14 +919,15 @@ Keys are literal strings, so `"a.b"` and `"*"` have no path or wildcard meaning.
 <a name="errors-and-old-input"></a>
 ## Errors and old input
 
-Laravel Omega stores errors in `InvalidInput`, a map of each field's messages. When a handler rejects input after its rules pass, build one yourself and redirect back:
+Laravel Omega stores errors in `InvalidInput`, a map of each field's messages. When a handler rejects input after its rules pass, build one yourself and return it. Like a failed validation, it redirects a browser form back with the errors and old input, and gives JSON clients a `422`:
 
 ```rust
 use laravel::validation::InvalidInput;
 
-let errors = InvalidInput::new().with("name", "This name is already in use.");
-return Ok(Redirect::back().with_errors(errors).with_input(request.all()));
+return Err(InvalidInput::new().with("name", "This name is already in use.").into());
 ```
+
+To redirect somewhere else, flash them yourself: `Redirect::to("/teams").with_errors(errors).with_input(request.all())`.
 
 Views receive flashed errors as `errors`, though a view's own `with_errors` wins. Inertia receives the first message per field, following its conventions.
 

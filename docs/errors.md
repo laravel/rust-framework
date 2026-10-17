@@ -154,7 +154,7 @@ return Err(laravel::abort(429).with_header(header::RETRY_AFTER, "60"));
 <a name="invalid-input"></a>
 ## Invalid input
 
-When a request's input isn't valid, return `InvalidInput` with a message for each field that's wrong. It responds with a `422 Unprocessable Content`, and JSON clients get a `message` and an `errors` object that lists each field's messages:
+When a request's input isn't valid, return `InvalidInput` with a message for each field that's wrong. It's handled as a failed [validation](validation.md#errors-and-old-input) is: a browser form with a session redirects back with the errors and its old input, and other requests get a `422 Unprocessable Content`. JSON clients get a `message` and an `errors` object that lists each field's messages:
 
 ```rust
 use laravel::validation::InvalidInput;

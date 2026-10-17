@@ -137,6 +137,8 @@ pub(crate) struct RequestState {
     /// The request's Inertia, once Inertia's middleware has started it.
     #[cfg(feature = "inertia")]
     inertia: Mutex<Option<crate::inertia::Inertia>>,
+    /// The input a browser form sent, once its body is read, for invalid input to flash back.
+    input: Mutex<Option<Arc<serde_json::Map<String, serde_json::Value>>>>,
     /// Where a test request keeps the errors it reports.
     reports: Option<RecordReports>,
 }
@@ -149,6 +151,7 @@ impl RequestState {
             session: Mutex::default(),
             #[cfg(feature = "inertia")]
             inertia: Mutex::default(),
+            input: Mutex::default(),
             reports: None,
         }
     }
@@ -418,6 +421,24 @@ impl Context {
     pub(crate) fn set_session(&self, session: Session) {
         if let Some(request) = &self.state.request {
             *request.session.lock().unwrap_or_else(PoisonError::into_inner) = Some(session);
+        }
+    }
+
+    /// The input the request's browser form sent, once its body is read.
+    pub(crate) fn form_input(&self) -> Option<Arc<serde_json::Map<String, serde_json::Value>>> {
+        self.state
+            .request
+            .as_ref()?
+            .input
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Remember the input the request's browser form sent, to flash back when it's invalid.
+    pub(crate) fn set_form_input(&self, input: serde_json::Map<String, serde_json::Value>) {
+        if let Some(request) = &self.state.request {
+            *request.input.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(input));
         }
     }
 

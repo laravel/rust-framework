@@ -226,6 +226,14 @@ impl Request {
         }
 
         self.input.extend(body);
+
+        // The handler consumes the request, so keep a browser form's input for invalid input to flash back...
+        if !self.expects_json()
+            && self.session().is_ok()
+            && let Some(context) = crate::context::Context::current()
+        {
+            context.set_form_input(self.input.clone());
+        }
     }
 
     /// Transform existing input and any body input read later, without
@@ -973,7 +981,6 @@ impl Request {
             if errors.is_empty() {
                 decoded.map_err(ValidationError::Invalid)
             } else {
-                errors.input = Some(Box::new(crate::validation::old_input(input)));
                 Err(ValidationError::Invalid(errors))
             }
         }

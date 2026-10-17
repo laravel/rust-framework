@@ -254,7 +254,7 @@ pub async fn store(request: Request) -> laravel::Result<Redirect> {
 
 `parse` reads form text as whatever type the field asks for, so `age=42` becomes a `u32`, and a checked checkbox's `on` becomes `true`. Nested fields such as `address[city]` or `items[0][sku]` deserialize into nested structs and lists.
 
-If the input doesn't fit, `parse` fails with [`InvalidInput`](errors.md#invalid-input), a `422` error that names every wrong field. Its messages read like "The email field is required." A `null` field counts as missing unless its type is an `Option`. Remember that `ConvertEmptyStringsToNull` turns empty fields into `null`. In input of more than about a thousand values, the error names only the first missing fields, so a large request can't make decoding slow.
+If the input doesn't fit, `parse` fails with [`InvalidInput`](errors.md#invalid-input), which names every wrong field and, like a failed validation, redirects a browser form back or gives other requests a `422`. Its messages read like "The email field is required." A `null` field counts as missing unless its type is an `Option`. Remember that `ConvertEmptyStringsToNull` turns empty fields into `null`. In input of more than about a thousand values, the error names only the first missing fields, so a large request can't make decoding slow.
 
 <a name="the-raw-body-and-json"></a>
 ### The raw body and JSON

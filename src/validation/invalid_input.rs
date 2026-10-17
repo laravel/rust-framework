@@ -4,7 +4,6 @@ use std::fmt;
 
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
 
 /// Input validation failures, with messages by field, such as `user.email`.
 /// For HTTP requests, the JSON response has a `422 Unprocessable Content`
@@ -15,9 +14,10 @@ use serde_json::{Map, Value};
 /// ```
 ///
 /// [`Request::parse`](crate::Request::parse) fails with one, naming every
-/// field that didn't fit. [`Request::validate`](crate::Request::validate)
-/// also evaluates declared rules and redirects browser forms with a session
-/// back with errors and old input. Only the field messages are serialized.
+/// field that didn't fit, and [`Request::validate`](crate::Request::validate)
+/// also evaluates declared rules. However it's created, it redirects a browser
+/// form with a session back with errors and old input. Only the field messages
+/// are serialized.
 ///
 /// ```
 /// use laravel::validation::InvalidInput;
@@ -29,9 +29,6 @@ use serde_json::{Map, Value};
 #[serde(transparent)]
 pub struct InvalidInput {
     errors: IndexMap<String, Vec<String>>,
-    // Capture input before the exception boundary loses access to the body consumed by the extractor...
-    #[serde(skip)]
-    pub(crate) input: Option<Box<Map<String, Value>>>,
 }
 
 impl InvalidInput {
