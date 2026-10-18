@@ -40,11 +40,22 @@ pub(super) fn date(value: &Value, format: Option<&str>, kwargs: Kwargs) -> Resul
 /// "3 minutes ago" or "in 2 hours", from `laravel::now()`, which tests may
 /// move.
 pub(super) fn for_humans(value: &Value) -> Result<Value, Error> {
+    if let Some(date) = value.as_str().and_then(date_only) {
+        return Ok(Value::from(date.for_humans()));
+    }
+
     let Some(then) = read(value, "for_humans", &TimeZone::UTC)? else {
         return Ok(Value::from(()));
     };
 
     Ok(Value::from(then.for_humans()))
+}
+
+/// A date without a time, such as `2026-10-05`, which reads as "today"
+/// rather than as hours since midnight.
+fn date_only(text: &str) -> Option<Date> {
+    // Jiff also reads a date from the start of a date-time, so only the date's own form counts...
+    text.parse::<Date>().ok().filter(|date| date.to_string() == text)
 }
 
 /// The value as a date: an RFC 3339 timestamp, as `jiff`, `chrono` and

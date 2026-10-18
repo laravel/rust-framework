@@ -331,7 +331,7 @@ A `filter` block applies a filter to a whole block of markup:
 | `date(format)` | A date in [strftime's format](https://docs.rs/jiff/latest/jiff/fmt/strtime/), in UTC: `created_at\|date` is `October 5, 2026`, and `created_at\|date("%b %-d, %H:%M")` is `Oct 5, 14:30`. Pass `tz="America/Chicago"` to convert it for local display. Added by Laravel Omega. |
 | `for_humans` | How long ago, or until: `created_at\|for_humans` is `3 minutes ago`, or `in 2 hours`, measured from [`laravel::now()`](time.md#the-current-time), so tests can move it. Added by Laravel Omega. |
 
-Both filters accept dates in the forms that date libraries serialize them to: a timestamp such as `2026-10-05T14:30:00Z`, a date and time without a zone, a date such as `2026-10-05`, or a Unix timestamp. They read values without an offset as UTC, or in the timezone given to `date(tz=...)`. A missing date displays nothing.
+Both filters accept dates in the forms that date libraries serialize them to: a timestamp such as `2026-10-05T14:30:00Z`, a date and time without a zone, a date such as `2026-10-05`, or a Unix timestamp. They read values without an offset as UTC, or in the timezone given to `date(tz=...)`. `for_humans` describes a date without a time in days, so `2026-10-05` is `today` rather than hours since midnight. A missing date displays nothing.
 
 | Maps | |
 | --- | --- |

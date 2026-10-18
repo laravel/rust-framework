@@ -1684,6 +1684,21 @@ async fn for_humans_is_relative_to_the_applications_time() {
             .unwrap(),
         "2 days ago"
     );
+
+    // Dates without a time say what `civil::Date::for_humans` says, not hours since midnight...
+    app.travel_to("2026-10-05T18:00:00Z".parse::<laravel::time::Timestamp>().unwrap());
+    for (date, expected) in [
+        ("2026-10-05", "today"),
+        ("2026-10-04", "1 day ago"),
+        ("2026-10-20", "in 2 weeks"),
+        ("2026-10-05T12:00:00", "6 hours ago"),
+    ] {
+        assert_eq!(
+            render_date(&app, "for_humans", serde_json::json!(date)).await.unwrap(),
+            expected,
+            "{date}"
+        );
+    }
 }
 
 #[tokio::test]
