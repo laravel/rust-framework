@@ -6,7 +6,7 @@ use laravel::http::Json;
 use laravel::http::StatusCode;
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
-use laravel::validation::{InvalidInput, Rule, Rules, Valid, Validate, ValidationError};
+use laravel::validation::{InvalidInput, Rule, Rules, Valid, Validate, ValidationError, invalid};
 use laravel::{Application, Redirect, Request};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -38,6 +38,15 @@ async fn manual(request: Request) -> laravel::Result<Redirect> {
     Ok(Redirect::to("/done"))
 }
 
+async fn login() -> laravel::Result<Redirect> {
+    invalid!(
+        email => "These credentials do not match our records.",
+        password => ["The password is too common.", "The password appeared in a data breach."],
+        email => "Too many attempts.",
+        "remember.device" => "Unknown device.",
+    );
+}
+
 fn app() -> Application {
     Application::configure()
         .with_env(Env::default())
@@ -50,6 +59,7 @@ fn app() -> Application {
                 route.post("/users", store);
                 route.get("/users", store);
                 route.post("/manual", manual);
+                route.post("/login", login);
                 route.post(
                     "/addresses",
                     |Valid(address): Valid<Address>| async move { Json(address) },
@@ -64,14 +74,7 @@ fn app() -> Application {
                         "old": request.old("name"),
                     }))
                 });
-                route.post("/login", |request: Request| async move {
-                    let _email = request.string("email");
-                    Err::<(), laravel::Error>(
-                        InvalidInput::new()
-                            .with("email", "These credentials do not match our records.")
-                            .into(),
-                    )
-                });
+                route.post("/login", login);
                 route.post("/custom", || async {
                     Redirect::back().with_errors(InvalidInput::new().with("name", "Already used."))
                 });
@@ -194,6 +197,18 @@ async fn invalid_input_from_a_handler_redirects_like_validation_does() {
         .assert_session_has_errors(&["email"])
         .assert_session_has("_old_input.email", "taylor@laravel.com")
         .assert_session_missing("_old_input.password");
+    app.post("/api/login")
+        .json(json!({ "email": "taylor@laravel.com", "password": "secret" }))
+        .await
+        .assert_status(422)
+        .assert_json(json!({
+            "message": "These credentials do not match our records. (and 4 more errors)",
+            "errors": {
+                "email": ["These credentials do not match our records.", "Too many attempts."],
+                "password": ["The password is too common.", "The password appeared in a data breach."],
+                "remember.device": ["Unknown device."],
+            },
+        }));
     app.post("/api/manual")
         .json(json!({ "name": "longer" }))
         .await

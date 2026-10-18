@@ -20,7 +20,7 @@ use crate::console::{Answer, ChoiceAnswer, Console, ExpectedKind, ExpectedPrompt
 /// #[laravel::console::command]
 /// impl Greet {
 ///     async fn handle(self, console: &mut Console) -> laravel::Result<()> {
-///         console.line(format!("Hello, {}!", self.name))?;
+///         console.line(format!("Hello, {}!", self.name));
 ///         Ok(())
 ///     }
 /// }

@@ -595,7 +595,7 @@ impl Clear {
         let store = cache.store(self.store.as_deref().unwrap_or(cache.default_store_name()))?;
         store.flush().await?;
 
-        console.info(format!("The `{}` cache store was cleared.", store.name()))?;
+        console.info(format!("The `{}` cache store was cleared.", store.name()));
         Ok(())
     }
 }
@@ -617,7 +617,7 @@ impl Prune {
         console.info(format!(
             "Expired entries were pruned from the `{}` cache store.",
             store.name()
-        ))?;
+        ));
         Ok(())
     }
 }

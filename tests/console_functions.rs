@@ -57,7 +57,7 @@ async fn send_emails(
         "{} from {} force={force} cc={cc:?} subject={subject:?} format={format:?}",
         mailer.describe(user, &queue),
         config.from,
-    ))?;
+    ));
 
     Ok(())
 }
@@ -78,7 +78,7 @@ async fn work(console: &mut Console) -> laravel::Result<()> {
     while !stopping.load(Ordering::Relaxed) {
         tokio::task::yield_now().await;
     }
-    console.info("Stopped cleanly.")?;
+    console.info("Stopped cleanly.");
 
     Ok(())
 }
@@ -110,7 +110,7 @@ async fn list_queues(
         format!("{{\"source\":\"{source}\"}}")
     } else {
         source.to_owned()
-    })?;
+    });
 
     Ok(())
 }
@@ -236,7 +236,7 @@ async fn function_commands_stay_callable() {
 /// Display an inspiring quote.
 #[command("inspire:test")]
 async fn inspire(console: &mut Console, inspiring: Inject<laravel::foundation::Inspiring>) -> laravel::Result<()> {
-    console.line(inspiring.quote())?;
+    console.line(inspiring.quote());
 
     Ok(())
 }

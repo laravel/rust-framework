@@ -641,12 +641,7 @@ impl Request {
     /// [`StartSession`](crate::session::StartSession), so global middleware,
     /// which run first, don't see it either.
     pub fn session(&self) -> Result<&Session> {
-        self.extension::<Session>().ok_or_else(|| {
-            crate::abort_with(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "There's no session: only routes in the `web` group have one, started by StartSession",
-            )
-        })
+        self.extension::<Session>().ok_or_else(crate::session::missing)
     }
 
     /// The application's configuration, to keep beyond the request.

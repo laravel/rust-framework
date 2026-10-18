@@ -1,17 +1,17 @@
 //! Request sessions and flash data.
 //!
 //! The `web` middleware group starts a session for every request with
-//! [`StartSession`]. Reach it through the request:
+//! [`StartSession`]. Take it as a handler argument:
 //!
 //! ```no_run
-//! use laravel::{Redirect, Request};
+//! use laravel::Redirect;
+//! use laravel::session::Session;
 //!
-//! async fn store(request: Request) -> laravel::Result<Redirect> {
-//!     let session = request.session()?;
+//! async fn store(session: Session) -> Redirect {
 //!     session.put("theme", "dark");
 //!     session.flash("status", "Saved!");
 //!
-//!     Ok(Redirect::back())
+//!     Redirect::back()
 //! }
 //! ```
 //!
@@ -28,7 +28,9 @@ mod store;
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use axum::extract::FromRequestParts;
 use cookie::{Cookie, CookieBuilder};
+use http::request::Parts;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -65,9 +67,29 @@ const ID_LENGTH: usize = 40;
 /// The current request's session. Clones share it.
 ///
 /// Changes are kept in memory and saved when the response is sent.
+///
+/// As a handler or middleware argument, it's the request's session. On a
+/// route without one, outside the `web` group, the request fails with a
+/// server error.
 #[derive(Clone)]
 pub struct Session {
     store: Arc<Mutex<Store>>,
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for Session {
+    type Rejection = Error;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self> {
+        parts.extensions.get::<Self>().cloned().ok_or_else(missing)
+    }
+}
+
+/// The error for a request without a session.
+pub(crate) fn missing() -> Error {
+    crate::abort_with(
+        http::StatusCode::INTERNAL_SERVER_ERROR,
+        "There's no session: only routes in the `web` group have one, started by StartSession",
+    )
 }
 
 #[derive(Debug)]

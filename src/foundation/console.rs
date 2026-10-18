@@ -104,10 +104,11 @@ impl Application {
                     match arguments {
                         Ok(mut arguments) => {
                             default_to_serve(&mut arguments);
-                            self.shared.commands.run(self, program, arguments, console).await
+                            let code = self.shared.commands.run(self, program, arguments, console).await?;
+                            console.take_failure().map_or(Ok(code), |error| Err(error.into()))
                         }
                         Err(error) => {
-                            console.error(error)?;
+                            console.error(error);
                             Ok(2)
                         }
                     }
@@ -138,7 +139,7 @@ impl Application {
         }
 
         self.shared.exceptions.report(error);
-        let _ = console.error(error.to_string());
+        console.error(error.to_string());
         1
     }
 
@@ -191,7 +192,7 @@ impl Application {
         console.info(format!(
             "\n  {} is running at http://{address}\n\n  Press Ctrl+C to stop the server\n",
             self.config().app.name
-        ))?;
+        ));
 
         let (stopping, stopped) = tokio::sync::oneshot::channel();
         let server = axum::serve(
@@ -530,6 +531,36 @@ mod tests {
 
         assert_eq!(app.command_failed(&crate::Error::from(closed), &mut console), 141);
         assert_eq!(console.into_output(), (String::new(), String::new()));
+    }
+
+    #[tokio::test]
+    async fn commands_end_quietly_once_nothing_reads_their_output() {
+        let app = Application::configure()
+            .with_env(crate::config::Env::default())
+            .create();
+
+        let code = app
+            .run_command(
+                "app".into(),
+                Ok(vec!["route:list".into()]),
+                &mut Console::with_closed_stdout(),
+            )
+            .await;
+
+        assert_eq!(code, 141);
+    }
+
+    #[test]
+    fn failures_after_stdout_closes_still_print_their_message() {
+        let app = Application::configure()
+            .with_env(crate::config::Env::default())
+            .create();
+        let mut console = Console::with_closed_stdout();
+        console.line("a row nobody reads");
+
+        let failure = crate::Error::from(std::io::Error::other("The import failed."));
+        assert_eq!(app.command_failed(&failure, &mut console), 1);
+        assert_eq!(console.into_output().1, "The import failed.\n");
     }
 
     #[test]

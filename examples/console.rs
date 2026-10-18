@@ -27,11 +27,11 @@ struct Greet {
 #[laravel::console::command]
 impl Greet {
     async fn handle(self, console: &mut Console, greetings: Inject<Greetings>) -> laravel::Result<()> {
-        console.verbose("Resolving the greeting...")?;
-        console.very_verbose("Applying the requested greeting style...")?;
-        console.debug(format!("Uppercase: {}", self.upper))?;
+        console.verbose("Resolving the greeting...");
+        console.very_verbose("Applying the requested greeting style...");
+        console.debug(format!("Uppercase: {}", self.upper));
         let message = greetings.greet(&self.name);
-        console.info(if self.upper { message.to_uppercase() } else { message })?;
+        console.info(if self.upper { message.to_uppercase() } else { message });
         Ok(())
     }
 }
@@ -55,7 +55,7 @@ impl InteractiveGreet {
                 message.to_uppercase()
             } else {
                 message
-            })?;
+            });
         }
         Ok(())
     }
@@ -106,8 +106,8 @@ impl ConsoleShowcase {
             )
             .default([Feature::Mail])
             .await?;
-        console.note("Configuration", format!("{description}\n{environment:?}: {features:?}"))?;
-        console.step("Preparing application...")?;
+        console.note("Configuration", format!("{description}\n{environment:?}: {features:?}"));
+        console.step("Preparing application...");
         let group = console.progress_group("Preparation")?;
         let mut assets = group.spinner("Building assets...")?;
         assets.with_hint("Compiling browser assets");
@@ -131,14 +131,14 @@ impl ConsoleShowcase {
                 Ok(feature)
             })
             .await?;
-        console.success(format!("Prepared {} features.", prepared.len()))?;
+        console.success(format!("Prepared {} features.", prepared.len()));
         let version = console
             .spin("Checking installation...", || async {
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
                 Ok("1.0")
             })
             .await?;
-        console.success(format!("Application {version} is ready."))?;
+        console.success(format!("Application {version} is ready."));
         Ok(())
     }
 }

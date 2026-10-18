@@ -656,7 +656,7 @@ async fn shared_trait_instances_are_injected_into_commands_listeners_and_schedul
     #[laravel::console::command]
     impl NextSequence {
         async fn handle(self, store: Inject<dyn SequenceStore>, console: &mut Console) -> laravel::Result<()> {
-            console.line(store.next().to_string())?;
+            console.line(store.next().to_string());
             Ok(())
         }
     }

@@ -12,7 +12,7 @@
 //!
 //! impl inertia::Middleware for HandleInertiaRequests {
 //!     async fn share(&self, _request: &Request) -> laravel::Result<Props> {
-//!         Ok(props! { "name" => laravel::config().app.name.clone() })
+//!         Ok(props! { name => laravel::config().app.name.clone() })
 //!     }
 //! }
 //!
@@ -29,7 +29,7 @@
 //! use laravel::inertia::{self, Response, props};
 //!
 //! pub async fn show() -> laravel::Result<Response> {
-//!     inertia::render("Users/Show", props! { "name" => "Taylor" })
+//!     inertia::render("Users/Show", props! { name => "Taylor" })
 //! }
 //! ```
 //!
@@ -132,8 +132,8 @@ pub trait Middleware: Send + Sync + 'static {
     ///         let session = request.session()?.clone();
     ///
     ///         Ok(props! {
-    ///             "status" => session.get::<String>("status"),
-    ///             "cartCount" => inertia::lazy(move || async move {
+    ///             status => session.get::<String>("status"),
+    ///             cartCount => inertia::lazy(move || async move {
     ///                 session.get::<Vec<String>>("cart").unwrap_or_default().len()
     ///             }),
     ///         })
@@ -197,7 +197,7 @@ pub const fn middleware<M: Middleware>(middleware: M) -> Adapter<M> {
 /// use laravel::inertia::{self, Response, props};
 ///
 /// pub async fn show() -> laravel::Result<Response> {
-///     inertia::render("Users/Show", props! { "name" => "Taylor" })
+///     inertia::render("Users/Show", props! { name => "Taylor" })
 /// }
 /// ```
 ///
@@ -481,7 +481,7 @@ impl fmt::Debug for RootPage<'_> {
 /// Errors rendered as the page component, through the request's Inertia.
 fn error_pages(inertia: Inertia, component: String) -> ErrorPages {
     ErrorPages(Arc::new(move |status, message| {
-        let props = props! { "status" => status.as_u16(), "message" => message };
+        let props = props! { status => status.as_u16(), message };
 
         (status, inertia.render(component.as_str(), props)).into_response()
     }))

@@ -77,7 +77,7 @@ public function show(int $id)
 pub async fn show(users: Inject<Users>, Params(id): Params<u64>) -> laravel::Result<Response> {
     let user = users.find(id).await?.or_abort(404)?;   // returns early, and Laravel renders a 404
 
-    inertia::render("Users/Show", props! { "user" => user })
+    inertia::render("Users/Show", props! { user })
 }
 ```
 
@@ -375,6 +375,7 @@ To learn more about HTTP tests, see [Testing](testing.md).
 | An exception's status | [`#[derive(Status)]`](errors.md#errors-with-their-own-status) with `#[status(402)]` on the error type, or `exceptions.status::<E>(402)` for another crate's type |
 | An exception's `render()` | `exceptions.render(..)` |
 | `ValidationException` | `validation::InvalidInput`, with Laravel Classic's JSON shape |
+| `throw ValidationException::withMessages([...])` | `invalid!(field => "message")` |
 | `Log::info('...', [...])` | `tracing::info!(field = .., "...")` |
 | `Log::withContext([...])` | `laravel::context::add(..)`. Every line already has the request's ID, method, path, and route |
 | `Context::add('tenant', $tenant)`, `get`, `addHidden` | `laravel::context::add("tenant", tenant)`, `get::<T>(..)`, `add_hidden` |
@@ -392,7 +393,7 @@ To learn more about HTTP tests, see [Testing](testing.md).
 | `->withExceptions(...)` | `.with_exceptions(..)` |
 | `$exceptions->render(fn (CardDeclined $e, Request $request) => ...)` | `exceptions.render(\|error: &CardDeclined, request, status\| ..)` |
 | `$exceptions->shouldRenderJsonWhen(fn ($request) => $request->is('api/*'))` | Nothing, since `api` routes always expect JSON |
-| `$request->session()->flash(...)`, `session()->flash(...)` | `request.session()?.flash(..)` |
+| `$request->session()->flash(...)`, `session()->flash(...)` | `session.flash(..)`, with a `Session` handler argument |
 | `SessionHandlerInterface` | `laravel::session::SessionStore` |
 | `$request->cookie(...)`, `$response->withCookie(...)`, `$response->withoutCookie(...)` | `request.cookie(..)`, `response.with_cookie(..)`, `response.without_cookie(..)` |
 | `cookie('remember', '1', 60 * 24 * 30)`, `Cookie::forever(...)` | `Cookie::new("remember", "1").max_age(30.days())`, `.forever()` |

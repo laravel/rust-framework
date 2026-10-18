@@ -84,6 +84,64 @@ impl fmt::Display for InvalidInput {
 
 impl std::error::Error for InvalidInput {}
 
+/// Fail with an [`InvalidInput`] built from `field => message` pairs, by
+/// returning it from the current function, as `return Err(..)` would.
+///
+/// A field is a name, or a quoted path such as `"items.0.quantity"`. A list
+/// of messages, or the same field more than once, gives a field several
+/// messages, in order.
+///
+/// ```
+/// use laravel::validation::invalid;
+///
+/// fn check(taken: bool) -> laravel::Result<()> {
+///     if taken {
+///         invalid!(
+///             email => "This email address is already taken.",
+///             password => ["The password is too common.", "The password appeared in a data breach."],
+///             "items.0.quantity" => "Only 3 are left in stock.",
+///         );
+///     }
+///
+///     Ok(())
+/// }
+///
+/// let error = check(true).unwrap_err();
+/// let errors = error.downcast_ref::<laravel::validation::InvalidInput>().unwrap().errors();
+///
+/// assert_eq!(errors["password"].len(), 2);
+/// assert_eq!(errors["items.0.quantity"], ["Only 3 are left in stock."]);
+/// ```
+///
+/// To decide after collecting errors, build an [`InvalidInput`] with
+/// [`add`](InvalidInput::add) and return it when it isn't empty.
+#[macro_export]
+#[doc(hidden)]
+macro_rules! __invalid {
+    (@add $errors:ident;) => {};
+    (@add $errors:ident; $field:ident => [$($message:expr),+ $(,)?] $(, $($rest:tt)*)?) => {
+        $( $errors.add($crate::view::__private::name(::std::stringify!($field)), $message); )+
+        $crate::__invalid!(@add $errors; $($($rest)*)?);
+    };
+    (@add $errors:ident; $field:literal => [$($message:expr),+ $(,)?] $(, $($rest:tt)*)?) => {
+        $( $errors.add($field, $message); )+
+        $crate::__invalid!(@add $errors; $($($rest)*)?);
+    };
+    (@add $errors:ident; $field:ident => $message:expr $(, $($rest:tt)*)?) => {
+        $errors.add($crate::view::__private::name(::std::stringify!($field)), $message);
+        $crate::__invalid!(@add $errors; $($($rest)*)?);
+    };
+    (@add $errors:ident; $field:literal => $message:expr $(, $($rest:tt)*)?) => {
+        $errors.add($field, $message);
+        $crate::__invalid!(@add $errors; $($($rest)*)?);
+    };
+    ($($fields:tt)+) => {{
+        let mut errors = $crate::validation::InvalidInput::new();
+        $crate::__invalid!(@add errors; $($fields)+);
+        return ::core::result::Result::Err(::core::convert::Into::into(errors));
+    }};
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

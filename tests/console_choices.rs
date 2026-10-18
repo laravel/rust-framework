@@ -92,8 +92,8 @@ impl Setup {
             .choice("Record?", [Choice::new(10u64, "Taylor"), Choice::new(20u64, "Jess")])
             .default(20u64)
             .await?;
-        console.line(format!("{name}: {environment:?}, {features:?}, {id}"))?;
-        console.success("Configured.")?;
+        console.line(format!("{name}: {environment:?}, {features:?}, {id}"));
+        console.success("Configured.");
         Ok(())
     }
 }
@@ -150,7 +150,7 @@ impl Values {
                 if record.id == 10 { Ok(()) } else { Err("Wrong record") }
             })
             .await?;
-        console.line(format!("{}:{}", chosen.id, chosen.revision.get()))?;
+        console.line(format!("{}:{}", chosen.id, chosen.revision.get()));
         Ok(())
     }
 }
@@ -410,7 +410,7 @@ impl CaughtSelection {
                 })
                 .await;
         }
-        console.line("Continued.")?;
+        console.line("Continued.");
         Ok(())
     }
 }

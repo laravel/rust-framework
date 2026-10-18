@@ -42,7 +42,7 @@ impl Run {
             .filter_map(|(index, task)| task.is_due(now, app.config()).then_some(index))
             .collect();
         if due.is_empty() {
-            console.info("No scheduled tasks are ready to run.")?;
+            console.info("No scheduled tasks are ready to run.");
         }
 
         let (output, mut messages) = mpsc::channel(32);
@@ -162,10 +162,12 @@ enum Progress {
 
 fn write_progress(message: Progress, console: &mut Console) -> Result<()> {
     match message {
-        Progress::Info(message) => console.info(message)?,
-        Progress::Error(message) => console.error(message)?,
+        Progress::Info(message) => console.info(message),
+        Progress::Error(message) => console.error(message),
     }
-    Ok(())
+
+    // Stop starting tasks once nothing reads the output...
+    Ok(console.ensure_written()?)
 }
 
 /// What every attempt in one `schedule:run` invocation shares.
@@ -311,9 +313,9 @@ impl List {
             let tasks = tasks
                 .map(|(task, has_mutex)| JsonListing::new(task, now, has_mutex))
                 .collect::<Result<Vec<_>>>()?;
-            console.line(serde_json::to_string(&tasks)?)?;
+            console.line(serde_json::to_string(&tasks)?);
         } else if schedule.tasks.is_empty() {
-            console.info("Your application has no scheduled tasks.")?;
+            console.info("Your application has no scheduled tasks.");
         } else {
             let headers = [
                 "Task",
@@ -339,7 +341,7 @@ impl List {
                             .map_or_else(|| "No occurrence within four years".to_owned(), |next| due_date(&next)),
                     ]
                 }),
-            )?;
+            );
         }
         Ok(())
     }
@@ -426,12 +428,12 @@ impl ClearCache {
                 && lock.is_locked().await?
             {
                 lock.force_release().await?;
-                console.info(format!("Cleared overlap lock for [{}]", task.description))?;
+                console.info(format!("Cleared overlap lock for [{}]", task.description));
                 cleared = true;
             }
         }
         if !cleared {
-            console.info("No scheduled overlap locks were found.")?;
+            console.info("No scheduled overlap locks were found.");
         }
         Ok(())
     }
@@ -446,11 +448,11 @@ struct Work;
 impl Work {
     async fn handle(self, app: &Application, console: &mut Console) -> Result<u8> {
         if console.is_captured() {
-            console.error("The schedule:work command requires the application's binary. Use schedule:run to test scheduled tasks in-process.")?;
+            console.error("The schedule:work command requires the application's binary. Use schedule:run to test scheduled tasks in-process.");
             return Ok(1);
         }
         let mut stop = trap_stop(&self)?;
-        console.info("Running the scheduler every minute. Press Ctrl+C to stop.")?;
+        console.info("Running the scheduler every minute. Press Ctrl+C to stop.");
         let mut runs = FuturesUnordered::new();
         let timer = tokio::time::sleep(until_next_minute());
         tokio::pin!(timer);
@@ -464,7 +466,7 @@ impl Work {
                 Ok(()) = stop.changed() => break,
                 result = runs.next(), if !runs.is_empty() => {
                     if let Some(Err(error)) = result {
-                        console.error(format!("Failed to wait for scheduler process: {error}"))?;
+                        console.error(format!("Failed to wait for scheduler process: {error}"));
                     }
                 }
                 () = &mut timer => {

@@ -86,19 +86,30 @@ Laravel Omega treats a session that has been idle longer than `SESSION_LIFETIME`
 <a name="interacting-with-the-session"></a>
 ## Interacting with the session
 
-You reach the session through the request, in handlers and middleware alike:
+Take the session as a handler argument. `Session` is in `laravel::prelude`:
 
 ```rust
-use laravel::Request;
+use laravel::session::Session;
 
-pub async fn show(request: Request) -> laravel::Result<String> {
-    let name: Option<String> = request.session()?.get("name");
+pub async fn show(session: Session) -> String {
+    let name: Option<String> = session.get("name");
 
-    Ok(format!("Hello, {}", name.as_deref().unwrap_or("stranger")))
+    format!("Hello, {}", name.as_deref().unwrap_or("stranger"))
 }
 ```
 
-`session()` returns a `Result` because `StartSession` may not have run, for example on an `api` route or in global middleware that runs before the `web` group. In that case, `?` turns the error into a server error that explains what's missing. To check whether there's a session, use `request.session().is_ok()`.
+The session works beside other arguments, including `Valid<T>`, which reads the body:
+
+```rust
+pub async fn store(session: Session, Valid(login): Valid<Login>) -> laravel::Result<Redirect> {
+    session.regenerate()?;
+    session.put("email", login.email);
+
+    Ok(Redirect::route(dashboard, ()))
+}
+```
+
+On a route without a session, such as an `api` route, the request fails with a server error that explains what's missing. Route middleware may take the session as an argument too. Global middleware can't, because they run before the `web` group starts the session. Where there may be no session, call `request.session()`, which returns a `Result`. To check for a session, use `request.session().is_ok()`.
 
 > [!NOTE]
 > Laravel Omega saves the session after your handler returns and before it sends the response body. If you return a streamed response, make your session changes first, because Laravel Omega doesn't save changes made while the response streams.

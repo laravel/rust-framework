@@ -41,18 +41,18 @@ impl Inspect {
             let answer = console.ask("Name?").default("Default").await?;
             assert!(matches!(answer.as_str(), "Taylor" | "Default"));
         }
-        console.line("result")?;
-        console.new_line()?;
-        console.info("info")?;
-        console.table(["Column"], [["Cell"]])?;
-        console.warn("warning")?;
-        console.error("visible error")?;
-        console.success("success")?;
-        console.step("step")?;
-        console.note("Note", "Details")?;
-        console.verbose("verbose detail")?;
-        console.very_verbose("very verbose detail")?;
-        console.debug("debug detail")?;
+        console.line("result");
+        console.new_line();
+        console.info("info");
+        console.table(["Column"], [["Cell"]]);
+        console.warn("warning");
+        console.error("visible error");
+        console.success("success");
+        console.step("step");
+        console.note("Note", "Details");
+        console.verbose("verbose detail");
+        console.very_verbose("very verbose detail");
+        console.debug("debug detail");
 
         let mut progress = console.progress(1, "manual start")?;
         progress.advance(1);

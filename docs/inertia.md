@@ -39,7 +39,7 @@ pub struct HandleInertiaRequests;
 impl inertia::Middleware for HandleInertiaRequests {
     async fn share(&self, _request: &Request) -> laravel::Result<Props> {
         Ok(props! {
-            "name" => laravel::config().app.name.clone(),
+            name => laravel::config().app.name.clone(),
         })
     }
 
@@ -73,8 +73,8 @@ async fn share(&self, request: &Request) -> laravel::Result<Props> {
     let session = request.session()?.clone();
 
     Ok(props! {
-        "status" => session.get::<String>("status"),
-        "cartCount" => inertia::lazy(move || async move {
+        status => session.get::<String>("status"),
+        cartCount => inertia::lazy(move || async move {
             session.get::<Vec<String>>("cart").unwrap_or_default().len()
         }),
     })
@@ -94,7 +94,7 @@ use laravel::inertia::{self, Response, props};
 pub async fn show(users: Inject<Users>, Params(id): Params<u64>) -> laravel::Result<Response> {
     let user = users.find(id).await?.or_abort(404)?;
 
-    inertia::render("Users/Show", props! { "user" => user })
+    inertia::render("Users/Show", props! { user })
 }
 ```
 
@@ -107,7 +107,15 @@ A page with no props of its own, besides the shared ones, doesn't need a handler
 <a name="props"></a>
 ### Props
 
-You may build props with the `props!` macro, whose keys may use "dot" notation for nested props, or with any `Serialize` struct:
+Build props with the `props!` macro, which works like `data!` for views. It takes variables by name and `name => value` pairs. Quote a key that isn't a Rust identifier, such as a "dot" notation path for nested props:
+
+```rust
+inertia::render("Users/Show", props! { user, can_edit => true, "auth.permissions" => ["edit"] })
+```
+
+A key is the name as you write it, so `can_edit` stays `can_edit`. When a page expects camelCase, write `canEdit => can_edit`.
+
+You may also use any `Serialize` struct:
 
 ```rust
 #[derive(Serialize)]
@@ -138,9 +146,9 @@ Inertia's prop types control when a prop's data loads and how the client combine
 
 ```rust
 inertia::render("Dashboard", props! {
-    "user" => user,
-    "stats" => inertia::defer(|| async { load_stats().await }),
-    "plans" => inertia::once(|| async { load_plans().await }),
+    user,
+    stats => inertia::defer(|| async { load_stats().await }),
+    plans => inertia::once(|| async { load_plans().await }),
 })
 ```
 
@@ -162,13 +170,12 @@ For a prop that may fail, use `inertia::try_lazy`, whose callback returns a `lar
 
 Validate with [typed validation](validation.md), using `Valid<T>` or `request.validate::<T>().await?`. When validation fails, Laravel Omega redirects the user back, and the errors arrive in the page's `errors` prop. Inertia's form helpers read them from there and keep their own input state.
 
-For errors you discover in the handler itself, redirect back with them:
+For errors you discover in the handler itself, return them with `invalid!`, which redirects back the same way:
 
 ```rust
-use laravel::validation::InvalidInput;
+use laravel::validation::invalid;
 
-let errors = InvalidInput::new().with("name", "This name is already in use.");
-return Ok(Redirect::back().with_errors(errors));
+invalid!(name => "This name is already in use.");
 ```
 
 > [!NOTE]
@@ -226,7 +233,7 @@ Application::configure()
                 return Some((status, Json(json!({ "message": error.to_string(), "code": error.code }))).into_response());
             }
 
-            let page = request.inertia()?.render("Billing/CardDeclined", props! { "code" => error.code });
+            let page = request.inertia()?.render("Billing/CardDeclined", props! { code => error.code });
 
             Some((status, page).into_response())
         });

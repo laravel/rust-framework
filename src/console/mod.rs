@@ -17,7 +17,7 @@
 //! #[laravel::console::command]
 //! impl Greet {
 //!     async fn handle(self, console: &mut Console, _greetings: Inject<Greetings>) -> laravel::Result<()> {
-//!         console.info(format!("Hello, {}!", self.name))?;
+//!         console.info(format!("Hello, {}!", self.name));
 //!         Ok(())
 //!     }
 //! }
@@ -88,7 +88,7 @@ pub use clap;
 ///     console: &mut Console,
 /// ) -> laravel::Result<()> {
 ///     let greeting = format!("Hello, {name}!");
-///     console.line(if loud { greeting.to_uppercase() } else { greeting })?;
+///     console.line(if loud { greeting.to_uppercase() } else { greeting });
 ///
 ///     Ok(())
 /// }
@@ -476,7 +476,7 @@ impl Commands {
         let input = || std::iter::once(program.clone()).chain(arguments.iter().cloned());
         let mut matches = match root.try_get_matches_from_mut(input()) {
             Ok(matches) => matches,
-            Err(error) => return render_parse_error(&error, &definition, input(), console),
+            Err(error) => return Ok(render_parse_error(&error, &definition, input(), console)),
         };
 
         if matches.get_flag("quiet") && verbosity::verbose_count(&matches) > 0 {
@@ -486,7 +486,7 @@ impl Commands {
             )
             .format(&mut root);
 
-            console.error(error.to_string().trim_end())?;
+            console.error(error.to_string().trim_end());
 
             return Ok(2);
         }
@@ -517,13 +517,13 @@ fn render_parse_error(
     definition: &clap::Command,
     arguments: impl IntoIterator<Item = OsString>,
     console: &mut Console,
-) -> Result<u8> {
+) -> u8 {
     let code = error.exit_code() as u8;
 
     if error.use_stderr() {
-        console.error(error.to_string().trim_end())?;
+        console.error(error.to_string().trim_end());
 
-        return Ok(code);
+        return code;
     }
 
     // Reparse without display actions so help and version output honor verbosity flags...
@@ -534,9 +534,9 @@ fn render_parse_error(
         console.set_verbosity(Verbosity::from_matches(&matches));
     }
 
-    console.line(error.to_string().trim_end())?;
+    console.line(error.to_string().trim_end());
 
-    Ok(code)
+    code
 }
 
 fn validate_global_options(command: &clap::Command) -> Result<(), String> {
@@ -673,7 +673,7 @@ mod tests {
     /// Say which registration ran.
     #[command("discovered:probe")]
     async fn probe(console: &mut Console) -> Result<()> {
-        console.line("discovered")?;
+        console.line("discovered");
         Ok(())
     }
 
@@ -684,7 +684,7 @@ mod tests {
     #[command]
     impl Replacement {
         async fn handle(self, console: &mut Console) -> Result<()> {
-            console.line("application")?;
+            console.line("application");
             Ok(())
         }
     }

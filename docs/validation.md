@@ -919,13 +919,26 @@ Keys are literal strings, so `"a.b"` and `"*"` have no path or wildcard meaning.
 <a name="errors-and-old-input"></a>
 ## Errors and old input
 
-Laravel Omega stores errors in `InvalidInput`, a map of each field's messages. When a handler rejects input after its rules pass, build one yourself and return it. Like a failed validation, it redirects a browser form back with the errors and old input, and gives JSON clients a `422`:
+Laravel Omega stores errors in `InvalidInput`, a map of each field's messages. When a handler rejects input after its rules pass, return one with `invalid!`. Like a failed validation, it redirects a browser form back with the errors and old input, and gives JSON clients a `422`:
 
 ```rust
-use laravel::validation::InvalidInput;
+use laravel::validation::invalid;
 
-return Err(InvalidInput::new().with("name", "This name is already in use.").into());
+if teams.name_taken(&team.name).await? {
+    invalid!(name => "This name is already in use.");
+}
 ```
+
+`invalid!` returns from the handler, as `return Err(..)` does. It takes any number of fields. Quote a nested field's path, and give a field several messages with a list:
+
+```rust
+invalid!(
+    password => ["The password is too common.", "The password appeared in a data breach."],
+    "items.0.quantity" => "Only 3 are left in stock.",
+);
+```
+
+To collect errors before deciding, build an `InvalidInput` with `add` and return it when it isn't empty.
 
 To redirect somewhere else, flash them yourself: `Redirect::to("/teams").with_errors(errors).with_input(request.all())`.
 

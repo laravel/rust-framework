@@ -64,9 +64,9 @@ impl Describe {
             .searchable()
             .default(["b", "a"])
             .await?;
-        console.line(format!("{description}\n{environment}: {}", targets.join(",")))?;
-        console.step("Saving configuration...")?;
-        console.success("Configuration saved.")?;
+        console.line(format!("{description}\n{environment}: {}", targets.join(",")));
+        console.step("Saving configuration...");
+        console.success("Configuration saved.");
         Ok(())
     }
 }
@@ -156,7 +156,7 @@ impl Present {
                 drop(spin);
             } else {
                 let value = console.spin("Preparing...", work).await?;
-                console.line(format!("Value: {value}"))?;
+                console.line(format!("Value: {value}"));
             }
             assert_eq!(calls.load(Ordering::Relaxed), 1);
         }
@@ -364,7 +364,7 @@ impl ProcessItems {
                         value.to_string()
                     })
                     .collect::<Vec<_>>();
-                console.line(values.join(","))?;
+                console.line(values.join(","));
                 Ok(())
             }
             Err(error) => {

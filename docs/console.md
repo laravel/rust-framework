@@ -70,7 +70,7 @@ pub async fn send_emails(
     mailer: Inject<Mailer>,
 ) -> laravel::Result<()> {
     mailer.send_marketing(user, &queue).await?;
-    console.info("Sent.")?;
+    console.info("Sent.");
 
     Ok(())
 }
@@ -141,7 +141,7 @@ pub struct SendEmails {
 impl SendEmails {
     async fn handle(self, console: &mut Console, mailer: Inject<Mailer>) -> laravel::Result<()> {
         mailer.send_marketing(self.user, &self.queue).await?;
-        console.info("Sent.")?;
+        console.info("Sent.");
 
         Ok(())
     }
@@ -154,35 +154,44 @@ impl SendEmails {
 The console separates messages from results. Messages go to stderr, and on a terminal they carry [Cliclack](https://github.com/fadeevab/cliclack)'s markers:
 
 ```rust
-console.info("Importing users...")?;
-console.warn("Skipping a duplicate.")?;
-console.error("Could not read users.csv.")?;
-console.step("Installing dependencies...")?;
-console.success("Installed.")?;
+console.info("Importing users...");
+console.warn("Skipping a duplicate.");
+console.error("Could not read users.csv.");
+console.step("Installing dependencies...");
+console.success("Installed.");
 ```
 
 Results go to stdout through `line`, without styling, so they stay clean when piped. Use `new_line` for a blank line:
 
 ```rust
-console.line("Import complete.")?;
-console.new_line()?;
-console.line("Next steps...")?;
+console.line("Import complete.");
+console.new_line();
+console.line("Next steps...");
 ```
 
 `console.table` also writes to stdout. The header and each row are arrays of the same length, so the compiler checks the cell count, while the number of rows can vary at runtime. Tables wrap to the terminal's width:
 
 ```rust
-console.table(["Name", "Queue"], [["Taylor", "high"], ["Jess", "default"]])?;
+console.table(["Name", "Queue"], [["Taylor", "high"], ["Jess", "default"]]);
 ```
 
-Each output method returns an I/O result, so use `?`. The console drops styling when output is redirected or captured in tests, or when `NO_COLOR=1` is set. `line` preserves any escape sequences you pass, so for custom colors you can add `console = "0.16"` to your dependencies and style the text yourself:
+The console drops styling when output is redirected or captured in tests, or when `NO_COLOR=1` is set. `line` preserves any escape sequences you pass, so for custom colors you can add `console = "0.16"` to your dependencies and style the text yourself:
 
 ```rust
-console.line(console::style("Hello!").cyan().bold().to_string())?;
-console.line(format!("Status: {}", console::style("ready").green()))?;
+console.line(console::style("Hello!").cyan().bold().to_string());
+console.line(format!("Status: {}", console::style("ready").green()));
 ```
 
 A handler that returns `()` or `Ok(())` exits with status `0`. To choose another status, return `u8` or `laravel::Result<u8>`. Errors and panics print their message to stderr, exit with status `1`, and follow your [exception reporting](errors.md#reporting-errors) policy. Invalid arguments exit with status `2`. If nothing reads the output, as in `cargo run -- route:list | head`, the command ends quietly with status `141`, as `SIGPIPE` would, and reports no error.
+
+The output methods don't return errors. If a write to stdout or stderr fails, the console skips later writes to that stream, and the command fails with the error when it returns. A command that writes in a long loop can call `ensure_written` to stop as soon as nothing reads its output:
+
+```rust
+for user in users {
+    console.line(&user.email);
+    console.ensure_written()?;
+}
+```
 
 <a name="background-work"></a>
 ### Background work
@@ -192,7 +201,7 @@ A command can start [background work](tasks.md#managed-background-work) with `ta
 ```rust
 async fn handle(self, console: &mut Console) -> laravel::Result<()> {
     task::background(async { laravel::resolve::<Metrics>().await?.flush().await })?;
-    console.success("Imported.")?;
+    console.success("Imported.");
     Ok(())
 }
 ```
@@ -226,18 +235,18 @@ The `-q` before `--` quiets Cargo's build messages. The options after `--` apply
 The detail methods write plain lines to stderr, and each one shows only at its level or higher:
 
 ```rust
-console.info("Importing users...")?;
-console.verbose("Reading users.csv")?;
-console.very_verbose("Checking each user record")?;
-console.debug("Using the configured importer")?;
-console.success("Import complete.")?;
+console.info("Importing users...");
+console.verbose("Reading users.csv");
+console.very_verbose("Checking each user record");
+console.debug("Using the configured importer");
+console.success("Import complete.");
 ```
 
 When a diagnostic is expensive to produce, check the level first:
 
 ```rust
 if console.is_verbose() {
-    console.table(["Stage", "Duration"], timings)?;
+    console.table(["Stage", "Duration"], timings);
 }
 ```
 
@@ -408,7 +417,7 @@ Placeholders and autocomplete apply only to `ask`, and search applies only to me
 To show a titled message on stderr, use a note:
 
 ```rust
-console.note("Next steps", "Review your configuration, then run the import.")?;
+console.note("Next steps", "Review your configuration, then run the import.");
 ```
 
 <a name="running-unattended"></a>
@@ -566,7 +575,7 @@ pub async fn work(worker: Inject<Worker>, console: &mut Console) -> laravel::Res
     worker.run().await?;
     worker.flush().await?;
 
-    console.info("Stopped cleanly.")?;
+    console.info("Stopped cleanly.");
     Ok(())
 }
 ```
@@ -626,7 +635,7 @@ To run commands on a recurring schedule, register them with `with_schedule` or `
 let definition = laravel::console::commands();
 
 for command in definition.get_subcommands() {
-    console.line(command.get_name())?;
+    console.line(command.get_name());
 }
 
 let mail = definition.find_subcommand("mail:send");

@@ -41,7 +41,7 @@ struct Serve {
 impl Serve {
     async fn handle(self, app: &Application, console: &mut Console) -> crate::Result<u8> {
         if console.is_captured() {
-            console.error("The serve command requires the application's binary. Use HTTP requests to test the application in-process.")?;
+            console.error("The serve command requires the application's binary. Use HTTP requests to test the application in-process.");
             return Ok(1);
         }
 
@@ -96,7 +96,7 @@ impl KeyGenerate {
     async fn handle(self, console: &mut Console) -> crate::Result<u8> {
         let key = Encrypter::generate_key(crate::config().app.cipher);
         if self.show {
-            console.line(key)?;
+            console.line(key);
             return Ok(0);
         }
 
@@ -106,13 +106,13 @@ impl KeyGenerate {
         let contents = match with_key(&contents, &key, self.force) {
             Ok(contents) => contents,
             Err(error) => {
-                console.error(error)?;
+                console.error(error);
                 return Ok(1);
             }
         };
 
         std::fs::write(path, contents).map_err(|error| anyhow::Error::new(error).context("Failed to write .env"))?;
-        console.info("Application key set successfully.")?;
+        console.info("Application key set successfully.");
 
         Ok(0)
     }
@@ -127,7 +127,7 @@ struct List;
 impl List {
     async fn handle(self, console: &mut Console) -> crate::Result<()> {
         let mut definition = crate::console::commands();
-        console.line(definition.render_help().to_string().trim_end())?;
+        console.line(definition.render_help().to_string().trim_end());
         Ok(())
     }
 }
@@ -145,12 +145,12 @@ impl Help {
     async fn handle(self, console: &mut Console) -> crate::Result<u8> {
         let mut definition = crate::console::commands();
         let Some(name) = self.command else {
-            console.line(definition.render_help().to_string().trim_end())?;
+            console.line(definition.render_help().to_string().trim_end());
             return Ok(0);
         };
 
         if let Some(command) = definition.find_subcommand_mut(&name) {
-            console.line(command.render_long_help().to_string().trim_end())?;
+            console.line(command.render_long_help().to_string().trim_end());
             Ok(0)
         } else {
             let error = clap::Error::raw(
@@ -158,7 +158,7 @@ impl Help {
                 format!("unrecognized subcommand '{name}'"),
             )
             .format(&mut definition);
-            console.error(error.to_string().trim_end())?;
+            console.error(error.to_string().trim_end());
             Ok(2)
         }
     }
@@ -234,12 +234,12 @@ fn route_list(application: &Application, options: &RouteList, console: &mut Cons
         .collect();
 
     if options.json {
-        console.line(serde_json::to_string_pretty(&routes)?)?;
+        console.line(serde_json::to_string_pretty(&routes)?);
         return Ok(());
     }
 
     if routes.is_empty() {
-        console.line("Your application doesn't have any routes matching the given criteria.")?;
+        console.line("Your application doesn't have any routes matching the given criteria.");
         return Ok(());
     }
 
@@ -259,8 +259,8 @@ fn route_list(application: &Application, options: &RouteList, console: &mut Cons
             handler,
         ]
     });
-    console.table(["Method", "Domain", "URI", "Handler"], rows)?;
-    console.line(format!("Showing [{}] routes", routes.len()))?;
+    console.table(["Method", "Domain", "URI", "Handler"], rows);
+    console.line(format!("Showing [{}] routes", routes.len()));
 
     Ok(())
 }

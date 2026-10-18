@@ -18,12 +18,46 @@ pub struct Console {
     verbosity: Verbosity,
     pub(crate) questions: Vec<String>,
     pub(crate) signals: super::signals::ScriptedSignals,
+    /// The streams a write failed on, which later writes skip...
+    closed: Closed,
+    /// The first failed write the command hasn't seen, which it ends with...
+    failure: Option<io::Error>,
+}
+
+#[derive(Debug, Default)]
+struct Closed {
+    stdout: bool,
+    stderr: bool,
+}
+
+impl Closed {
+    const fn contains(&self, stream: Stream) -> bool {
+        match stream {
+            Stream::Stdout => self.stdout,
+            Stream::Stderr => self.stderr,
+        }
+    }
+
+    const fn insert(&mut self, stream: Stream) {
+        match stream {
+            Stream::Stdout => self.stdout = true,
+            Stream::Stderr => self.stderr = true,
+        }
+    }
 }
 
 #[derive(Debug)]
 enum Output {
     Terminal,
-    Captured { stdout: Vec<u8>, stderr: Vec<u8> },
+    Captured {
+        stdout: Vec<u8>,
+        stderr: Vec<u8>,
+    },
+    /// Stdout that nothing reads anymore, as with `| head` after its lines.
+    #[cfg(test)]
+    ClosedStdout {
+        stderr: Vec<u8>,
+    },
 }
 
 /// Why a write failed when the terminal's output stopped being read, such as
@@ -107,6 +141,8 @@ impl Console {
             verbosity: Verbosity::Normal,
             questions: Vec::new(),
             signals: super::signals::ScriptedSignals::default(),
+            closed: Closed::default(),
+            failure: None,
         }
     }
 
@@ -121,11 +157,22 @@ impl Console {
             verbosity: Verbosity::Normal,
             questions: Vec::new(),
             signals: super::signals::ScriptedSignals::default(),
+            closed: Closed::default(),
+            failure: None,
+        }
+    }
+
+    /// A console whose stdout nothing reads anymore, with captured stderr.
+    #[cfg(test)]
+    pub(crate) fn with_closed_stdout() -> Self {
+        Self {
+            output: Output::ClosedStdout { stderr: Vec::new() },
+            ..Self::captured()
         }
     }
 
     pub(crate) const fn is_captured(&self) -> bool {
-        matches!(self.output, Output::Captured { .. })
+        !matches!(self.output, Output::Terminal)
     }
 
     pub(crate) fn into_output(self) -> (String, String) {
@@ -135,6 +182,8 @@ impl Console {
                 String::from_utf8_lossy(&stderr).into_owned(),
             ),
             Output::Terminal => (String::new(), String::new()),
+            #[cfg(test)]
+            Output::ClosedStdout { stderr } => (String::new(), String::from_utf8_lossy(&stderr).into_owned()),
         }
     }
 
@@ -155,7 +204,7 @@ impl Console {
     /// ```no_run
     /// # fn example(console: &mut laravel::console::Console) -> std::io::Result<()> {
     /// if console.is_interactive() {
-    ///     console.info("Interactive terminal available.")?;
+    ///     console.info("Interactive terminal available.");
     /// }
     /// # Ok(()) }
     /// ```
@@ -211,33 +260,24 @@ impl Console {
     /// Write a plain diagnostic line to stderr at verbose verbosity or higher.
     ///
     /// ```no_run
-    /// # fn example(console: &mut laravel::console::Console) -> std::io::Result<()> {
-    /// console.verbose("Reading configuration...")?;
-    /// console.very_verbose("Checking each configuration entry...")?;
-    /// console.debug("Configuration loaded from .env")?;
-    /// # Ok(()) }
+    /// # fn example(console: &mut laravel::console::Console) {
+    /// console.verbose("Reading configuration...");
+    /// console.very_verbose("Checking each configuration entry...");
+    /// console.debug("Configuration loaded from .env");
+    /// # }
     /// ```
-    ///
-    /// # Errors
-    /// Fails when enabled output cannot be written.
-    pub fn verbose(&mut self, message: impl AsRef<str>) -> io::Result<()> {
-        self.write_line(Stream::Stderr, message.as_ref(), Verbosity::Verbose)
+    pub fn verbose(&mut self, message: impl AsRef<str>) {
+        self.write_line(Stream::Stderr, message.as_ref(), Verbosity::Verbose);
     }
 
     /// Write a plain diagnostic line to stderr at very verbose verbosity or higher.
-    ///
-    /// # Errors
-    /// Fails when enabled output cannot be written.
-    pub fn very_verbose(&mut self, message: impl AsRef<str>) -> io::Result<()> {
-        self.write_line(Stream::Stderr, message.as_ref(), Verbosity::VeryVerbose)
+    pub fn very_verbose(&mut self, message: impl AsRef<str>) {
+        self.write_line(Stream::Stderr, message.as_ref(), Verbosity::VeryVerbose);
     }
 
     /// Write a plain diagnostic line to stderr at debug verbosity.
-    ///
-    /// # Errors
-    /// Fails when enabled output cannot be written.
-    pub fn debug(&mut self, message: impl AsRef<str>) -> io::Result<()> {
-        self.write_line(Stream::Stderr, message.as_ref(), Verbosity::Debug)
+    pub fn debug(&mut self, message: impl AsRef<str>) {
+        self.write_line(Stream::Stderr, message.as_ref(), Verbosity::Debug);
     }
 
     /// Write a line to stdout, without adding styling or changing supplied escape sequences.
@@ -245,129 +285,135 @@ impl Console {
     /// Applications can format custom colors with the `console` crate:
     ///
     /// ```no_run
-    /// # fn example(console: &mut laravel::console::Console) -> std::io::Result<()> {
-    /// console.line(console::style("Hello!").cyan().bold().to_string())?;
-    /// # Ok(()) }
+    /// # fn example(console: &mut laravel::console::Console) {
+    /// console.line(console::style("Hello!").cyan().bold().to_string());
+    /// # }
     /// ```
-    ///
-    /// # Errors
-    /// Fails when the output cannot be written.
-    pub fn line(&mut self, message: impl AsRef<str>) -> io::Result<()> {
-        self.write_line(Stream::Stdout, message.as_ref(), Verbosity::Normal)
+    pub fn line(&mut self, message: impl AsRef<str>) {
+        self.write_line(Stream::Stdout, message.as_ref(), Verbosity::Normal);
     }
 
     /// Write a blank line to stdout.
     ///
     /// ```no_run
-    /// # fn example(console: &mut laravel::console::Console) -> std::io::Result<()> {
-    /// console.info("Import complete.")?;
-    /// console.new_line()?;
-    /// console.line("Next steps...")?;
-    /// # Ok(()) }
+    /// # fn example(console: &mut laravel::console::Console) {
+    /// console.info("Import complete.");
+    /// console.new_line();
+    /// console.line("Next steps...");
+    /// # }
     /// ```
-    ///
-    /// # Errors
-    /// Fails when the output cannot be written.
-    pub fn new_line(&mut self) -> io::Result<()> {
-        self.line("")
+    pub fn new_line(&mut self) {
+        self.line("");
     }
 
     /// Display an informational message on stderr, using Cliclack's info marker.
     /// Captured, redirected and color-disabled output is a plain line.
-    ///
-    /// # Errors
-    /// Fails when the output cannot be written.
-    pub fn info(&mut self, message: impl AsRef<str>) -> io::Result<()> {
-        self.message(message.as_ref(), |message| cliclack::log::info(message))
+    pub fn info(&mut self, message: impl AsRef<str>) {
+        self.message(message.as_ref(), |message| cliclack::log::info(message));
     }
 
     /// Display a successful operation on stderr, using Cliclack's success marker.
     /// Captured, redirected and color-disabled output is a plain line.
     ///
     /// ```no_run
-    /// # fn example(console: &mut laravel::console::Console) -> std::io::Result<()> {
-    /// console.success("Application installed.")?;
-    /// # Ok(()) }
+    /// # fn example(console: &mut laravel::console::Console) {
+    /// console.success("Application installed.");
+    /// # }
     /// ```
-    ///
-    /// # Errors
-    /// Fails when the message cannot be written.
-    pub fn success(&mut self, message: impl AsRef<str>) -> io::Result<()> {
-        self.message(message.as_ref(), |message| cliclack::log::success(message))
+    pub fn success(&mut self, message: impl AsRef<str>) {
+        self.message(message.as_ref(), |message| cliclack::log::success(message));
     }
 
     /// Display a step in a process on stderr, using Cliclack's step marker.
     ///
     /// ```no_run
-    /// # fn example(console: &mut laravel::console::Console) -> std::io::Result<()> {
-    /// console.step("Installing dependencies...")?;
-    /// # Ok(()) }
+    /// # fn example(console: &mut laravel::console::Console) {
+    /// console.step("Installing dependencies...");
+    /// # }
     /// ```
-    ///
-    /// # Errors
-    /// Fails when the message cannot be written.
-    pub fn step(&mut self, message: impl AsRef<str>) -> io::Result<()> {
-        self.message(message.as_ref(), |message| cliclack::log::step(message))
+    pub fn step(&mut self, message: impl AsRef<str>) {
+        self.message(message.as_ref(), |message| cliclack::log::step(message));
     }
 
     /// Display a warning on stderr, using Cliclack's warning marker.
     /// Captured, redirected and color-disabled output is a plain line.
-    ///
-    /// # Errors
-    /// Fails when the output cannot be written.
-    pub fn warn(&mut self, message: impl AsRef<str>) -> io::Result<()> {
-        self.message(message.as_ref(), |message| cliclack::log::warning(message))
+    pub fn warn(&mut self, message: impl AsRef<str>) {
+        self.message(message.as_ref(), |message| cliclack::log::warning(message));
     }
 
     /// Display an error on stderr, using Cliclack's error marker, including in quiet mode.
     /// Captured, redirected and color-disabled output is a plain line.
-    ///
-    /// # Errors
-    /// Fails when the output cannot be written.
-    pub fn error(&mut self, message: impl AsRef<str>) -> io::Result<()> {
+    pub fn error(&mut self, message: impl AsRef<str>) {
         self.message_at(
             message.as_ref(),
             |message| cliclack::log::error(message),
             Verbosity::Quiet,
-        )
+        );
     }
 
     /// Display a titled note on stderr. Redirected and captured output is plain text.
     ///
     /// ```no_run
-    /// # fn example(console: &mut laravel::console::Console) -> std::io::Result<()> {
-    /// console.note("Next steps", "Review your configuration, then run the import.")?;
+    /// # fn example(console: &mut laravel::console::Console) {
+    /// console.note("Next steps", "Review your configuration, then run the import.");
+    /// # }
+    /// ```
+    pub fn note(&mut self, title: impl AsRef<str>, message: impl AsRef<str>) {
+        if self.is_quiet() || self.closed.contains(Stream::Stderr) {
+            return;
+        }
+
+        let result = if self.styles_stderr() {
+            cliclack::note(title.as_ref(), message.as_ref())
+        } else {
+            self.write_status(&format!("{}\n{}", title.as_ref(), message.as_ref()))
+        };
+        self.record(Stream::Stderr, result);
+    }
+
+    /// Fail with the error of the first write that failed, such as once
+    /// nothing reads stdout. The output methods don't return errors: after a
+    /// write to stdout or stderr fails, they skip later writes to that stream,
+    /// and the command ends with the failure when it returns. A command that
+    /// writes in a long loop can call this to stop early.
+    ///
+    /// ```no_run
+    /// # fn example(console: &mut laravel::console::Console, rows: Vec<String>) -> std::io::Result<()> {
+    /// for row in rows {
+    ///     console.line(row);
+    ///     console.ensure_written()?;
+    /// }
     /// # Ok(()) }
     /// ```
     ///
     /// # Errors
-    /// Fails when the note cannot be written.
-    pub fn note(&mut self, title: impl AsRef<str>, message: impl AsRef<str>) -> io::Result<()> {
-        if self.is_quiet() {
-            return Ok(());
-        }
-
-        if self.styles_stderr() {
-            cliclack::note(title.as_ref(), message.as_ref())
-        } else {
-            self.write_status(&format!("{}\n{}", title.as_ref(), message.as_ref()))
-        }
+    ///
+    /// Fails when a write failed. It returns the error once; the command
+    /// then ends with it, unless it handles the error.
+    pub fn ensure_written(&mut self) -> io::Result<()> {
+        self.take_failure().map_or(Ok(()), Err)
     }
 
-    fn message(&mut self, message: &str, styled: fn(&str) -> io::Result<()>) -> io::Result<()> {
-        self.message_at(message, styled, Verbosity::Normal)
+    /// The first write failure that the command hasn't seen yet.
+    pub(crate) const fn take_failure(&mut self) -> Option<io::Error> {
+        self.failure.take()
     }
 
-    fn message_at(&mut self, message: &str, styled: fn(&str) -> io::Result<()>, minimum: Verbosity) -> io::Result<()> {
-        if self.verbosity < minimum {
-            return Ok(());
+    fn message(&mut self, message: &str, styled: fn(&str) -> io::Result<()>) {
+        self.message_at(message, styled, Verbosity::Normal);
+    }
+
+    fn message_at(&mut self, message: &str, styled: fn(&str) -> io::Result<()>, minimum: Verbosity) {
+        if self.verbosity < minimum || self.closed.contains(Stream::Stderr) {
+            return;
         }
 
-        if self.styles_stderr() {
+        let result = if self.styles_stderr() {
             styled(message)
         } else {
-            self.write_line(Stream::Stderr, message, minimum)
-        }
+            self.try_write_line(Stream::Stderr, message)
+        };
+        self.record(Stream::Stderr, result);
     }
 
     fn styles_stderr(&self) -> bool {
@@ -376,14 +422,23 @@ impl Console {
 
     /// Write a plain status line to stderr, unless quiet.
     pub(super) fn write_status(&mut self, message: &str) -> io::Result<()> {
-        self.write_line(Stream::Stderr, message, Verbosity::Normal)
-    }
-
-    fn write_line(&mut self, stream: Stream, message: &str, minimum: Verbosity) -> io::Result<()> {
-        if self.verbosity < minimum {
+        if self.verbosity < Verbosity::Normal {
             return Ok(());
         }
 
+        self.try_write_line(Stream::Stderr, message)
+    }
+
+    fn write_line(&mut self, stream: Stream, message: &str, minimum: Verbosity) {
+        if self.verbosity < minimum || self.closed.contains(stream) {
+            return;
+        }
+
+        let result = self.try_write_line(stream, message);
+        self.record(stream, result);
+    }
+
+    fn try_write_line(&mut self, stream: Stream, message: &str) -> io::Result<()> {
         match (&mut self.output, stream) {
             (Output::Terminal, Stream::Stdout) => {
                 writeln!(io::stdout().lock(), "{message}").map_err(OutputClosed::mark)
@@ -393,6 +448,17 @@ impl Console {
             }
             (Output::Captured { stdout, .. }, Stream::Stdout) => writeln!(stdout, "{message}"),
             (Output::Captured { stderr, .. }, Stream::Stderr) => writeln!(stderr, "{message}"),
+            #[cfg(test)]
+            (Output::ClosedStdout { .. }, Stream::Stdout) => Err(OutputClosed::mark(io::ErrorKind::BrokenPipe.into())),
+            #[cfg(test)]
+            (Output::ClosedStdout { stderr }, Stream::Stderr) => writeln!(stderr, "{message}"),
+        }
+    }
+
+    fn record(&mut self, stream: Stream, result: io::Result<()>) {
+        if let Err(error) = result {
+            self.closed.insert(stream);
+            self.failure.get_or_insert(error);
         }
     }
 
@@ -405,28 +471,25 @@ impl Console {
     /// output uses the full content width.
     ///
     /// ```no_run
-    /// # async fn example(console: &mut laravel::console::Console) -> laravel::Result<()> {
-    /// console.table(["Name", "Status"], [["Taylor", "Active"], ["Jess", "Pending"]])?;
-    /// # Ok(()) }
+    /// # fn example(console: &mut laravel::console::Console) {
+    /// console.table(["Name", "Status"], [["Taylor", "Active"], ["Jess", "Pending"]]);
+    /// # }
     /// ```
     ///
     /// Rows with fewer or more cells than the header do not compile:
     ///
     /// ```compile_fail
-    /// # fn example(console: &mut laravel::console::Console) -> std::io::Result<()> {
-    /// console.table(["Name", "Status"], [["Taylor"]])?;
-    /// # Ok(()) }
+    /// # fn example(console: &mut laravel::console::Console) {
+    /// console.table(["Name", "Status"], [["Taylor"]]);
+    /// # }
     /// ```
     ///
     /// ```compile_fail
-    /// # fn example(console: &mut laravel::console::Console) -> std::io::Result<()> {
-    /// console.table(["Name", "Status"], [["Taylor", "Active", "Extra"]])?;
-    /// # Ok(()) }
+    /// # fn example(console: &mut laravel::console::Console) {
+    /// console.table(["Name", "Status"], [["Taylor", "Active", "Extra"]]);
+    /// # }
     /// ```
-    ///
-    /// # Errors
-    /// Fails when the output cannot be written.
-    pub fn table<H, R, C, const N: usize>(&mut self, headers: [H; N], rows: R) -> io::Result<()>
+    pub fn table<H, R, C, const N: usize>(&mut self, headers: [H; N], rows: R)
     where
         H: AsRef<str>,
         R: IntoIterator<Item = [C; N]>,
@@ -447,7 +510,7 @@ impl Console {
             table.add_row(row.map(|cell| cell.as_ref().to_owned()));
         }
 
-        self.line(table.to_string())
+        self.line(table.to_string());
     }
 
     /// Ask for editable text. Await the prompt, optionally providing a default.
@@ -455,7 +518,7 @@ impl Console {
     /// ```no_run
     /// # async fn example(console: &mut laravel::console::Console) -> laravel::Result<()> {
     /// let name = console.ask("What is your name?").default("Taylor").await?;
-    /// console.info(format!("Hello, {name}!"))?;
+    /// console.info(format!("Hello, {name}!"));
     /// # Ok(()) }
     /// ```
     pub fn ask(&mut self, question: impl Into<String>) -> Prompt<'_, String> {
@@ -479,7 +542,7 @@ impl Console {
     /// ```no_run
     /// # async fn example(console: &mut laravel::console::Console) -> laravel::Result<()> {
     /// if console.confirm("Send the emails?").default(false).await? {
-    ///     console.info("Sending...")?;
+    ///     console.info("Sending...");
     /// }
     /// # Ok(()) }
     /// ```
@@ -532,4 +595,26 @@ impl Console {
 pub(super) fn color_allowed() -> bool {
     std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty())
         && std::env::var_os("TERM").is_none_or(|value| value != "dumb")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_closed_stdout_fails_once_and_leaves_stderr_writable() {
+        let mut console = Console::with_closed_stdout();
+
+        console.line("first");
+        console.line("second");
+        console.warn("Skipped a row.");
+
+        let error = console.ensure_written().unwrap_err();
+        assert!(
+            error.get_ref().is_some_and(|inner| inner.is::<OutputClosed>()),
+            "{error:?}"
+        );
+        assert!(console.ensure_written().is_ok());
+        assert_eq!(console.into_output(), (String::new(), "Skipped a row.\n".to_owned()));
+    }
 }

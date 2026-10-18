@@ -14,11 +14,13 @@ use laravel::http::client::Attachment;
 use laravel::http::middleware::{LimitBody, Middleware, Next, PreventRequestForgery, TrimStrings};
 use laravel::http::{HeaderValue, Json, Response, header};
 use laravel::routing::Router;
-use laravel::session::{Identity, MemoryStore, SessionStore, StartSession};
+use laravel::session::{Identity, MemoryStore, Session, SessionStore, StartSession};
 use laravel::testing::MakesHttpRequests;
 use laravel::testing::{TestRequest, TestResponse};
+use laravel::validation::{Valid, Validate};
 use laravel::{Application, Redirect, Request};
 use rstest::rstest;
+use serde::Deserialize;
 use serde_json::json;
 
 fn key() -> String {
@@ -31,12 +33,16 @@ fn configure(config: &mut Config, driver: Driver) {
     config.session.files = std::env::temp_dir().join(format!("laravel-sessions-{}", std::process::id()));
 }
 
-async fn remember(request: Request) -> laravel::Result<Redirect> {
-    let session = request.session()?;
-    session.put("name", request.string("name").unwrap_or_default());
+#[derive(Deserialize, Validate)]
+struct Remember {
+    name: String,
+}
+
+async fn remember(session: Session, Valid(input): Valid<Remember>) -> Redirect {
+    session.put("name", input.name);
     session.flash("status", "Saved!");
 
-    Ok(Redirect::to("/show"))
+    Redirect::to("/show")
 }
 
 async fn show(request: Request) -> laravel::Result<Json<serde_json::Value>> {
@@ -149,6 +155,10 @@ fn app(driver: Driver) -> Application {
                 route.get("/remember", |request: Request| async move {
                     request.session()?.put("name", "Taylor");
                     Ok::<_, laravel::Error>("remembered")
+                });
+                route.get("/remember-argument", |session: Session| async move {
+                    session.put("name", "Taylor");
+                    "remembered"
                 });
             });
         })
@@ -588,10 +598,12 @@ async fn sessions_are_there_in_the_web_group_only() {
     app.get("/has-session").await.assert_see("true");
     app.get("/api/has-session").await.assert_see("false");
 
-    let response = app.get("/api/remember").await;
-    response.assert_server_error();
-    let error = response.error().unwrap().to_string();
-    assert!(error.contains("only routes in the `web` group have one"), "{error}");
+    for uri in ["/api/remember", "/api/remember-argument"] {
+        let response = app.get(uri).await;
+        response.assert_server_error();
+        let error = response.error().unwrap().to_string();
+        assert!(error.contains("only routes in the `web` group have one"), "{error}");
+    }
 }
 
 #[rstest]

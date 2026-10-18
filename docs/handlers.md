@@ -25,13 +25,13 @@ use laravel::inertia::{self, Response, props};
 use laravel::prelude::*;
 
 pub async fn index(users: Inject<Users>) -> laravel::Result<Response> {
-    inertia::render("Users/Index", props! { "users" => users.all().await })
+    inertia::render("Users/Index", props! { users => users.all().await })
 }
 
 pub async fn show(users: Inject<Users>, Params(id): Params<u64>) -> laravel::Result<Response> {
     let user = users.find(id).await?.or_abort(404)?;
 
-    inertia::render("Users/Show", props! { "user" => user })
+    inertia::render("Users/Show", props! { user })
 }
 
 pub async fn store(users: Inject<Users>, request: Request) -> laravel::Result<Redirect> {
@@ -76,6 +76,7 @@ A handler asks for what it needs through its arguments, which are extractors. Th
 | --- | --- |
 | `Request` | The [request](requests.md), with its input and its [session](session.md). It reads the body, so it must be the last argument. |
 | `Valid<T>` | Input [validated](validation.md) into `T`. It reads the body too, so it must be the last argument. |
+| `Session` | The request's [session](session.md), on routes in the `web` group. |
 | `Inject<T>` | A [service](container.md) from the container. |
 | `Section<T>` | A [config section](configuration.md#your-own-config-sections) of your own. |
 | `Inertia` | The request's [Inertia](inertia.md), for page options beyond `inertia::render`. |

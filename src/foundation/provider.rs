@@ -252,7 +252,7 @@ mod tests {
                 ["application", "first", "second", "package", "booted"]
             );
             assert_eq!(app.routes().len(), 3);
-            console.line("booted")?;
+            console.line("booted");
             Ok(())
         }
     }
@@ -331,7 +331,7 @@ mod tests {
     impl BinaryName {
         async fn handle(self, console: &mut Console) -> Result<()> {
             tokio::task::yield_now().await;
-            console.line(crate::console::commands().get_bin_name().unwrap())?;
+            console.line(crate::console::commands().get_bin_name().unwrap());
             Ok(())
         }
     }

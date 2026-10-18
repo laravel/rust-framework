@@ -70,8 +70,8 @@ impl Profile {
             })
             .default("Curious")
             .await?;
-        console.note("Profile", format!("{name}: {queue}, {}, {mood}", roles.join(",")))?;
-        console.line("Saved.")?;
+        console.note("Profile", format!("{name}: {queue}, {}, {mood}", roles.join(",")));
+        console.line("Saved.");
         Ok(())
     }
 }
@@ -112,7 +112,7 @@ impl Input {
                     prompt = prompt.multiline().autocomplete(["valid"]);
                 }
                 let value = prompt.await?;
-                console.line(format!("Accepted {} characters.", value.len()))?;
+                console.line(format!("Accepted {} characters.", value.len()));
             }
             "confirm" => {
                 let mut prompt = console.confirm("Accept?").required(self.required);
@@ -120,7 +120,7 @@ impl Input {
                     prompt = prompt.default(default == "yes");
                 }
                 let accepted = prompt.await?;
-                console.line(format!("Accepted: {accepted}"))?;
+                console.line(format!("Accepted: {accepted}"));
             }
             "multiple" => {
                 let mut prompt = console.multiselect("Values?", ["one", "two"]).required(self.required);
@@ -132,7 +132,7 @@ impl Input {
                     });
                 }
                 let values = prompt.await?;
-                console.line(values.join(","))?;
+                console.line(values.join(","));
             }
             _ => unreachable!(),
         }
@@ -188,7 +188,7 @@ impl Activity {
             }
             _ => unreachable!(),
         }
-        console.line(format!("Completed count: {position}"))?;
+        console.line(format!("Completed count: {position}"));
         Ok(())
     }
 }

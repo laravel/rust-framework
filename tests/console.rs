@@ -51,7 +51,7 @@ impl SendEmails {
             self.options.queue,
             mailer.from,
             laravel::config().app.name,
-        ))?;
+        ));
         let resolved = laravel::resolve::<Sequence>().await?;
         assert!(std::ptr::eq(&*sequence, &*resolved));
         let resolved = app.resolve::<Mailer>().await;
@@ -69,9 +69,9 @@ struct InspectCommands;
 impl InspectCommands {
     async fn handle(self, console: &mut Console, app: &laravel::Application) -> laravel::Result<()> {
         let mut definition = laravel::console::commands();
-        console.line(&app.config().app.name)?;
+        console.line(&app.config().app.name);
         for command in definition.get_subcommands() {
-            console.line(command.get_name())?;
+            console.line(command.get_name());
         }
         let mail = definition.find_subcommand("email:send").expect("the alias resolves");
         assert_eq!(mail.get_about().unwrap().to_string(), "Send marketing emails to a user");
@@ -488,7 +488,7 @@ struct ServeReplacement;
 #[laravel::console::command]
 impl ServeReplacement {
     async fn handle(self, console: &mut Console) -> laravel::Result<()> {
-        console.line("Application serve replacement")?;
+        console.line("Application serve replacement");
         Ok(())
     }
 }
@@ -550,7 +550,7 @@ struct Replacement;
 #[laravel::console::command]
 impl Replacement {
     async fn handle(self, console: &mut Console) -> laravel::Result<()> {
-        console.line("Application replacement")?;
+        console.line("Application replacement");
         Ok(())
     }
 }
@@ -677,8 +677,8 @@ struct Outcome {
 #[laravel::console::command]
 impl Outcome {
     async fn handle(self, console: &mut Console) -> laravel::Result<u8> {
-        console.line("stdout")?;
-        console.warn("stderr")?;
+        console.line("stdout");
+        console.warn("stderr");
         if self.fail {
             std::str::from_utf8(&[self.code | 0x80])?;
         }
@@ -778,7 +778,7 @@ struct Echo {
 #[laravel::console::command]
 impl Echo {
     async fn handle(self, console: &mut Console) -> laravel::Result<()> {
-        console.line(self.value)?;
+        console.line(self.value);
         Ok(())
     }
 }
@@ -813,7 +813,7 @@ async fn exact_arguments_preserve_non_utf8_paths() {
     impl Path {
         async fn handle(self, console: &mut Console) -> laravel::Result<()> {
             assert_eq!(self.value.as_os_str().as_encoded_bytes(), &[b'/', 0xff]);
-            console.line("path received")?;
+            console.line("path received");
             Ok(())
         }
     }
@@ -859,10 +859,10 @@ impl Setup {
             confirm.await?
         };
         if send {
-            console.table(["Name", "Queue"], [[name.as_str(), queue.as_str()]])?;
-            console.info("Sent.")?;
+            console.table(["Name", "Queue"], [[name.as_str(), queue.as_str()]]);
+            console.info("Sent.");
         } else {
-            console.warn("Not sent.")?;
+            console.warn("Not sent.");
         }
         Ok(())
     }
