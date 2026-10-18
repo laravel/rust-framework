@@ -2,6 +2,7 @@
 
 - [Introduction](#introduction)
 - [Returning errors](#returning-errors)
+    - [Defining your own errors](#defining-your-own-errors)
     - [Adding context](#adding-context)
     - [Errors with their own status](#errors-with-their-own-status)
 - [HTTP errors](#http-errors)
@@ -47,6 +48,50 @@ pub async fn show(users: Inject<Users>, Params(id): Params<u64>) -> laravel::Res
 
 The `Error` keeps the original error's type and causes, along with its HTTP status, its headers, and the location where it was created. Your logs, your error tracker, and the debug page can all show what went wrong.
 
+<a name="defining-your-own-errors"></a>
+### Defining your own errors
+
+An error type is a struct or an enum that implements the standard library's `std::error::Error` trait, which requires `Debug` and `Display`. `Display` writes the error's message. Most Rust code writes that implementation with the [thiserror](https://docs.rs/thiserror) crate, which these docs use too. Add it with `cargo add thiserror`:
+
+```rust
+#[derive(Debug, thiserror::Error)]
+#[error("This time slot is already booked")]
+pub struct BookingConflict;
+```
+
+`#[derive(thiserror::Error)]` implements `std::error::Error`, and `#[error("...")]` is the message. The message can show the error's fields, by name or by position:
+
+```rust
+#[derive(Debug, thiserror::Error)]
+pub enum PaymentError {
+    #[error("The card was declined: {reason}")]
+    Declined { reason: String },
+
+    #[error("The amount {0} is below the minimum")]
+    BelowMinimum(u64),
+
+    #[error("The payment provider couldn't be reached")]
+    Network(#[from] reqwest::Error),
+}
+```
+
+An enum gives each way an operation can fail its own variant and message. `#[from]` on a field implements `From`, so `?` turns a `reqwest::Error` into `PaymentError::Network`, and the `reqwest::Error` becomes the cause. A function that returns `Result<T, PaymentError>` can then use `?` on both kinds of error.
+
+You don't need thiserror. Implementing `Display` and `std::error::Error` yourself gives the same type:
+
+```rust
+#[derive(Debug)]
+pub struct BookingConflict;
+
+impl std::fmt::Display for BookingConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("This time slot is already booked")
+    }
+}
+
+impl std::error::Error for BookingConflict {}
+```
+
 <a name="adding-context"></a>
 ### Adding context
 
@@ -67,21 +112,52 @@ The [debug page](#debug-mode) finds the line of your own code where an error cam
 <a name="errors-with-their-own-status"></a>
 ### Errors with their own status
 
-Some of your errors aren't failures but outcomes the client should know about. A declined payment is a `402`, and a conflicting booking is a `409`. Give the error type its status once, in `src/app.rs`, and every `?` that returns one responds with that status:
+Some of your errors aren't failures but outcomes the client should know about. A declined payment is a `402`, and a conflicting booking is a `409`. Derive `Status` on the error type and give it a `#[status(..)]`. Every `?` that returns the error then responds with that status:
+
+```rust
+use laravel::exceptions::Status;
+
+#[derive(Debug, thiserror::Error, Status)]
+#[error("This time slot is already booked")]
+#[status(409)]
+pub struct BookingConflict;
+```
+
+```rust
+pub async fn store(bookings: Inject<Bookings>, request: Request) -> laravel::Result<Redirect> {
+    bookings.create(request.parse()?).await?;   // a `BookingConflict` responds with a `409`
+
+    Ok(Redirect::route(bookings::index, ()))
+}
+```
+
+On an enum, give each variant its own status. A `#[status(..)]` on the enum itself applies to the variants that don't have one. A variant with no status at all is a `500`:
+
+```rust
+#[derive(Debug, thiserror::Error, Status)]
+pub enum PaymentError {
+    #[error("The card was declined: {reason}")]
+    #[status(402)]
+    Declined { reason: String },
+
+    #[error("The amount {0} is below the minimum")]
+    #[status(422)]
+    BelowMinimum(u64),
+
+    #[error("The payment provider couldn't be reached")]
+    Network(#[from] reqwest::Error),   // a 500
+}
+```
+
+The status is a number, such as `402`, or a `StatusCode`, such as `StatusCode::PAYMENT_REQUIRED`. A number that isn't a status code fails to compile. `Status` works on error types written with or without thiserror, but not on generic types.
+
+To give a status to an error type from another crate, such as `sqlx::Error`, map the type in `src/app.rs`. A mapping in `with_exceptions` also takes precedence over a derived status, so you can change a package's statuses:
 
 ```rust
 Application::configure()
     .with_exceptions(|exceptions, _| {
-        exceptions.status::<PaymentFailed>(402);
+        exceptions.status::<sqlx::Error>(503);
     })
-```
-
-```rust
-pub async fn checkout(stripe: Inject<Stripe>, request: Request) -> laravel::Result<Redirect> {
-    stripe.charge(request.parse()?).await?;   // a `PaymentFailed` responds with a `402`
-
-    Ok(Redirect::route(orders::index, ()))
-}
 ```
 
 To give a single error a status where you return it, wrap it with `Error::new`, which takes a number or a `StatusCode`:
@@ -359,7 +435,7 @@ Packages configure their own errors through `app.exceptions()` in their service 
 In renderers, reporters, and tests, you can look inside an `Error`:
 
 ```rust
-error.status();                         // its explicit status, or 500; type mappings are resolved when rendered
+error.status();                         // its explicit status, or 500; type statuses are resolved when rendered
 error.is_http();                        // whether it came from `abort`
 error.is::<PaymentFailed>();            // whether it's of a type
 error.downcast_ref::<PaymentFailed>();  // the error, as its type

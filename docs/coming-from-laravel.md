@@ -330,6 +330,7 @@ To learn more about HTTP tests, see [Testing](testing.md).
 | `response()->download($path, $name)` | `File::download(path).name(name)` |
 | `response()->file($path)` | `File::new(path)` |
 | `response($content, 201)` | `Response::new(content).with_status(201)` |
+| `response()->json($user, 201)`, `response()->noContent()` | [`Created(user)`](responses.md#created-and-no-content), `NoContent` |
 | `->header('X-Header', 'Value')` | `.with_header("x-header", "Value")`, on any response |
 | `->withHeaders([...])` | `.with_headers([..])` |
 | `response()->download($path)->deleteFileAfterSend()` | `File::download(path).delete_after_send()` |
@@ -371,7 +372,8 @@ To learn more about HTTP tests, see [Testing](testing.md).
 | `DB::select('select * from users where email = ?', [$email])` | `db::query!("SELECT * FROM users WHERE email = {email}").select().await?` |
 | `abort(404)` | `laravel::abort!(404)` |
 | `abort(429, headers: [...])` | `laravel::abort(429).with_header(..)` |
-| An exception's `render()` or status | `exceptions.status::<E>(402)` |
+| An exception's status | [`#[derive(Status)]`](errors.md#errors-with-their-own-status) with `#[status(402)]` on the error type, or `exceptions.status::<E>(402)` for another crate's type |
+| An exception's `render()` | `exceptions.render(..)` |
 | `ValidationException` | `validation::InvalidInput`, with Laravel Classic's JSON shape |
 | `Log::info('...', [...])` | `tracing::info!(field = .., "...")` |
 | `Log::withContext([...])` | `laravel::context::add(..)`. Every line already has the request's ID, method, path, and route |

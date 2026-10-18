@@ -719,3 +719,30 @@ async fn missing_config_sections_are_server_errors() {
         .assert_server_error()
         .assert_see("isn't set");
 }
+
+#[tokio::test]
+async fn created_and_no_content_respond_with_their_statuses() {
+    use laravel::http::{Created, NoContent, ResponseExt, header};
+
+    let app = Application::configure()
+        .with_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.routes(|route| {
+                route.post("/users", || async {
+                    Created(json!({ "id": 7 })).with_header(header::LOCATION, "/users/7")
+                });
+                route.delete("/users/{user}", || async { NoContent });
+            });
+        })
+        .create();
+
+    app.post("/users")
+        .await
+        .assert_created()
+        .assert_header("location", "/users/7")
+        .assert_header("content-type", "application/json")
+        .assert_json(json!({ "id": 7 }));
+    let deleted = app.delete("/users/7").await;
+    deleted.assert_no_content().assert_header_missing("content-type");
+    assert_eq!(deleted.text(), "");
+}

@@ -15,6 +15,7 @@ mod query;
 mod resource;
 mod section;
 mod service;
+mod status;
 mod testing;
 mod validation;
 
@@ -89,6 +90,15 @@ pub fn command(args: TokenStream, input: TokenStream) -> TokenStream {
 pub fn listener(args: TokenStream, input: TokenStream) -> TokenStream {
     let args = parse_macro_input!(args as listener::Args);
     listener::expand(args, parse_macro_input!(input as syn::ItemFn))
+        .unwrap_or_else(|error| error.to_compile_error())
+        .into()
+}
+
+/// Give an error type, or each of an enum's variants, a response status: `#[status(402)]`.
+/// Use through `laravel::exceptions::Status`.
+#[proc_macro_derive(Status, attributes(status))]
+pub fn status(input: TokenStream) -> TokenStream {
+    status::expand(parse_macro_input!(input as syn::DeriveInput))
         .unwrap_or_else(|error| error.to_compile_error())
         .into()
 }

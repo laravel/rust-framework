@@ -33,7 +33,8 @@ pub use crate::config::section::Section;
 pub use crate::container::{Container, Inject, Registrar};
 pub use crate::foundation::{Application, LogLayers, Providers, Routing, ServiceProvider};
 pub use crate::http::{
-    IntoResponse, Json, Middleware, MiddlewareConfig, Next, Redirect, Request, Response, ResponseExt, StatusCode,
+    Created, IntoResponse, Json, Middleware, MiddlewareConfig, Next, NoContent, Redirect, Request, Response,
+    ResponseExt, StatusCode,
 };
 #[cfg(feature = "inertia")]
 pub use crate::inertia::{Inertia, props};

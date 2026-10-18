@@ -13,6 +13,7 @@ pub(crate) mod response_headers;
 pub mod sse;
 mod status;
 mod streamed;
+mod success;
 pub(crate) mod typed;
 pub(crate) mod upload;
 
@@ -33,6 +34,7 @@ pub use self::response::Response;
 pub use self::response_headers::ResponseExt;
 pub use self::status::IntoStatusCode;
 pub use self::streamed::{ClientGone, JsonStream, Sender, Streamed};
+pub use self::success::{Created, NoContent};
 pub use self::upload::UploadedFile;
 pub use crate::view::Html;
 /// Turn an async function into middleware.

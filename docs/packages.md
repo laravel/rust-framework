@@ -315,13 +315,16 @@ The layer receives events alongside the application's log channels, and the appl
 <a name="errors"></a>
 ## Errors
 
-A package configures how its errors are reported and rendered through `app.exceptions()`, the same `Exceptions` builder that an application's `with_exceptions` receives. For example, you may give an expected error its status code, so applications don't have to:
+Give your package's expected errors their status with [`#[derive(Status)]`](errors.md#errors-with-their-own-status), so applications don't have to. The status works as soon as an application uses the type, with no registration:
 
 ```rust
-fn register(&self, app: &mut Registrar) {
-    app.exceptions().status::<CardDeclined>(402);
-}
+#[derive(Debug, thiserror::Error, laravel::exceptions::Status)]
+#[error("The card was declined")]
+#[status(402)]
+pub struct CardDeclined;
 ```
+
+A package configures the rest of its error handling through `app.exceptions()`, the same `Exceptions` builder that an application's `with_exceptions` receives. There, `status::<E>(..)` gives a status to an error type from another crate.
 
 Your package may also render its errors with a [renderer](errors.md#rendering-errors). The application's `with_exceptions` runs afterwards and takes precedence. It can always restyle your errors, or return `None` from its renderer to leave some of them to yours.
 

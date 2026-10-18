@@ -714,3 +714,104 @@ async fn the_application_configures_exceptions_with_the_final_config() {
         .assert_server_error()
         .assert_see("Billing can't take payments right now");
 }
+
+#[derive(Debug, thiserror::Error, laravel::exceptions::Status)]
+#[error("This time slot is already booked")]
+#[status(409)]
+struct BookingConflict;
+
+#[derive(Debug, thiserror::Error, laravel::exceptions::Status)]
+#[status(400)]
+enum Refund {
+    #[error("The card was declined: {reason}")]
+    #[status(StatusCode::PAYMENT_REQUIRED)]
+    Declined { reason: &'static str },
+    #[error("The amount {0} is below the minimum")]
+    #[status(422)]
+    BelowMinimum(u64),
+    #[error("The refund window has closed")]
+    Closed,
+}
+
+#[derive(Debug, thiserror::Error, laravel::exceptions::Status)]
+enum Ledger {
+    #[error("The ledger is locked")]
+    #[status(423)]
+    Locked,
+    #[error("The ledger is unreachable")]
+    Unreachable,
+}
+
+#[tokio::test]
+async fn derived_statuses_respond_by_type_and_variant_unless_the_application_maps_the_type() {
+    let app = Application::configure()
+        .with_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.routes(|route| {
+                route.post("/bookings", || async {
+                    Err::<(), _>(BookingConflict).context("Booking failed")?;
+                    Ok::<_, laravel::Error>(())
+                });
+                route.post("/declined", || async {
+                    Err::<(), _>(Refund::Declined { reason: "expired" })?;
+                    Ok::<_, laravel::Error>(())
+                });
+                route.post("/small", || async {
+                    Err::<(), _>(Refund::BelowMinimum(10))?;
+                    Ok::<_, laravel::Error>(())
+                });
+                route.post("/closed", || async {
+                    Err::<(), _>(Refund::Closed)?;
+                    Ok::<_, laravel::Error>(())
+                });
+                route.post("/locked", || async {
+                    Err::<(), _>(Ledger::Locked)?;
+                    Ok::<_, laravel::Error>(())
+                });
+                route.post("/unreachable", || async {
+                    Err::<(), _>(Ledger::Unreachable)?;
+                    Ok::<_, laravel::Error>(())
+                });
+            });
+        })
+        .with_exceptions(|exceptions, _| {
+            exceptions.status::<Ledger>(503);
+        })
+        .create();
+
+    for (uri, status) in [
+        ("/bookings", 409),
+        ("/declined", 402),
+        ("/small", 422),
+        ("/closed", 400),
+        ("/locked", 503),
+        ("/unreachable", 503),
+    ] {
+        app.post(uri)
+            .header("accept", "application/json")
+            .await
+            .assert_status(status);
+    }
+    app.post("/bookings")
+        .header("accept", "application/json")
+        .await
+        .assert_json(json!({ "message": "Booking failed" }))
+        .assert_nothing_reported();
+}
+
+#[tokio::test]
+async fn variants_without_a_status_are_server_errors() {
+    let app = Application::configure()
+        .with_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.routes(|route| {
+                route.post("/unreachable", || async {
+                    Err::<(), _>(Ledger::Unreachable)?;
+                    Ok::<_, laravel::Error>(())
+                });
+            });
+        })
+        .create();
+
+    app.post("/unreachable").await.assert_server_error();
+}

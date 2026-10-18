@@ -23,6 +23,60 @@ use crate::http::file::PendingFile;
 use crate::http::{IntoStatusCode, Request, StatusCode};
 use crate::validation::InvalidInput;
 
+/// Give an error type a response status, or give each of an enum's variants one, with
+/// `#[status(..)]`. Errors of the type respond with their status when they're converted with
+/// `?`, as with [`Exceptions::status`], which takes precedence.
+///
+/// ```
+/// use laravel::exceptions::Status;
+///
+/// #[derive(Debug, thiserror::Error, Status)]
+/// #[error("This time slot is already booked")]
+/// #[status(409)]
+/// pub struct BookingConflict;
+///
+/// #[derive(Debug, thiserror::Error, Status)]
+/// pub enum PaymentError {
+///     #[error("The card was declined: {reason}")]
+///     #[status(402)]
+///     Declined { reason: String },
+///
+///     #[error("The amount {0} is below the minimum")]
+///     #[status(422)]
+///     BelowMinimum(u64),
+///
+///     // No status, so a `500`...
+///     #[error("The payment provider failed")]
+///     Provider,
+/// }
+/// ```
+///
+/// On an enum, a `#[status(..)]` on the type is the status of variants without their own. The
+/// status is a number or a [`StatusCode`]. Generic types aren't supported.
+///
+/// ```compile_fail
+/// #[derive(Debug, laravel::exceptions::Status)]
+/// #[status(42)]
+/// struct NotAStatus;
+/// ```
+pub use laravel_omega_macros::Status;
+
+#[doc(hidden)]
+pub use inventory as __inventory;
+
+#[doc(hidden)]
+pub struct __Status {
+    pub of: fn(&Error) -> Option<StatusCode>,
+}
+inventory::collect!(__Status);
+
+/// The status that a `#[derive(Status)]` type gives the error, if it's one of those types.
+fn derived_status(error: &Error) -> Option<StatusCode> {
+    inventory::iter::<__Status>
+        .into_iter()
+        .find_map(|status| (status.of)(error))
+}
+
 type Renderer = Arc<dyn Fn(&Error, &Request, StatusCode) -> Option<Response> + Send + Sync>;
 type Reporter = Arc<dyn Fn(&Error) + Send + Sync>;
 type Matches = Arc<dyn Fn(&Error) -> bool + Send + Sync>;
@@ -253,7 +307,8 @@ impl ExceptionHandler {
         response
     }
 
-    /// The status the error was given, or else its type's, or else a `500`.
+    /// The status the error was given, or else the one configured for its type, or else the one
+    /// its type derives, or else a `500`.
     fn status_of(&self, error: &Error) -> StatusCode {
         error
             .given_status()
@@ -264,6 +319,7 @@ impl ExceptionHandler {
                     .rev()
                     .find_map(|(matches, status)| matches(error).then_some(*status))
             })
+            .or_else(|| derived_status(error))
             .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
     }
 
