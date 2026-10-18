@@ -51,7 +51,7 @@ The `Error` keeps the original error's type and causes, along with its HTTP stat
 <a name="defining-your-own-errors"></a>
 ### Defining your own errors
 
-An error type is a struct or an enum that implements the standard library's `std::error::Error` trait, which requires `Debug` and `Display`. `Display` writes the error's message. Most Rust code writes that implementation with the [thiserror](https://docs.rs/thiserror) crate, which these docs use too. Add it with `cargo add thiserror`:
+An error type is a struct or an enum that implements the standard library's `std::error::Error` trait, which requires `Debug` and `Display`. `Display` writes the error's message. Most Rust code writes that implementation with the [thiserror](https://docs.rs/thiserror) crate, which these docs use too. New applications already depend on it. In a package or another crate, add it with `cargo add thiserror`:
 
 ```rust
 #[derive(Debug, thiserror::Error)]
