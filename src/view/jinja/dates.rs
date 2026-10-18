@@ -3,9 +3,11 @@
 
 use jiff::civil::{Date, DateTime};
 use jiff::tz::TimeZone;
-use jiff::{Timestamp, Unit, Zoned};
+use jiff::{Timestamp, Zoned};
 use minijinja::value::{Kwargs, Value, ValueKind};
 use minijinja::{Error, ErrorKind};
+
+use crate::time::Dates;
 
 /// The format `date` uses when it's given none: `October 5, 2026`.
 const DEFAULT_FORMAT: &str = "%B %-d, %Y";
@@ -38,48 +40,11 @@ pub(super) fn date(value: &Value, format: Option<&str>, kwargs: Kwargs) -> Resul
 /// "3 minutes ago" or "in 2 hours", from `laravel::now()`, which tests may
 /// move.
 pub(super) fn ago(value: &Value) -> Result<Value, Error> {
-    let zone = TimeZone::UTC;
-    let Some(then) = read(value, "ago", &zone)? else {
+    let Some(then) = read(value, "ago", &TimeZone::UTC)? else {
         return Ok(Value::from(()));
     };
-    let now = crate::now().with_time_zone(zone);
 
-    Ok(Value::from(relative(&then, &now)))
-}
-
-/// The largest whole unit between two times, in words.
-fn relative(then: &Zoned, now: &Zoned) -> String {
-    let (earlier, later, future) = if then <= now {
-        (then, now, false)
-    } else {
-        (now, then, true)
-    };
-    let Ok(span) = earlier.until((Unit::Year, later)) else {
-        return String::new();
-    };
-
-    let (count, unit) = [
-        (i64::from(span.get_years()), "year"),
-        (i64::from(span.get_months()), "month"),
-        (i64::from(span.get_days() / 7), "week"),
-        (i64::from(span.get_days()), "day"),
-        (i64::from(span.get_hours()), "hour"),
-        (span.get_minutes(), "minute"),
-        (span.get_seconds(), "second"),
-    ]
-    .into_iter()
-    .find(|(count, _)| *count > 0)
-    .unwrap_or((0, ""));
-
-    if count == 0 {
-        return "just now".to_owned();
-    }
-    let plural = if count == 1 { "" } else { "s" };
-    if future {
-        format!("in {count} {unit}{plural}")
-    } else {
-        format!("{count} {unit}{plural} ago")
-    }
+    Ok(Value::from(then.for_humans()))
 }
 
 /// The value as a date: an RFC 3339 timestamp, as `jiff`, `chrono` and
@@ -147,28 +112,4 @@ fn zone(kwargs: &Kwargs) -> Result<TimeZone, Error> {
             })
         },
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn at(text: &str) -> Zoned {
-        text.parse::<Timestamp>().unwrap().to_zoned(TimeZone::UTC)
-    }
-
-    #[test]
-    fn relative_times_use_the_largest_whole_unit() {
-        let now = at("2026-10-05T12:00:00Z");
-
-        assert_eq!(relative(&now, &now), "just now");
-        assert_eq!(relative(&at("2026-10-05T11:59:59Z"), &now), "1 second ago");
-        assert_eq!(relative(&at("2026-10-05T11:57:00Z"), &now), "3 minutes ago");
-        assert_eq!(relative(&at("2026-10-05T10:00:00Z"), &now), "2 hours ago");
-        assert_eq!(relative(&at("2026-10-04T12:00:00Z"), &now), "1 day ago");
-        assert_eq!(relative(&at("2026-09-21T12:00:00Z"), &now), "2 weeks ago");
-        assert_eq!(relative(&at("2026-08-05T12:00:00Z"), &now), "2 months ago");
-        assert_eq!(relative(&at("2024-10-05T12:00:00Z"), &now), "2 years ago");
-        assert_eq!(relative(&at("2026-10-05T14:00:00Z"), &now), "in 2 hours");
-    }
 }

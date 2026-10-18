@@ -475,16 +475,19 @@ The [translation table](#the-translation-table) covers `@vite`, `@csrf`, `@error
 
 Laravel Omega uses [Jiff](time.md) for dates. Like Carbon, Jiff understands timezones and daylight saving time. A `Zoned` is like a Carbon instance, a `Timestamp` is like a Unix timestamp, and a `civil::Date` is a calendar date without a time, like `Carbon::parse('2026-10-05')->startOfDay()`.
 
-Carbon's dates are mutable unless you use `CarbonImmutable`. Jiff's are always immutable, so each method returns a new date.
+Carbon's dates are mutable unless you use `CarbonImmutable`. Jiff's are always immutable, so each method returns a new date. The `Dates` trait, in the prelude, adds Carbon's everyday methods to `Zoned`, `Timestamp`, and `civil::Date`.
 
 | Carbon | Laravel Omega |
 | --- | --- |
-| `->addDays(3)`, `->subWeek()` | `.checked_add(3.days())?`, `.checked_sub(1.week())?` |
-| `->addMonthNoOverflow()` | `.checked_add(1.month())?`, since months never overflow |
+| `->addDays(3)`, `->subWeek()` | `.plus(3.days())`, `.minus(1.week())` |
+| `->addMonthNoOverflow()` | `.plus(1.month())`, since months never overflow |
 | `->startOfDay()`, `->endOfMonth()` | `.start_of_day()?`, `.last_of_month()?` |
-| `->diffInDays($other)` | `.until((Unit::Day, &other))?.get_days()` |
-| `->diffForHumans()` | `{{ date\|ago }}` in a view |
-| `->isPast()` | `date < laravel::now()` |
+| `->diffInDays($other)` | `.diff_in_days(&other)` |
+| `->diffForHumans()` | `.for_humans()`, or `{{ date\|ago }}` in a view |
+| `->isPast()`, `->isFuture()`, `->isToday()` | `.is_past()`, `.is_future()`, `.is_today()` |
+| `->isWeekend()`, `->isSameDay($other)`, `->between($a, $b)` | `.is_weekend()`, `.is_same_day(&other)`, `.is_between(&a, &b)` |
+| `->format('F j, Y')` | `.format("%B %-d, %Y")` |
+| `Carbon::today()` | `laravel::time::today()` |
 | `->setTimezone('Asia/Tokyo')` | `.in_tz("Asia/Tokyo")?` |
 | `Carbon::parse('2026-10-05')` | `"2026-10-05".parse::<civil::Date>()?` |
 | `->timestamp` | `.timestamp().as_second()` |

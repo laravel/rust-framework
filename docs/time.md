@@ -43,36 +43,41 @@ Always read the time with `laravel::now()`, not Jiff's `Zoned::now()` or the sta
 <a name="formatting-dates"></a>
 ## Formatting dates
 
-To format a date, use `strftime` with `%` directives:
+The `Dates` trait adds everyday helpers to `Zoned`, `Timestamp`, and `civil::Date`. It's in `laravel::time`, and the [prelude](README.md#the-prelude) imports it for you. To format a date, call `format` with `strftime`'s `%` directives:
 
 ```rust
+use laravel::time::Dates;
+
 let now = laravel::now();
 
-now.strftime("%B %-d, %Y").to_string();      // October 5, 2026
-now.strftime("%b %-d, %H:%M").to_string();   // Oct 5, 14:30
-now.strftime("%A, %-I:%M %p").to_string();   // Monday, 2:30 PM
-now.strftime("%Y-%m-%d").to_string();        // 2026-10-05
+now.format("%B %-d, %Y");        // October 5, 2026
+now.format("%b %-d, %H:%M");     // Oct 5, 14:30
+now.format("%A, %-I:%M %p");     // Monday, 2:30 PM
+now.format("%Y-%m-%d");          // 2026-10-05
 ```
 
-Jiff's documentation lists [every directive](https://docs.rs/jiff/latest/jiff/fmt/strtime/). When you print a `Zoned` with `Display`, it uses RFC 9557, which is ISO 8601 plus the timezone's name, such as `2026-10-05T14:30:00-05:00[America/Chicago]`. A `Timestamp` uses RFC 3339, such as `2026-10-05T19:30:00Z`.
+Jiff's documentation lists [every directive](https://docs.rs/jiff/latest/jiff/fmt/strtime/). A `Timestamp` is formatted in UTC. A format that's invalid, or that asks for a time of day from a `civil::Date`, panics with a message that names the format. When you print a `Zoned` with `Display`, it uses RFC 9557, which is ISO 8601 plus the timezone's name, such as `2026-10-05T14:30:00-05:00[America/Chicago]`. A `Timestamp` uses RFC 3339, such as `2026-10-05T19:30:00Z`.
 
 <a name="date-arithmetic"></a>
 ## Date arithmetic
 
-Add and subtract time with `checked_add` and `checked_sub`. Dates are immutable, so each method returns a new date. With `ToSpan` in scope, you can build spans from integers in any unit:
+Add and subtract time with `plus` and `minus`. Dates are immutable, so each method returns a new date. With `ToSpan` in scope, which the prelude also imports, you can build spans from integers in any unit:
 
 ```rust
-use laravel::time::ToSpan;
+use laravel::time::{Dates, ToSpan};
 
 let now = laravel::now();
 
-now.checked_add(1.week())?;
-now.checked_sub(3.days())?;
-now.checked_add(2.hours().minutes(30))?;
-now.checked_add(1.month())?;                  // January 31 → February 28
+now.plus(1.week());
+now.minus(3.days());
+now.plus(2.hours().minutes(30));
+now.plus(1.month());                    // January 31 → February 28
+invitation.created_at.plus(7.days());   // a Timestamp, counted in UTC
 ```
 
-They're "checked" because a result outside the range Jiff supports is an error rather than a panic, so `?` handles it. Calendar units follow the date's timezone, so adding a day across a daylight saving change still gives the same time of day, even when that day is 23 or 25 hours long.
+Calendar units follow the date's timezone, so adding a day across a daylight saving change still gives the same time of day, even when that day is 23 or 25 hours long. A `Timestamp` counts calendar units in UTC.
+
+`plus` and `minus` panic when the result is outside the years -9999 to 9999. For dates from user input, which may be near those limits, use Jiff's `checked_add` and `checked_sub`, which return an error instead.
 
 To move to the start or end of a period, use these methods:
 
@@ -87,26 +92,36 @@ now.round(Unit::Minute)?;
 <a name="comparing-dates"></a>
 ### Comparing dates
 
-Compare dates with the usual operators:
+To check whether a date has passed, use `is_past`, or `is_future` for one that hasn't come yet. Both compare with `laravel::now()`, so tests can move the clock:
 
 ```rust
-if invitation.expires_at < laravel::now().timestamp() {
+if invitation.expires_at.is_past() {
     laravel::abort!(410, "This invitation has expired.");
 }
 ```
 
+The other checks are `is_today`, `is_tomorrow`, `is_yesterday`, `is_weekend`, and `is_weekday`. A `Zoned` answers them in its own timezone, and a `Timestamp` in UTC. To ask about a user's day, convert first: `post.created_at.in_tz("America/Chicago")?.is_today()`.
+
+To compare two dates, use the usual operators, `is_same_day(&other)`, or `is_between(&start, &end)`, which includes both ends. `laravel::time::today()` returns today's date in UTC as a `civil::Date`.
+
 <a name="the-time-between-dates"></a>
 ### The time between dates
 
-`until` and `since` return the time between two dates as a span. The span uses the largest unit you ask for:
+`diff_in_days`, `diff_in_hours`, `diff_in_minutes`, and `diff_in_seconds` return the whole units from one date to another. The result is negative when the other date is earlier:
 
 ```rust
-use laravel::time::Unit;
-
-let days = laravel::now().until((Unit::Day, &deadline))?.get_days();
+let days_left = laravel::now().diff_in_days(&deadline);
 ```
 
-In a view, the [`ago` filter](#dates-in-views) describes the difference in words, such as "3 minutes ago".
+Days follow the calendar, so a 23-hour day across a daylight saving change still counts as one day. For a span in several units, use Jiff's `until` and `since`.
+
+`for_humans` describes the time from now in words, as the [`ago` filter](#dates-in-views) does in views:
+
+```rust
+post.created_at.for_humans();           // 3 minutes ago
+invitation.expires_at.for_humans();     // in 2 days
+birthday.for_humans();                  // today, for a civil::Date
+```
 
 <a name="timezones"></a>
 ## Timezones

@@ -79,6 +79,7 @@ pub mod str;
 pub mod stream;
 pub mod task;
 pub mod testing;
+pub mod time;
 mod type_map;
 pub mod url;
 pub mod validation;
@@ -142,10 +143,6 @@ pub use crate::exceptions::report;
 pub use crate::foundation::Application;
 pub use crate::http::{Redirect, Request, Response};
 pub use crate::view::view;
-/// Dates and times: [Jiff](https://docs.rs/jiff), re-exported, so applications
-/// use the same version as Laravel Omega without depending on it. See
-/// [`now`].
-pub use jiff as time;
 /// Remember an async function's result for the rest of the [context](crate::context::Context),
 /// keyed by its arguments. A request is one context, and so are a command and each
 /// [`Application::scope`](crate::Application::scope).
