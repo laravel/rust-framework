@@ -115,7 +115,7 @@ let days_left = laravel::now().diff_in_days(&deadline);
 
 Days follow the calendar, so a 23-hour day across a daylight saving change still counts as one day. For a span in several units, use Jiff's `until` and `since`.
 
-`for_humans` describes the time from now in words, as the [`ago` filter](#dates-in-views) does in views:
+`for_humans` describes the time from now in words, as the [`for_humans` filter](#dates-in-views) does in views:
 
 ```rust
 post.created_at.for_humans();           // 3 minutes ago
@@ -173,12 +173,12 @@ Dates from `chrono` or `time` serialize the same way, so the view filters work w
 <a name="dates-in-views"></a>
 ## Dates in views
 
-In templates, the `date` filter formats a date with `strftime` directives, and `ago` describes how long ago it was. Dates display in UTC unless you pass a timezone, as in `date(tz="America/Chicago")`:
+In templates, the `date` filter formats a date with `strftime` directives, and `for_humans` describes how long ago it was, as `Dates::for_humans` does in Rust. Dates display in UTC unless you pass a timezone, as in `date(tz="America/Chicago")`:
 
 ```html
 <time datetime="{{ post.created_at }}">{{ post.created_at|date }}</time>   {# October 5, 2026 #}
 {{ post.created_at|date("%b %-d, %H:%M") }}                               {# Oct 5, 14:30 #}
-{{ post.created_at|ago }}                                                  {# 3 minutes ago #}
+{{ post.created_at|for_humans }}                                           {# 3 minutes ago #}
 ```
 
 See [Available filters](templates.md#available-filters) in the templates docs for the rest.

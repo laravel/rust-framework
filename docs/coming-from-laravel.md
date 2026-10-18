@@ -483,7 +483,7 @@ Carbon's dates are mutable unless you use `CarbonImmutable`. Jiff's are always i
 | `->addMonthNoOverflow()` | `.plus(1.month())`, since months never overflow |
 | `->startOfDay()`, `->endOfMonth()` | `.start_of_day()?`, `.last_of_month()?` |
 | `->diffInDays($other)` | `.diff_in_days(&other)` |
-| `->diffForHumans()` | `.for_humans()`, or `{{ date\|ago }}` in a view |
+| `->diffForHumans()` | `.for_humans()`, or `{{ date\|for_humans }}` in a view |
 | `->isPast()`, `->isFuture()`, `->isToday()` | `.is_past()`, `.is_future()`, `.is_today()` |
 | `->isWeekend()`, `->isSameDay($other)`, `->between($a, $b)` | `.is_weekend()`, `.is_same_day(&other)`, `.is_between(&a, &b)` |
 | `->format('F j, Y')` | `.format("%B %-d, %Y")` |

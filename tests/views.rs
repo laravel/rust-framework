@@ -1601,7 +1601,7 @@ fn dated(timezone: &str) -> (Application, TempDir) {
                 "resources/views/elsewhere.html",
                 r#"{{ when|date("%H:%M %Z", tz="Asia/Tokyo") }}"#,
             ),
-            ("resources/views/ago.html", "{{ when|ago }}"),
+            ("resources/views/for_humans.html", "{{ when|for_humans }}"),
         ],
     );
     let app = Application::configure()
@@ -1666,20 +1666,20 @@ async fn dates_come_as_timestamps_dates_or_unix_seconds() {
 }
 
 #[tokio::test]
-async fn ago_is_relative_to_the_applications_time() {
+async fn for_humans_is_relative_to_the_applications_time() {
     let (app, _root) = dated("UTC");
     let posted = laravel::time::Timestamp::from_second(1_791_210_600).unwrap();
     app.travel_to(posted.checked_add(3.minutes()).unwrap());
 
     assert_eq!(
-        render_date(&app, "ago", serde_json::json!(1_791_210_600))
+        render_date(&app, "for_humans", serde_json::json!(1_791_210_600))
             .await
             .unwrap(),
         "3 minutes ago"
     );
     app.travel(2.days());
     assert_eq!(
-        render_date(&app, "ago", serde_json::json!(1_791_210_600))
+        render_date(&app, "for_humans", serde_json::json!(1_791_210_600))
             .await
             .unwrap(),
         "2 days ago"

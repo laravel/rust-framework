@@ -94,7 +94,7 @@ pub trait Dates: Sized {
 
     /// How long ago, or until, in words, from now: "3 minutes ago",
     /// "in 2 hours" or "just now". Dates say "today", "2 days ago" or
-    /// "in 1 week". Templates' `ago` filter says the same.
+    /// "in 1 week". Templates' `for_humans` filter says the same.
     fn for_humans(&self) -> String;
 
     /// The date in strftime's format: `format("%B %-d, %Y")` is

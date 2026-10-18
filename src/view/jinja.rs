@@ -154,7 +154,7 @@ impl MiniJinja {
         environment.set_undefined_behavior(UndefinedBehavior::SemiStrict);
 
         environment.add_filter("date", dates::date);
-        environment.add_filter("ago", dates::ago);
+        environment.add_filter("for_humans", dates::for_humans);
         environment.add_filter("escape", escape_filter);
         environment.add_filter("e", escape_filter);
         environment.add_filter("js", |value: Value| -> Result<Value, minijinja::Error> {

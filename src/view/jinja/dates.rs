@@ -1,4 +1,4 @@
-//! The `date` and `ago` filters: dates as people read them, in UTC unless
+//! The `date` and `for_humans` filters: dates as people read them, in UTC unless
 //! explicitly converted for display.
 
 use jiff::civil::{Date, DateTime};
@@ -36,11 +36,11 @@ pub(super) fn date(value: &Value, format: Option<&str>, kwargs: Kwargs) -> Resul
         })
 }
 
-/// `{{ post.created_at|ago }}`: how long ago, or until, in words, such as
+/// `{{ post.created_at|for_humans }}`: how long ago, or until, in words, such as
 /// "3 minutes ago" or "in 2 hours", from `laravel::now()`, which tests may
 /// move.
-pub(super) fn ago(value: &Value) -> Result<Value, Error> {
-    let Some(then) = read(value, "ago", &TimeZone::UTC)? else {
+pub(super) fn for_humans(value: &Value) -> Result<Value, Error> {
+    let Some(then) = read(value, "for_humans", &TimeZone::UTC)? else {
         return Ok(Value::from(()));
     };
 
