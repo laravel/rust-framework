@@ -119,7 +119,7 @@ fn labels(field: &Field<'_>, others: &[String]) -> String {
 fn accepted(value: Option<&Value>) -> bool {
     match value {
         Some(Value::Bool(true)) => true,
-        Some(Value::Number(n)) => n.as_i64() == Some(1) && !n.is_f64(),
+        Some(Value::Number(n)) => n.as_i64() == Some(1),
         Some(Value::String(s)) => matches!(s.as_str(), "yes" | "on" | "1" | "true"),
         _ => false,
     }
@@ -128,7 +128,7 @@ fn accepted(value: Option<&Value>) -> bool {
 fn declined(value: Option<&Value>) -> bool {
     match value {
         Some(Value::Bool(false)) => true,
-        Some(Value::Number(n)) => n.as_i64() == Some(0) && !n.is_f64(),
+        Some(Value::Number(n)) => n.as_i64() == Some(0),
         Some(Value::String(s)) => matches!(s.as_str(), "no" | "off" | "0" | "false"),
         _ => false,
     }

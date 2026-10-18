@@ -234,7 +234,7 @@ impl IntoResponse for JsonStream {
         let (open, close) = self.key.as_ref().map_or_else(
             || ("[".to_owned(), "]"),
             |key| {
-                let key = serde_json::to_string(key).unwrap_or_else(|_| "\"data\"".to_owned());
+                let key = serde_json::to_string(key).expect("strings are JSON serializable");
                 (format!("{{{key}:["), "]}")
             },
         );

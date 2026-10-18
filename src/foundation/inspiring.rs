@@ -56,7 +56,7 @@ impl Inspiring {
     #[must_use]
     pub fn quote(&self) -> &str {
         let random = RandomState::new().hash_one(self.quotes.len());
-        let index = usize::try_from(random % self.quotes.len() as u64).unwrap_or(0);
+        let index = (random % self.quotes.len() as u64) as usize;
 
         &self.quotes[index]
     }

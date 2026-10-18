@@ -110,10 +110,11 @@ pub fn parse_pairs(pairs: impl IntoIterator<Item = (String, String)>) -> Map<Str
         insert(&mut input, first, segments, value);
     }
 
-    match input {
-        Value::Object(map) => map,
-        _ => Map::new(),
-    }
+    let Value::Object(map) = input else {
+        unreachable!("nonempty field names keep the form root an object");
+    };
+
+    map
 }
 
 /// The deepest bracket nesting a key may have. `insert` recurses once per level, so without

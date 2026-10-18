@@ -114,9 +114,6 @@ impl DatabaseStore {
         let Some(store) = self.this.upgrade() else {
             return;
         };
-        if crate::context::Context::current().is_none() {
-            return;
-        }
 
         let _ = crate::task::background(async move {
             if let Err(error) = store.prune_once_per_interval(interval).await {

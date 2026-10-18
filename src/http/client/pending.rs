@@ -606,8 +606,8 @@ fn text_pairs(value: impl Serialize) -> Result<Vec<(String, String)>, String> {
 fn pair(item: Value) -> Result<(Value, Value), String> {
     match item {
         Value::Array(pair) if pair.len() == 2 => {
-            let mut pair = pair.into_iter();
-            Ok((pair.next().unwrap_or_default(), pair.next().unwrap_or_default()))
+            let [key, value] = <[Value; 2]>::try_from(pair).expect("the pair has two items");
+            Ok((key, value))
         }
         _ => Err("expected pairs, such as `[(\"page\", 2)]`".to_owned()),
     }

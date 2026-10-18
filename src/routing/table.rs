@@ -366,7 +366,7 @@ pub fn fill<'a>(uri: &'a str, params: &mut Params) -> std::result::Result<String
     let query = std::mem::take(&mut params.named);
     if !query.is_empty() {
         path.push('?');
-        path.push_str(&serde_urlencoded::to_string(&query).unwrap_or_default());
+        path.push_str(&serde_urlencoded::to_string(&query).expect("string pairs are URL encodable"));
     }
 
     Ok(path)

@@ -52,18 +52,6 @@ impl TypeMap {
     }
 }
 
-/// Values that are already erased, with their type's ID and name.
-impl FromIterator<(TypeId, &'static str, Shared)> for TypeMap {
-    fn from_iter<I: IntoIterator<Item = (TypeId, &'static str, Shared)>>(values: I) -> Self {
-        Self(
-            values
-                .into_iter()
-                .map(|(type_id, name, value)| (type_id, (name, value)))
-                .collect(),
-        )
-    }
-}
-
 impl fmt::Debug for TypeMap {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_list().entries(self.names()).finish()

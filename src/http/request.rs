@@ -402,9 +402,11 @@ impl Request {
     }
 
     fn url_with(&self, pairs: &[(String, String)]) -> String {
-        match serde_urlencoded::to_string(pairs) {
-            Ok(query) if !query.is_empty() => format!("{}?{query}", self.url()),
-            _ => self.url(),
+        if pairs.is_empty() {
+            self.url()
+        } else {
+            let query = serde_urlencoded::to_string(pairs).expect("string pairs are URL encodable");
+            format!("{}?{query}", self.url())
         }
     }
 

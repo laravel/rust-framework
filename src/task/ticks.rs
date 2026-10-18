@@ -230,9 +230,10 @@ impl fmt::Debug for Tick {
 
 /// Check that every service the ticks inject is registered, as the application is created.
 pub(crate) fn check_dependencies(app: &Shared) -> Result<(), String> {
-    let Some(ticks) = app.services.built::<Ticks>() else {
-        return Ok(());
-    };
+    let ticks = app
+        .services
+        .built::<Ticks>()
+        .expect("the application registers its ticks");
 
     for tick in &ticks.ticks {
         for requirement in &tick.dependencies {
@@ -253,7 +254,10 @@ pub(crate) struct Running {
 
 /// Start repeating the application's ticks.
 pub(crate) fn start(app: &Arc<Shared>) -> Running {
-    let ticks = app.services.built::<Ticks>().unwrap_or_default();
+    let ticks = app
+        .services
+        .built::<Ticks>()
+        .expect("the application registers its ticks");
     let loops = (0..ticks.ticks.len())
         .map(|index| tokio::spawn(repeat(Arc::clone(&ticks), index, Arc::clone(app))))
         .collect();
@@ -308,7 +312,10 @@ async fn repeat(ticks: Arc<Ticks>, index: usize, app: Arc<Shared>) {
 
 /// Run the tick named `name` once.
 pub(crate) async fn run_named(app: &Arc<Shared>, name: &str) -> Option<Result<()>> {
-    let ticks = app.services.built::<Ticks>()?;
+    let ticks = app
+        .services
+        .built::<Ticks>()
+        .expect("the application registers its ticks");
     let tick = ticks.named(name)?;
 
     Some(tick.run(app).await)

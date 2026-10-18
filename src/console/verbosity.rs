@@ -43,14 +43,7 @@ pub(super) fn verbose_count(matches: &clap::ArgMatches) -> u8 {
     let mut count = 0u8;
     let mut current = matches;
     loop {
-        count = count.saturating_add(
-            current
-                .try_get_one::<u8>("verbose")
-                .ok()
-                .flatten()
-                .copied()
-                .unwrap_or(0),
-        );
+        count = count.saturating_add(current.get_count("verbose"));
         match current.subcommand() {
             Some((_, child)) => current = child,
             None => return count,

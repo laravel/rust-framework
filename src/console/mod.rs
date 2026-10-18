@@ -518,7 +518,7 @@ fn render_parse_error(
     arguments: impl IntoIterator<Item = OsString>,
     console: &mut Console,
 ) -> Result<u8> {
-    let code = u8::try_from(error.exit_code()).unwrap_or(2);
+    let code = error.exit_code() as u8;
 
     if error.use_stderr() {
         console.error(error.to_string().trim_end())?;

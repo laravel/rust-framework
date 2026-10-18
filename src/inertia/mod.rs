@@ -317,18 +317,21 @@ impl<M: Middleware> crate::http::Middleware for Handle<M> {
             .handle_with(
                 request.into_http(),
                 |mut request| async move {
-                    if let Some(inertia) = request.extensions().get::<Inertia>().cloned() {
-                        if let Some(context) = Context::current() {
-                            context.set_inertia(Some(inertia.clone()));
-                        }
+                    let inertia = request
+                        .extensions()
+                        .get::<Inertia>()
+                        .cloned()
+                        .expect("InertiaLayer installs Inertia before calling its handler");
+                    if let Some(context) = Context::current() {
+                        context.set_inertia(Some(inertia.clone()));
+                    }
 
-                        for (key, prop) in shared {
-                            inertia.share(key, prop);
-                        }
+                    for (key, prop) in shared {
+                        inertia.share(key, prop);
+                    }
 
-                        if let Some(component) = error_page {
-                            request.extensions_mut().insert(error_pages(inertia, component));
-                        }
+                    if let Some(component) = error_page {
+                        request.extensions_mut().insert(error_pages(inertia, component));
                     }
 
                     let mut response = next.run(Request::from_http(request)).await;

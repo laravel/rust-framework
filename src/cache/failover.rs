@@ -54,8 +54,7 @@ impl FailoverStore {
 
         self.record_failures(failed);
 
-        Err(last_error
-            .unwrap_or_else(|| Error::msg(500, format!("The failover cache store `{}` has no stores", self.name))))
+        Err(last_error.expect("failover stores are nonempty after configuration validation"))
     }
 
     /// Announce a store that wasn't already failing.

@@ -241,14 +241,13 @@ fn mac_address(s: &str) -> bool {
         14 if s.as_bytes()[4] == b'.' => (5, b'.'),
         _ => return false,
     };
-    matches!(separator, b':' | b'-' | b'.')
-        && s.bytes().enumerate().all(|(i, b)| {
-            if i % width == width - 1 {
-                b == separator
-            } else {
-                b.is_ascii_hexdigit()
-            }
-        })
+    s.bytes().enumerate().all(|(i, b)| {
+        if i % width == width - 1 {
+            b == separator
+        } else {
+            b.is_ascii_hexdigit()
+        }
+    })
 }
 
 fn strict_equal(left: &Value, right: &Value) -> bool {

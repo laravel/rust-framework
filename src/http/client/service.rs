@@ -550,9 +550,8 @@ impl Opened {
 
     /// The whole response, for a request that read its body.
     fn into_response(self) -> Response {
-        let body = match self.body {
-            Body::Read(body) => body,
-            Body::Network(..) => Bytes::new(),
+        let Body::Read(body) = self.body else {
+            unreachable!("buffered requests read their body before returning");
         };
 
         Response::new(self.status, self.headers, body, self.url)

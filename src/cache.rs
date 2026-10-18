@@ -118,31 +118,21 @@ impl CacheManager {
     ///
     /// Fails when no store has the name, or its configuration is invalid.
     pub fn store(&self, name: &str) -> Result<Repository> {
-        let (id, store) = self.resolve(name, &mut Vec::new())?;
+        let (id, store) = self.resolve(name)?;
 
         Ok(Repository::new(name, Arc::clone(&self.prefix), store, id))
     }
 
-    /// A store by name, created on first use. `creating` holds the stores being created, so a
-    /// failover store that leads back to itself fails rather than recursing.
-    fn resolve(&self, name: &str, creating: &mut Vec<String>) -> Result<(u64, Arc<dyn ErasedStore>)> {
+    /// A store by name, created on first use.
+    fn resolve(&self, name: &str) -> Result<(u64, Arc<dyn ErasedStore>)> {
         let config = match self.stores.lock().unwrap_or_else(PoisonError::into_inner).get(name) {
             None => return Err(Error::msg(500, format!("Cache store `{name}` is not defined"))),
             Some(Slot::Created { id, store }) => return Ok((*id, Arc::clone(store))),
             Some(Slot::Defined(config)) => config.clone(),
         };
-        if creating.iter().any(|creating| creating == name) {
-            return Err(Error::msg(
-                500,
-                format!("The cache store `{name}` fails over to itself"),
-            ));
-        }
 
         // Create outside the lock, since a failover store resolves the stores it uses...
-        creating.push(name.to_owned());
-        let created = self.create(name, &config, creating);
-        creating.pop();
-        let created = created?;
+        let created = self.create(name, &config)?;
 
         let mut stores = self.stores.lock().unwrap_or_else(PoisonError::into_inner);
         let slot = stores.entry(name.to_owned()).or_insert(Slot::Defined(config));
@@ -227,7 +217,7 @@ impl CacheManager {
         drop(replaced);
     }
 
-    fn create(&self, name: &str, config: &StoreConfig, creating: &mut Vec<String>) -> Result<Arc<dyn ErasedStore>> {
+    fn create(&self, name: &str, config: &StoreConfig) -> Result<Arc<dyn ErasedStore>> {
         if let Some(factory) = self.drivers.0.get(&config.driver().to_ascii_lowercase()) {
             let definition = StoreDefinition::new(name, config.clone());
             return Ok(Arc::new(lazy::LazyStore::new(
@@ -259,7 +249,7 @@ impl CacheManager {
                 let stores = failover
                     .stores
                     .iter()
-                    .map(|store| Ok((store.clone(), self.resolve(store, creating)?.1)))
+                    .map(|store| Ok((store.clone(), self.resolve(store)?.1)))
                     .collect::<Result<_>>()?;
 
                 Ok(Arc::new(failover::FailoverStore::new(name, stores)))
