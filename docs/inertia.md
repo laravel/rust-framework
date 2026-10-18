@@ -115,6 +115,22 @@ inertia::render("Users/Show", props! { user, can_edit => true, "auth.permissions
 
 A key is the name as you write it, so `can_edit` stays `can_edit`. When a page expects camelCase, write `canEdit => can_edit`.
 
+An `if` block adds its props only when its condition holds. `else if`, `else`, and `if let` work as they do in Rust:
+
+```rust
+inertia::render("Users/Show", props! {
+    user,
+    if user.is_admin {
+        stats => inertia::defer(|| async { load_stats().await }),
+    }
+    if let Some(team) = user.team {
+        team,
+    }
+})
+```
+
+A prop in a block whose condition doesn't hold isn't sent at all, unlike an `Option` prop, which is sent as `null`.
+
 You may also use any `Serialize` struct:
 
 ```rust
