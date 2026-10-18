@@ -46,7 +46,7 @@ pub async fn index(users: Inject<Users>) -> Json<Vec<User>> {
 <a name="created-and-no-content"></a>
 ### Created and no content
 
-An API usually answers a request that stores a resource with `201 Created` and the new resource, and one that deletes a resource with `204 No Content`. `Created` and `NoContent` send those responses:
+When an API stores a resource, it usually responds with `201 Created` and the new resource. When it deletes one, it responds with `204 No Content`. `Created` and `NoContent` send those responses:
 
 ```rust
 use laravel::http::{Created, NoContent};
@@ -66,7 +66,7 @@ pub async fn destroy(users: Inject<Users>, Params(id): Params<u64>) -> laravel::
 
 `Created` sends its value as JSON. `NoContent` sends no body. Both are in `laravel::prelude`.
 
-To say where a new resource lives, add a `Location` header:
+To give the new resource's URL, add a `Location` header:
 
 ```rust
 use laravel::http::{Created, header};

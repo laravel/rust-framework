@@ -51,7 +51,7 @@ The `Error` keeps the original error's type and causes, along with its HTTP stat
 <a name="defining-your-own-errors"></a>
 ### Defining your own errors
 
-An error type is a struct or an enum that implements the standard library's `std::error::Error` trait, which requires `Debug` and `Display`. `Display` writes the error's message. Most Rust code writes that implementation with the [thiserror](https://docs.rs/thiserror) crate, which these docs use too. New applications already depend on it. In a package or another crate, add it with `cargo add thiserror`:
+An error type is a struct or an enum that implements the standard library's `std::error::Error` trait, which requires `Debug` and `Display`. `Display` writes the error's message. Most Rust projects implement both with the [thiserror](https://docs.rs/thiserror) crate, and these docs do too. New applications already depend on thiserror. In a package or another crate, add it with `cargo add thiserror`:
 
 ```rust
 #[derive(Debug, thiserror::Error)]
@@ -75,7 +75,7 @@ pub enum PaymentError {
 }
 ```
 
-An enum gives each way an operation can fail its own variant and message. `#[from]` on a field implements `From`, so `?` turns a `reqwest::Error` into `PaymentError::Network`, and the `reqwest::Error` becomes the cause. A function that returns `Result<T, PaymentError>` can then use `?` on both kinds of error.
+Use an enum when an operation can fail in more than one way, with one variant for each. `#[from]` on a field implements `From`, so `?` turns a `reqwest::Error` into `PaymentError::Network`. The `reqwest::Error` becomes the cause. A function that returns `Result<T, PaymentError>` can use `?` on both kinds of error.
 
 You don't need thiserror. Implementing `Display` and `std::error::Error` yourself gives the same type:
 
@@ -112,7 +112,7 @@ The [debug page](#debug-mode) finds the line of your own code where an error cam
 <a name="errors-with-their-own-status"></a>
 ### Errors with their own status
 
-Some of your errors aren't failures but outcomes the client should know about. A declined payment is a `402`, and a conflicting booking is a `409`. Derive `Status` on the error type and give it a `#[status(..)]`. Every `?` that returns the error then responds with that status:
+Some errors are outcomes the client should know about. A declined payment is a `402`, and a conflicting booking is a `409`. Derive `Status` on the error type and give it a `#[status(..)]`. Every `?` that returns the error then responds with that status:
 
 ```rust
 use laravel::exceptions::Status;
@@ -151,7 +151,7 @@ pub enum PaymentError {
 
 The status is a number, such as `402`, or a `StatusCode`, such as `StatusCode::PAYMENT_REQUIRED`. A number that isn't a status code fails to compile. `Status` works on error types written with or without thiserror, but not on generic types.
 
-To give a status to an error type from another crate, such as `sqlx::Error`, map the type in `src/app.rs`. A mapping in `with_exceptions` also takes precedence over a derived status, so you can change a package's statuses:
+To give a status to an error type from another crate, such as `sqlx::Error`, map the type in `src/app.rs`. A mapping in `with_exceptions` also overrides a derived status, so you can change the status of a package's error:
 
 ```rust
 Application::configure()

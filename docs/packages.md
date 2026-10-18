@@ -315,7 +315,7 @@ The layer receives events alongside the application's log channels, and the appl
 <a name="errors"></a>
 ## Errors
 
-Give your package's expected errors their status with [`#[derive(Status)]`](errors.md#errors-with-their-own-status), so applications don't have to. The status works as soon as an application uses the type, with no registration:
+Give your package's expected errors their status with [`#[derive(Status)]`](errors.md#errors-with-their-own-status), so applications don't have to. Applications don't register the type:
 
 ```rust
 #[derive(Debug, thiserror::Error, laravel::exceptions::Status)]
