@@ -66,9 +66,11 @@ pub async fn destroy(users: Inject<Users>, Params(id): Params<u64>) -> laravel::
 
 `Created` sends its value as JSON. `NoContent` sends no body. Both are in `laravel::prelude`.
 
-When the last call in a handler is the one that can fail, `map` saves the `Ok`: `users.create(user).await.map(Created)`. To say where a new resource lives, add a `Location` header:
+To say where a new resource lives, add a `Location` header:
 
 ```rust
+use laravel::http::{Created, header};
+
 let url = laravel::url::route(users::show, user.id)?;
 
 Ok(Created(user).with_header(header::LOCATION, url))
