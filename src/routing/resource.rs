@@ -9,6 +9,7 @@ use http::Method;
 
 use super::router::{Router, join};
 use crate::http::middleware::{IntoMiddleware, MiddlewareGroup};
+use crate::str::Str;
 
 /// One of a resource's conventional actions.
 ///
@@ -431,7 +432,7 @@ impl<'a> ResourceRoutes<'a> {
         self.parameters
             .get(segment)
             .cloned()
-            .unwrap_or_else(|| singular(segment).replace('-', "_"))
+            .unwrap_or_else(|| segment.singular().replace('-', "_"))
     }
 }
 
@@ -446,59 +447,5 @@ impl fmt::Debug for ResourceRoutes<'_> {
                 &self.routes.iter().map(|(action, _)| action).collect::<Vec<_>>(),
             )
             .finish_non_exhaustive()
-    }
-}
-
-/// The singular of an English plural, for the parameters of resource names such as `photos`.
-fn singular(word: &str) -> String {
-    const IRREGULAR: [(&str, &str); 8] = [
-        ("people", "person"),
-        ("children", "child"),
-        ("men", "man"),
-        ("women", "woman"),
-        ("mice", "mouse"),
-        ("geese", "goose"),
-        ("teeth", "tooth"),
-        ("feet", "foot"),
-    ];
-
-    if let Some((plural, singular)) = IRREGULAR.iter().find(|(plural, _)| word.ends_with(plural)) {
-        return format!("{}{singular}", &word[..word.len() - plural.len()]);
-    }
-    if let Some(stem) = word.strip_suffix("ies").filter(|stem| !stem.is_empty()) {
-        return format!("{stem}y");
-    }
-    for suffix in ["sses", "shes", "ches", "xes", "zzes", "uses"] {
-        if word.ends_with(suffix) {
-            return word[..word.len() - 2].to_owned();
-        }
-    }
-    if word.ends_with("ss") || word.ends_with("us") || word.ends_with("is") {
-        return word.to_owned();
-    }
-
-    word.strip_suffix('s').unwrap_or(word).to_owned()
-}
-
-#[cfg(test)]
-mod tests {
-    use rstest::rstest;
-
-    use super::*;
-
-    #[rstest]
-    #[case("photos", "photo")]
-    #[case("categories", "category")]
-    #[case("addresses", "address")]
-    #[case("boxes", "box")]
-    #[case("watches", "watch")]
-    #[case("statuses", "status")]
-    #[case("status", "status")]
-    #[case("people", "person")]
-    #[case("salespeople", "salesperson")]
-    #[case("blog-posts", "blog-post")]
-    #[case("sheep", "sheep")]
-    fn singulars_follow_english_plurals(#[case] plural: &str, #[case] expected: &str) {
-        assert_eq!(singular(plural), expected);
     }
 }

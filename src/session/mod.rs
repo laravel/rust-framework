@@ -40,6 +40,7 @@ pub use self::middleware::StartSession;
 pub use self::store::{FileStore, Identity, MemoryStore, SessionStore};
 use crate::config::Config;
 use crate::error::{Error, Result};
+use crate::str::try_random;
 
 /// Data a response asks to flash to the session, such as with
 /// [`Redirect::with`](crate::Redirect::with): flashed by `StartSession` on
@@ -119,7 +120,7 @@ impl Session {
         };
 
         if store.get("_token").is_none_or(Value::is_null) {
-            store.put("_token", Value::String(random_string(ID_LENGTH)?));
+            store.put("_token", Value::String(try_random(ID_LENGTH)?));
         }
 
         Ok(Self {
@@ -259,7 +260,7 @@ impl Session {
     ///
     /// Fails when the operating system can't provide random bytes.
     pub fn regenerate_token(&self) -> Result<()> {
-        let token = random_string(ID_LENGTH)?;
+        let token = try_random(ID_LENGTH)?;
         self.store().put("_token", Value::String(token));
         Ok(())
     }
@@ -271,7 +272,7 @@ impl Session {
     ///
     /// Fails when the operating system can't provide random bytes.
     pub fn regenerate(&self) -> Result<()> {
-        let (id, token) = (random_string(ID_LENGTH)?, random_string(ID_LENGTH)?);
+        let (id, token) = (try_random(ID_LENGTH)?, try_random(ID_LENGTH)?);
 
         let mut store = self.store();
         store.id = id;
@@ -286,7 +287,7 @@ impl Session {
     ///
     /// Fails when the operating system can't provide random bytes.
     pub fn invalidate(&self) -> Result<()> {
-        let (id, token) = (random_string(ID_LENGTH)?, random_string(ID_LENGTH)?);
+        let (id, token) = (try_random(ID_LENGTH)?, try_random(ID_LENGTH)?);
 
         let mut store = self.store();
         store.attributes.clear();
@@ -393,23 +394,6 @@ pub(crate) fn session_cookie(app: &Config, name: &str, value: String) -> CookieB
     }
 
     cookie
-}
-
-/// A random alphanumeric string, for session IDs and tokens.
-///
-/// # Errors
-///
-/// Fails when the operating system can't provide random bytes.
-pub(crate) fn random_string(length: usize) -> std::result::Result<String, getrandom::Error> {
-    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-
-    let mut bytes = vec![0; length];
-    getrandom::fill(&mut bytes)?;
-
-    Ok(bytes
-        .iter()
-        .map(|byte| ALPHABET[usize::from(*byte) % ALPHABET.len()] as char)
-        .collect())
 }
 
 fn push_unique(keys: &mut Vec<String>, key: &str) {
@@ -692,17 +676,6 @@ mod tests {
 
         assert_eq!(lasting.max_age(), Some(cookie::time::Duration::minutes(120)));
         assert_eq!(closing.max_age(), None);
-    }
-
-    #[test]
-    fn random_strings_use_letters_and_digits() {
-        let string = random_string(400).unwrap();
-
-        assert_eq!(string.len(), 400);
-        assert!(string.bytes().all(|byte| byte.is_ascii_alphanumeric()));
-        assert!(string.contains(|c: char| c.is_ascii_digit()));
-        assert!(string.contains(|c: char| c.is_ascii_uppercase()));
-        assert!(string.contains(|c: char| c.is_ascii_lowercase()));
     }
 
     #[test]

@@ -7,9 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::store::{ErasedStore, Identity, SessionStore};
-use super::{
-    Flash, ID_LENGTH, RecordSession, Saved, SavedSession, Session, SessionSeed, random_string, session_cookie,
-};
+use super::{Flash, ID_LENGTH, RecordSession, Saved, SavedSession, Session, SessionSeed, session_cookie};
 use crate::config::session::Session as SessionConfig;
 use crate::context::Context;
 use crate::cookie::CookiesDecrypted;
@@ -17,6 +15,7 @@ use crate::crypt::Encrypter;
 use crate::error::Result;
 use crate::http::middleware::{Middleware, Next};
 use crate::http::{Request, Response};
+use crate::str::try_random;
 
 /// The size of session data above which the cookie driver warns that its
 /// cookie is close to browsers' 4 KB limit: encrypting the data makes the
@@ -269,7 +268,7 @@ fn unexpired(cookie: &str, now: u64) -> Option<CookiePayload> {
 fn id_or_new(id: Option<String>) -> Result<String> {
     match id.filter(|id| is_valid_id(id)) {
         Some(id) => Ok(id),
-        None => Ok(random_string(ID_LENGTH)?),
+        None => Ok(try_random(ID_LENGTH)?),
     }
 }
 

@@ -294,6 +294,8 @@ To learn more about HTTP tests, see [Testing](testing.md).
 | `Env::getOrFail('KEY')` | [`env.require("KEY")`](configuration.md#required-variables), which stops startup when the variable is missing |
 | `Str::snake($value)`, `kebab`, `studly`, `camel`, `slug` | `value.snake()`, `kebab()`, `studly()`, `camel()`, `slug()`, from the [`Str`](strings.md) trait in the prelude, or as functions, such as `Str::snake("createdAt")` |
 | `Str::slug($value, '_')` | `value.slug_with("_")` |
+| `Str::after($value, '/')`, `Str::limit($value, 100)`, and most other `Str` methods | The same names in snake case, such as `value.after("/")` and `value.limit(100)`. See [Strings](strings.md) |
+| `Str::random(40)`, `Str::uuid()`, `Str::ulid()` | `laravel::str::random(40)`, `str::uuid()`, `str::ulid()` |
 | `App\` namespace | The `app` crate |
 | `base_path()`, `storage_path(..)` | `config.app.base_path`, `config.app.storage_path(..)` |
 | `php artisan serve` | `cargo run`, which stops gracefully on `SIGTERM` |
@@ -812,6 +814,11 @@ The [scheduler](scheduling.md) keeps the one-minute `schedule:run` cron entry, r
 | Laravel Classic | Laravel Omega |
 | --- | --- |
 | `Str::slug` transliterates letters to ASCII, so `Café` is `cafe` | [`slug`](strings.md) keeps letters as they are, so `"Café".slug()` is `café` |
+| `Str::limit` measures display width, so wide characters count double | [`limit`](strings.md#shortening-and-wrapping) counts characters |
+| `Str::wordCount` counts only runs of letters | `word_count` counts words separated by whitespace, so `"Laravel 12"` has 2 |
+| `Str::plural('cars')` leaves an already-plural word alone, and takes a count | `plural` expects a singular word. Choose the form yourself, as in `if count == 1` |
+| `Str::is`, `Str::mask`, and `Str::padLeft` accept lists of patterns, negative positions, and multi-character padding | `is` takes one pattern, `mask` takes a range of positions, and padding is one character |
+| Methods such as `Str::take(-5)` count from the end with negative numbers | Counts are never negative. Take the end with `value.chars().rev()` or a range |
 
 <a name="what-isnt-here-yet"></a>
 ## What isn't here yet
