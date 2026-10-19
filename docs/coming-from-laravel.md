@@ -366,7 +366,7 @@ To learn more about HTTP tests, see [Testing](testing.md).
 | `$request->validate([...])` | `request.validate::<T>().await?` |
 | `redirect()->back()->withErrors(..)` | `Redirect::back().with_errors(errors)` |
 | `old('name')` | `request.old("name")`, or `old('name', default)` in a template |
-| `@error('name')` | `{% if errors.name %}{{ errors.name[0] }}{% endif %}` |
+| `@error('name') {{ $message }} @enderror` | `{% if error('name') %}{{ error('name') }}{% endif %}` |
 | `$request->merge([...])` | `request.merge(json!({ .. })).await?` |
 | `TransformsRequest` middleware | `request.transform_input(\|input\| ..)` in a middleware |
 | `max_file_uploads` and `max_input_vars` in `php.ini` | `SERVER_MAX_FILE_UPLOADS` and `SERVER_MAX_INPUT_VARS`, 20 and 1,000 by default |
@@ -725,7 +725,7 @@ Laravel Omega's encrypted payloads match Laravel Classic's `Crypt`, and Laravel 
 | `view('users/index')` is `users.index` | View names use dots only |
 | Blade recompiles edited views in production | Templates are read once outside debug mode |
 | `HtmlString` is never escaped, wherever it is | Only markup given with `with_html` skips escaping. `Html` inside other data is escaped |
-| `$errors` is a `ViewErrorBag` flashed across redirects, with `@error` | `errors` maps each field to its messages, as in `errors.email[0]`, shared from the session or given with `View::with_errors` |
+| `$errors` is a `ViewErrorBag` flashed across redirects, with `@error` | `errors` maps each field to its messages, and `error('email')` returns the first, shared from the session or given with `View::with_errors` |
 | `@method`, `asset()`, composers, and creators | Not yet |
 | `{{ 10.0 }}` prints `10`, and a `true` attribute is `disabled="disabled"` | `10.0`, and a bare `disabled` |
 | `{{ true }}` prints `1`, and `{{ false }}` prints nothing | They print `true` and `false` |

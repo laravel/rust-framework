@@ -409,7 +409,7 @@ MiniJinja provides these functions:
 | `namespace(..)` | An object that keeps values set inside loops. See [Setting variables](#setting-variables). |
 | `debug()` | Everything the template can see. See [Debugging templates](#debugging-templates). |
 
-Laravel Omega adds its [helpers](#laravels-helpers): `vite(..)`, `vite_react_refresh()`, `url(..)`, `route(..)`, `vendor_asset(..)`, `csrf_token()`, `csrf_field()`, `old(..)`, `session(..)`, and `attributes(..)` for [components](#component-attributes).
+Laravel Omega adds its [helpers](#laravels-helpers): `vite(..)`, `vite_react_refresh()`, `url(..)`, `route(..)`, `vendor_asset(..)`, `csrf_token()`, `csrf_field()`, `old(..)`, `error(..)`, `session(..)`, and `attributes(..)` for [components](#component-attributes).
 
 <a name="layouts"></a>
 ## Layouts
@@ -658,14 +658,16 @@ Forms that post to routes in the `web` group need the session's [CSRF token](csr
 
 `csrf_token()` returns the token itself, which JavaScript clients can send in an `X-CSRF-TOKEN` header. Read the current token for each request, since logging in regenerates it. See [CSRF protection](csrf.md#javascript-and-inertia).
 
-When a form fails validation, the re-rendered view receives `errors` with each field's messages. Every view has an `errors` variable, empty by default, so you can check a field without a guard:
+When a form fails validation, the re-rendered view receives `errors` with each field's messages. To show a field's first message, use `error(..)`. It returns nothing when the field has no errors, so it also works as a check:
 
 ```html
-<input name="email" value="{{ email }}">
-{% if errors.email %}
-    <p class="error">{{ errors.email[0] }}</p>
+<input name="email" value="{{ old('email', '') }}" class="{{ 'invalid' if error('email') }}">
+{% if error("email") %}
+    <p class="error">{{ error("email") }}</p>
 {% endif %}
 ```
+
+Name a nested field with dots, as in `error("address.city")`. Every view has an `errors` variable, empty by default, which maps each field to all of its messages. Use it for a summary, as in `{% if errors %}`, or to list every message with `{% for message in errors.email %}`.
 
 To keep what the user typed, use `old(..)`. After a failed validation redirects back, `old(..)` returns the value the field was submitted with, or else its second argument. Name a nested field with dots, as in `old("address.city")`. Password fields are never kept:
 

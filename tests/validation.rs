@@ -369,7 +369,7 @@ async fn pages_and_fragments_can_render_the_same_field_errors() {
         "validation",
         &[(
             "resources/views/form.html",
-            r#"{% block form %}<input value="{{ old('name', 'Guest') }}">{% if errors.name %}<p>{{ errors.name[0] }}</p>{% endif %}{% endblock %}"#,
+            r#"{% block form %}<input value="{{ old('name', 'Guest') }}"><p>{{ error('name') }}</p>{% endblock %}"#,
         )],
     );
     let base = root.to_path_buf();

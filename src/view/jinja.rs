@@ -208,6 +208,7 @@ impl MiniJinja {
                 .map_or_else(|| Value::from(()), |value| json_value(&value)))
         });
 
+        environment.add_function("error", error);
         environment.add_function("old", |name: &str, default: Option<Value>| {
             Context::current()
                 .and_then(|context| context.session())
@@ -324,6 +325,18 @@ fn load(finder: &Weak<ViewFinder>, extension: &str, name: &str) -> Result<Option
 
 /// Display a value: `none` as nothing, booleans as `true` and `false`,
 /// attributes as their markup, and strings escaped for HTML.
+/// `{{ error("email") }}`: the field's first message from `errors`, or
+/// nothing. Fields are named with dots, as in `old(..)`.
+fn error(state: &State<'_, '_>, field: &str) -> Value {
+    state
+        .lookup("errors")
+        .and_then(|errors| errors.get_item(&Value::from(field)).ok())
+        .filter(|messages| messages.kind() == ValueKind::Seq)
+        .and_then(|messages| messages.get_item(&Value::from(0)).ok())
+        .filter(|message| !message.is_undefined())
+        .unwrap_or_else(|| Value::from(()))
+}
+
 fn format(output: &mut Output<'_>, state: &State<'_, '_>, value: &Value) -> Result<(), minijinja::Error> {
     if value.is_none() {
         return Ok(());

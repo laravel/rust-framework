@@ -948,8 +948,10 @@ MiniJinja templates read old input with `old`, optionally with a default:
 
 ```html
 <input name="name" value="{{ old('name', '') }}">
-{% if errors.name %}<p>{{ errors.name[0] }}</p>{% endif %}
+{% if error('name') %}<p>{{ error('name') }}</p>{% endif %}
 ```
+
+`error` returns a field's first message, or nothing. [Forms and CSRF](templates.md#forms-and-csrf) in the templates docs shows more.
 
 In Rust, `request.old("name")` returns `Option<serde_json::Value>` and understands dotted paths. Other view engines can read it through `template.session()` and `session.old("name")`. Both return `None` when the field was absent or there's no session, and reading doesn't consume the value. Old input and errors are available for the next request.
 

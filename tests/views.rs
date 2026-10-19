@@ -233,6 +233,24 @@ async fn applications_choose_between_a_fragment_and_the_whole_page() {
 }
 
 #[tokio::test]
+async fn error_shows_a_fields_first_message_or_nothing() {
+    let root = root(
+        "error-helper",
+        &[(
+            "resources/views/form.html",
+            "[{{ error('address.city') }}][{{ error('name') }}]{% if error('name') %}!{% endif %}",
+        )],
+    );
+    let errors = laravel::validation::InvalidInput::new()
+        .with("address.city", "Required.")
+        .with("address.city", "Too short.");
+
+    let html = render(&root, view("form", ()).with_errors(errors)).await.unwrap();
+    assert_eq!(html, "[Required.][]");
+    assert_eq!(render(&root, view("form", ())).await.unwrap(), "[][]");
+}
+
+#[tokio::test]
 async fn misspelled_variables_are_errors_but_may_be_checked() {
     let root = root(
         "undefined",
