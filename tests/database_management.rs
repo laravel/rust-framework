@@ -14,7 +14,7 @@ use laravel::db::{self, DatabaseManager, sqlx::Sqlite};
 
 fn application() -> Application {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(|config, _| {
             config.database.default = "primary".into();
             for name in ["primary", "reporting"] {

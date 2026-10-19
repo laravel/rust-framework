@@ -23,7 +23,7 @@ fn app_with(env: &[(&str, &str)], configure: impl FnOnce(&mut laravel::config::C
     let env: Env = env.iter().copied().collect();
 
     Application::configure()
-        .with_env(env)
+        .replace_env(env)
         .with_config(move |config, _| configure(config))
         .with_routing(|routing, _| {
             routing.routes(|route: &mut Router| {
@@ -300,7 +300,7 @@ fn limited_app(configure: impl FnOnce(&mut laravel::http::middleware::Middleware
     let echo = |request: Request| async move { request.all().len().to_string() };
 
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(|config, _| {
             config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
         })
@@ -377,7 +377,7 @@ fn sized_app() -> Application {
     let count = |request: Request| async move { request.all().len().to_string() };
 
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_routing(move |routing, _| {
             routing.routes(move |route: &mut Router| {
                 route.post("/default", count);
@@ -435,7 +435,7 @@ async fn body_and_upload_limits_are_raised_separately() {
 #[tokio::test]
 async fn a_global_limit_applies_before_any_global_middleware() {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_routing(|routing, _| {
             routing.routes(|route: &mut Router| {
                 route.put("/posts/1", || async { "updated" });
@@ -478,7 +478,7 @@ impl Middleware for Mark {
 #[tokio::test]
 async fn middleware_run_in_the_order_theyre_configured() {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_routing(|routing, _| {
             routing.api(|route: &mut Router| {
                 route.get("/order", |request: Request| async move {
@@ -503,7 +503,7 @@ async fn middleware_run_in_the_order_theyre_configured() {
 #[tokio::test]
 async fn configured_proxies_report_the_client() {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_routing(|routing, _| {
             routing.api(|route: &mut Router| {
                 route.get("/ip", |request: Request| async move {
@@ -530,7 +530,7 @@ async fn configured_proxies_report_the_client() {
 #[tokio::test]
 async fn configured_hosts_are_the_only_ones_trusted() {
     let app = Application::configure()
-        .with_env(PRODUCTION.iter().copied().collect())
+        .replace_env(PRODUCTION.iter().copied().collect())
         .with_routing(|routing, _| {
             routing.routes(|route: &mut Router| {
                 route.get("/", || async { "home" });

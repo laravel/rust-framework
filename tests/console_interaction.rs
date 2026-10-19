@@ -195,7 +195,7 @@ impl Activity {
 
 fn app() -> Application {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_commands(|commands, _| {
             commands.add::<Profile>().add::<Input>().add::<Activity>();
         })
@@ -360,7 +360,7 @@ async fn duplicate_menu_values_are_rejected_before_interaction() {
         }
     }
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_commands(|commands, _| {
             commands.add::<DuplicateMenu>();
         })
@@ -421,7 +421,7 @@ async fn password_prompt_defaults_are_redacted_from_debug_output() {
         }
     }
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_commands(|commands, _| {
             commands.add::<DebugPassword>();
         })

@@ -34,7 +34,7 @@ fn root() -> TempDir {
 fn app(reported: Arc<Mutex<Vec<String>>>) -> WithDir {
     let root = root();
     let app = Application::configure()
-        .with_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
+        .replace_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
         .with_config(|config, _| {
             config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
         })

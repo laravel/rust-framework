@@ -30,7 +30,7 @@ fn app(reported: &Reported) -> Application {
     let reported = Arc::clone(reported);
 
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_routing(|routing, _| {
             routing.api(|route: &mut Router| {
                 route.get("/me", || async {

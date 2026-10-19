@@ -15,7 +15,7 @@ use serde_json::json;
 use tokio::sync::{Notify, oneshot};
 
 fn app() -> laravel::foundation::ApplicationBuilder {
-    Application::configure().with_env(Env::default())
+    Application::configure().replace_env(Env::default())
 }
 
 async fn memo() -> Arc<u64> {

@@ -28,7 +28,7 @@ struct Empty;
 
 fn configure() -> laravel::foundation::ApplicationBuilder {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(|config, _| {
             config.app.debug = true;
         })

@@ -59,7 +59,7 @@ async fn needs_missing(_missing: Inject<Missing>, request: Request, next: Next) 
 
 fn configure(routes: impl FnOnce(&mut Router) + 'static) -> ApplicationBuilder {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(|config, _| {
             config.set(Admin {
                 token: "secret".to_owned(),

@@ -50,7 +50,7 @@ const ERROR_BODY_LIMIT: usize = 8 * 1024;
 /// use laravel::time::ToSpan;
 ///
 /// let app = Application::configure()
-///     .with_env(Env::default())
+///     .replace_env(Env::default())
 ///     .with_services(|app| {
 ///         app.instance(
 ///             Client::new()

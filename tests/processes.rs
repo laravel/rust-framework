@@ -19,7 +19,7 @@ use crate::support::TempDir;
 
 fn app(base_path: &Path) -> Application {
     Application::configure()
-        .with_env(Env::from_iter([("APP_BASE_PATH", base_path.to_str().unwrap())]))
+        .replace_env(Env::from_iter([("APP_BASE_PATH", base_path.to_str().unwrap())]))
         .with_routing(|routing, _| {
             routing.routes(|routes| {
                 routes.get("/branch", || async {
@@ -628,7 +628,7 @@ async fn boot_hooks_can_run_processes_in_the_base_path() {
     let version = Arc::new(Mutex::new(String::new()));
     let booted = Arc::clone(&version);
     let app = Application::configure()
-        .with_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
+        .replace_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
         .booted(move |_| async move {
             let result = process::run(["cat", "VERSION"]).await?.ensure_successful()?;
             *booted.lock().unwrap() = result.output().into_owned();

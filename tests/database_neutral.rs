@@ -923,7 +923,7 @@ struct NewContact {
 }
 
 async fn validated_contact_contract(definition: ConnectionConfig) -> laravel::Result<()> {
-    let app = Application::configure().with_env(Env::default())
+    let app = Application::configure().replace_env(Env::default())
         .with_config(move |config, _| {
             config.database.default = "primary".into();
             config.database.connections.insert("primary".into(), definition);
@@ -1106,7 +1106,7 @@ async fn validated_contact_contract(definition: ConnectionConfig) -> laravel::Re
 }
 
 async fn validated_payment_contract(definition: ConnectionConfig) -> laravel::Result<()> {
-    let app = Application::configure().with_env(Env::default())
+    let app = Application::configure().replace_env(Env::default())
         .with_config(move |config, _| {
             config.database.default = "primary".into();
             config.database.connections.insert("primary".into(), definition);
@@ -1640,7 +1640,7 @@ async fn neutral_mysql_queries_and_transactions() -> laravel::Result<()> {
 #[tokio::test]
 async fn default_macros_share_typed_pools_capture_identity_and_isolate_scoped_defaults() -> laravel::Result<()> {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(|config, _| {
             config.database.default = "primary".into();
             for name in ["primary", "reporting"] {

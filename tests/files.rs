@@ -36,7 +36,7 @@ fn app() -> WithDir {
     let report = reports.join("report.txt");
 
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(|config, _| {
             config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
             config.session.driver = Driver::Memory;
@@ -153,7 +153,7 @@ async fn web_middleware_still_runs_around_files() {
 
 fn downloads_app(directory: std::path::PathBuf) -> Application {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_routing(move |routing, _| {
             routing.api(move |route: &mut Router| {
                 route.get("/invoice", || async {

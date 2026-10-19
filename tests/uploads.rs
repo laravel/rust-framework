@@ -49,7 +49,7 @@ fn app() -> Application {
 
 fn app_with(configure: impl FnOnce(&mut laravel::config::Config) + 'static) -> Application {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(|config, _| {
             config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
             config.session.driver = Driver::Memory;

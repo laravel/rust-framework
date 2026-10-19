@@ -107,7 +107,7 @@ async fn decimal_fields_preserve_numeric_json_without_binary_float_conversion() 
     }
 
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_routing(|routing, _| {
             routing.api(|route: &mut Router| {
                 route.post("/payment", |Valid(payment): Valid<Payment>| async { Json(payment) });
@@ -127,7 +127,7 @@ async fn decimal_fields_preserve_numeric_json_without_binary_float_conversion() 
 
 fn app() -> Application {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_routing(|routing, _| {
             routing.api(|route: &mut Router| {
                 route.post("/products", |Valid(input): Valid<Product>| async { Json(input) });

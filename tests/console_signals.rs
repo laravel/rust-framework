@@ -75,7 +75,7 @@ impl Work {
 fn application(name: &str) -> Application {
     let name = name.to_owned();
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(move |config, _| config.app.name = name)
         .with_services(|services| {
             services.instance(Worker::default());
@@ -146,7 +146,7 @@ async fn callback_panics_are_reported_as_command_failures() {
     let reports = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&reports);
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_services(|services| {
             services.instance(Worker::default());
         })
@@ -214,7 +214,7 @@ impl CheckLifetime {
 
 fn lifetime_application() -> Application {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_services(|services| {
             services.instance(Lifetime::default());
         })
@@ -279,7 +279,7 @@ impl Nested {
 #[tokio::test]
 async fn nested_commands_own_their_signal_registrations() {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_services(|services| {
             services.instance(Worker::default());
         })
@@ -335,7 +335,7 @@ impl UnixSignals {
 #[cfg(unix)]
 fn unix_application() -> Application {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_services(|services| {
             services.instance(Worker::default());
         })
@@ -415,7 +415,7 @@ impl Reentrant {
 #[tokio::test]
 async fn callbacks_can_register_additional_traps_without_reentrancy_locks() {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_services(|services| {
             services.instance(Worker::default());
         })
@@ -453,7 +453,7 @@ impl InvalidTrap {
 #[tokio::test]
 async fn empty_traps_are_registration_errors() {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_commands(|commands, _| {
             commands.add::<InvalidTrap>();
         })

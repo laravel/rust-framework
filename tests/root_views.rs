@@ -47,7 +47,7 @@ fn root(name: &str, root_view: &str) -> TempDir {
 
 fn app(root: &Path, debug: bool, middleware: impl inertia::Middleware) -> Application {
     Application::configure()
-        .with_env(Env::from_iter([
+        .replace_env(Env::from_iter([
             ("APP_BASE_PATH", root.to_str().unwrap()),
             ("APP_DEBUG", if debug { "true" } else { "false" }),
         ]))

@@ -23,7 +23,7 @@
 //! }
 //!
 //! let app = laravel::Application::configure()
-//!     .with_env(laravel::config::Env::default())
+//!     .replace_env(laravel::config::Env::default())
 //!     .with_services(|services| { services.instance(Greetings); })
 //!     .with_commands(|commands, _| { commands.add::<Greet>(); })
 //!     .create();
@@ -95,7 +95,7 @@ pub use clap;
 ///
 /// # fn main() {
 /// let app = laravel::Application::configure()
-///     .with_env(laravel::config::Env::default())
+///     .replace_env(laravel::config::Env::default())
 ///     .with_commands(|commands, _| { commands.add::<greet>(); })
 ///     .create();
 ///
@@ -215,7 +215,7 @@ pub trait Command: clap::Parser + Send + 'static {
 /// In HTTP handlers and application scopes, the executable name defaults to `app`.
 ///
 /// ```
-/// # let app = laravel::Application::configure().with_env(laravel::config::Env::default()).create();
+/// # let app = laravel::Application::configure().replace_env(laravel::config::Env::default()).create();
 /// # laravel::testing::__run(app.scope(async {
 /// let definition = laravel::console::commands();
 /// assert!(definition.find_subcommand("route:list").is_some());
@@ -701,7 +701,7 @@ mod tests {
     #[tokio::test]
     async fn app_commands_are_discovered_before_application_callbacks() {
         let discovered = crate::Application::configure()
-            .with_env(crate::config::Env::default())
+            .replace_env(crate::config::Env::default())
             .create();
         discovered
             .command("discovered:probe")
@@ -710,7 +710,7 @@ mod tests {
             .assert_output_contains("discovered");
 
         let replaced = crate::Application::configure()
-            .with_env(crate::config::Env::default())
+            .replace_env(crate::config::Env::default())
             .with_commands(|commands, _| {
                 commands.add::<Replacement>();
             })
@@ -742,7 +742,7 @@ mod tests {
     #[test]
     fn two_discovered_commands_with_one_name_stop_the_application() {
         let error = crate::Application::configure()
-            .with_env(crate::config::Env::default())
+            .replace_env(crate::config::Env::default())
             .with_commands(|commands, _| {
                 commands.discover("conflicting_package").discover("conflicting_package");
             })

@@ -68,7 +68,7 @@ fn app(debug: bool, reported: &Arc<Mutex<Vec<String>>>) -> Application {
     let reported = Arc::clone(reported);
 
     Application::configure()
-        .with_env(Env::from_iter([("APP_DEBUG", if debug { "true" } else { "false" })]))
+        .replace_env(Env::from_iter([("APP_DEBUG", if debug { "true" } else { "false" })]))
         .with_routing(|routing, _| {
             routing.routes(|route: &mut Router| {
                 route.post("/checkout", checkout);
@@ -237,7 +237,7 @@ async fn errors_of_ignored_types_arent_reported() {
     let reported = Arc::new(Mutex::new(Vec::new()));
     let every = Arc::clone(&reported);
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_routing(|routing, _| {
             routing.routes(|route: &mut Router| {
                 route.get("/disk", disk);
@@ -258,7 +258,7 @@ async fn errors_of_ignored_types_arent_reported() {
 #[tokio::test]
 async fn responders_adjust_every_rendered_error() {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_routing(|routing, _| {
             routing.routes(|route: &mut Router| {
                 route.get("/missing", || async { Err::<(), _>(laravel::abort(404)) });
@@ -454,7 +454,7 @@ async fn debug_pages_highlight_the_callers_source_from_the_app_base_path() {
     std::fs::write(&file, source.join("\n")).unwrap();
 
     let app = Application::configure()
-        .with_env(Env::from_iter([
+        .replace_env(Env::from_iter([
             ("APP_BASE_PATH", root.path().to_str().unwrap()),
             ("APP_DEBUG", "true"),
         ]))
@@ -508,7 +508,7 @@ async fn show_report() -> &'static str {
 #[tokio::test]
 async fn debug_pages_show_where_a_handler_panicked() {
     let app = Application::configure()
-        .with_env(Env::from_iter([
+        .replace_env(Env::from_iter([
             ("APP_BASE_PATH", env!("CARGO_MANIFEST_DIR")),
             ("APP_DEBUG", "true"),
         ]))
@@ -547,7 +547,7 @@ async fn debug_pages_select_the_application_frame_for_async_database_errors() {
     }
 
     let app = Application::configure()
-        .with_env(Env::from_iter([
+        .replace_env(Env::from_iter([
             ("APP_BASE_PATH", env!("CARGO_MANIFEST_DIR")),
             ("APP_DEBUG", "true"),
             ("DATABASE_URL", "sqlite::memory:"),
@@ -621,7 +621,7 @@ fn checkout_routes(routing: &mut laravel::foundation::Routing, _: &Config) {
 #[tokio::test]
 async fn errors_on_api_routes_render_as_json_whatever_the_client_accepts() {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_routing(checkout_routes)
         .with_exceptions(|exceptions, _| {
             exceptions.status::<PaymentFailed>(402);
@@ -653,7 +653,7 @@ impl ServiceProvider for BillingProvider {
 fn billing_app(configure: impl FnOnce(&mut Exceptions, &Config) + 'static) -> Application {
     // The application's exceptions are configured before the provider is added, and still run last...
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_routing(checkout_routes)
         .with_exceptions(configure)
         .with_providers(|providers| {
@@ -699,7 +699,7 @@ async fn renderers_that_decline_fall_back_to_earlier_ones() {
 #[tokio::test]
 async fn the_application_configures_exceptions_with_the_final_config() {
     Application::configure()
-        .with_env(Env::from_iter([("APP_NAME", "Billing")]))
+        .replace_env(Env::from_iter([("APP_NAME", "Billing")]))
         .with_routing(checkout_routes)
         .with_exceptions(|exceptions, config| {
             let name = config.app.name.clone();
@@ -745,7 +745,7 @@ enum Ledger {
 #[tokio::test]
 async fn derived_statuses_respond_by_type_and_variant_unless_the_application_maps_the_type() {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_routing(|routing, _| {
             routing.routes(|route| {
                 route.post("/bookings", || async {
@@ -802,7 +802,7 @@ async fn derived_statuses_respond_by_type_and_variant_unless_the_application_map
 #[tokio::test]
 async fn variants_without_a_status_are_server_errors() {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_routing(|routing, _| {
             routing.routes(|route| {
                 route.post("/unreachable", || async {
@@ -818,7 +818,7 @@ async fn variants_without_a_status_are_server_errors() {
 
 fn bookings() -> Application {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_routing(|routing, _| {
             routing.routes(|route| {
                 route.post("/bookings", || async {

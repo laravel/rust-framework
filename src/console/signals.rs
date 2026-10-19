@@ -481,7 +481,7 @@ mod tests {
 
     fn app() -> Application {
         Application::configure()
-            .with_env(Env::default())
+            .replace_env(Env::default())
             .with_config(|config, _| config.app.name = "Signal child".into())
             .with_services(|services| {
                 services.instance(Events::default());

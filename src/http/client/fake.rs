@@ -31,7 +31,7 @@ use crate::http::IntoStatusCode;
 /// use laravel::{Application, config::Env, http::client};
 /// use serde_json::{Value, json};
 ///
-/// let app = Application::configure().with_env(Env::default()).create();
+/// let app = Application::configure().replace_env(Env::default()).create();
 /// laravel::testing::__run(app.scope(async {
 ///     let http = client::fake().with("api.github.com/*", json!({ "login": "taylor" }));
 ///
@@ -108,7 +108,7 @@ impl HttpFake {
     /// # use laravel::{Application, config::Env, http::client};
     /// use laravel::http::client::Request;
     /// use serde_json::json;
-    /// # let app = Application::configure().with_env(Env::default()).create();
+    /// # let app = Application::configure().replace_env(Env::default()).create();
     /// # laravel::testing::__run(app.scope(async {
     ///
     /// let http = client::fake()

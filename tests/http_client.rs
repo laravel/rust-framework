@@ -117,7 +117,7 @@ async fn echo(method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> Json
 }
 
 fn application() -> Application {
-    Application::configure().with_env(Env::default()).create()
+    Application::configure().replace_env(Env::default()).create()
 }
 
 #[tokio::test]
@@ -413,7 +413,7 @@ async fn the_applications_client_sets_defaults_and_hooks() {
     let responses = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&responses);
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_services(move |app| {
             app.instance(
                 Client::new()
@@ -458,7 +458,7 @@ async fn transport_configuration_controls_redirects_without_bypassing_fakes() {
     )
     .await;
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_services(|app| {
             app.instance(
                 Client::new().configure_transport(|transport| transport.redirect(reqwest::redirect::Policy::none())),
@@ -500,7 +500,7 @@ async fn transport_configuration_controls_redirects_without_bypassing_fakes() {
 async fn transport_overrides_keep_request_options_and_the_selected_clients_hooks() {
     let (url, _) = server().await;
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_services(|app| {
             app.instance(Client::new().before_sending(|request| request.header("x-tenant", "application")));
         })
@@ -698,7 +698,7 @@ async fn explicit_clients_use_the_current_applications_fakes() {
 #[tokio::test]
 async fn hooks_can_scope_credentials_and_sign_the_buffered_request() {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_services(|app| {
             app.instance(Client::new().before_sending(|request| {
                 if request.url().is_ok_and(|url| url.host_str() == Some("api.example.com")) {
@@ -824,7 +824,7 @@ async fn factories_and_boot_hooks_send_requests() {
     let settings_url = format!("{url}/settings");
     let hook_url = format!("{url}/warm");
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_services(move |services| {
             services.singleton(move |_| {
                 let url = settings_url.clone();
@@ -872,7 +872,7 @@ async fn a_swapped_client_sends_from_then_on_and_fakes_survive_it() {
 )]
 async fn a_client_built_by_a_factory_names_the_registration_to_use() {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_services(|services| {
             services.singleton(|_| async { Ok(Client::new()) });
         })
@@ -903,7 +903,7 @@ async fn profile() -> laravel::Result<String> {
 
 fn github_application() -> Application {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_routing(|routing, _| {
             routing.routes(|routes| {
                 routes.get("/profile", profile);
@@ -1405,7 +1405,7 @@ async fn relay() -> laravel::Result<EventStream> {
 #[tokio::test]
 async fn faked_streams_relay_through_the_application() {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_routing(|routing, _| {
             routing.routes(|routes| {
                 routes.get("/chat", relay);

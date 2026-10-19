@@ -84,7 +84,7 @@ fn testing(config: &mut Config, _: &Env) {
 
 fn app(providers: impl FnOnce(&mut laravel::foundation::Providers)) -> Application {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(testing)
         .with_providers(providers)
         .create()
@@ -104,7 +104,7 @@ async fn services_are_handler_arguments() {
 #[tokio::test]
 async fn config_files_replace_a_providers_config_defaults() {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(testing)
         .with_providers(|providers| {
             providers.add(DatabaseProvider);
@@ -123,7 +123,7 @@ async fn config_files_replace_a_providers_config_defaults() {
 #[tokio::test]
 async fn providers_read_their_config_defaults_from_the_environment() {
     Application::configure()
-        .with_env(Env::from_iter([("DATABASE_URL", "mysql://env")]))
+        .replace_env(Env::from_iter([("DATABASE_URL", "mysql://env")]))
         .with_config(testing)
         .with_providers(|providers| {
             providers.add(DatabaseProvider);
@@ -160,7 +160,7 @@ impl ServiceProvider for ReportsProvider {
 
 fn reports_app(enabled: bool) -> Application {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(testing)
         .with_providers(|providers| {
             providers.add(ReportsProvider);
@@ -242,7 +242,7 @@ async fn failed_builds_are_reported_and_tried_again() {
 
     let (attempts, reports) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(testing)
         .with_services({
             let attempts = Arc::clone(&attempts);
@@ -330,7 +330,7 @@ async fn services_built_before_a_swap_keep_what_they_were_built_with() {
 #[tokio::test]
 async fn trait_contracts_and_unregistered_services_can_be_swapped() {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(testing)
         .with_services(|services| {
             services.singleton_as(|_| async {
@@ -374,7 +374,7 @@ async fn services_that_keep_their_resolver_let_go_of_the_other_services() {
 
     let dropped = Arc::new(AtomicBool::new(false));
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_services({
             let dropped = Arc::clone(&dropped);
             move |services| {
@@ -419,7 +419,7 @@ async fn every_resolution_path_shares_the_same_service() {
     struct DashboardVisits(Arc<Visits>);
 
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(testing)
         .with_services(|app| {
             app.singleton(|resolver| async move {
@@ -480,7 +480,7 @@ async fn factories_keep_the_same_non_clone_service_with_final_configuration() {
     struct Checkout(Arc<Mailer>);
 
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(testing)
         .with_providers(|providers| {
             providers.add(DatabaseProvider).add(AppProvider);
@@ -552,7 +552,7 @@ async fn later_providers_replace_services() {
 #[tokio::test]
 async fn the_applications_services_replace_every_providers() {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(testing)
         .with_services(|app| {
             app.instance(Database {
@@ -598,7 +598,7 @@ async fn trait_bindings_use_application_overrides_and_share_the_concrete_singlet
     let builds = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&builds);
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(testing)
         .with_services(move |app| {
             app.singleton_as(|app| async move { Ok(app.resolve::<AtomicSequence>().await? as Arc<dyn SequenceStore>) });
@@ -670,7 +670,7 @@ async fn shared_trait_instances_are_injected_into_commands_listeners_and_schedul
     let store = Arc::new(AtomicSequence::default());
     let registered = Arc::clone(&store);
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_services(move |app| {
             app.instance(Arc::clone(&registered));
             app.instance_as(registered as Arc<dyn SequenceStore>);
@@ -710,7 +710,7 @@ async fn shared_trait_instances_are_injected_into_commands_listeners_and_schedul
 #[tokio::test]
 async fn trait_factory_failures_preserve_their_error_type_and_contract_name() {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_services(|app| {
             app.singleton_as(|_| async {
                 Err::<Arc<dyn SequenceStore>, _>(std::io::Error::other("store unavailable").into())
@@ -744,7 +744,7 @@ async fn async_trait_contracts_are_injected_into_http_handlers() {
     }
 
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(testing)
         .with_services(|app| {
             app.singleton_as(|_| async { Ok(Arc::new(MemoryCache) as Arc<dyn CacheStore>) });
@@ -772,7 +772,7 @@ async fn async_trait_contracts_are_injected_into_http_handlers() {
 #[tokio::test]
 async fn the_application_boots_after_every_provider_in_order() {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(testing)
         .booted(|app| async move {
             app.resolve::<BootOrder>().await?.0.lock().unwrap().push("first");
@@ -796,7 +796,7 @@ async fn the_application_boots_after_every_provider_in_order() {
 #[tokio::test]
 async fn the_applications_failing_boot_fails_the_boot() {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(testing)
         .booted(|_| async move {
             let seats: u32 = "unlimited".parse()?;
@@ -984,7 +984,7 @@ async fn a_build_that_stops_being_awaited_is_resumed() {
     let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
     let builds = Arc::new(AtomicUsize::new(0));
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_services({
             let (entered, release, builds) = (Arc::clone(&entered), Arc::clone(&release), Arc::clone(&builds));
             move |services| {
@@ -1020,7 +1020,7 @@ struct Flusher {
 #[tokio::test]
 async fn tasks_a_factory_spawns_resolve_services_after_the_build() {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_services(|services| {
             services.singleton(|_| async { Ok(Pool) });
             services.singleton(|_| async {
@@ -1158,7 +1158,7 @@ async fn boot_failures_keep_their_causes_and_reach_typed_reporters() {
         let reports = Arc::new(AtomicUsize::new(0));
         let reporter = Arc::clone(&reports);
         let mut builder = Application::configure()
-            .with_env(Env::default())
+            .replace_env(Env::default())
             .with_exceptions(move |exceptions, _| {
                 exceptions.report::<io::Error>(move |_| {
                     reporter.fetch_add(1, Ordering::SeqCst);
@@ -1211,7 +1211,7 @@ async fn dependent_factory_failures_keep_startup_and_anyhow_context() {
     use std::io;
 
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_services(|services| {
             services.singleton(|resolver| async move {
                 resolver.resolve::<Database>().await?;
@@ -1256,7 +1256,7 @@ async fn a_failed_service_gives_its_error_to_everything_that_resolves_it() {
     // The notifier starts building the pool, so exports wait for it, then see it fail...
     let started = Arc::new(tokio::sync::Notify::new());
     let concurrent = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_services(move |services| {
             services.singleton(|resolver| async move {
                 let (exports, notifier) = tokio::join!(resolver.resolve::<Exports>(), resolver.resolve::<Notifier>());
@@ -1302,7 +1302,7 @@ async fn a_failed_service_gives_its_error_to_everything_that_resolves_it() {
 #[tokio::test]
 async fn resolving_from_the_context_in_a_factory_points_to_its_resolver() {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_services(|services| {
             services.instance(Reports);
             services.singleton(|_| async {
@@ -1327,7 +1327,7 @@ async fn cycles_through_listeners_a_factory_dispatches_to_fail_their_resolution(
     async fn warm(_: Event<Warmed>, _: Inject<Pool>) {}
 
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_services(|services| {
             services.singleton(|_| async {
                 event::dispatch(Warmed).await?;
@@ -1366,7 +1366,7 @@ async fn listeners_a_factory_dispatches_in_the_background_may_need_its_service()
     }
 
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_services(|services| {
             services.instance(Gate::default());
             services.singleton(|app| async move {
@@ -1406,7 +1406,7 @@ async fn work_a_factory_spawns_may_inject_its_service_once_built() {
     async fn tick(_: Event<Ticked>, _: Inject<Exports>, _: Inject<Pool>) {}
 
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_services(|services| {
             services.instance(Gate::default());
             services.instance(Worker(Mutex::new(None)));
@@ -1443,7 +1443,7 @@ async fn work_a_factory_spawns_may_inject_its_service_once_built() {
 #[tokio::test]
 async fn boot_hooks_may_resolve_from_the_context() {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_services(|services| {
             services.instance(Reports);
         })
@@ -1466,7 +1466,7 @@ async fn test_requests_panic_when_booting_fails() {
 #[tokio::test]
 async fn missing_services_are_server_errors() {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(testing)
         .with_routing(|routing, _| {
             routing.routes(|route| {
@@ -1521,7 +1521,7 @@ async fn providers_add_middleware_that_reads_services() {
 #[tokio::test]
 async fn the_application_removes_a_providers_middleware() {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(testing)
         .with_providers(|providers| {
             providers.add(DatabaseProvider).add(SignedProvider);
@@ -1540,7 +1540,7 @@ async fn the_application_removes_a_providers_middleware() {
 
 fn reports_app_inline(enabled: bool) -> Application {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(testing)
         .with_config(move |config, _| {
             config.set(ReportsConfig { enabled });
@@ -1593,7 +1593,7 @@ impl ServiceProvider for FallbackProvider {
 #[tokio::test]
 async fn the_applications_routes_are_added_after_every_providers() {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(testing)
         .with_routing(|routing, _| {
             routing.routes(|route| {

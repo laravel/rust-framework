@@ -166,7 +166,7 @@ impl Present {
 
 fn app() -> Application {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_commands(|commands, _| {
             commands.add::<Describe>().add::<Present>().add::<ProcessItems>();
         })
@@ -236,7 +236,7 @@ async fn unsupported_multiline_combinations_return_configuration_errors() {
         }
     }
     let application = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_commands(|commands, _| {
             commands.add::<Invalid>();
         })

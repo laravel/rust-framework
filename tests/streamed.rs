@@ -26,7 +26,7 @@ impl Serialize for Unserializable {
 
 fn app(reported: Arc<Mutex<Vec<String>>>) -> Application {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_routing(|routing, _| {
             routing.api(|route: &mut Router| {
                 route.get("/tokens", || async {

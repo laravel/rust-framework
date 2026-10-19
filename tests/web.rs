@@ -144,7 +144,7 @@ fn routes(route: &mut Router) {
 
 fn app(driver: Driver) -> Application {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(move |config, _| configure(config, driver))
         .with_routing(|routing, _| {
             routing.web(routes).api(|route| {
@@ -222,7 +222,7 @@ async fn sessions_keep_values_with_semicolons_and_non_ascii_text(#[case] driver:
 #[tokio::test]
 async fn cookie_sessions_refuse_a_session_cookie_left_unencrypted() {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(|config, _| configure(config, Driver::Cookie))
         .with_routing(|routing, _| {
             routing.web(routes);
@@ -352,7 +352,7 @@ async fn named_session_drivers_can_be_registered_by_packages(#[case] override_pa
     let package = CountingStore::default();
     let application = CountingStore::default();
     let mut builder = Application::configure()
-        .with_env(Env::from_iter([("SESSION_DRIVER", "PACKAGE")]))
+        .replace_env(Env::from_iter([("SESSION_DRIVER", "PACKAGE")]))
         .with_config(|config, _| {
             config.app.key = Some(key());
             config.session.lifetime = Duration::from_secs(90);
@@ -412,7 +412,7 @@ async fn named_session_drivers_can_be_registered_by_packages(#[case] override_pa
 #[tokio::test]
 async fn session_driver_errors_stop_startup() {
     let error = Application::configure()
-        .with_env(Env::from_iter([("SESSION_DRIVER", "missing")]))
+        .replace_env(Env::from_iter([("SESSION_DRIVER", "missing")]))
         .try_create()
         .unwrap_err();
     assert!(
@@ -426,7 +426,7 @@ async fn session_driver_errors_stop_startup() {
 async fn session_driver_factory_errors_fail_the_requests_that_use_sessions() {
     let attempts = Arc::new(AtomicUsize::new(0));
     let app = Application::configure()
-        .with_env(Env::from_iter([("SESSION_DRIVER", "broken"), ("APP_DEBUG", "true")]))
+        .replace_env(Env::from_iter([("SESSION_DRIVER", "broken"), ("APP_DEBUG", "true")]))
         .with_config(|config, _| config.app.key = Some(key()))
         .with_sessions({
             let attempts = Arc::clone(&attempts);
@@ -453,7 +453,7 @@ async fn session_driver_factory_errors_fail_the_requests_that_use_sessions() {
     assert_eq!(attempts.load(Ordering::SeqCst), 2, "a failed build is tried again");
 
     let app = Application::configure()
-        .with_env(Env::from_iter([("SESSION_DRIVER", "unbound"), ("APP_DEBUG", "true")]))
+        .replace_env(Env::from_iter([("SESSION_DRIVER", "unbound"), ("APP_DEBUG", "true")]))
         .with_config(|config, _| config.app.key = Some(key()))
         .with_sessions(|sessions, _| {
             sessions.extend("unbound", |app| async move { app.resolve::<CountingStore>().await });
@@ -473,7 +473,7 @@ async fn session_driver_factory_errors_fail_the_requests_that_use_sessions() {
 async fn named_factories_can_replace_builtin_session_drivers() {
     let store = CountingStore::default();
     let app = Application::configure()
-        .with_env(Env::from_iter([("SESSION_DRIVER", "memory")]))
+        .replace_env(Env::from_iter([("SESSION_DRIVER", "memory")]))
         .with_config(|config, _| config.app.key = Some(key()))
         .with_sessions({
             let store = store.clone();
@@ -517,7 +517,7 @@ async fn redirects_flash_data_to_the_next_request(#[case] driver: Driver) {
 #[tokio::test]
 async fn redirects_flash_nothing_without_a_session() {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(|config, _| configure(config, Driver::Memory))
         .with_routing(|routing, _| {
             routing.api(|route| {
@@ -729,7 +729,7 @@ impl Middleware for CookieAfterResponse {
 #[tokio::test]
 async fn cookies_added_by_outer_middleware_are_sent_unencrypted() {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(|config, _| configure(config, Driver::Memory))
         .with_routing(|routing, _| {
             routing.web(routes).api(|route| {
@@ -772,7 +772,7 @@ async fn cookies_added_by_outer_middleware_are_sent_unencrypted() {
 #[tokio::test]
 async fn inner_middleware_cookies_follow_encryption_policy(#[case] excepted: bool) {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(|config, _| configure(config, Driver::Memory))
         .with_routing(|routing, _| {
             routing.web(routes);
@@ -963,7 +963,7 @@ async fn same_site_writes_need_a_token_unless_allowed() {
     same_site(&app(Driver::Memory)).await.assert_status(419);
 
     let allowing = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(|config, _| configure(config, Driver::Memory))
         .with_routing(|routing, _| {
             routing.web(routes);
@@ -979,7 +979,7 @@ async fn same_site_writes_need_a_token_unless_allowed() {
 #[tokio::test]
 async fn excepted_cookies_are_sent_as_they_are() {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(|config, _| configure(config, Driver::Memory))
         .with_routing(|routing, _| {
             routing.web(routes);
@@ -1017,7 +1017,7 @@ async fn only_routed_pages_are_remembered_as_previous() {
 
 fn origin_only_app() -> Application {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(|config, _| configure(config, Driver::Memory))
         .with_routing(|routing, _| {
             routing.web(routes);
@@ -1057,7 +1057,7 @@ async fn input_is_trimmed_and_empty_strings_become_null() {
 #[tokio::test]
 async fn removed_middleware_doesnt_run() {
     let untrimmed = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(|config, _| configure(config, Driver::Memory))
         .with_routing(|routing, _| {
             routing.web(routes);
@@ -1087,7 +1087,7 @@ async fn forwarded_headers_are_ignored_without_trusted_proxies() {
 #[tokio::test]
 async fn web_routes_need_an_encryption_key() {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(|config, _| {
             config.app.key = None;
             config.app.debug = true;
@@ -1107,7 +1107,7 @@ async fn web_routes_need_an_encryption_key() {
 #[tokio::test]
 async fn routes_can_opt_out_of_group_middleware() {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(|config, _| configure(config, Driver::Memory))
         .with_routing(|routing, _| {
             routing.web(|route: &mut Router| {
@@ -1140,7 +1140,7 @@ async fn routes_can_opt_out_of_group_middleware() {
 #[tokio::test]
 async fn fallbacks_handle_the_uris_under_their_groups_prefix() {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(|config, _| configure(config, Driver::Memory))
         .with_routing(|routing, _| {
             routing
@@ -1172,7 +1172,7 @@ async fn fallbacks_handle_the_uris_under_their_groups_prefix() {
 #[tokio::test]
 async fn fallback_routes_run_their_groups_middleware() {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(|config, _| configure(config, Driver::Memory))
         .with_routing(|routing, _| {
             routing.web(|route: &mut Router| {

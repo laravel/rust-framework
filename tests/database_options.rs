@@ -148,7 +148,7 @@ async fn every_sqlx_url_scheme_selects_its_driver() -> laravel::Result<()> {
     use laravel::db::{self, sqlx::MySql};
 
     let app = Application::configure()
-        .with_env(Env::from_iter([
+        .replace_env(Env::from_iter([
             ("DB_CONNECTION", "primary"),
             ("DATABASE_URL", "mariadb://app:secret@127.0.0.1:1/app"),
         ]))

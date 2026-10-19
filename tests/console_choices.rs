@@ -157,7 +157,7 @@ impl Values {
 
 fn app() -> Application {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_commands(|commands, _| {
             commands.add::<Setup>().add::<Values>();
         })
@@ -418,7 +418,7 @@ impl CaughtSelection {
 #[tokio::test]
 async fn caught_typed_errors_fail_expectations_and_optional_empty_answers_keep_their_type() {
     let application = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_commands(|commands, _| {
             commands.add::<CaughtSelection>();
         })

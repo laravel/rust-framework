@@ -131,7 +131,7 @@ mod tests {
         let gate = Arc::clone(gate);
 
         Application::configure()
-            .with_env(crate::config::Env::from_iter([("APP_KEY", "")]))
+            .replace_env(crate::config::Env::from_iter([("APP_KEY", "")]))
             .with_routing(|routing, _| {
                 routing.api(move |route: &mut Router| {
                     route.get("/lazy", || async { Body::new(Lazy(false)) });

@@ -18,7 +18,7 @@ fn app(contexts: &Contexts) -> Application {
     let contexts = Arc::clone(contexts);
 
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_routing(|routing, _| {
             routing.health("/up").routes(|route| {
                 route.get("/", || async { "Home" });
@@ -78,7 +78,7 @@ impl ServiceProvider for NeedsMailer {
 #[tokio::test]
 async fn failing_boot_hooks_are_named() {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_providers(|providers| {
             providers.add(NeedsMailer);
         })
@@ -97,7 +97,7 @@ async fn failing_boot_hooks_are_named() {
 #[tokio::test]
 async fn boot_hooks_that_panic_are_named_with_where_they_panicked() {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .booted(|_| async {
             if true {
                 panic!("the mailer is missing");

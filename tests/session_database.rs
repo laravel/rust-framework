@@ -32,7 +32,7 @@ fn create_table(connection: &AnyConnection) -> String {
 /// table. Its default connection is an empty in-memory database, so only the configured connection works.
 async fn application(connection: ConnectionConfig, lottery: Lottery) -> laravel::Result<Application> {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(move |config, _| {
             config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
             config.database.default = "app".into();
@@ -266,7 +266,7 @@ async fn invalid_table_names_stop_startup_and_missing_tables_fail_requests() -> 
     let directory = TempDir::new("session-sqlite-invalid");
     let connection = sqlite(&directory);
     let invalid = Application::configure()
-        .with_env(Env::from_iter([
+        .replace_env(Env::from_iter([
             ("SESSION_DRIVER", "database"),
             ("SESSION_TABLE", "sessions; DROP TABLE users"),
         ]))
@@ -275,7 +275,7 @@ async fn invalid_table_names_stop_startup_and_missing_tables_fail_requests() -> 
     assert!(invalid.to_string().contains("must be letters, digits and underscores"));
 
     let app = Application::configure()
-        .with_env(Env::from_iter([("SESSION_DRIVER", "database")]))
+        .replace_env(Env::from_iter([("SESSION_DRIVER", "database")]))
         .with_config(move |config, _| {
             config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
             config.database.add_connection("sqlite", connection);

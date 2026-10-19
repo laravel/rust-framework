@@ -162,7 +162,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_boot_lets_go_of_the_application_once_its_done() {
-        let app = Application::configure().with_env(Env::default()).create();
+        let app = Application::configure().replace_env(Env::default()).create();
         app.boot().await.unwrap();
         let shared = Arc::downgrade(&app.shared);
 

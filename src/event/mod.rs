@@ -14,7 +14,7 @@
 //! async fn record_order(event: Event<OrderPlaced>) { assert_eq!(event.id, 42); }
 //!
 //! let app = Application::configure()
-//!     .with_env(laravel::config::Env::default())
+//!     .replace_env(laravel::config::Env::default())
 //!     .with_events(|events, _| { events.listen(record_order); })
 //!     .create();
 //! laravel::testing::__run(async {
@@ -645,7 +645,7 @@ mod tests {
         }
         for _ in 0..2 {
             let app = crate::Application::configure()
-                .with_env(crate::config::Env::default())
+                .replace_env(crate::config::Env::default())
                 .with_services(|services| {
                     services.instance(Registrations::default());
                 })
@@ -679,7 +679,7 @@ mod tests {
         }
         for enabled in [false, true] {
             let app = crate::Application::configure()
-                .with_env(crate::config::Env::default())
+                .replace_env(crate::config::Env::default())
                 .with_services(|services| {
                     services.instance(Counter {
                         calls: AtomicUsize::new(0),
@@ -704,7 +704,7 @@ mod tests {
         let finished = Arc::new(Notify::new());
         let release = Arc::new(Notify::new());
         let app = crate::Application::configure()
-            .with_env(crate::config::Env::default())
+            .replace_env(crate::config::Env::default())
             .with_events({
                 let finished = Arc::clone(&finished);
                 let release = Arc::clone(&release);
@@ -746,7 +746,7 @@ mod tests {
         let dropped = Arc::new(Notify::new());
         let count = Arc::new(AtomicUsize::new(0));
         let app = crate::Application::configure()
-            .with_env(crate::config::Env::default())
+            .replace_env(crate::config::Env::default())
             .with_events({
                 let entered = Arc::clone(&entered);
                 move |events, _| {
@@ -780,7 +780,7 @@ mod tests {
     #[tokio::test]
     async fn background_fakes_record_only_after_runtime_and_shutdown_admission_succeed() {
         let app = crate::Application::configure()
-            .with_env(crate::config::Env::default())
+            .replace_env(crate::config::Env::default())
             .create();
         app.scope(async {
             let context = Context::current().unwrap();

@@ -38,7 +38,7 @@ impl inertia::Middleware for HandleInertiaRequests {}
 
 fn app(root: &Path) -> Application {
     Application::configure()
-        .with_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
+        .replace_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
         .with_config(|config, _| {
             config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
             config.session.driver = Driver::File;

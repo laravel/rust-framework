@@ -47,7 +47,7 @@ async fn app() -> (laravel::axum::Router, mpsc::UnboundedSender<&'static str>) {
     let chunks: Chunks = Arc::new(Mutex::new(Some(receiver)));
 
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(|config, _| {
             config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
             config.session.driver = Driver::Memory;

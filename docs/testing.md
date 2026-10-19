@@ -556,17 +556,17 @@ async fn the_app_uses_its_configuration(_app: Application) {
 
 The factory is a synchronous function that returns an `Application`, and Laravel Omega boots it for you. To test a package without the skeleton, start from `Application::configure().for_testing(env!("CARGO_MANIFEST_DIR"))`. See [Testing packages](packages.md#testing-packages) for an example.
 
-To set environment variables for your tests, or replace the ones `for_testing` sets, pass them to `with_env_vars` in `src/testing.rs`:
+To set environment variables for your tests, or replace the ones `for_testing` sets, pass one to `with_env`, or several to `with_envs`, in `src/testing.rs`:
 
 ```rust
 pub fn configure() -> ApplicationBuilder {
     crate::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
-        .with_env_vars([("BILLING_CURRENCY", "eur"), ("SESSION_LIFETIME", "5")])
+        .with_envs([("BILLING_CURRENCY", "eur"), ("SESSION_LIFETIME", "5")])
 }
 ```
 
-The variables replace any with the same name, whichever method runs first. `for_testing` sets these variables:
+The variables replace any with the same name, whichever method runs first. To replace the whole environment instead, pass an `Env` to `replace_env`. `for_testing` sets these variables:
 
 | Variable | Value |
 | --- | --- |
@@ -581,8 +581,8 @@ The variables replace any with the same name, whichever method runs first. `for_
 To test that your application *refuses* to start, such as with an invalid route or environment variable, use `try_create`. It returns the reason as a `StartupError`:
 
 ```rust
-let error = app::configure()
-    .with_env(Env::from_iter([("APP_DEBUG", "maybe")]))
+let error = app::testing::configure()
+    .with_env("APP_DEBUG", "maybe")
     .try_create()
     .expect_err("the application should refuse to start");
 ```

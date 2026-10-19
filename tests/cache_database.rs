@@ -55,7 +55,7 @@ async fn recreate_tables(connection: &AnyConnection, tables: &[&str]) -> laravel
 /// An application whose `database` store and a `reports` store share one connection, in separate tables.
 async fn application(connection: ConnectionConfig) -> laravel::Result<Application> {
     let app = Application::configure()
-        .with_env(Env::from_iter([("CACHE_STORE", "database")]))
+        .replace_env(Env::from_iter([("CACHE_STORE", "database")]))
         .with_config(move |config, _| {
             config.database.default = "cache".into();
             config.database.add_connection("cache", connection);
@@ -457,7 +457,7 @@ async fn the_connection_is_chosen_for_each_operation() -> laravel::Result<()> {
 #[tokio::test]
 async fn database_stores_open_nothing_until_used() -> laravel::Result<()> {
     let app = Application::configure()
-        .with_env(Env::from_iter([("CACHE_STORE", "database")]))
+        .replace_env(Env::from_iter([("CACHE_STORE", "database")]))
         .with_config(|config, _| {
             config.database.default = "unreachable".into();
             let mut unreachable = ConnectionConfig::new("postgres://omega@127.0.0.1:1/omega");
@@ -477,7 +477,7 @@ async fn missing_tables_and_invalid_table_names_are_errors() -> laravel::Result<
     let directory = TempDir::new("cache-sqlite-invalid");
     let connection = sqlite(&directory);
     let app = Application::configure()
-        .with_env(Env::from_iter([("CACHE_STORE", "database")]))
+        .replace_env(Env::from_iter([("CACHE_STORE", "database")]))
         .with_config(move |config, _| {
             config.database.add_connection("sqlite", connection);
             config.database.default = "sqlite".into();
@@ -519,7 +519,7 @@ fn server(directory: &TempDir, store: DatabaseStore) -> Application {
     let connection = sqlite(directory);
 
     Application::configure()
-        .with_env(Env::from_iter([("CACHE_STORE", "database")]))
+        .replace_env(Env::from_iter([("CACHE_STORE", "database")]))
         .with_config(move |config, _| {
             config.database.add_connection("sqlite", connection);
             config.database.default = "sqlite".into();

@@ -91,7 +91,7 @@ impl Inspect {
 
 fn app() -> Application {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_services(|services| {
             services.instance(Work::default());
         })
@@ -275,7 +275,7 @@ async fn nested_clap_subcommands_inherit_flags_and_add_verbose_counts() {
         }
     }
     let application = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_commands(|commands, _| {
             commands.add::<Nested>();
         })
@@ -350,7 +350,7 @@ fn command_definitions_cannot_shadow_global_options() {
         },
     ] {
         let error = Application::configure()
-            .with_env(Env::default())
+            .replace_env(Env::default())
             .with_commands(move |commands, _| register(commands))
             .try_create()
             .unwrap_err();

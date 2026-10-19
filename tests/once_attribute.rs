@@ -41,7 +41,7 @@ async fn failing(attempt: u8) -> Result<u8, String> {
 
 fn app() -> Application {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_services(|services| {
             services.instance(Lookups::default());
         })

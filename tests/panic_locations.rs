@@ -37,7 +37,7 @@ struct MissingClone;
 #[tokio::test]
 async fn helpers_panic_at_the_callers_line() {
     let app = Application::configure()
-        .with_env(Env::from_iter([("APP_KEY", "")]))
+        .replace_env(Env::from_iter([("APP_KEY", "")]))
         .with_config(|config, _| config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc)))
         .with_routing(|routing, _| {
             routing.web(|route: &mut Router| {

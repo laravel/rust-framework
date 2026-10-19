@@ -110,7 +110,7 @@ async fn tag_group(request: Request, next: Next) -> Response {
 
 fn configure(routes: impl FnOnce(&mut Router) + 'static) -> ApplicationBuilder {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_routing(|routing, _| {
             routing.routes(routes);
         })

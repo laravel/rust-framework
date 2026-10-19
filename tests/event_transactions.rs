@@ -50,7 +50,7 @@ impl Records {
 
 fn application() -> Application {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(|config, _| {
             let mut connection = ConnectionConfig::new("sqlite::memory:");
             connection.max_connections = 1;
@@ -154,7 +154,7 @@ async fn marked_events_dispatch_immediately_without_a_transaction() -> laravel::
 #[tokio::test]
 async fn events_held_by_another_connections_transaction_dispatch_when_it_commits() -> laravel::Result<()> {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(|config, _| {
             config.database.default = "primary".into();
             for name in ["primary", "reporting"] {
@@ -224,7 +224,7 @@ async fn listener_failures_after_commit_keep_committed_data() -> laravel::Result
     struct Rejected;
 
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(|config, _| {
             let mut connection = ConnectionConfig::new("sqlite::memory:");
             connection.max_connections = 1;
@@ -338,7 +338,7 @@ async fn notify_customer(event: Event<OrderShipped>, records: Inject<Records>) {
 
 fn shipping_application(events: impl Fn(&mut event::Dispatcher) + Send + Sync + 'static) -> Application {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(|config, _| {
             let mut connection = ConnectionConfig::new("sqlite::memory:");
             connection.max_connections = 1;

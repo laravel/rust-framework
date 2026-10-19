@@ -49,7 +49,7 @@ async fn login() -> laravel::Result<Redirect> {
 
 fn app() -> Application {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(|config, _| {
             config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
             config.session.driver = Driver::Memory;
@@ -344,7 +344,7 @@ impl Validate for Nested {
 #[tokio::test]
 async fn dotted_rule_and_decoding_paths_share_one_report() {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_routing(|routing, _| {
             routing.api(|route: &mut Router| {
                 route.post("/items", |Valid(_): Valid<Nested>| async { "ok" });
@@ -374,7 +374,7 @@ async fn pages_and_fragments_can_render_the_same_field_errors() {
     );
     let base = root.to_path_buf();
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(move |config, _| {
             config.app.base_path = base;
             config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
@@ -422,7 +422,7 @@ async fn inertia_redirects_and_version_reload_preserve_errors() {
         }
     }
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(|config, _| {
             config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
             config.session.driver = Driver::Memory;

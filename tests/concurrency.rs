@@ -42,7 +42,7 @@ fn session_app(driver: Driver, sessions: &TempDir) -> Application {
     let sessions = sessions.to_path_buf();
 
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(move |config, _| {
             config.app.key = Some(laravel::crypt::Encrypter::generate_key(
                 laravel::crypt::Cipher::Aes256Cbc,
@@ -137,7 +137,7 @@ async fn the_first_requests_build_a_service_once() {
     let built = Arc::new(AtomicUsize::new(0));
     let provider = SlowService(Arc::clone(&built));
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_providers(|providers| {
             providers.add(provider);
         })
@@ -171,7 +171,7 @@ async fn computation() -> usize {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn requests_at_once_each_see_their_own_context() {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(|config, _| {
             config.app.key = Some(laravel::crypt::Encrypter::generate_key(
                 laravel::crypt::Cipher::Aes256Cbc,

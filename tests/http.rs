@@ -160,7 +160,7 @@ fn app(debug: bool, trace: &Trace) -> Application {
     let global_trace = trace.clone();
 
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(move |config, _| {
             config.app.debug = debug;
             config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
@@ -605,7 +605,7 @@ fn lists_route_middleware() {
 #[should_panic(expected = "uses `PURGE`, which the router doesn't support")]
 fn unroutable_methods_are_rejected() {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_routing(|routing, _| {
             routing.web(|route: &mut Router| {
                 route.on(&[Method::from_bytes(b"PURGE").unwrap()], "/cache", home);
@@ -618,7 +618,7 @@ fn unroutable_methods_are_rejected() {
 #[should_panic(expected = "has no HTTP methods")]
 fn routes_without_methods_are_rejected() {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_routing(|routing, _| {
             routing.web(|route: &mut Router| {
                 route.on(&[], "/nothing", home);
@@ -630,7 +630,7 @@ fn routes_without_methods_are_rejected() {
 #[test]
 fn duplicate_routes_are_rejected() {
     let error = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_routing(|routing, _| {
             routing.web(|route: &mut Router| {
                 route.get("/", home);
@@ -650,7 +650,7 @@ fn duplicate_routes_are_rejected() {
 #[should_panic(expected = "can't be registered")]
 fn conflicting_routes_are_rejected() {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_routing(|routing, _| {
             routing.web(|route: &mut Router| {
                 route.get("/users/{id}", home);
@@ -668,7 +668,7 @@ async fn middleware_groups_are_values() {
         .with(trace.layer("second"));
 
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_routing(move |routing, _| {
             routing.routes(move |route: &mut Router| {
                 route.get("/", home).middleware(group);
@@ -683,7 +683,7 @@ async fn middleware_groups_are_values() {
 #[tokio::test]
 async fn handlers_can_return_any_response() {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_routing(|routing, _| {
             routing.routes(|route: &mut Router| {
                 route.get("/created", || async { (StatusCode::CREATED, "made").into_response() });
@@ -698,7 +698,7 @@ struct Billing;
 
 fn configured() -> Application {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(|config, _| {
             config.app.debug = true;
         })
@@ -725,7 +725,7 @@ async fn created_and_no_content_respond_with_their_statuses() {
     use laravel::http::{Created, NoContent, ResponseExt, header};
 
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_routing(|routing, _| {
             routing.routes(|route| {
                 route.post("/users", || async {

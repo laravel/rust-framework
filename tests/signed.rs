@@ -33,7 +33,7 @@ fn app() -> Application {
 
 fn app_with_key(key: Option<String>) -> Application {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(move |config, _| {
             config.app.key = key;
             config.session.driver = Driver::Memory;

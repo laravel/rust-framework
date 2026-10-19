@@ -77,7 +77,7 @@ async fn server() -> String {
 }
 
 fn application() -> Application {
-    Application::configure().with_env(Env::default()).create()
+    Application::configure().replace_env(Env::default()).create()
 }
 
 #[tokio::test]
@@ -155,7 +155,7 @@ async fn relative_paths_are_in_the_base_path_and_fakes_see_the_files() {
     let directory = TempDir::with_files("http-upload-fakes", &[("storage/app/q3.pdf", "%PDF")]);
     let base_path = directory.to_path_buf();
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(move |config, _| config.app.base_path = base_path)
         .create();
     app.scope(async {
@@ -224,7 +224,7 @@ async fn forward(request: Request) -> laravel::Result<&'static str> {
 #[tokio::test]
 async fn received_uploads_can_be_forwarded() {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_routing(|routing, _| {
             routing.routes(|routes| {
                 routes.post("/photos", forward);

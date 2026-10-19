@@ -124,7 +124,7 @@ async fn concurrent_applications_have_separate_command_definitions() {
             commands.add::<InspectCommands>();
         })
         .create();
-    let second = Application::configure().with_env(Env::default()).create();
+    let second = Application::configure().replace_env(Env::default()).create();
     tokio::join!(
         first.scope(async {
             tokio::task::yield_now().await;
@@ -193,7 +193,7 @@ async fn next_number() -> usize {
 
 fn configure() -> laravel::foundation::ApplicationBuilder {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_services(|services| {
             services.instance(Mailer {
                 from: "booted@example.com".to_owned(),
@@ -240,7 +240,7 @@ async fn help_uses_descriptions_and_argument_docs_and_boots_without_resolving_ha
     let boots = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&boots);
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .booted(move |_| async move {
             counter.fetch_add(1, Ordering::SeqCst);
         })
@@ -261,7 +261,7 @@ async fn missing_services_are_errors_and_are_reported() {
     let reports = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&reports);
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_commands(|commands, _| {
             commands.add::<SendEmails>();
         })
@@ -285,7 +285,7 @@ async fn boot_failures_prevent_execution_and_help() {
     let boots = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&boots);
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .booted(move |_| {
             counter.fetch_add(1, Ordering::SeqCst);
             async { Err(std::io::Error::other("database unavailable").into()) }
@@ -323,7 +323,7 @@ async fn failing_factories_fail_only_the_commands_that_use_them() {
     let builds = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&builds);
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_services(move |services| {
             services.singleton(move |_| {
                 counter.fetch_add(1, Ordering::SeqCst);
@@ -576,7 +576,7 @@ impl ServiceProvider for MailProvider {
 #[tokio::test]
 async fn provider_commands_see_final_config_and_application_registration_runs_last() {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_providers(|providers| {
             providers.add(MailProvider);
         })
@@ -590,7 +590,7 @@ async fn provider_commands_see_final_config_and_application_registration_runs_la
         .assert_error_output_contains("from=provider@example.com app=Final configuration");
 
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_commands(|commands, config| {
             assert_eq!(config.app.name, "Final configuration");
             commands.add::<Replacement>();
@@ -656,7 +656,7 @@ fn conflicting_command_aliases_are_startup_errors() {
     }
 
     let error = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_commands(|commands, _| {
             commands.add::<SendEmails>().add::<Other>();
         })
@@ -689,7 +689,7 @@ impl Outcome {
 #[tokio::test]
 async fn explicit_exit_statuses_and_foreign_errors_keep_streams_separate() {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_commands(|commands, _| {
             commands.add::<Outcome>();
         })
@@ -727,7 +727,7 @@ impl Empty {
 #[tokio::test]
 async fn handlers_can_return_unit_or_a_status_without_console_arguments() {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_commands(|commands, _| {
             commands.add::<Status>().add::<Empty>();
         })
@@ -752,7 +752,7 @@ async fn panics_become_reported_command_failures() {
     let reports = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&reports);
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_commands(|commands, _| {
             commands.add::<Panicking>();
         })
@@ -786,7 +786,7 @@ impl Echo {
 #[tokio::test]
 async fn command_strings_support_quoting_without_shell_expansion() {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_commands(|commands, _| {
             commands.add::<Echo>();
         })
@@ -819,7 +819,7 @@ async fn exact_arguments_preserve_non_utf8_paths() {
     }
 
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_commands(|commands, _| {
             commands.add::<Path>();
         })

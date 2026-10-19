@@ -19,7 +19,7 @@
 //! use laravel::prelude::*;
 //!
 //! # laravel::testing::__run(async {
-//! let app = Application::configure().with_env(Env::default()).create();
+//! let app = Application::configure().replace_env(Env::default()).create();
 //!
 //! app.get("/missing").await.assert_not_found();
 //! app.command("list").await.assert_successful();

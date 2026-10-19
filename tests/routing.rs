@@ -12,7 +12,7 @@ use serde_json::json;
 
 fn configure(routes: impl FnOnce(&mut Router) + Send + 'static) -> laravel::foundation::ApplicationBuilder {
     Application::configure()
-        .with_env(Env::from_iter([("APP_ENV", "testing")]))
+        .replace_env(Env::from_iter([("APP_ENV", "testing")]))
         .with_config(|config, _| {
             config.app.url = "http://example.com:8000".to_owned();
             config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));

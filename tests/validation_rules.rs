@@ -82,7 +82,7 @@ async fn store(Valid(order): Valid<Order>) -> Json<Order> {
 
 fn app() -> Application {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(|config, _| {
             config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
             config.session.driver = Driver::Memory;
@@ -166,7 +166,7 @@ struct Optional {
 #[tokio::test]
 async fn nullable_lists_and_entries_preserve_required_semantics() {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_routing(|routing, _| {
             routing.api(|route: &mut Router| {
                 route.post("/optional", |Valid(input): Valid<Optional>| async move { Json(input) });
@@ -214,7 +214,7 @@ struct Batch<T> {
 #[tokio::test]
 async fn malformed_lists_and_items_report_shapes_without_descendant_errors() {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_routing(|routing, _| {
             routing.api(|route: &mut Router| {
                 route.post("/nodes", |Valid(_): Valid<Batch<Node>>| async { "ok" });

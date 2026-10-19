@@ -380,7 +380,7 @@ mod tests {
     ) -> crate::foundation::ApplicationBuilder {
         let work = Work(std::sync::Mutex::new(Some(Box::pin(work))));
         Application::configure()
-            .with_env(crate::config::Env::default())
+            .replace_env(crate::config::Env::default())
             .with_services(|services| {
                 services.instance(work);
             })
@@ -506,7 +506,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn commands_without_background_work_finish_immediately() {
         let app = Application::configure()
-            .with_env(crate::config::Env::default())
+            .replace_env(crate::config::Env::default())
             .with_config(|config, _| config.server.shutdown_timeout = Duration::from_secs(60))
             .with_routing(|routing, _| {
                 routing.web(|route| {
@@ -524,7 +524,7 @@ mod tests {
     #[test]
     fn output_nobody_reads_ends_the_command_quietly() {
         let app = Application::configure()
-            .with_env(crate::config::Env::default())
+            .replace_env(crate::config::Env::default())
             .create();
         let mut console = Console::captured();
         let closed = std::io::Error::new(std::io::ErrorKind::BrokenPipe, crate::console::OutputClosed);
@@ -536,7 +536,7 @@ mod tests {
     #[tokio::test]
     async fn commands_end_quietly_once_nothing_reads_their_output() {
         let app = Application::configure()
-            .with_env(crate::config::Env::default())
+            .replace_env(crate::config::Env::default())
             .create();
 
         let code = app
@@ -553,7 +553,7 @@ mod tests {
     #[test]
     fn failures_after_stdout_closes_still_print_their_message() {
         let app = Application::configure()
-            .with_env(crate::config::Env::default())
+            .replace_env(crate::config::Env::default())
             .create();
         let mut console = Console::with_closed_stdout();
         console.line("a row nobody reads");
@@ -566,7 +566,7 @@ mod tests {
     #[test]
     fn other_broken_pipes_are_failures() {
         let app = Application::configure()
-            .with_env(crate::config::Env::default())
+            .replace_env(crate::config::Env::default())
             .create();
         let mut console = Console::captured();
         let child = std::io::Error::from(std::io::ErrorKind::BrokenPipe);
@@ -578,7 +578,7 @@ mod tests {
     #[test]
     fn a_builder_whose_application_cant_start_exits_with_a_failure() {
         let code = Application::configure()
-            .with_env(crate::config::Env::from_iter([("APP_DEBUG", "maybe")]))
+            .replace_env(crate::config::Env::from_iter([("APP_DEBUG", "maybe")]))
             .run();
 
         assert_eq!(code, ExitCode::FAILURE);
@@ -589,7 +589,7 @@ mod tests {
         let file = std::env::temp_dir().join(format!("laravel-unwritable-logs-{}", std::process::id()));
         std::fs::write(&file, "").unwrap();
         let app = Application::configure()
-            .with_env(crate::config::Env::default())
+            .replace_env(crate::config::Env::default())
             .with_config({
                 let file = file.clone();
                 move |config, _| {
@@ -628,7 +628,7 @@ mod tests {
                 std::process::exit(101);
             });
             let app = Application::configure()
-                .with_env(crate::config::Env::default())
+                .replace_env(crate::config::Env::default())
                 .with_config(|config, _| config.logging.channels = Vec::new())
                 .with_commands(|commands, _| {
                     commands.add::<BlockCommand>();
@@ -686,7 +686,7 @@ mod tests {
 
         for held_lease in [false, true] {
             let app = Application::configure()
-                .with_env(crate::config::Env::default())
+                .replace_env(crate::config::Env::default())
                 .with_config(|config, _| {
                     config.server.shutdown_timeout = Duration::from_millis(200);
                     config
@@ -834,7 +834,7 @@ mod tests {
             let release = Arc::new(Notify::new());
             let dropped = Arc::new(AtomicUsize::new(0));
             let app = Application::configure()
-                .with_env(crate::config::Env::default())
+                .replace_env(crate::config::Env::default())
                 .with_config(|config, _| {
                     config.server.shutdown_timeout = Duration::from_millis(200);
                 })
@@ -941,7 +941,7 @@ mod tests {
         let reported = Arc::new(AtomicUsize::new(0));
         let flushed = Arc::new(AtomicUsize::new(0));
         let app = Application::configure()
-            .with_env(crate::config::Env::default())
+            .replace_env(crate::config::Env::default())
             .with_services(|services| {
                 services.instance(Ticked(AtomicUsize::new(0)));
             })
@@ -1007,7 +1007,7 @@ mod tests {
         struct Buffer(AtomicUsize);
         let flushed = Arc::new(std::sync::Mutex::new(Vec::new()));
         let app = Application::configure()
-            .with_env(crate::config::Env::default())
+            .replace_env(crate::config::Env::default())
             .with_services(|services| {
                 services.instance(Buffer(AtomicUsize::new(0)));
             })
@@ -1055,7 +1055,7 @@ mod tests {
             let release = Arc::new(Notify::new());
             let events = Arc::new(std::sync::Mutex::new(Vec::new()));
             let app = Application::configure()
-                .with_env(crate::config::Env::default())
+                .replace_env(crate::config::Env::default())
                 .with_config(|config, _| {
                     config.server.shutdown_timeout = Duration::from_millis(200);
                 })

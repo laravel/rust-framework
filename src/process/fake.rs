@@ -25,7 +25,7 @@ use crate::context::Context;
 /// use laravel::{Application, process};
 ///
 /// let app = Application::configure()
-///     .with_env(laravel::config::Env::default())
+///     .replace_env(laravel::config::Env::default())
 ///     .create();
 /// laravel::testing::__run(app.scope(async {
 ///     let processes = process::fake().with("git *", "main\n");
@@ -105,7 +105,7 @@ impl ProcessFake {
     ///
     /// ```
     /// use laravel::process::{self, Invocation};
-    /// # let app = laravel::Application::configure().with_env(laravel::config::Env::default()).create();
+    /// # let app = laravel::Application::configure().replace_env(laravel::config::Env::default()).create();
     /// # laravel::testing::__run(app.scope(async {
     /// let processes = process::fake()
     ///     .with("git rev-parse *", "a1b2c3\n")
@@ -158,7 +158,7 @@ impl ProcessFake {
     ///
     /// ```
     /// # use laravel::process;
-    /// # let app = laravel::Application::configure().with_env(laravel::config::Env::default()).create();
+    /// # let app = laravel::Application::configure().replace_env(laravel::config::Env::default()).create();
     /// # laravel::testing::__run(app.scope(async {
     /// # let processes = process::fake();
     /// # process::Process::new(["bash", "import.sh"]).path("scripts").run().await.unwrap();

@@ -1935,7 +1935,7 @@ mod tests {
     #[test]
     fn request_bodies_accept_owned_and_borrowed_values() {
         let app = Application::configure()
-            .with_env(crate::config::Env::default())
+            .replace_env(crate::config::Env::default())
             .create();
         let json = serde_json::json!({"name": "Taylor & Abigail", "count": 2});
         let borrowed = app.post("/").json(&json);
@@ -1962,7 +1962,7 @@ mod tests {
     fn response(body: String) -> TestResponse {
         TestResponse {
             application: Application::configure()
-                .with_env(crate::config::Env::default())
+                .replace_env(crate::config::Env::default())
                 .create(),
             root: "http://localhost".to_owned(),
             path: "/".to_owned(),

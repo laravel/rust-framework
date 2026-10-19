@@ -24,9 +24,11 @@ impl Records {
 }
 
 fn configure() -> ApplicationBuilder {
-    Application::configure().with_env(Env::default()).with_services(|app| {
-        app.instance(Records::default());
-    })
+    Application::configure()
+        .replace_env(Env::default())
+        .with_services(|app| {
+            app.instance(Records::default());
+        })
 }
 
 fn at(app: &Application, time: &str) {
@@ -1045,7 +1047,7 @@ async fn external_processes_use_base_path_merge_output_and_report_nonzero_exit_c
 #[tokio::test]
 async fn definitions_and_listings_stay_in_utc_across_local_dst_transitions() {
     let app = configure()
-        .with_env(Env::from_iter([("APP_TIMEZONE", "America/New_York")]))
+        .replace_env(Env::from_iter([("APP_TIMEZONE", "America/New_York")]))
         .with_schedule(|schedule, _| {
             schedule
                 .call(|records: Inject<Records>| async move {

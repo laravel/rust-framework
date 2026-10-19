@@ -51,7 +51,7 @@ async fn store(Valid(input): Valid<Checkout>) -> Json<Checkout> {
 
 fn app() -> Application {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(|config, _| {
             config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
             config.session.driver = Driver::Memory;
@@ -176,7 +176,7 @@ struct Recursive {
 #[tokio::test]
 async fn nested_generic_and_recursive_types_validate_only_submitted_objects() {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_routing(|routing, _| {
             routing.api(|route: &mut Router| {
                 route.post("/nested", |Valid(_): Valid<Generic<Recursive>>| async { "ok" });
@@ -222,7 +222,7 @@ struct BareProfile {
 #[tokio::test]
 async fn bare_validation_combines_child_rules_with_parent_rules_aliases_and_nullable_lists() {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_routing(|routing, _| {
             routing.api(|route: &mut Router| {
                 route.post("/profile", |Valid(input): Valid<BareProfile>| async { Json(input) });
@@ -277,7 +277,7 @@ struct RequiredNested {
 #[tokio::test]
 async fn required_nested_empty_object_stops_child_rules() {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_routing(|routing, _| {
             routing.api(|route: &mut Router| {
                 route.post("/address", |Valid(_): Valid<RequiredNested>| async { "ok" });
@@ -310,7 +310,7 @@ struct ConditionalScalars {
 #[tokio::test]
 async fn conditional_scalar_values_use_request_form_conversions_without_recovery_values() {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_routing(|routing, _| {
             routing.api(|route: &mut Router| {
                 route.post("/scalars", |Valid(input): Valid<ConditionalScalars>| async {
@@ -369,7 +369,7 @@ struct Scoped {
 #[tokio::test]
 async fn custom_rule_sibling_access_uses_the_current_object_scope() {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_routing(|routing, _| {
             routing.api(|route: &mut Router| {
                 route.post("/scoped", |Valid(_): Valid<Scoped>| async { "ok" });

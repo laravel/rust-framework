@@ -81,7 +81,7 @@ struct Extremes {
 
 fn app() -> Application {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_routing(|routing, _| {
             routing.api(|route: &mut Router| {
                 route.post("/orders", |Valid(input): Valid<Order>| async { Json(input) });

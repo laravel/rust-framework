@@ -23,7 +23,7 @@ fn memory() -> ConnectionConfig {
 
 fn application() -> Application {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(|config, _| {
             config.database.default = "primary".into();
             config.database.connections.insert("primary".into(), memory());
@@ -175,7 +175,7 @@ async fn transactions_commit_rollback_and_release_the_connection_on_drop() -> la
 #[tokio::test]
 async fn definitions_can_be_added_at_boot_and_runtime_without_reconfiguring_the_container() -> laravel::Result<()> {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .booted(|app| async move {
             app.resolve::<DatabaseManager>().await?.add_connection("boot", memory());
             Ok(())
@@ -237,7 +237,7 @@ async fn cli_boot_and_pool_lookup_do_not_touch_the_database_and_sqlite_uses_the_
     let path = directory.path().join("lazy.sqlite");
     let base = Arc::clone(&directory);
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(move |config, _| {
             config.app.base_path = base.path().to_owned();
             config
@@ -273,7 +273,7 @@ async fn read_write_application(sticky: bool) -> laravel::Result<(Application, t
     let directory = tempfile::tempdir()?;
     let base = directory.path().to_owned();
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(move |config, _| {
             config.app.base_path = base.clone();
             config.database.default = "primary".into();
@@ -754,7 +754,7 @@ async fn disconnect_refreshes_both_pools_without_invalidating_active_transaction
 async fn configured_reader_failures_do_not_fall_back_to_the_writer_and_unused_sides_remain_lazy() -> laravel::Result<()>
 {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(|config, _| {
             let mut database = memory();
             database.read = Some(Endpoint::new("sqlite://missing/reader.sqlite"));
@@ -818,7 +818,7 @@ fn environment_defines_only_the_named_default_and_debug_redacts_credentials() {
 async fn unreachable_postgres_does_not_prevent_boot_or_cli_commands() -> laravel::Result<()> {
     use laravel::db::sqlx::Postgres;
     let app = Application::configure()
-        .with_env(Env::from_iter([
+        .replace_env(Env::from_iter([
             ("DB_CONNECTION", "primary"),
             ("DATABASE_URL", "postgres://user:password@127.0.0.1:1/app"),
         ]))

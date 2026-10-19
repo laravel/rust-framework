@@ -290,7 +290,7 @@ impl Registrar {
     /// trait Greeting: Send + Sync { fn text(&self) -> &str; }
     /// struct Hello;
     /// impl Greeting for Hello { fn text(&self) -> &str { "Hello" } }
-    /// let app = Application::configure().with_env(Env::default())
+    /// let app = Application::configure().replace_env(Env::default())
     ///     .with_services(|app| {
     ///         app.instance_as(Arc::new(Hello) as Arc<dyn Greeting>);
     ///     }).create();
@@ -330,7 +330,7 @@ impl Registrar {
     /// trait Greeting: Send + Sync { fn text(&self) -> &str; }
     /// struct Hello;
     /// impl Greeting for Hello { fn text(&self) -> &str { "Hello" } }
-    /// let app = Application::configure().with_env(Env::default())
+    /// let app = Application::configure().replace_env(Env::default())
     ///     .with_services(|app| {
     ///         app.singleton(|_| async { Ok(Hello) });
     ///         app.singleton_as(|app| async move {
@@ -1284,7 +1284,7 @@ mod tests {
             }
         }
         let discovered = crate::Application::configure()
-            .with_env(crate::config::Env::default())
+            .replace_env(crate::config::Env::default())
             .with_providers(|providers| {
                 providers.add(Package);
             })
@@ -1292,7 +1292,7 @@ mod tests {
         assert_eq!(discovered.resolve::<Discovered>().await.0.0, "discovered");
 
         let replaced = crate::Application::configure()
-            .with_env(crate::config::Env::default())
+            .replace_env(crate::config::Env::default())
             .with_services(|app| {
                 app.instance(Discovered("application"));
             })
@@ -1335,7 +1335,7 @@ mod tests {
             }
         }
         let error = crate::Application::configure()
-            .with_env(crate::config::Env::default())
+            .replace_env(crate::config::Env::default())
             .with_providers(|providers| {
                 providers.add(Conflicting);
             })

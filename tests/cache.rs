@@ -30,7 +30,7 @@ fn taylor() -> User {
 
 fn app() -> Application {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(|config, _| {
             config.cache.add_store("other", StoreConfig::Memory);
         })
@@ -228,7 +228,7 @@ async fn named_stores_are_created_once_and_kept_apart() -> laravel::Result<()> {
 async fn an_undefined_default_store_stops_the_application_booting() {
     async fn boot_error(store: &str) -> String {
         let app = Application::configure()
-            .with_env(Env::from_iter([("CACHE_STORE", store)]))
+            .replace_env(Env::from_iter([("CACHE_STORE", store)]))
             .create();
 
         app.boot().await.unwrap_err().to_string()
@@ -248,7 +248,7 @@ async fn an_undefined_default_store_stops_the_application_booting() {
 async fn the_default_store_may_be_added_while_booting() -> laravel::Result<()> {
     let shared = MemoryStore::default();
     let app = Application::configure()
-        .with_env(Env::from_iter([("CACHE_STORE", "shared")]))
+        .replace_env(Env::from_iter([("CACHE_STORE", "shared")]))
         .booted({
             let shared = shared.clone();
             move |app| async move {
@@ -300,7 +300,7 @@ async fn each_application_has_its_own_memory_store() -> laravel::Result<()> {
 async fn keys_carry_the_prefix_and_stores_can_be_added_at_runtime() -> laravel::Result<()> {
     let shared = MemoryStore::default();
     let app = Application::configure()
-        .with_env(Env::from_iter([("APP_NAME", "My App")]))
+        .replace_env(Env::from_iter([("APP_NAME", "My App")]))
         .booted({
             let shared = shared.clone();
             move |app| async move {
@@ -323,7 +323,7 @@ async fn keys_carry_the_prefix_and_stores_can_be_added_at_runtime() -> laravel::
 #[tokio::test]
 async fn handlers_use_the_cache_through_the_manager_or_the_helpers() {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_routing(|routing, _| {
             routing.routes(|route| {
                 route.post("/visits", |cache: Inject<CacheManager>| async move {
@@ -846,7 +846,7 @@ async fn concurrent_first_hits_are_all_counted() -> laravel::Result<()> {
 #[tokio::test]
 async fn handlers_that_time_out_on_a_lock_respond_423() -> laravel::Result<()> {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_routing(|routing, _| {
             routing.routes(|route| {
                 route.get("/reports", || async {

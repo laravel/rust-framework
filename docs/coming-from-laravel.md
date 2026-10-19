@@ -281,6 +281,7 @@ To learn more about HTTP tests, see [Testing](testing.md).
 | `bootstrap/providers.php` | `with_providers` in `src/app.rs` |
 | `artisan`, `public/index.php` | `src/main.rs` |
 | `tests/TestCase.php` | `src/testing.rs` |
+| `<env>` entries in `phpunit.xml` | `with_env` or `with_envs` after `for_testing` in `src/testing.rs` |
 | `app/Console/Commands`, `routes/console.php` | `src/console/` |
 | `app/Events`, `app/Listeners` | `src/events/`, `src/listeners/` |
 | `routes/web.php`, `routes/api.php` | `src/routes/web.rs`, `src/routes/api.rs` |

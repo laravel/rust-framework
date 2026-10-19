@@ -48,7 +48,7 @@ impl PlaceOrder {
 
 fn application() -> Application {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_services(|services| {
             services.instance(Receipts::default());
         })
@@ -354,7 +354,7 @@ async fn fakes_suppress_listener_errors_panics_and_dependency_resolution() {
         panic!("listener must not run");
     }
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_events(|events, _| {
             events
                 .listen(fail)

@@ -243,7 +243,7 @@ async fn query_errors_preserve_native_classification_and_binding_privacy() -> la
 #[tokio::test]
 async fn query_listeners_and_guards_preserve_context_and_reject_queries() -> laravel::Result<()> {
     let connection = connection()?;
-    let app = Application::configure().with_env(Env::default()).create();
+    let app = Application::configure().replace_env(Env::default()).create();
     let calls = Arc::new(AtomicUsize::new(0));
     connection.listen({
         let calls = Arc::clone(&calls);
@@ -375,7 +375,7 @@ async fn each_streams_sequentially_stops_on_errors_and_releases_its_connection()
 #[tokio::test]
 async fn cursors_restore_context_and_release_leases_on_drop_and_error() -> laravel::Result<()> {
     let connection = connection()?;
-    let app = Application::configure().with_env(Env::default()).create();
+    let app = Application::configure().replace_env(Env::default()).create();
     connection.before_executing(|_| {
         assert!(laravel::context::Context::current().is_some());
         Ok(())

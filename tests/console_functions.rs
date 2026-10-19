@@ -117,7 +117,7 @@ async fn list_queues(
 
 fn configure() -> ApplicationBuilder {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(|config, _| {
             config.set(MailConfig {
                 from: "hello@example.com".to_owned(),

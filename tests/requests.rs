@@ -273,7 +273,7 @@ mod bodies {
 
     fn app() -> Application {
         Application::configure()
-            .with_env(Env::default())
+            .replace_env(Env::default())
             .with_routing(|routing, _| {
                 routing.api(|route: &mut Router| {
                     route.post("/echo", |request: Request| async move {
@@ -425,7 +425,7 @@ async fn handlers_can_await_helpers_that_borrow_the_request() {
     use laravel::testing::MakesHttpRequests;
 
     let app = laravel::Application::configure()
-        .with_env(laravel::config::Env::default())
+        .replace_env(laravel::config::Env::default())
         .with_routing(|routing, _| {
             routing.api(|route| {
                 route.get("/greet", |request: Request| async move { greeting(&request).await });

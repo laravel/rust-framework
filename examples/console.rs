@@ -145,7 +145,7 @@ impl ConsoleShowcase {
 
 fn main() -> ExitCode {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_services(|services| {
             services.instance(Greetings);
         })

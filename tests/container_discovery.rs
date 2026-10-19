@@ -96,7 +96,7 @@ impl ServiceProvider for DiscoveringProvider {
 
 fn configure() -> laravel::foundation::ApplicationBuilder {
     Application::configure()
-        .with_env(Env::from_iter([("APP_ENV", "local")]))
+        .replace_env(Env::from_iter([("APP_ENV", "local")]))
         .with_config(|config, _| {
             config.set(StripeConfig {
                 key: "sk_test".to_owned(),
@@ -185,7 +185,7 @@ async fn the_application_replaces_discovered_services_and_their_contracts_follow
 #[tokio::test]
 async fn failures_name_the_function_that_registered_the_service() {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_providers(|providers| {
             providers.add(DiscoveringProvider);
         })
@@ -214,7 +214,7 @@ async fn failures_name_the_function_that_registered_the_service() {
 
 #[tokio::test]
 async fn services_are_only_discovered_for_crates_that_opt_in() {
-    let app = Application::configure().with_env(Env::default()).create();
+    let app = Application::configure().replace_env(Env::default()).create();
 
     app.scope(async {
         let Err(error) = laravel::resolve::<Mailer>().await else {

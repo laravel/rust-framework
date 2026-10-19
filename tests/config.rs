@@ -13,7 +13,7 @@ struct Billing {
 }
 
 fn billing(env: Env) -> ApplicationBuilder {
-    Application::configure().with_env(env).with_config(|config, env| {
+    Application::configure().replace_env(env).with_config(|config, env| {
         config.set(Billing {
             currency: env.get("BILLING_CURRENCY").unwrap_or_else(|| "usd".to_owned()),
         });
@@ -67,9 +67,9 @@ async fn testing_applications_read_a_fixed_environment_with_their_own_key() {
 #[test]
 fn extra_variables_replace_the_environment_in_any_order() {
     let app = Application::configure()
-        .with_env_vars([("APP_NAME", "Bookings"), ("BCRYPT_ROUNDS", "10")])
+        .with_envs([("APP_NAME", "Bookings"), ("BCRYPT_ROUNDS", "10")])
         .for_testing(".")
-        .with_env_vars([("APP_DEBUG", "false")])
+        .with_env("APP_DEBUG", "false")
         .create();
 
     assert_eq!(app.config().app.name, "Bookings");
@@ -78,7 +78,7 @@ fn extra_variables_replace_the_environment_in_any_order() {
 
     let error = Application::configure()
         .for_testing(".")
-        .with_env_vars([("APP_DEBUG", "maybe")])
+        .with_env("APP_DEBUG", "maybe")
         .try_create()
         .expect_err("an invalid variable stops the application");
     assert!(matches!(error, StartupError::Env(_)));
@@ -137,7 +137,7 @@ fn invalid_variables_stop_the_application_listing_every_one() {
 #[test]
 fn missing_required_variables_stop_the_application_with_the_invalid_ones() {
     let error = Application::configure()
-        .with_env(Env::from_iter([("APP_DEBUG", "maybe")]))
+        .replace_env(Env::from_iter([("APP_DEBUG", "maybe")]))
         .with_config(|config, env| {
             config.set(Billing {
                 currency: env.require("BILLING_CURRENCY"),
@@ -158,7 +158,7 @@ fn missing_required_variables_stop_the_application_with_the_invalid_ones() {
 async fn quotes_a_container_passes_along_are_removed() {
     let key = Encrypter::generate_key(Cipher::Aes256Cbc);
     let app = Application::configure()
-        .with_env(Env::from_iter([
+        .replace_env(Env::from_iter([
             ("APP_NAME", "\"My App\"".to_owned()),
             ("APP_URL", "\"https://example.com\"".to_owned()),
             ("APP_KEY", format!("\"{key}\"")),

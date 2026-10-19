@@ -11,7 +11,7 @@ use serde_json::json;
 
 fn app() -> Application {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(|config, _| {
             config.app.url = "https://example.com".into();
             config.session.path = "/api".into();

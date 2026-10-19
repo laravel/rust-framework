@@ -316,7 +316,7 @@ async fn greeting(cache: Inject<dyn CacheStore>) -> String {
 }
 
 let app = Application::configure()
-    .with_env(Env::default())
+    .replace_env(Env::default())
     .with_services(|app| {
         app.singleton_as(|_| async {
             let cache = MemoryCache(HashMap::from([

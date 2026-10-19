@@ -13,7 +13,7 @@ use laravel::event::{self, Event, EventFake};
 const MINUTE: Duration = Duration::from_secs(60);
 
 fn app() -> Application {
-    Application::configure().with_env(Env::default()).create()
+    Application::configure().replace_env(Env::default()).create()
 }
 
 fn keys<E: Send + Sync + 'static>(events: &EventFake, key: impl Fn(&E) -> &str) -> Vec<String> {
@@ -124,7 +124,7 @@ async fn remember_and_flexible_announce_only_the_applications_keys() -> laravel:
 async fn listeners_receive_events_and_their_errors_fail_the_operation() -> laravel::Result<()> {
     let writes = Arc::new(AtomicUsize::new(0));
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_events({
             let writes = Arc::clone(&writes);
             move |events, _| {
@@ -163,7 +163,7 @@ async fn listeners_receive_events_and_their_errors_fail_the_operation() -> larav
 async fn writes_through_a_store_are_announced() -> laravel::Result<()> {
     let writes = Arc::new(AtomicUsize::new(0));
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_events({
             let writes = Arc::clone(&writes);
             move |events, _| {

@@ -33,7 +33,7 @@ async fn increment(_: Inject<Counter>) -> String {
 
 fn application() -> Application {
     Application::configure()
-        .with_env(Env::from_iter([
+        .replace_env(Env::from_iter([
             ("APP_ENV", "testing"),
             ("APP_NAME", "Attribute tests"),
         ]))
@@ -122,7 +122,7 @@ async fn should_panic_is_preserved() {
 
 fn failing_boot() -> Application {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .booted(|_| async { Err(laravel::Error::from(std::io::Error::other("test boot failure"))) })
         .create()
 }

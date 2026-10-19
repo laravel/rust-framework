@@ -6,7 +6,7 @@ use laravel::time::{ToSpan, Zoned, civil};
 
 fn app() -> Application {
     Application::configure()
-        .with_env(Env::from_iter([("APP_TIMEZONE", "America/Chicago")]))
+        .replace_env(Env::from_iter([("APP_TIMEZONE", "America/Chicago")]))
         .create()
 }
 

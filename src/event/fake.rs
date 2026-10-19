@@ -22,7 +22,7 @@ use crate::context::Context;
 /// use laravel::{Application, event};
 /// struct OrderPlaced { id: u64 }
 /// let app = Application::configure()
-///     .with_env(laravel::config::Env::default())
+///     .replace_env(laravel::config::Env::default())
 ///     .create();
 /// laravel::testing::__run(app.scope(async {
 ///     let events = event::fake();
@@ -72,7 +72,7 @@ impl EventFake {
     /// # use laravel::{Application, event};
     /// # struct OrderPlaced;
     /// # struct OrderCancelled;
-    /// # let app = Application::configure().with_env(laravel::config::Env::default()).create();
+    /// # let app = Application::configure().replace_env(laravel::config::Env::default()).create();
     /// # laravel::testing::__run(app.scope(async {
     /// let events = event::fake()
     ///     .only::<OrderPlaced>()
@@ -99,7 +99,7 @@ impl EventFake {
     /// # use laravel::{Application, event};
     /// # struct OrderPlaced;
     /// # struct OrderShipped;
-    /// # let app = Application::configure().with_env(laravel::config::Env::default()).create();
+    /// # let app = Application::configure().replace_env(laravel::config::Env::default()).create();
     /// # laravel::testing::__run(app.scope(async {
     /// let events = event::fake().except::<OrderShipped>();
     /// # event::dispatch(OrderPlaced).await.unwrap();

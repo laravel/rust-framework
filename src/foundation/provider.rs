@@ -260,7 +260,7 @@ mod tests {
     #[tokio::test]
     async fn multiple_framework_providers_share_every_phase_and_boot_before_application_callbacks() {
         let events = Arc::new(Mutex::new(Vec::new()));
-        let mut builder = Application::configure().with_env(Env::default());
+        let mut builder = Application::configure().replace_env(Env::default());
         for name in ["first", "second"] {
             builder.framework_providers.add(RecordingProvider {
                 name,
@@ -339,7 +339,7 @@ mod tests {
     #[tokio::test]
     async fn command_metadata_retains_the_executable_name_per_invocation() {
         let app = Application::configure()
-            .with_env(Env::default())
+            .replace_env(Env::default())
             .with_commands(|commands, _| {
                 commands.add::<BinaryName>();
             })
@@ -373,7 +373,7 @@ mod tests {
             }
         }
 
-        let mut builder = Application::configure().with_env(Env::default());
+        let mut builder = Application::configure().replace_env(Env::default());
         builder.framework_providers.add(FailingProvider);
         let app = builder.create();
         for invocation in ["list", "serve --help"] {

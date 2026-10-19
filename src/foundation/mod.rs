@@ -329,9 +329,11 @@ pub struct ApplicationBuilder {
 }
 
 impl ApplicationBuilder {
-    /// Read configuration from this environment, instead of the process's
-    /// and `.env`: for tests that need specific variables.
-    pub fn with_env(mut self, env: Env) -> Self {
+    /// Read configuration from this environment alone, instead of the
+    /// process's and `.env`: for tests that need full control over the
+    /// variables. To add variables instead, use [`with_env`](Self::with_env)
+    /// or [`with_envs`](Self::with_envs).
+    pub fn replace_env(mut self, env: Env) -> Self {
         self.env = Some(env);
         self
     }
@@ -347,7 +349,7 @@ impl ApplicationBuilder {
     ///
     /// let app = laravel::Application::configure()
     ///     .for_testing(env!("CARGO_MANIFEST_DIR"))
-    ///     .with_env_vars([("APP_NAME", "Bookings")])
+    ///     .with_envs([("APP_NAME", "Bookings")])
     ///     .create();
     ///
     /// assert!(matches!(app.config().app.env, Environment::Testing));
@@ -365,11 +367,11 @@ impl ApplicationBuilder {
     /// | `BCRYPT_ROUNDS` | `4` |
     ///
     /// To set other variables, or replace these, use
-    /// [`with_env_vars`](Self::with_env_vars).
+    /// [`with_env`](Self::with_env) or [`with_envs`](Self::with_envs).
     pub fn for_testing(self, base_path: impl AsRef<Path>) -> Self {
         let key = Encrypter::generate_key(Cipher::Aes256Cbc);
 
-        self.with_env(Env::from_iter([
+        self.replace_env(Env::from_iter([
             ("APP_ENV", "testing"),
             ("APP_DEBUG", "true"),
             ("APP_KEY", key.as_str()),
@@ -380,23 +382,38 @@ impl ApplicationBuilder {
         ]))
     }
 
+    /// Set an environment variable on top of the ones the application reads,
+    /// replacing any with the same name, as [`with_envs`](Self::with_envs) does:
+    ///
+    /// ```
+    /// let app = laravel::Application::configure()
+    ///     .for_testing(env!("CARGO_MANIFEST_DIR"))
+    ///     .with_env("APP_NAME", "Bookings")
+    ///     .create();
+    ///
+    /// assert_eq!(app.config().app.name, "Bookings");
+    /// ```
+    pub fn with_env(self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.with_envs([(key, value)])
+    }
+
     /// Set environment variables on top of the ones the application reads,
     /// replacing any with the same name. They apply to
     /// [`for_testing`](Self::for_testing)'s environment,
-    /// [`with_env`](Self::with_env)'s, or the process's and `.env`, whichever
+    /// [`replace_env`](Self::replace_env)'s, or the process's and `.env`, whichever
     /// is used and in any order:
     ///
     /// ```
     /// use laravel::config::Env;
     ///
     /// let app = laravel::Application::configure()
-    ///     .with_env_vars([("APP_DEBUG", "true")])
-    ///     .with_env(Env::from_iter([("APP_DEBUG", "false")]))
+    ///     .with_envs([("APP_DEBUG", "true")])
+    ///     .replace_env(Env::from_iter([("APP_DEBUG", "false")]))
     ///     .create();
     ///
     /// assert!(app.config().app.debug);
     /// ```
-    pub fn with_env_vars<K: Into<String>, V: Into<String>>(mut self, vars: impl IntoIterator<Item = (K, V)>) -> Self {
+    pub fn with_envs<K: Into<String>, V: Into<String>>(mut self, vars: impl IntoIterator<Item = (K, V)>) -> Self {
         self.env_vars
             .extend(vars.into_iter().map(|(key, value)| (key.into(), value.into())));
         self
@@ -663,7 +680,7 @@ impl ApplicationBuilder {
     /// use laravel::foundation::StartupError;
     ///
     /// let error = laravel::Application::configure()
-    ///     .with_env(Env::from_iter([("APP_DEBUG", "maybe")]))
+    ///     .replace_env(Env::from_iter([("APP_DEBUG", "maybe")]))
     ///     .try_create()
     ///     .unwrap_err();
     ///

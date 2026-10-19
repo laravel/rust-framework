@@ -7,7 +7,7 @@ use laravel::http::StatusCode;
 
 fn app(rounds: &str) -> Application {
     Application::configure()
-        .with_env(Env::from_iter([("BCRYPT_ROUNDS", rounds)]))
+        .replace_env(Env::from_iter([("BCRYPT_ROUNDS", rounds)]))
         .create()
 }
 
@@ -75,7 +75,7 @@ fn rounds_default_to_12_and_must_be_ones_bcrypt_accepts() {
 #[tokio::test]
 async fn rounds_set_out_of_range_in_code_fail_to_hash() {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(|config, _| config.hashing.rounds = 40)
         .create();
 

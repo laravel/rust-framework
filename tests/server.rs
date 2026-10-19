@@ -20,7 +20,7 @@ impl ServiceProvider for Broken {
 
 fn app(providers: impl FnOnce(&mut laravel::foundation::Providers)) -> Application {
     Application::configure()
-        .with_env(Env::from_iter([
+        .replace_env(Env::from_iter([
             ("APP_ENV", "production"),
             ("APP_URL", "https://example.com"),
         ]))
@@ -80,7 +80,7 @@ fn the_server_is_configured_from_the_environment() {
 #[test]
 fn invalid_ports_stop_the_application() {
     let error = Application::configure()
-        .with_env(Env::from_iter([("SERVER_PORT", "eighty")]))
+        .replace_env(Env::from_iter([("SERVER_PORT", "eighty")]))
         .try_create()
         .expect_err("the port should be invalid");
 
@@ -94,7 +94,7 @@ fn invalid_ports_stop_the_application() {
 /// load balancer at 10.0.0.1 that forwards one from 203.0.113.7.
 async fn client_ip(env: &[(&str, &str)]) -> String {
     let app = Application::configure()
-        .with_env(env.iter().copied().collect())
+        .replace_env(env.iter().copied().collect())
         .with_routing(|routing, _| {
             routing.api(|route: &mut laravel::routing::Router| {
                 route.get("/ip", |request: laravel::Request| async move {

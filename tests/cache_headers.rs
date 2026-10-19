@@ -11,7 +11,7 @@ use laravel::testing::MakesHttpRequests;
 
 fn app() -> Application {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_routing(|routing, _| {
             routing.api(|route: &mut Router| {
                 let cached = || CacheHeaders::new().public().max_age(Duration::from_secs(300)).etag();
@@ -141,7 +141,7 @@ mod inertia_pages {
 
     fn app() -> Application {
         Application::configure()
-            .with_env(Env::default())
+            .replace_env(Env::default())
             .with_config(|config, _| {
                 config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
             })

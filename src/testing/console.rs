@@ -25,7 +25,7 @@ use crate::console::{Answer, ChoiceAnswer, Console, ExpectedKind, ExpectedPrompt
 ///     }
 /// }
 /// let app = laravel::Application::configure()
-///     .with_env(laravel::config::Env::default())
+///     .replace_env(laravel::config::Env::default())
 ///     .with_commands(|commands, _| { commands.add::<Greet>(); })
 ///     .create();
 /// laravel::testing::__run(async {

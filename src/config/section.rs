@@ -186,7 +186,7 @@ mod tests {
             }
         }
         let app = crate::Application::configure()
-            .with_env(Env::default())
+            .replace_env(Env::default())
             .with_providers(|providers| {
                 providers.add(Package);
             })

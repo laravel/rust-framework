@@ -91,7 +91,7 @@ fn app() -> (Application, FlakyStore, FlakyStore) {
 fn configure() -> (ApplicationBuilder, FlakyStore, FlakyStore) {
     let (primary, backup) = (FlakyStore::default(), FlakyStore::default());
     let app = Application::configure()
-        .with_env(Env::from_iter([("CACHE_STORE", "failover")]))
+        .replace_env(Env::from_iter([("CACHE_STORE", "failover")]))
         .with_config(|config, _| {
             config
                 .cache
@@ -245,7 +245,7 @@ async fn locks_use_the_first_store_that_works() -> laravel::Result<()> {
 #[tokio::test]
 async fn the_default_failover_store_falls_back_to_memory() -> laravel::Result<()> {
     let app = Application::configure()
-        .with_env(Env::from_iter([("CACHE_STORE", "failover")]))
+        .replace_env(Env::from_iter([("CACHE_STORE", "failover")]))
         .create();
 
     app.scope(async {
@@ -265,7 +265,7 @@ fn startup_error(stores: &[(&'static str, StoreConfig)]) -> StartupError {
     let stores = stores.to_vec();
 
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(move |config, _| {
             for (name, store) in stores {
                 config.cache.add_store(name, store);

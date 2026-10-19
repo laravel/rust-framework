@@ -24,7 +24,7 @@ fn root(name: &str, files: &[(&str, &str)]) -> TempDir {
 
 fn app(root: &Path, debug: bool) -> Application {
     Application::configure()
-        .with_env(Env::from_iter([
+        .replace_env(Env::from_iter([
             ("APP_BASE_PATH", root.to_str().unwrap()),
             ("APP_DEBUG", if debug { "true" } else { "false" }),
         ]))
@@ -181,7 +181,7 @@ async fn fragments_render_their_block_alone_with_the_templates_imports_and_varia
     );
     let renders = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let app = Application::configure()
-        .with_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
+        .replace_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
         .with_views(move |views, _| {
             views.minijinja(move |environment| {
                 let renders = std::sync::Arc::clone(&renders);
@@ -204,7 +204,7 @@ async fn fragments_render_their_block_alone_with_the_templates_imports_and_varia
 async fn applications_choose_between_a_fragment_and_the_whole_page() {
     let root = root("conditional-fragments", &[LAYOUT, INDEX, NAV]);
     let app = Application::configure()
-        .with_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
+        .replace_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
         .with_routing(|routing, _| {
             routing.routes(|route: &mut Router| {
                 route.get("/users", |request: Request| async move {
@@ -323,7 +323,7 @@ mod admin {
 /// Render a view in an application with routes to link to.
 async fn render_with_routes(root: &Path, view: View) -> laravel::Result<String> {
     Application::configure()
-        .with_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
+        .replace_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
         .with_routing(|routing, _| {
             routing.routes(|route: &mut Router| {
                 route.get("/posts", posts::index);
@@ -606,7 +606,7 @@ async fn templates_have_the_csrf_helpers() {
         )],
     );
     let app = Application::configure()
-        .with_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
+        .replace_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
         .with_config(|config, _| {
             config.app.key = Some(laravel::crypt::Encrypter::generate_key(
                 laravel::crypt::Cipher::Aes256Cbc,
@@ -817,7 +817,7 @@ async fn the_debug_page_shows_the_templates_source() {
         &[("resources/views/missing.html", "<p>\n{{ nmae }}\n</p>")],
     );
     let app = Application::configure()
-        .with_env(Env::from_iter([
+        .replace_env(Env::from_iter([
             ("APP_BASE_PATH", root.to_str().unwrap()),
             ("APP_DEBUG", "true"),
         ]))
@@ -849,7 +849,7 @@ async fn minijinja_renders_whichever_extension_its_registered_for() {
         ],
     );
     let app = Application::configure()
-        .with_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
+        .replace_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
         .with_views(|views, _| {
             views.engine("jinja", laravel::view::MiniJinja::new());
         })
@@ -887,7 +887,7 @@ async fn packages_and_the_application_configure_minijinja_together() {
         ],
     );
     let app = Application::configure()
-        .with_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
+        .replace_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
         .with_providers(|providers| {
             providers.add(Shouting);
         })
@@ -925,7 +925,7 @@ async fn templates_read_the_session() {
         )],
     );
     let app = Application::configure()
-        .with_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
+        .replace_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
         .with_config(|config, _| {
             config.app.key = Some(laravel::crypt::Encrypter::generate_key(
                 laravel::crypt::Cipher::Aes256Cbc,
@@ -1022,7 +1022,7 @@ async fn the_views_data_takes_the_place_of_shared_data() {
         &[("resources/views/who.html", "{{ app }}: {{ user }}, {{ role }}")],
     );
     let app = Application::configure()
-        .with_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
+        .replace_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
         .with_views(|views, _| {
             views
                 .share("app", "Laravel")
@@ -1170,7 +1170,7 @@ async fn one_engine_serves_each_application_its_own_templates() {
         let root = root(name, &[("resources/views/hello.html", greeting)]);
         let engine = std::sync::Arc::clone(&engine);
         let app = Application::configure()
-            .with_env(Env::from_iter([
+            .replace_env(Env::from_iter([
                 ("APP_BASE_PATH", root.to_str().unwrap()),
                 ("APP_DEBUG", "false"),
             ]))
@@ -1204,7 +1204,7 @@ async fn one_engine_finds_each_extensions_own_templates() {
     );
     let engine = std::sync::Arc::new(laravel::view::MiniJinja::new());
     let app = Application::configure()
-        .with_env(Env::from_iter([
+        .replace_env(Env::from_iter([
             ("APP_BASE_PATH", root.to_str().unwrap()),
             ("APP_DEBUG", "false"),
         ]))
@@ -1478,7 +1478,7 @@ fn configuring_the_engine_can_render_views() {
         );
 
         let app = Application::configure()
-            .with_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
+            .replace_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
             .with_views(|views, _| {
                 views.engine(
                     "html",
@@ -1504,7 +1504,7 @@ fn configuring_the_engine_can_render_views() {
 
 fn erroring_app(root: &Path, debug: bool) -> Application {
     Application::configure()
-        .with_env(Env::from_iter([
+        .replace_env(Env::from_iter([
             ("APP_BASE_PATH", root.to_str().unwrap()),
             ("APP_DEBUG", if debug { "true" } else { "false" }),
         ]))
@@ -1605,7 +1605,7 @@ fn dated(timezone: &str) -> (Application, TempDir) {
         ],
     );
     let app = Application::configure()
-        .with_env(Env::from_iter([
+        .replace_env(Env::from_iter([
             ("APP_BASE_PATH", root.to_str().unwrap()),
             ("APP_TIMEZONE", timezone),
         ]))
@@ -1710,7 +1710,7 @@ async fn view_routes_render_a_view_with_only_the_shared_data() {
         &[("resources/views/about.html", "<h1>About {{ company }}</h1>")],
     );
     let app = Application::configure()
-        .with_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
+        .replace_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
         .with_views(|views, _| {
             views.share("company", "Laravel");
         })

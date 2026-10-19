@@ -86,7 +86,7 @@ fn app() -> Application {
 
 fn app_with(env: Env) -> Application {
     Application::configure()
-        .with_env(env)
+        .replace_env(env)
         .with_config(|config, _| {
             config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
             config.session.driver = Driver::Memory;
@@ -176,7 +176,7 @@ fn helpers_need_the_application() {
 #[tokio::test]
 async fn urls_pass_through_and_lose_trailing_slashes() {
     let app = Application::configure()
-        .with_env(Env::from_iter([("APP_URL", "https://example.com")]))
+        .replace_env(Env::from_iter([("APP_URL", "https://example.com")]))
         .create();
 
     let urls = app

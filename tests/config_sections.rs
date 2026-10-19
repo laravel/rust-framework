@@ -97,7 +97,7 @@ fn the_first_variable_set_wins() {
 }
 
 fn configure(env: Env) -> ApplicationBuilder {
-    Application::configure().with_env(env).with_providers(|providers| {
+    Application::configure().replace_env(env).with_providers(|providers| {
         providers.add(DiscoveringProvider);
     })
 }
@@ -173,7 +173,7 @@ async fn discovered_sections_are_set_before_config_files_and_read_like_any_other
 
 #[test]
 fn sections_are_only_discovered_for_crates_that_opt_in() {
-    let app = Application::configure().with_env(Env::default()).create();
+    let app = Application::configure().replace_env(Env::default()).create();
 
     assert!(app.config().get::<Services>().is_none());
 }

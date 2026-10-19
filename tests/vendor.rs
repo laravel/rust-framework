@@ -39,7 +39,7 @@ fn root(name: &str, files: &[(&str, &str)]) -> TempDir {
 
 fn app(root: &Path) -> Application {
     Application::configure()
-        .with_env(Env::from_iter([
+        .replace_env(Env::from_iter([
             ("APP_BASE_PATH", root.to_str().unwrap()),
             ("APP_DEBUG", "false"),
         ]))
@@ -161,7 +161,7 @@ async fn the_application_overrides_a_packages_views() {
 #[should_panic(expected = "`a/b` isn't an asset namespace")]
 fn asset_namespaces_are_plain_names() {
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_routing(|routing, _| {
             routing.assets("a/b", laravel::embed!("tests/fixtures/package/public"));
         })

@@ -88,7 +88,7 @@ impl<'a> MakeWriter<'a> for Lines {
 
 fn app(env: Env) -> Application {
     Application::configure()
-        .with_env(env)
+        .replace_env(env)
         .with_routing(|routing, _| {
             routing.routes(|route: &mut Router| {
                 route.get("/users/{user}", |request: Request| async move {
@@ -192,7 +192,7 @@ async fn the_logger_writes_to_every_channel_and_layer() {
     let writer = layer.clone();
 
     let app = Application::configure()
-        .with_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
+        .replace_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
         .with_config(|config, _| {
             config.logging.channels = vec![LogChannel::daily().level("warn"), LogChannel::stderr()];
         })
@@ -258,7 +258,7 @@ async fn fallback_requests_are_logged_as_the_fallback() {
     let (lines, _guard) = Lines::capture();
 
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_routing(|routing, _| {
             routing.routes(|route: &mut Router| {
                 route.fallback(|| async { "nothing here" });
@@ -277,7 +277,7 @@ async fn health_checks_are_logged_quietly() {
     let (lines, _guard) = Lines::capture();
 
     Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_routing(|routing, _| {
             routing.health("/up");
         })
@@ -297,7 +297,7 @@ fn piped_logs_respect_color_overrides() {
     // Separate processes isolate both the global logger and environment overrides.
     if let Some(root) = std::env::var_os("OMEGA_TEST_LOG_COLORS") {
         let app = Application::configure()
-            .with_env(Env::default())
+            .replace_env(Env::default())
             .with_config(|config, _| {
                 config.app.base_path = root.into();
                 config.logging.channels = vec![LogChannel::stderr(), LogChannel::stdout(), LogChannel::daily()];
@@ -371,7 +371,7 @@ fn piped_logs_respect_color_overrides() {
 #[test]
 fn a_destination_listed_twice_stops_the_application() {
     let error = Application::configure()
-        .with_env(Env::from_iter([("LOG_CHANNEL", "stderr,daily,stderr")]))
+        .replace_env(Env::from_iter([("LOG_CHANNEL", "stderr,daily,stderr")]))
         .try_create()
         .unwrap_err();
 
@@ -381,7 +381,7 @@ fn a_destination_listed_twice_stops_the_application() {
     );
 
     let in_code = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(|config, _| {
             config.logging.channels = vec![LogChannel::daily(), LogChannel::daily().level("warn")];
         })

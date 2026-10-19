@@ -70,7 +70,7 @@ struct StubSettings {
 async fn stores_use_drivers_registered_by_name() -> laravel::Result<()> {
     let created = Arc::new(Mutex::new(Vec::new()));
     let app = Application::configure()
-        .with_env(Env::from_iter([("CACHE_STORE", "stub")]))
+        .replace_env(Env::from_iter([("CACHE_STORE", "stub")]))
         .with_config(|config, _| {
             config
                 .cache
@@ -126,7 +126,7 @@ async fn stores_use_drivers_registered_by_name() -> laravel::Result<()> {
 #[test]
 fn stores_with_unregistered_drivers_stop_the_application_from_starting() {
     let error = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(|config, _| {
             config.cache.add_store("redis", StoreConfig::custom("redis"));
         })
@@ -144,7 +144,7 @@ fn stores_with_unregistered_drivers_stop_the_application_from_starting() {
 /// The error using an application's `stub` store, which reads `StubSettings`, fails with.
 async fn first_use_error(store: CustomStore) -> String {
     let app = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_config(move |config, _| {
             config.cache.add_store("stub", store);
         })
@@ -177,7 +177,7 @@ async fn missing_settings_or_settings_of_another_type_fail_the_first_operation()
 async fn failing_drivers_fail_their_operations_and_are_tried_again() -> laravel::Result<()> {
     let attempts = Arc::new(Mutex::new(0));
     let app = Application::configure()
-        .with_env(Env::from_iter([("CACHE_STORE", "flaky")]))
+        .replace_env(Env::from_iter([("CACHE_STORE", "flaky")]))
         .with_config(|config, _| {
             config.cache.add_store("flaky", StoreConfig::custom("flaky"));
         })
@@ -238,7 +238,7 @@ async fn failing_drivers_fail_their_operations_and_are_tried_again() -> laravel:
 /// An application whose default store, `stub`, uses the `stub` driver the test registers.
 fn with_stub_store() -> ApplicationBuilder {
     Application::configure()
-        .with_env(Env::from_iter([("CACHE_STORE", "stub")]))
+        .replace_env(Env::from_iter([("CACHE_STORE", "stub")]))
         .with_config(|config, _| {
             config.cache.add_store("stub", StoreConfig::custom("stub"));
         })
@@ -369,7 +369,7 @@ impl ServiceProvider for StubPackage {
 #[tokio::test]
 async fn packages_register_drivers_and_the_application_replaces_them() -> laravel::Result<()> {
     let packaged = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_providers(|providers| {
             providers.add(StubPackage);
         })
@@ -383,7 +383,7 @@ async fn packages_register_drivers_and_the_application_replaces_them() -> larave
     );
 
     let replaced = Application::configure()
-        .with_env(Env::default())
+        .replace_env(Env::default())
         .with_providers(|providers| {
             providers.add(StubPackage);
         })
@@ -404,7 +404,7 @@ async fn packages_register_drivers_and_the_application_replaces_them() -> larave
 async fn memo_app() -> laravel::Result<(Application, StubStore)> {
     let stub = StubStore::default();
     let app = Application::configure()
-        .with_env(Env::from_iter([("CACHE_STORE", "stub")]))
+        .replace_env(Env::from_iter([("CACHE_STORE", "stub")]))
         .with_config(|config, _| {
             config.cache.add_store("stub", StoreConfig::custom("stub"));
         })

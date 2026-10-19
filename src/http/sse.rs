@@ -285,7 +285,7 @@ mod tests {
     #[tokio::test]
     async fn event_streams_end_when_the_server_begins_to_stop() {
         let app = Application::configure()
-            .with_env(crate::config::Env::from_iter([("APP_KEY", "")]))
+            .replace_env(crate::config::Env::from_iter([("APP_KEY", "")]))
             .with_routing(|routing, _| {
                 routing.api(|route: &mut Router| {
                     route.get("/forever", || async {
