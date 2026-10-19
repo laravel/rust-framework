@@ -178,9 +178,9 @@ mod tests {
             let password = password(3);
 
             assert_eq!(password.chars().count(), 3);
-            assert!(password.chars().any(|c| LETTERS.contains(c)), "{password}");
-            assert!(password.chars().any(|c| DIGITS.contains(c)), "{password}");
-            assert!(password.chars().any(|c| SYMBOLS.contains(c)), "{password}");
+            assert!(password.chars().any(|c| LETTERS.contains(c)));
+            assert!(password.chars().any(|c| DIGITS.contains(c)));
+            assert!(password.chars().any(|c| SYMBOLS.contains(c)));
         }
         assert_eq!(password(0), "");
         assert_eq!(password(1).chars().count(), 1);
