@@ -86,7 +86,7 @@ pub(super) fn title(value: &str) -> String {
 }
 
 /// The pieces of a string, split before each uppercase letter.
-pub(super) fn ucsplit(value: &str) -> Vec<&str> {
+pub(super) fn split_upper(value: &str) -> Vec<&str> {
     let mut pieces = Vec::new();
     let mut start = 0;
     for (index, c) in value.char_indices() {
@@ -109,7 +109,7 @@ pub(super) fn headline(value: &str) -> String {
     let parts = if parts.len() > 1 {
         parts
     } else {
-        parts.iter().flat_map(|part| ucsplit(part)).collect()
+        parts.iter().flat_map(|part| split_upper(part)).collect()
     };
 
     parts
@@ -160,7 +160,7 @@ mod tests {
     #[case("laravelOmega", &["laravel", "Omega"])]
     #[case("ÖffentlicheÜberraschungen", &["Öffentliche", "Überraschungen"])]
     #[case("", &[])]
-    fn ucsplit_splits_before_capitals(#[case] value: &str, #[case] expected: &[&str]) {
-        assert_eq!(ucsplit(value), expected);
+    fn split_upper_splits_before_capitals(#[case] value: &str, #[case] expected: &[&str]) {
+        assert_eq!(split_upper(value), expected);
     }
 }

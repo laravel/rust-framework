@@ -44,9 +44,9 @@ Methods that return part of the string, such as `after` and `take`, return a `&s
 | `"laravel_omega_framework".camel()` | `laravelOmegaFramework` |
 | `"a nice title uses the correct case".title()` | `A Nice Title Uses The Correct Case` |
 | `"EmailNotificationSent".headline()` | `Email Notification Sent` |
-| `"taylor otwell".ucfirst()` | `Taylor otwell` |
-| `"Taylor".lcfirst()` | `taylor` |
-| `"laravelOmega".ucsplit()` | `["laravel", "Omega"]` |
+| `"taylor otwell".upper_first()` | `Taylor otwell` |
+| `"Taylor".lower_first()` | `taylor` |
+| `"laravelOmega".split_upper()` | `["laravel", "Omega"]` |
 | `"Hello World!".slug()` | `hello-world` |
 | `"Hello World!".slug_with("_")` | `hello_world` |
 | `"Ünïcödé".ascii()` | `Unicode` |
@@ -122,26 +122,26 @@ When the string doesn't contain the search, or the search is empty, these return
 
 | Method | Result |
 | --- | --- |
-| `"42".pad_left(5, '0')` | `00042` |
-| `"James".pad_right(10, '-')` | `James-----` |
+| `"42".pad_start(5, '0')` | `00042` |
+| `"James".pad_end(10, '-')` | `James-----` |
 | `"James".pad_both(10, '_')` | `__James___` |
 | `"taylor@example.com".mask('*', 3..)` | `tay***************` |
 | `"4242424242424242".mask('*', ..12)` | `************4242` |
 | `"  laravel    framework  ".squish()` | `laravel framework` |
 | `"The   Laravel   Framework".deduplicate(' ')` | `The Laravel Framework` |
-| `"(555) 123-4567".numbers()` | `5551234567` |
+| `"(555) 123-4567".digits()` | `5551234567` |
 
-`mask` takes any range of character positions, and positions past the end are left alone. `squish` trims the string and replaces each run of whitespace with one space. `numbers` keeps only the digits `0` to `9`.
+`mask` takes any range of character positions, and positions past the end are left alone. `squish` trims the string and replaces each run of whitespace with one space. `digits` keeps only the characters `0` to `9`.
 
 <a name="matching"></a>
 ### Matching
 
-`is` checks a string against a pattern in which `*` matches any characters, including none:
+`matches_pattern` checks a string against a pattern in which `*` matches any characters, including none:
 
 ```rust
-"posts/1/edit".is("posts/*");      // true
-"posts/1/edit".is("*/edit");       // true
-"posts".is("posts/*");             // false
+"posts/1/edit".matches_pattern("posts/*");   // true
+"posts/1/edit".matches_pattern("*/edit");    // true
+"posts".matches_pattern("posts/*");          // false
 ```
 
 The match is case-sensitive and covers the whole string. For anything more, use the [`regex`](https://docs.rs/regex) crate.

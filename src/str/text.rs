@@ -103,8 +103,8 @@ pub(super) fn mask(value: &str, character: char, range: impl RangeBounds<usize>)
 /// Where padding goes.
 #[derive(Clone, Copy)]
 pub(super) enum Side {
-    Left,
-    Right,
+    Start,
+    End,
     Both,
 }
 
@@ -112,8 +112,8 @@ pub(super) enum Side {
 pub(super) fn pad(value: &str, width: usize, pad: char, side: Side) -> String {
     let missing = width.saturating_sub(value.chars().count());
     let (left, right) = match side {
-        Side::Left => (missing, 0),
-        Side::Right => (0, missing),
+        Side::Start => (missing, 0),
+        Side::End => (0, missing),
         Side::Both => (missing / 2, missing - missing / 2),
     };
 
@@ -200,7 +200,7 @@ pub(super) fn swap(value: &str, replacements: &[(&str, &str)]) -> String {
 }
 
 /// Whether the value matches a pattern in which `*` matches any characters.
-pub(super) fn is(pattern: &str, value: &str) -> bool {
+pub(super) fn matches_pattern(pattern: &str, value: &str) -> bool {
     let pattern: Vec<char> = pattern.chars().collect();
     let value: Vec<char> = value.chars().collect();
 
@@ -285,11 +285,11 @@ mod tests {
 
     #[test]
     fn padding_fills_to_a_width_in_characters() {
-        assert_eq!(pad("Alien", 10, '-', Side::Left), "-----Alien");
-        assert_eq!(pad("Alien", 10, '-', Side::Right), "Alien-----");
+        assert_eq!(pad("Alien", 10, '-', Side::Start), "-----Alien");
+        assert_eq!(pad("Alien", 10, '-', Side::End), "Alien-----");
         assert_eq!(pad("Alien", 10, '_', Side::Both), "__Alien___");
         assert_eq!(pad("❤MultiByte☆", 13, '❤', Side::Both), "❤❤MultiByte☆❤");
-        assert_eq!(pad("Alien", 3, '-', Side::Left), "Alien");
+        assert_eq!(pad("Alien", 3, '-', Side::Start), "Alien");
     }
 
     #[rstest]
@@ -347,6 +347,6 @@ mod tests {
     #[case("blah/baz", "blah/baz/foo", false)]
     #[case("ä*", "ä/", true)]
     fn patterns_match_with_wildcards(#[case] pattern: &str, #[case] value: &str, #[case] expected: bool) {
-        assert_eq!(is(pattern, value), expected);
+        assert_eq!(matches_pattern(pattern, value), expected);
     }
 }

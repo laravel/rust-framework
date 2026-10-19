@@ -78,14 +78,14 @@ pub trait Str: sealed::Sealed {
     fn headline(&self) -> String;
 
     /// With its first letter in uppercase: `taylor otwell` is `Taylor otwell`.
-    fn ucfirst(&self) -> String;
+    fn upper_first(&self) -> String;
 
     /// With its first letter in lowercase: `Taylor` is `taylor`.
-    fn lcfirst(&self) -> String;
+    fn lower_first(&self) -> String;
 
     /// Split before each uppercase letter: `laravelOmega` is
     /// `["laravel", "Omega"]`.
-    fn ucsplit(&self) -> Vec<&str>;
+    fn split_upper(&self) -> Vec<&str>;
 
     /// The plural of an English word, or of the last word in a name, keeping
     /// its case: `post` is `posts`, `child` is `children`, and `BlogPost` is
@@ -164,9 +164,9 @@ pub trait Str: sealed::Sealed {
     fn swap(&self, replacements: &[(&str, &str)]) -> String;
 
     /// Whether it matches a pattern in which `*` stands for any characters,
-    /// including none: `"posts/1/edit".is("posts/*")` is `true`. Matching
+    /// including none: `"posts/1/edit".matches_pattern("posts/*")` is `true`. Matching
     /// is case-sensitive.
-    fn is(&self, pattern: &str) -> bool;
+    fn matches_pattern(&self, pattern: &str) -> bool;
 
     /// Cut to `limit` characters, ending with `...` when it's longer:
     /// `"The quick brown fox".limit(9)` is `The quick...`.
@@ -208,19 +208,19 @@ pub trait Str: sealed::Sealed {
     /// `"taylor@example.com".mask('*', 3..)` is `tay***************`.
     fn mask(&self, character: char, range: impl RangeBounds<usize>) -> String;
 
-    /// Padded on the left with `pad` to `width` characters:
-    /// `"42".pad_left(5, '0')` is `00042`.
-    fn pad_left(&self, width: usize, pad: char) -> String;
+    /// Padded at the start with `pad` to `width` characters:
+    /// `"42".pad_start(5, '0')` is `00042`.
+    fn pad_start(&self, width: usize, pad: char) -> String;
 
-    /// Padded on the right with `pad` to `width` characters.
-    fn pad_right(&self, width: usize, pad: char) -> String;
+    /// Padded at the end with `pad` to `width` characters.
+    fn pad_end(&self, width: usize, pad: char) -> String;
 
     /// Padded on both sides with `pad` to `width` characters, with the extra
-    /// one on the right: `"James".pad_both(10, '_')` is `__James___`.
+    /// one at the end: `"James".pad_both(10, '_')` is `__James___`.
     fn pad_both(&self, width: usize, pad: char) -> String;
 
-    /// Only its ASCII digits: `"(555) 123-4567".numbers()` is `5551234567`.
-    fn numbers(&self) -> String;
+    /// Only its ASCII digits: `"(555) 123-4567".digits()` is `5551234567`.
+    fn digits(&self) -> String;
 }
 
 impl Str for str {
@@ -258,16 +258,16 @@ impl Str for str {
         case::headline(self)
     }
 
-    fn ucfirst(&self) -> String {
+    fn upper_first(&self) -> String {
         case::upper_first(self)
     }
 
-    fn lcfirst(&self) -> String {
+    fn lower_first(&self) -> String {
         case::lower_first(self)
     }
 
-    fn ucsplit(&self) -> Vec<&str> {
-        case::ucsplit(self)
+    fn split_upper(&self) -> Vec<&str> {
+        case::split_upper(self)
     }
 
     fn plural(&self) -> String {
@@ -375,8 +375,8 @@ impl Str for str {
         text::swap(self, replacements)
     }
 
-    fn is(&self, pattern: &str) -> bool {
-        text::is(pattern, self)
+    fn matches_pattern(&self, pattern: &str) -> bool {
+        text::matches_pattern(pattern, self)
     }
 
     fn limit(&self, limit: usize) -> String {
@@ -419,19 +419,19 @@ impl Str for str {
         text::mask(self, character, range)
     }
 
-    fn pad_left(&self, width: usize, pad: char) -> String {
-        text::pad(self, width, pad, text::Side::Left)
+    fn pad_start(&self, width: usize, pad: char) -> String {
+        text::pad(self, width, pad, text::Side::Start)
     }
 
-    fn pad_right(&self, width: usize, pad: char) -> String {
-        text::pad(self, width, pad, text::Side::Right)
+    fn pad_end(&self, width: usize, pad: char) -> String {
+        text::pad(self, width, pad, text::Side::End)
     }
 
     fn pad_both(&self, width: usize, pad: char) -> String {
         text::pad(self, width, pad, text::Side::Both)
     }
 
-    fn numbers(&self) -> String {
+    fn digits(&self) -> String {
         self.chars().filter(char::is_ascii_digit).collect()
     }
 }
@@ -593,11 +593,11 @@ mod tests {
 
     #[test]
     fn small_helpers_work_on_characters() {
-        assert_eq!("taylor otwell".ucfirst(), "Taylor otwell");
-        assert_eq!("Élan".lcfirst(), "élan");
-        assert_eq!("(555) 123-4567".numbers(), "5551234567");
+        assert_eq!("taylor otwell".upper_first(), "Taylor otwell");
+        assert_eq!("Élan".lower_first(), "élan");
+        assert_eq!("(555) 123-4567".digits(), "5551234567");
         assert_eq!("Ünïcödé".ascii(), "Unicode");
         assert_eq!(" Hello   world \n".word_count(), 2);
-        assert_eq!("42".pad_left(5, '0'), "00042");
+        assert_eq!("42".pad_start(5, '0'), "00042");
     }
 }
