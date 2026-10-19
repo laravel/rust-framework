@@ -369,18 +369,12 @@ Your application's own callbacks run after every provider, so the application ca
 A package's tests build a small application around the package, the same way a real application uses it:
 
 ```rust
-use laravel::config::session::Driver;
-use laravel::crypt::{Cipher, Encrypter};
 use laravel::prelude::*;
 use laravel::testing::MakesHttpRequests;
 
 fn app() -> Application {
     Application::configure()
-        .with_env(Env::default())
-        .with_config(|config, _| {
-            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
-            config.session.driver = Driver::Memory;
-        })
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_providers(|providers| {
             providers.add(InspireServiceProvider);
         })
@@ -393,4 +387,4 @@ async fn the_package_route_responds_with_a_quote(app: Application) {
 }
 ```
 
-The `#[laravel::test]` attribute calls your factory, boots the application, and runs the test in its context. Web routes need an encryption key, and the `memory` session driver keeps sessions in memory. For more examples, see `laravel-omega-package`'s own tests, which cover configuration, middleware, views, assets, and boot checks. See [Testing](testing.md) for everything the test client can do.
+The `#[laravel::test]` attribute calls your factory, boots the application, and runs the test in its context. `for_testing` gives the application a fixed environment with an encryption key for web routes, and sessions and the cache in memory. For more examples, see `laravel-omega-package`'s own tests, which cover configuration, middleware, views, assets, and boot checks. See [Testing](testing.md) for everything the test client can do.

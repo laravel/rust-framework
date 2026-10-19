@@ -74,6 +74,11 @@ impl Env {
         env
     }
 
+    /// Set variables, replacing any with the same name.
+    pub(crate) fn set(&mut self, vars: Vec<(String, String)>) {
+        self.vars.extend(vars);
+    }
+
     /// The `.env` file's contents, if it was read.
     pub(crate) const fn take_dotenv(&mut self) -> Option<String> {
         self.dotenv.take()

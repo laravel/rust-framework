@@ -40,6 +40,50 @@ fn a_given_environment_replaces_the_process_environment() {
     assert_eq!(billing_app(Env::default()).config().app.name, "Laravel");
 }
 
+#[tokio::test]
+async fn testing_applications_read_a_fixed_environment_with_their_own_key() {
+    let configure = || {
+        Application::configure()
+            .for_testing("/srv/bookings")
+            .with_routing(|routing, _| {
+                routing.web(|route: &mut Router| {
+                    route.get("/remember", |request: Request| async move {
+                        request.session()?.put("name", "Taylor");
+                        Ok::<_, laravel::Error>(())
+                    });
+                });
+            })
+    };
+    let app = configure().create();
+    let other = configure().create();
+
+    assert!(app.config().app.debug);
+    assert_eq!(app.config().app.base_path, std::path::Path::new("/srv/bookings"));
+    assert_eq!(app.config().hashing.rounds, 4);
+    assert_ne!(app.config().app.key, other.config().app.key);
+    app.get("/remember").await.assert_ok();
+}
+
+#[test]
+fn extra_variables_replace_the_environment_in_any_order() {
+    let app = Application::configure()
+        .with_env_vars([("APP_NAME", "Bookings"), ("BCRYPT_ROUNDS", "10")])
+        .for_testing(".")
+        .with_env_vars([("APP_DEBUG", "false")])
+        .create();
+
+    assert_eq!(app.config().app.name, "Bookings");
+    assert_eq!(app.config().hashing.rounds, 10);
+    assert!(!app.config().app.debug);
+
+    let error = Application::configure()
+        .for_testing(".")
+        .with_env_vars([("APP_DEBUG", "maybe")])
+        .try_create()
+        .expect_err("an invalid variable stops the application");
+    assert!(matches!(error, StartupError::Env(_)));
+}
+
 #[test]
 fn config_files_read_the_environment() {
     let app = billing_app(Env::from_iter([("BILLING_CURRENCY", "eur")]));

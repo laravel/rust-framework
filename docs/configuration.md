@@ -349,17 +349,14 @@ let view = config.app.resource_path("views/app.html");
 <a name="configuration-in-tests"></a>
 ## Configuration in tests
 
-Tests often need specific configuration. Every test that runs concurrently shares the process's environment, so rather than changing it, give the application an environment of its own with `with_env`:
+Tests often need specific configuration. Every test that runs concurrently shares the process's environment, so rather than changing it, give the application an environment of its own. `for_testing` gives it a fixed one, with a fresh key and sessions and the cache in memory, and `with_env_vars` adds or replaces variables:
 
 ```rust
-use laravel::config::Env;
-
-let key = laravel::crypt::Encrypter::generate_key(laravel::crypt::Cipher::Aes256Cbc);
-
 let app = Application::configure()
-    .with_env(Env::from_iter([("SESSION_DRIVER", "memory"), ("APP_KEY", key.as_str())]))
+    .for_testing(env!("CARGO_MANIFEST_DIR"))
+    .with_env_vars([("SESSION_LIFETIME", "5")])
     .with_config(config::configure)
     .create();
 ```
 
-An application given an environment this way ignores the process's environment and your `.env` file, so the test behaves the same on every machine.
+An application configured this way ignores the process's environment and your `.env` file, so the test behaves the same on every machine. To start from an empty environment instead, pass an `Env` to `with_env`. [Testing](testing.md#configuring-your-tests) lists the variables `for_testing` sets.

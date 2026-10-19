@@ -31,7 +31,7 @@ The rounds must be between 4 and 31. Any other value stops your application from
 config.hashing.rounds = 13;
 ```
 
-At 12 rounds, one hash takes about 0.3 seconds of CPU time. At 4 rounds, it takes about a millisecond. To keep your tests fast, add `("BCRYPT_ROUNDS", "4")` to the environment in your application's `src/testing.rs`.
+At 12 rounds, one hash takes about 0.3 seconds of CPU time. At 4 rounds, it takes about a millisecond. Tests that use [`for_testing`](testing.md#configuring-your-tests), as the skeleton's do, hash with 4 rounds to stay fast.
 
 <a name="basic-usage"></a>
 ## Basic usage
