@@ -64,7 +64,7 @@ pub(crate) fn expand_singleton(contracts: Contracts, function: ItemFn) -> syn::R
     }
 
     let name = &signature.ident;
-    let register = register(quote!(#name(#(#dependencies),*).await), &contracts.0);
+    let register = register(quote!(#name(#(#dependencies),*).await), &contracts.0, false);
 
     Ok(quote! {
         #function
@@ -94,12 +94,40 @@ pub(crate) fn expand_derive(input: DeriveInput) -> syn::Result<TokenStream> {
     };
 
     let mut contracts = Vec::new();
+    let mut transient = false;
     for attribute in input
         .attrs
         .iter()
         .filter(|attribute| attribute.path().is_ident("service"))
     {
-        contracts.extend(attribute.parse_args::<Contracts>()?.0);
+        attribute.parse_args_with(|input: ParseStream| {
+            while !input.is_empty() {
+                if input.peek(Token![as]) {
+                    contracts.push(input.parse::<Contract>()?.0);
+                } else {
+                    let option: syn::Ident = input.parse()?;
+                    if option != "transient" {
+                        return Err(syn::Error::new_spanned(
+                            option,
+                            "expected `transient` or `as = dyn Trait`",
+                        ));
+                    }
+                    if transient {
+                        return Err(syn::Error::new_spanned(
+                            option,
+                            "`transient` may only be specified once",
+                        ));
+                    }
+                    transient = true;
+                }
+
+                if !input.is_empty() {
+                    input.parse::<Token![,]>()?;
+                }
+            }
+
+            Ok(())
+        })?;
     }
 
     let name = &input.ident;
@@ -126,7 +154,7 @@ pub(crate) fn expand_derive(input: DeriveInput) -> syn::Result<TokenStream> {
             quote!((#(#fields),*))
         }
     };
-    let register = register(quote!(::laravel::Result::Ok(#name #fields)), &contracts);
+    let register = register(quote!(::laravel::Result::Ok(#name #fields)), &contracts, transient);
 
     Ok(quote! {
         ::laravel::container::__inventory::submit! {
@@ -170,14 +198,14 @@ fn dependency(ty: &Type) -> TokenStream {
     quote_spanned!(ty.span()=> <#ty as ::laravel::container::__Dependency>::resolve(&resolver).await?)
 }
 
-/// Register a singleton built by `build`, and each contract as a view of the same instance.
-fn register(build: TokenStream, contracts: &[Type]) -> TokenStream {
+/// Register a service built by `build`, and each contract with the same lifetime.
+fn register(build: TokenStream, contracts: &[Type], transient: bool) -> TokenStream {
     let contracts = contracts
         .iter()
         .map(|contract| quote_spanned!(contract.span()=> .__contract::<#contract>(|service| service)));
 
     quote! {
-        app.__singleton(|resolver: ::laravel::container::Resolver| async move { #build })
+        app.__service(|resolver: ::laravel::container::Resolver| async move { #build }, #transient)
             #(#contracts)*;
     }
 }
@@ -221,7 +249,18 @@ mod tests {
                 "struct Checkout { #[service(skip)] mailer: Arc<Mailer> }",
                 "only accepts `#[service(default)]`",
             ),
-            ("#[service(default)] struct Checkout;", "expected `as = dyn Trait`"),
+            (
+                "#[service(default)] struct Checkout;",
+                "expected `transient` or `as = dyn Trait`",
+            ),
+            (
+                "#[service(transient, transient)] struct Checkout;",
+                "`transient` may only be specified once",
+            ),
+            (
+                "#[service(transient)] #[service(transient)] struct Checkout;",
+                "`transient` may only be specified once",
+            ),
         ] {
             let error = expand_derive(syn::parse_str(input).unwrap()).unwrap_err();
             assert!(error.to_string().contains(message), "{error}");

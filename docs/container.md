@@ -8,6 +8,7 @@
     - [Discovering services](#discovering-services)
     - [Instances](#instances)
     - [Singletons](#singletons)
+    - [Transient bindings](#transient-bindings)
     - [Depending on other services](#depending-on-other-services)
     - [Replacing a service](#replacing-a-service)
     - [Trait contracts](#trait-contracts)
@@ -44,10 +45,10 @@ The container identifies each service by its type, so there are no string keys t
 <a name="how-services-are-built"></a>
 ## How services are built
 
-The container builds a service the first time something asks for it, and then shares it:
+By default, the container builds a service the first time something asks for it, and then shares it:
 
 1. **Register.** Providers declare services on a `Registrar`. Next, Laravel Omega discovers your application's [service functions](#service-functions), and then your application's `with_services` callbacks run. Configuration is already final. Nothing is built yet, and the `Registrar` has no way to resolve a service, so no code can use a service too early.
-2. **Resolve.** The first time a handler, middleware, command, boot hook, or another service's factory resolves a service, its factory runs. Every later resolution, and every resolution made while the service is being built, receives the same instance.
+2. **Resolve.** The first time a handler, middleware, command, boot hook, or another service's factory resolves a singleton, its factory runs. Every later resolution, and every resolution made while the singleton is being built, receives the same instance. A [transient binding](#transient-bindings) runs its factory on every resolution instead.
 
 When the application boots, providers' `boot` methods receive a `Container`, and then your application's `booted` callbacks do. These hooks validate services and initialize integrations. Booting doesn't build anything those hooks don't resolve, so `route:list`, `help`, and requests that never touch the database never build its client.
 
@@ -126,6 +127,23 @@ pub struct Checkout {
 
 A field marked `#[service(default)]` starts from its type's `Default`. Use it for state that the service [changes as it's used](#changing-a-services-state). `#[service(as = ..)]` registers a trait contract, as it does for service functions. Laravel Omega finds derived services automatically, like service functions, and builds each one the first time something resolves it.
 
+Derived services are singletons by default. Add `#[service(transient)]` to build a fresh service on every resolution:
+
+```rust
+use std::sync::{Arc, Mutex};
+use laravel::container::Service;
+
+#[derive(Service)]
+#[service(transient)]
+pub struct Report {
+    mailer: Arc<Mailer>,
+    #[service(default)]
+    rows: Mutex<Vec<String>>,
+}
+```
+
+You can combine `transient` and `as = dyn Trait` in one attribute. Each contract inherits the transient lifetime and resolves the concrete service anew. Separate resolutions of the concrete type and its contracts receive separate instances.
+
 <a name="discovering-services"></a>
 ### Discovering services
 
@@ -183,6 +201,37 @@ app.singleton(move |_| {
 ```
 
 A value that's ready to use doesn't need a factory. Register it with [`instance`](#instances).
+
+<a name="transient-bindings"></a>
+### Transient bindings
+
+Use `bind` when each consumer needs an independently initialized service, such as a report builder with its own accumulated rows:
+
+```rust
+app.bind(|app| async move {
+    let mailer = app.resolve::<Mailer>().await?;
+
+    Ok(Report::new(mailer))
+});
+```
+
+The factory takes the same `Resolver` and returns the same `laravel::Result<T>` as a singleton factory. Every resolution runs the factory, including concurrent resolutions. The container caches neither the result nor an in-progress build. Dropping a pending resolution cancels that transient factory, but leaves any shared singleton initialization available to other callers.
+
+For a trait contract, use `bind_as` with a factory returning `Arc<dyn Trait>`:
+
+```rust
+app.bind_as(|app| async move {
+    let mailer = app.resolve::<Mailer>().await?;
+
+    Ok(Arc::new(Report::new(mailer)) as Arc<dyn Reports>)
+});
+```
+
+`bind_as` runs its factory every time. A factory that returns an existing handle shares that instance deliberately.
+
+Transient means per resolution, not per request. Two `Inject<Report>` arguments in one handler receive separate reports. Cloning an `Inject<T>` or `Arc<T>` still shares that particular instance. These handles do not provide mutable ownership, so mutable fields still need interior mutability.
+
+A singleton that stores a transient dependency keeps the instance it received when it was built. Its later method calls do not resolve that dependency again. Pools, reusable clients, and stateless services generally belong in singletons.
 
 <a name="depending-on-other-services"></a>
 ### Depending on other services
@@ -465,7 +514,7 @@ Code that holds an application it created itself can ask it for a service with `
 <a name="services-are-shared"></a>
 ## Services are shared
 
-The container builds a service once per application, and every request shares it, on many threads at once. `Arc<T>` and `Inject<T>` let you read a service, but not change its fields. A service whose state changes as requests use it has to handle concurrent changes itself.
+The container builds a singleton once per application, and every request shares it, on many threads at once. [Transient bindings](#transient-bindings) build a new instance per resolution instead. In either case, `Arc<T>` and `Inject<T>` let you read a service, but not change its fields. A service whose state changes as requests use it has to handle concurrent changes itself.
 
 So keep application-wide infrastructure and settings in services, and pass the current user, tenant, and other per-request state into their methods. Don't store per-request state as "current" fields on a shared service.
 

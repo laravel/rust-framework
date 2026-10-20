@@ -319,6 +319,34 @@ async fn an_operation_that_stops_waiting_doesnt_cancel_its_stores_creation() -> 
 struct Warmed;
 
 #[tokio::test]
+async fn a_driver_and_transient_service_cycle_fails_rather_than_hangs() {
+    let app = with_stub_store()
+        .with_services(|services| {
+            services.bind(|_| async {
+                cache::get::<i64>("warm").await?;
+                Ok(Warmed)
+            });
+        })
+        .with_cache(|cache, _| {
+            cache.extend("stub", |app, _definition| async move {
+                app.resolve::<Warmed>().await?;
+                Ok(MemoryStore::default())
+            });
+        })
+        .create();
+
+    let error = tokio::time::timeout(
+        Duration::from_secs(5),
+        app.scope(async { laravel::resolve::<Warmed>().await.map(drop) }),
+    )
+    .await
+    .expect("the cycle through the shared store must fail rather than hang")
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("the cache store `stub` depends on itself"), "{error}");
+}
+
+#[tokio::test]
 async fn a_driver_needing_a_service_that_uses_its_store_fails_rather_than_hangs() {
     let app = with_stub_store()
         .with_services(|services| {

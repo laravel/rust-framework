@@ -84,6 +84,47 @@ impl Checkouts for Checkout {
 #[derive(Service)]
 struct Unit;
 
+trait Reports: Send + Sync {
+    fn next(&self) -> String;
+}
+
+#[derive(Service)]
+#[service(transient, as = dyn Reports)]
+struct Report {
+    config: Section<StripeConfig>,
+    http: Inject<HttpClient>,
+    #[service(default)]
+    count: AtomicUsize,
+}
+
+impl Reports for Report {
+    fn next(&self) -> String {
+        format!("{}:{}", self.config.key, self.count.fetch_add(1, Ordering::SeqCst) + 1)
+    }
+}
+
+#[tokio::test]
+async fn derived_transient_services_and_their_contracts_are_built_on_each_resolution() {
+    let app = configure()
+        .with_routing(|routing, _| {
+            routing.routes(|route| {
+                route.get("/report", |report: Inject<dyn Reports>| async move { report.next() });
+            });
+        })
+        .create();
+
+    app.get("/report").await.assert_see("sk_test:1");
+    app.get("/report").await.assert_see("sk_test:1");
+    let first: Arc<Report> = app.resolve::<Report>().await.into();
+    let second: Arc<Report> = app.resolve::<Report>().await.into();
+    assert!(!Arc::ptr_eq(&first, &second));
+    assert_eq!(first.next(), "sk_test:1");
+    assert_eq!(first.next(), "sk_test:2");
+    assert_eq!(second.next(), "sk_test:1");
+    let http: Arc<HttpClient> = first.http.clone().into();
+    assert!(Arc::ptr_eq(&http, &second.http.clone().into()));
+}
+
 /// Discovers this crate's services, as a package's provider would.
 struct DiscoveringProvider;
 

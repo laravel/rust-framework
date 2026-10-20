@@ -157,8 +157,8 @@ impl Application {
         Context::new(Arc::clone(&self.shared), None).scope(future).await
     }
 
-    /// One of the application's services: the same instance handlers get
-    /// with [`Inject`], for code that holds the application rather than handling
+    /// One of the application's services, resolved using its binding's lifetime,
+    /// for code that holds the application rather than handling
     /// a request, such as a test seeding data.
     ///
     /// ```no_run
@@ -170,8 +170,8 @@ impl Application {
     /// # }
     /// ```
     ///
-    /// Boots the application first, if it hasn't yet, then builds the
-    /// service, if it isn't yet. Resolving needs no scope, but a service whose
+    /// Boots the application first, if it hasn't yet. Singletons are built once;
+    /// transient bindings are built on every resolution. Resolving needs no scope, but a service whose
     /// methods use helpers such as [`url::route`](crate::url::route),
     /// [`once`](crate::once) or cache stores must be called inside
     /// [`scope`](Self::scope). Tests with an `Application` argument already

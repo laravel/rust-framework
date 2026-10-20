@@ -222,6 +222,93 @@ async fn singletons_are_built_once() {
 }
 
 #[tokio::test]
+async fn transient_bindings_are_fresh_per_resolution_but_keep_shared_dependencies() {
+    struct Operation(usize, Arc<Counter>);
+    struct Captured(Arc<Operation>);
+
+    let builds = Arc::new(AtomicUsize::new(0));
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_services({
+            let builds = Arc::clone(&builds);
+            move |services| {
+                services.instance(Counter);
+                services.bind(move |resolver| {
+                    let id = builds.fetch_add(1, Ordering::SeqCst) + 1;
+                    async move {
+                        tokio::task::yield_now().await;
+                        Ok(Operation(id, resolver.resolve::<Counter>().await?))
+                    }
+                });
+                services.singleton(|resolver| async move { Ok(Captured(resolver.resolve::<Operation>().await?)) });
+            }
+        })
+        .with_routing(|routing, _| {
+            routing.routes(|route| {
+                route.get("/operation", |first: Inject<Operation>, second: Inject<Operation>| async move {
+                    format!("{}:{}", first.0, second.0)
+                });
+            });
+        })
+        .create();
+
+    app.boot().await.unwrap();
+    assert_eq!(builds.load(Ordering::SeqCst), 0);
+    let (first, second) = tokio::join!(app.resolve::<Operation>(), app.resolve::<Operation>());
+    assert_eq!((first.0, second.0), (1, 2));
+    let first: Arc<Operation> = first.into();
+    let cloned = Arc::clone(&first);
+    let second: Arc<Operation> = second.into();
+    assert!(Arc::ptr_eq(&first, &cloned));
+    assert!(!Arc::ptr_eq(&first, &second));
+    assert!(Arc::ptr_eq(&first.1, &second.1));
+    app.get("/operation").await.assert_see("3:4");
+    app.get("/operation").await.assert_see("5:6");
+    let captured = app.resolve::<Captured>().await;
+    assert_eq!(captured.0.0, 7);
+    assert_eq!(app.resolve::<Captured>().await.0.0, 7);
+    assert_eq!(app.resolve::<Operation>().await.0, 8);
+}
+
+#[tokio::test]
+async fn transient_trait_factories_retry_failures_and_do_not_cache_successes() {
+    trait Number: Send + Sync {
+        fn value(&self) -> usize;
+    }
+    struct Value(usize);
+    impl Number for Value {
+        fn value(&self) -> usize {
+            self.0
+        }
+    }
+
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_services(move |services| {
+            services.bind_as(move |_| {
+                let attempt = attempts.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    if attempt == 0 {
+                        return Err(laravel::abort_with(500, "not ready"));
+                    }
+                    Ok(Arc::new(Value(attempt)) as Arc<dyn Number>)
+                }
+            });
+        })
+        .create();
+
+    assert!(
+        resolve_error::<dyn Number>(&app)
+            .await
+            .to_string()
+            .contains("not ready")
+    );
+    assert_eq!(app.resolve::<dyn Number>().await.value(), 1);
+    assert_eq!(app.resolve::<dyn Number>().await.value(), 2);
+}
+
+#[tokio::test]
 async fn services_are_built_when_first_resolved_not_at_boot() {
     let builds = Arc::new(AtomicUsize::new(0));
     let app = app(|providers| {
@@ -859,6 +946,122 @@ async fn missing_dependencies_fail_their_resolution() {
 struct A;
 struct B;
 
+#[tokio::test]
+async fn transient_and_mixed_dependency_cycles_fail_without_hanging() {
+    for (a_transient, b_transient) in [(true, true), (true, false), (false, true)] {
+        let app = Application::configure()
+            .replace_env(Env::default())
+            .with_services(move |services| {
+                let a = |resolver: laravel::container::Resolver| async move {
+                    resolver.resolve::<B>().await?;
+                    Ok(A)
+                };
+                let b = |resolver: laravel::container::Resolver| async move {
+                    resolver.resolve::<A>().await?;
+                    Ok(B)
+                };
+                if a_transient {
+                    services.bind(a);
+                } else {
+                    services.singleton(a);
+                }
+                if b_transient {
+                    services.bind(b);
+                } else {
+                    services.singleton(b);
+                }
+            })
+            .create();
+
+        let error = tokio::time::timeout(std::time::Duration::from_secs(5), resolve_error::<A>(&app))
+            .await
+            .expect("the cycle must fail rather than hang")
+            .to_string();
+        assert!(error.contains("depends on itself"), "{error}");
+    }
+}
+
+#[tokio::test]
+async fn independent_transient_builds_across_a_singleton_are_not_cycles() {
+    let builds = Arc::new(AtomicUsize::new(0));
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_services({
+            let builds = Arc::clone(&builds);
+            move |services| {
+                services.bind(move |resolver| {
+                    let build = builds.fetch_add(1, Ordering::SeqCst);
+                    async move {
+                        if build == 0 {
+                            resolver.resolve::<B>().await?;
+                        }
+                        Ok(A)
+                    }
+                });
+                services.singleton(|resolver| async move {
+                    let (first, second) = tokio::try_join!(resolver.resolve::<A>(), resolver.resolve::<A>())?;
+                    assert!(!Arc::ptr_eq(&first, &second));
+                    Ok(B)
+                });
+            }
+        })
+        .create();
+
+    app.resolve::<A>().await;
+    assert_eq!(builds.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn cancelled_transients_retire_their_resolvers_without_cancelling_shared_dependencies() {
+    use laravel::container::Resolver;
+    use tokio::sync::Notify;
+
+    struct Pending;
+    let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let escaped = Arc::new(Mutex::new(None::<Resolver>));
+    let builds = Arc::new(AtomicUsize::new(0));
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_services({
+            let (entered, release, builds, escaped) = (
+                Arc::clone(&entered),
+                Arc::clone(&release),
+                Arc::clone(&builds),
+                Arc::clone(&escaped),
+            );
+            move |services| {
+                services.bind(move |resolver| {
+                    *escaped.lock().unwrap() = Some(resolver.clone());
+                    async move {
+                        resolver.resolve::<Pending>().await?;
+                        Ok(A)
+                    }
+                });
+                services.singleton(move |_| {
+                    builds.fetch_add(1, Ordering::SeqCst);
+                    let (entered, release) = (Arc::clone(&entered), Arc::clone(&release));
+                    async move {
+                        entered.notify_one();
+                        release.notified().await;
+                        Ok(Pending)
+                    }
+                });
+            }
+        })
+        .create();
+
+    tokio::select! {
+        _ = app.resolve::<A>() => panic!("the dependency is still waiting"),
+        () = entered.notified() => {}
+    }
+    release.notify_one();
+    let resolver = escaped.lock().unwrap().take().unwrap();
+    resolver.resolve::<A>().await.unwrap();
+    assert_eq!(builds.load(Ordering::SeqCst), 1);
+    let another = escaped.lock().unwrap().take().unwrap();
+    another.resolve::<A>().await.unwrap();
+}
+
 /// Registers two services that need each other.
 struct Cycle;
 
@@ -1326,28 +1529,35 @@ async fn cycles_through_listeners_a_factory_dispatches_to_fail_their_resolution(
     struct Warmed;
     async fn warm(_: Event<Warmed>, _: Inject<Pool>) {}
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_services(|services| {
-            services.singleton(|_| async {
-                event::dispatch(Warmed).await?;
-                Ok(Pool)
-            });
-        })
-        .with_events(|events, _| {
-            events.listen(warm);
-        })
-        .create();
+    for transient in [false, true] {
+        let app = Application::configure()
+            .replace_env(Env::default())
+            .with_services(move |services| {
+                let factory = |_| async {
+                    event::dispatch(Warmed).await?;
+                    Ok(Pool)
+                };
+                if transient {
+                    services.bind(factory);
+                } else {
+                    services.singleton(factory);
+                }
+            })
+            .with_events(|events, _| {
+                events.listen(warm);
+            })
+            .create();
 
-    let error = tokio::time::timeout(std::time::Duration::from_secs(5), resolve_error::<Pool>(&app))
-        .await
-        .expect("the cycle is found, rather than waited on forever")
-        .to_string();
+        let error = tokio::time::timeout(std::time::Duration::from_secs(5), resolve_error::<Pool>(&app))
+            .await
+            .expect("the cycle is found, rather than waited on forever")
+            .to_string();
 
-    assert!(
-        error.contains("`integration::container::Pool` depends on itself"),
-        "{error}"
-    );
+        assert!(
+            error.contains("`integration::container::Pool` depends on itself"),
+            "{error}"
+        );
+    }
 }
 
 #[tokio::test]
