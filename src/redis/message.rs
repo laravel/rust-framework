@@ -1,10 +1,6 @@
 use std::borrow::Cow;
-use std::pin::Pin;
-use std::task::{Context, Poll};
 
 use ::redis::Msg;
-use ::redis::aio::PubSubStream;
-use futures_util::Stream;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -66,32 +62,6 @@ impl From<Msg> for Message {
             pattern: message.from_pattern().then(|| message.get_pattern().ok()).flatten(),
             body: message.get_payload_bytes().to_vec(),
         }
-    }
-}
-
-/// The [messages](Message) of a subscription, as a [`Stream`]. It has a connection of its own, which dropping it
-/// closes.
-pub struct Subscription(PubSubStream);
-
-impl Subscription {
-    pub(super) const fn new(stream: PubSubStream) -> Self {
-        Self(stream)
-    }
-}
-
-impl Stream for Subscription {
-    type Item = Message;
-
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Message>> {
-        Pin::new(&mut self.0)
-            .poll_next(cx)
-            .map(|message| message.map(Message::from))
-    }
-}
-
-impl std::fmt::Debug for Subscription {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Subscription").finish_non_exhaustive()
     }
 }
 

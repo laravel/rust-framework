@@ -15,6 +15,7 @@
 
 mod connection;
 mod message;
+mod subscription;
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
@@ -25,7 +26,8 @@ use crate::foundation::ServiceProvider;
 use crate::{Error, Result};
 
 pub use self::connection::Connection;
-pub use self::message::{Message, Subscription};
+pub use self::message::Message;
+pub use self::subscription::Subscription;
 /// The `redis` crate, re-exported so applications use the framework's version: pipelines, scripts, values and
 /// errors.
 pub use ::redis as client;

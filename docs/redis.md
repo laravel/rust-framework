@@ -32,9 +32,9 @@ Laravel Omega re-exports the `redis` crate as `laravel::redis::client`, so you u
 <a name="configuration"></a>
 ## Configuration
 
-Your application's Redis settings live in `config.redis`. It defines two connections by default: `default`, which `redis::connection()` uses, and `cache`, on a separate database so that clearing the cache never erases application data. Both read the same environment variables:
+Your application's Redis settings live in `config.redis`. It defines two connections: `default`, which `redis::connection()` uses, and `cache`. By default, `cache` uses a separate database, so clearing the cache doesn't erase application data. Both read the same environment variables:
 
-| Connection | URL | Database |
+| Connection | URL | Database, when the URL doesn't name one |
 | --- | --- | --- |
 | `default` | `REDIS_URL`, or `redis://127.0.0.1:6379` | `REDIS_DB`, or 0 |
 | `cache` | `REDIS_URL`, or `redis://127.0.0.1:6379` | `REDIS_CACHE_DB`, or 1 |
@@ -45,7 +45,9 @@ REDIS_DB=0
 REDIS_CACHE_DB=1
 ```
 
-The URL holds everything else: `redis://` connects over TCP, `rediss://` over TLS, and `redis+unix:///run/redis.sock` over a Unix socket. Put credentials in the URL, as in `rediss://app:secret@redis.internal:6380`. A connection's `database` replaces the database in the URL's path.
+The URL holds everything else: `redis://` connects over TCP, `rediss://` over TLS, and `redis+unix:///run/redis.sock` over a Unix socket. Put credentials in the URL, as in `rediss://app:secret@redis.internal:6380`. Percent-encode the characters that mean something in a URL, such as `@`, `:`, `/`, and `#`, so the password `p@ss` becomes `p%40ss`.
+
+A database in the URL, such as the `2` in `redis://redis.internal:6379/2` or `redis+unix:///run/redis.sock?db=2`, applies to both connections, and Laravel Omega ignores `REDIS_DB` and `REDIS_CACHE_DB`. The cache then shares that database with your application's data. In a config file, a connection's `database` replaces the database in its URL.
 
 To add a connection, write a config file:
 
@@ -73,6 +75,8 @@ Each connection has two timeouts:
 | `response_timeout` | 5 seconds | How long a command may wait for its response. `None` waits indefinitely |
 
 Debug output redacts each connection's URL, which may contain a password.
+
+TLS connections use [rustls](https://github.com/rustls/rustls) with its `ring` crypto provider. The first Redis connection installs `ring` as the default provider for the whole process, unless your application installed one first. To use another provider, such as `aws-lc-rs`, install it in `main` before the application starts.
 
 <a name="clusters"></a>
 ### Clusters
@@ -121,9 +125,9 @@ let settings: Option<Settings> = redis.get(key).await?.map(|json| serde_json::fr
 let visits = redis::named("cache")?.incr("visits", 1).await?;
 ```
 
-Looking up a connection never opens it. Its first command does, and that's when connection errors surface. Every lookup of a name shares one connection, which sends the commands of every request over a single socket. So look connections up where you use them, rather than keeping one around.
+Looking up a connection never opens it. Its first command does, and that's when connection errors surface. Every lookup of a name returns a handle to the same connection, which sends the commands of every request over one socket. Lookups are cheap, so look connections up where you use them. Connections you [replace at runtime](#managing-connections-at-runtime) then take effect.
 
-Command methods take `&mut self`. A connection you just looked up satisfies that, and so does a `let mut` binding:
+Command methods take `&mut self`. A connection returned by a lookup satisfies that, and so does a `let mut` binding:
 
 ```rust
 let mut redis = redis::named("reports")?;
@@ -267,12 +271,14 @@ Pass a slice, such as `&["orders", "refunds"]`, to subscribe to several channels
 let mut messages = redis::connection()?.psubscribe("users.*").await?;
 ```
 
+If a subscription loses its connection, it reconnects and subscribes to the same channels again. It tries for up to 30 seconds, waiting longer after each failed attempt, up to 5 seconds. If it can't reconnect in that time, the stream ends, and so does your `while let` loop. Each attempt logs a warning. Redis doesn't keep messages for subscribers, so any message published while the subscription reconnects is lost. For messages that must arrive, use a list or a stream instead.
+
 <a name="lost-connections"></a>
 ## Lost connections
 
-When a connection is lost, such as when Redis restarts, the command that was running fails with an error whose `is_connection_dropped()` returns `true`. Laravel Omega reconnects in the background and selects the same database again, and the next command waits for it. If Redis is still unreachable after three more attempts, with up to a second between them, commands fail until it's back.
+A connection is lost when its socket closes, such as when Redis restarts. It's also lost when the server answers `READONLY`, which a primary does after a failover demotes it to a replica. The command that was running fails. The next command opens a new connection, which looks up the host again and selects the same database, so it reaches the new primary. If Redis is unreachable, opening the connection tries three more times, waiting up to a second between attempts, before the command fails.
 
-Commands that are safe to run twice run once more on the new connection instead of failing. Those are reads such as `GET`, `MGET`, `EXISTS`, `HGETALL`, `LRANGE`, `SMEMBERS`, `ZRANGE`, and `TTL`, and writes that store the same values again: `SET` without options, `MSET`, and `HMSET`. Laravel Omega never repeats any other write, pipeline, transaction, or script, because the first attempt may already have run.
+Commands that are safe to run twice run once more on the new connection instead of failing. Those are reads, such as `GET`, `MGET`, `EXISTS`, `HGETALL`, `LRANGE`, `SMEMBERS`, `ZRANGE`, and `TTL`. They're also the writes that store the same values again: `SET` without options, `MSET`, and `HMSET`. Laravel Omega never repeats any other write, pipeline, transaction, or script, because the first attempt may already have run.
 
 <a name="managing-connections-at-runtime"></a>
 ## Managing connections at runtime

@@ -591,7 +591,7 @@ The [cache](cache.md) keeps Laravel Classic's named stores, `CACHE_STORE`, `CACH
 <a name="differs-redis"></a>
 ### Redis
 
-[Redis](redis.md) keeps Laravel Classic's named connections, its `default` and `cache` connections, and the `REDIS_URL`, `REDIS_DB`, and `REDIS_CACHE_DB` variables. After a lost connection, safe commands such as `GET` run once more, as they do with PhpRedis. These differences follow from the Rust client and a long-running server:
+[Redis](redis.md) keeps Laravel Classic's named connections, its `default` and `cache` connections, and the `REDIS_URL`, `REDIS_DB`, and `REDIS_CACHE_DB` variables. After a lost connection, including a `READONLY` reply from a primary that a failover demoted, safe commands such as `GET` run once more, as they do with PhpRedis. These differences follow from the Rust client and a long-running server:
 
 | Laravel Classic | Laravel Omega |
 | --- | --- |
@@ -605,6 +605,7 @@ The [cache](cache.md) keeps Laravel Classic's named stores, `CACHE_STORE`, `CACH
 | `Redis::publish` sends the string you give it, so you `json_encode` other values yourself | `publish` sends strings, numbers and booleans as they are, and structs and collections as JSON, which `message.json()` reads |
 | `Redis::eval($script, $numberOfKeys, ...$arguments)` | `client::Script` takes keys with `key` and other values with `arg`, so you never count the keys |
 | `Redis::subscribe` takes a callback and blocks | `subscribe` returns a stream of `Message` values, on a connection of its own |
+| A subscription throws an exception when its connection drops | A subscription reconnects and subscribes again for up to 30 seconds. If it can't, its stream ends |
 | Each PHP process has its own connection, so blocking commands such as `BLPOP` run on it | Every request shares one connection per name, so blocking commands and `WATCH` run on a `dedicated()` connection |
 | The `max_retries` and `backoff_*` settings control reconnecting | Reconnecting tries three times, waiting up to a second between attempts, and isn't configurable |
 | Predis can shard keys across servers on the client | Only Redis Cluster spreads keys across servers |

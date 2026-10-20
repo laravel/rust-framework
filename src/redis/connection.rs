@@ -1,25 +1,28 @@
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use ::redis::aio::{ConnectionLike, ConnectionManager, ConnectionManagerConfig, MultiplexedConnection};
 use ::redis::cluster::ClusterClient;
 use ::redis::cluster_async::ClusterConnection;
 use ::redis::{
-    Arg, AsyncConnectionConfig, Client, Cmd, FromRedisValue, Pipeline, RedisFuture, RedisResult, ToRedisArgs, Value,
+    Arg, AsyncConnectionConfig, Client, Cmd, FromRedisValue, Pipeline, RedisFuture, RedisResult, ServerErrorKind,
+    ToRedisArgs, Value,
 };
 use futures_util::FutureExt;
 use futures_util::future::{BoxFuture, Shared};
 use serde::Serialize;
 
-use super::message::{self, Subscription};
+use super::message;
+use super::subscription::{Subscription, Topics};
 use crate::config::redis::{ConnectionConfig, Source};
 use crate::{Error, Result};
 
 /// A named Redis connection: one server, or a cluster.
 ///
-/// Clones share one multiplexed connection, which opens on the first command and reconnects after it's lost.
-/// The command that was running when the connection was lost fails. Commands that are safe to repeat, such as
-/// `GET` and `HGETALL`, run once more on the new connection instead.
+/// Clones share one multiplexed connection, which opens on the first command. A connection is lost when its socket
+/// closes, or when the server answers `READONLY`, as a primary does after a failover demotes it. The command that
+/// was running fails, and the next command opens a new connection. Commands that are safe to repeat, such as `GET`
+/// and `HGETALL`, run once more on the new connection instead of failing.
 ///
 /// Every command of the [`client`](crate::redis::client) crate runs on a connection: the typed
 /// [`Commands`](crate::redis::Commands), [pipelines](crate::redis::client::Pipeline) and
@@ -182,7 +185,8 @@ impl Connection {
     }
 
     /// Subscribe to channels, on a connection of its own, and receive their [messages](crate::redis::Message) as
-    /// a stream. Dropping the stream unsubscribes.
+    /// a stream. Dropping the stream unsubscribes. After a lost connection, the subscription reconnects for up to
+    /// 30 seconds, as [`Subscription`] describes.
     ///
     /// ```no_run
     /// # #[derive(serde::Deserialize)] struct OrderShipped { id: u64 }
@@ -200,10 +204,12 @@ impl Connection {
     /// # Errors
     /// Fails when the connection can't be opened, or is a cluster.
     pub async fn subscribe(&self, channels: impl ToRedisArgs) -> Result<Subscription> {
-        let mut pubsub = self.server("subscriptions")?.pubsub().await?;
-        pubsub.subscribe(channels).await?;
+        let topics = Topics {
+            channels: channels.to_redis_args(),
+            patterns: Vec::new(),
+        };
 
-        Ok(Subscription::new(pubsub.into_on_message()))
+        self.listen("subscriptions", topics).await
     }
 
     /// Subscribe to the channels that match patterns, such as `users.*`, as [`subscribe`](Self::subscribe) does.
@@ -212,10 +218,18 @@ impl Connection {
     /// # Errors
     /// Fails when the connection can't be opened, or is a cluster.
     pub async fn psubscribe(&self, patterns: impl ToRedisArgs) -> Result<Subscription> {
-        let mut pubsub = self.server("subscriptions")?.pubsub().await?;
-        pubsub.psubscribe(patterns).await?;
+        let topics = Topics {
+            channels: Vec::new(),
+            patterns: patterns.to_redis_args(),
+        };
 
-        Ok(Subscription::new(pubsub.into_on_message()))
+        self.listen("subscriptions", topics).await
+    }
+
+    async fn listen(&self, feature: &str, topics: Topics) -> Result<Subscription> {
+        let server = self.server(feature)?;
+
+        Subscription::open(server.client.clone(), server.connect_timeout, topics).await
     }
 
     fn server(&self, feature: &str) -> Result<&Server> {
@@ -236,8 +250,8 @@ impl ConnectionLike for Connection {
     fn req_packed_command<'a>(&'a mut self, cmd: &'a Cmd) -> RedisFuture<'a, Value> {
         Box::pin(async move {
             match self.0.target.send(cmd).await {
-                Err(error) if error.is_connection_dropped() && is_safe_to_repeat(cmd) => self.0.target.send(cmd).await,
-                result => result,
+                reply if is_lost_connection(&reply) && is_safe_to_repeat(cmd) => self.0.target.send(cmd).await,
+                reply => reply,
             }
         })
     }
@@ -250,7 +264,19 @@ impl ConnectionLike for Connection {
     ) -> RedisFuture<'a, Vec<Value>> {
         Box::pin(async move {
             match &self.0.target {
-                Target::Server(server) => server.shared().req_packed_commands(pipeline, offset, count).await,
+                Target::Server(server) => {
+                    let shared = server.shared();
+                    let replies = (*shared).clone().req_packed_commands(pipeline, offset, count).await;
+                    let lost = match &replies {
+                        Ok(replies) => replies.iter().any(is_read_only),
+                        Err(error) => error.is_connection_dropped(),
+                    };
+                    if lost {
+                        server.forget(&shared);
+                    }
+
+                    replies
+                }
                 Target::Cluster(cluster) => {
                     cluster
                         .connection()
@@ -281,7 +307,15 @@ impl std::fmt::Debug for Connection {
 impl Target {
     async fn send(&self, cmd: &Cmd) -> RedisResult<Value> {
         match self {
-            Self::Server(server) => server.shared().req_packed_command(cmd).await,
+            Self::Server(server) => {
+                let shared = server.shared();
+                let reply = (*shared).clone().req_packed_command(cmd).await;
+                if is_lost_connection(&reply) {
+                    server.forget(&shared);
+                }
+
+                reply
+            }
             Self::Cluster(cluster) => cluster.connection().await?.req_packed_command(cmd).await,
         }
     }
@@ -291,7 +325,7 @@ struct Server {
     client: Client,
     connect_timeout: Duration,
     response_timeout: Option<Duration>,
-    shared: OnceLock<ConnectionManager>,
+    shared: Mutex<Option<Arc<ConnectionManager>>>,
 }
 
 impl Server {
@@ -306,34 +340,38 @@ impl Server {
             client: Client::open(info)?,
             connect_timeout: config.connect_timeout,
             response_timeout: config.response_timeout,
-            shared: OnceLock::new(),
+            shared: Mutex::new(None),
         })
     }
 
-    fn shared(&self) -> ConnectionManager {
+    fn shared(&self) -> Arc<ConnectionManager> {
         // Created on first use rather than at lookup, since it needs a Tokio runtime...
-        self.shared
-            .get_or_init(|| {
-                // Three retries, at most a second apart, so commands fail within seconds while Redis is down...
-                let config = ConnectionManagerConfig::new()
-                    .set_connection_timeout(Some(self.connect_timeout))
-                    .set_response_timeout(self.response_timeout)
-                    .set_number_of_retries(3)
-                    .set_max_delay(Duration::from_secs(1));
+        let mut shared = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+        let shared = shared.get_or_insert_with(|| {
+            // Three retries, at most a second apart, so commands fail within seconds while Redis is down...
+            let config = ConnectionManagerConfig::new()
+                .set_connection_timeout(Some(self.connect_timeout))
+                .set_response_timeout(self.response_timeout)
+                .set_number_of_retries(3)
+                .set_max_delay(Duration::from_secs(1));
 
-                ConnectionManager::new_lazy_with_config(self.client.clone(), config)
-                    .expect("the configuration subscribes to nothing, so it has no push sender to require")
-            })
-            .clone()
+            let manager = ConnectionManager::new_lazy_with_config(self.client.clone(), config)
+                .expect("the configuration subscribes to nothing, so it has no push sender to require");
+
+            Arc::new(manager)
+        });
+
+        Arc::clone(shared)
     }
 
-    async fn pubsub(&self) -> Result<::redis::aio::PubSub> {
-        let connecting = tokio::time::timeout(self.connect_timeout, self.client.get_async_pubsub());
-
-        connecting
-            .await
-            .map_err(|_| Error::msg(500, "Opening a Redis subscription timed out"))?
-            .map_err(Into::into)
+    /// After a lost connection, give the next command a fresh connection, which looks the host up again...
+    /// A demoted primary keeps its socket open but answers writes with `READONLY`, so reconnecting in place
+    /// would stay on it. Only the connection that failed is forgotten, not one another command already replaced...
+    fn forget(&self, used: &Arc<ConnectionManager>) {
+        let mut shared = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+        if shared.as_ref().is_some_and(|current| Arc::ptr_eq(current, used)) {
+            *shared = None;
+        }
     }
 }
 
@@ -383,6 +421,19 @@ fn install_crypto_provider() {
         // Another thread may install one first, which is just as good...
         let _ = rustls::crypto::ring::default_provider().install_default();
     }
+}
+
+/// Whether a reply means the connection is lost: the socket dropped, or the server became a read-only replica,
+/// as a primary does when a failover demotes it. Server errors arrive as replies, not as `Err`.
+fn is_lost_connection(reply: &RedisResult<Value>) -> bool {
+    match reply {
+        Ok(value) => is_read_only(value),
+        Err(error) => error.is_connection_dropped(),
+    }
+}
+
+fn is_read_only(value: &Value) -> bool {
+    matches!(value, Value::ServerError(error) if error.kind() == Some(ServerErrorKind::ReadOnly))
 }
 
 /// Whether a command can run again after a lost connection, whether or not it ran the first time:

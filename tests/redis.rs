@@ -1,6 +1,7 @@
 #![cfg(feature = "redis")]
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use laravel::Application;
@@ -10,6 +11,7 @@ use laravel::redis::client::{self, aio::ConnectionLike};
 use laravel::redis::{self, Commands, Message, RedisManager, Subscription};
 use laravel::stream::StreamExt;
 use laravel::testing::MakesHttpRequests;
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 
 /// The server for tests marked `#[ignore]`, such as `redis://127.0.0.1:6379`. They use databases 14 and 15.
 fn server() -> String {
@@ -90,6 +92,78 @@ async fn tls_connections_reach_the_handshake() {
     let error = manager.connection().unwrap().ping().await.unwrap_err();
 
     assert!(error.is_io_error(), "{error:?}");
+}
+
+/// A primary that a failover demoted: its first connection answers writes with `READONLY`, and later
+/// connections, to the new primary, accept them. Returns its URL and how many connections it accepted...
+async fn demoted_primary() -> (String, Arc<AtomicUsize>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("redis://{}", listener.local_addr().unwrap());
+    let connections = Arc::new(AtomicUsize::new(0));
+    let accepted = Arc::clone(&connections);
+    tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            let replica = accepted.fetch_add(1, Ordering::SeqCst) == 0;
+            tokio::spawn(answer(socket, replica));
+        }
+    });
+
+    (url, connections)
+}
+
+async fn answer(socket: tokio::net::TcpStream, replica: bool) {
+    let (reader, mut writer) = socket.into_split();
+    let mut reader = tokio::io::BufReader::new(reader);
+    while let Some(command) = read_command(&mut reader).await {
+        let reply: &[u8] = match command.as_str() {
+            "SET" | "INCRBY" if replica => b"-READONLY You can't write against a read only replica.\r\n",
+            "INCRBY" => b":1\r\n",
+            _ => b"+OK\r\n",
+        };
+        if writer.write_all(reply).await.is_err() {
+            return;
+        }
+    }
+}
+
+/// Read one command, an array of bulk strings, and return its name...
+async fn read_command(reader: &mut (impl AsyncBufRead + Unpin)) -> Option<String> {
+    let mut line = String::new();
+    reader.read_line(&mut line).await.ok().filter(|&read| read > 0)?;
+    let count: usize = line.trim_end().strip_prefix('*')?.parse().ok()?;
+
+    let mut name = None;
+    for _ in 0..count {
+        line.clear();
+        reader.read_line(&mut line).await.ok()?;
+        let length: usize = line.trim_end().strip_prefix('$')?.parse().ok()?;
+        let mut argument = vec![0; length + 2];
+        reader.read_exact(&mut argument).await.ok()?;
+        name.get_or_insert_with(|| String::from_utf8_lossy(&argument[..length]).to_uppercase());
+    }
+
+    name
+}
+
+#[tokio::test]
+async fn a_demoted_primary_reconnects_and_repeats_safe_commands() {
+    let (url, connections) = demoted_primary().await;
+    let mut connection = manager([("default", ConnectionConfig::new(url))]).connection().unwrap();
+
+    connection.set("name", "Taylor").await.unwrap();
+
+    assert_eq!(connections.load(Ordering::SeqCst), 2);
+
+    let (url, connections) = demoted_primary().await;
+    let mut connection = manager([("default", ConnectionConfig::new(url))]).connection().unwrap();
+
+    let error = connection.incr("visits", 1).await.unwrap_err();
+    assert_eq!(
+        error.kind(),
+        client::ErrorKind::Server(client::ServerErrorKind::ReadOnly)
+    );
+    assert_eq!(connection.incr("visits", 1).await.unwrap(), 1);
+    assert_eq!(connections.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]
@@ -255,6 +329,146 @@ async fn subscriptions_receive_published_messages() {
     assert_eq!(text.body(), b"shipped");
     assert_eq!(matched.channel(), channel);
     assert_eq!(matched.pattern(), Some(format!("{channel}*").as_str()));
+}
+
+/// A proxy in front of the test server, so a test can drop its own connections without touching other tests'...
+struct Proxy {
+    url: String,
+    connections: Arc<Mutex<Vec<tokio::task::AbortHandle>>>,
+    refusing: Arc<AtomicBool>,
+    accepting: tokio::task::JoinHandle<()>,
+}
+
+impl Proxy {
+    async fn start() -> Self {
+        let upstream = server().trim_start_matches("redis://").trim_end_matches('/').to_owned();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("redis://{}", listener.local_addr().unwrap());
+        let connections = Arc::<Mutex<Vec<tokio::task::AbortHandle>>>::default();
+        let refusing = Arc::new(AtomicBool::new(false));
+        let (open, refused) = (Arc::clone(&connections), Arc::clone(&refusing));
+        let accepting = tokio::spawn(async move {
+            while let Ok((mut client, _)) = listener.accept().await {
+                if refused.load(Ordering::SeqCst) {
+                    continue;
+                }
+                let upstream = upstream.clone();
+                let forwarding = tokio::spawn(async move {
+                    let mut redis = tokio::net::TcpStream::connect(upstream).await.unwrap();
+                    let _ = tokio::io::copy_bidirectional(&mut client, &mut redis).await;
+                });
+                open.lock().unwrap().push(forwarding.abort_handle());
+            }
+        });
+
+        Self {
+            url,
+            connections,
+            refusing,
+            accepting,
+        }
+    }
+
+    /// Close every connection open now, and with `refuse`, every later one too...
+    fn drop_connections(&self, refuse: bool) {
+        self.refusing.store(refuse, Ordering::SeqCst);
+        for connection in self.connections.lock().unwrap().drain(..) {
+            connection.abort();
+        }
+    }
+}
+
+impl Drop for Proxy {
+    fn drop(&mut self) {
+        self.accepting.abort();
+        self.drop_connections(true);
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires OMEGA_TEST_REDIS_URL pointing to a disposable Redis server"]
+async fn subscriptions_resubscribe_after_a_lost_connection() {
+    let proxy = Proxy::start().await;
+    let manager = manager([("default", ConnectionConfig::new(proxy.url.clone()))]);
+    let (channel, pattern) = (key("orders"), key("users"));
+    let messages = manager.connection().unwrap().subscribe(channel.as_str()).await.unwrap();
+    let matching = manager
+        .connection()
+        .unwrap()
+        .psubscribe(format!("{pattern}*"))
+        .await
+        .unwrap();
+    // Read the way a listener does, so each subscription reconnects while it waits for its next message...
+    let read_until = |mut messages: Subscription, last: &'static str| {
+        tokio::spawn(async move {
+            loop {
+                let message = messages.next().await.expect("the subscription is open");
+                if message.text() == last {
+                    return message;
+                }
+            }
+        })
+    };
+    let (orders, users) = (read_until(messages, "shipped"), read_until(matching, "joined"));
+
+    proxy.drop_connections(false);
+
+    // Publish until both subscriptions are back, since a message sent while they reconnect is lost...
+    let mut publisher = manager.connection().unwrap();
+    let started = Instant::now();
+    while publisher.publish(&channel, "probe").await.unwrap_or(0) == 0
+        || publisher.publish(&format!("{pattern}.42"), "probe").await.unwrap_or(0) == 0
+    {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the subscriptions didn't come back"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    publisher.publish(&channel, "shipped").await.unwrap();
+    publisher.publish(&format!("{pattern}.42"), "joined").await.unwrap();
+
+    let within = |task| tokio::time::timeout(Duration::from_secs(5), task);
+    let order = within(orders).await.unwrap().unwrap();
+    let user = within(users).await.unwrap().unwrap();
+    assert_eq!(order.channel(), channel);
+    assert_eq!(user.channel(), format!("{pattern}.42"));
+    assert_eq!(user.pattern(), Some(format!("{pattern}*").as_str()));
+}
+
+#[tokio::test]
+#[ignore = "requires OMEGA_TEST_REDIS_URL pointing to a disposable Redis server"]
+async fn subscriptions_end_when_they_cant_reconnect_within_30_seconds() {
+    let proxy = Proxy::start().await;
+    let manager = manager([("default", ConnectionConfig::new(proxy.url.clone()))]);
+    let mut messages = manager
+        .connection()
+        .unwrap()
+        .subscribe(key("orders").as_str())
+        .await
+        .unwrap();
+
+    // Skip through the retries' sleeps, so the test takes milliseconds rather than 30 seconds. A paused clock
+    // jumps to its next timer whenever the runtime waits, so the time limit is a thread's sleep...
+    tokio::time::pause();
+    proxy.drop_connections(true);
+    let started = tokio::time::Instant::now();
+    let (expired, limit) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(10));
+        let _ = expired.send(());
+    });
+    let ended = tokio::select! {
+        message = messages.next() => message,
+        _ = limit => panic!("the subscription didn't end within 10 real seconds"),
+    };
+
+    assert!(ended.is_none(), "the subscription received a message");
+    assert!(
+        started.elapsed() >= Duration::from_secs(30),
+        "it ended after {:?}",
+        started.elapsed()
+    );
 }
 
 #[tokio::test]

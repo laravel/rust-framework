@@ -40,29 +40,38 @@ const LOCAL_URL: &str = "redis://127.0.0.1:6379";
 
 impl Default for Redis {
     fn default() -> Self {
-        Self::on_server(LOCAL_URL.into(), 0, 1)
+        Self::on_server(LOCAL_URL, Some(0), Some(1))
     }
 }
 
 impl Redis {
     /// Read the section from the environment, over its defaults.
+    ///
+    /// A database in `REDIS_URL`, such as the `2` in `redis://redis.internal:6379/2`, applies to both connections,
+    /// instead of `REDIS_DB` and `REDIS_CACHE_DB`.
     pub fn from_env(env: &Env) -> Self {
-        let url = env.get("REDIS_URL").unwrap_or_else(|| LOCAL_URL.into());
+        let url: String = env.get("REDIS_URL").unwrap_or_else(|| LOCAL_URL.into());
+        if selects_database(&url) {
+            return Self::on_server(&url, None, None);
+        }
 
-        Self::on_server(
-            url,
-            env.get("REDIS_DB").unwrap_or(0),
-            env.get("REDIS_CACHE_DB").unwrap_or(1),
-        )
+        let database = env.get("REDIS_DB").unwrap_or(0);
+        let cache_database = env.get("REDIS_CACHE_DB").unwrap_or(1);
+
+        Self::on_server(&url, Some(database), Some(cache_database))
     }
 
-    fn on_server(url: String, database: u32, cache_database: u32) -> Self {
+    fn on_server(url: &str, database: Option<u32>, cache_database: Option<u32>) -> Self {
+        let connection = |database: Option<u32>| ConnectionConfig {
+            database,
+            ..ConnectionConfig::new(url)
+        };
         let mut redis = Self {
             default: "default".into(),
             connections: BTreeMap::new(),
         };
-        redis.add_connection("default", ConnectionConfig::new(url.clone()).database(database));
-        redis.add_connection("cache", ConnectionConfig::new(url).database(cache_database));
+        redis.add_connection("default", connection(database));
+        redis.add_connection("cache", connection(cache_database));
 
         redis
     }
@@ -79,6 +88,19 @@ impl Redis {
         self.connections.insert(name.into(), connection);
 
         self
+    }
+}
+
+/// Whether a URL names its database: in the path, such as `redis://host/2`, or for a Unix socket, in `?db=2`...
+fn selects_database(url: &str) -> bool {
+    let Ok(url) = url::Url::parse(url) else {
+        return false;
+    };
+
+    if url.scheme().ends_with("unix") {
+        url.query_pairs().any(|(name, _)| name == "db")
+    } else {
+        !url.path().trim_matches('/').is_empty()
     }
 }
 
@@ -222,6 +244,25 @@ mod tests {
         assert_eq!(url(&redis.connections["cache"]), "redis://redis.internal:6380");
         assert_eq!(redis.connections["cache"].database, Some(4));
         assert!(env.validate().is_ok());
+    }
+
+    #[test]
+    fn a_database_in_the_url_applies_to_both_connections() {
+        let env = Env::from_iter([
+            ("REDIS_URL", "rediss://app:secret@redis.internal:6379/3"),
+            ("REDIS_DB", "4"),
+            ("REDIS_CACHE_DB", "5"),
+        ]);
+        let redis = Redis::from_env(&env);
+
+        assert_eq!(redis.connections["default"].database, None);
+        assert_eq!(redis.connections["cache"].database, None);
+
+        let socket = Redis::from_env(&Env::from_iter([("REDIS_URL", "redis+unix:///run/redis.sock?db=2")]));
+        assert_eq!(socket.connections["cache"].database, None);
+
+        let without = Redis::from_env(&Env::from_iter([("REDIS_URL", "redis://redis.internal:6379/")]));
+        assert_eq!(without.connections["cache"].database, Some(1));
     }
 
     #[test]
