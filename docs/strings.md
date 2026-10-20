@@ -69,7 +69,7 @@ A slug keeps letters and digits, including accented letters, in lowercase, so `"
 | `"blog_posts".singular()` | `blog_post` |
 | `"people".singular()` | `person` |
 
-`plural` and `singular` follow English rules, with common irregular words such as `person` and `child`, and uncountable words such as `sheep` and `data`. In a name, they change the last word, after the last `-`, `_`, or capital, and keep its case, so `"CHILD".plural()` is `CHILDREN`. They expect a word in the other form: `"photos".plural()` is `photoses`.
+`plural` and `singular` use the [`pluralizer`](https://docs.rs/pluralizer) crate's English rules, which cover irregular words such as `person` and `wolf`, and uncountable words such as `sheep` and `data`. In a name, they change the last word, after the last `-`, `_`, or capital, and keep its case, so `"CHILD".plural()` is `CHILDREN`. A word already in the form you ask for stays as it is, so `"photos".plural()` is `photos`. A word that ends in a letter outside ASCII, such as `café`, also stays as it is.
 
 <a name="substrings"></a>
 ### Substrings

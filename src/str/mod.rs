@@ -90,7 +90,7 @@ pub trait Str: sealed::Sealed {
 
     /// The plural of an English word, or of the last word in a name, keeping
     /// its case: `post` is `posts`, `child` is `children`, and `BlogPost` is
-    /// `BlogPosts`. Common irregular and uncountable words are covered.
+    /// `BlogPosts`. A word that's already plural stays as it is.
     fn plural(&self) -> String;
 
     /// The singular of an English word, or of the last word in a name, as

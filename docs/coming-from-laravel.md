@@ -816,7 +816,7 @@ The [scheduler](scheduling.md) keeps the one-minute `schedule:run` cron entry, r
 | `Str::slug` transliterates letters to ASCII, so `Café` is `cafe` | [`slug`](strings.md) keeps letters as they are, so `"Café".slug()` is `café` |
 | `Str::limit` measures display width, so wide characters count double | [`limit`](strings.md#shortening-and-wrapping) counts characters |
 | `Str::wordCount` counts only runs of letters | `word_count` counts words separated by whitespace, so `"Laravel 12"` has 2 |
-| `Str::plural('cars')` leaves an already-plural word alone, and takes a count | `plural` expects a singular word. Choose the form yourself, as in `if count == 1` |
+| `Str::plural('car', $count)` takes a count | `plural` doesn't. Choose the form yourself, as in `if count == 1` |
 | `Str::is`, `Str::mask`, and `Str::padLeft` accept lists of patterns, negative positions, and multi-character padding | `resembles` takes one pattern, `mask` takes a range of positions, and padding is one character |
 | `Str::ucfirst`, `lcfirst`, `ucsplit`, `padLeft`, `padRight`, `is`, and `numbers` | `upper_first`, `lower_first`, `split_upper`, `pad_start`, `pad_end`, `resembles`, and `digits`, following Rust's naming. `$request->is('admin/*')` is `request.resembles("admin/*")` |
 | Methods such as `Str::take(-5)` count from the end with negative numbers | Counts are never negative. Take the end with `value.chars().rev()` or a range |
