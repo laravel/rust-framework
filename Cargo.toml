@@ -60,7 +60,7 @@ chrono = { version = "0.4", optional = true, default-features = false, features 
 cookie = { version = "0.18", features = ["percent-encode"] }
 clap = { version = "4.5", features = ["derive"] }
 cliclack = "0.5"
-comfy-table = { version = "7.2", default-features = false }
+comfy-table = { version = "7.2", default-features = false, features = ["tty"] }
 console = "0.16"
 cronexpr = "1.7"
 deunicode = "1"

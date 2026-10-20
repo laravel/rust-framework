@@ -123,6 +123,8 @@ async fn global_flags_select_thresholds_without_command_fields() {
             assert!(result.output().starts_with("result\nmarkup result\n\n"), "{command}");
             assert!(!result.output().contains("info"), "{command}");
             assert!(result.output().contains("Cell"));
+            assert!(result.output().contains('┌'));
+            assert!(result.output().contains('│'));
             let stderr = result.error_output();
             assert!(stderr.starts_with("info\ncontinued\nwarning\nvisible error\nsuccess\nstep\nNote\nDetails\n"));
             assert!(!stderr.contains('\x1b'), "{command}");

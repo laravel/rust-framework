@@ -523,12 +523,25 @@ async fn routes_are_listed_and_filtered_through_the_command_client() {
     assert_eq!(routes.len(), 1);
     assert_eq!(routes[0]["uri"], "/api/users");
     assert_eq!(routes[0]["methods"], serde_json::json!(["GET", "HEAD"]));
-    app.command("route:list -v --path=posts")
-        .await
-        .assert_successful()
+    let plain = app.command("route:list").await;
+    plain.assert_successful();
+    assert!(plain.output().contains("Method"));
+    assert!(!plain.output().contains("Domain"));
+    assert!(!plain.output().contains('┌'));
+    assert!(!plain.output().contains('│'));
+    assert!(!plain.output().contains("⇂"));
+    assert!(!plain.output().contains('\x1b'));
+    assert!(plain.error_output().is_empty());
+    let verbose = app.command("route:list -v --path=posts").await;
+    verbose.assert_successful();
+    verbose
         .assert_output_contains("POST")
         .assert_output_contains("/api/posts")
-        .assert_output_contains("⇂");
+        .assert_output_contains("⇂ LimitBody");
+    assert!(!verbose.output().contains("laravel::http::middleware"));
+    app.command("route:list -vv --path=posts")
+        .await
+        .assert_output_contains("laravel::http::middleware");
     for command in [
         "-vv route:list --path=posts",
         "route:list --verbose --path=posts",
@@ -548,6 +561,61 @@ async fn routes_are_listed_and_filtered_through_the_command_client() {
     assert!(quiet.output().is_empty());
     assert!(quiet.error_output().is_empty());
     assert_eq!(app.command("route:list --json --path=missing").await.output(), "[]\n");
+}
+
+mod listing_handlers {
+    pub mod alpha {
+        pub mod users {
+            pub async fn show() -> &'static str {
+                "alpha"
+            }
+        }
+    }
+    pub mod beta {
+        pub mod users {
+            pub async fn show() -> &'static str {
+                "beta"
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn route_listings_keep_domains_and_distinguish_shortened_handlers() {
+    let app = configure()
+        .with_routing(|routing, _| {
+            routing.api(|route| {
+                route.domain("admin.example.com").group(|route| {
+                    route.get("/alpha", listing_handlers::alpha::users::show);
+                });
+                route.get("/beta", listing_handlers::beta::users::show);
+                route.get("/closure", || async { "closure" });
+            });
+        })
+        .create();
+    let listing = app.command("route:list").await;
+    listing.assert_successful();
+    listing
+        .assert_output_contains("Domain")
+        .assert_output_contains("admin.example.com")
+        .assert_output_contains("integration::alpha::users::show")
+        .assert_output_contains("integration::beta::users::show")
+        .assert_output_contains("Closure");
+    assert!(!listing.output().contains("listing_handlers"));
+    let full = app.command("route:list -vv").await;
+    full.assert_successful()
+        .assert_output_contains("integration::console::listing_handlers::alpha::users::show");
+    let filtered = app.command("route:list --path=beta").await;
+    filtered.assert_successful();
+    assert!(!filtered.output().contains("Domain"));
+    let json = app.command("route:list --json").await;
+    json.assert_successful()
+        .assert_output_contains("integration::console::listing_handlers::alpha::users::show");
+    assert!(!json.output().contains("Closure"));
+    let quiet = app.command("route:list -q").await;
+    quiet.assert_successful();
+    assert!(quiet.output().is_empty());
+    assert!(quiet.error_output().is_empty());
 }
 
 #[tokio::test]

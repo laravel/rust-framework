@@ -1,6 +1,9 @@
 use std::io::{self, IsTerminal, Write};
 
-use comfy_table::{ContentArrangement, Table, presets::UTF8_FULL_CONDENSED};
+use comfy_table::{
+    Attribute, Cell, ContentArrangement, Table,
+    presets::{NOTHING, UTF8_FULL_CONDENSED},
+};
 
 use super::Verbosity;
 use super::prompt::{Choice, ChoicePrompt, Interaction, MultiselectPrompt, Prompt};
@@ -581,6 +584,33 @@ impl Console {
         }
 
         self.line(table.to_string());
+    }
+
+    pub(crate) fn listing(&mut self, headers: Vec<&str>, rows: impl IntoIterator<Item = Vec<Cell>>) {
+        let mut table = Table::new();
+        table.load_preset(NOTHING).force_no_tty().set_header(
+            headers
+                .into_iter()
+                .map(|header| Cell::new(header).add_attribute(Attribute::Dim)),
+        );
+
+        if !self.is_captured() && io::stdout().is_terminal() {
+            table
+                .set_content_arrangement(ContentArrangement::Dynamic)
+                .set_width(console::Term::stdout().size().1);
+            if color_allowed() {
+                table.enforce_styling();
+            }
+        }
+
+        for row in rows {
+            table.add_row(row);
+        }
+        for column in table.column_iter_mut() {
+            column.set_padding((0, 2));
+        }
+
+        self.line(table.trim_fmt());
     }
 
     /// Ask for editable text. Await the prompt, optionally providing a default.

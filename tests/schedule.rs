@@ -116,6 +116,9 @@ async fn overlap_locks_cover_completion_hooks_across_minutes_and_release_after_p
     listing.assert_successful();
     let listing: serde_json::Value = serde_json::from_str(listing.output()).unwrap();
     assert_eq!(listing[0]["has_mutex"], true);
+    let text = contender.command("schedule:list").await;
+    text.assert_successful().assert_output_contains("sync [locked]");
+    assert!(!text.output().contains("Mutex"));
     contender.command("schedule:run").await.assert_successful();
     assert_eq!(records(&contender).await, ["skip"]);
     release.notify_one();
@@ -129,6 +132,9 @@ async fn overlap_locks_cover_completion_hooks_across_minutes_and_release_after_p
     let listing = contender.command("schedule:list --json").await;
     let listing: serde_json::Value = serde_json::from_str(listing.output()).unwrap();
     assert_eq!(listing[0]["has_mutex"], false);
+    let text = contender.command("schedule:list").await;
+    text.assert_successful();
+    assert!(!text.output().contains("[locked]"));
 }
 
 #[tokio::test]
@@ -1211,18 +1217,62 @@ async fn listings_quote_command_arguments_and_keep_unnamed_descriptions_null() {
     assert_eq!(rows[2]["description"], "shell");
     assert!(rows[3]["command"].as_str().unwrap().ends_with("::named_callback"));
     assert_eq!(rows[3]["description"], serde_json::Value::Null);
-    app.command("schedule:list")
+    let compact = app.command("schedule:list").await;
+    compact.assert_successful();
+    assert!(compact.output().contains("Schedule"));
+    assert!(compact.output().contains("Next run (UTC)"));
+    assert!(!compact.output().contains("Command"));
+    assert!(!compact.output().contains("Repeat"));
+    assert!(!compact.output().contains("Mutex"));
+    assert!(!compact.output().contains('┌'));
+    assert!(!compact.output().contains('\x1b'));
+    assert!(compact.error_output().is_empty());
+    app.command("schedule:list -v")
         .await
         .assert_successful()
         .assert_output_contains("app greet 'O'\\''Neil'")
         .assert_output_contains("printf '%s' 'two words'")
-        .assert_output_contains("2026-10-05 08:01:00 +00:00");
+        .assert_output_contains("2026-10-05 08:01:00");
+    let quiet = app.command("schedule:list -q").await;
+    quiet.assert_successful();
+    assert!(quiet.output().is_empty());
+    assert!(quiet.error_output().is_empty());
     let impossible = configure()
         .with_schedule(|schedule, _| {
             schedule.call(|| async {}).name("impossible").cron("0 0 31 2 *");
         })
         .create();
     impossible.command("schedule:list --json").await.assert_exit_code(1);
+}
+
+#[tokio::test]
+async fn listings_show_repeat_intervals_only_when_present() {
+    let app = configure()
+        .with_schedule(|schedule, _| {
+            schedule.call(|| async {}).name("minute");
+            schedule.call(|| async {}).name("heartbeat").every_ten_seconds();
+        })
+        .create();
+    at(&app, "2026-10-05T08:00:03Z");
+    let listing = app.command("schedule:list").await;
+    listing
+        .assert_successful()
+        .assert_output_contains("Repeat")
+        .assert_output_contains("10s");
+    let minute = listing
+        .output()
+        .lines()
+        .find(|line| line.starts_with("minute"))
+        .unwrap();
+    assert!(!minute.contains("10s"));
+    assert!(minute.contains("2026-10-05 08:01:00"));
+    let heartbeat = listing
+        .output()
+        .lines()
+        .find(|line| line.starts_with("heartbeat"))
+        .unwrap();
+    assert!(heartbeat.contains("10s"));
+    assert!(heartbeat.contains("2026-10-05 08:00:10"));
 }
 
 #[tokio::test(start_paused = true)]

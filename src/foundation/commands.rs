@@ -2,9 +2,11 @@
 
 use std::path::Path;
 
+use comfy_table::{Attribute, Cell, Color};
+
 use super::{Application, ServiceProvider};
 use crate::config::dotenv;
-use crate::console::{Console, clap};
+use crate::console::{Console, Verbosity, clap};
 use crate::container::Registrar;
 use crate::crypt::Encrypter;
 use crate::routing::RouteInfo;
@@ -243,26 +245,83 @@ fn route_list(application: &Application, options: &RouteList, console: &mut Cons
         return Ok(());
     }
 
-    let verbose = console.is_verbose();
-    let rows = routes.iter().map(|route| {
-        let mut handler = route.handler.clone();
-        if verbose {
-            for middleware in &route.middleware {
-                handler.push_str("\n⇂ ");
-                handler.push_str(middleware);
+    let domains = routes.iter().any(|route| route.domain.is_some());
+    let full_paths = console.verbosity() >= Verbosity::VeryVerbose;
+    let handlers: Vec<_> = routes.iter().map(|route| route.handler.as_str()).collect();
+    let mut headers = vec!["Method"];
+    if domains {
+        headers.push("Domain");
+    }
+    headers.extend(["URI", "Handler"]);
+
+    let rows = routes
+        .iter()
+        .map(|route| {
+            let mut handler = if full_paths {
+                route.handler.clone()
+            } else {
+                handler_label(&route.handler, &handlers)
+            };
+            if console.is_verbose() {
+                for middleware in &route.middleware {
+                    handler.push_str("\n⇂ ");
+                    handler.push_str(if full_paths {
+                        middleware
+                    } else {
+                        middleware
+                            .split('<')
+                            .next()
+                            .unwrap_or(middleware)
+                            .rsplit("::")
+                            .next()
+                            .unwrap_or(middleware)
+                    });
+                }
             }
-        }
-        [
-            route.methods.join("|"),
-            route.domain.clone().unwrap_or_default(),
-            route.uri.clone(),
-            handler,
-        ]
-    });
-    console.table(["Method", "Domain", "URI", "Handler"], rows);
+            let mut row = vec![Cell::new(route.methods.join("|")).fg(Color::Cyan)];
+            if domains {
+                row.push(Cell::new(route.domain.as_deref().unwrap_or_default()));
+            }
+            row.extend([Cell::new(&route.uri), Cell::new(handler).add_attribute(Attribute::Dim)]);
+            row
+        })
+        .collect::<Vec<_>>();
+    console.listing(headers, rows);
     console.line(format!("Showing [{}] routes.", routes.len()));
 
     Ok(())
+}
+
+fn handler_label(handler: &str, handlers: &[&str]) -> String {
+    if handler.contains("{{closure}}") {
+        return "Closure".to_owned();
+    }
+
+    for depth in 2..=handler.split("::").count() {
+        let label = handler_suffix(handler, depth);
+        if !handlers
+            .iter()
+            .any(|other| *other != handler && handler_suffix(other, depth) == label)
+        {
+            return label;
+        }
+    }
+
+    handler.to_owned()
+}
+
+fn handler_suffix(handler: &str, depth: usize) -> String {
+    let parts: Vec<_> = handler.split("::").collect();
+    let start = parts.len().saturating_sub(depth);
+    if start == 0 {
+        return handler.to_owned();
+    }
+    let suffix = parts[start..].join("::");
+    if parts[0] == "app" {
+        suffix
+    } else {
+        format!("{}::{suffix}", parts[0])
+    }
 }
 
 #[cfg(test)]

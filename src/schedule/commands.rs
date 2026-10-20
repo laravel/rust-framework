@@ -3,6 +3,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
+use comfy_table::Cell;
 use futures_util::FutureExt;
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use jiff::{Timestamp, Unit, Zoned};
@@ -317,29 +318,42 @@ impl List {
         } else if schedule.tasks.is_empty() {
             console.info("No scheduled tasks found.");
         } else {
-            let headers = [
-                "Task",
-                "Command",
-                "Expression",
-                "Repeat",
-                "Timezone",
-                "Mutex",
-                "Next Run",
-            ];
-            console.table(
+            let verbose = console.is_verbose();
+            let repeats = schedule.tasks.iter().any(|task| task.repeat_seconds.is_some());
+            let mut headers = vec!["Task"];
+            if verbose {
+                headers.push("Command");
+            }
+            headers.push("Schedule");
+            if repeats {
+                headers.push("Repeat");
+            }
+            headers.push("Next run (UTC)");
+
+            console.listing(
                 headers,
                 tasks.map(|(task, has_mutex)| {
-                    [
-                        task.description.clone(),
-                        task.command_line().unwrap_or_default(),
-                        task.fields.join(" "),
-                        task.repeat_seconds
-                            .map_or(String::new(), |seconds| format!("{seconds}s")),
-                        "UTC".to_owned(),
-                        if has_mutex { "Locked" } else { "" }.to_owned(),
-                        task.next_run(now)
-                            .map_or_else(|| "No occurrence within four years".to_owned(), |next| due_date(&next)),
-                    ]
+                    let label = if has_mutex {
+                        format!("{} [locked]", task.description)
+                    } else {
+                        task.description.clone()
+                    };
+                    let mut row = vec![Cell::new(label)];
+                    if verbose {
+                        row.push(Cell::new(task.command_line().unwrap_or_default()));
+                    }
+                    row.push(Cell::new(task.fields.join(" ")));
+                    if repeats {
+                        row.push(Cell::new(
+                            task.repeat_seconds
+                                .map_or(String::new(), |seconds| format!("{seconds}s")),
+                        ));
+                    }
+                    row.push(Cell::new(task.next_run(now).map_or_else(
+                        || "No occurrence within four years".to_owned(),
+                        |next| next.strftime("%Y-%m-%d %H:%M:%S").to_string(),
+                    )));
+                    row
                 }),
             );
         }
