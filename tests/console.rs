@@ -627,9 +627,18 @@ async fn invalid_arguments_and_unknown_commands_have_status_two() {
     }
     let result = app.command("route:lis").await;
     result.assert_exit_code(2);
-    assert!(result.error_output().starts_with("unrecognized subcommand 'route:lis'"));
-    assert!(result.error_output().contains("route:list"));
+    assert!(
+        result
+            .error_output()
+            .starts_with("unrecognized subcommand 'route:lis'\n")
+    );
+    assert!(!result.error_output().contains("tip:"));
+    assert!(!result.error_output().contains("route:list"));
     assert!(result.error_output().contains("Usage:"));
+    let result = app.command("serve --por 8000").await;
+    result.assert_exit_code(2);
+    assert!(!result.error_output().contains("tip:"));
+    assert!(result.error_output().starts_with("unexpected argument '--por' found\n"));
 }
 
 #[derive(clap::Parser)]

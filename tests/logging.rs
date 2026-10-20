@@ -404,7 +404,7 @@ fn command_errors_are_reported_without_duplicate_console_logs() {
             for flags in ["", " -q", " -vvv"] {
                 let result = app.command(&format!("cache:clear missing-store{flags}")).await;
                 result.assert_exit_code(1);
-                assert_eq!(result.error_output(), "Cache store `missing-store` is not defined\n");
+                assert_eq!(result.error_output(), "Cache store `missing-store` is not defined.\n");
                 assert!(result.output().is_empty());
             }
             app.scope(async { laravel::report(std::io::Error::other("separate reported failure")) })

@@ -407,7 +407,7 @@ impl Commands {
             let name = (command.definition)().get_name().to_owned();
             if let Some(previous) = names.insert(name.clone(), (command.name)()) {
                 self.conflicts.push(format!(
-                    "`{name}` is registered by both `{previous}` and `{}`",
+                    "`{name}` is registered by both `{previous}` and `{}`.",
                     (command.name)()
                 ));
             }
@@ -515,7 +515,7 @@ impl Commands {
 
             for name in std::iter::once(owner).chain(command.definition.get_all_aliases()) {
                 if let Some(previous) = names.insert(name, owner) {
-                    return Err(format!("`{name}` is registered by both `{previous}` and `{owner}`"));
+                    return Err(format!("`{name}` is registered by both `{previous}` and `{owner}`."));
                 }
             }
         }
@@ -542,7 +542,7 @@ impl Commands {
         if matches.get_flag("quiet") && verbosity::verbose_count(&matches) > 0 {
             let error = clap::Error::raw(
                 clap::error::ErrorKind::ArgumentConflict,
-                "the argument '--quiet' cannot be used with '--verbose'",
+                "the argument '--quiet' cannot be used with '--verbose'.",
             )
             .format(&mut root);
 
@@ -812,7 +812,7 @@ mod tests {
         assert_eq!(
             error,
             StartupError::Commands(
-                "`discovered:probe` is registered by both `conflicting_package::first` and `conflicting_package::second`"
+                "`discovered:probe` is registered by both `conflicting_package::first` and `conflicting_package::second`."
                     .to_owned()
             )
         );

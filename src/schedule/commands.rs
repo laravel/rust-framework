@@ -266,7 +266,7 @@ impl Invocation {
 
     /// Print a failed attempt and dispatch its failed event.
     async fn fail(&self, result: TaskResult) -> Result<()> {
-        let error = result.error.as_deref().unwrap_or("task failed");
+        let error = result.error.as_deref().unwrap_or("task failed.");
         self.output
             .send(Progress::Error(format!("{}: {error}", result.task.name)))
             .await?;
@@ -367,7 +367,7 @@ impl<'a> JsonListing<'a> {
             crate::Error::msg(
                 500,
                 format!(
-                    "Scheduled task `{}` has no occurrence within four years",
+                    "Scheduled task `{}` has no occurrence within four years.",
                     task.description
                 ),
             )

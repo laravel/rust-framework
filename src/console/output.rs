@@ -403,7 +403,14 @@ impl Console {
 
     pub(crate) fn argument_error(&mut self, error: &clap::Error) {
         let message = error.to_string();
-        self.error(message.strip_prefix("error: ").unwrap_or(&message).trim_end());
+        let message = message
+            .strip_prefix("error: ")
+            .unwrap_or(&message)
+            .split("\n\n")
+            .filter(|paragraph| !paragraph.trim_start().starts_with("tip:"))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        self.error(message.trim_end());
     }
 
     /// Display a titled note on stderr. Redirected and captured output is plain text.

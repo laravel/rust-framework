@@ -265,11 +265,11 @@ impl<T> Default for Options<T> {
 impl<T> Options<T> {
     fn configuration(&self, question: &str, kind: ExpectedKind) -> Result<(), PromptError> {
         let message = if (self.placeholder.is_some() || self.suggestions.is_some()) && kind != ExpectedKind::Text {
-            "placeholder and autocomplete are only available for text input"
+            "placeholder and autocomplete are only available for text input."
         } else if self.multiline && kind != ExpectedKind::Text {
-            "multiline is only available for text input"
+            "multiline is only available for text input."
         } else if self.multiline && self.suggestions.is_some() {
-            "multiline input cannot use autocomplete"
+            "multiline input cannot use autocomplete."
         } else {
             return Ok(());
         };
@@ -284,7 +284,7 @@ impl<T> Options<T> {
         if self.required && input.is_missing(value) {
             return Err(PromptError::InvalidAnswer(
                 question.to_owned(),
-                "Input required".to_owned(),
+                "Input required.".to_owned(),
             ));
         }
 
@@ -463,7 +463,7 @@ impl Input<String> for Text {
             };
 
             if required && value.trim().is_empty() {
-                return Err("Input required".to_owned());
+                return Err("Input required.".to_owned());
             }
 
             validator.as_ref().map_or(Ok(()), |validator| validator(value))
