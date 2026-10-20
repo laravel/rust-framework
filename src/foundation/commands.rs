@@ -155,7 +155,7 @@ impl Help {
         } else {
             let error = clap::Error::raw(
                 clap::error::ErrorKind::InvalidSubcommand,
-                format!("unrecognized subcommand '{name}'."),
+                format!("Unknown command '{name}'."),
             )
             .format(&mut definition);
             console.argument_error(&error);

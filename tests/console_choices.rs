@@ -317,7 +317,7 @@ async fn unmet_expectations_explain_why_the_command_missed_them() {
     .await;
     assert!(invalid_argument.contains("did not ask"), "{invalid_argument}");
     assert!(
-        invalid_argument.contains("exit code: 2") && invalid_argument.contains("unexpected argument '--unknown'"),
+        invalid_argument.contains("exit code: 2") && invalid_argument.contains("Unexpected argument '--unknown'."),
         "{invalid_argument}"
     );
 }

@@ -403,10 +403,15 @@ impl Console {
 
     pub(crate) fn argument_error(&mut self, error: &clap::Error) {
         let message = error.to_string();
-        let message = message
-            .strip_prefix("error: ")
-            .unwrap_or(&message)
-            .split("\n\n")
+        let mut paragraphs = message.strip_prefix("error: ").unwrap_or(&message).split("\n\n");
+        let original = paragraphs.next().unwrap_or_default();
+        let normalized = parser_message(error);
+        let headline = normalized.as_deref().unwrap_or(original);
+        let paragraphs = paragraphs.skip_while(|paragraph| {
+            normalized.is_some() && !paragraph.starts_with("Usage:") && !paragraph.starts_with("For more information,")
+        });
+        let message = std::iter::once(headline)
+            .chain(paragraphs)
             .filter(|paragraph| !paragraph.trim_start().starts_with("tip:"))
             .collect::<Vec<_>>()
             .join("\n\n");
@@ -655,6 +660,101 @@ impl Console {
         let choices = choices.into_iter().map(Into::into).collect();
         MultiselectPrompt::new(self, question.into(), choices)
     }
+}
+
+fn parser_message(error: &clap::Error) -> Option<String> {
+    use clap::error::{ContextKind as Context, ContextValue as Value, ErrorKind as Kind};
+
+    let string = |kind| match error.get(kind) {
+        Some(Value::String(value)) => Some(value.as_str()),
+        _ => None,
+    };
+    let number = |kind| match error.get(kind) {
+        Some(Value::Number(value)) => Some(value),
+        _ => None,
+    };
+    let choices = |kind, label: &str| match error.get(kind) {
+        Some(Value::Strings(values)) if !values.is_empty() => format!("\n{label}: {}.", values.join(", ")),
+        _ => String::new(),
+    };
+
+    Some(match error.kind() {
+        Kind::InvalidSubcommand => format!("Unknown command '{}'.", string(Context::InvalidSubcommand)?),
+        Kind::UnknownArgument => format!("Unexpected argument '{}'.", string(Context::InvalidArg)?),
+        Kind::MissingRequiredArgument => {
+            let Some(Value::Strings(arguments)) = error.get(Context::InvalidArg) else {
+                return None;
+            };
+            format!("Missing required arguments:\n  {}", arguments.join("\n  "))
+        }
+        Kind::MissingSubcommand => format!(
+            "Command '{}' requires a subcommand.{}",
+            string(Context::InvalidSubcommand)?,
+            choices(Context::ValidSubcommand, "Available commands"),
+        ),
+        Kind::NoEquals => format!(
+            "Argument '{}' requires a value using '='.",
+            string(Context::InvalidArg)?
+        ),
+        Kind::InvalidValue | Kind::ValueValidation => {
+            let argument = string(Context::InvalidArg)?;
+            let value = string(Context::InvalidValue)?;
+            let mut message = if value.is_empty() && error.kind() == Kind::InvalidValue {
+                format!("Argument '{argument}' requires a value.")
+            } else {
+                format!("Invalid value '{value}' for '{argument}'.")
+            };
+            message.push_str(&choices(Context::ValidValue, "Valid values"));
+            if error.kind() == Kind::ValueValidation
+                && let Some(source) = std::error::Error::source(error)
+            {
+                message.push('\n');
+                message.push_str(&source.to_string());
+            }
+            message
+        }
+        Kind::TooManyValues => format!(
+            "Unexpected value '{}' for '{}'. No more values were expected.",
+            string(Context::InvalidValue)?,
+            string(Context::InvalidArg)?,
+        ),
+        Kind::TooFewValues | Kind::WrongNumberOfValues => {
+            let expected = number(if error.kind() == Kind::TooFewValues {
+                Context::MinValues
+            } else {
+                Context::ExpectedNumValues
+            })?;
+            let minimum = if error.kind() == Kind::TooFewValues {
+                "at least "
+            } else {
+                ""
+            };
+            let unit = if *expected == 1 { "value" } else { "values" };
+            format!(
+                "Argument '{}' requires {minimum}{expected} {unit}; received {}.",
+                string(Context::InvalidArg)?,
+                number(Context::ActualNumValues)?,
+            )
+        }
+        Kind::ArgumentConflict => {
+            let subject = if let Some(argument) = string(Context::InvalidArg) {
+                format!("Argument '{argument}'")
+            } else {
+                format!("Command '{}'", string(Context::InvalidSubcommand)?)
+            };
+            match error.get(Context::PriorArg)? {
+                Value::String(prior) if Some(prior.as_str()) == string(Context::InvalidArg) => {
+                    format!("{subject} cannot be used multiple times.")
+                }
+                Value::String(prior) => format!("{subject} cannot be used with '{prior}'."),
+                Value::Strings(prior) => format!("{subject} cannot be used with:\n  {}", prior.join("\n  ")),
+                Value::None => format!("{subject} cannot be used with the other specified arguments."),
+                _ => return None,
+            }
+        }
+        Kind::InvalidUtf8 => "An argument contains invalid UTF-8.".to_owned(),
+        _ => return None,
+    })
 }
 
 pub(super) fn color_allowed() -> bool {

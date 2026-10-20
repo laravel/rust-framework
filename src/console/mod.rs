@@ -542,7 +542,7 @@ impl Commands {
         if matches.get_flag("quiet") && verbosity::verbose_count(&matches) > 0 {
             let error = clap::Error::raw(
                 clap::error::ErrorKind::ArgumentConflict,
-                "the argument '--quiet' cannot be used with '--verbose'.",
+                "Argument '--quiet' cannot be used with '--verbose'.",
             )
             .format(&mut root);
 

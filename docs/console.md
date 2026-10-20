@@ -179,6 +179,8 @@ console.table(["Name", "Queue"], [["Taylor", "high"], ["Jess", "default"]]);
 
 The console drops styling when output is redirected or captured in tests, when `NO_COLOR=1` is set, or when `TERM=dumb`.
 
+Common argument errors use consistent headlines, such as `Unknown command 'route:lis'.` and `Unexpected argument '--por'.`, without suggestion tips. Invalid values have a separate headline, followed by the parser or validator's unchanged detail. Available choices and usage remain visible when supplied by the parser. Argument errors exit with status `2`, including in quiet mode.
+
 ### Inline markup
 
 Use `markup` to write a styled line to stdout. `line` remains literal: it does not parse tags or change supplied escape sequences.

@@ -627,18 +627,120 @@ async fn invalid_arguments_and_unknown_commands_have_status_two() {
     }
     let result = app.command("route:lis").await;
     result.assert_exit_code(2);
-    assert!(
-        result
-            .error_output()
-            .starts_with("unrecognized subcommand 'route:lis'\n")
-    );
+    assert!(result.error_output().starts_with("Unknown command 'route:lis'.\n"));
     assert!(!result.error_output().contains("tip:"));
     assert!(!result.error_output().contains("route:list"));
     assert!(result.error_output().contains("Usage:"));
     let result = app.command("serve --por 8000").await;
     result.assert_exit_code(2);
     assert!(!result.error_output().contains("tip:"));
-    assert!(result.error_output().starts_with("unexpected argument '--por' found\n"));
+    assert!(result.error_output().starts_with("Unexpected argument '--por'.\n"));
+}
+
+#[derive(clap::Parser)]
+#[command(name = "parser:probe")]
+struct ParserProbe {
+    #[arg(long, value_parser = ["json", "text"])]
+    format: Option<String>,
+    #[arg(long, require_equals = true)]
+    color: Option<String>,
+    #[arg(long, num_args = 2)]
+    pair: Vec<String>,
+    #[arg(long, num_args = 2..)]
+    many: Vec<String>,
+    #[arg(long, value_parser = validate_parser_probe)]
+    custom: Option<String>,
+    #[arg(long, value_parser = validate_raw_parser_probe)]
+    raw: Option<String>,
+    #[arg(long, conflicts_with = "right")]
+    left: bool,
+    #[arg(long)]
+    right: bool,
+}
+
+fn validate_parser_probe(_: &str) -> Result<String, String> {
+    Err("vendor detail?\n\nsecond paragraph without punctuation".to_owned())
+}
+
+fn validate_raw_parser_probe(_: &str) -> Result<String, clap::Error> {
+    Err(clap::Error::raw(
+        clap::error::ErrorKind::ValueValidation,
+        "application message without punctuation",
+    ))
+}
+
+#[laravel::console::command]
+impl ParserProbe {
+    async fn handle(self) -> laravel::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn parser_errors_have_consistent_headlines_and_preserve_validation_details() {
+    let app = configure()
+        .with_commands(|commands, _| {
+            commands.add::<ParserProbe>();
+        })
+        .create();
+    for (command, expected) in [
+        ("route:lis", "Unknown command 'route:lis'."),
+        ("help route:lis", "Unknown command 'route:lis'."),
+        ("serve --por 8000", "Unexpected argument '--por'."),
+        ("mail:send", "Missing required arguments:\n  <USER>"),
+        ("list -q -v", "Argument '--quiet' cannot be used with '--verbose...'."),
+        (
+            "serve --port 80 --port 81",
+            "Argument '--port <PORT>' cannot be used multiple times.",
+        ),
+        (
+            "parser:probe --format xml",
+            "Invalid value 'xml' for '--format <FORMAT>'.\nValid values: json, text.",
+        ),
+        (
+            "parser:probe --format",
+            "Argument '--format <FORMAT>' requires a value.\nValid values: json, text.",
+        ),
+        (
+            "parser:probe --color blue",
+            "Argument '--color=<COLOR>' requires a value using '='.",
+        ),
+        (
+            "parser:probe --pair one",
+            "Argument '--pair <PAIR> <PAIR>' requires 2 values; received 1.",
+        ),
+        (
+            "parser:probe --many one",
+            "Argument '--many <MANY> <MANY>...' requires at least 2 values; received 1.",
+        ),
+        (
+            "serve --port oops",
+            "Invalid value 'oops' for '--port <PORT>'.\ninvalid digit found in string",
+        ),
+        (
+            "parser:probe --custom bad",
+            "Invalid value 'bad' for '--custom <CUSTOM>'.\nvendor detail?\n\nsecond paragraph without punctuation",
+        ),
+        (
+            "parser:probe --raw bad",
+            "Invalid value 'bad' for '--raw <RAW>'.\nerror: application message without punctuation",
+        ),
+        (
+            "parser:probe --left --right",
+            "Argument '--left' cannot be used with '--right'.",
+        ),
+    ] {
+        let result = app.command(command).await;
+        result.assert_exit_code(2);
+        let (message, _) = result
+            .error_output()
+            .split_once("\n\nUsage:")
+            .or_else(|| result.error_output().split_once("\n\nFor more information,"))
+            .unwrap_or_else(|| panic!("{}", result.error_output()));
+        assert_eq!(message, expected, "{command}");
+        assert!(!result.error_output().contains("tip:"), "{command}");
+        assert!(result.output().is_empty(), "{command}");
+    }
 }
 
 #[derive(clap::Parser)]
