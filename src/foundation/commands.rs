@@ -112,7 +112,7 @@ impl KeyGenerate {
         };
 
         std::fs::write(path, contents).map_err(|error| anyhow::Error::new(error).context("Failed to write .env"))?;
-        console.info("Application key set successfully.");
+        console.success("Application key set.");
 
         Ok(0)
     }

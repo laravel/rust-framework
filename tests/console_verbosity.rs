@@ -43,7 +43,7 @@ impl Inspect {
         }
         console.line("result");
         console.new_line();
-        console.info("info");
+        console.info("info\ncontinued");
         console.table(["Column"], [["Cell"]]);
         console.warn("warning");
         console.error("visible error");
@@ -123,7 +123,7 @@ async fn global_flags_select_thresholds_without_command_fields() {
             assert!(!result.output().contains("info"), "{command}");
             assert!(result.output().contains("Cell"));
             let stderr = result.error_output();
-            assert!(stderr.starts_with("info\nwarning\nvisible error\nsuccess\nstep\nNote\nDetails\n"));
+            assert!(stderr.starts_with("info\ncontinued\nwarning\nvisible error\nsuccess\nstep\nNote\nDetails\n"));
             assert!(!stderr.contains('\x1b'), "{command}");
             let lines: Vec<_> = stderr.lines().collect();
             assert_eq!(lines.contains(&"verbose detail"), details >= 1, "{command}");

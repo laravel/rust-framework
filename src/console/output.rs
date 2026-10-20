@@ -316,13 +316,13 @@ impl Console {
         self.line("");
     }
 
-    /// Display an informational message on stderr, using Cliclack's info marker.
+    /// Display an informational message on stderr with a cyan dot.
     /// Captured, redirected and color-disabled output is a plain line.
     pub fn info(&mut self, message: impl AsRef<str>) {
-        self.message(message.as_ref(), |message| cliclack::log::info(message));
+        self.message(message.as_ref(), console::style("●").cyan());
     }
 
-    /// Display a successful operation on stderr, using Cliclack's success marker.
+    /// Display a successful operation on stderr with a green check.
     /// Captured, redirected and color-disabled output is a plain line.
     ///
     /// ```no_run
@@ -331,10 +331,10 @@ impl Console {
     /// # }
     /// ```
     pub fn success(&mut self, message: impl AsRef<str>) {
-        self.message(message.as_ref(), |message| cliclack::log::success(message));
+        self.message(message.as_ref(), console::style("✔").green());
     }
 
-    /// Display a step in a process on stderr, using Cliclack's step marker.
+    /// Display a step in a process on stderr with a dim diamond.
     ///
     /// ```no_run
     /// # fn example(console: &mut laravel::console::Console) {
@@ -342,23 +342,19 @@ impl Console {
     /// # }
     /// ```
     pub fn step(&mut self, message: impl AsRef<str>) {
-        self.message(message.as_ref(), |message| cliclack::log::step(message));
+        self.message(message.as_ref(), console::style("◇").dim());
     }
 
-    /// Display a warning on stderr, using Cliclack's warning marker.
+    /// Display a warning on stderr with a yellow triangle.
     /// Captured, redirected and color-disabled output is a plain line.
     pub fn warn(&mut self, message: impl AsRef<str>) {
-        self.message(message.as_ref(), |message| cliclack::log::warning(message));
+        self.message(message.as_ref(), console::style("▲").yellow());
     }
 
-    /// Display an error on stderr, using Cliclack's error marker, including in quiet mode.
+    /// Display an error on stderr with a red square, including in quiet mode.
     /// Captured, redirected and color-disabled output is a plain line.
     pub fn error(&mut self, message: impl AsRef<str>) {
-        self.message_at(
-            message.as_ref(),
-            |message| cliclack::log::error(message),
-            Verbosity::Quiet,
-        );
+        self.message_at(message.as_ref(), console::style("■").red(), Verbosity::Quiet);
     }
 
     /// Display a titled note on stderr. Redirected and captured output is plain text.
@@ -409,17 +405,20 @@ impl Console {
         self.failure.take()
     }
 
-    fn message(&mut self, message: &str, styled: fn(&str) -> io::Result<()>) {
-        self.message_at(message, styled, Verbosity::Normal);
+    fn message(&mut self, message: &str, marker: console::StyledObject<&str>) {
+        self.message_at(message, marker, Verbosity::Normal);
     }
 
-    fn message_at(&mut self, message: &str, styled: fn(&str) -> io::Result<()>, minimum: Verbosity) {
+    fn message_at(&mut self, message: &str, marker: console::StyledObject<&str>, minimum: Verbosity) {
         if self.verbosity < minimum || self.closed.contains(Stream::Stderr) {
             return;
         }
 
         let result = if self.styles_stderr() {
-            styled(message)
+            self.try_write_line(
+                Stream::Stderr,
+                &format!("{} {}", marker.force_styling(true), message.replace('\n', "\n  ")),
+            )
         } else {
             self.try_write_line(Stream::Stderr, message)
         };

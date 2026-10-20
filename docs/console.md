@@ -153,7 +153,7 @@ impl SendEmails {
 <a name="output-and-exit-status"></a>
 ### Output and exit status
 
-The console separates messages from results. Messages go to stderr, and on a terminal they carry [Cliclack](https://github.com/fadeevab/cliclack)'s markers:
+The console separates messages from results. Messages go to stderr. On a color-enabled terminal, each message has a single marker: a cyan dot for info, a green check for success, a dim diamond for a step, a yellow triangle for a warning, or a red square for an error. The message text keeps the terminal's normal color. Continuation lines align under the text, without connecting rails or extra blank lines. Interactive prompts and progress groups keep their connected Cliclack presentation.
 
 ```rust
 console.info("Importing users...");
@@ -177,7 +177,7 @@ console.line("Next steps...");
 console.table(["Name", "Queue"], [["Taylor", "high"], ["Jess", "default"]]);
 ```
 
-The console drops styling when output is redirected or captured in tests, or when `NO_COLOR=1` is set. `line` preserves any escape sequences you pass, so for custom colors you can add `console = "0.16"` to your dependencies and style the text yourself:
+The console drops styling when output is redirected or captured in tests, when `NO_COLOR=1` is set, or when `TERM=dumb`. `line` preserves any escape sequences you pass, so for custom colors you can add `console = "0.16"` to your dependencies and style the text yourself:
 
 ```rust
 console.line(console::style("Hello!").cyan().bold().to_string());
