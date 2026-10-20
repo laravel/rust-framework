@@ -168,7 +168,7 @@ You usually won't add a cron entry on your local machine. Instead, run `schedule
 <a name="listing-tasks"></a>
 #### Listing tasks
 
-`schedule:list` shows every task with its schedule and next run time in UTC, without evaluating constraints or environment restrictions. The listing uses borderless columns. A Repeat column appears when any task has a sub-minute interval, and tasks with a held overlap lock display `[locked]` beside their name. Add `-v` to include the full process command line.
+`schedule:list` shows every task with its schedule and next run time in UTC, without evaluating constraints or environment restrictions. Add `-v` to include the full process command line.
 
 `--json` emits the full JSON list regardless of verbosity:
 

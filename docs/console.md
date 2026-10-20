@@ -807,8 +807,6 @@ The `route:list` command lists every route your application defines, including t
 cargo run -- route:list
 ```
 
-Routes use borderless columns with compact handler names. Application handlers omit their leading namespaces; package handlers keep their crate name. Handlers with matching suffixes include enough namespace to distinguish them, and closures display as `Closure`. The Domain column appears only when a listed route has a domain. HTTP methods use cyan and headers and handlers use dim text on color-enabled terminals.
-
 | Option | What it does |
 | --- | --- |
 | `-v` | Shows each route's middleware using short type names. |
@@ -817,7 +815,7 @@ Routes use borderless columns with compact handler names. Application handlers o
 | `--handler=users` | Only lists routes whose handler's path contains `users`. |
 | `--json` | Prints the routes as JSON, for other tools to read. |
 
-JSON retains the full handler and middleware paths regardless of verbosity. These display conventions apply to the built-in listings, not to tables rendered with `console.table`.
+JSON retains the full handler and middleware paths regardless of verbosity.
 
 <a name="generating-an-encryption-key"></a>
 ## Generating an encryption key
