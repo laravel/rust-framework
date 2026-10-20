@@ -42,6 +42,7 @@ impl Inspect {
             assert!(matches!(answer.as_str(), "Taylor" | "Default"));
         }
         console.line("result");
+        console.markup("<fg=sky-400>markup result</>");
         console.new_line();
         console.info("info");
         console.table(["Column"], [["Cell"]]);
@@ -119,7 +120,7 @@ async fn global_flags_select_thresholds_without_command_fields() {
             let application = app();
             let result = application.command(&command).await;
             result.assert_successful();
-            assert!(result.output().starts_with("result\n\n"), "{command}");
+            assert!(result.output().starts_with("result\nmarkup result\n\n"), "{command}");
             assert!(!result.output().contains("info"), "{command}");
             assert!(result.output().contains("Cell"));
             let stderr = result.error_output();
