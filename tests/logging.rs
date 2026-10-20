@@ -436,7 +436,7 @@ async fn installed_logger_dispatches_message_observations() {
             .unwrap()
             .unwrap();
         assert_eq!(metadata.occurred_at, at);
-        assert_eq!(metadata.request_id, None);
+        assert_eq!(metadata.invocation_id, None);
         assert_eq!(event.level, tracing::Level::WARN);
         assert_eq!(event.target, "orders");
         assert_eq!(event.message, "Order 17 declined");

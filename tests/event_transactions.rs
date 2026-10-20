@@ -326,7 +326,7 @@ async fn fakes_record_marked_events_when_the_transaction_commits() -> laravel::R
         assert_eq!(ids, [11, 12]);
         for event in events.dispatched::<OrderPlaced>() {
             assert_eq!(event.metadata().occurred_at, at);
-            assert_eq!(event.metadata().request_id, None);
+            assert_eq!(event.metadata().invocation_id, None);
         }
         Ok::<_, laravel::Error>(())
     })
@@ -395,7 +395,7 @@ async fn metadata_precedes_commit_for_whole_events_and_deferred_listeners() -> l
                 .unwrap()
                 .unwrap();
             assert_eq!(metadata.occurred_at, at, "{stage}, background={background}");
-            assert_eq!(metadata.request_id, None);
+            assert_eq!(metadata.invocation_id, None);
             delivered.push((stage, id));
         }
         delivered.sort_unstable();

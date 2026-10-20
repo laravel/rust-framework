@@ -39,8 +39,7 @@ use futures_util::future::BoxFuture;
 
 use crate::Result;
 use crate::container::{self, Inject, Services};
-use crate::context::Context;
-use crate::http::RequestId;
+use crate::context::{Context, InvocationId};
 use crate::time::Timestamp;
 
 /// Mark an async function as an event listener.
@@ -122,7 +121,7 @@ pub struct Event<T> {
 }
 
 impl<T> Event<T> {
-    /// The timestamp and request identity captured before listener execution or deferral.
+    /// The timestamp and invocation identity captured before listener execution or deferral.
     ///
     /// ```
     /// use laravel::event::Event;
@@ -130,7 +129,7 @@ impl<T> Event<T> {
     /// async fn record(event: Event<OrderPlaced>) {
     ///     tracing::info!(
     ///         occurred_at = %event.metadata().occurred_at,
-    ///         request_id = ?event.metadata().request_id,
+    ///         invocation_id = ?event.metadata().invocation_id,
     ///         order_id = event.id,
     ///         "Order placed",
     ///     );
@@ -147,7 +146,7 @@ impl<T> Event<T> {
                 event,
                 metadata: Metadata {
                     occurred_at: Timestamp::try_from(context.clock().now()).unwrap_or(Timestamp::UNIX_EPOCH),
-                    request_id: context.request_id().cloned(),
+                    invocation_id: context.invocation_id().cloned(),
                 },
             }),
         }
@@ -162,11 +161,12 @@ pub struct Metadata {
     /// Captured on first poll for awaited dispatch and at the call for background dispatch,
     /// before transaction deferral. This is not the listener's start time or a commit timestamp.
     pub occurred_at: Timestamp,
-    /// The originating HTTP request's ID, also used in its `X-Request-Id` response header.
+    /// The originating HTTP request or console invocation's ID.
     ///
-    /// Absent in commands and application scopes without a request. Request background tasks
-    /// retain the originating ID. This is not a distributed trace ID.
-    pub request_id: Option<RequestId>,
+    /// HTTP invocations reuse the `X-Request-Id` response header. Console invocations,
+    /// including nested commands, generate fresh IDs. Background work retains its originating
+    /// ID. Absent in application scopes without an invocation. This is not a distributed trace ID.
+    pub invocation_id: Option<InvocationId>,
 }
 
 struct Envelope<T> {

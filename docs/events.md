@@ -171,9 +171,9 @@ Every `Event<T>` handle carries metadata captured once when dispatch begins. The
 | Field | Value |
 | --- | --- |
 | `occurred_at` | A UTC `time::Timestamp` from the application's clock, including test time travel |
-| `request_id` | The originating HTTP request's `RequestId`, or `None` outside a request context |
+| `invocation_id` | The originating request or console invocation's `context::InvocationId`, or `None` outside an invocation |
 
-Use these fields when recording events for a request timeline:
+Use these fields when recording events for an invocation timeline:
 
 ```rust
 use laravel::event::Event;
@@ -181,7 +181,7 @@ use laravel::event::Event;
 async fn log_order(event: Event<OrderPlaced>) {
 	tracing::info!(
 		occurred_at = %event.metadata().occurred_at,
-		request_id = ?event.metadata().request_id,
+		invocation_id = ?event.metadata().invocation_id,
 		order_id = event.order_id,
 		"Order placed",
 	);
@@ -190,7 +190,9 @@ async fn log_order(event: Event<OrderPlaced>) {
 
 Awaited dispatch captures metadata when its future is first polled. Background dispatch captures it before scheduling listeners. Events and listeners that wait for a transaction to commit retain the original metadata, not the commit time. `MessageLogged` captures its metadata when the logger observes the message, before scheduling its listeners. Cloned handles, other listeners, and [fake snapshots](#testing-events) share the same metadata.
 
-The request ID matches the request's `X-Request-Id` response header. Background work that retains the request context also retains that ID. Commands, application scopes, and service factories without a request context have no request ID. Background listeners still inherit tracing spans. A request ID is not a distributed trace ID.
+For HTTP requests, the invocation ID matches the request's `X-Request-Id` response header. Each console invocation generates a fresh ID before application boot, including nested commands and command tests. A nested command has its own ID. When the caller resumes, its original ID is unchanged.
+
+Background work that retains the context also retains the invocation ID. Application scopes and service factories without an invocation context have no ID. Background listeners still inherit tracing spans. An invocation ID is not a distributed trace ID.
 
 The timestamp records dispatch time, not when you constructed the payload or started the operation it describes. Log this captured timestamp rather than the listener's current time. Timestamps can match, and wall clocks can move backwards. They do not guarantee an exact order between concurrent events or across servers. Background delivery remains best effort, not a durable audit trail.
 

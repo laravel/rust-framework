@@ -3,11 +3,15 @@ use std::sync::{Arc, Mutex};
 use laravel::Application;
 use laravel::config::Env;
 use laravel::console::events::{ArtisanStarting, CommandFinished, CommandStarting};
-use laravel::event::Event;
+use laravel::event::{self, Event};
 use laravel::testing::MakesConsoleRequests;
+
+struct CommandWork;
 
 #[laravel::console::command("events:child", alias = "events:alias")]
 async fn child() -> u8 {
+    event::dispatch(CommandWork).await.unwrap();
+    event::dispatch_background(CommandWork).unwrap();
     7
 }
 
@@ -24,6 +28,7 @@ async fn failure() -> laravel::Result<()> {
 #[tokio::test]
 async fn console_events_follow_nested_execution_and_keep_nonzero_statuses() {
     let log = Arc::new(Mutex::new(Vec::<String>::new()));
+    let ids = Arc::new(Mutex::new(Vec::new()));
     let app = Application::configure()
         .replace_env(Env::default())
         .with_config(|config, _| config.app.name = "Console events".into())
@@ -32,20 +37,31 @@ async fn console_events_follow_nested_execution_and_keep_nonzero_statuses() {
         })
         .with_events({
             let log = Arc::clone(&log);
+            let ids = Arc::clone(&ids);
             move |events, _| {
                 let starting = Arc::clone(&log);
+                let starting_ids = Arc::clone(&ids);
                 events.listen(move |event: Event<ArtisanStarting>| {
                     let log = Arc::clone(&starting);
+                    let ids = Arc::clone(&starting_ids);
                     async move {
+                        ids.lock()
+                            .unwrap()
+                            .push(event.metadata().invocation_id.clone().unwrap());
                         assert_eq!(laravel::config().app.name, "Console events");
                         assert!(event.commands.find_subcommand("events:parent").is_some());
                         log.lock().unwrap().push("ready".into());
                     }
                 });
                 let starting = Arc::clone(&log);
+                let starting_ids = Arc::clone(&ids);
                 events.listen(move |event: Event<CommandStarting>| {
                     let log = Arc::clone(&starting);
+                    let ids = Arc::clone(&starting_ids);
                     async move {
+                        ids.lock()
+                            .unwrap()
+                            .push(event.metadata().invocation_id.clone().unwrap());
                         assert_eq!(laravel::config().app.name, "Console events");
                         assert_eq!(event.program, "app");
                         if event.command == "events:child" {
@@ -56,7 +72,11 @@ async fn console_events_follow_nested_execution_and_keep_nonzero_statuses() {
                 });
                 events.listen(move |event: Event<CommandFinished>| {
                     let log = Arc::clone(&log);
+                    let ids = Arc::clone(&ids);
                     async move {
+                        ids.lock()
+                            .unwrap()
+                            .push(event.metadata().invocation_id.clone().unwrap());
                         assert_eq!(laravel::config().app.name, "Console events");
                         log.lock()
                             .unwrap()
@@ -67,6 +87,7 @@ async fn console_events_follow_nested_execution_and_keep_nonzero_statuses() {
         })
         .create();
 
+    let work = app.scope(async { event::fake().only::<CommandWork>() }).await;
     app.command("events:parent").await.assert_successful();
     app.command("events:failure")
         .await
@@ -91,4 +112,21 @@ async fn console_events_follow_nested_execution_and_keep_nonzero_statuses() {
             "ready",
         ]
     );
+
+    let ids = ids.lock().unwrap();
+    assert_eq!(ids.len(), 11);
+    assert_eq!(ids[0], ids[1]);
+    assert_eq!(ids[0], ids[5]);
+    assert_eq!(ids[2], ids[3]);
+    assert_eq!(ids[2], ids[4]);
+    assert_eq!(ids[6], ids[7]);
+    assert_eq!(ids[6], ids[8]);
+    let unique: std::collections::HashSet<_> = [0, 2, 6, 9, 10].map(|index| &ids[index]).into();
+    assert_eq!(unique.len(), 5);
+    assert!(unique.iter().all(|id| !id.as_str().is_empty()));
+    let recorded = work.dispatched::<CommandWork>();
+    assert_eq!(recorded.len(), 2);
+    for event in recorded {
+        assert_eq!(event.metadata().invocation_id.as_ref(), Some(&ids[2]));
+    }
 }

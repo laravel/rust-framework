@@ -97,7 +97,7 @@ impl Application {
         arguments: Result<Vec<OsString>, String>,
         console: &mut Console,
     ) -> u8 {
-        Context::new(Arc::clone(&self.shared), None)
+        Context::console(Arc::clone(&self.shared))
             .scope(async {
                 let mut started = None;
                 let result = AssertUnwindSafe(async {

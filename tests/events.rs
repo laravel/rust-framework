@@ -101,7 +101,7 @@ async fn metadata_records_dispatch_time_and_originating_request_in_fake_snapshot
     for event in &recorded {
         assert_eq!(event.metadata().occurred_at, at);
         assert_eq!(
-            event.metadata().request_id.as_ref().unwrap().as_str(),
+            event.metadata().invocation_id.as_ref().unwrap().as_str(),
             "timeline-origin"
         );
         assert_eq!(event.clone().metadata(), event.metadata());
@@ -114,7 +114,7 @@ async fn metadata_records_dispatch_time_and_originating_request_in_fake_snapshot
     assert_ne!(request_id, "timeline-origin");
     for event in &events.dispatched::<OrderPlaced>()[2..] {
         assert_eq!(event.metadata().occurred_at, later);
-        assert_eq!(event.metadata().request_id.as_ref().unwrap().as_str(), request_id);
+        assert_eq!(event.metadata().invocation_id.as_ref().unwrap().as_str(), request_id);
     }
     assert_eq!(recorded[0].metadata().occurred_at, at);
 
@@ -124,7 +124,7 @@ async fn metadata_records_dispatch_time_and_originating_request_in_fake_snapshot
     let recorded = events.dispatched::<OrderPlaced>();
     assert_eq!(recorded.len(), 5);
     assert_eq!(recorded[4].metadata().occurred_at, at);
-    assert_eq!(recorded[4].metadata().request_id, None);
+    assert_eq!(recorded[4].metadata().invocation_id, None);
 }
 
 #[tokio::test]
@@ -553,7 +553,7 @@ async fn background_dispatch_returns_before_listeners_and_keeps_request_context(
             "2026-10-20T12:00:00Z".parse::<laravel::time::Timestamp>().unwrap()
         );
         assert_eq!(
-            event.metadata().request_id.as_ref().unwrap().as_str(),
+            event.metadata().invocation_id.as_ref().unwrap().as_str(),
             "background-origin"
         );
         records.push(event.id.to_string());

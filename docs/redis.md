@@ -317,7 +317,7 @@ Redis connections dispatch [events](events.md) from `laravel::redis::events`:
 
 `CommandExecuted` carries the connection name, command, binary parameters, and duration. `CommandFailed` carries that metadata in `operation` and the original Redis error. Errors converting a successful reply into your requested Rust type do not emit `CommandFailed`.
 
-The dispatch timestamp and optional request ID are available through `event.metadata()`. This [metadata](events.md#event-metadata) is captured after the driver operation finishes, before background listeners run.
+The dispatch timestamp and optional invocation ID are available through `event.metadata()`. This [metadata](events.md#event-metadata) is captured after the driver operation finishes, before background listeners run.
 
 Register listeners through `with_events`:
 

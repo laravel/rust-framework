@@ -296,7 +296,7 @@ The installed logger dispatches [events](events.md) from `laravel::foundation::e
 
 Each event carries the severity, target, message, structured fields, and public context captured when the message was logged. Hidden context values are excluded. Channel-specific filters still control their destinations independently. The event does not confirm that a destination saved the message.
 
-`event.metadata()` carries the timestamp and optional request ID captured when the message was logged. Use this [metadata](events.md#event-metadata), rather than the listener's current time, when recording a request timeline.
+`event.metadata()` carries the timestamp and optional invocation ID captured when the message was logged. Use this [metadata](events.md#event-metadata), rather than the listener's current time, when recording an invocation timeline.
 
 Register listeners through `with_events`:
 

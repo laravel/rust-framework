@@ -822,6 +822,8 @@ The console dispatches [events](events.md) from `laravel::console::events`:
 
 `ArtisanStarting` carries an owned `commands` definition. `CommandStarting` carries the canonical `command` name, executable `program`, and original `arguments` without the executable. `CommandFinished` carries that invocation metadata in `command` and the final `exit_code`.
 
+Every console invocation generates a fresh `event.metadata().invocation_id` before application boot. Lifecycle events and application events dispatched in that invocation share the ID, including background events. Nested commands get their own IDs without changing the caller's ID. Use this [metadata](events.md#event-metadata) to group events into an invocation timeline.
+
 Register listeners through `with_events`:
 
 ```rust
@@ -831,7 +833,11 @@ use laravel::event::Event;
 
 let app = Application::configure().with_events(|events, _| {
 	events.listen(|event: Event<CommandFinished>| async move {
-		tracing::info!(command = %event.command.command, exit_code = event.exit_code);
+		tracing::info!(
+			invocation_id = ?event.metadata().invocation_id,
+			command = %event.command.command,
+			exit_code = event.exit_code,
+		);
 	});
 }).create();
 ```

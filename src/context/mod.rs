@@ -48,6 +48,27 @@ tokio::task_local! {
     static CURRENT: Context;
 }
 
+/// The identity of an HTTP request or console invocation.
+///
+/// HTTP invocations reuse the request ID. Console invocations generate a fresh ID,
+/// including nested commands. Background work that retains the context keeps its ID.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct InvocationId(Arc<str>);
+
+impl InvocationId {
+    /// The invocation's identifier.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for InvocationId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// The context of one unit of work: a request, or work run with
 /// [`Application::scope`](crate::Application::scope). Clones share it.
 ///
@@ -73,6 +94,7 @@ tokio::task_local! {
 #[derive(Clone)]
 pub struct Context {
     state: Arc<State>,
+    invocation_id: Option<InvocationId>,
     /// What the factory waiting for this work builds, if any.
     building: Option<BuildScope>,
     /// Prevent log listeners and their descendants from notifying themselves.
@@ -165,6 +187,7 @@ impl Context {
     /// A fresh context in the application: a request's, or with no request.
     pub(crate) fn new(app: Arc<Shared>, request: Option<RequestState>) -> Self {
         Self {
+            invocation_id: request.as_ref().map(|request| InvocationId(request.id.as_str().into())),
             state: Arc::new(State {
                 app,
                 console_definition: OnceLock::new(),
@@ -185,6 +208,14 @@ impl Context {
             transaction: None,
             #[cfg(feature = "database")]
             database_defaults: crate::db::defaults::Defaults::default(),
+        }
+    }
+
+    /// A fresh invocation, including commands called from another command or request.
+    pub(crate) fn console(app: Arc<Shared>) -> Self {
+        Self {
+            invocation_id: Some(InvocationId(crate::str::uuid().simple().to_string().into())),
+            ..Self::new(app, None)
         }
     }
 
@@ -339,8 +370,8 @@ impl Context {
         self.state.request.is_some()
     }
 
-    pub(crate) fn request_id(&self) -> Option<&RequestId> {
-        self.state.request.as_ref().map(|request| &request.id)
+    pub(crate) fn invocation_id(&self) -> Option<&InvocationId> {
+        self.invocation_id.as_ref()
     }
 
     pub(crate) fn routes(&self) -> &RouteTable {
