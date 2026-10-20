@@ -20,6 +20,7 @@
     - [Scalars, streaming, and multiple results](#scalars-streaming-and-multiple-results)
     - [Metadata, errors, and escaping](#metadata-errors-and-escaping)
 - [Query diagnostics](#query-diagnostics)
+    - [Typed database events](#typed-database-events)
 - [Lost-connection recovery](#lost-connection-recovery)
 - [Transactions](#transactions)
     - [Retrying concurrency failures](#retrying-concurrency-failures)
@@ -690,6 +691,7 @@ Hooks are synchronous and can call back into the framework. Listeners see each s
 
 Bindings show their Rust type but redact their values. `.bind_visible(value)` opts a binding into its `Debug` representation. Literal SQL and database error messages can still contain secrets, so take care when you log them.
 
+<a name="typed-database-events"></a>
 ### Typed database events
 
 Register ordinary async listeners with `with_events` for the types in `db::events`:
