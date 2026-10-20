@@ -11,6 +11,7 @@ use laravel::config::Env;
 use laravel::config::cache::StoreConfig;
 use laravel::event::{self, Event};
 use laravel::foundation::{ApplicationBuilder, StartupError};
+use tokio::sync::Notify;
 
 const MINUTE: Duration = Duration::from_secs(60);
 
@@ -181,19 +182,23 @@ async fn a_store_that_starts_failing_is_announced_once() -> laravel::Result<()> 
 #[tokio::test]
 async fn listeners_can_use_the_cache_that_failed_over() -> laravel::Result<()> {
     let announced = Arc::new(AtomicUsize::new(0));
+    let completed = Arc::new(Notify::new());
     let (app, primary, backup) = configure();
     let app = app
         .with_events({
             let announced = Arc::clone(&announced);
+            let completed = Arc::clone(&completed);
             move |events, _| {
                 events.listen(move |_failed: Event<CacheFailedOver>| {
                     let announced = Arc::clone(&announced);
+                    let completed = Arc::clone(&completed);
                     async move {
                         // Stopping after a few nested announcements makes a regression fail, not overflow...
                         if announced.fetch_add(1, Ordering::SeqCst) < 3 {
                             assert_eq!(cache::get::<String>("user").await?.as_deref(), Some("Taylor"));
                             cache::add("alerted", true, MINUTE).await?;
                         }
+                        completed.notify_one();
                         Ok(())
                     }
                 });
@@ -203,6 +208,9 @@ async fn listeners_can_use_the_cache_that_failed_over() -> laravel::Result<()> {
     primary.set_down(true);
 
     app.scope(cache::put("user", "Taylor", MINUTE)).await?;
+    tokio::time::timeout(Duration::from_secs(5), completed.notified())
+        .await
+        .expect("the failover listener completes");
 
     assert_eq!(
         announced.load(Ordering::SeqCst),
@@ -248,6 +256,64 @@ async fn when_every_store_fails_the_last_error_is_returned() -> laravel::Result<
         primary.set_down(true);
         assert_eq!(cache::get::<i64>("a").await?, Some(7));
         events.assert_dispatched_times::<CacheFailedOver>(2);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn blocked_failover_listeners_do_not_block_protected_work() -> laravel::Result<()> {
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let completed = Arc::new(Notify::new());
+    let (app, primary, _backup) = configure();
+    let app = app
+        .with_events({
+            let entered = Arc::clone(&entered);
+            let release = Arc::clone(&release);
+            let completed = Arc::clone(&completed);
+            move |events, _| {
+                events.listen(move |_: Event<CacheFailedOver>| {
+                    let entered = Arc::clone(&entered);
+                    let release = Arc::clone(&release);
+                    let completed = Arc::clone(&completed);
+                    async move {
+                        entered.notify_one();
+                        release.notified().await;
+                        completed.notify_one();
+                    }
+                });
+            }
+        })
+        .create();
+    primary.set_down(true);
+
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        app.scope(async {
+            cache::lock("reports", MINUTE)?
+                .get(|| async {
+                    entered.notified().await;
+                    let competing = cache::store("backup")?.lock("reports", MINUTE);
+                    Ok((competing.is_locked().await?, competing.acquire().await?))
+                })
+                .await
+        }),
+    )
+    .await;
+
+    // Open the gate even when acquisition timed out, so a regression leaves no blocked observer...
+    release.notify_one();
+    tokio::time::timeout(Duration::from_secs(5), completed.notified())
+        .await
+        .expect("the released failover listener completes");
+    assert_eq!(
+        result.expect("protected work must not wait for the failover listener")?,
+        Some((true, false)),
+        "protected work completes while the observer is blocked and the fallback lock excludes competitors"
+    );
+    app.scope(async {
+        assert!(!cache::store("backup")?.lock("reports", MINUTE).is_locked().await?);
         Ok(())
     })
     .await

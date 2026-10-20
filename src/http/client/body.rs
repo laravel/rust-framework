@@ -135,7 +135,12 @@ impl Outgoing {
     pub(super) fn observation(&self, mut request: Request) -> Request {
         match self {
             Self::Bytes(body) => request.body = body.clone(),
-            Self::Multipart { fields, .. } => request.fields.clone_from(fields),
+            Self::Multipart { fields, .. } => {
+                request
+                    .headers
+                    .insert(header::CONTENT_TYPE, HeaderValue::from_static("multipart/form-data"));
+                request.fields.clone_from(fields);
+            }
             Self::File(_) => {}
         }
 

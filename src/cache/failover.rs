@@ -50,7 +50,7 @@ impl FailoverStore {
                     };
                     for ((failed_store, error), announce) in failed.iter().zip(newly_failed) {
                         if announce {
-                            self.announce(failed_store, name, error).await;
+                            self.announce(failed_store, name, error);
                         }
                     }
                     return Ok(value);
@@ -66,15 +66,14 @@ impl FailoverStore {
     }
 
     /// Announce a store that wasn't already failing.
-    async fn announce(&self, failed_store: &str, fallback_store: &str, error: &Error) {
+    fn announce(&self, failed_store: &str, fallback_store: &str, error: &Error) {
         tracing::warn!(store = %self.name, failed_store, fallback_store, %error, "The cache failed over to a working store");
-        let _ = crate::event::dispatch_observed(|| CacheFailedOver {
+        crate::event::dispatch_observed_background(|| CacheFailedOver {
             store: self.name.clone(),
             failed_store: failed_store.to_owned(),
             fallback_store: fallback_store.to_owned(),
             error: error.to_string(),
-        })
-        .await;
+        });
     }
 }
 

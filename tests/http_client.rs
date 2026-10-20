@@ -48,6 +48,72 @@ async fn lifecycle_events_observe_each_fake_attempt_and_transport_failure() {
     .await;
 }
 
+#[tokio::test]
+async fn multipart_events_expose_text_fields_without_file_contents() {
+    use laravel::http::client::Attachment;
+    use laravel::http::client::events::{RequestSending, ResponseReceived};
+
+    let app = application();
+    app.scope(async {
+        let events = laravel::event::fake();
+        let http = client::fake();
+        client::post("https://example.com/upload")
+            .form([("caption", "At Laracon"), ("owner", "Taylor")])
+            .attach("photo", Attachment::from_data("image bytes", "portrait.png"))
+            .await
+            .unwrap();
+
+        let sending = events.dispatched::<RequestSending>();
+        let received = events.dispatched::<ResponseReceived>();
+        assert_eq!(sending.len(), 1);
+        assert_eq!(received.len(), 1);
+        for request in [&sending[0].request, &received[0].request] {
+            assert_eq!(request.header("content-type"), Some("multipart/form-data"));
+            assert_eq!(request.data(), json!({ "caption": "At Laracon", "owner": "Taylor" }));
+            assert!(request.body().is_empty());
+            assert!(request.files().is_empty());
+        }
+
+        http.assert_sent_count(1);
+        let sent = http.sent();
+        assert_eq!(sent[0].data(), json!({ "caption": "At Laracon", "owner": "Taylor" }));
+        assert!(sent[0].has_file("photo", "portrait.png"));
+        assert_eq!(sent[0].files()[0].contents(), b"image bytes");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn multipart_sending_listeners_can_reject_before_files_are_read() {
+    use laravel::event::Event;
+    use laravel::http::client::Attachment;
+    use laravel::http::client::events::RequestSending;
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_events(|events, _| {
+            events.listen(|event: Event<RequestSending>| async move {
+                assert_eq!(event.request.header("content-type"), Some("multipart/form-data"));
+                assert_eq!(event.request.data(), json!({ "caption": "Not sent" }));
+                assert!(event.request.files().is_empty());
+                Err::<(), _>(laravel::Error::msg(403, "upload rejected"))
+            });
+        })
+        .create();
+    app.scope(async {
+        let http = client::fake();
+        let error = client::post("https://example.com/upload")
+            .form([("caption", "Not sent")])
+            .attach("photo", Attachment::from_path(concat!(file!(), "/missing.png")))
+            .await
+            .unwrap_err();
+
+        assert!(matches!(error, Error::Event(_)), "{error:?}");
+        http.assert_nothing_sent();
+    })
+    .await;
+}
+
 /// Serve a router on a free local port, returning its URL.
 pub(crate) async fn serve(router: axum::Router) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

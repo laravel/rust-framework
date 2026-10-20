@@ -820,9 +820,11 @@ The console dispatches [events](events.md) from `laravel::console::events`:
 | `CommandStarting` | After parsing succeeds, immediately before command execution |
 | `CommandFinished` | After error reporting and output handling determine the exit code, before process-level background draining |
 
-`ArtisanStarting` carries an owned `commands` definition. `CommandStarting` carries the canonical `command` name, executable `program`, and original `arguments` without the executable. `CommandFinished` carries that invocation metadata in `command` and the final `exit_code`.
+`ArtisanStarting` carries an owned `commands` definition. `CommandStarting` carries the canonical `command` name, executable `program`, and original `arguments` without the executable. When an empty argument list defaults to `serve`, `command` is `serve` and `arguments` remains empty. `CommandFinished` carries that invocation metadata in `command` and the final `exit_code`.
 
-Every console invocation generates a fresh `event.metadata().invocation_id` before application boot. Lifecycle events and application events dispatched in that invocation share the ID, including background events. Nested commands get their own IDs without changing the caller's ID. Use this [metadata](events.md#event-metadata) to group events into an invocation timeline.
+Every console invocation generates a fresh `event.metadata().invocation_id` before application boot. Console lifecycle events and application events dispatched in the command's context share the ID, including background events. Nested commands get their own IDs without changing the caller's ID. Use this [metadata](events.md#event-metadata) to group events into an invocation timeline.
+
+Application boot runs once in an application-wide context. Events dispatched by boot hooks have no invocation ID, even when a command triggers boot.
 
 Register listeners through `with_events`:
 

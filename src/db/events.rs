@@ -1,10 +1,8 @@
 //! Observations of managed database operations. Listener failures are reported, not returned as database errors.
 
-use std::panic::AssertUnwindSafe;
-
-use futures_util::FutureExt;
-
 use super::QueryInfo;
+
+pub(super) use crate::event::dispatch_observed_reporting as observe;
 
 /// A successful managed query, with the same binding redaction policy as diagnostics.
 #[derive(Clone, Debug)]
@@ -64,17 +62,4 @@ pub struct TransactionRolledBack {
     pub driver: &'static str,
     /// Nesting level that rolled back.
     pub level: usize,
-}
-
-pub(super) async fn observe<E: Send + Sync + 'static>(event: impl FnOnce() -> E) {
-    if crate::context::Context::current().is_none() {
-        return;
-    }
-    let result = AssertUnwindSafe(crate::event::dispatch_observed(event))
-        .catch_unwind()
-        .await
-        .unwrap_or_else(|panic| Err(crate::exceptions::panic::into_error(&*panic)));
-    if let Err(error) = result {
-        crate::report(error);
-    }
 }

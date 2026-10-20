@@ -173,6 +173,189 @@ async fn typed_database_events_observe_redaction_and_nested_outcomes() -> larave
 }
 
 #[tokio::test]
+async fn deferred_database_observer_failures_do_not_abort_commit_or_later_callbacks() -> laravel::Result<()> {
+    use laravel::db::events::QueryExecuted;
+    use laravel::event::Event;
+
+    let reports = Arc::new(Mutex::new(Vec::new()));
+    let delivered = Arc::new(Mutex::new(Vec::new()));
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| {
+            config.database.default = "primary".into();
+            config.database.connections.insert("primary".into(), memory());
+        })
+        .with_events({
+            let delivered = Arc::clone(&delivered);
+            move |events, _| {
+                events.listen_after_commit(|event: Event<QueryExecuted>| async move {
+                    if event.query.sql == "INSERT INTO records VALUES (17)" {
+                        return Err(laravel::Error::msg(500, "observer error"));
+                    }
+                    Ok(())
+                });
+                events.listen_after_commit(|event: Event<QueryExecuted>| async move {
+                    assert_ne!(event.query.sql, "INSERT INTO records VALUES (17)", "observer panic");
+                });
+                events.listen_after_commit(move |event: Event<QueryExecuted>| {
+                    let delivered = Arc::clone(&delivered);
+                    async move {
+                        if event.query.sql == "INSERT INTO records VALUES (17)" {
+                            delivered.lock().unwrap().push("listener");
+                        }
+                    }
+                });
+            }
+        })
+        .with_exceptions({
+            let reports = Arc::clone(&reports);
+            move |exceptions, _| {
+                exceptions.report_all(move |error| reports.lock().unwrap().push(error.to_string()));
+            }
+        })
+        .create();
+
+    app.scope(async {
+        let connection = db::connection_for::<Sqlite>()?;
+        connection
+            .query("CREATE TABLE records (value INTEGER)")
+            .statement()
+            .await?;
+        connection
+            .transaction(async |tx| {
+                tx.query("INSERT INTO records VALUES (17)").insert().await?;
+                let delivered = Arc::clone(&delivered);
+                tx.after_commit(move || async move {
+                    delivered.lock().unwrap().push("callback");
+                    Ok(())
+                })
+                .await?;
+                Ok(())
+            })
+            .await?;
+        assert_eq!(
+            connection
+                .query("SELECT value FROM records")
+                .select_one()
+                .await?
+                .unwrap()
+                .try_get::<i64, _>("value")?,
+            17,
+        );
+        Ok::<(), laravel::Error>(())
+    })
+    .await?;
+
+    assert_eq!(*delivered.lock().unwrap(), ["listener", "callback"]);
+    let reports = reports.lock().unwrap();
+    assert_eq!(reports.len(), 2, "both observer failures are reported: {reports:?}");
+    assert_eq!(reports[0], "observer error");
+    assert!(reports[1].contains("observer panic"), "{}", reports[1]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn deferred_transaction_observers_follow_their_own_commit_and_rollback() -> laravel::Result<()> {
+    use laravel::db::events::{TransactionBeginning, TransactionCommitting};
+    use laravel::event::Event;
+
+    let delivered = Arc::new(Mutex::new(Vec::new()));
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| {
+            config.database.default = "primary".into();
+            config.database.connections.insert("primary".into(), memory());
+            config.database.connections.insert("reporting".into(), memory());
+        })
+        .with_events({
+            let delivered = Arc::clone(&delivered);
+            move |events, _| {
+                let begun = Arc::clone(&delivered);
+                events.listen_after_commit(move |event: Event<TransactionBeginning>| {
+                    let begun = Arc::clone(&begun);
+                    async move {
+                        begun
+                            .lock()
+                            .unwrap()
+                            .push((event.connection.clone(), "begin", event.level));
+                    }
+                });
+                events.listen_after_commit(move |event: Event<TransactionCommitting>| {
+                    let delivered = Arc::clone(&delivered);
+                    async move {
+                        delivered
+                            .lock()
+                            .unwrap()
+                            .push((event.connection.clone(), "committing", event.level));
+                    }
+                });
+            }
+        })
+        .create();
+
+    app.scope(async {
+        let primary = db::connection_for::<Sqlite>()?;
+        let rollback: laravel::Result<()> = primary
+            .transaction(async |_| {
+                assert_eq!(delivered.lock().unwrap().len(), 0, "beginning waits for commit");
+                Err(laravel::Error::msg(409, "rollback"))
+            })
+            .await;
+        assert!(rollback.is_err(), "the transaction rolls back");
+        assert_eq!(delivered.lock().unwrap().len(), 0);
+
+        let mut root = primary.begin().await?;
+        root.begin().await?.rollback().await?;
+        root.begin().await?.commit().await?;
+        assert_eq!(delivered.lock().unwrap().len(), 0, "savepoints wait for the root");
+        let reporting = db::manager().named_for::<Sqlite>("reporting")?;
+        root.scope(async |_| {
+            reporting
+                .transaction(async |_| {
+                    assert_eq!(
+                        delivered.lock().unwrap().len(),
+                        0,
+                        "the inner connection waits for its own commit"
+                    );
+                    Ok(())
+                })
+                .await?;
+            assert_eq!(
+                *delivered.lock().unwrap(),
+                [
+                    ("reporting".to_owned(), "begin", 1),
+                    ("reporting".to_owned(), "committing", 1)
+                ],
+                "an independent connection does not wait for the enclosing transaction",
+            );
+            Ok(())
+        })
+        .await?;
+        let callbacks = Arc::clone(&delivered);
+        root.after_commit(move || async move {
+            callbacks.lock().unwrap().push(("primary".to_owned(), "callback", 1));
+            Ok(())
+        })
+        .await?;
+        root.commit().await?;
+        assert_eq!(
+            *delivered.lock().unwrap(),
+            [
+                ("reporting".to_owned(), "begin", 1),
+                ("reporting".to_owned(), "committing", 1),
+                ("primary".to_owned(), "begin", 2),
+                ("primary".to_owned(), "committing", 2),
+                ("primary".to_owned(), "begin", 1),
+                ("primary".to_owned(), "callback", 1),
+                ("primary".to_owned(), "committing", 1),
+            ],
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn raw_queries_bind_values_and_return_rows_counts_and_insert_ids() -> laravel::Result<()> {
     let app = application();
     let manager = app.resolve::<DatabaseManager>().await;

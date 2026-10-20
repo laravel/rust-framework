@@ -192,7 +192,7 @@ Awaited dispatch captures metadata when its future is first polled. Background d
 
 For HTTP requests, the invocation ID matches the request's `X-Request-Id` response header. Each console invocation generates a fresh ID before application boot, including nested commands and command tests. A nested command has its own ID. When the caller resumes, its original ID is unchanged.
 
-Background work that retains the context also retains the invocation ID. Application scopes and service factories without an invocation context have no ID. Background listeners still inherit tracing spans. An invocation ID is not a distributed trace ID.
+Background work that retains the context also retains the invocation ID. Application boot hooks run in a shared application-wide context without an invocation ID, even when a console command triggers boot. Application scopes and service factories without an invocation context also have no ID. Background listeners still inherit tracing spans. An invocation ID is not a distributed trace ID.
 
 The timestamp records dispatch time, not when you constructed the payload or started the operation it describes. Log this captured timestamp rather than the listener's current time. Timestamps can match, and wall clocks can move backwards. They do not guarantee an exact order between concurrent events or across servers. Background delivery remains best effort, not a durable audit trail.
 

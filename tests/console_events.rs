@@ -130,3 +130,37 @@ async fn console_events_follow_nested_execution_and_keep_nonzero_statuses() {
         assert_eq!(event.metadata().invocation_id.as_ref(), Some(&ids[2]));
     }
 }
+
+#[tokio::test]
+async fn default_serve_events_keep_original_arguments() {
+    let app = Application::configure().replace_env(Env::default()).create();
+    let events = app.scope(async { event::fake() }).await;
+
+    app.command_args(std::iter::empty::<&str>())
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains("The serve command requires the application's binary.");
+    app.command_args(["serve"])
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains("The serve command requires the application's binary.");
+    app.command_args(["-n", "--port=9000"])
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains("The serve command requires the application's binary.");
+
+    let starting = events.dispatched::<CommandStarting>();
+    let finished = events.dispatched::<CommandFinished>();
+    assert_eq!(starting.len(), 3);
+    assert_eq!(finished.len(), 3);
+    let expected: &[&[&str]] = &[&[], &["serve"], &["-n", "--port=9000"]];
+    for (index, arguments) in expected.iter().enumerate() {
+        let arguments: Vec<_> = arguments.iter().copied().map(std::ffi::OsString::from).collect();
+        assert_eq!(starting[index].command, "serve");
+        assert_eq!(starting[index].program, "app");
+        assert_eq!(starting[index].arguments, arguments);
+        assert_eq!(finished[index].command.command, "serve");
+        assert_eq!(finished[index].command.arguments, arguments);
+        assert_eq!(finished[index].exit_code, 1);
+    }
+}

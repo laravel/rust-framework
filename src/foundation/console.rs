@@ -103,8 +103,7 @@ impl Application {
                 let result = AssertUnwindSafe(async {
                     self.boot().await?;
                     match arguments {
-                        Ok(mut arguments) => {
-                            default_to_serve(&mut arguments);
+                        Ok(arguments) => {
                             let code = self
                                 .shared
                                 .commands
@@ -309,19 +308,6 @@ async fn finish(shared: &Shared, interrupted: impl Future<Output = ()>) {
 
     if tokio::time::timeout_at(deadline, close_database(shared)).await.is_err() {
         tracing::warn!(target: "laravel::db", "Database shutdown deadline expired with connections still checked out");
-    }
-}
-
-fn default_to_serve(arguments: &mut Vec<OsString>) {
-    let input = arguments
-        .iter()
-        .position(|argument| !crate::console::is_global_option(argument));
-    if input.is_none_or(|index| {
-        arguments[index]
-            .to_str()
-            .is_some_and(|argument| argument.starts_with('-') && !matches!(argument, "-h" | "--help"))
-    }) {
-        arguments.insert(input.unwrap_or(arguments.len()), OsString::from("serve"));
     }
 }
 

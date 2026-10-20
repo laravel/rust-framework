@@ -137,11 +137,14 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
         inner.invalidated.clear();
 
         let active = ActiveTransaction::new(connection.entry.routing());
-        super::events::observe(|| super::events::TransactionBeginning {
-            connection: connection.name().to_owned(),
-            driver: DB::NAME,
-            level: DB::TransactionManager::get_transaction_depth(&inner),
-        })
+        callbacks::scope(
+            Some(Arc::clone(&callbacks.frame)),
+            super::events::observe(|| super::events::TransactionBeginning {
+                connection: connection.name().to_owned(),
+                driver: DB::NAME,
+                level: DB::TransactionManager::get_transaction_depth(&inner),
+            }),
+        )
         .await;
         Ok(Self {
             connection,
@@ -267,11 +270,14 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
         }
 
         let level = self.level();
-        super::events::observe(|| super::events::TransactionCommitting {
-            connection: self.connection.name().to_owned(),
-            driver: DB::NAME,
-            level,
-        })
+        callbacks::scope(
+            Some(Arc::clone(&self.callbacks.frame)),
+            super::events::observe(|| super::events::TransactionCommitting {
+                connection: self.connection.name().to_owned(),
+                driver: DB::NAME,
+                level,
+            }),
+        )
         .await;
 
         // Interrupted lifecycle commands leave the entire physical transaction's state uncertain...

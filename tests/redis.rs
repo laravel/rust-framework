@@ -14,6 +14,100 @@ use laravel::testing::MakesHttpRequests;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 
 #[tokio::test]
+async fn resp3_nested_server_errors_emit_failure_without_changing_replies() {
+    use laravel::redis::events::{CommandExecuted, CommandFailed};
+
+    let replies: &[&[u8]] = &[
+        b"%1\r\n+failure\r\n-ERR map value\r\n",
+        b"%1\r\n*1\r\n-ERR map key\r\n+value\r\n",
+        b"~2\r\n+first\r\n%1\r\n+key\r\n-ERR set member\r\n",
+        b"|1\r\n+key\r\n+value\r\n*1\r\n-ERR attribute data\r\n",
+        b"|1\r\n*1\r\n-ERR attribute key\r\n+value\r\n+data\r\n",
+        b"|1\r\n+key\r\n~1\r\n-ERR attribute value\r\n+data\r\n",
+        b"|1\r\n+key\r\n-ERR later attribute\r\n-ERR first data\r\n",
+        b"%1\r\n-ERR first key\r\n-ERR later value\r\n",
+    ];
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("redis://{}/?protocol=resp3", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let (reader, mut writer) = socket.into_split();
+        let mut reader = tokio::io::BufReader::new(reader);
+        let mut next = 0;
+        while let Some(command) = read_command(&mut reader).await {
+            let reply: &[u8] = match command.as_str() {
+                "HELLO" => b"%2\r\n+server\r\n+redis\r\n+proto\r\n:3\r\n",
+                "EVAL" => {
+                    let reply = replies[next / 3];
+                    next += 1;
+                    reply
+                }
+                "PING" => b"%1\r\n+healthy\r\n~2\r\n:1\r\n:2\r\n",
+                _ => b"+OK\r\n",
+            };
+            writer.write_all(reply).await.unwrap();
+            if next == replies.len() * 3 && command == "PING" {
+                return;
+            }
+        }
+    });
+    let manager = manager([("observed", ConnectionConfig::new(url))]);
+    let app = Application::configure().replace_env(Env::default()).create();
+    app.scope(async {
+        let events = laravel::event::fake();
+        let mut connection = manager.named("observed").unwrap();
+        for (index, reply) in replies.iter().enumerate() {
+            let expected = client::parse_redis_value(reply).unwrap();
+            let expected_error = expected.clone().extract_error().unwrap_err();
+            let command = client::cmd("EVAL");
+            let raw = connection.req_packed_command(&command).await.unwrap();
+            assert_eq!(raw, expected);
+
+            let error = command.query_async::<client::Value>(&mut connection).await.unwrap_err();
+            assert_eq!(error.kind(), expected_error.kind());
+            assert_eq!(error.to_string(), expected_error.to_string());
+
+            let error = client::pipe()
+                .cmd("EVAL")
+                .query_async::<Vec<client::Value>>(&mut connection)
+                .await
+                .unwrap_err();
+            assert_eq!(error.kind(), expected_error.kind());
+            assert_eq!(error.to_string(), expected_error.to_string());
+
+            let failed = events.dispatched::<CommandFailed>();
+            assert_eq!(failed.len(), (index + 1) * 3);
+            for (event, command) in failed[index * 3..].iter().zip(["EVAL", "EVAL", "PIPELINE"]) {
+                assert_eq!(event.operation.connection, "observed");
+                assert_eq!(event.operation.command, command);
+                assert_eq!(event.error.kind(), expected_error.kind());
+                assert_eq!(event.error.to_string(), expected_error.to_string());
+            }
+            events.assert_not_dispatched::<CommandExecuted>();
+        }
+
+        let reply = client::cmd("PING")
+            .query_async::<client::Value>(&mut connection)
+            .await
+            .unwrap();
+        assert_eq!(
+            reply,
+            client::Value::Map(vec![(
+                client::Value::SimpleString("healthy".to_owned()),
+                client::Value::Set(vec![client::Value::Int(1), client::Value::Int(2)]),
+            )])
+        );
+        events.assert_dispatched_times::<CommandExecuted>(1);
+        events.assert_dispatched_times::<CommandFailed>(replies.len() * 3);
+    })
+    .await;
+    tokio::time::timeout(Duration::from_secs(5), server)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
 #[ignore = "requires OMEGA_TEST_REDIS_URL pointing to a disposable Redis server"]
 async fn lifecycle_events_observe_commands_pipeline_and_preserve_server_errors() {
     use laravel::redis::events::{CommandExecuted, CommandFailed};

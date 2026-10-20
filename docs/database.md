@@ -943,10 +943,12 @@ let app = Application::configure().with_events(|events, _| {
 
 Transaction events carry the connection name, driver, and nesting `level`, starting at one for a root transaction. A savepoint commit does not mean the outer transaction committed. Completion events run after callbacks, even when a callback returns an error. Drop, cancellation, failed begins, and uncertain rollback outcomes do not emit confirmed completion events.
 
+Beginning and committing events use the observed transaction's callback context. Their `listen_after_commit` listeners wait for that transaction's outermost commit and are discarded on rollback, including savepoint rollback. A transaction on another connection uses its own commit, not the enclosing transaction's outcome.
+
 Root completion listeners run after the connection is released and may query it again. Begin, committing, transaction-query, and cursor listeners still hold a connection. Do not acquire from the same pool in those listeners if all its connections could be in use.
 
 `ConnectionEstablished` describes a logical wrapper, not an open socket. Repeated lookups and clones do not emit it again. Purging or replacing the connection definition creates a new identity that can emit it. Configuration and connectivity remain lazy.
 
 Connection lookup is synchronous, so `ConnectionEstablished` uses [background delivery](events.md#background-dispatch). Its listeners need not finish before lookup returns or before query listeners run. Background delivery requires a Tokio runtime and stops accepting events during shutdown.
 
-All database events require an application context. Standalone managers retain diagnostics without dispatching application events. Listener errors and panics are reported without changing database results or retry decisions. Cancelling the caller can interrupt awaited delivery.
+All database events require an application context. Standalone managers retain diagnostics without dispatching application events. Listener errors and panics are reported without changing database results or retry decisions, including when listeners run after commit. Failed observers do not stop later listeners or callbacks. Explicit application `db::after_commit` callbacks retain their normal [failure behavior](#after-commit-work-from-business-logic). Cancelling the caller can interrupt awaited delivery.

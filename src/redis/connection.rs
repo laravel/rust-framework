@@ -410,7 +410,17 @@ impl Connection {
 fn server_error(value: &Value) -> Option<::redis::RedisError> {
     match value {
         Value::ServerError(error) => Some(error.clone().into()),
-        Value::Array(values) => values.iter().find_map(server_error),
+        Value::Array(values) | Value::Set(values) | Value::Push { data: values, .. } => {
+            values.iter().find_map(server_error)
+        }
+        Value::Map(entries) => entries
+            .iter()
+            .find_map(|(key, value)| server_error(key).or_else(|| server_error(value))),
+        Value::Attribute { data, attributes } => server_error(data).or_else(|| {
+            attributes
+                .iter()
+                .find_map(|(key, value)| server_error(key).or_else(|| server_error(value)))
+        }),
         _ => None,
     }
 }

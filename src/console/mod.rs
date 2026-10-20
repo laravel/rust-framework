@@ -469,7 +469,7 @@ impl Commands {
         &self,
         app: &Application,
         program: OsString,
-        arguments: Vec<OsString>,
+        mut arguments: Vec<OsString>,
         console: &mut Console,
         started: &mut Option<events::CommandStarting>,
     ) -> Result<u8> {
@@ -481,6 +481,7 @@ impl Commands {
         })
         .await;
         let mut root = with_local_verbosity(definition.clone());
+        let default_command = default_to_serve(&mut arguments);
         let input = || std::iter::once(program.clone()).chain(arguments.iter().cloned());
         let mut matches = match root.try_get_matches_from_mut(input()) {
             Ok(matches) => matches,
@@ -516,6 +517,11 @@ impl Commands {
         let (callbacks, signals) = signals::SignalScope::new(console.is_captured(), console.signals.clone());
         context.set_command_signals(callbacks);
 
+        // Only parsing sees the implicit command; lifecycle events retain the caller's input...
+        if let Some(index) = default_command {
+            arguments.remove(index);
+        }
+
         *started = Some(events::CommandStarting {
             command: name,
             program,
@@ -525,6 +531,22 @@ impl Commands {
 
         signals.run((registered.run)(matches, app, console)).await?
     }
+}
+
+fn default_to_serve(arguments: &mut Vec<OsString>) -> Option<usize> {
+    let input = arguments.iter().position(|argument| !is_global_option(argument));
+    if input.is_none_or(|index| {
+        arguments[index]
+            .to_str()
+            .is_some_and(|argument| argument.starts_with('-') && !matches!(argument, "-h" | "--help"))
+    }) {
+        let index = input.unwrap_or(arguments.len());
+        arguments.insert(index, OsString::from("serve"));
+
+        return Some(index);
+    }
+
+    None
 }
 
 fn render_parse_error(

@@ -115,7 +115,7 @@ cache.add_store("failover", StoreConfig::failover(["database", "memory"]));
 CACHE_STORE=failover
 ```
 
-Every operation starts with the first store again, so the failover store uses the first store as soon as it recovers. When every store fails, the operation returns the last store's error. After a fallback succeeds, Laravel Omega logs a warning and dispatches a `CacheFailedOver` [event](#events) for each newly failing store.
+Every operation starts with the first store again, so the failover store uses the first store as soon as it recovers. When every store fails, the operation returns the last store's error. After a fallback succeeds, Laravel Omega logs a warning and schedules a best-effort background `CacheFailedOver` [event](#events) for each newly failing store. Operations do not wait for these listeners, so a slow observer does not delay access to an acquired lock.
 
 Laravel Omega doesn't copy values and locks between stores. Anything written to the fallback during an outage is invisible once the first store is back. So either fail over to a store that all your servers share, or accept that each server caches and locks on its own during an outage.
 
@@ -661,8 +661,10 @@ Counters, nonzero `touch`, locks, memoized reads, and the keys that `flexible` k
 
 An `add` rejected because the key exists emits `WritingKey` without `KeyWritten` or `KeyWriteFailed`. Rejection is not a storage failure. A failed batch may have partially written values. Its failure events describe attempted keys, not a rollback.
 
-Listeners are awaited before the operation returns. A listener error before the operation prevents it. A success-listener error is returned after the store has changed. Failure listeners cannot replace a store error. Store errors populate failure events with their messages. When removal returns `false`, `KeyForgetFailed.error` is `None`, and a listener error is returned normally. Events are only constructed when observed by a listener or fake.
+Value lifecycle listeners are awaited before the operation returns. A listener error before the operation prevents it. A success-listener error is returned after the store has changed. Failure listeners cannot replace a store error. Store errors populate failure events with their messages. When removal returns `false`, `KeyForgetFailed.error` is `None`, and a listener error is returned normally. Events are only constructed when observed by a listener or fake.
 
 `CacheFailedOver` carries `failed_store`, `fallback_store`, and the error message. It fires with a warning only after a fallback returns `Ok`, including a cache miss or rejected conditional add. If every store fails, the operation returns the last error without a failover event.
 
-Repeated use of the same fallback does not repeat announcements. Successful operations update which stores have been announced as failing. An all-store outage leaves that state unchanged. Failover listeners may use the same cache without recursively announcing the same outage. Their errors do not replace the successful fallback result.
+Unlike value lifecycle events, `CacheFailedOver` listeners run in a best-effort [background task](tasks.md). The operation does not wait for listener completion, and listeners may run after it returns. Listener errors and panics are reported through the exception handler, never returned as an operation failure. If background work cannot be admitted, such as during shutdown, the event is skipped without changing the successful fallback result. Delivery is in-process, without durability or retries. Shutdown may cancel listeners at its deadline.
+
+Repeated use of the same fallback does not repeat announcements. Successful operations publish which stores have been announced as failing before scheduling listeners. An all-store outage leaves that state unchanged. Failover listeners may use the same cache without recursively announcing the same outage. A skipped notification is not retried until recovery and a new failure make the store newly failing again.
