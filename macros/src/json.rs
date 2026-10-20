@@ -16,7 +16,7 @@ pub fn expand(input: DeriveInput) -> TokenStream {
 
     quote! {
         impl #implementation ::laravel::db::JsonElement for #name #types #constraints {}
-        impl #implementation ::laravel::db::__Nullable for #name #types #constraints {
+        impl #implementation ::laravel::db::Nullable for #name #types #constraints {
             fn null() -> ::laravel::db::Value<'static> {
                 ::laravel::db::Value::Json(None)
             }

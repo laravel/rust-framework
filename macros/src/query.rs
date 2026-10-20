@@ -104,6 +104,29 @@ pub fn expand(input: Input) -> syn::Result<TokenStream> {
     }})
 }
 
+/// Expand `db::raw!` into a query builder expression, with the same template rules as `db::query!`.
+pub fn expand_raw(literal: &LitStr) -> syn::Result<TokenStream> {
+    let raw = Ident::new("__omega_raw", Span::mixed_site());
+    let steps = parse_template(literal)?
+        .into_iter()
+        .map(|part| match part {
+            Part::Sql(text) => Ok(quote! { #raw.__sql(#text); }),
+            Part::Value(name) => Ok(quote! { #raw.__value(&#name); }),
+            Part::List(name) => Ok(quote! { #raw.__list((#name).iter()); }),
+            Part::Rows(..) => Err(syn::Error::new(
+                literal.span(),
+                "raw fragments bind {value} or {...values}; expand rows with db::query! instead",
+            )),
+        })
+        .collect::<syn::Result<Vec<_>>>()?;
+
+    Ok(quote! {{
+        let mut #raw = ::laravel::db::Expr::__raw();
+        #(#steps)*
+        #raw
+    }})
+}
+
 fn parse_template(literal: &LitStr) -> syn::Result<Vec<Part>> {
     let text = literal.value();
     let mut parts = Vec::new();

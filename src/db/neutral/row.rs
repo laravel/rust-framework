@@ -129,20 +129,33 @@ impl AnyRow {
 
 /// A value supported by the driver-neutral row interface.
 /// The trait is implemented for primitives, temporal types, decimals, JSON, identifiers and nullable forms.
-pub trait Decode: private::Sealed + Sized {
-    #[doc(hidden)]
+///
+/// Implement it for your own column types, usually by decoding a supported type and converting it.
+/// `AnyRow::try_get` rejects SQL NULL before calling `decode`, and `Option<T>` decodes NULL as `None`
+/// for every `T: Decode`.
+///
+/// ```
+/// use laravel::db::{AnyRow, Decode};
+///
+/// struct Email(String);
+///
+/// impl Decode for Email {
+///     fn decode(row: &AnyRow, index: usize) -> laravel::Result<Self> {
+///         String::decode(row, index).map(Email)
+///     }
+/// }
+/// ```
+pub trait Decode: Sized {
+    /// Whether SQL NULL decodes into this type, as it does into `Option<T>`.
+    /// When `false`, `AnyRow::try_get` fails on NULL without calling [`Decode::decode`].
     const NULLABLE: bool = false;
-    #[doc(hidden)]
+
+    /// Decode the column at a zero-based position.
+    ///
+    /// # Errors
+    /// Returns an error when the column's value can't be converted into this type.
     fn decode(row: &AnyRow, index: usize) -> Result<Self>;
 }
-
-mod private {
-    #[doc(hidden)]
-    pub trait Sealed {}
-}
-
-#[doc(hidden)]
-pub use private::Sealed as __DecodeSealed;
 
 #[doc(hidden)]
 pub fn __decode_enum<T: serde::de::DeserializeOwned>(row: &AnyRow, index: usize) -> Result<T> {
@@ -158,7 +171,6 @@ pub(super) fn conversion_error(index: usize, error: impl Into<sqlx::error::BoxDy
     .into()
 }
 
-impl private::Sealed for i64 {}
 impl Decode for i64 {
     fn decode(row: &AnyRow, index: usize) -> Result<Self> {
         match row {
@@ -184,7 +196,6 @@ impl Decode for i64 {
 
 macro_rules! integer {
     ($($type:ty),+) => { $(
-        impl private::Sealed for $type {}
         impl Decode for $type {
             fn decode(row: &AnyRow, index: usize) -> Result<Self> {
                 Self::try_from(i64::decode(row, index)?).map_err(|error| conversion_error(index, error))
@@ -195,7 +206,6 @@ macro_rules! integer {
 
 integer!(i8, i16, i32);
 
-impl private::Sealed for u64 {}
 impl Decode for u64 {
     fn decode(row: &AnyRow, index: usize) -> Result<Self> {
         match row {
@@ -210,7 +220,6 @@ impl Decode for u64 {
 
 macro_rules! unsigned {
     ($($type:ty),+) => { $(
-        impl private::Sealed for $type {}
         impl Decode for $type {
             fn decode(row: &AnyRow, index: usize) -> Result<Self> {
                 Self::try_from(u64::decode(row, index)?).map_err(|error| conversion_error(index, error))
@@ -221,7 +230,6 @@ macro_rules! unsigned {
 
 unsigned!(u8, u16, u32, usize);
 
-impl private::Sealed for f64 {}
 impl Decode for f64 {
     fn decode(row: &AnyRow, index: usize) -> Result<Self> {
         match row {
@@ -236,7 +244,6 @@ impl Decode for f64 {
 
 macro_rules! native {
     ($($type:ty),+) => { $(
-        impl private::Sealed for $type {}
         impl Decode for $type {
             fn decode(row: &AnyRow, index: usize) -> Result<Self> {
                 dispatch!(row, AnyRow, row => row.try_get(index).map_err(Into::into))
@@ -249,7 +256,6 @@ native!(bool, f32, String, Vec<u8>);
 
 macro_rules! address {
     ($($type:ty),+) => { $(
-        impl private::Sealed for $type {}
         impl Decode for $type {
             fn decode(row: &AnyRow, index: usize) -> Result<Self> {
                 String::decode(row, index)?.parse().map_err(|error| conversion_error(index, error))
@@ -260,21 +266,18 @@ macro_rules! address {
 
 address!(IpAddr, Ipv4Addr, Ipv6Addr);
 
-impl<T: serde::de::DeserializeOwned> private::Sealed for Json<T> {}
 impl<T: serde::de::DeserializeOwned> Decode for Json<T> {
     fn decode(row: &AnyRow, index: usize) -> Result<Self> {
         dispatch!(row, AnyRow, row => row.try_get(index).map_err(Into::into))
     }
 }
 
-impl private::Sealed for serde_json::Value {}
 impl Decode for serde_json::Value {
     fn decode(row: &AnyRow, index: usize) -> Result<Self> {
         Json::<Self>::decode(row, index).map(|value| value.0)
     }
 }
 
-impl private::Sealed for Uuid {}
 impl Decode for Uuid {
     fn decode(row: &AnyRow, index: usize) -> Result<Self> {
         match row {
@@ -289,7 +292,6 @@ impl Decode for Uuid {
     }
 }
 
-impl private::Sealed for Ulid {}
 impl Decode for Ulid {
     fn decode(row: &AnyRow, index: usize) -> Result<Self> {
         String::decode(row, index)?
@@ -309,7 +311,6 @@ macro_rules! temporal {
         );
     };
     ($type:ty, $native:ty, $convert:ident, $mysql:expr, $sqlite:expr) => {
-        impl private::Sealed for $type {}
         impl Decode for $type {
             fn decode(row: &AnyRow, index: usize) -> Result<Self> {
                 let value = match row {
@@ -352,7 +353,6 @@ temporal!(
     temporal::sqlite_timestamp
 );
 
-impl private::Sealed for Decimal {}
 impl Decode for Decimal {
     fn decode(row: &AnyRow, index: usize) -> Result<Self> {
         match row {
@@ -369,7 +369,6 @@ impl Decode for Decimal {
     }
 }
 
-impl<T: Decode> private::Sealed for Option<T> {}
 impl<T: Decode> Decode for Option<T> {
     const NULLABLE: bool = true;
 

@@ -19,6 +19,16 @@
     - [Explicit bindings](#explicit-bindings)
     - [Scalars, streaming, and multiple results](#scalars-streaming-and-multiple-results)
     - [Metadata, errors, and escaping](#metadata-errors-and-escaping)
+- [The query builder](#query-builder)
+    - [Retrieving rows](#retrieving-rows)
+    - [Conditions](#conditions)
+    - [Raw expressions](#raw-expressions)
+    - [Selects, joins, and unions](#selects-joins-and-unions)
+    - [Sorting, grouping, and limits](#sorting-grouping-and-limits)
+    - [Streaming and chunking](#streaming-and-chunking)
+    - [Inserts, upserts, updates, and deletes](#builder-writes)
+    - [Locks and transactions](#builder-locks-and-transactions)
+    - [Inspecting SQL](#inspecting-sql)
 - [Query diagnostics](#query-diagnostics)
 - [Lost-connection recovery](#lost-connection-recovery)
 - [Transactions](#transactions)
@@ -32,9 +42,9 @@
 <a name="introduction"></a>
 ## Introduction
 
-Almost every web application talks to a database. Laravel Omega gives you named connections built on [SQLx](https://github.com/launchbadge/sqlx). You write plain SQL with the `db::query!` macro, which binds your variables as query parameters. You can also split reads and writes across replicas, wrap work in transactions, retry deadlocks, and defer work until a transaction commits.
+Almost every web application talks to a database. Laravel Omega gives you named connections built on [SQLx](https://github.com/launchbadge/sqlx). You can write plain SQL with the `db::query!` macro, which binds your variables as query parameters, or build queries with [`db::table`](#query-builder), which writes the SQL for PostgreSQL, MySQL, or SQLite for you. You can also split reads and writes across replicas, wrap work in transactions, retry deadlocks, and defer work until a transaction commits.
 
-There's no query builder, ORM, or migration runner yet. For now, you write SQL yourself and map rows into plain Rust structs.
+There's no ORM or migration runner yet, so you create tables with SQL and map rows into plain Rust structs.
 
 <a name="drivers"></a>
 ### Drivers
@@ -391,6 +401,25 @@ SQL NULL becomes `None`, and any other value decodes as JSON wrapped in `Some`. 
 
 `cursor_as::<User>()` streams mapped rows, stopping at the first error. For custom mapping, implement `db::FromRow::from_row(&db::AnyRow)` yourself. Native SQLx `query_as` uses SQLx's own, separate `FromRow` trait.
 
+Your own column types work with `try_get` and `FromRow` once they implement `db::Decode`. Usually you decode a supported type and convert it:
+
+```rust
+use laravel::db::{self, AnyRow, Decode};
+
+struct Email(String);
+
+impl Decode for Email {
+    fn decode(row: &AnyRow, index: usize) -> laravel::Result<Self> {
+        String::decode(row, index).map(Email)
+    }
+}
+
+let email: Email = row.try_get("email")?;
+let nickname: Option<Email> = row.try_get("nickname")?;
+```
+
+`try_get` rejects SQL NULL before calling `decode`, and `Option<Email>` decodes NULL as `None`. To bind your type too, implement `From<Email> for db::Value` and `db::Nullable`, which tells `Option<Email>` which kind of NULL to send.
+
 <a name="typed-and-bulk-returning-writes"></a>
 ### Inserts and returning writes
 
@@ -670,6 +699,309 @@ Always prefer bindings. When SQL can't accept a parameter, `connection.escape(va
 
 > [!WARNING]
 > `escape` quotes values, not identifiers. Never use it for table or column names.
+
+<a name="query-builder"></a>
+## The query builder
+
+The query builder writes SQL for you. Start a query with `db::table`, chain clauses onto it, and `.await` an operation such as `get` or `update` to run it:
+
+```rust
+use laravel::db::{self, col};
+
+let users = db::table("users")
+    .filter(col("votes").gt(100))
+    .filter(col("status").eq("active").or(col("name").eq("John")))
+    .order_by(col("name").desc())
+    .limit(10)
+    .get()
+    .await?;
+```
+
+The builder quotes every table and column name and binds every value, so neither can inject SQL. It compiles the query for your connection's dialect when it runs, with the same read and write routing, sticky reads, diagnostics, and after-commit behavior as `db::query!`.
+
+`db::table` uses the default connection. To use another, call `table` on a connection, or on a transaction:
+
+```rust
+let events = db::named("reporting")?.table("events").count().await?;
+
+db::connection()?.transaction(async |tx| {
+    tx.table("accounts").filter(col("id").eq(1)).decrement("balance", 25).await?;
+    tx.table("accounts").filter(col("id").eq(2)).increment("balance", 25).await?;
+    Ok(())
+}).await?;
+```
+
+A builder runs through a transaction only when you start it from that transaction. A `db::table` query inside the closure runs on its own pooled connection, as described in [Transactions](#transactions). Subqueries are the exception: they compile into the query that contains them, so `db::table` works for them anywhere.
+
+<a name="retrieving-rows"></a>
+### Retrieving rows
+
+| Method | Returns |
+| --- | --- |
+| `get()` | Every matching row, as `Vec<AnyRow>` |
+| `get_as::<T>()` | Every row mapped with [`db::FromRow`](#mapping-rows-to-structs) |
+| `first()`, `first_as::<T>()` | The first row, if there is one |
+| `value::<T>("email")` | One column of the first row. `None` means no row or SQL NULL |
+| `pluck::<T>("email")` | One column of every row |
+| `exists()` | Whether any row matches |
+| `count()` | The number of matching rows, as `i64` |
+| `min::<T>("votes")`, `max::<T>("votes")` | The smallest or largest value, or `None` |
+| `sum("votes")`, `avg("votes")` | A `Decimal` total, zero when nothing matches, or an optional average |
+
+```rust
+#[derive(db::FromRow)]
+struct User { id: i64, name: String }
+
+let users: Vec<User> = db::table("users").select(["id", "name"]).get_as().await?;
+let email: Option<String> = db::table("users").filter(col("id").eq(1)).value("email").await?;
+let names: Vec<String> = db::table("users").pluck("name").await?;
+let total = db::table("orders").filter(col("paid").eq(true)).sum("amount").await?;
+```
+
+`count` and the other aggregates count the rows a grouped, distinct, limited, or union query returns, rather than the table's rows.
+
+<a name="conditions"></a>
+### Conditions
+
+`db::col("votes")` names a column, and its methods build conditions. Pass each condition to `filter`. Every filter must match, so consecutive `filter` calls combine with `and`:
+
+| Condition | SQL |
+| --- | --- |
+| `col("votes").eq(100)`, `ne`, `lt`, `le`, `gt`, `ge` | `"votes" = ?`, `!=`, `<`, `<=`, `>`, `>=` |
+| `col("updated_at").gt(col("created_at"))` | Compares two columns |
+| `col("deleted_at").eq(None::<Timestamp>)` | `"deleted_at" is null` |
+| `col("nickname").is_null()`, `is_not_null()` | `is null`, `is not null` |
+| `col("id").is_in([1, 2, 3])`, `not_in(..)` | `in (?, ?, ?)`, `not in (..)` |
+| `col("votes").between(1, 100)` | `between ? and ?` |
+| `a.and(b)`, `a.or(b)`, `!a` | Grouped with parentheses wherever needed |
+| `db::exists(query)`, `!db::exists(query)` | `exists (select ..)`, `not exists (..)` |
+
+`or` exists only between two conditions, so it's always grouped, and a later `filter` can't escape it:
+
+```rust
+let users = db::table("users")
+    .filter(col("active").eq(true))
+    .filter(col("role").eq("admin").or(col("votes").gt(100)))
+    .get()
+    .await?;
+// select * from "users" where "active" = ? and ("role" = ? or "votes" > ?)
+```
+
+An empty `is_in` list matches no rows and compiles to `0 = 1`, while an empty `not_in` list matches every row. This differs from `db::query!`'s `{...list}`, which returns an error. Builders are often assembled from optional input, so an empty list is a legitimate case for them. `is_in` also accepts a subquery:
+
+```rust
+let authors = db::table("posts").select(["user_id"]).filter(col("published").eq(true));
+let users = db::table("users").filter(col("id").is_in(authors)).get().await?;
+```
+
+Text matching ignores case on every database:
+
+| Condition | Matches |
+| --- | --- |
+| `col("name").like("Tay%")` | A pattern with `%` and `_` wildcards |
+| `col("name").like_case_sensitive("Tay%")` | The same pattern, respecting case |
+| `col("email").starts_with(prefix)`, `ends_with`, `contains` | Literal text, so `%` and `_` in it match themselves |
+
+PostgreSQL uses `ilike`. MySQL follows the column's collation, which ignores case by default, and `like_case_sensitive` uses `like binary`. SQLite's `like` ignores case for ASCII letters, and `like_case_sensitive` uses `glob`.
+
+Dates and JSON have their own expressions:
+
+```rust
+let recent = db::table("users")
+    .filter(col("created_at").year().eq(2026))
+    .filter(col("created_at").date().ge(day))
+    .filter(col("options").json("theme").eq("dark"))
+    .filter(col("options").json("languages").json_contains("en"))
+    .get()
+    .await?;
+```
+
+`date`, `time`, `year`, `month`, and `day` extract part of a date. `json("address->city")` reads a nested value as text, and a numeric segment such as `json("tags->0")` indexes an array. `json_contains` checks whether a JSON array contains a value, and on SQLite it compares only scalar values. `matches_full_text("rust")` runs a full-text search on PostgreSQL and MySQL.
+
+A feature a dialect lacks, such as full-text search on SQLite, returns an error when the query runs. It never panics, and it never compiles to SQL that silently means something else.
+
+<a name="raw-expressions"></a>
+### Raw expressions
+
+When the builder doesn't cover some SQL, write a fragment with `db::raw!`. It captures variables the same way as `db::query!`:
+
+```rust
+let minimum = 100;
+
+let users = db::table("users")
+    .select([col("name"), db::raw!("upper(email) as email")])
+    .filter(db::raw!("votes + bonus > {minimum}"))
+    .get()
+    .await?;
+```
+
+A fragment is an expression like any other, so it works as a condition, a selected column, a sort, or one side of a comparison: `db::raw!("count(*)").gt(5)`. `{...values}` expands a collection, and the builder numbers the placeholders for the connection's dialect, so a fragment works on every database. The builder parenthesizes a fragment it combines with other conditions, so an `or` inside it stays inside it.
+
+Captures must sit outside SQL quotes and comments, and `?` and `$1` parameters are rejected, as with `db::query!`. Row expansions like `{...users(name, email)}` aren't available in fragments.
+
+<a name="selects-joins-and-unions"></a>
+### Selects, joins, and unions
+
+`select` chooses columns, replacing `*`, and `add_select` adds more. A dot qualifies a column with its table, and `as` names it:
+
+```rust
+let posts = db::table("posts as p")
+    .join("users", col("users.id").eq(col("p.user_id")))
+    .select(["p.title", "users.name as author"])
+    .distinct()
+    .get()
+    .await?;
+```
+
+`join`, `left_join`, and `right_join` take a condition, which can combine several comparisons with `and` and `or`. `cross_join` takes only a table. `join_sub(query, "alias", condition)` joins a subquery, and `add_select_as(query, "alias")` selects a subquery's single value:
+
+```rust
+let latest = db::table("posts")
+    .select(["created_at"])
+    .filter(col("posts.user_id").eq(col("users.id")))
+    .latest()
+    .limit(1);
+
+let users = db::table("users")
+    .select(["users.*"])
+    .add_select_as(latest, "last_posted_at")
+    .get()
+    .await?;
+```
+
+`union` and `union_all` combine another query's rows. The first query's sorts, limit, and offset apply to the combined result:
+
+```rust
+let emails: Vec<String> = db::table("users")
+    .select(["email"])
+    .union(db::table("subscribers").select(["email"]))
+    .order_by("email")
+    .pluck("email")
+    .await?;
+```
+
+<a name="sorting-grouping-and-limits"></a>
+### Sorting, grouping, and limits
+
+`order_by("name")` sorts ascending, and `order_by(col("name").desc())` reverses it. `latest` and `oldest` sort by `created_at`, `in_random_order` shuffles, and `reorder` removes every sort so far. `group_by` and `having` group rows:
+
+```rust
+let busy_teams = db::table("users")
+    .select([col("team"), db::raw!("count(*) as members")])
+    .group_by(["team"])
+    .having(db::raw!("count(*)").gt(5))
+    .get()
+    .await?;
+```
+
+`limit` and `offset` compile into the SQL as numbers rather than bindings. An offset without a limit works on every database.
+
+`when` applies clauses only when a condition holds, and `tap` applies reusable clauses:
+
+```rust
+fn active(query: db::Builder<'_>) -> db::Builder<'_> {
+    query.filter(col("active").eq(true))
+}
+
+let users = db::table("users")
+    .tap(active)
+    .when(role.is_some(), |query| query.filter(col("role").eq(role)))
+    .get()
+    .await?;
+```
+
+<a name="streaming-and-chunking"></a>
+### Streaming and chunking
+
+For large results, stream rows instead of collecting them:
+
+| Method | Behavior |
+| --- | --- |
+| `cursor()`, `cursor_as::<T>()` | One query, streamed. The stream holds its connection until it ends or you drop it |
+| `lazy_by_id(500)` | A stream that queries 500 rows at a time, ordered by `id`, each query continuing after the last `id` |
+| `chunk_by_id(500, async \|rows\| ..)` | Awaits a callback for each chunk of up to 500 rows, ordered by `id` |
+
+```rust
+use futures_util::TryStreamExt;
+
+let mut users = db::table("users").filter(col("active").eq(true)).lazy_by_id(500);
+while let Some(user) = users.try_next().await? {
+    let email: String = user.try_get("email")?;
+}
+```
+
+`lazy_by_id` and `chunk_by_id` hold no connection between queries, and rows written in the meantime don't shift the pages. Each row must include its `id` column, as an integer, UUID, or text. The query's own limit and offset still apply. To stop early, break out of a `lazy_by_id` loop.
+
+<a name="builder-writes"></a>
+### Inserts, upserts, updates, and deletes
+
+Writes take column and value pairs:
+
+```rust
+use laravel::db::{self, col, Value};
+
+db::table("users").insert([("email", "taylor@example.com")]).await?;
+
+let user: [(&str, Value); 2] = [("email", "jess@example.com".into()), ("votes", 0.into())];
+let id = db::table("users").insert_get_id(user).await?;
+
+db::table("users").filter(col("id").eq(id)).update([("votes", 1)]).await?;
+db::table("users").filter(col("id").eq(id)).increment("votes", 5).await?;
+db::table("users").filter(col("votes").lt(10)).delete().await?;
+```
+
+An array holds a single type, so a row with values of different types names `db::Value` as its type and converts each value with `.into()`.
+
+| Method | Behavior |
+| --- | --- |
+| `insert(row)`, `insert_many(rows)` | Inserts rows in one statement, returning the count. Rows may list their columns in any order |
+| `insert_get_id(row)` | Inserts one row and returns its generated integer `id` |
+| `insert_or_ignore(rows)` | Skips rows that would violate a unique constraint |
+| `insert_using(["id", "email"], query)` | Inserts the rows a select query returns |
+| `upsert(rows, unique_by, update)` | Inserts rows, updating the listed columns of rows that already exist |
+| `update(row)` | Updates the matching rows, returning how many the database reports as affected |
+| `increment(column, amount)`, `decrement(..)` | Adds to or subtracts from a numeric column in one atomic statement |
+| `delete()` | Deletes the matching rows, returning how many |
+
+```rust
+let flights: [[(&str, Value); 3]; 2] = [
+    [("departure", "Oakland".into()), ("destination", "San Diego".into()), ("price", 99.into())],
+    [("departure", "Chicago".into()), ("destination", "New York".into()), ("price", 150.into())],
+];
+
+db::table("flights").upsert(flights, ["departure", "destination"], ["price"]).await?;
+```
+
+`unique_by` names the columns of the unique index that detects existing rows. MySQL ignores it and uses every unique index on the table. `insert_or_ignore` on MySQL uses `insert ignore`, which also skips rows with other errors that MySQL downgrades to warnings.
+
+Updates and deletes can join, sort, and limit. On PostgreSQL and SQLite, which can't do that directly, the builder selects the rows by their physical row ID. MySQL can't sort or limit an update or delete with a join, so that returns an error.
+
+<a name="builder-locks-and-transactions"></a>
+### Locks and transactions
+
+`lock_for_update` and `shared_lock` lock the selected rows until the transaction ends, and they always read from the writer. Run them through a transaction, or the lock ends with the query:
+
+```rust
+db::connection()?.transaction(async |tx| {
+    let account = tx.table("accounts").filter(col("id").eq(1)).lock_for_update().first().await?;
+    tx.table("accounts").filter(col("id").eq(1)).decrement("balance", 25).await?;
+    Ok(())
+}).await?;
+```
+
+SQLite locks the whole database for writes instead, so its queries compile no lock clause.
+
+<a name="inspecting-sql"></a>
+### Inspecting SQL
+
+`to_sql()` compiles a select without running it, returning the SQL and its bindings. `dump_sql()` prints them to standard error and keeps building:
+
+```rust
+let (sql, bindings) = db::table("users").filter(col("votes").gt(100)).to_sql()?;
+// PostgreSQL: select * from "users" where "votes" > $1
+```
+
+On PostgreSQL, the builder binds integers as `bigint` and floats as `double precision`. PostgreSQL caches each statement's parameter types by its SQL text, and `eq(1)` and `eq(1_i64)` produce the same text.
 
 <a name="query-diagnostics"></a>
 ## Query diagnostics

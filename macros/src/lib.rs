@@ -55,6 +55,14 @@ pub fn query(input: TokenStream) -> TokenStream {
         .into()
 }
 
+/// Build a raw SQL fragment for the query builder. Use through `laravel::db::raw!`.
+#[proc_macro]
+pub fn raw(input: TokenStream) -> TokenStream {
+    query::expand_raw(&parse_macro_input!(input as LitStr))
+        .unwrap_or_else(|error| error.to_compile_error())
+        .into()
+}
+
 /// Declare typed request input rules. Use through `laravel::validation::Validate`.
 #[proc_macro_derive(Validate, attributes(validate, serde))]
 pub fn validate(input: TokenStream) -> TokenStream {

@@ -77,6 +77,68 @@ impl Value<'_> {
         Self::Json(Some(serde_json::to_value(value).map_err(Arc::new)))
     }
 
+    /// Whether this is SQL NULL of any type.
+    pub(crate) const fn is_null(&self) -> bool {
+        match self {
+            Self::Boolean(value) => value.is_none(),
+            Self::SmallInteger(value) => value.is_none(),
+            Self::Integer(value) => value.is_none(),
+            Self::BigInteger(value) => value.is_none(),
+            Self::UnsignedInteger(value) => value.is_none(),
+            Self::Real(value) => value.is_none(),
+            Self::Double(value) => value.is_none(),
+            Self::Text(value) => value.is_none(),
+            Self::Binary(value) => value.is_none(),
+            Self::Date(value) => value.is_none(),
+            Self::Time(value) => value.is_none(),
+            Self::DateTime(value) => value.is_none(),
+            Self::Timestamp(value) => value.is_none(),
+            Self::Decimal(value) => value.is_none(),
+            Self::Json(value) => value.is_none(),
+            Self::Uuid(value) => value.is_none(),
+            Self::Ulid(value) => value.is_none(),
+            Self::EncodingError(_) => false,
+        }
+    }
+
+    /// Whether this is a number that arithmetic such as `increment` can add.
+    pub(crate) const fn is_numeric(&self) -> bool {
+        matches!(
+            self,
+            Self::SmallInteger(Some(_))
+                | Self::Integer(Some(_))
+                | Self::BigInteger(Some(_))
+                | Self::UnsignedInteger(Some(_))
+                | Self::Real(Some(_))
+                | Self::Double(Some(_))
+                | Self::Decimal(Some(_))
+        )
+    }
+
+    /// Copy any borrowed text, bytes or decimal, so the value can outlive what it borrowed.
+    pub(crate) fn into_static(self) -> Value<'static> {
+        match self {
+            Self::Boolean(value) => Value::Boolean(value),
+            Self::SmallInteger(value) => Value::SmallInteger(value),
+            Self::Integer(value) => Value::Integer(value),
+            Self::BigInteger(value) => Value::BigInteger(value),
+            Self::UnsignedInteger(value) => Value::UnsignedInteger(value),
+            Self::Real(value) => Value::Real(value),
+            Self::Double(value) => Value::Double(value),
+            Self::Text(value) => Value::Text(value.map(|text| Cow::Owned(text.into_owned()))),
+            Self::Binary(value) => Value::Binary(value.map(|bytes| Cow::Owned(bytes.into_owned()))),
+            Self::Date(value) => Value::Date(value),
+            Self::Time(value) => Value::Time(value),
+            Self::DateTime(value) => Value::DateTime(value),
+            Self::Timestamp(value) => Value::Timestamp(value),
+            Self::Decimal(value) => Value::Decimal(value.map(|decimal| Cow::Owned(decimal.into_owned()))),
+            Self::Json(value) => Value::Json(value),
+            Self::Uuid(value) => Value::Uuid(value),
+            Self::Ulid(value) => Value::Ulid(value),
+            Self::EncodingError(error) => Value::EncodingError(error),
+        }
+    }
+
     #[doc(hidden)]
     pub fn __enum(value: impl serde::Serialize) -> Self {
         match serde_json::to_value(value) {
@@ -275,8 +337,32 @@ where
     }
 }
 
-#[doc(hidden)]
+/// A type whose `Option` binds as a typed SQL NULL.
+///
+/// Implement it alongside `From<T> for Value` so `Option<T>` binds too. Return
+/// the NULL of the variant that `T` encodes as.
+///
+/// ```
+/// use laravel::db::{Nullable, Value};
+///
+/// struct Email(String);
+///
+/// impl From<Email> for Value<'_> {
+///     fn from(email: Email) -> Self {
+///         email.0.into()
+///     }
+/// }
+///
+/// impl Nullable for Email {
+///     fn null() -> Value<'static> {
+///         Value::Text(None)
+///     }
+/// }
+///
+/// let missing: Value = None::<Email>.into();
+/// ```
 pub trait Nullable {
+    /// SQL NULL with this type's encoding.
     fn null() -> Value<'static>;
 }
 

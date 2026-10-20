@@ -20,6 +20,7 @@
 - [Behavior that differs](#behavior-that-differs)
     - [Configuration and the environment](#differs-configuration)
     - [Database connections](#differs-database)
+    - [The query builder](#differs-query-builder)
     - [Cache](#differs-cache)
     - [Redis](#differs-redis)
     - [HTTP client](#differs-http-client)
@@ -381,6 +382,13 @@ To learn more about HTTP tests, see [Testing](testing.md).
 | `TransformsRequest` middleware | `request.transform_input(\|input\| ..)` in a middleware |
 | `max_file_uploads` and `max_input_vars` in `php.ini` | `SERVER_MAX_FILE_UPLOADS` and `SERVER_MAX_INPUT_VARS`, 20 and 1,000 by default |
 | `DB::select('select * from users where email = ?', [$email])` | `db::query!("SELECT * FROM users WHERE email = {email}").select().await?` |
+| `DB::table('users')->where('votes', '>', 100)->get()` | `db::table("users").filter(col("votes").gt(100)).get().await?` |
+| `where('votes', 100)`, `orWhere(..)`, `where(fn ($q) => ..)` | `.filter(col("votes").eq(100))`, `.filter(a.or(b))`, `.filter(a.and(b.or(c)))` |
+| `whereNot`, `whereIn`, `whereNull`, `whereBetween`, `whereColumn` | `!expr`, `.is_in(..)`, `.is_null()`, `.between(a, b)`, `col("a").gt(col("b"))` |
+| `whereLike`, `whereDate`, `whereYear`, `whereJsonContains`, `col->path` | `.like(..)`, `.date().eq(..)`, `.year().eq(..)`, `.json_contains(..)`, `.json("path")` |
+| `whereExists`, `whereFullText`, `whereRaw('votes > ?', [$x])` | `db::exists(query)`, `.matches_full_text(..)`, `db::raw!("votes > {x}")` |
+| `DB::connection('reporting')->table('events')` | `db::named("reporting")?.table("events")` |
+| `->toSql()`, `->toRawSql()`, `->dump()` | `.to_sql()?` returns the SQL and its bindings; `.dump_sql()` prints them |
 | `abort(404)` | `laravel::abort!(404)` |
 | `abort(429, headers: [...])` | `laravel::abort(429).with_header(..)` |
 | An exception's status | [`#[derive(Status)]`](errors.md#errors-with-their-own-status) with `#[status(402)]` on the error type, or `exceptions.status::<E>(402)` for another crate's type |
@@ -559,6 +567,28 @@ Read and write routing, sticky reads, zero-row updates, and sticky state after a
 | Connectors apply Laravel Classic's SQL modes, isolation level, timezone, and SQLite pragmas | SQLx's defaults stand unless you configure them, with native SQLx builders and ordered `initialize` SQL that runs on each new physical connection. For example, SQLite foreign keys stay off unless you enable them |
 | Connections keep query logs and a cumulative duration, with threshold handlers | Listeners see each query's metadata and timing. Your own tooling keeps history and totals. Bindings are redacted unless disclosed with `bind_visible` |
 | Rollback callbacks run synchronously during rollback | Async `after_rollback` callbacks run when a rollback is awaited, including for failed retry attempts. Dropping or canceling a transaction, or an unknown commit outcome, discards them. A failure returns an `AfterRollbackError` |
+
+<a name="differs-query-builder"></a>
+### The query builder
+
+The [query builder](database.md#query-builder) keeps Laravel Classic's method names wherever Rust allows, and its SQL follows Laravel Classic's grammars: empty `whereIn` lists compile to `0 = 1`, limits and offsets compile inline, and `like` ignores case on every database. These differences follow from Rust and from Omega's existing database layer:
+
+| Laravel Classic | Laravel Omega |
+| --- | --- |
+| `where` | `filter`, because `where` is a Rust keyword |
+| `orWhere` adds an `or` to the whole chain, so it can escape earlier conditions | `or` exists only between two expressions, `a.or(b)`, so it's always grouped. Consecutive `filter` calls always combine with `and` |
+| `where('votes', '>', 100)` takes operators as strings | Each operator is a method, such as `gt`, so a typo doesn't compile |
+| `whereRaw('votes > ?', [$x])` and `selectRaw` | `db::raw!("votes > {x}")`, with `db::query!`'s captures. Fragments are dialect-neutral, because the builder numbers their placeholders |
+| A builder inside `DB::transaction` joins the transaction automatically | A builder joins a transaction only when you start it with `tx.table(..)`. `db::table(..)` inside the closure runs on another pooled connection, as with `db::query!` |
+| `insert(['email' => $email, 'votes' => 0])` takes an associative array | `insert([("email", email)])` takes column and value pairs. A row with values of different types names `db::Value` as its type and converts them with `.into()` |
+| `insertGetId` takes a sequence name | `insert_get_id` returns the `id` column's integer value. Use `db::query!` with `RETURNING` for other keys |
+| `chunkById`, `lazyById`, and `cursor` take a key column and can stop when the callback returns `false` | `chunk_by_id`, `lazy_by_id`, and `cursor` page by `id`. `lazy_by_id` returns a `Stream`, so break out of its loop to stop early |
+| `sum` and `avg` return an integer or float, depending on the value | `sum` returns an exact `Decimal`, zero when nothing matches. `avg` returns an optional `Decimal` |
+| `count` on a grouped query without `having` counts the first group's rows | `count` counts the rows a grouped, distinct, limited, or union query returns |
+| An unsupported clause, such as full-text search on SQLite, throws an exception | It returns an error when the query runs, never a panic |
+| PostgreSQL bindings keep the PHP value's type | PostgreSQL bindings widen integers to `bigint` and floats to `double precision`, because PostgreSQL caches parameter types by statement text |
+| `upsert` on MySQL can use a row alias, with `use_upsert_alias` | `upsert` on MySQL uses `values(column)`, which MariaDB also supports |
+| `orderByRaw`, `whereAny`, CTEs, window functions, lateral joins, and index hints | Not built yet. Use `db::raw!` or `db::query!` |
 
 <a name="differs-cache"></a>
 ### Cache
@@ -858,4 +888,4 @@ The [scheduler](scheduling.md) keeps the one-minute `schedule:run` cron entry, r
 <a name="what-isnt-here-yet"></a>
 ## What isn't here yet
 
-Laravel Omega is young, and some things you'll reach for aren't built yet. They include Eloquent and a query builder, route model binding, route parameter constraints, rate limiting, the rest of the validation rule catalog, queues, shared scheduler controls such as `schedule:interrupt`, maintenance mode, and authentication. In the meantime, [database support](database.md) gives you named SQLx connections for raw SQL, opened on first use. For the rest, you can use Rust crates and integrate them through services and middleware. The [documentation index](README.md#whats-next) keeps the full list.
+Laravel Omega is young, and some things you'll reach for aren't built yet. They include Eloquent, migrations, route model binding, route parameter constraints, rate limiting, the rest of the validation rule catalog, queues, shared scheduler controls such as `schedule:interrupt`, maintenance mode, and authentication. In the meantime, [database support](database.md) gives you named SQLx connections, opened on first use, for raw SQL and the query builder. For the rest, you can use Rust crates and integrate them through services and middleware. The [documentation index](README.md#whats-next) keeps the full list.

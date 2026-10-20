@@ -47,7 +47,7 @@ use super::{Backend, Connection, DatabaseManager, Entry, Literal, QueryInfo, sql
 pub use json::JsonElement;
 pub use query::{AnyQuery, AnyQueryResult, AnyResultSet};
 #[doc(hidden)]
-pub use row::{__DecodeSealed, __decode_enum};
+pub use row::__decode_enum;
 pub use row::{AnyRow, ColumnIndex, Decode, FromRow};
 pub use transaction::AnyTransaction;
 pub use value::Nullable;

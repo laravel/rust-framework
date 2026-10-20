@@ -35,6 +35,8 @@ mod cookies;
 #[cfg(feature = "database-sqlite")]
 mod database;
 #[cfg(feature = "database-sqlite")]
+mod database_builder;
+#[cfg(feature = "database-sqlite")]
 mod database_management;
 #[cfg(feature = "database-sqlite")]
 mod database_neutral;

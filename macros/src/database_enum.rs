@@ -23,7 +23,7 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
 
     Ok(quote! {
         impl #implementation ::laravel::db::JsonElement for #name #types #constraints {}
-        impl #implementation ::laravel::db::__Nullable for #name #types #constraints {
+        impl #implementation ::laravel::db::Nullable for #name #types #constraints {
             fn null() -> ::laravel::db::Value<'static> {
                 ::laravel::db::Value::Text(None)
             }
@@ -43,7 +43,6 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         {
             fn from(value: &&#name #types) -> Self { Self::__enum(*value) }
         }
-        impl #implementation ::laravel::db::__DecodeSealed for #name #types #constraints {}
         impl #implementation ::laravel::db::Decode for #name #types #constraints {
             fn decode(row: &::laravel::db::AnyRow, index: usize) -> ::laravel::Result<Self> {
                 ::laravel::db::__decode_enum(row, index)

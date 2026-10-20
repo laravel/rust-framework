@@ -14,6 +14,8 @@
 //! ```
 
 mod backend;
+#[cfg(feature = "database")]
+mod builder;
 pub(crate) mod callbacks;
 mod connection;
 pub(crate) mod defaults;
@@ -44,20 +46,19 @@ use self::pools::{Lifecycle, Pools};
 use self::routing::RoutingState;
 
 pub use self::backend::Backend;
+#[cfg(feature = "database")]
+pub use self::builder::{Builder, Expr, InList, Operand, Order, col, exists, table};
 pub use self::callbacks::{AfterCommitError, AfterRollbackError, after_commit, after_rollback};
 pub use self::connection::Connection;
 pub use self::diagnostics::{Binding, QueryInfo, is_lost_connection, is_unique_violation};
 pub use self::literal::Literal;
 #[doc(hidden)]
 #[cfg(feature = "database")]
-pub use self::neutral::Nullable as __Nullable;
-#[doc(hidden)]
-#[cfg(feature = "database")]
-pub use self::neutral::{__DecodeSealed, __decode_enum};
+pub use self::neutral::__decode_enum;
 #[cfg(feature = "database")]
 pub use self::neutral::{
     AnyConnection, AnyQuery, AnyQueryResult, AnyResultSet, AnyRow, AnyTransaction, ColumnIndex, Decode, Driver,
-    FromRow, JsonElement, Value,
+    FromRow, JsonElement, Nullable, Value,
 };
 pub use self::query::{Query, ResultSet};
 pub use self::transaction::Transaction;
@@ -167,6 +168,38 @@ pub use laravel_omega_macros::Json;
 /// }
 /// ```
 pub use laravel_omega_macros::query;
+/// Write a raw SQL fragment for the query builder, binding captured values.
+///
+/// Fragments follow `db::query!`'s template rules: `{value}` binds a borrowed value, `{...values}`
+/// binds each item of a collection, and `{{` and `}}` are literal braces. The builder numbers the
+/// placeholders for the connection's dialect, so fragments work on every driver. The result is an
+/// [`Expr`], usable as a condition, a selected column, or a sort.
+///
+/// ```no_run
+/// # async fn example() -> laravel::Result<()> {
+/// use laravel::db::{self, col};
+///
+/// let minimum = 100;
+/// let users = db::table("users")
+///     .filter(db::raw!("votes + bonus > {minimum}"))
+///     .select([col("name"), db::raw!("upper(email) as email")])
+///     .get()
+///     .await?;
+/// # Ok(()) }
+/// ```
+///
+/// Row expansions belong to `db::query!`, and captures must sit outside SQL quotes:
+///
+/// ```compile_fail
+/// let users = vec![("Taylor",)];
+/// let fragment = laravel::db::raw!("({...users(0)})");
+/// ```
+///
+/// ```compile_fail
+/// let name = "Taylor";
+/// let fragment = laravel::db::raw!("name = '{name}'");
+/// ```
+pub use laravel_omega_macros::raw;
 #[doc(hidden)]
 pub use serde::Serialize as __Serialize;
 /// `SQLx`, re-exported so applications use the framework's driver and value types.
