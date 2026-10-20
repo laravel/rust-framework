@@ -10,6 +10,7 @@ use serde::Serialize;
 use super::{ConnectionError, Error, Request, Response};
 use crate::context::Context;
 use crate::http::IntoStatusCode;
+use crate::str::resembles;
 
 /// Answer this application's outgoing requests with fakes, and record them for assertions.
 ///
@@ -564,32 +565,7 @@ impl Recording {
 fn matches(pattern: &str, url: &str) -> bool {
     let pattern = format!("*{}", pattern.trim_start_matches('*'));
 
-    wildcard(&pattern, url) || url.strip_suffix('/').is_some_and(|url| wildcard(&pattern, url))
-}
-
-fn wildcard(pattern: &str, text: &str) -> bool {
-    let (pattern, text) = (pattern.as_bytes(), text.as_bytes());
-    let (mut p, mut t) = (0, 0);
-    // The last `*` seen, and where in the text it started matching...
-    let mut backtrack = None;
-
-    while t < text.len() {
-        if pattern.get(p) == Some(&b'*') {
-            backtrack = Some((p, t));
-            p += 1;
-        } else if pattern.get(p) == Some(&text[t]) {
-            p += 1;
-            t += 1;
-        } else if let Some((star, start)) = backtrack {
-            backtrack = Some((star, start + 1));
-            p = star + 1;
-            t = start + 1;
-        } else {
-            return false;
-        }
-    }
-
-    pattern[p..].iter().all(|&byte| byte == b'*')
+    resembles(&pattern, url) || url.strip_suffix('/').is_some_and(|url| resembles(&pattern, url))
 }
 
 #[cfg(test)]

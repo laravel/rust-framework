@@ -25,6 +25,7 @@ mod text;
 
 pub(crate) use self::random::try_random;
 pub use self::random::{password, random, ulid, uuid, uuid7};
+pub(crate) use self::text::resembles;
 pub use ulid::Ulid;
 pub use uuid::Uuid;
 
@@ -164,9 +165,9 @@ pub trait Str: sealed::Sealed {
     fn swap(&self, replacements: &[(&str, &str)]) -> String;
 
     /// Whether it matches a pattern in which `*` stands for any characters,
-    /// including none: `"posts/1/edit".is("posts/*")` is `true`. Matching
+    /// including none: `"posts/1/edit".resembles("posts/*")` is `true`. Matching
     /// is case-sensitive.
-    fn is(&self, pattern: &str) -> bool;
+    fn resembles(&self, pattern: &str) -> bool;
 
     /// Cut to `limit` characters, ending with `...` when it's longer:
     /// `"The quick brown fox".limit(9)` is `The quick...`.
@@ -375,8 +376,8 @@ impl Str for str {
         text::swap(self, replacements)
     }
 
-    fn is(&self, pattern: &str) -> bool {
-        text::is(pattern, self)
+    fn resembles(&self, pattern: &str) -> bool {
+        text::resembles(pattern, self)
     }
 
     fn limit(&self, limit: usize) -> String {

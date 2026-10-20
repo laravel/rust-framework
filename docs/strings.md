@@ -136,12 +136,12 @@ When the string doesn't contain the search, or the search is empty, these return
 <a name="matching"></a>
 ### Matching
 
-`is` checks a string against a pattern in which `*` matches any characters, including none:
+`resembles` checks a string against a pattern in which `*` matches any characters, including none:
 
 ```rust
-"posts/1/edit".is("posts/*");    // true
-"posts/1/edit".is("*/edit");     // true
-"posts".is("posts/*");           // false
+"posts/1/edit".resembles("posts/*");   // true
+"posts/1/edit".resembles("*/edit");    // true
+"posts".resembles("posts/*");          // false
 ```
 
 The match is case-sensitive and covers the whole string. For anything more, use the [`regex`](https://docs.rs/regex) crate.

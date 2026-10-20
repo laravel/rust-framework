@@ -3,11 +3,10 @@ use std::fmt;
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use regex::Regex;
-
 use super::Invocation;
 use crate::Result;
 use crate::context::Context;
+use crate::str::resembles;
 
 /// Fake this application's processes: none run, and each is recorded for assertions.
 ///
@@ -117,7 +116,6 @@ impl ProcessFake {
     pub fn with(self, pattern: &str, fake: impl Into<FakeHandler>) -> Self {
         let handler = Handler {
             pattern: pattern.to_owned(),
-            matcher: wildcard(pattern),
             fake: fake.into(),
         };
         self.recording.lock().handlers.push(handler);
@@ -435,7 +433,7 @@ impl Fakes {
             let handler = state
                 .handlers
                 .iter()
-                .find(|handler| handler.matcher.is_match(&process.command))
+                .find(|handler| resembles(&handler.pattern, &process.command))
                 .map(|handler| (handler.pattern.clone(), handler.fake.clone()));
             (handler, state.prevent_stray_processes)
         };
@@ -508,34 +506,9 @@ struct State {
 
 struct Handler {
     pattern: String,
-    matcher: Regex,
     fake: FakeHandler,
-}
-
-/// A pattern where `*` matches anything, including nothing, as a whole-string regex.
-fn wildcard(pattern: &str) -> Regex {
-    let parts: Vec<String> = pattern.split('*').map(regex::escape).collect();
-
-    Regex::new(&format!("(?s)^{}$", parts.join(".*"))).expect("an escaped pattern is a valid regex")
 }
 
 fn commands(ran: &[Invocation]) -> Vec<String> {
     ran.iter().map(|process| process.command.clone()).collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn wildcards_match_whole_commands() {
-        let pattern = wildcard("git *");
-
-        assert!(pattern.is_match("git status"));
-        assert!(pattern.is_match("git "));
-        assert!(!pattern.is_match("legit status"));
-        assert!(!pattern.is_match("git"));
-        assert!(wildcard("cat 'a (1).txt'").is_match("cat 'a (1).txt'"));
-        assert!(wildcard("*").is_match("anything\nat all"));
-    }
 }

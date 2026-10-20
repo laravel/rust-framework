@@ -24,6 +24,7 @@ use crate::error::{Error, Result};
 use crate::http::middleware::TrustedClient;
 use crate::routing::{CurrentRoute, Group, RouteHandler, signed};
 use crate::session::Session;
+use crate::str::resembles;
 use crate::url::InvalidSignature;
 
 /// The configuration of requests handled outside of an application, such
@@ -411,9 +412,9 @@ impl Request {
     }
 
     /// Whether the path matches a pattern, where `*` is a wildcard:
-    /// `request.is("admin/*")`.
-    pub fn is(&self, pattern: &str) -> bool {
-        wildcard_match(pattern.trim_matches('/'), self.path().trim_matches('/'))
+    /// `request.resembles("admin/*")`.
+    pub fn resembles(&self, pattern: &str) -> bool {
+        resembles(pattern.trim_matches('/'), self.path().trim_matches('/'))
     }
 
     /// Whether the request's URL is [signed](crate::url::signed_route) by the
@@ -673,7 +674,7 @@ impl Request {
 
     /// Whether the matched route is handled by the given handler:
     /// `route_is(users::show)`. To match several routes, match their paths
-    /// with [`is`](Self::is).
+    /// with [`resembles`](Self::resembles).
     pub fn route_is<H, T>(&self, handler: H) -> bool
     where
         H: RouteHandler<T>,
@@ -1150,30 +1151,6 @@ fn is_valid_host(value: &str) -> bool {
     host_is_valid && port_is_valid
 }
 
-/// Match a value against a pattern where `*` matches anything.
-fn wildcard_match(pattern: &str, value: &str) -> bool {
-    let mut parts = pattern.split('*');
-    let first = parts.next().unwrap_or_default();
-
-    let Some(mut rest) = value.strip_prefix(first) else {
-        return false;
-    };
-
-    let parts: Vec<&str> = parts.collect();
-    let Some((last, middle)) = parts.split_last() else {
-        return rest.is_empty();
-    };
-
-    for part in middle {
-        match rest.find(part) {
-            Some(index) => rest = &rest[index + part.len()..],
-            None => return false,
-        }
-    }
-
-    rest.ends_with(last)
-}
-
 #[cfg(test)]
 mod tests {
     use rstest::rstest;
@@ -1205,22 +1182,6 @@ mod tests {
         assert_eq!(request.old("tags.0"), Some(Value::from("rust")));
         assert_eq!(request.old("blank"), Some(Value::Null));
         assert_eq!(request.old("missing"), None);
-    }
-
-    #[rstest]
-    #[case::trailing_wildcard("users.*", "users.show")]
-    #[case::wildcard_across_segments("admin/*", "admin/users/1")]
-    #[case::leading_wildcard("*.edit", "users.edit")]
-    #[case::exact("users", "users")]
-    fn wildcard_patterns_match(#[case] pattern: &str, #[case] value: &str) {
-        assert!(wildcard_match(pattern, value));
-    }
-
-    #[rstest]
-    #[case::longer_value("users", "users.show")]
-    #[case::other_prefix("admin/*", "users")]
-    fn wildcard_patterns_reject(#[case] pattern: &str, #[case] value: &str) {
-        assert!(!wildcard_match(pattern, value));
     }
 
     #[rstest]

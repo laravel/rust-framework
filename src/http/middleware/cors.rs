@@ -36,7 +36,7 @@ impl Middleware for HandleCors {
     async fn handle(&self, request: Request, next: Next) -> Result<Response> {
         let shared = request.shared_config();
         let config = &shared.cors;
-        if !config.paths.iter().any(|path| request.is(path)) {
+        if !config.paths.iter().any(|path| request.resembles(path)) {
             return Ok(next.run(request).await);
         }
 

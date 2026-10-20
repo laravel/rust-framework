@@ -86,7 +86,7 @@ request.host();          // "example.com"
 request.is_secure();     // whether it was made over HTTPS
 request.method();        // &Method::GET
 
-if request.is("admin/*") {
+if request.resembles("admin/*") {
     // The path matches the pattern...
 }
 
