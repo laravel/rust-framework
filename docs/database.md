@@ -821,7 +821,7 @@ Callbacks run after the commit, once the connection has been released, so they c
 
 Work spawned with `task::spawn` or `task::spawn_blocking` belongs to the same transaction, but raw `tokio::spawn` tasks don't. Await any spawned work that registers callbacks before the transaction finishes. Nothing awaits `task::background` work, so it never belongs to the transaction it starts in: its callbacks run straight away, and it can begin transactions of its own on the same connection.
 
-To hold an event's listeners until commit, mark the event with [`#[event(after_commit)]`](events.md#dispatching-events-after-commit), or individual listeners with `#[listener(after_commit)]`.
+To hold an application-defined event's listeners until commit, mark the event with [`#[event(after_commit)]`](events.md#dispatching-events-after-commit), or individual listeners with `#[listener(after_commit)]`. Framework-produced notifications ignore after-commit deferral.
 
 > [!NOTE]
 > After-commit callbacks live in memory. If the process exits before they run, they're lost.
@@ -943,7 +943,7 @@ let app = Application::configure().with_events(|events, _| {
 
 Transaction events carry the connection name, driver, and nesting `level`, starting at one for a root transaction. A savepoint commit does not mean the outer transaction committed. Completion events run after callbacks, even when a callback returns an error. Drop, cancellation, failed begins, and uncertain rollback outcomes do not emit confirmed completion events.
 
-Beginning and committing events use the observed transaction's callback context. Their `listen_after_commit` listeners wait for that transaction's outermost commit and are discarded on rollback, including savepoint rollback. A transaction on another connection uses its own commit, not the enclosing transaction's outcome.
+Database notifications follow the [built-in event contract](events.md#built-in-events). They ignore event-level and listener-level after-commit deferral, including `listen_after_commit`. Listeners observe queries and transaction stages as they occur, even when the transaction or savepoint later rolls back.
 
 Root completion listeners run after the connection is released and may query it again. Begin, committing, transaction-query, and cursor listeners still hold a connection. Do not acquire from the same pool in those listeners if all its connections could be in use.
 
@@ -951,4 +951,4 @@ Root completion listeners run after the connection is released and may query it 
 
 Connection lookup is synchronous, so `ConnectionEstablished` uses [background delivery](events.md#background-dispatch). Its listeners need not finish before lookup returns or before query listeners run. Background delivery requires a Tokio runtime and stops accepting events during shutdown.
 
-All database events require an application context. Standalone managers retain diagnostics without dispatching application events. Listener errors and panics are reported without changing database results or retry decisions, including when listeners run after commit. Failed observers do not stop later listeners or callbacks. Explicit application `db::after_commit` callbacks retain their normal [failure behavior](#after-commit-work-from-business-logic). Cancelling the caller can interrupt awaited delivery.
+All database events require an application context. Standalone managers retain diagnostics without dispatching application events. Listener errors and unwinding panics are reported without changing database results or retry decisions. Failed observers do not stop later listeners or callbacks. Except for `ConnectionEstablished`, listeners are awaited in registration order, so listener latency delays the caller. Cancelling the caller can interrupt delivery. Explicit application `db::after_commit` callbacks retain their normal [failure behavior](#after-commit-work-from-business-logic).

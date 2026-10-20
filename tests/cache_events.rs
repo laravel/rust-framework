@@ -142,7 +142,7 @@ async fn remember_and_flexible_announce_only_the_applications_keys() -> laravel:
 }
 
 #[tokio::test]
-async fn listeners_receive_events_and_their_errors_fail_the_operation() -> laravel::Result<()> {
+async fn listener_failures_do_not_change_successful_writes() -> laravel::Result<()> {
     let writes = Arc::new(AtomicUsize::new(0));
     let app = Application::configure()
         .replace_env(Env::default())
@@ -153,7 +153,7 @@ async fn listeners_receive_events_and_their_errors_fail_the_operation() -> larav
                     let writes = Arc::clone(&writes);
                     async move {
                         writes.fetch_add(1, Ordering::SeqCst);
-                        if written.key == "rejected" {
+                        if written.key == "reported" {
                             return Err(laravel::Error::msg(500, "listener failed"));
                         }
                         Ok(())
@@ -166,12 +166,8 @@ async fn listeners_receive_events_and_their_errors_fail_the_operation() -> larav
     app.scope(async {
         cache::put("accepted", 1, MINUTE).await?;
 
-        let rejected = cache::put("rejected", 1, MINUTE).await.unwrap_err();
-        assert!(rejected.to_string().contains("listener failed"));
-        assert!(
-            cache::has("rejected").await?,
-            "the value was stored before the listener ran"
-        );
+        cache::put("reported", 1, MINUTE).await?;
+        assert_eq!(cache::get::<i32>("reported").await?, Some(1));
         Ok::<_, laravel::Error>(())
     })
     .await?;
@@ -315,17 +311,40 @@ async fn failure_listener_errors_do_not_replace_storage_errors() -> laravel::Res
 }
 
 #[tokio::test]
-async fn before_listener_errors_prevent_the_storage_operation() -> laravel::Result<()> {
+async fn before_listener_errors_and_panics_are_reported_without_preventing_storage() -> laravel::Result<()> {
+    let reports = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let observed = Arc::new(AtomicUsize::new(0));
     let app = Application::configure()
         .replace_env(Env::default())
-        .with_events(|events, _| {
-            events.listen(|_: Event<WritingKey>| async { Err::<(), _>(laravel::Error::msg(422, "write rejected")) });
+        .with_events({
+            let observed = Arc::clone(&observed);
+            move |events, _| {
+                events
+                    .listen(|_: Event<WritingKey>| async { Err::<(), _>(laravel::Error::msg(500, "observer error")) });
+                events.listen(|event: Event<WritingKey>| async move { assert_ne!(event.key, "a", "observer panic") });
+                events.listen(move |_: Event<WritingKey>| {
+                    observed.fetch_add(1, Ordering::SeqCst);
+                    async {}
+                });
+            }
+        })
+        .with_exceptions({
+            let reports = Arc::clone(&reports);
+            move |exceptions, _| {
+                exceptions.report_all(move |error| reports.lock().unwrap().push(error.to_string()));
+            }
         })
         .create();
     app.scope(async {
-        assert_eq!(cache::put("a", 1, MINUTE).await.unwrap_err().status(), 422);
-        assert!(!cache::has("a").await?);
-        Ok(())
+        cache::put("a", 17, MINUTE).await?;
+        assert_eq!(cache::get::<i32>("a").await?, Some(17));
+        Ok::<(), laravel::Error>(())
     })
-    .await
+    .await?;
+    assert_eq!(observed.load(Ordering::SeqCst), 1);
+    let reports = reports.lock().unwrap();
+    assert_eq!(reports.len(), 2);
+    assert_eq!(reports[0], "observer error");
+    assert!(reports[1].contains("observer panic"));
+    Ok(())
 }

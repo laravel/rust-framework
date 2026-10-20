@@ -794,6 +794,8 @@ Events carry owned request snapshots. `ResponseReceived` also carries a response
 
 HTTP error statuses emit `ResponseReceived`, not `ConnectionFailed`. Errors reading a stream after it has been returned do not emit another event. Existing request and response hooks still run.
 
-Listeners are awaited. A listener error returns `client::Error::Event` and is not retried.
+Listeners are awaited in registration order. Laravel Omega reports each listener error or unwinding panic and continues with later listeners, without changing the request result or retry decisions. Listener latency delays the caller, and cancellation can interrupt delivery.
+
+These notifications follow the [built-in event contract](events.md#built-in-events). They ignore event-level and listener-level after-commit deferral, even when the surrounding transaction later rolls back.
 
 Snapshots contain raw URLs, headers, and buffered payloads, which can include credentials. Redact these before logging. Transport diagnostics still redact URLs.

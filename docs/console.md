@@ -844,7 +844,9 @@ let app = Application::configure().with_events(|events, _| {
 }).create();
 ```
 
-Listeners run in the invoked application's context and are awaited in registration order. Listener errors and panics are reported without changing the command's exit status. Changing the owned event metadata does not change command registration or input.
+Listeners run in the invoked application's context and are awaited in registration order. Laravel Omega reports each listener error or unwinding panic and continues with later listeners, without preventing command execution or changing its exit status. Listener latency delays the caller, and cancellation can interrupt delivery. Changing the owned event metadata does not change command registration or input.
+
+These notifications follow the [built-in event contract](events.md#built-in-events). They ignore event-level and listener-level after-commit deferral, even when the surrounding transaction later rolls back.
 
 Nested invocations and `MakesConsoleRequests` tests emit their own events once per invocation. A nested command finishes before its caller finishes. Help and parse failures emit `ArtisanStarting` without command start or finish events, because no handler executes.
 

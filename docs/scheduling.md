@@ -158,7 +158,7 @@ On your server, add a single cron entry that runs your deployed application's `s
 
 `schedule:run` starts every task due in the current minute, in the order you defined them. Seconds don't matter, so running it at `12:00:47` still runs a task due at `12:00`. The scheduler doesn't catch up on missed minutes, and running the command twice in one minute runs its tasks twice, unless they use [`on_one_runner`](#running-on-one-runner).
 
-When a task fails, whether it returns an error, exits with a nonzero status, or panics, the scheduler reports the failure without stopping the other tasks. If any task, constraint, hook, or event listener fails, `schedule:run` exits with status `1`. On SIGINT or SIGTERM, it stops starting new tasks and waits for running ones to finish. `--quiet` hides progress messages but not errors.
+When a task fails, whether it returns an error, exits with a nonzero status, or panics, the scheduler reports the failure without stopping the other tasks. If any task, constraint, or hook fails, `schedule:run` exits with status `1`. Event listener failures do not change the exit status. On SIGINT or SIGTERM, it stops starting new tasks and waits for running ones to finish. `--quiet` hides progress messages but not errors.
 
 <a name="running-the-scheduler-locally"></a>
 #### Running the scheduler locally
@@ -388,4 +388,6 @@ let app = Application::configure().with_events(|events, _| {
 
 A failed task dispatches `ScheduledTaskFinished` and then `ScheduledTaskFailed`. A constraint or election failure dispatches only `ScheduledTaskFailed`. Tasks excluded by their environment or calendar dispatch nothing.
 
-Listeners are awaited. The scheduler reports a listener's error, which makes `schedule:run` fail but does not stop any task. While a task runs, its description is available to logs as the `scheduled_task` [context](context.md) value.
+Listeners are awaited in registration order. Laravel Omega reports each listener error or unwinding panic and continues with later listeners, without changing task results or the exit status of `schedule:run`. Listener latency delays the caller, and cancellation can interrupt delivery. While a task runs, its description is available to logs as the `scheduled_task` [context](context.md) value.
+
+These notifications follow the [built-in event contract](events.md#built-in-events). They ignore event-level and listener-level after-commit deferral, even when the surrounding transaction later rolls back. Use task hooks, rather than event listeners, to control execution.

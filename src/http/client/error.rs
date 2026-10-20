@@ -30,9 +30,6 @@ const SUMMARY_LENGTH: usize = 120;
 #[derive(Debug, Clone, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// A lifecycle event listener failed. This is not a transport failure.
-    #[error("HTTP client event listener failed: {0}")]
-    Event(std::sync::Arc<crate::Error>),
     /// No response arrived: the host couldn't be found or reached, TLS failed, the request
     /// timed out, or a fake failed the connection.
     #[error(transparent)]

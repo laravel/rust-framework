@@ -68,7 +68,7 @@ impl FailoverStore {
     /// Announce a store that wasn't already failing.
     fn announce(&self, failed_store: &str, fallback_store: &str, error: &Error) {
         tracing::warn!(store = %self.name, failed_store, fallback_store, %error, "The cache failed over to a working store");
-        crate::event::dispatch_observed_background(|| CacheFailedOver {
+        crate::event::notify_background(|| CacheFailedOver {
             store: self.name.clone(),
             failed_store: failed_store.to_owned(),
             fallback_store: fallback_store.to_owned(),

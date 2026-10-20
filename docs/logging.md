@@ -314,6 +314,8 @@ let app = Application::configure().with_events(|events, _| {
 }).create();
 ```
 
-Listeners use [background delivery](events.md#background-dispatch) and cannot fail the logging caller. Messages from a log listener, its injected services, and its framework-spawned tasks still reach log destinations, but do not dispatch another `MessageLogged`. Reports of listener failures and panics also avoid recursive events.
+Listeners use best-effort background delivery and cannot fail the logging caller. Laravel Omega reports each listener error or unwinding panic and continues with later listeners. Messages from a log listener, its injected services, and its framework-spawned tasks still reach log destinations, but do not dispatch another `MessageLogged`. Reports of listener failures and panics also avoid recursive events.
+
+Log notifications follow the [built-in event contract](events.md#built-in-events). They ignore event-level and listener-level after-commit deferral, even when the surrounding transaction later rolls back.
 
 Notifications require an application context and a Tokio runtime. The logger drops notifications during shutdown or when 256 are already outstanding, without dropping the original log message. Delivery order is not guaranteed. Use a [tracing layer](#sending-logs-elsewhere) when you need synchronous observation or different filtering.

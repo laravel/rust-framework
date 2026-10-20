@@ -23,9 +23,9 @@
 //!
 //! Keys are as the application wrote them, without the cache prefix. Durations measure the
 //! store's operation; for `many` and `put_many`, each key's event carries the whole batch's.
-//! Events are dispatched and awaited before the cache operation returns, so a listener's
-//! error is the operation's error. Before-events run before touching the store. Failure
-//! listeners never replace the store's original error.
+//! Value notifications are awaited before the operation returns. Listener errors and panics
+//! are reported without changing the operation's result or stopping later listeners.
+//! Before-events run before touching the store; they cannot reject the operation.
 
 use std::time::Duration;
 

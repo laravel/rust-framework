@@ -77,7 +77,8 @@ impl<S: Subscriber> Layer<S> for LogEvents {
             let context = Context::expect("log event dispatch");
             let _ = crate::task::background(async move {
                 let _permit = permit;
-                crate::event::dispatch_captured(notification, &context).await
+                crate::event::notify_captured(notification, &context).await;
+                Ok(())
             });
         });
     }
@@ -141,6 +142,7 @@ mod tests {
             .with_events({
                 let seen = seen.clone();
                 move |events, _| {
+                    let continued = Arc::clone(&seen);
                     events.listen(
                         move |event: event::Event<MessageLogged>, _: crate::container::Inject<Noisy>| {
                             let seen = seen.clone();
@@ -157,6 +159,13 @@ mod tests {
                             }
                         },
                     );
+                    events.listen(move |event: event::Event<MessageLogged>| {
+                        let continued = Arc::clone(&continued);
+                        async move {
+                            continued.lock().unwrap().push(format!("continued:{}", event.message));
+                            tracing::warn!("later listener log");
+                        }
+                    });
                 }
             })
             .create();
@@ -173,7 +182,10 @@ mod tests {
 
         let mut seen = seen.lock().unwrap().clone();
         seen.sort();
-        assert_eq!(seen, ["first", "independent"]);
+        assert_eq!(
+            seen,
+            ["continued:first", "continued:independent", "first", "independent"]
+        );
     }
 
     #[tokio::test]

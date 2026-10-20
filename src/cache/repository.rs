@@ -177,7 +177,7 @@ impl Repository {
         }
 
         let value = serde_json::to_string(&value)?;
-        self.writing(key, &value, ttl).await?;
+        self.writing(key, &value, ttl).await;
         let announced = (crate::event::observed::<KeyWritten>() || crate::event::observed::<KeyWriteFailed>())
             .then(|| value.clone());
 
@@ -192,7 +192,7 @@ impl Repository {
         self.forget_memoized(&context, [prefixed.as_str()]);
 
         if let Some(value) = announced {
-            self.written(key, value, ttl, started.elapsed()).await?;
+            self.written(key, value, ttl, started.elapsed()).await;
         }
 
         Ok(())
@@ -241,7 +241,7 @@ impl Repository {
         }
 
         let value = serde_json::to_string(&value)?;
-        self.writing(key, &value, ttl).await?;
+        self.writing(key, &value, ttl).await;
         let announced = (crate::event::observed::<KeyWritten>() || crate::event::observed::<KeyWriteFailed>())
             .then(|| value.clone());
 
@@ -259,7 +259,7 @@ impl Repository {
         self.forget_memoized(&context, [prefixed.as_str()]);
 
         if let Some(value) = announced.filter(|_| added) {
-            self.written(key, value, ttl, started.elapsed()).await?;
+            self.written(key, value, ttl, started.elapsed()).await;
         }
 
         Ok(added)
@@ -344,11 +344,11 @@ impl Repository {
     /// Fails when the store can't be written.
     pub async fn forget(&self, key: &str) -> Result<bool> {
         let context = context();
-        crate::event::dispatch_observed(|| ForgettingKey {
+        crate::event::notify(|| ForgettingKey {
             store: self.name.to_string(),
             key: key.to_owned(),
         })
-        .await?;
+        .await;
         let started = Instant::now();
         let prefixed = self.key(key);
         let result = self.store.forget(&prefixed).await;
@@ -356,27 +356,21 @@ impl Repository {
 
         let duration = started.elapsed();
         if !matches!(result, Ok(true)) {
-            let notification = crate::event::dispatch_observed(|| KeyForgetFailed {
+            crate::event::notify(|| KeyForgetFailed {
                 store: self.name.to_string(),
                 key: key.to_owned(),
                 duration,
                 error: result.as_ref().err().map(ToString::to_string),
             })
             .await;
-            return match result {
-                Err(error) => Err(error),
-                Ok(removed) => {
-                    notification?;
-                    Ok(removed)
-                }
-            };
+            return result;
         }
-        crate::event::dispatch_observed(|| KeyForgotten {
+        crate::event::notify(|| KeyForgotten {
             store: self.name.to_string(),
             key: key.to_owned(),
             duration,
         })
-        .await?;
+        .await;
 
         Ok(true)
     }
@@ -527,13 +521,13 @@ impl Repository {
     /// Fails when the store can't be written.
     pub async fn flush(&self) -> Result<()> {
         let context = context();
-        crate::event::dispatch_observed(|| CacheFlushing {
+        crate::event::notify(|| CacheFlushing {
             store: self.name.to_string(),
         })
-        .await?;
+        .await;
         let started = Instant::now();
         if let Err(error) = self.store.flush().await {
-            let _ = crate::event::dispatch_observed(|| CacheFlushFailed {
+            crate::event::notify(|| CacheFlushFailed {
                 store: self.name.to_string(),
                 duration: started.elapsed(),
                 error: error.to_string(),
@@ -544,11 +538,13 @@ impl Repository {
         context.cache_memos().clear(self.id);
 
         let duration = started.elapsed();
-        crate::event::dispatch_observed(|| CacheFlushed {
+        crate::event::notify(|| CacheFlushed {
             store: self.name.to_string(),
             duration,
         })
-        .await
+        .await;
+
+        Ok(())
     }
 
     /// A lock in this store, held for `ttl` once it's taken. Getting it does no I/O.
@@ -603,14 +599,14 @@ impl Repository {
             return Ok(value);
         }
 
-        crate::event::dispatch_observed(|| RetrievingKey {
+        crate::event::notify(|| RetrievingKey {
             store: self.name.to_string(),
             key: key.to_owned(),
         })
-        .await?;
+        .await;
         let started = Instant::now();
         let value = self.store.get(&prefixed).await?;
-        self.retrieved(key, value.as_deref(), started.elapsed()).await?;
+        self.retrieved(key, value.as_deref(), started.elapsed()).await;
 
         if let Some(context) = memos {
             context.cache_memos().remember(self.id, prefixed, value.clone());
@@ -637,7 +633,7 @@ impl Repository {
         if !missing.is_empty() {
             let unread: Vec<String> = missing.iter().map(|&index| prefixed[index].clone()).collect();
             if missing.iter().any(|&index| announce(&keys[index])) {
-                crate::event::dispatch_observed(|| RetrievingManyKeys {
+                crate::event::notify(|| RetrievingManyKeys {
                     store: self.name.to_string(),
                     keys: missing
                         .iter()
@@ -646,7 +642,7 @@ impl Repository {
                         .cloned()
                         .collect(),
                 })
-                .await?;
+                .await;
             }
             let started = Instant::now();
             let read = self.store.many(&unread).await?;
@@ -654,7 +650,7 @@ impl Repository {
 
             for (&index, value) in missing.iter().zip(read) {
                 if announce(&keys[index]) {
-                    self.retrieved(&keys[index], value.as_deref(), duration).await?;
+                    self.retrieved(&keys[index], value.as_deref(), duration).await;
                 }
                 if let Some(context) = &memos {
                     context
@@ -678,10 +674,10 @@ impl Repository {
         context.cache_memos().forget(self.id, keys);
     }
 
-    async fn retrieved(&self, key: &str, value: Option<&str>, duration: Duration) -> Result<()> {
+    async fn retrieved(&self, key: &str, value: Option<&str>, duration: Duration) {
         match value {
             Some(value) => {
-                crate::event::dispatch_observed(|| CacheHit {
+                crate::event::notify(|| CacheHit {
                     store: self.name.to_string(),
                     key: key.to_owned(),
                     value: value.to_owned(),
@@ -690,7 +686,7 @@ impl Repository {
                 .await
             }
             None => {
-                crate::event::dispatch_observed(|| CacheMissed {
+                crate::event::notify(|| CacheMissed {
                     store: self.name.to_string(),
                     key: key.to_owned(),
                     duration,
@@ -700,8 +696,8 @@ impl Repository {
         }
     }
 
-    async fn written(&self, key: &str, value: String, ttl: Duration, duration: Duration) -> Result<()> {
-        crate::event::dispatch_observed(|| KeyWritten {
+    async fn written(&self, key: &str, value: String, ttl: Duration, duration: Duration) {
+        crate::event::notify(|| KeyWritten {
             store: self.name.to_string(),
             key: key.to_owned(),
             value,
@@ -711,8 +707,8 @@ impl Repository {
         .await
     }
 
-    async fn writing(&self, key: &str, value: &str, ttl: Duration) -> Result<()> {
-        crate::event::dispatch_observed(|| WritingKey {
+    async fn writing(&self, key: &str, value: &str, ttl: Duration) {
+        crate::event::notify(|| WritingKey {
             store: self.name.to_string(),
             key: key.to_owned(),
             value: value.to_owned(),
@@ -722,7 +718,7 @@ impl Repository {
     }
 
     async fn write_failed(&self, key: &str, value: &str, ttl: Duration, duration: Duration, error: &crate::Error) {
-        let _ = crate::event::dispatch_observed(|| KeyWriteFailed {
+        crate::event::notify(|| KeyWriteFailed {
             store: self.name.to_string(),
             key: key.to_owned(),
             value: value.to_owned(),
@@ -743,12 +739,12 @@ impl Repository {
             return Ok(());
         }
 
-        crate::event::dispatch_observed(|| WritingManyKeys {
+        crate::event::notify(|| WritingManyKeys {
             store: self.name.to_string(),
             values: values.clone(),
             ttl,
         })
-        .await?;
+        .await;
         let announced = (crate::event::observed::<KeyWritten>() || crate::event::observed::<KeyWriteFailed>())
             .then(|| values.clone());
         let prefixed: Vec<(String, String)> = values.into_iter().map(|(key, value)| (self.key(&key), value)).collect();
@@ -766,7 +762,7 @@ impl Repository {
 
         let duration = started.elapsed();
         for (key, value) in announced.into_iter().flatten() {
-            self.written(&key, value, ttl, duration).await?;
+            self.written(&key, value, ttl, duration).await;
         }
 
         Ok(())
@@ -783,7 +779,7 @@ impl Repository {
             return Ok(());
         }
 
-        self.writing(key, &value, stale).await?;
+        self.writing(key, &value, stale).await;
         let announced = (crate::event::observed::<KeyWritten>() || crate::event::observed::<KeyWriteFailed>())
             .then(|| value.clone());
         let value_key = self.key(key);
@@ -802,7 +798,7 @@ impl Repository {
         self.forget_memoized(&context, [value_key.as_str(), created_key.as_str()]);
 
         if let Some(value) = announced {
-            self.written(key, value, stale, started.elapsed()).await?;
+            self.written(key, value, stale, started.elapsed()).await;
         }
 
         Ok(())

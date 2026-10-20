@@ -358,11 +358,10 @@ impl Client {
         check_status: bool,
     ) -> Result<Opened, Error> {
         let started = Instant::now();
-        crate::event::dispatch_observed(|| super::events::RequestSending {
+        crate::event::notify(|| super::events::RequestSending {
             request: request.body.observation(request.head.clone()),
         })
-        .await
-        .map_err(|error| Error::Event(Arc::new(error)))?;
+        .await;
         let outcome = match fake {
             None => self.dispatch(request, timeout, streaming, check_status).await,
             Some(recording) => {
@@ -399,22 +398,21 @@ impl Client {
 
         match &outcome {
             Ok(opened) => {
-                crate::event::dispatch_observed(|| super::events::ResponseReceived {
+                crate::event::notify(|| super::events::ResponseReceived {
                     request: request.body.observation(request.head.clone()),
                     response: opened.so_far(),
                 })
                 .await
             }
             Err(Error::Connection(error)) => {
-                crate::event::dispatch_observed(|| super::events::ConnectionFailed {
+                crate::event::notify(|| super::events::ConnectionFailed {
                     request: request.body.observation(request.head.clone()),
                     error: error.clone(),
                 })
                 .await
             }
-            Err(_) => Ok(()),
+            Err(_) => {}
         }
-        .map_err(|error| Error::Event(Arc::new(error)))?;
 
         outcome
     }

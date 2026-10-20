@@ -173,7 +173,7 @@ async fn typed_database_events_observe_redaction_and_nested_outcomes() -> larave
 }
 
 #[tokio::test]
-async fn deferred_database_observer_failures_do_not_abort_commit_or_later_callbacks() -> laravel::Result<()> {
+async fn database_observer_failures_do_not_abort_commit_or_later_listeners() -> laravel::Result<()> {
     use laravel::db::events::QueryExecuted;
     use laravel::event::Event;
 
@@ -224,6 +224,11 @@ async fn deferred_database_observer_failures_do_not_abort_commit_or_later_callba
         connection
             .transaction(async |tx| {
                 tx.query("INSERT INTO records VALUES (17)").insert().await?;
+                assert_eq!(
+                    *delivered.lock().unwrap(),
+                    ["listener"],
+                    "notifications do not wait for commit"
+                );
                 let delivered = Arc::clone(&delivered);
                 tx.after_commit(move || async move {
                     delivered.lock().unwrap().push("callback");
@@ -255,21 +260,26 @@ async fn deferred_database_observer_failures_do_not_abort_commit_or_later_callba
 }
 
 #[tokio::test]
-async fn deferred_transaction_observers_follow_their_own_commit_and_rollback() -> laravel::Result<()> {
+async fn transaction_notifications_do_not_defer_or_disappear_on_rollback() -> laravel::Result<()> {
     use laravel::db::events::{TransactionBeginning, TransactionCommitting};
     use laravel::event::Event;
 
     let delivered = Arc::new(Mutex::new(Vec::new()));
+    let view_created = Arc::new(tokio::sync::Notify::new());
     let app = Application::configure()
         .replace_env(Env::default())
         .with_config(|config, _| {
             config.database.default = "primary".into();
             config.database.connections.insert("primary".into(), memory());
-            config.database.connections.insert("reporting".into(), memory());
         })
         .with_events({
             let delivered = Arc::clone(&delivered);
+            let view_created = Arc::clone(&view_created);
             move |events, _| {
+                events.listen_after_commit(move |_: Event<laravel::view::events::ViewCreating>| {
+                    view_created.notify_one();
+                    async {}
+                });
                 let begun = Arc::clone(&delivered);
                 events.listen_after_commit(move |event: Event<TransactionBeginning>| {
                     let begun = Arc::clone(&begun);
@@ -297,40 +307,29 @@ async fn deferred_transaction_observers_follow_their_own_commit_and_rollback() -
         let primary = db::connection_for::<Sqlite>()?;
         let rollback: laravel::Result<()> = primary
             .transaction(async |_| {
-                assert_eq!(delivered.lock().unwrap().len(), 0, "beginning waits for commit");
+                assert_eq!(*delivered.lock().unwrap(), [("primary".to_owned(), "begin", 1)]);
+                let _view = laravel::view("unrendered", ());
+                tokio::time::timeout(Duration::from_secs(2), view_created.notified())
+                    .await
+                    .expect("background notifications do not wait for transaction completion");
                 Err(laravel::Error::msg(409, "rollback"))
             })
             .await;
         assert!(rollback.is_err(), "the transaction rolls back");
-        assert_eq!(delivered.lock().unwrap().len(), 0);
+        assert_eq!(
+            delivered.lock().unwrap().len(),
+            1,
+            "rollback does not discard observations"
+        );
 
         let mut root = primary.begin().await?;
         root.begin().await?.rollback().await?;
         root.begin().await?.commit().await?;
-        assert_eq!(delivered.lock().unwrap().len(), 0, "savepoints wait for the root");
-        let reporting = db::manager().named_for::<Sqlite>("reporting")?;
-        root.scope(async |_| {
-            reporting
-                .transaction(async |_| {
-                    assert_eq!(
-                        delivered.lock().unwrap().len(),
-                        0,
-                        "the inner connection waits for its own commit"
-                    );
-                    Ok(())
-                })
-                .await?;
-            assert_eq!(
-                *delivered.lock().unwrap(),
-                [
-                    ("reporting".to_owned(), "begin", 1),
-                    ("reporting".to_owned(), "committing", 1)
-                ],
-                "an independent connection does not wait for the enclosing transaction",
-            );
-            Ok(())
-        })
-        .await?;
+        assert_eq!(
+            delivered.lock().unwrap().len(),
+            5,
+            "savepoint observations do not wait for the root"
+        );
         let callbacks = Arc::clone(&delivered);
         root.after_commit(move || async move {
             callbacks.lock().unwrap().push(("primary".to_owned(), "callback", 1));
@@ -341,13 +340,13 @@ async fn deferred_transaction_observers_follow_their_own_commit_and_rollback() -
         assert_eq!(
             *delivered.lock().unwrap(),
             [
-                ("reporting".to_owned(), "begin", 1),
-                ("reporting".to_owned(), "committing", 1),
+                ("primary".to_owned(), "begin", 1),
+                ("primary".to_owned(), "begin", 1),
+                ("primary".to_owned(), "begin", 2),
                 ("primary".to_owned(), "begin", 2),
                 ("primary".to_owned(), "committing", 2),
-                ("primary".to_owned(), "begin", 1),
-                ("primary".to_owned(), "callback", 1),
                 ("primary".to_owned(), "committing", 1),
+                ("primary".to_owned(), "callback", 1),
             ],
         );
         Ok(())

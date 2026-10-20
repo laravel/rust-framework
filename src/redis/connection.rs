@@ -398,11 +398,11 @@ impl Connection {
             }
         };
         match error {
-            Some(error) => crate::event::dispatch_observed_background(|| CommandFailed {
+            Some(error) => crate::event::notify_background(|| CommandFailed {
                 operation: operation(),
                 error,
             }),
-            None => crate::event::dispatch_observed_background(operation),
+            None => crate::event::notify_background(operation),
         }
     }
 }

@@ -333,7 +333,9 @@ let app = Application::configure().with_events(|events, _| {
 }).create();
 ```
 
-Listeners use [background delivery](events.md#background-dispatch). Their errors are reported without changing command results. Events require an application context and a Tokio runtime. Delivery is best effort, not durable, and stops accepting events during shutdown. No connection lock is held while listeners run. Use an event fake for deterministic assertions.
+Listeners use best-effort background delivery. Laravel Omega reports each listener error or unwinding panic and continues with later listeners, without changing command results. Events require an application context and a Tokio runtime. Delivery is not durable and stops accepting events during shutdown. No connection lock is held while listeners run. Use an event fake for deterministic assertions.
+
+Redis notifications follow the [built-in event contract](events.md#built-in-events). They ignore event-level and listener-level after-commit deferral, even when the surrounding database transaction later rolls back.
 
 A pipeline or transaction emits one event with `command` set to `PIPELINE`, not one event for each command. Its entire packed RESP payload is one binary parameter. A failed batch may have executed some commands.
 

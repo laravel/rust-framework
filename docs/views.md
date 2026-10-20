@@ -293,6 +293,8 @@ let app = Application::configure().with_events(|events, _| {
 }).create();
 ```
 
-View construction and rendering are synchronous. Listeners use [background delivery](events.md#background-dispatch), cannot change the rendered view, and do not delay or fail rendering. Delivery order between events is not guaranteed.
+View construction and rendering are synchronous. Listeners use best-effort background delivery, cannot change the rendered view, and do not delay or fail rendering. Laravel Omega reports each listener error or unwinding panic and continues with later listeners. Delivery order between events is not guaranteed.
+
+View notifications follow the [built-in event contract](events.md#built-in-events). They ignore event-level and listener-level after-commit deferral, even when the surrounding transaction later rolls back.
 
 Events require an application context and a Tokio runtime. Shutdown stops new background events and drains those already accepted. Test commands and custom runtimes must wait for listeners themselves. An active event fake records accepted view events before the synchronous call returns.

@@ -2,7 +2,7 @@
 
 use super::QueryInfo;
 
-pub(super) use crate::event::dispatch_observed_reporting as observe;
+pub(super) use crate::event::notify as observe;
 
 /// A successful managed query, with the same binding redaction policy as diagnostics.
 #[derive(Clone, Debug)]

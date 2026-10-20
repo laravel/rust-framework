@@ -49,6 +49,54 @@ async fn lifecycle_events_observe_each_fake_attempt_and_transport_failure() {
 }
 
 #[tokio::test]
+async fn lifecycle_listener_failures_do_not_change_responses_retries_or_transport_errors() {
+    use laravel::event::Event;
+    use laravel::http::client::events::{ConnectionFailed, RequestSending, ResponseReceived};
+
+    let observed = Arc::new(AtomicUsize::new(0));
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_events({
+            let observed = Arc::clone(&observed);
+            move |events, _| {
+                events.listen(|_: Event<RequestSending>| async {
+                    Err::<(), _>(laravel::Error::msg(500, "send observer"))
+                });
+                events.listen(|_: Event<ResponseReceived>| async {
+                    Err::<(), _>(laravel::Error::msg(500, "response observer"))
+                });
+                events.listen(|_: Event<ConnectionFailed>| async {
+                    Err::<(), _>(laravel::Error::msg(500, "failure observer"))
+                });
+                events.listen(move |_: Event<RequestSending>| {
+                    observed.fetch_add(1, Ordering::SeqCst);
+                    async {}
+                });
+            }
+        })
+        .create();
+    app.scope(async {
+        let http = client::fake().with("*", client::sequence().push(503).push("recovered"));
+        let response = client::get("https://example.com/test")
+            .retry(2, 0.milliseconds())
+            .await
+            .unwrap();
+        assert_eq!(response.text(), "recovered");
+        http.assert_sent_count(2);
+        drop(http);
+
+        let http = client::fake().with("*", client::failed_connection());
+        assert!(matches!(
+            client::get("https://example.com/test").await,
+            Err(Error::Connection(_))
+        ));
+        http.assert_sent_count(1);
+    })
+    .await;
+    assert_eq!(observed.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
 async fn multipart_events_expose_text_fields_without_file_contents() {
     use laravel::http::client::Attachment;
     use laravel::http::client::events::{RequestSending, ResponseReceived};
@@ -84,7 +132,7 @@ async fn multipart_events_expose_text_fields_without_file_contents() {
 }
 
 #[tokio::test]
-async fn multipart_sending_listeners_can_reject_before_files_are_read() {
+async fn multipart_sending_listener_failures_do_not_replace_body_errors() {
     use laravel::event::Event;
     use laravel::http::client::Attachment;
     use laravel::http::client::events::RequestSending;
@@ -108,7 +156,7 @@ async fn multipart_sending_listeners_can_reject_before_files_are_read() {
             .await
             .unwrap_err();
 
-        assert!(matches!(error, Error::Event(_)), "{error:?}");
+        assert!(matches!(error, Error::Invalid(_)), "{error:?}");
         http.assert_nothing_sent();
     })
     .await;

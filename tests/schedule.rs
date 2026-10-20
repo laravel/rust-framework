@@ -942,6 +942,29 @@ async fn lifecycle_events_observe_execution_and_listener_failures_do_not_prevent
     );
 }
 
+#[tokio::test]
+async fn observer_failures_do_not_change_a_successful_scheduler_exit_status() {
+    let app = configure()
+        .with_schedule(|schedule, _| {
+            schedule.call(|records: Inject<Records>| async move { records.add("body") });
+            schedule.call(|| async {}).when(|| async { false });
+        })
+        .with_events(|events, _| {
+            events.listen(|_: Event<ScheduledTaskStarting>| async {
+                Err::<(), _>(laravel::Error::msg(500, "start observer"))
+            });
+            events.listen(|_: Event<ScheduledTaskFinished>| async {
+                Err::<(), _>(laravel::Error::msg(500, "finish observer"))
+            });
+            events.listen(|_: Event<ScheduledTaskSkipped>| async {
+                Err::<(), _>(laravel::Error::msg(500, "skip observer"))
+            });
+        })
+        .create();
+    app.command("schedule:run").await.assert_exit_code(0);
+    assert_eq!(records(&app).await, ["body"]);
+}
+
 #[derive(clap::Parser)]
 #[command(name = "greet", alias = "hello")]
 struct Greet {

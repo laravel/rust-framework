@@ -40,7 +40,15 @@ Framework events use the same listeners and fakes as application events:
 | `view::events` | `ViewCreating`, `ViewComposing` | [Views](views.md#events) |
 | `foundation::events` | `MessageLogged` | [Logging](logging.md#events) |
 
-Database and Redis events require their Cargo features. Delivery and listener-failure policies depend on the component. In particular, synchronous view, Redis, connection-establishment, and log observations use background delivery rather than blocking the caller. Their guides describe admission, ordering, and shutdown behavior. All events expose dispatch-time [metadata](#event-metadata) through the listener's `Event<T>` handle.
+Built-in events are observational notifications, not operation controls. Laravel Omega reports each listener error or unwinding panic and continues with later listeners. Listener failures cannot prevent an operation, replace its result, trigger a retry, or change a command's exit code. Use the component's hooks or application logic to control an operation.
+
+Framework notification delivery ignores event-level and listener-level after-commit deferral, including `listen_after_commit`. Notifications describe occurrences, even when the surrounding transaction later rolls back. Use an application-defined event with [after-commit delivery](#database-transactions) for work that requires committed data.
+
+Async producers await listeners in registration order, so listener latency delays the caller. Cancelling the caller can interrupt delivery and prevent the operation from continuing. Synchronous producers, Redis observations, and cache failover notifications use best-effort background delivery. Their guides describe context, admission, ordering, and shutdown behavior. Background delivery does not guarantee completion.
+
+These rules apply to framework-produced notifications. Public `event::dispatch` and `event::dispatch_background` retain their fail-fast and after-commit behavior. The following sections describe those public dispatch APIs.
+
+Database and Redis events require their Cargo features. All events expose dispatch-time [metadata](#event-metadata) through the listener's `Event<T>` handle.
 
 <a name="defining-events-and-listeners"></a>
 ## Defining events and listeners
@@ -224,7 +232,7 @@ During graceful shutdown, the server waits for background events up to its deadl
 <a name="database-transactions"></a>
 ## Database transactions
 
-Listeners often send emails or call other services. Inside a database transaction, that work could act on data that later rolls back. To prevent this, Laravel Omega can hold an event, or individual listeners, until the transaction commits.
+Listeners often send emails or call other services. Inside a database transaction, that work could act on data that later rolls back. For public application dispatch, Laravel Omega can hold an event, or individual listeners, until the transaction commits. Framework-produced [built-in notifications](#built-in-events) ignore this deferral.
 
 <a name="dispatching-events-after-commit"></a>
 ### Dispatching events after commit

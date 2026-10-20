@@ -127,7 +127,7 @@ impl Application {
                 };
 
                 if let Some(command) = started {
-                    crate::console::events::notify(|| crate::console::events::CommandFinished {
+                    crate::event::notify(|| crate::console::events::CommandFinished {
                         command,
                         exit_code: code,
                     })

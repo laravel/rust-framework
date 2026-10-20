@@ -196,7 +196,10 @@ impl Invocation {
                 crate::context::add("scheduled_task", &task.description);
                 let overlap = match catch(self.admit(index)).await {
                     Ok(Admission::Admitted(overlap)) => overlap,
-                    Ok(Admission::Skipped) => return Ok(emit(ScheduledTaskSkipped { task: task.info() }).await),
+                    Ok(Admission::Skipped) => {
+                        event::notify(|| ScheduledTaskSkipped { task: task.info() }).await;
+                        return Ok(false);
+                    }
                     Err(error) => {
                         let result = TaskResult {
                             task: task.info(),
@@ -214,19 +217,19 @@ impl Invocation {
                     self.output
                         .send(Progress::Info(format!("Running [{}]", task.description)))
                         .await?;
-                    let failed = emit(ScheduledTaskStarting { task: task.info() }).await;
-                    Ok((failed, task.execute(&self.app, self.captured).await))
+                    event::notify(|| ScheduledTaskStarting { task: task.info() }).await;
+                    Ok(task.execute(&self.app, self.captured).await)
                 })
                 .await;
                 let released = release(overlap).await;
-                let (mut failed, mut result) = outcome?;
+                let mut result = outcome?;
                 if let Err(error) = released {
                     result.error.get_or_insert(error);
                 }
-                failed |= emit(ScheduledTaskFinished { result: result.clone() }).await;
-                if !result.succeeded() {
+                event::notify(|| ScheduledTaskFinished { result: result.clone() }).await;
+                let failed = !result.succeeded();
+                if failed {
                     self.fail(result).await?;
-                    failed = true;
                 }
                 Ok(failed)
             })
@@ -270,7 +273,7 @@ impl Invocation {
         self.output
             .send(Progress::Error(format!("{}: {error}", result.task.name)))
             .await?;
-        emit(ScheduledTaskFailed { result }).await;
+        event::notify(|| ScheduledTaskFailed { result }).await;
         Ok(())
     }
 }
@@ -533,13 +536,4 @@ where
         .catch_unwind()
         .await
         .unwrap_or_else(|panic| Err(crate::exceptions::panic::into_error(&*panic)))
-}
-
-/// Dispatch a lifecycle event, reporting a listener failure and returning whether one failed.
-async fn emit<E: Send + Sync + 'static>(event: E) -> bool {
-    let Err(error) = catch(event::dispatch(event)).await else {
-        return false;
-    };
-    Context::expect("scheduler event failure").report(error);
-    true
 }

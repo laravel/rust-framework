@@ -1,9 +1,6 @@
 //! Console lifecycle notifications, dispatched in the invocation's application context.
 
 use std::ffi::OsString;
-use std::panic::AssertUnwindSafe;
-
-use futures_util::FutureExt;
 
 /// The console definition is ready, before command-line parsing.
 #[derive(Clone, Debug)]
@@ -30,15 +27,4 @@ pub struct CommandFinished {
     pub command: CommandStarting,
     /// The final exit status, including output and handler failures.
     pub exit_code: u8,
-}
-
-pub(crate) async fn notify<E: Send + Sync + 'static>(event: impl FnOnce() -> E) {
-    let result = AssertUnwindSafe(crate::event::dispatch_observed(event))
-        .catch_unwind()
-        .await
-        .unwrap_or_else(|panic| Err(crate::exceptions::panic::into_error(&*panic)));
-
-    if let Err(error) = result {
-        crate::report(error);
-    }
 }

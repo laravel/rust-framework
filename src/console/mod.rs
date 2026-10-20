@@ -474,7 +474,7 @@ impl Commands {
         started: &mut Option<events::CommandStarting>,
     ) -> Result<u8> {
         let definition = self.definition();
-        events::notify(|| {
+        crate::event::notify(|| {
             let mut commands = definition.clone().bin_name(program.to_string_lossy().into_owned());
             commands.build();
             events::ArtisanStarting { commands }
@@ -527,7 +527,7 @@ impl Commands {
             program,
             arguments,
         });
-        events::notify(|| started.as_ref().expect("command selected").clone()).await;
+        crate::event::notify(|| started.as_ref().expect("command selected").clone()).await;
 
         signals.run((registered.run)(matches, app, console)).await?
     }

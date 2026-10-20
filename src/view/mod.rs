@@ -91,7 +91,7 @@ pub fn view(name: impl Into<String>, data: impl IntoViewData) -> View {
         block: None,
         headers: PendingHeaders::default(),
     };
-    crate::event::dispatch_observed_background(|| events::ViewCreating { view: view.clone() });
+    crate::event::notify_background(|| events::ViewCreating { view: view.clone() });
     view
 }
 
@@ -219,7 +219,7 @@ impl View {
     #[track_caller]
     pub fn render(&self) -> Result<Html> {
         let context = Context::expect("laravel::view()");
-        crate::event::dispatch_observed_background(|| events::ViewComposing { view: self.clone() });
+        crate::event::notify_background(|| events::ViewComposing { view: self.clone() });
         let views = context.views();
         let session = context.session();
 

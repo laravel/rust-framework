@@ -5,6 +5,8 @@
 //! Dispatching awaits listeners in registration order and returns the first failure.
 //! Events marked [`#[event(after_commit)]`](derive@Event), and listeners registered with
 //! [`Dispatcher::listen_after_commit`], wait for the active database transaction to commit.
+//! Framework-produced notifications instead report each listener failure and continue,
+//! without transaction deferral or changing the operation's result.
 //!
 //! ```
 //! use laravel::{Application, event::Event};
@@ -31,11 +33,9 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::future::Future;
 use std::ops::Deref;
-#[cfg(feature = "database")]
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
-#[cfg(any(test, feature = "database"))]
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 
@@ -200,26 +200,6 @@ impl<T: fmt::Debug> fmt::Debug for Event<T> {
 type Payload = Arc<dyn Any + Send + Sync>;
 type Call = Box<dyn Fn(Payload) -> BoxFuture<'static, Result<()>> + Send + Sync>;
 
-#[derive(Clone, Copy)]
-enum Failures {
-    Propagate,
-    #[cfg(feature = "database")]
-    Report,
-}
-
-impl Failures {
-    async fn execute(self, call: impl Future<Output = Result<()>>) -> Result<()> {
-        match self {
-            Self::Propagate => call.await,
-            #[cfg(feature = "database")]
-            Self::Report => {
-                report_failure(call).await;
-                Ok(())
-            }
-        }
-    }
-}
-
 struct Registered {
     call: Call,
     #[cfg_attr(not(feature = "database"), allow(dead_code))]
@@ -263,6 +243,7 @@ impl Dispatcher {
     /// Inside a transaction, dispatch holds this listener until the outermost
     /// transaction commits and discards it on rollback; the event's other listeners
     /// run immediately. Without a transaction, it runs in place like any listener.
+    /// Framework-produced notifications ignore this deferral and observe actual occurrences.
     ///
     /// ```
     /// use laravel::event::{Dispatcher, Event};
@@ -350,25 +331,20 @@ impl Dispatcher {
             .is_some_and(|listeners| listeners.iter().any(|listener| listener.after_commit))
     }
 
-    async fn run<E: Send + Sync + 'static>(&self, event: Event<E>, failures: Failures) -> Result<()> {
+    async fn run<E: Send + Sync + 'static>(&self, event: Event<E>) -> Result<()> {
         match self.fakes.intercept(event) {
             Ok(()) => Ok(()),
-            Err(event) => self.run_listeners::<E>(event.envelope, |_| true, failures).await,
+            Err(event) => self.run_listeners::<E>(event.envelope, |_| true).await,
         }
     }
 
     /// Run the selected listeners in order, holding after-commit listeners for the active transaction.
-    async fn run_listeners<E: 'static>(
-        &self,
-        event: Payload,
-        selected: fn(&Registered) -> bool,
-        failures: Failures,
-    ) -> Result<()> {
+    async fn run_listeners<E: 'static>(&self, event: Payload, selected: fn(&Registered) -> bool) -> Result<()> {
         let Some(listeners) = self.listeners.get(&TypeId::of::<E>()) else {
             return Ok(());
         };
         for listener in listeners.iter().filter(|listener| selected(listener)) {
-            let call = failures.execute((listener.call)(Arc::clone(&event)));
+            let call = (listener.call)(Arc::clone(&event));
             #[cfg(feature = "database")]
             if listener.after_commit {
                 crate::db::after_commit(move || call).await?;
@@ -379,6 +355,29 @@ impl Dispatcher {
         }
 
         Ok(())
+    }
+
+    /// Deliver framework observations without transaction deferral or operation failures.
+    async fn notify<E: Send + Sync + 'static>(&self, event: Event<E>) {
+        let Err(event) = self.fakes.intercept(event) else {
+            return;
+        };
+        self.notify_listeners::<E>(event.envelope).await;
+    }
+
+    async fn notify_listeners<E: 'static>(&self, event: Payload) {
+        let Some(listeners) = self.listeners.get(&TypeId::of::<E>()) else {
+            return;
+        };
+        for listener in listeners {
+            let result = AssertUnwindSafe(async { (listener.call)(Arc::clone(&event)).await })
+                .catch_unwind()
+                .await
+                .unwrap_or_else(|panic| Err(crate::exceptions::panic::into_error(&*panic)));
+            if let Err(error) = result {
+                crate::report(error);
+            }
+        }
     }
 }
 
@@ -421,19 +420,16 @@ pub fn dispatch<E: Send + Sync + 'static>(event: E) -> impl Future<Output = Resu
     let caller = std::panic::Location::caller();
     async move {
         let context = Context::expect_for("laravel::event::dispatch()", caller);
-        dispatch_captured(Event::capture(event, &context), &context).await
+        let event = Event::capture(event, &context);
+        let dispatcher = Dispatcher::of(context.services());
+
+        #[cfg(feature = "database")]
+        if waits_for_commit::<E>() {
+            return crate::db::after_commit(move || async move { dispatcher.run(event).await }).await;
+        }
+
+        dispatcher.run(event).await
     }
-}
-
-pub(crate) async fn dispatch_captured<E: Send + Sync + 'static>(event: Event<E>, context: &Context) -> Result<()> {
-    let dispatcher = Dispatcher::of(context.services());
-
-    #[cfg(feature = "database")]
-    if waits_for_commit::<E>() {
-        return crate::db::after_commit(move || async move { dispatcher.run(event, Failures::Propagate).await }).await;
-    }
-
-    dispatcher.run(event, Failures::Propagate).await
 }
 
 /// Whether dispatching `E` here would reach a listener or an active fake.
@@ -446,64 +442,43 @@ pub(crate) fn observed<E: 'static>() -> bool {
     Dispatcher::of(Context::expect("laravel::event::dispatch()").services()).observes::<E>()
 }
 
-/// Dispatch an event built only when a listener or fake would receive it, for the framework's
-/// frequent events.
-///
-/// # Panics
-///
-/// Panics outside the application, as [`dispatch`] does.
-pub(crate) async fn dispatch_observed<E: Send + Sync + 'static>(event: impl FnOnce() -> E) -> Result<()> {
-    let context = Context::expect("laravel::event::dispatch()");
-    let dispatcher = Dispatcher::of(context.services());
-    if !dispatcher.observes::<E>() {
-        return Ok(());
-    }
-
-    dispatcher
-        .run(Event::capture(event(), &context), Failures::Propagate)
-        .await
-}
-
-/// Observe database work without letting immediate or deferred listeners change its result.
-#[cfg(feature = "database")]
-pub(crate) async fn dispatch_observed_reporting<E: Send + Sync + 'static>(event: impl FnOnce() -> E) {
+/// Notify listeners at occurrence, reporting each failure without changing the operation's result.
+pub(crate) async fn notify<E: Send + Sync + 'static>(event: impl FnOnce() -> E) {
     let Some(context) = Context::current() else {
         return;
     };
-    report_failure(async {
-        let dispatcher = Dispatcher::of(context.services());
-        if !dispatcher.observes::<E>() {
-            return Ok(());
-        }
-        dispatcher
-            .run(Event::capture(event(), &context), Failures::Report)
-            .await
-    })
-    .await;
+    let dispatcher = Dispatcher::of(context.services());
+    if dispatcher.observes::<E>() {
+        dispatcher.notify(Event::capture(event(), &context)).await;
+    }
 }
 
-#[cfg(feature = "database")]
-async fn report_failure(call: impl Future<Output = Result<()>>) {
-    let result = AssertUnwindSafe(call)
-        .catch_unwind()
-        .await
-        .unwrap_or_else(|panic| Err(crate::exceptions::panic::into_error(&*panic)));
-    if let Err(error) = result {
-        crate::report(error);
-    }
+/// Deliver a notification whose occurrence metadata was captured before scheduling.
+pub(crate) async fn notify_captured<E: Send + Sync + 'static>(event: Event<E>, context: &Context) {
+    Dispatcher::of(context.services()).notify(event).await;
 }
 
 /// Observe synchronous infrastructure without requiring an application context or blocking its caller.
-pub(crate) fn dispatch_observed_background<E: Send + Sync + 'static>(event: impl FnOnce() -> E) {
+pub(crate) fn notify_background<E: Send + Sync + 'static>(event: impl FnOnce() -> E) {
     let Some(context) = Context::current() else {
         return;
     };
-    if !Dispatcher::of(context.services()).observes::<E>() {
+    let dispatcher = Dispatcher::of(context.services());
+    if !dispatcher.observes::<E>() {
         return;
     }
 
-    // Shutdown and runtime absence must not turn a synchronous observation into an operation failure...
-    let _ = dispatch_background(event());
+    let event = Event::capture(event(), &context);
+    let Ok((runtime, work)) = admit(&context) else {
+        return;
+    };
+    let Err(event) = dispatcher.fakes.intercept(event) else {
+        return;
+    };
+    crate::task::run_background(context, &runtime, work, async move {
+        dispatcher.notify_listeners::<E>(event.envelope).await;
+        Ok(())
+    });
 }
 
 /// Dispatch in a background task without waiting for listener completion.
@@ -569,7 +544,7 @@ fn spawn<E: Send + Sync + 'static>(context: Context, dispatcher: Inject<Dispatch
                 let (runtime, work) = admit(&context)?;
                 crate::task::run_background(context, &runtime, work, async move {
                     dispatcher
-                        .run_listeners::<E>(event, |listener| listener.after_commit, Failures::Propagate)
+                        .run_listeners::<E>(event, |listener| listener.after_commit)
                         .await
                 });
                 Ok(())
@@ -578,16 +553,14 @@ fn spawn<E: Send + Sync + 'static>(context: Context, dispatcher: Inject<Dispatch
         crate::db::callbacks::defer_sync(frame, held)?;
         crate::task::run_background(context, &runtime, work, async move {
             dispatcher
-                .run_listeners::<E>(event, |listener| !listener.after_commit, Failures::Propagate)
+                .run_listeners::<E>(event, |listener| !listener.after_commit)
                 .await
         });
         return Ok(());
     }
 
     crate::task::run_background(context, &runtime, work, async move {
-        dispatcher
-            .run_listeners::<E>(event, |_| true, Failures::Propagate)
-            .await
+        dispatcher.run_listeners::<E>(event, |_| true).await
     });
 
     Ok(())
