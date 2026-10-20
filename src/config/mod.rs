@@ -35,6 +35,7 @@ pub mod hashing;
 #[cfg(feature = "inertia")]
 pub mod inertia;
 pub mod logging;
+pub mod redis;
 pub(crate) mod section;
 pub mod server;
 pub mod session;
@@ -159,6 +160,8 @@ pub struct Config {
     pub inertia: Inertia,
     /// Logging.
     pub logging: Logging,
+    /// Named Redis connections.
+    pub redis: redis::Redis,
     /// Serving the application: its address, and how it shuts down.
     pub server: Server,
     /// The application's own sections, by type.
@@ -182,6 +185,7 @@ impl Config {
             #[cfg(feature = "inertia")]
             inertia: Inertia::from_env(env),
             logging: Logging::from_env(env),
+            redis: redis::Redis::from_env(env),
             server: Server::from_env(env),
             sections: Sections::default(),
         }

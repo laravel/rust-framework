@@ -42,6 +42,8 @@ database-sqlite = ["database", "sqlx/sqlite"]
 database-postgres = ["database", "sqlx/postgres"]
 ## MySQL and MariaDB database connections.
 database-mysql = ["database", "sqlx/mysql"]
+## Named, lazy Redis connections: `laravel::redis`.
+redis = ["dep:redis", "dep:rustls"]
 
 [dependencies]
 aes = "0.9"
@@ -87,7 +89,10 @@ laravel-omega-macros = { path = "macros", version = "0.1.0" }
 num-bigint = "0.5"
 percent-encoding = "2"
 pluralizer = "0.6"
+redis = { version = "1.7", optional = true, default-features = false, features = ["acl", "cluster-async", "connection-manager", "geospatial", "script", "streams", "tokio-comp", "tokio-rustls-comp"] }
 regex = "1"
+# Redis's TLS needs a process-wide crypto provider, since dependencies enable both of rustls's.
+rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std"] }
 # The same version and TLS as Inertia's SSR gateway; `multipart` and `stream` send files from disk.
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "multipart", "stream"] }
 serde = { version = "1", features = ["derive"] }

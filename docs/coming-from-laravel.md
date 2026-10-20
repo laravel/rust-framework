@@ -21,6 +21,7 @@
     - [Configuration and the environment](#differs-configuration)
     - [Database connections](#differs-database)
     - [Cache](#differs-cache)
+    - [Redis](#differs-redis)
     - [HTTP client](#differs-http-client)
     - [Routing and URLs](#differs-routing)
     - [Requests and input](#differs-requests)
@@ -346,6 +347,11 @@ To learn more about HTTP tests, see [Testing](testing.md).
 | `Cache::remember('key', 300, fn () => ...)` | `cache::remember("key", ttl, \|\| async { .. }).await?` |
 | `Cache::store('redis')` | `cache::store("redis")?` |
 | `php artisan cache:clear` | `cargo run -- cache:clear` |
+| `Redis::get('key')` | `redis::connection()?.get("key").await?` |
+| `Redis::connection('cache')` | `redis::named("cache")?` |
+| `Redis::pipeline(fn ($pipe) => ...)`, `Redis::transaction(...)` | `client::pipe()`, and `client::pipe().atomic()` for a transaction |
+| `Redis::eval($script, 1, 'key', $value)` | `Script::new(script).key("key").arg(value).invoke_async(&mut connection)` |
+| `Redis::subscribe(['orders'], fn ($message) => ...)` | `redis::connection()?.subscribe("orders").await?`, a stream of messages |
 | `->middleware('cache.headers:public;max_age=300;etag')` | `.middleware(CacheHeaders::new().public().max_age(..).etag())` |
 | `resources/views/errors/404.blade.php` | `resources/views/errors/404.html`, and `4xx.html` and `5xx.html` for a whole class of statuses |
 | Controller classes | Modules of handler functions |
@@ -580,6 +586,27 @@ The [cache](cache.md) keeps Laravel Classic's named stores, `CACHE_STORE`, `CACH
 | `CACHE_STORE` can name the `array` or `file` store | Neither store exists, so naming one stops the application from starting |
 | A `failover` store whose stores aren't defined fails on first use | Unknown stores, and failover stores that lead back to themselves, stop the application from starting |
 | Tags, `funnel`, `withoutOverlapping`, and file, Redis, Memcached, and DynamoDB stores | Not yet implemented |
+
+<a name="differs-redis"></a>
+### Redis
+
+[Redis](redis.md) keeps Laravel Classic's named connections, its `default` and `cache` connections, and the `REDIS_URL`, `REDIS_DB`, and `REDIS_CACHE_DB` variables. After a lost connection, safe commands such as `GET` run once more, as they do with PhpRedis. These differences follow from the Rust client and a long-running server:
+
+| Laravel Classic | Laravel Omega |
+| --- | --- |
+| Redis settings live in `database.redis` | They're a section of their own, `config.redis`, and connections need the `redis` Cargo feature |
+| `REDIS_HOST`, `REDIS_PORT`, `REDIS_USERNAME`, `REDIS_PASSWORD`, and the `scheme` option | One URL per connection, in `REDIS_URL`, holds the scheme, credentials, host, and port |
+| `REDIS_PREFIX` prefixes every key, with `laravel-database-` by default | Laravel Omega writes keys exactly as given, because the client can't tell which arguments of a command are keys. The cache keeps its own prefix. When several applications share a server, give each its own database or prefix your keys |
+| `REDIS_CLIENT` chooses PhpRedis or Predis | There's one client, the `redis` crate |
+| PhpRedis serializers and compression | Values are strings. Serialize structured values with Serde |
+| Commands are dynamic methods on the facade | The `Commands` trait has a typed method for each command, with a fixed return type. `client::cmd` builds any other command |
+| `Redis::pipeline` and `Redis::transaction` take a closure | Build a `client::pipe()`, and mark it `atomic()` for a transaction |
+| `Redis::eval($script, $numberOfKeys, ...$arguments)` | `client::Script` takes keys with `key` and other values with `arg`, so you never count the keys |
+| `Redis::subscribe` takes a callback and blocks | `subscribe` returns a stream of messages, on a connection of its own |
+| Each PHP process has its own connection, so blocking commands such as `BLPOP` run on it | Every request shares one connection per name, so blocking commands and `WATCH` run on a `dedicated()` connection |
+| The `max_retries` and `backoff_*` settings control reconnecting | Reconnecting tries three times, waiting up to a second between attempts, and isn't configurable |
+| Predis can shard keys across servers on the client | Only Redis Cluster spreads keys across servers |
+| `CommandExecuted` events, `Redis::funnel`, `Redis::throttle`, and the Redis cache, session, and queue drivers | Not yet implemented |
 
 <a name="differs-http-client"></a>
 ### HTTP client

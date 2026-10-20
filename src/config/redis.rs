@@ -1,0 +1,244 @@
+//! The `redis` configuration section: named Redis connections.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::time::Duration;
+
+use super::Env;
+
+/// Redis: any number of named connections, each to one server or a cluster.
+///
+/// | Field | Variable | Default |
+/// | --- | --- | --- |
+/// | `default` | none | `default` |
+/// | `connections["default"]` | `REDIS_URL`, `REDIS_DB` | `redis://127.0.0.1:6379`, database 0 |
+/// | `connections["cache"]` | `REDIS_URL`, `REDIS_CACHE_DB` | `redis://127.0.0.1:6379`, database 1 |
+///
+/// The connections need the `redis` feature. No connection is opened while reading configuration.
+///
+/// ```
+/// use laravel::config::Env;
+/// use laravel::config::redis::{ConnectionConfig, Redis};
+///
+/// pub fn config(env: &Env) -> Redis {
+///     let mut redis = Redis::from_env(env);
+///
+///     redis.add_connection("reports", ConnectionConfig::new("redis://reports.internal:6379").database(2));
+///
+///     redis
+/// }
+/// ```
+#[derive(Debug, Clone)]
+pub struct Redis {
+    /// The name of the connection `laravel::redis::connection()` uses.
+    pub default: String,
+    /// Connection definitions, keyed by arbitrary application-defined names.
+    pub connections: BTreeMap<String, ConnectionConfig>,
+}
+
+const LOCAL_URL: &str = "redis://127.0.0.1:6379";
+
+impl Default for Redis {
+    fn default() -> Self {
+        Self::on_server(LOCAL_URL.into(), 0, 1)
+    }
+}
+
+impl Redis {
+    /// Read the section from the environment, over its defaults.
+    pub fn from_env(env: &Env) -> Self {
+        let url = env.get("REDIS_URL").unwrap_or_else(|| LOCAL_URL.into());
+
+        Self::on_server(
+            url,
+            env.get("REDIS_DB").unwrap_or(0),
+            env.get("REDIS_CACHE_DB").unwrap_or(1),
+        )
+    }
+
+    fn on_server(url: String, database: u32, cache_database: u32) -> Self {
+        let mut redis = Self {
+            default: "default".into(),
+            connections: BTreeMap::new(),
+        };
+        redis.add_connection("default", ConnectionConfig::new(url.clone()).database(database));
+        redis.add_connection("cache", ConnectionConfig::new(url).database(cache_database));
+
+        redis
+    }
+
+    /// Add a named connection, replacing any connection with the same name.
+    ///
+    /// ```
+    /// use laravel::config::redis::{ConnectionConfig, Redis};
+    ///
+    /// let mut redis = Redis::default();
+    /// redis.add_connection("reports", ConnectionConfig::new("redis://reports.internal:6379"));
+    /// ```
+    pub fn add_connection(&mut self, name: impl Into<String>, connection: ConnectionConfig) -> &mut Self {
+        self.connections.insert(name.into(), connection);
+
+        self
+    }
+}
+
+/// A connection: what it connects to, its database, and its timeouts.
+///
+/// Debug output redacts the source, which may contain credentials.
+///
+/// ```
+/// use std::time::Duration;
+/// use laravel::config::redis::ConnectionConfig;
+///
+/// let mut connection = ConnectionConfig::new("rediss://app:secret@redis.internal:6380").database(2);
+/// connection.response_timeout = Some(Duration::from_secs(10));
+/// ```
+#[derive(Clone)]
+pub struct ConnectionConfig {
+    /// What the connection connects to: one server's URL, or a cluster's nodes.
+    pub source: Source,
+    /// The database to select, instead of the URL's. Clusters only have database 0.
+    pub database: Option<u32>,
+    /// How long opening a connection may take. Defaults to 1 second.
+    pub connect_timeout: Duration,
+    /// How long a command may wait for its response, or `None` to wait indefinitely. Defaults to 5 seconds.
+    ///
+    /// It doesn't apply to [dedicated connections](crate::redis::Connection::dedicated), which
+    /// blocking commands use.
+    pub response_timeout: Option<Duration>,
+}
+
+impl ConnectionConfig {
+    /// A connection to one server, such as `redis://127.0.0.1:6379/0`. The URL isn't parsed until the connection
+    /// is looked up.
+    ///
+    /// `redis://` connects over TCP, `rediss://` over TLS, and `redis+unix:///path/to/redis.sock` over a Unix
+    /// socket. The URL's path selects the database, unless [`database`](Self::database) sets it.
+    pub fn new(url: impl Into<String>) -> Self {
+        Self::from_source(Source::Url(url.into()))
+    }
+
+    /// A connection to a Redis Cluster, through any of its nodes, such as `redis://10.0.0.1:6379`.
+    ///
+    /// ```
+    /// use laravel::config::redis::ConnectionConfig;
+    ///
+    /// let config = ConnectionConfig::cluster(["redis://10.0.0.1:6379", "redis://10.0.0.2:6379"]);
+    /// ```
+    pub fn cluster(nodes: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self::from_source(Source::Cluster(nodes.into_iter().map(Into::into).collect()))
+    }
+
+    const fn from_source(source: Source) -> Self {
+        Self {
+            source,
+            database: None,
+            connect_timeout: Duration::from_secs(1),
+            response_timeout: Some(Duration::from_secs(5)),
+        }
+    }
+
+    /// Select a database, instead of the URL's.
+    #[must_use]
+    pub const fn database(mut self, database: u32) -> Self {
+        self.database = Some(database);
+
+        self
+    }
+}
+
+impl fmt::Debug for ConnectionConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConnectionConfig")
+            .field("source", &self.source)
+            .field("database", &self.database)
+            .field("connect_timeout", &self.connect_timeout)
+            .field("response_timeout", &self.response_timeout)
+            .finish()
+    }
+}
+
+/// What a connection connects to: one server, or a cluster.
+///
+/// ```
+/// use laravel::config::redis::{ConnectionConfig, Source};
+///
+/// let mut connection = ConnectionConfig::new("redis://127.0.0.1:6379");
+/// connection.source = Source::Url("rediss://app:secret@redis.internal:6380".into());
+/// ```
+#[derive(Clone)]
+#[non_exhaustive]
+pub enum Source {
+    /// One server's URL, including any credentials.
+    Url(String),
+    /// The URLs of a cluster's nodes. The client discovers the rest of the cluster from them.
+    Cluster(Vec<String>),
+}
+
+impl fmt::Debug for Source {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let variant = match self {
+            Self::Url(_) => "Url",
+            Self::Cluster(_) => "Cluster",
+        };
+
+        write!(f, "{variant}([redacted])")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn url(config: &ConnectionConfig) -> &str {
+        match &config.source {
+            Source::Url(url) => url,
+            Source::Cluster(_) => panic!("expected a URL source"),
+        }
+    }
+
+    #[test]
+    fn defaults_to_local_default_and_cache_databases() {
+        let redis = Redis::from_env(&Env::default());
+
+        assert_eq!(redis.default, "default");
+        assert_eq!(url(&redis.connections["default"]), "redis://127.0.0.1:6379");
+        assert_eq!(redis.connections["default"].database, Some(0));
+        assert_eq!(url(&redis.connections["cache"]), "redis://127.0.0.1:6379");
+        assert_eq!(redis.connections["cache"].database, Some(1));
+    }
+
+    #[test]
+    fn reads_the_url_and_databases_from_the_environment() {
+        let env = Env::from_iter([
+            ("REDIS_URL", "redis://redis.internal:6380"),
+            ("REDIS_DB", "3"),
+            ("REDIS_CACHE_DB", "4"),
+        ]);
+        let redis = Redis::from_env(&env);
+
+        assert_eq!(url(&redis.connections["default"]), "redis://redis.internal:6380");
+        assert_eq!(redis.connections["default"].database, Some(3));
+        assert_eq!(url(&redis.connections["cache"]), "redis://redis.internal:6380");
+        assert_eq!(redis.connections["cache"].database, Some(4));
+        assert!(env.validate().is_ok());
+    }
+
+    #[test]
+    fn rejects_a_negative_database() {
+        let env = Env::from_iter([("REDIS_DB", "-1")]);
+        let redis = Redis::from_env(&env);
+
+        assert_eq!(redis.connections["default"].database, Some(0));
+        assert!(env.validate().is_err());
+    }
+
+    #[test]
+    fn debug_output_redacts_credentials() {
+        let config = ConnectionConfig::new("redis://app:secret@redis.internal:6379");
+        let cluster = ConnectionConfig::cluster(["redis://app:secret@10.0.0.1:6379"]);
+
+        assert!(!format!("{config:?}").contains("secret"));
+        assert!(!format!("{cluster:?}").contains("secret"));
+    }
+}

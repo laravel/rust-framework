@@ -46,6 +46,7 @@ Examples also assume your own application's types, such as `User` and `Users`, a
 - [Error handling](errors.md)
 - [Logging](logging.md)
 - [Database](database.md)
+- [Redis](redis.md)
 
 ## Frontend
 
