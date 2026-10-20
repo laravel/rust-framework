@@ -293,6 +293,16 @@ impl Console {
         self.write_line(Stream::Stdout, message.as_ref(), Verbosity::Normal);
     }
 
+    pub(crate) fn help(&mut self, help: &super::clap::builder::StyledStr) {
+        let message = if !self.is_captured() && io::stdout().is_terminal() && color_allowed() {
+            help.ansi().to_string()
+        } else {
+            help.to_string()
+        };
+
+        self.line(message.trim_end());
+    }
+
     /// Write a blank line to stdout.
     ///
     /// ```no_run

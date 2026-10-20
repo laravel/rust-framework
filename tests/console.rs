@@ -359,6 +359,7 @@ async fn builtins_and_custom_commands_share_help_and_listings() {
             .assert_output_contains("key:generate")
             .assert_output_contains("serve");
         assert_eq!(result.output().matches("mail:send").count(), 1);
+        assert!(!result.output().contains('\x1b'));
         assert!(result.error_output().is_empty());
     }
     for name in [
@@ -383,6 +384,82 @@ async fn builtins_and_custom_commands_share_help_and_listings() {
         .await
         .assert_exit_code(2)
         .assert_error_output_contains("missing");
+}
+
+mod listing_commands {
+    /// Refresh cached reports.
+    #[laravel::console::command("reports:cache:refresh", visible_alias = "refresh-reports")]
+    pub async fn refresh() {}
+
+    /// Build reports.
+    #[laravel::console::command("reports:build")]
+    pub async fn build() {}
+
+    #[laravel::console::command("zebra")]
+    pub async fn zebra() {}
+
+    #[laravel::console::command("alpha")]
+    pub async fn alpha() {}
+
+    #[laravel::console::command("reports:private", hide = true)]
+    pub async fn private() {}
+}
+
+#[tokio::test]
+async fn listings_sort_commands_under_their_first_namespace_and_hide_private_commands() {
+    let app = configure()
+        .with_commands(|commands, _| {
+            commands.add::<listing_commands::refresh>();
+            commands.add::<listing_commands::zebra>();
+            commands.add::<listing_commands::private>();
+            commands.add::<listing_commands::build>();
+            commands.add::<listing_commands::alpha>();
+        })
+        .create();
+
+    for invocation in ["list", "help", "--help", "-h"] {
+        let result = app.command(invocation).await;
+        result.assert_successful();
+        let listing = result.output().split_once("Commands:\n").unwrap().1;
+        let names: Vec<_> = listing
+            .lines()
+            .filter_map(|line| line.split_whitespace().next())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "alpha",
+                "help",
+                "list",
+                "serve",
+                "zebra",
+                "cache",
+                "cache:clear",
+                "cache:prune",
+                "key",
+                "key:generate",
+                "mail",
+                "mail:send",
+                "reports",
+                "reports:build",
+                "reports:cache:refresh",
+                "route",
+                "route:list",
+                "schedule",
+                "schedule:clear-cache",
+                "schedule:list",
+                "schedule:run",
+                "schedule:work",
+            ],
+            "{invocation}"
+        );
+        assert!(listing.contains("Refresh cached reports [aliases: refresh-reports]"));
+        assert!(!listing.contains("reports:private"));
+        assert!(!result.output().contains('\x1b'));
+        assert!(result.error_output().is_empty());
+    }
+    app.command("reports:private").await.assert_successful();
+    app.command("refresh-reports").await.assert_successful();
 }
 
 #[tokio::test]

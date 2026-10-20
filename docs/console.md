@@ -47,6 +47,8 @@ cargo run -- --help                # show console help
 
 The `--` tells Cargo that the rest of the arguments are for your application rather than for Cargo.
 
+`list`, `help`, and `--help` show the same command listing. Commands without a namespace appear first, followed by groups named after the first segment before `:`. Groups and commands sort alphabetically. Listings and command help use color on a terminal and plain text when redirected or when `NO_COLOR=1` is set.
+
 Because commands run inside your application's binary, they see its routes, configuration, and providers. Every invocation boots the application first, even for help and listings, and gives the command a fresh [application context](context.md), so `config`, `resolve`, URLs, and `once` all work. Booting runs the providers' boot hooks but doesn't build services that nothing resolves, so a command that never uses the database never connects to it. A command has no HTTP request, so request-only helpers aren't available. If the application fails to boot, the command exits with status `1`.
 
 <a name="writing-commands"></a>

@@ -36,6 +36,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
+use std::fmt::Write;
 use std::panic::AssertUnwindSafe;
 
 use futures_util::future::BoxFuture;
@@ -415,8 +416,21 @@ impl Commands {
     }
 
     pub(crate) fn definition(&self) -> clap::Command {
+        let heading = clap::builder::styling::Style::new().bold();
+        let literal = clap::builder::styling::AnsiColor::Cyan.on_default();
+        let styles = clap::builder::Styles::styled()
+            .header(heading)
+            .usage(heading)
+            .literal(literal)
+            .placeholder(clap::builder::styling::Style::new());
+
         clap::Command::new("app")
-            .about("The application's console")
+            .about("Laravel Omega")
+            .styles(styles)
+            .help_template(format!(
+                "{{about}}\n\n{{usage-heading}} {{usage}}\n\n{heading}Options:{heading:#}\n{{options}}{{after-help}}"
+            ))
+            .after_help(self.listing())
             .disable_help_subcommand(true)
             .subcommand_required(true)
             .arg(
@@ -440,6 +454,50 @@ impl Commands {
             )
             .arg(verbose_option())
             .subcommands(self.registered.values().map(|command| command.definition.clone()))
+    }
+
+    fn listing(&self) -> clap::builder::StyledStr {
+        let mut commands: Vec<_> = self
+            .registered
+            .values()
+            .map(|command| &command.definition)
+            .filter(|command| !command.is_hide_set())
+            .collect();
+        commands.sort_by_key(|command| {
+            let name = command.get_name();
+            (name.split_once(':').map_or("", |(namespace, _)| namespace), name)
+        });
+
+        let width = commands
+            .iter()
+            .map(|command| command.get_name().len())
+            .max()
+            .unwrap_or(0);
+        let heading = clap::builder::styling::Style::new().bold();
+        let literal = clap::builder::styling::AnsiColor::Cyan.on_default();
+        let mut listing = format!("{heading}Commands:{heading:#}\n");
+        let mut previous_namespace = "";
+
+        for command in commands {
+            let name = command.get_name();
+            let namespace = name.split_once(':').map_or("", |(namespace, _)| namespace);
+            if namespace != previous_namespace {
+                let _ = writeln!(listing, "\n{heading} {namespace}{heading:#}");
+                previous_namespace = namespace;
+            }
+
+            let _ = write!(listing, "  {literal}{name:width$}{literal:#}  ");
+            if let Some(about) = command.get_about().or_else(|| command.get_long_about()) {
+                let _ = write!(listing, "{}", about.ansi());
+            }
+            let aliases: Vec<_> = command.get_visible_aliases().collect();
+            if !aliases.is_empty() {
+                let _ = write!(listing, " [aliases: {}]", aliases.join(", "));
+            }
+            listing.push('\n');
+        }
+
+        listing.into()
     }
 
     pub(crate) fn validate(&self) -> Result<(), String> {
@@ -534,7 +592,7 @@ fn render_parse_error(
         console.set_verbosity(Verbosity::from_matches(&matches));
     }
 
-    console.line(error.to_string().trim_end());
+    console.help(&error.render());
 
     code
 }

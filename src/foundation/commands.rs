@@ -127,7 +127,7 @@ struct List;
 impl List {
     async fn handle(self, console: &mut Console) -> crate::Result<()> {
         let mut definition = crate::console::commands();
-        console.line(definition.render_help().to_string().trim_end());
+        console.help(&definition.render_help());
         Ok(())
     }
 }
@@ -145,12 +145,12 @@ impl Help {
     async fn handle(self, console: &mut Console) -> crate::Result<u8> {
         let mut definition = crate::console::commands();
         let Some(name) = self.command else {
-            console.line(definition.render_help().to_string().trim_end());
+            console.help(&definition.render_help());
             return Ok(0);
         };
 
         if let Some(command) = definition.find_subcommand_mut(&name) {
-            console.line(command.render_long_help().to_string().trim_end());
+            console.help(&command.render_long_help());
             Ok(0)
         } else {
             let error = clap::Error::raw(
