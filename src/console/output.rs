@@ -401,6 +401,11 @@ impl Console {
         self.message_at(message.as_ref(), console::style("■").red(), Verbosity::Quiet);
     }
 
+    pub(crate) fn argument_error(&mut self, error: &clap::Error) {
+        let message = error.to_string();
+        self.error(message.strip_prefix("error: ").unwrap_or(&message).trim_end());
+    }
+
     /// Display a titled note on stderr. Redirected and captured output is plain text.
     ///
     /// ```no_run

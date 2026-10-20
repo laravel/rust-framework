@@ -218,6 +218,8 @@ console.markup(format!("<fg=sky-400>Hello, {}.</>", escape_markup(&name)));
 
 A handler that returns `()` or `Ok(())` exits with status `0`. To choose another status, return `u8` or `laravel::Result<u8>`. Errors and panics print their message to stderr, exit with status `1`, and follow your [exception reporting](errors.md#reporting-errors) policy. Invalid arguments exit with status `2`. If nothing reads the output, as in `cargo run -- route:list | head`, the command ends quietly with status `141`, as `SIGPIPE` would, and reports no error.
 
+The built-in stdout and stderr log channels omit the duplicate exception log for an error the console already displays. File channels, custom logging layers, and exception reporters still receive the error. Other log events remain unchanged. Verbosity flags do not add diagnostic details to the error message.
+
 The output methods don't return errors. If a write to stdout or stderr fails, the console skips later writes to that stream, and the command fails with the error when it returns. A command that writes in a long loop can call `ensure_written` to stop as soon as nothing reads its output:
 
 ```rust

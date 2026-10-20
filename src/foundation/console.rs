@@ -138,7 +138,7 @@ impl Application {
             return 141;
         }
 
-        self.shared.exceptions.report(error);
+        self.shared.exceptions.report_for_console(error);
         console.error(error.to_string());
         1
     }

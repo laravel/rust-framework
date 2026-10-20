@@ -546,7 +546,7 @@ impl Commands {
             )
             .format(&mut root);
 
-            console.error(error.to_string().trim_end());
+            console.argument_error(&error);
 
             return Ok(2);
         }
@@ -581,7 +581,7 @@ fn render_parse_error(
     let code = error.exit_code() as u8;
 
     if error.use_stderr() {
-        console.error(error.to_string().trim_end());
+        console.argument_error(error);
 
         return code;
     }

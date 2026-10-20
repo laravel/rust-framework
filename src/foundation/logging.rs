@@ -190,6 +190,7 @@ fn channel_layer(channel: &LogChannel, config: &Logging, writer: NonBlocking, an
                 format: tracing_subscriber::fmt::format().with_ansi(ansi),
                 json: false,
                 ansi,
+                console: matches!(channel.destination, Destination::Stderr | Destination::Stdout),
             });
             // Use a field-format type per destination to avoid sharing cached span fields between channels...
             match channel.destination {
@@ -207,6 +208,7 @@ fn channel_layer(channel: &LogChannel, config: &Logging, writer: NonBlocking, an
                     .with_span_list(true),
                 json: true,
                 ansi: false,
+                console: matches!(channel.destination, Destination::Stderr | Destination::Stdout),
             })
             .with_filter(filter)
             .boxed(),
@@ -220,6 +222,7 @@ struct WithContext<F> {
     format: F,
     json: bool,
     ansi: bool,
+    console: bool,
 }
 
 impl<S, N, F> FormatEvent<S, N> for WithContext<F>
@@ -229,6 +232,14 @@ where
     F: FormatEvent<S, N>,
 {
     fn format_event(&self, ctx: &FmtContext<'_, S, N>, mut writer: Writer<'_>, event: &Event<'_>) -> fmt::Result {
+        if self.console && event.metadata().target() == "laravel::exceptions" {
+            let mut rendered = ConsoleRendered(false);
+            event.record(&mut rendered);
+            if rendered.0 {
+                return Ok(());
+            }
+        }
+
         let values = Context::current().map(|context| context.values());
         let Some(values) = values.filter(|values| !values.logged.is_empty()) else {
             return self.format.format_event(ctx, writer, event);
@@ -259,6 +270,18 @@ where
         }
         writeln!(writer)
     }
+}
+
+struct ConsoleRendered(bool);
+
+impl tracing::field::Visit for ConsoleRendered {
+    fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
+        if field.name() == "console_rendered" {
+            self.0 = value;
+        }
+    }
+
+    fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn fmt::Debug) {}
 }
 
 /// How a text channel formats its spans' fields: as `fmt`'s default does,

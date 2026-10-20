@@ -369,6 +369,94 @@ fn piped_logs_respect_color_overrides() {
 }
 
 #[test]
+fn command_errors_are_reported_without_duplicate_console_logs() {
+    use laravel::config::logging::LogFormat;
+    use laravel::testing::MakesConsoleRequests;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    if let Some(root) = std::env::var_os("OMEGA_TEST_COMMAND_ERRORS") {
+        let reports = Arc::new(AtomicUsize::new(0));
+        let count = reports.clone();
+        let layer = Lines::default();
+        let writer = layer.clone();
+        let app = Application::configure()
+            .replace_env(Env::default())
+            .with_config(|config, _| {
+                config.app.base_path = root.into();
+                config.logging.channels = vec![LogChannel::stderr(), LogChannel::stdout(), LogChannel::daily()];
+                if std::env::var_os("OMEGA_TEST_JSON_LOGS").is_some() {
+                    config.logging.format = LogFormat::Json;
+                }
+            })
+            .with_exceptions(move |exceptions, _| {
+                exceptions.report_all(move |_| {
+                    count.fetch_add(1, Ordering::Relaxed);
+                    tracing::warn!("reporter diagnostic");
+                });
+            })
+            .with_logging(move |logging, _| {
+                logging.layer(tracing_subscriber::fmt::layer().json().with_writer(writer));
+            })
+            .create();
+        let guard = app.init_logging().unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            for flags in ["", " -q", " -vvv"] {
+                let result = app.command(&format!("cache:clear missing-store{flags}")).await;
+                result.assert_exit_code(1);
+                assert_eq!(result.error_output(), "Cache store `missing-store` is not defined\n");
+                assert!(result.output().is_empty());
+            }
+            app.scope(async { laravel::report(std::io::Error::other("separate reported failure")) })
+                .await;
+        });
+        assert_eq!(reports.load(Ordering::Relaxed), 4);
+        assert_eq!(
+            layer
+                .json()
+                .iter()
+                .filter(|line| line["fields"]["message"] == "error reported")
+                .count(),
+            4
+        );
+        drop(guard);
+        return;
+    }
+
+    for json in [false, true] {
+        let root = TempDir::new("command-errors");
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args([
+                "--exact",
+                "logging::command_errors_are_reported_without_duplicate_console_logs",
+                "--nocapture",
+            ])
+            .env("OMEGA_TEST_COMMAND_ERRORS", root.as_os_str())
+            .env_remove("OMEGA_TEST_JSON_LOGS");
+        if json {
+            child.env("OMEGA_TEST_JSON_LOGS", "1");
+        }
+        let result = child.output().unwrap();
+        assert!(result.status.success(), "{result:?}");
+        for bytes in [&result.stdout, &result.stderr] {
+            let output = String::from_utf8_lossy(bytes);
+            assert!(!output.contains("missing-store"), "{output}");
+            assert!(output.contains("reporter diagnostic"), "{output}");
+            assert!(output.contains("separate reported failure"), "{output}");
+        }
+        let file = std::fs::read_dir(root.join("storage/logs"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.extension().is_some_and(|extension| extension == "log"))
+            .unwrap();
+        let output = std::fs::read_to_string(file).unwrap();
+        assert_eq!(output.matches("missing-store").count(), 3, "{output}");
+        assert!(output.contains("separate reported failure"), "{output}");
+    }
+}
+
+#[test]
 fn a_destination_listed_twice_stops_the_application() {
     let error = Application::configure()
         .replace_env(Env::from_iter([("LOG_CHANNEL", "stderr,daily,stderr")]))

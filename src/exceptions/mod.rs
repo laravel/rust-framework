@@ -283,7 +283,7 @@ impl ExceptionHandler {
     /// [`Handled`] for tests.
     pub(crate) fn respond(&self, error: Arc<Error>, request: &Request) -> Response {
         let status = self.status_of(&error);
-        let reported = self.report_with(&error, status);
+        let reported = self.report_with(&error, status, false);
 
         let mut response = self
             .exceptions
@@ -326,7 +326,7 @@ impl ExceptionHandler {
     /// Report a failure: log it, and pass it to the reporters. Only errors
     /// with a server status are failures: others, such as a `404` or
     /// invalid input, are expected outcomes, so they aren't reported.
-    fn report_with(&self, error: &Error, status: StatusCode) -> bool {
+    fn report_with(&self, error: &Error, status: StatusCode, console_rendered: bool) -> bool {
         if !status.is_server_error() || self.exceptions.ignored.iter().any(|ignored| ignored(error)) {
             return false;
         }
@@ -334,7 +334,7 @@ impl ExceptionHandler {
         for report in &self.exceptions.reporters {
             report(error);
         }
-        log(error);
+        log(error, console_rendered);
 
         true
     }
@@ -342,7 +342,11 @@ impl ExceptionHandler {
     /// Report the error, if it's a failure, without rendering it. Returns
     /// whether it was reported.
     pub(crate) fn report(&self, error: &Error) -> bool {
-        self.report_with(error, self.status_of(error))
+        self.report_with(error, self.status_of(error), false)
+    }
+
+    pub(crate) fn report_for_console(&self, error: &Error) -> bool {
+        self.report_with(error, self.status_of(error), true)
     }
 
     fn render(&self, error: &Error, status: StatusCode, request: &Request) -> Response {
@@ -431,7 +435,7 @@ pub fn report(error: impl Into<Error>) {
 
     match crate::context::Context::current() {
         Some(context) => context.report(error),
-        None => log(&error),
+        None => log(&error, false),
     }
 }
 
@@ -448,13 +452,14 @@ fn origin(error: &Error) -> Option<(&str, u32)> {
 }
 
 /// Log a failure.
-fn log(error: &Error) {
+fn log(error: &Error, console_rendered: bool) {
     let causes: Vec<String> = error.chain().skip(1).map(ToString::to_string).collect();
     tracing::error!(
         error = %error,
         r#type = error.type_name(),
         location = error.location().map(tracing::field::display),
         ?causes,
+        console_rendered,
         "error reported"
     );
 }

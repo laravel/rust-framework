@@ -611,13 +611,25 @@ async fn invalid_arguments_and_unknown_commands_have_status_two() {
         "mail:send",
         "mail:send 42 --unknown",
         "unknown",
+        "help unknown",
+        "list -q -v",
         "mail:send '",
     ] {
         let result = app.command(command).await;
         result.assert_exit_code(2);
         assert!(!result.error_output().is_empty());
+        assert!(
+            !result.error_output().starts_with("error:"),
+            "{command}: {}",
+            result.error_output()
+        );
         assert!(result.output().is_empty());
     }
+    let result = app.command("route:lis").await;
+    result.assert_exit_code(2);
+    assert!(result.error_output().starts_with("unrecognized subcommand 'route:lis'"));
+    assert!(result.error_output().contains("route:list"));
+    assert!(result.error_output().contains("Usage:"));
 }
 
 #[derive(clap::Parser)]

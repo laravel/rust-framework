@@ -158,7 +158,7 @@ impl Help {
                 format!("unrecognized subcommand '{name}'"),
             )
             .format(&mut definition);
-            console.error(error.to_string().trim_end());
+            console.argument_error(&error);
             Ok(2)
         }
     }
