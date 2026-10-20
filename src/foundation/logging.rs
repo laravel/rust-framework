@@ -5,13 +5,13 @@ use std::fmt;
 use std::io::IsTerminal;
 use std::sync::{Mutex, PoisonError};
 
-use tracing::{Event, Subscriber};
+use tracing::{Event, Metadata, Subscriber};
 use tracing_appender::non_blocking::{NonBlocking, WorkerGuard};
 use tracing_appender::rolling::{self, Rotation};
-use tracing_subscriber::field::RecordFields;
+use tracing_subscriber::field::{RecordFields, VisitOutput};
 use tracing_subscriber::filter::{FilterExt, filter_fn};
-use tracing_subscriber::fmt::format::{DefaultFields, JsonFields, Writer};
-use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields};
+use tracing_subscriber::fmt::format::{DefaultVisitor, JsonVisitor, Writer};
+use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields, FormattedFields};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::util::SubscriberInitExt;
@@ -22,7 +22,7 @@ use crate::config::logging::{Destination, LogChannel, LogFormat, Logging};
 use crate::context::Context;
 
 /// A `tracing` layer, boxed so layers of different types can be kept together.
-type BoxedLayer = Box<dyn Layer<Registry> + Send + Sync>;
+pub(super) type BoxedLayer = Box<dyn Layer<Registry> + Send + Sync>;
 
 /// More places for log events to go, alongside the configured channels:
 /// any `tracing` [`Layer`], such as Sentry's.
@@ -39,7 +39,11 @@ type BoxedLayer = Box<dyn Layer<Registry> + Send + Sync>;
 ///
 /// Service providers add layers too, so a package can bring its own.
 #[derive(Default)]
-pub struct LogLayers(Vec<BoxedLayer>);
+pub struct LogLayers {
+    layers: Vec<BoxedLayer>,
+    #[cfg(feature = "opentelemetry")]
+    tracer_provider: Option<opentelemetry_sdk::trace::SdkTracerProvider>,
+}
 
 impl LogLayers {
     /// Send log events to a layer too. Filter the layer itself to choose
@@ -48,14 +52,37 @@ impl LogLayers {
     where
         L: Layer<Registry> + Send + Sync + 'static,
     {
-        self.0.push(Box::new(layer));
+        self.layers.push(Box::new(layer));
+        self
+    }
+
+    /// Export spans to this OpenTelemetry tracer provider, instead of the
+    /// OTLP exporter the `OTEL_*` variables configure, such as to export
+    /// them another way. The provider is shut down as the logger's
+    /// [guard](LogGuard) is dropped, which exports the spans it holds.
+    ///
+    /// ```no_run
+    /// use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider};
+    ///
+    /// let exporter = InMemorySpanExporter::default();
+    /// let provider = SdkTracerProvider::builder().with_simple_exporter(exporter).build();
+    ///
+    /// laravel::Application::configure().with_logging(|logging, _| {
+    ///     logging.tracer_provider(provider);
+    /// });
+    /// ```
+    #[cfg(feature = "opentelemetry")]
+    pub fn tracer_provider(&mut self, provider: opentelemetry_sdk::trace::SdkTracerProvider) -> &mut Self {
+        self.tracer_provider = Some(provider);
         self
     }
 }
 
 impl fmt::Debug for LogLayers {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("LogLayers").field(&self.0.len()).finish()
+        f.debug_struct("LogLayers")
+            .field("layers", &self.layers.len())
+            .finish_non_exhaustive()
     }
 }
 
@@ -78,11 +105,27 @@ impl PendingLayers {
 }
 
 /// Keeps the logger writing: lines are written on background threads, and
-/// dropping the guard flushes them. Hold it for as long as the application
-/// runs.
+/// dropping the guard flushes them. With the `opentelemetry` feature,
+/// dropping it exports the spans that haven't been sent yet too. Hold it
+/// for as long as the application runs.
 #[derive(Debug)]
 #[must_use = "logs stop being written when the guard is dropped"]
-pub struct LogGuard(#[expect(dead_code, reason = "they flush when dropped")] Vec<WorkerGuard>);
+pub struct LogGuard {
+    #[cfg(feature = "opentelemetry")]
+    tracer_provider: Option<opentelemetry_sdk::trace::SdkTracerProvider>,
+    #[expect(dead_code, reason = "they flush when dropped")]
+    writers: Vec<WorkerGuard>,
+}
+
+// Export spans before the writers flush, so their lines include any export failure...
+#[cfg(feature = "opentelemetry")]
+impl Drop for LogGuard {
+    fn drop(&mut self) {
+        if let Some(provider) = &self.tracer_provider {
+            super::opentelemetry::shut_down(provider);
+        }
+    }
+}
 
 /// Why the logger couldn't be installed.
 #[derive(Debug, thiserror::Error)]
@@ -98,6 +141,11 @@ pub enum LoggingError {
     /// The process already has a logger, such as one a test installed.
     #[error("A logger is already installed")]
     AlreadyInstalled,
+    /// The OpenTelemetry exporter's configuration is invalid, such as an
+    /// endpoint that isn't a URL.
+    #[cfg(feature = "opentelemetry")]
+    #[error("Traces can't be exported to OpenTelemetry: {0}")]
+    OpenTelemetry(String),
 }
 
 impl Application {
@@ -107,28 +155,49 @@ impl Application {
     /// [`with_logging`](super::ApplicationBuilder::with_logging).
     /// [`Application::run`] does this for every command.
     ///
+    /// With the `opentelemetry` feature, spans are exported too, when the
+    /// [`opentelemetry`](crate::config::Config::opentelemetry) section
+    /// enables it or a [tracer provider](LogLayers::tracer_provider) was given.
+    ///
     /// # Errors
     ///
-    /// Fails when the `daily` channel can't write its directory, or the
-    /// process already has a logger.
+    /// Fails when the `daily` channel can't write its directory, the
+    /// OpenTelemetry exporter's configuration is invalid, or the process
+    /// already has a logger.
     pub fn init_logging(&self) -> Result<LogGuard, LoggingError> {
         let config = &self.config().logging;
         let mut layers = Vec::with_capacity(config.channels.len());
-        let mut guards = Vec::with_capacity(config.channels.len());
+        let mut writers = Vec::with_capacity(config.channels.len());
 
         for channel in &config.channels {
             let (writer, guard, ansi) = self.writer(channel, config)?;
             layers.push(channel_layer(channel, config, writer, ansi));
-            guards.push(guard);
+            writers.push(guard);
         }
-        layers.extend(self.log_layers.take().0);
+
+        let pending = self.log_layers.take();
+        layers.extend(pending.layers);
+
+        #[cfg(feature = "opentelemetry")]
+        let tracer_provider = match pending.tracer_provider {
+            Some(provider) => Some(provider),
+            None => super::opentelemetry::exporter(self.config())?,
+        };
+        #[cfg(feature = "opentelemetry")]
+        if let Some(provider) = &tracer_provider {
+            layers.push(super::opentelemetry::layer(provider, self.config()));
+        }
 
         tracing_subscriber::registry()
             .with(layers)
             .try_init()
             .map_err(|_| LoggingError::AlreadyInstalled)?;
 
-        Ok(LogGuard(guards))
+        Ok(LogGuard {
+            #[cfg(feature = "opentelemetry")]
+            tracer_provider,
+            writers,
+        })
     }
 
     /// The channel's writer, on a background thread so logging never slows
@@ -184,7 +253,8 @@ fn channel_layer(channel: &LogChannel, config: &Logging, writer: NonBlocking, an
                     metadata.target(),
                     REQUEST_TARGET | TICK_TARGET | COMMAND_TARGET | SCHEDULE_TARGET
                 )
-        }));
+        }))
+        .and(filter_fn(|metadata| !is_operation_span(metadata)));
     let layer = tracing_subscriber::fmt::layer().with_writer(writer);
 
     match channel.format.unwrap_or(config.format) {
@@ -204,7 +274,7 @@ fn channel_layer(channel: &LogChannel, config: &Logging, writer: NonBlocking, an
             }
         }
         LogFormat::Json => layer
-            .fmt_fields(JsonFields::new())
+            .fmt_fields(JsonChannelFields)
             .event_format(WithContext {
                 format: tracing_subscriber::fmt::format()
                     .json()
@@ -288,19 +358,161 @@ impl tracing::field::Visit for ConsoleRendered {
     fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn fmt::Debug) {}
 }
 
-/// How a text channel formats its spans' fields: as `fmt`'s default does,
-/// but as a type of its own. Layers whose field formats are the same type
-/// share each span's formatted fields, and each adds a field recorded
-/// later, such as the request's route, to them again, so it'd be written
-/// once for every channel. There's a type per destination, and each
-/// destination may have one channel, which `try_create` checks; channels
-/// that share a destination, such as named files, would need another way.
+/// How a text channel formats fields: as `fmt`'s default does, without the
+/// [OpenTelemetry fields](is_telemetry_field), and as a type of its own.
+/// Layers whose field formats are the same type share each span's
+/// formatted fields, and each adds a field recorded later, such as the
+/// request's route, to them again, so it'd be written once for every
+/// channel. There's a type per destination, and each destination may have
+/// one channel, which `try_create` checks; channels that share a
+/// destination, such as named files, would need another way.
 struct ChannelFields<const CHANNEL: usize>;
 
 impl<'writer, const CHANNEL: usize> FormatFields<'writer> for ChannelFields<CHANNEL> {
     fn format_fields<R: RecordFields>(&self, writer: Writer<'writer>, fields: R) -> fmt::Result {
-        DefaultFields::new().format_fields(writer, fields)
+        let mut visitor = DefaultVisitor::new(writer, true);
+        fields.record(&mut WithoutTelemetry(&mut visitor));
+        visitor.finish()
     }
+
+    fn add_fields(
+        &self,
+        current: &'writer mut FormattedFields<Self>,
+        fields: &tracing::span::Record<'_>,
+    ) -> fmt::Result {
+        let is_empty = current.fields.is_empty();
+        let mut visitor = DefaultVisitor::new(current.as_writer(), is_empty);
+        fields.record(&mut WithoutTelemetry(&mut visitor));
+        visitor.finish()
+    }
+}
+
+/// How a JSON channel formats its spans' fields: as a JSON object, without
+/// the [OpenTelemetry fields](is_telemetry_field).
+struct JsonChannelFields;
+
+impl<'writer> FormatFields<'writer> for JsonChannelFields {
+    fn format_fields<R: RecordFields>(&self, mut writer: Writer<'writer>, fields: R) -> fmt::Result {
+        let mut object = String::new();
+        let mut visitor = JsonVisitor::new(&mut object);
+        fields.record(&mut WithoutTelemetry(&mut visitor));
+        visitor.finish()?;
+
+        writer.write_str(&object)
+    }
+
+    fn add_fields(
+        &self,
+        current: &'writer mut FormattedFields<Self>,
+        fields: &tracing::span::Record<'_>,
+    ) -> fmt::Result {
+        let mut added = String::new();
+        self.format_fields(Writer::new(&mut added), fields)?;
+        if current.fields.is_empty() {
+            current.fields = added;
+            return Ok(());
+        }
+
+        let parse = |object: &str| serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(object);
+        let mut object = parse(&current.fields).map_err(|_| fmt::Error)?;
+        object.extend(parse(&added).map_err(|_| fmt::Error)?);
+        current.fields = serde_json::to_string(&object).map_err(|_| fmt::Error)?;
+
+        Ok(())
+    }
+}
+
+/// Visits fields, leaving out the [OpenTelemetry fields](is_telemetry_field).
+struct WithoutTelemetry<'a, V>(&'a mut V);
+
+impl<V: tracing::field::Visit> tracing::field::Visit for WithoutTelemetry<'_, V> {
+    fn record_f64(&mut self, field: &tracing::field::Field, value: f64) {
+        if !is_telemetry_field(field.name()) {
+            self.0.record_f64(field, value);
+        }
+    }
+
+    fn record_i64(&mut self, field: &tracing::field::Field, value: i64) {
+        if !is_telemetry_field(field.name()) {
+            self.0.record_i64(field, value);
+        }
+    }
+
+    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+        if !is_telemetry_field(field.name()) {
+            self.0.record_u64(field, value);
+        }
+    }
+
+    fn record_i128(&mut self, field: &tracing::field::Field, value: i128) {
+        if !is_telemetry_field(field.name()) {
+            self.0.record_i128(field, value);
+        }
+    }
+
+    fn record_u128(&mut self, field: &tracing::field::Field, value: u128) {
+        if !is_telemetry_field(field.name()) {
+            self.0.record_u128(field, value);
+        }
+    }
+
+    fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
+        if !is_telemetry_field(field.name()) {
+            self.0.record_bool(field, value);
+        }
+    }
+
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        if !is_telemetry_field(field.name()) {
+            self.0.record_str(field, value);
+        }
+    }
+
+    fn record_bytes(&mut self, field: &tracing::field::Field, value: &[u8]) {
+        if !is_telemetry_field(field.name()) {
+            self.0.record_bytes(field, value);
+        }
+    }
+
+    fn record_error(&mut self, field: &tracing::field::Field, value: &(dyn std::error::Error + 'static)) {
+        if !is_telemetry_field(field.name()) {
+            self.0.record_error(field, value);
+        }
+    }
+
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn fmt::Debug) {
+        if !is_telemetry_field(field.name()) {
+            self.0.record_debug(field, value);
+        }
+    }
+}
+
+/// The fields the framework's spans carry for OpenTelemetry, in its semantic
+/// conventions' names: channels leave them out, since each repeats a field
+/// the line already has, such as `method`, or only matters to a tracing tool.
+fn is_telemetry_field(name: &str) -> bool {
+    matches!(
+        name,
+        "otel.name"
+            | "otel.kind"
+            | "otel.status_code"
+            | "http.request.method"
+            | "http.route"
+            | "http.response.status_code"
+            | "url.path"
+            | "url.scheme"
+            | "url.full"
+            | "server.address"
+            | "server.port"
+            | "process.exit.code"
+    )
+}
+
+/// Whether a span times one database query, cache operation or Redis
+/// command: those are for tracing tools, so channels leave them out and
+/// their lines keep the request's or command's span.
+fn is_operation_span(metadata: &Metadata<'_>) -> bool {
+    metadata.is_span() && matches!(metadata.target(), DB_TARGET | CACHE_TARGET | REDIS_TARGET)
 }
 
 /// A duration in milliseconds, to the microsecond, for a log line's `duration_ms` field.
@@ -319,6 +531,15 @@ pub(crate) const COMMAND_TARGET: &str = "laravel::console";
 
 /// The target of a scheduled task's span.
 pub(crate) const SCHEDULE_TARGET: &str = "laravel::schedule";
+
+/// The target of a database query's span.
+pub(crate) const DB_TARGET: &str = "laravel::db";
+
+/// The target of a cache operation's span, and the lines written as it finishes.
+pub(crate) const CACHE_TARGET: &str = "laravel::cache";
+
+/// The target of a Redis command's span, and the lines written as it finishes.
+pub(crate) const REDIS_TARGET: &str = "laravel::redis";
 
 #[cfg(test)]
 mod tests {
@@ -400,6 +621,45 @@ mod tests {
             let output = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
             assert_eq!(output.matches("route=").count(), 1, "{output}");
         }
+    }
+
+    #[test]
+    fn channels_leave_out_opentelemetry_fields_and_operation_spans() {
+        let write = |format| {
+            let lines = Lines::default();
+            let (writer, guard) = tracing_appender::non_blocking(lines.clone());
+            let layer = channel_layer(&LogChannel::stderr().format(format), &Logging::default(), writer, false);
+
+            tracing::subscriber::with_default(Registry::default().with(layer), || {
+                let request = tracing::info_span!(
+                    target: REQUEST_TARGET,
+                    "request",
+                    method = "GET",
+                    route = tracing::field::Empty,
+                    otel.name = "GET",
+                    http.request.method = "GET",
+                    http.route = tracing::field::Empty,
+                );
+                let _request = request.enter();
+                request.record("http.route", "/users");
+                request.record("route", "/users");
+                let _query = tracing::info_span!(target: DB_TARGET, "db_query", db.query.text = "select 1").entered();
+                tracing::info!("found");
+            });
+            drop(guard);
+
+            String::from_utf8(lines.0.lock().unwrap().clone()).unwrap()
+        };
+
+        let text = write(LogFormat::Text);
+        assert!(text.contains(r#" request{method="GET" route="/users"}: "#), "{text}");
+        assert!(!text.contains("db_query") && !text.contains("select 1"), "{text}");
+
+        let json: Value = serde_json::from_str(&write(LogFormat::Json)).unwrap();
+        assert_eq!(
+            json["spans"],
+            serde_json::json!([{ "name": "request", "method": "GET", "route": "/users" }])
+        );
     }
 
     /// The lines a channel writes, in a context with values.

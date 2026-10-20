@@ -121,11 +121,15 @@ impl Application {
                 .unwrap_or_else(|panic| Err(crate::exceptions::panic::into_error(&*panic)));
 
                 // Report the failure in the command's span, so it's part of the command's trace...
-                let _span = context.command_span().entered();
+                let span = context.command_span().entered();
                 let code = match result {
                     Ok(code) => code,
                     Err(error) => self.command_failed(&error, console),
                 };
+                span.record("process.exit.code", i64::from(code));
+                if code != 0 {
+                    span.record("otel.status_code", "error");
+                }
                 tracing::debug!(
                     target: super::logging::COMMAND_TARGET,
                     exit_code = code,

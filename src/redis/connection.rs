@@ -11,6 +11,7 @@ use ::redis::{
 use futures_util::FutureExt;
 use futures_util::future::{BoxFuture, Shared};
 use serde::Serialize;
+use tracing::Instrument;
 
 use super::message;
 use super::pending::{PendingCommand, PendingScript};
@@ -292,7 +293,8 @@ impl Connection {
 
 impl ConnectionLike for Connection {
     fn req_packed_command<'a>(&'a mut self, cmd: &'a Cmd) -> RedisFuture<'a, Value> {
-        Box::pin(async move {
+        let span = self.span(Some(cmd));
+        let send = async move {
             let started = Instant::now();
             let reply = match self.0.target.send(cmd).await {
                 reply if is_lost_connection(&reply) && is_safe_to_repeat(cmd) => self.0.target.send(cmd).await,
@@ -301,7 +303,9 @@ impl ConnectionLike for Connection {
             self.log(Some(cmd), 1, || error_of(&reply), started);
 
             reply
-        })
+        };
+
+        Box::pin(send.instrument(span))
     }
 
     fn req_packed_commands<'a>(
@@ -310,7 +314,8 @@ impl ConnectionLike for Connection {
         offset: usize,
         count: usize,
     ) -> RedisFuture<'a, Vec<Value>> {
-        Box::pin(async move {
+        let span = self.span(None);
+        let send = async move {
             let started = Instant::now();
             let replies = match &self.0.target {
                 Target::Server(server) => {
@@ -338,7 +343,9 @@ impl ConnectionLike for Connection {
             self.log(None, pipeline.len(), error, started);
 
             replies
-        })
+        };
+
+        Box::pin(send.instrument(span))
     }
 
     fn get_db(&self) -> i64 {
@@ -358,6 +365,26 @@ impl std::fmt::Debug for Connection {
 }
 
 impl Connection {
+    /// A command's span, or a pipeline's without one, for tracing tools: `debug`, named by the command, such as
+    /// `GET`. Arguments are left out, since they may hold secrets.
+    fn span(&self, cmd: Option<&Cmd>) -> tracing::Span {
+        let span = tracing::debug_span!(
+            target: crate::foundation::logging::REDIS_TARGET,
+            "redis",
+            otel.name = tracing::field::Empty,
+            otel.kind = "client",
+            db.system.name = "redis",
+            db.operation.name = tracing::field::Empty,
+        );
+        if !span.is_disabled() {
+            let command = cmd.map_or_else(|| "PIPELINE".to_owned(), command_name);
+            span.record("otel.name", command.as_str());
+            span.record("db.operation.name", command.as_str());
+        }
+
+        span
+    }
+
     /// Log a command, or a pipeline without one, at `debug`. Arguments are left out, since they may hold secrets.
     fn log(&self, cmd: Option<&Cmd>, commands: usize, error: impl FnOnce() -> Option<String>, started: Instant) {
         if !tracing::enabled!(target: "laravel::redis", tracing::Level::DEBUG) {

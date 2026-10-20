@@ -73,6 +73,9 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
     let id = RequestId::of(request.headers());
     request.extensions_mut().insert(id.clone());
 
+    let root = root(request.headers(), request.uri());
+
+    // Name the span by its method until routing adds the route, as `GET /users/{user}`...
     let span = tracing::info_span!(
         target: "laravel::request",
         "request",
@@ -80,9 +83,18 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
         method = %method,
         path = %path,
         route = tracing::field::Empty,
+        otel.name = %method,
+        otel.kind = "server",
+        otel.status_code = tracing::field::Empty,
+        http.request.method = %method,
+        http.route = tracing::field::Empty,
+        http.response.status_code = tracing::field::Empty,
+        url.path = %path,
+        url.scheme = root.split_once("://").map(|(scheme, _)| scheme),
     );
+    #[cfg(feature = "opentelemetry")]
+    super::opentelemetry::continue_trace(&span, request.headers());
 
-    let root = root(request.headers(), request.uri());
     if let Some(RecordRoot(recorded)) = request.extensions().get::<RecordRoot>() {
         let _ = recorded.set(root.clone());
     }
@@ -138,6 +150,11 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
     }
 
     let status = response.status().as_u16();
+    span.record("http.response.status_code", i64::from(status));
+    if response.status().is_server_error() {
+        span.record("otel.status_code", "error");
+    }
+
     let elapsed = started.elapsed();
     let duration_ms = crate::foundation::logging::duration_ms(elapsed);
 

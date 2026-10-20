@@ -8,6 +8,7 @@ use futures_util::future::BoxFuture;
 use futures_util::stream::BoxStream;
 use sqlx::pool::PoolConnection;
 use sqlx::{Column, ColumnIndex, Decode, Either, Encode, Execute, Executor, Row, Type, ValueRef};
+use tracing::Instrument;
 
 use crate::Result;
 
@@ -195,6 +196,36 @@ impl<'c, DB: Backend> Query<'c, DB> {
             read,
             elapsed: Duration::ZERO,
         }
+    }
+
+    /// The query's span, for tracing tools: `debug`, named by its operation, such as `SELECT`.
+    fn span(&self) -> tracing::Span {
+        let system = match DB::NAME {
+            "PostgreSQL" => "postgresql",
+            "MySQL" => "mysql",
+            "SQLite" => "sqlite",
+            name => name,
+        };
+        let span = tracing::debug_span!(
+            target: crate::foundation::logging::DB_TARGET,
+            "db_query",
+            otel.name = system,
+            otel.kind = "client",
+            db.system.name = system,
+            db.operation.name = tracing::field::Empty,
+            db.query.text = self.sql.as_str(),
+        );
+
+        let operation = self.sql.as_str().split_whitespace().next();
+        if !span.is_disabled()
+            && let Some(operation) = operation.filter(|word| word.chars().all(|c| c.is_ascii_alphabetic()))
+        {
+            let operation = operation.to_ascii_uppercase();
+            span.record("otel.name", operation.as_str());
+            span.record("db.operation.name", operation.as_str());
+        }
+
+        span
     }
 }
 
@@ -500,7 +531,21 @@ where
         self.update().await
     }
 
+    /// Run the query in its span.
     async fn run<T: Send>(
+        self,
+        read: bool,
+        modification: Modification<T>,
+        execute: impl for<'s> Fn(
+            &'s mut DB::Connection,
+            sqlx::query::Query<'static, DB, DB::Arguments>,
+        ) -> BoxFuture<'s, sqlx::Result<T>>,
+    ) -> Result<T> {
+        let span = self.span();
+        self.run_query(read, modification, execute).instrument(span).await
+    }
+
+    async fn run_query<T: Send>(
         self,
         read: bool,
         modification: Modification<T>,
@@ -604,7 +649,7 @@ where
     /// Errors are yielded once and the stream ends; transaction errors retain failure tracking.
     pub fn cursor(self) -> BoxStream<'c, Result<DB::Row>> {
         let context = crate::context::Context::current();
-        let span = tracing::Span::current();
+        let span = self.span();
         let stream = async_stream::try_stream! {
             let entry = self.source.entry();
             let mut info = self.info(true);

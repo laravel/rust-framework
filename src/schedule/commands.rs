@@ -193,7 +193,7 @@ impl Invocation {
     /// Check, claim and execute one attempt in a fresh application scope, returning whether anything failed.
     async fn attempt(self, index: usize) -> Result<bool> {
         let task = &self.schedule.tasks[index];
-        let span = tracing::info_span!(target: crate::foundation::logging::SCHEDULE_TARGET, "scheduled_task", task = %task.description);
+        let span = tracing::info_span!(target: crate::foundation::logging::SCHEDULE_TARGET, "scheduled_task", task = %task.description, otel.name = %task.description);
         self.app
             .scope(async {
                 crate::context::add("scheduled_task", &task.description);

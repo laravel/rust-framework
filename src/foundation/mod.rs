@@ -7,6 +7,8 @@ mod inspiring;
 pub(crate) use console::shutdown_signal;
 mod kernel;
 pub(crate) mod logging;
+#[cfg(feature = "opentelemetry")]
+pub(crate) mod opentelemetry;
 mod provider;
 pub(crate) mod reload;
 mod shutdown;

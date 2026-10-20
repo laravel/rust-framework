@@ -45,6 +45,7 @@ Examples also assume your own application's types, such as `User` and `Users`, a
 - [Cookies](cookies.md)
 - [Error handling](errors.md)
 - [Logging](logging.md)
+- [Tracing](tracing.md)
 - [Database](database.md)
 - [Redis](redis.md)
 

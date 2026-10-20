@@ -269,18 +269,43 @@ impl Client {
     /// unless their status fails the request.
     async fn open(&self, pending: PendingRequest, sender: &Sender, streaming: bool) -> Result<Opened, Error> {
         let pending = self.before_sending.iter().fold(pending, |pending, hook| hook(pending));
-        let request = self.prepare(&pending, &sender.base_path)?;
+        #[cfg_attr(
+            not(feature = "opentelemetry"),
+            expect(unused_mut, reason = "only propagating traces changes it")
+        )]
+        let mut request = self.prepare(&pending, &sender.base_path)?;
+        let (method, url) = (&request.head.method, &request.head.url);
         let span = tracing::info_span!(
             target: "laravel::http::client",
             "http_client",
-            method = %request.head.method,
-            url = %redact(&request.head.url),
+            method = %method,
+            url = %redact(url),
             status = tracing::field::Empty,
+            otel.name = %method,
+            otel.kind = "client",
+            otel.status_code = tracing::field::Empty,
+            http.request.method = %method,
+            http.response.status_code = tracing::field::Empty,
+            url.full = %redact(url),
+            server.address = url.host_str(),
+            server.port = url.port_or_known_default().map(i64::from),
         );
+        #[cfg(feature = "opentelemetry")]
+        crate::foundation::opentelemetry::propagate(&span, &mut request.head.headers);
 
-        self.attempts(&pending, &request, &sender.fakes, streaming)
-            .instrument(span)
-            .await
+        let outcome = self
+            .attempts(&pending, &request, &sender.fakes, streaming)
+            .instrument(span.clone())
+            .await;
+        let failed = match &outcome {
+            Ok(opened) => opened.status.is_client_error() || opened.status.is_server_error(),
+            Err(_) => true,
+        };
+        if failed {
+            span.record("otel.status_code", "error");
+        }
+
+        outcome
     }
 
     /// The request to send: its final URL and body, with the client's headers.
@@ -595,7 +620,9 @@ fn log(request: &Request, outcome: Result<StatusCode, &Error>, started: Instant)
     match outcome {
         Ok(status) => {
             let status = status.as_u16();
-            tracing::Span::current().record("status", status);
+            let span = tracing::Span::current();
+            span.record("status", status);
+            span.record("http.response.status_code", i64::from(status));
             tracing::debug!(target: "laravel::http::client", status, duration_ms, "{method} {url} {status} {elapsed:.1?}");
         }
         Err(error) => {

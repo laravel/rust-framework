@@ -394,6 +394,7 @@ To learn more about HTTP tests, see [Testing](testing.md).
 | `LOG_STACK=daily,stderr` | `LOG_CHANNEL=daily,stderr` |
 | `LOG_LEVEL=notice`, `warning`, `critical`, `alert`, `emergency` | The closest level. `notice` is `info`, `warning` is `warn`, and the rest are `error` |
 | A Sentry log channel | `with_logging(..)`, adding Sentry's `tracing` layer |
+| An OpenTelemetry package | The `opentelemetry` feature, configured by the standard `OTEL_*` variables. Requests, commands, queries, cache operations, Redis commands, and outgoing requests are [traced](tracing.md) with no code of your own |
 | `$exceptions->report(fn (Throwable $e) => ...)` | `exceptions.report_all(\|error\| ..)` |
 | `withRouting(health: '/up')` | `routing.health("/up")` |
 | `config/cors.php` | `config.cors`, in a config file |

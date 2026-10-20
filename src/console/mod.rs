@@ -570,9 +570,14 @@ impl Commands {
 
         // Long-running commands have no span of their own; their requests and scheduled tasks do...
         if !LONG_RUNNING.contains(&name.as_str()) {
-            context.set_command_span(
-                tracing::info_span!(target: crate::foundation::logging::COMMAND_TARGET, "command", command = %name),
-            );
+            context.set_command_span(tracing::info_span!(
+                target: crate::foundation::logging::COMMAND_TARGET,
+                "command",
+                command = %name,
+                otel.name = %name,
+                otel.status_code = tracing::field::Empty,
+                process.exit.code = tracing::field::Empty,
+            ));
         }
 
         let (callbacks, signals) = signals::SignalScope::new(console.is_captured(), console.signals.clone());

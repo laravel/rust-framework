@@ -8,6 +8,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use jiff::ZonedArithmetic;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use tracing::Instrument;
 
 use super::lock::Lock;
 use super::store::ErasedStore;
@@ -17,7 +18,7 @@ use crate::error::Result;
 use crate::foundation::logging::duration_ms;
 
 /// The target of the cache's log lines.
-const TARGET: &str = "laravel::cache";
+const TARGET: &str = crate::foundation::logging::CACHE_TARGET;
 
 /// One named cache store, with typed values: what [`laravel::cache::store`](super::store) returns.
 ///
@@ -179,7 +180,10 @@ impl Repository {
 
         let started = Instant::now();
         let prefixed = self.key(key);
-        self.store.put(&prefixed, value, ttl).await?;
+        self.store
+            .put(&prefixed, value, ttl)
+            .instrument(self.span("cache.put", Some(key)))
+            .await?;
         self.forget_memoized(&context, [prefixed.as_str()]);
         self.written(key, ttl, started.elapsed());
 
@@ -232,7 +236,11 @@ impl Repository {
 
         let started = Instant::now();
         let prefixed = self.key(key);
-        let added = self.store.add(&prefixed, value, ttl).await?;
+        let added = self
+            .store
+            .add(&prefixed, value, ttl)
+            .instrument(self.span("cache.put", Some(key)))
+            .await?;
         self.forget_memoized(&context, [prefixed.as_str()]);
         if added {
             self.written(key, ttl, started.elapsed());
@@ -261,7 +269,11 @@ impl Repository {
     pub async fn increment(&self, key: &str, by: i64) -> Result<Option<i64>> {
         let context = context();
         let prefixed = self.key(key);
-        let value = self.store.increment(&prefixed, by).await;
+        let value = self
+            .store
+            .increment(&prefixed, by)
+            .instrument(self.span("cache.increment", Some(key)))
+            .await;
         self.forget_memoized(&context, [prefixed.as_str()]);
 
         value
@@ -291,7 +303,11 @@ impl Repository {
         }
 
         let prefixed = self.key(key);
-        let value = self.store.increment_or_add(&prefixed, by, ttl).await;
+        let value = self
+            .store
+            .increment_or_add(&prefixed, by, ttl)
+            .instrument(self.span("cache.increment", Some(key)))
+            .await;
         self.forget_memoized(&context, [prefixed.as_str()]);
 
         value
@@ -322,7 +338,11 @@ impl Repository {
         let context = context();
         let started = Instant::now();
         let prefixed = self.key(key);
-        let removed = self.store.forget(&prefixed).await?;
+        let removed = self
+            .store
+            .forget(&prefixed)
+            .instrument(self.span("cache.remove", Some(key)))
+            .await?;
         self.forget_memoized(&context, [prefixed.as_str()]);
 
         tracing::debug!(
@@ -483,7 +503,7 @@ impl Repository {
     pub async fn flush(&self) -> Result<()> {
         let context = context();
         let started = Instant::now();
-        self.store.flush().await?;
+        self.store.flush().instrument(self.span("cache.flush", None)).await?;
         context.cache_memos().clear(self.id);
 
         tracing::debug!(
@@ -549,7 +569,9 @@ impl Repository {
         }
 
         let started = Instant::now();
-        let value = self.store.get(&prefixed).await?;
+        let span = self.span("cache.get", Some(key));
+        let value = self.store.get(&prefixed).instrument(span.clone()).await?;
+        span.record("cache.hit", value.is_some());
         self.retrieved(key, value.is_some(), started.elapsed());
 
         if let Some(context) = memos {
@@ -577,7 +599,11 @@ impl Repository {
         if !missing.is_empty() {
             let unread: Vec<String> = missing.iter().map(|&index| prefixed[index].clone()).collect();
             let started = Instant::now();
-            let read = self.store.many(&unread).await?;
+            let read = self
+                .store
+                .many(&unread)
+                .instrument(self.span("cache.get", None))
+                .await?;
             let duration = started.elapsed();
 
             for (&index, value) in missing.iter().zip(read) {
@@ -604,6 +630,18 @@ impl Repository {
     /// Forget memoized values of keys that changed, whichever repository changed them.
     fn forget_memoized<'a>(&self, context: &Context, keys: impl IntoIterator<Item = &'a str>) {
         context.cache_memos().forget(self.id, keys);
+    }
+
+    /// A store operation's span, for tracing tools: `debug`, named by the operation, such as `cache.get`.
+    fn span(&self, operation: &'static str, key: Option<&str>) -> tracing::Span {
+        tracing::debug_span!(
+            target: TARGET,
+            "cache",
+            otel.name = operation,
+            cache.store = %self.name,
+            cache.key = key,
+            cache.hit = tracing::field::Empty,
+        )
     }
 
     fn retrieved(&self, key: &str, hit: bool, duration: Duration) {
@@ -641,7 +679,10 @@ impl Repository {
         let prefixed_keys: Vec<String> = prefixed.iter().map(|(key, _)| key.clone()).collect();
 
         let started = Instant::now();
-        self.store.put_many(prefixed, ttl).await?;
+        self.store
+            .put_many(prefixed, ttl)
+            .instrument(self.span("cache.put", None))
+            .await?;
         self.forget_memoized(&context, prefixed_keys.iter().map(String::as_str));
 
         let duration = started.elapsed();
@@ -670,7 +711,10 @@ impl Repository {
         ];
 
         let started = Instant::now();
-        self.store.put_many(values, stale).await?;
+        self.store
+            .put_many(values, stale)
+            .instrument(self.span("cache.put", Some(key)))
+            .await?;
         self.forget_memoized(&context, [value_key.as_str(), created_key.as_str()]);
         self.written(key, stale, started.elapsed());
 

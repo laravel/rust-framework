@@ -300,7 +300,7 @@ async fn commands_run_in_a_span_that_holds_their_lines_and_failures() {
     app.command("cache:clear missing-store").await.assert_exit_code(1);
 
     let spans = |line: &Value| line["spans"].clone();
-    let command = serde_json::json!([{ "name": "command", "command": "cache:clear" }]);
+    let command = serde_json::json!([{ "name": "command", "command": "cache:clear", "otel.name": "cache:clear" }]);
     assert_eq!(spans(&lines.find("Cache flushed")), command);
     assert_eq!(spans(&lines.find("error reported")), command);
 
@@ -313,7 +313,17 @@ async fn commands_run_in_a_span_that_holds_their_lines_and_failures() {
     assert_eq!(finished[0]["target"], "laravel::console");
     assert_eq!(finished[0]["fields"]["exit_code"], 0);
     assert_eq!(finished[1]["fields"]["exit_code"], 1);
-    assert_eq!(spans(&finished[1]), command);
+    assert_eq!(
+        spans(&finished[1]),
+        serde_json::json!([{
+            "name": "command",
+            "command": "cache:clear",
+            "otel.name": "cache:clear",
+            "otel.status_code": "error",
+            "process.exit.code": 1,
+        }]),
+        "the command span has its exit code once it's finished",
+    );
     assert!(finished[0]["fields"]["duration_ms"].as_f64().is_some());
 }
 

@@ -684,7 +684,11 @@ async fn with_current_route(
         domain.append(&mut params);
         params = domain;
     }
-    tracing::Span::current().record("route", route.uri.as_str());
+    let span = tracing::Span::current();
+    span.record("route", route.uri.as_str());
+    span.record("http.route", route.uri.as_str());
+    #[cfg(feature = "opentelemetry")]
+    crate::foundation::opentelemetry::rename(&span, format!("{} {}", parts.method, route.uri));
     parts.extensions.insert(CurrentRoute { route, params });
     if !limits.is_empty() {
         parts.extensions.insert(RouteLimits(limits));
