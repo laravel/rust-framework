@@ -31,6 +31,8 @@ mod lazy;
 mod lock;
 mod memo;
 mod memory;
+#[cfg(feature = "redis")]
+mod redis;
 mod repository;
 mod store;
 
@@ -232,19 +234,19 @@ impl CacheManager {
             StoreConfig::Null => Ok(Arc::new(NullStore)),
             #[cfg(feature = "database")]
             StoreConfig::Database(store) => self.create_database_store(store),
-            // Without a driver, each operation fails, so a failover store moves on to its next store...
             #[cfg(not(feature = "database"))]
-            StoreConfig::Database(_) => Ok(Arc::new(lazy::LazyStore::new(
-                StoreDefinition::new(name, config.clone()),
-                Arc::new(|_, _| {
-                    Box::pin(std::future::ready(Err(Error::msg(
-                        500,
-                        "The database cache store needs a database driver feature: `database-sqlite`, \
-                         `database-postgres` or `database-mysql`",
-                    ))))
-                }),
-                self.services.clone(),
-            ))),
+            StoreConfig::Database(_) => Ok(self.unavailable(
+                name,
+                config,
+                "The database cache store needs a database driver feature: `database-sqlite`, \
+                 `database-postgres` or `database-mysql`",
+            )),
+            #[cfg(feature = "redis")]
+            StoreConfig::Redis(store) => self.create_redis_store(store),
+            #[cfg(not(feature = "redis"))]
+            StoreConfig::Redis(_) => {
+                Ok(self.unavailable(name, config, "The redis cache store needs the `redis` feature"))
+            }
             StoreConfig::Failover(failover) => {
                 let stores = failover
                     .stores
@@ -271,6 +273,25 @@ impl CacheManager {
         };
 
         Ok(database::DatabaseStore::new(database, config)?)
+    }
+
+    #[cfg(feature = "redis")]
+    fn create_redis_store(&self, config: &crate::config::cache::RedisStore) -> Result<Arc<dyn ErasedStore>> {
+        let Some(redis) = self.services.built::<crate::redis::RedisManager>() else {
+            return Err(Error::msg(500, "The redis cache store needs the Redis manager"));
+        };
+
+        Ok(Arc::new(redis::RedisStore::new(redis, config)))
+    }
+
+    /// A store whose driver isn't compiled in. Each operation fails, so a failover store moves on to its next store.
+    #[cfg(not(all(feature = "database", feature = "redis")))]
+    fn unavailable(&self, name: &str, config: &StoreConfig, message: &'static str) -> Arc<dyn ErasedStore> {
+        Arc::new(lazy::LazyStore::new(
+            StoreDefinition::new(name, config.clone()),
+            Arc::new(move |_, _| Box::pin(std::future::ready(Err(Error::msg(500, message))))),
+            self.services.clone(),
+        ))
     }
 }
 

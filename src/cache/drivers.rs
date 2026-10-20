@@ -22,7 +22,7 @@ pub(crate) struct Factories(pub(super) HashMap<String, Factory>);
 ///
 /// A store configured with [`StoreConfig::custom`] names its driver, and the driver's factory
 /// creates the store when it's first used. Later registrations replace earlier ones, including
-/// the built-in `memory`, `database`, `null` and `failover` drivers.
+/// the built-in `memory`, `database`, `redis`, `null` and `failover` drivers.
 ///
 /// ```
 /// use laravel::Application;

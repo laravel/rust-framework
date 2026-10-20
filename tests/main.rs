@@ -15,6 +15,8 @@ mod cache_events;
 mod cache_extensions;
 mod cache_failover;
 mod cache_headers;
+#[cfg(feature = "redis")]
+mod cache_redis;
 mod concurrency;
 mod config;
 mod config_sections;
@@ -70,6 +72,8 @@ mod schedule;
 mod server;
 #[cfg(feature = "database-sqlite")]
 mod session_database;
+#[cfg(feature = "redis")]
+mod session_redis;
 mod signed;
 mod sse;
 mod streamed;

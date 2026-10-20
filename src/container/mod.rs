@@ -1198,7 +1198,7 @@ impl Resolver {
     }
 
     /// A service that's already built, for code that can't wait for one to be built.
-    #[cfg(feature = "database")]
+    #[cfg(any(feature = "database", feature = "redis"))]
     pub(crate) fn built<T: ?Sized + Send + Sync + 'static>(&self) -> Option<Arc<T>> {
         Services(self.services.upgrade()?).built()
     }

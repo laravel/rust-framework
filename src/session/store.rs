@@ -15,8 +15,9 @@ use crate::http::Request;
 
 /// Keeps session payloads by session ID.
 ///
-/// Laravel Omega has [`FileStore`] and [`MemoryStore`]. A package adds another,
-/// such as Redis, by implementing this trait and registering a named factory
+/// Laravel Omega has [`FileStore`] and [`MemoryStore`], and database and Redis
+/// drivers. A package adds another, such as Memcached, by implementing this
+/// trait and registering a named factory
 /// with [`Drivers::extend`](super::Drivers::extend). Applications can also
 /// use [`StartSession::with_store`](super::StartSession::with_store) directly:
 ///
@@ -25,21 +26,21 @@ use crate::http::Request;
 ///
 /// use laravel::session::{Identity, SessionStore};
 ///
-/// struct RedisStore { /* a connection pool */ }
+/// struct MemcachedStore { /* a client */ }
 ///
-/// impl SessionStore for RedisStore {
+/// impl SessionStore for MemcachedStore {
 ///     async fn read(&self, id: &str, lifetime: Duration) -> laravel::Result<Option<String>> {
-///         // GET session:{id}...
+///         // get session:{id}...
 ///         # Ok(None)
 ///     }
 ///
 ///     async fn write(&self, id: &str, payload: String, lifetime: Duration, _identity: &Identity) -> laravel::Result<()> {
-///         // SET session:{id} payload EX lifetime: Redis expires it, so there's no garbage to collect...
+///         // set session:{id} 0 lifetime payload: Memcached expires it, so there's no garbage to collect...
 ///         # Ok(())
 ///     }
 ///
 ///     async fn destroy(&self, id: &str) -> laravel::Result<()> {
-///         // DEL session:{id}...
+///         // delete session:{id}...
 ///         # Ok(())
 ///     }
 /// }

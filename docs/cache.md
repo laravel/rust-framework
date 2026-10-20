@@ -6,6 +6,7 @@
     - [Failing over](#failing-over)
     - [The database cache table](#the-database-cache-table)
     - [Pruning expired entries](#pruning-expired-entries)
+    - [The Redis store](#the-redis-store)
 - [Using the cache](#using-the-cache)
     - [Retrieving items](#retrieving-items)
     - [Storing items](#storing-items)
@@ -55,18 +56,21 @@ The cache's configuration names the default store, the key prefix, and the store
 | `stores["database"]` table | `DB_CACHE_TABLE` | `cache` |
 | `stores["database"]` lock connection | `DB_CACHE_LOCK_CONNECTION` | the store's connection |
 | `stores["database"]` lock table | `DB_CACHE_LOCK_TABLE` | `cache_locks` |
+| `stores["redis"]` connection | `REDIS_CACHE_CONNECTION` | `cache` |
+| `stores["redis"]` lock connection | `REDIS_CACHE_LOCK_CONNECTION` | `default` |
 
-Laravel Omega defines `memory`, `database`, `null`, and `failover` stores by default. As with [database connections](database.md#configuration), you choose the store names, and several stores can use the same driver with different settings. The skeleton defines its stores in `src/config/cache.rs`, where you can add your own:
+Laravel Omega defines `memory`, `database`, `redis`, `null`, and `failover` stores by default. As with [database connections](database.md#configuration), you choose the store names, and several stores can use the same driver with different settings. The skeleton defines its stores in `src/config/cache.rs`, where you can add your own:
 
 ```rust
 use laravel::config::Env;
-use laravel::config::cache::{Cache, DatabaseStore, StoreConfig};
+use laravel::config::cache::{Cache, DatabaseStore, RedisStore, StoreConfig};
 
 pub fn config(env: &Env) -> Cache {
     let mut cache = Cache::from_env(env);
 
     cache.add_store("memory", StoreConfig::Memory);
     cache.add_store("database", DatabaseStore::from_env(env));
+    cache.add_store("redis", RedisStore::from_env(env));
     cache.add_store("null", StoreConfig::Null);
     cache.add_store("failover", StoreConfig::failover(["database", "memory"]));
 
@@ -90,10 +94,11 @@ The prefix applies to every store, so applications that share a store don't read
 | --- | --- |
 | `memory` | In the application's memory, for as long as it runs. Each application and process has its own memory store, so tests never share values. |
 | `database` | In a table, through a [database connection](database.md). Every process and server that uses the table shares the values. |
+| `redis` | In Redis, through a [Redis connection](redis.md). Every process and server that uses the connection shares the values. See [The Redis store](#the-redis-store). |
 | `failover` | In the first of several other stores that works. See [Failing over](#failing-over). |
 | `null` | Nowhere. Every read misses, `add` stores nothing, and `remember` always runs its callback. |
 
-The `memory` store is the default because it needs no setup. An application server is one long-running process, so the `memory` store caches across requests. Use the `database` store when several processes or servers need to share values.
+The `memory` store is the default because it needs no setup. An application server is one long-running process, so the `memory` store caches across requests. Use the `database` or `redis` store when several processes or servers need to share values.
 
 To turn caching off, set `cache.default = String::from("null")` in your config file. `CACHE_STORE=null` doesn't work, because `null` counts as an unset value for every environment variable.
 
@@ -165,6 +170,27 @@ The `cache:prune` command deletes every expired value and lock from a store at o
 cargo run -- cache:prune
 cargo run -- cache:prune reports
 ```
+
+<a name="the-redis-store"></a>
+### The Redis store
+
+The `redis` store keeps values on the `cache` [Redis connection](redis.md#configuration) and locks on the `default` connection. It needs the `redis` Cargo feature. With the feature on, select the store:
+
+```dotenv
+CACHE_STORE=redis
+```
+
+`REDIS_CACHE_CONNECTION` and `REDIS_CACHE_LOCK_CONNECTION` name other connections. In a config file, `RedisStore::new()` uses the default connections, and its `connection` and `lock_connection` methods change them:
+
+```rust
+cache.add_store("reports", RedisStore::new().connection("reports"));
+```
+
+Keys include the cache prefix. Redis deletes expired values itself, so the store has nothing to prune.
+
+Flushing the store runs Redis's `FLUSHDB`, which deletes every key in the connection's database, whoever wrote it. For that reason, the `cache` connection has a database of its own. Locks live on the `default` connection, so flushing the cache keeps them. If the `cache` and `default` connections share a database, as they do when `REDIS_URL` names one, flushing the cache also deletes your application's Redis data and releases every lock.
+
+Without the `redis` feature, every operation on the store fails, so a [failover store](#failing-over) moves on to its next store.
 
 <a name="using-the-cache"></a>
 ## Using the cache
@@ -324,7 +350,7 @@ Each request, command, and `Application::scope` remembers its own values, and wo
 <a name="atomic-locks"></a>
 ## Atomic locks
 
-A lock makes sure that only one process does something at a time. Every process and server that uses a `database` store shares its locks. The `memory` store's locks cover only one application. The `null` store's locks always succeed, so they exclude nothing.
+A lock makes sure that only one process does something at a time. Every process and server that uses a `database` or `redis` store shares its locks. The `memory` store's locks cover only one application. The `null` store's locks always succeed, so they exclude nothing.
 
 <a name="managing-locks"></a>
 ### Managing locks
@@ -466,7 +492,7 @@ Lock names include the cache prefix, and locks never join a database transaction
 
 The cache stores values as JSON, so you can cache anything that implements `Serialize` and read it back as anything that implements `Deserialize`. A value that can't be read as the type you ask for is an error, not a miss. So when you change a cached struct, flush the cache or change its keys as you deploy. The cache stores `None` like any other value, so `remember` doesn't run again for a callback that returned `None`.
 
-Anywhere the cache takes a lifetime, including locks, you can pass a Jiff span like `30.seconds()` or `1.day()`, or a `Duration`. Calendar units count from `laravel::now()` in UTC. Expiration follows the application's clock, so [time travel](testing.md#time-travel) in tests expires values without waiting. A zero lifetime stores nothing. `put` removes the key, and `add` returns `false`. The `database` driver rounds lifetimes up to whole seconds.
+Anywhere the cache takes a lifetime, including locks, you can pass a Jiff span like `30.seconds()` or `1.day()`, or a `Duration`. Calendar units count from `laravel::now()` in UTC. Expiration follows the application's clock, so [time travel](testing.md#time-travel) in tests expires values without waiting. The `redis` store is the exception. Redis expires its values on its own clock, so time travel doesn't affect them. A zero lifetime stores nothing. `put` removes the key, and `add` returns `false`. The `database` driver rounds lifetimes up to whole seconds, and the `redis` driver drops partial milliseconds.
 
 <a name="events"></a>
 ## Events
@@ -508,27 +534,27 @@ use laravel::config::{Config, Env};
 use laravel::container::Registrar;
 use laravel::foundation::ServiceProvider;
 
-pub struct RedisCacheConfig {
-    pub connection: String,
+pub struct MemcachedConfig {
+    pub server: String,
 }
 
-pub struct RedisCacheProvider;
+pub struct MemcachedProvider;
 
-impl ServiceProvider for RedisCacheProvider {
+impl ServiceProvider for MemcachedProvider {
     fn config(&self, config: &mut Config, env: &Env) {
-        config.set(RedisCacheConfig {
-            connection: env.get("REDIS_CACHE_CONNECTION").unwrap_or_else(|| "cache".to_owned()),
+        config.set(MemcachedConfig {
+            server: env.get("MEMCACHED_SERVER").unwrap_or_else(|| "127.0.0.1:11211".to_owned()),
         });
     }
 
     fn register(&self, app: &mut Registrar) {
         app.singleton(|app| async move {
-            let connection = &app.config().section::<RedisCacheConfig>().connection;
-            Ok(RedisStore::new(app.resolve::<RedisConnections>().await?, connection))
+            let server = &app.config().section::<MemcachedConfig>().server;
+            Ok(MemcachedStore::connect(server).await?)
         });
 
-        app.cache().extend("redis", |app, _definition| async move {
-            app.resolve::<RedisStore>().await
+        app.cache().extend("memcached", |app, _definition| async move {
+            app.resolve::<MemcachedStore>().await
         });
     }
 }
@@ -539,11 +565,11 @@ The application then adds the provider, defines a store using the driver, and se
 ```rust
 use laravel::config::cache::{Cache, StoreConfig};
 
-cache.add_store("redis", StoreConfig::custom("redis"));
+cache.add_store("memcached", StoreConfig::custom("memcached"));
 ```
 
 ```dotenv
-CACHE_STORE=redis
+CACHE_STORE=memcached
 ```
 
 The factory receives the same `laravel::container::Resolver` that singleton factories receive. `Arc<S>` implements `Store` whenever `S` does, so the factory can return the shared singleton. A driver's factory runs on its store's first cache operation, once per store, in its own context, like a service's factory. If the factory fails or panics, that operation returns the error, and the next operation calls the factory again. A store whose backend was briefly unreachable recovers without your help. An operation that stops waiting doesn't cancel the factory for other operations. If the factory needs a service whose own factory uses the store, the driver's factory fails with a "depends on itself" error instead of waiting forever.
@@ -552,7 +578,7 @@ Driver names are case-insensitive. Later registrations replace earlier ones, inc
 
 ```rust
 Application::configure().with_cache(|cache, _| {
-    cache.extend("redis", |_app, _definition| async { Ok(MemoryStore::default()) });
+    cache.extend("memcached", |_app, _definition| async { Ok(MemoryStore::default()) });
 });
 ```
 
@@ -561,25 +587,25 @@ If a store's driver isn't registered, `.try_create()` fails.
 <a name="several-stores-one-driver"></a>
 ### Several stores, one driver
 
-Unlike sessions, an application can have several stores that use one driver, such as two Redis stores on different connections. Give each store its own settings, of a type that the driver defines:
+Unlike sessions, an application can have several stores that use one driver, such as two Memcached stores on different servers. Give each store its own settings, of a type that the driver defines:
 
 ```rust
 #[derive(Debug)]
-pub struct RedisStoreSettings {
-    pub connection: String,
+pub struct MemcachedSettings {
+    pub server: String,
 }
 
-cache.add_store("redis", StoreConfig::custom("redis").settings(RedisStoreSettings { connection: "cache".into() }));
-cache.add_store("reports", StoreConfig::custom("redis").settings(RedisStoreSettings { connection: "reports".into() }));
+cache.add_store("memcached", StoreConfig::custom("memcached").settings(MemcachedSettings { server: "10.0.0.1:11211".into() }));
+cache.add_store("reports", StoreConfig::custom("memcached").settings(MemcachedSettings { server: "10.0.0.2:11211".into() }));
 ```
 
 Laravel Omega calls the factory once for each store. Its second argument is a `StoreDefinition`, with the store's `name()`, its `config()`, and `settings::<T>()`, which returns the store's settings:
 
 ```rust
-app.cache().extend("redis", |app, definition| async move {
-    let settings = definition.settings::<RedisStoreSettings>()?;
+app.cache().extend("memcached", |_app, definition| async move {
+    let settings = definition.settings::<MemcachedSettings>()?;
 
-    Ok(RedisStore::new(app.resolve::<RedisConnections>().await?, &settings.connection))
+    Ok(MemcachedStore::connect(&settings.server).await?)
 });
 ```
 
@@ -618,4 +644,4 @@ async fn reports_are_cached(app: Application) -> laravel::Result<()> {
 }
 ```
 
-Tags, `funnel`, `without_overlapping`, and the Redis, file, and Memcached stores aren't available yet.
+Tags, `funnel`, `without_overlapping`, and the file and Memcached stores aren't available yet.

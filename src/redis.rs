@@ -166,6 +166,11 @@ pub fn named(name: &str) -> Result<Connection> {
     manager().named(name)
 }
 
+/// A lifetime in whole milliseconds, as `PX` and `PEXPIRE` take it: at least one, since Redis rejects zero.
+pub(crate) fn milliseconds(lifetime: std::time::Duration) -> u64 {
+    u64::try_from(lifetime.as_millis()).unwrap_or(u64::MAX).max(1)
+}
+
 pub(crate) struct RedisServiceProvider;
 
 impl ServiceProvider for RedisServiceProvider {

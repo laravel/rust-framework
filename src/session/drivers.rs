@@ -59,6 +59,7 @@ impl Drivers {
         let name = match &config.session.driver {
             Driver::File => "file",
             Driver::Database => "database",
+            Driver::Redis => "redis",
             Driver::Cookie => "cookie",
             Driver::Memory => "memory",
             Driver::Custom(name) => name,
@@ -74,6 +75,13 @@ impl Drivers {
                 config.app.base_path.join(&config.session.files),
             ))),
             Driver::Database => return register_database(app),
+            #[cfg(feature = "redis")]
+            Driver::Redis => {
+                super::redis::register(app);
+                return Ok(());
+            }
+            #[cfg(not(feature = "redis"))]
+            Driver::Redis => return Err(anyhow::anyhow!("The redis session driver needs the `redis` feature").into()),
             Driver::Memory => Backend::Store(Box::new(MemoryStore::default())),
             Driver::Cookie => Backend::Cookie,
             Driver::Custom(name) if name == "array" => {

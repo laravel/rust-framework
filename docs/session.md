@@ -3,6 +3,7 @@
 - [Introduction](#introduction)
     - [Configuration](#configuration)
     - [The database session table](#the-database-session-table)
+    - [Redis sessions](#redis-sessions)
 - [Interacting with the session](#interacting-with-the-session)
     - [Retrieving data](#retrieving-data)
     - [Storing data](#storing-data)
@@ -15,7 +16,7 @@
 <a name="introduction"></a>
 ## Introduction
 
-HTTP is stateless, so sessions remember things about a user across requests, such as the contents of a shopping cart or a status message after a redirect. Laravel Omega can keep session data in an encrypted cookie, in files, in your database, or in a store of your own.
+HTTP is stateless, so sessions remember things about a user across requests, such as the contents of a shopping cart or a status message after a redirect. Laravel Omega can keep session data in an encrypted cookie, in files, in your database, in Redis, or in a store of your own.
 
 The `StartSession` middleware starts sessions. The `web` [middleware group](middleware.md#middleware-groups) includes it, so every route in your web route file has a session. API routes are stateless and have none.
 
@@ -27,6 +28,7 @@ Your application's session configuration is the `session` section of its [config
 - `cookie`, the default, keeps sessions in an encrypted cookie, so they need no storage.
 - `file` keeps sessions in `storage/framework/sessions`.
 - `database` keeps sessions in a table, through your [database](database.md) connection.
+- `redis` keeps sessions in [Redis](redis.md). See [Redis sessions](#redis-sessions).
 - `memory` keeps sessions in memory and is mainly for testing.
 
 Sessions expire after `SESSION_LIFETIME` minutes of inactivity, 120 by default. Cookie sessions are always encrypted, and `SESSION_ENCRYPT=true` encrypts the data stored by the other drivers too. If you [exclude the session cookie from encryption](cookies.md#excluding-cookies-from-encryption), requests fail instead of trusting a cookie the browser could have written.
@@ -82,6 +84,19 @@ Together, these let you show users where they're signed in. The indexes speed up
 `SESSION_CONNECTION` names the [database connection](database.md#configuration) to use and falls back to the default connection. `SESSION_TABLE` names the table, `sessions` by default. The table name may be qualified by its schema, such as `app.sessions`, and may contain only letters, digits, and underscores. Any other name stops the application from starting. Laravel Omega always reads sessions from the writer, never a [read replica](database.md#read-and-write-connections), so a request sees what the previous one stored, and session queries never join a transaction you have open.
 
 Laravel Omega treats a session that has been idle longer than `SESSION_LIFETIME` as missing. Its row stays in the table until cleanup. On 2 in 100 requests, the `lottery` setting's default, the request first deletes every expired session and then runs as usual.
+
+<a name="redis-sessions"></a>
+### Redis sessions
+
+The `redis` driver needs the `redis` Cargo feature. With the feature on, select the driver:
+
+```dotenv
+SESSION_DRIVER=redis
+```
+
+Laravel Omega keeps each session under one key: the [cache prefix](cache.md#configuration) followed by the session ID. `SESSION_CONNECTION` names the [Redis connection](redis.md#configuration) and falls back to the default connection. Unless `REDIS_URL` names a database, the default connection uses a different database from the `cache` connection, so `cache:clear` doesn't sign anyone out.
+
+Every request with a session writes its key again, with a lifetime of `SESSION_LIFETIME`. Redis deletes a session once it has been idle for longer than that, so the driver has no expired sessions to clean up.
 
 <a name="interacting-with-the-session"></a>
 ## Interacting with the session
@@ -213,7 +228,7 @@ Until it's regenerated or invalidated, a session keeps its ID, `session.id()`, f
 <a name="session-stores-of-your-own"></a>
 ## Session stores of your own
 
-To keep sessions somewhere the built-in drivers don't cover, such as Redis, implement the `laravel::session::SessionStore` trait:
+To keep sessions somewhere the built-in drivers don't cover, such as Memcached, implement the `laravel::session::SessionStore` trait:
 
 | Method | Contract |
 | --- | --- |

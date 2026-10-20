@@ -10,45 +10,45 @@ use crate::error::{Error, Result};
 
 /// Keeps encoded cache values by key: the contract behind every cache driver.
 ///
-/// Laravel Omega has [`MemoryStore`](super::MemoryStore), [`NullStore`](super::NullStore) and
-/// a database store. A package adds another by implementing this trait and registering a named
-/// factory with [`Drivers::extend`](super::Drivers::extend):
+/// Laravel Omega has [`MemoryStore`](super::MemoryStore), [`NullStore`](super::NullStore), and
+/// database and Redis stores. A package adds another by implementing this trait and registering a
+/// named factory with [`Drivers::extend`](super::Drivers::extend):
 ///
 /// ```
 /// use std::time::Duration;
 ///
 /// use laravel::cache::Store;
 ///
-/// struct RedisStore { /* a connection */ }
+/// struct MemcachedStore { /* a client */ }
 ///
-/// impl Store for RedisStore {
+/// impl Store for MemcachedStore {
 ///     async fn get(&self, key: &str) -> laravel::Result<Option<String>> {
-///         // GET key...
+///         // get key...
 ///         # Ok(None)
 ///     }
 ///
 ///     async fn put(&self, key: &str, value: String, ttl: Duration) -> laravel::Result<()> {
-///         // SET key value PX ttl...
+///         // set key 0 ttl value...
 ///         # Ok(())
 ///     }
 ///
 ///     async fn add(&self, key: &str, value: String, ttl: Duration) -> laravel::Result<bool> {
-///         // SET key value NX PX ttl...
+///         // add key 0 ttl value...
 ///         # Ok(true)
 ///     }
 ///
 ///     async fn increment(&self, key: &str, by: i64) -> laravel::Result<Option<i64>> {
-///         // A script that runs INCRBY only when the key exists...
+///         // incr key by, which misses when the key doesn't exist...
 ///         # Ok(None)
 ///     }
 ///
 ///     async fn forget(&self, key: &str) -> laravel::Result<bool> {
-///         // DEL key...
+///         // delete key...
 ///         # Ok(false)
 ///     }
 ///
 ///     async fn flush(&self) -> laravel::Result<()> {
-///         // FLUSHDB...
+///         // flush_all...
 ///         # Ok(())
 ///     }
 /// }

@@ -29,6 +29,8 @@ Without the feature, the `laravel::redis` module doesn't exist.
 
 Laravel Omega re-exports the `redis` crate as `laravel::redis::client`, so you use the same version the framework does.
 
+The [cache](cache.md#the-redis-store) and [sessions](session.md#redis-sessions) can keep their data in Redis too, with the `redis` cache store and session driver.
+
 <a name="configuration"></a>
 ## Configuration
 

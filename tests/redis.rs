@@ -13,8 +13,8 @@ use laravel::stream::StreamExt;
 use laravel::testing::MakesHttpRequests;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 
-/// The server for tests marked `#[ignore]`, such as `redis://127.0.0.1:6379`. They use databases 14 and 15.
-fn server() -> String {
+/// The server for tests marked `#[ignore]`, such as `redis://127.0.0.1:6379`. They use databases 13 to 15.
+pub(crate) fn server() -> String {
     std::env::var("OMEGA_TEST_REDIS_URL").expect("OMEGA_TEST_REDIS_URL points to a disposable Redis server")
 }
 
@@ -29,7 +29,7 @@ fn manager(connections: impl IntoIterator<Item = (&'static str, ConnectionConfig
 }
 
 /// A key no other test or run uses...
-fn key(name: &str) -> String {
+pub(crate) fn key(name: &str) -> String {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let nanos = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
 

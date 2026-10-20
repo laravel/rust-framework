@@ -128,7 +128,7 @@ fn stores_with_unregistered_drivers_stop_the_application_from_starting() {
     let error = Application::configure()
         .replace_env(Env::default())
         .with_config(|config, _| {
-            config.cache.add_store("redis", StoreConfig::custom("redis"));
+            config.cache.add_store("dynamodb", StoreConfig::custom("dynamodb"));
         })
         .try_create()
         .unwrap_err();
@@ -137,7 +137,7 @@ fn stores_with_unregistered_drivers_stop_the_application_from_starting() {
     assert!(
         error
             .to_string()
-            .contains("The cache store `redis` uses the driver `redis`, which isn't registered")
+            .contains("The cache store `dynamodb` uses the driver `dynamodb`, which isn't registered")
     );
 }
 

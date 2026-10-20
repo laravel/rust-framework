@@ -25,14 +25,14 @@ const COOKIE_SIZE_WARNING: usize = 1800;
 /// Starts the session before the request is handled, and saves it after,
 /// with the configured driver.
 ///
-/// To keep sessions in a store of your own, such as a package's Redis
+/// To keep sessions in a store of your own, such as a package's Memcached
 /// store, replace it in the application's middleware:
 ///
 /// ```
-/// # use laravel::session::{MemoryStore as RedisStore, StartSession};
+/// # use laravel::session::{MemoryStore as MemcachedStore, StartSession};
 /// # use laravel::http::MiddlewareConfig;
 /// # fn configure(middleware: &mut MiddlewareConfig) {
-/// middleware.replace(StartSession::with_store(RedisStore::default()));
+/// middleware.replace(StartSession::with_store(MemcachedStore::default()));
 /// # }
 /// ```
 #[derive(Default)]

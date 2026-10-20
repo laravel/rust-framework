@@ -280,7 +280,7 @@ These tables list the variables Laravel Omega's own sections read, along with th
 | `expire_on_close` | `SESSION_EXPIRE_ON_CLOSE` | `false` |
 | `encrypt` | `SESSION_ENCRYPT` | `false` |
 | `files` | | `storage/framework/sessions` |
-| `connection` | `SESSION_CONNECTION` | the default database connection |
+| `connection` | `SESSION_CONNECTION` | the default database or Redis connection |
 | `table` | `SESSION_TABLE` | `sessions` |
 | `lottery` | | 2 in 100 |
 | `cookie` | `SESSION_COOKIE` | the app's name, as `my_app_session` |
@@ -296,7 +296,7 @@ These tables list the variables Laravel Omega's own sections read, along with th
 | --- | --- | --- |
 | `default` | `CACHE_STORE` | `memory` |
 | `prefix` | `CACHE_PREFIX` | the app's name, as `my_app_cache_` |
-| `stores` | `DB_CACHE_CONNECTION`, `DB_CACHE_TABLE`, `DB_CACHE_LOCK_CONNECTION` and `DB_CACHE_LOCK_TABLE`, for the `database` store | `memory`, `database`, `null`, and `failover` over `database` then `memory` |
+| `stores` | `DB_CACHE_CONNECTION`, `DB_CACHE_TABLE`, `DB_CACHE_LOCK_CONNECTION` and `DB_CACHE_LOCK_TABLE`, for the `database` store. `REDIS_CACHE_CONNECTION` and `REDIS_CACHE_LOCK_CONNECTION`, for the `redis` store | `memory`, `database`, `redis`, `null`, and `failover` over `database` then `memory` |
 
 [Cache](cache.md#configuration) describes the stores.
 

@@ -201,7 +201,7 @@ async fn named_stores_are_created_once_and_kept_apart() -> laravel::Result<()> {
             let manager = cache::manager();
             assert_eq!(
                 manager.store_names(),
-                ["database", "failover", "memory", "null", "other"]
+                ["database", "failover", "memory", "null", "other", "redis"]
             );
             manager.store("memory")?.put("key", "default", MINUTE).await?;
             manager.store("other")?.put("key", "other", MINUTE).await?;
@@ -216,8 +216,8 @@ async fn named_stores_are_created_once_and_kept_apart() -> laravel::Result<()> {
             );
             assert_eq!(manager.store("other")?.name(), "other");
 
-            let missing = manager.store("redis").unwrap_err();
-            assert!(missing.to_string().contains("Cache store `redis` is not defined"));
+            let missing = manager.store("dynamodb").unwrap_err();
+            assert!(missing.to_string().contains("Cache store `dynamodb` is not defined"));
 
             Ok(())
         })
