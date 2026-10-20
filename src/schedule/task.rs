@@ -484,7 +484,7 @@ impl Task {
         }
 
         let succeeded = result.succeeded();
-        let completion = Event(Arc::new(result.clone()));
+        let completion = Event::capture(result.clone(), &Context::expect("scheduled task completion"));
         for (success, hook) in &self.after {
             if success.is_none_or(|success| success == succeeded)
                 && let Err(error) = super::commands::catch(hook(completion.clone())).await

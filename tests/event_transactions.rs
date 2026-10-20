@@ -289,6 +289,7 @@ async fn background_dispatch_is_scheduled_at_commit_and_discarded_on_rollback() 
 #[tokio::test]
 async fn fakes_record_marked_events_when_the_transaction_commits() -> laravel::Result<()> {
     let app = application();
+    let at: laravel::time::Timestamp = "2026-10-20T12:00:00Z".parse().unwrap();
     app.scope(async {
         create_orders().await?;
         let events = Arc::new(event::fake().only::<OrderPlaced>());
@@ -303,13 +304,16 @@ async fn fakes_record_marked_events_when_the_transaction_commits() -> laravel::R
         assert!(rejected.is_err());
         events.assert_nothing_dispatched();
 
+        app.travel_to(at);
         connection
             .transaction({
                 let events = Arc::clone(&events);
+                let app = app.clone();
                 async move |tx| {
                     insert_and_dispatch(tx, 11).await?;
                     event::dispatch_background(OrderPlaced { id: 12 })?;
                     events.assert_nothing_dispatched();
+                    app.travel_to("2026-10-20T13:00:00Z".parse::<laravel::time::Timestamp>().unwrap());
                     Ok(())
                 }
             })
@@ -320,10 +324,83 @@ async fn fakes_record_marked_events_when_the_transaction_commits() -> laravel::R
             .map(|event| event.id)
             .collect();
         assert_eq!(ids, [11, 12]);
+        for event in events.dispatched::<OrderPlaced>() {
+            assert_eq!(event.metadata().occurred_at, at);
+            assert_eq!(event.metadata().request_id, None);
+        }
         Ok::<_, laravel::Error>(())
     })
     .await?;
     assert!(app.resolve::<Records>().await.all().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn metadata_precedes_commit_for_whole_events_and_deferred_listeners() -> laravel::Result<()> {
+    let at: laravel::time::Timestamp = "2026-10-20T12:00:00Z".parse().unwrap();
+    let committed_at: laravel::time::Timestamp = "2026-10-20T13:00:00Z".parse().unwrap();
+    let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| {
+            config.database.default = "primary".into();
+            config
+                .database
+                .connections
+                .insert("primary".into(), ConnectionConfig::new("sqlite::memory:"));
+        })
+        .with_events(move |events, _| {
+            let whole = sent.clone();
+            events.listen(move |event: Event<OrderPlaced>| {
+                let whole = whole.clone();
+                async move { whole.send(("whole", event.id, event.metadata().clone())).unwrap() }
+            });
+            let immediate = sent.clone();
+            events.listen(move |event: Event<OrderAudited>| {
+                let immediate = immediate.clone();
+                async move {
+                    immediate
+                        .send(("immediate", event.id, event.metadata().clone()))
+                        .unwrap()
+                }
+            });
+            events.listen_after_commit(move |event: Event<OrderAudited>| {
+                let sent = sent.clone();
+                async move { sent.send(("deferred", event.id, event.metadata().clone())).unwrap() }
+            });
+        })
+        .create();
+    for background in [false, true] {
+        app.travel_to(at);
+        app.scope(async {
+            db::connection_for::<Sqlite>()?
+                .transaction(async |_| {
+                    if background {
+                        event::dispatch_background(OrderPlaced { id: 41 })?;
+                        event::dispatch_background(OrderAudited { id: 42 })?;
+                    } else {
+                        event::dispatch(OrderPlaced { id: 41 }).await?;
+                        event::dispatch(OrderAudited { id: 42 }).await?;
+                    }
+                    app.travel_to(committed_at);
+                    Ok(())
+                })
+                .await
+        })
+        .await?;
+        let mut delivered = Vec::new();
+        for _ in 0..3 {
+            let (stage, id, metadata) = tokio::time::timeout(Duration::from_secs(5), received.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(metadata.occurred_at, at, "{stage}, background={background}");
+            assert_eq!(metadata.request_id, None);
+            delivered.push((stage, id));
+        }
+        delivered.sort_unstable();
+        assert_eq!(delivered, [("deferred", 42), ("immediate", 42), ("whole", 41)]);
+    }
     Ok(())
 }
 

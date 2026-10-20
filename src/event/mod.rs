@@ -40,6 +40,8 @@ use futures_util::future::BoxFuture;
 use crate::Result;
 use crate::container::{self, Inject, Services};
 use crate::context::Context;
+use crate::http::RequestId;
+use crate::time::Timestamp;
 
 /// Mark an async function as an event listener.
 ///
@@ -115,24 +117,81 @@ pub use laravel_omega_macros::Event;
 /// struct OrderPlaced { id: u64 }
 /// async fn record(event: Event<OrderPlaced>) { let _id = event.id; }
 /// ```
-pub struct Event<T>(pub(crate) Arc<T>);
+pub struct Event<T> {
+    envelope: Arc<Envelope<T>>,
+}
+
+impl<T> Event<T> {
+    /// The timestamp and request identity captured before listener execution or deferral.
+    ///
+    /// ```
+    /// use laravel::event::Event;
+    /// struct OrderPlaced { id: u64 }
+    /// async fn record(event: Event<OrderPlaced>) {
+    ///     tracing::info!(
+    ///         occurred_at = %event.metadata().occurred_at,
+    ///         request_id = ?event.metadata().request_id,
+    ///         order_id = event.id,
+    ///         "Order placed",
+    ///     );
+    /// }
+    /// ```
+    #[must_use]
+    pub fn metadata(&self) -> &Metadata {
+        &self.envelope.metadata
+    }
+
+    pub(crate) fn capture(event: T, context: &Context) -> Self {
+        Self {
+            envelope: Arc::new(Envelope {
+                event,
+                metadata: Metadata {
+                    occurred_at: Timestamp::try_from(context.clock().now()).unwrap_or(Timestamp::UNIX_EPOCH),
+                    request_id: context.request_id().cloned(),
+                },
+            }),
+        }
+    }
+}
+
+/// Dispatch-time information shared by all listeners and fake snapshots of an event.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Metadata {
+    /// When dispatch began, on the application's UTC clock, including test time travel.
+    ///
+    /// Captured on first poll for awaited dispatch and at the call for background dispatch,
+    /// before transaction deferral. This is not the listener's start time or a commit timestamp.
+    pub occurred_at: Timestamp,
+    /// The originating HTTP request's ID, also used in its `X-Request-Id` response header.
+    ///
+    /// Absent in commands and application scopes without a request. Request background tasks
+    /// retain the originating ID. This is not a distributed trace ID.
+    pub request_id: Option<RequestId>,
+}
+
+struct Envelope<T> {
+    event: T,
+    metadata: Metadata,
+}
 
 impl<T> Deref for Event<T> {
     type Target = T;
     fn deref(&self) -> &T {
-        &self.0
+        &self.envelope.event
     }
 }
 
 impl<T> Clone for Event<T> {
     fn clone(&self) -> Self {
-        Self(Arc::clone(&self.0))
+        Self {
+            envelope: Arc::clone(&self.envelope),
+        }
     }
 }
 
 impl<T: fmt::Debug> fmt::Debug for Event<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
+        self.envelope.event.fmt(f)
     }
 }
 
@@ -207,9 +266,9 @@ impl Dispatcher {
             let listener = Arc::clone(&listener);
             Box::pin(async move {
                 let event = event
-                    .downcast::<E>()
+                    .downcast::<Envelope<E>>()
                     .unwrap_or_else(|_| unreachable!("listener payload type matches its registry key"));
-                listener.call(Event(event)).await
+                listener.call(Event { envelope: event }).await
             })
         });
         self.listeners
@@ -269,10 +328,10 @@ impl Dispatcher {
             .is_some_and(|listeners| listeners.iter().any(|listener| listener.after_commit))
     }
 
-    async fn run<E: Send + Sync + 'static>(&self, event: E) -> Result<()> {
+    async fn run<E: Send + Sync + 'static>(&self, event: Event<E>) -> Result<()> {
         match self.fakes.intercept(event) {
             Ok(()) => Ok(()),
-            Err(event) => self.run_listeners::<E>(Arc::new(event), |_| true).await,
+            Err(event) => self.run_listeners::<E>(event.envelope, |_| true).await,
         }
     }
 
@@ -335,15 +394,19 @@ pub fn dispatch<E: Send + Sync + 'static>(event: E) -> impl Future<Output = Resu
     let caller = std::panic::Location::caller();
     async move {
         let context = Context::expect_for("laravel::event::dispatch()", caller);
-        let dispatcher = Dispatcher::of(context.services());
-
-        #[cfg(feature = "database")]
-        if waits_for_commit::<E>() {
-            return crate::db::after_commit(move || async move { dispatcher.run(event).await }).await;
-        }
-
-        dispatcher.run(event).await
+        dispatch_captured(Event::capture(event, &context), &context).await
     }
+}
+
+pub(crate) async fn dispatch_captured<E: Send + Sync + 'static>(event: Event<E>, context: &Context) -> Result<()> {
+    let dispatcher = Dispatcher::of(context.services());
+
+    #[cfg(feature = "database")]
+    if waits_for_commit::<E>() {
+        return crate::db::after_commit(move || async move { dispatcher.run(event).await }).await;
+    }
+
+    dispatcher.run(event).await
 }
 
 /// Whether dispatching `E` here would reach a listener or an active fake.
@@ -363,12 +426,13 @@ pub(crate) fn observed<E: 'static>() -> bool {
 ///
 /// Panics outside the application, as [`dispatch`] does.
 pub(crate) async fn dispatch_observed<E: Send + Sync + 'static>(event: impl FnOnce() -> E) -> Result<()> {
-    let dispatcher = Dispatcher::of(Context::expect("laravel::event::dispatch()").services());
+    let context = Context::expect("laravel::event::dispatch()");
+    let dispatcher = Dispatcher::of(context.services());
     if !dispatcher.observes::<E>() {
         return Ok(());
     }
 
-    dispatcher.run(event()).await
+    dispatcher.run(Event::capture(event(), &context)).await
 }
 
 /// Observe synchronous infrastructure without requiring an application context or blocking its caller.
@@ -414,6 +478,7 @@ pub fn dispatch_background<E: Send + Sync + 'static>(event: E) -> Result<()> {
     const HELPER: &str = "laravel::event::dispatch_background()";
     let context = Context::expect(HELPER);
     let dispatcher = Dispatcher::of(context.services());
+    let event = Event::capture(event, &context);
 
     #[cfg(feature = "database")]
     if waits_for_commit::<E>()
@@ -427,11 +492,11 @@ pub fn dispatch_background<E: Send + Sync + 'static>(event: E) -> Result<()> {
 }
 
 /// Admit and spawn a background dispatch, or record it with the active fake.
-fn spawn<E: Send + Sync + 'static>(context: Context, dispatcher: Inject<Dispatcher>, event: E) -> Result<()> {
+fn spawn<E: Send + Sync + 'static>(context: Context, dispatcher: Inject<Dispatcher>, event: Event<E>) -> Result<()> {
     let (runtime, work) = admit(&context)?;
     let event: Payload = match dispatcher.fakes.intercept(event) {
         Ok(()) => return Ok(()),
-        Err(event) => Arc::new(event),
+        Err(event) => event.envelope,
     };
 
     #[cfg(feature = "database")]

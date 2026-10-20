@@ -415,7 +415,7 @@ async fn installed_logger_dispatches_message_observations() {
             events.listen(move |event: Event<MessageLogged>| {
                 let sent = sent.clone();
                 async move {
-                    sent.send((*event).clone()).unwrap();
+                    sent.send(((*event).clone(), event.metadata().clone())).unwrap();
                 }
             });
         })
@@ -424,14 +424,19 @@ async fn installed_logger_dispatches_message_observations() {
 
     tracing::warn!("outside application");
     app.scope(async {
+        let at: laravel::time::Timestamp = "2026-10-20T12:00:00Z".parse().unwrap();
+        app.travel_to(at);
         laravel::context::add("tenant", "omega");
         laravel::context::add_hidden("token", "secret");
         tracing::warn!(target: "orders", order = 17_u64, paid = false, "Order {} declined", 17);
+        app.travel_to("2026-10-20T13:00:00Z".parse::<laravel::time::Timestamp>().unwrap());
         laravel::context::add("tenant", "changed");
-        let event = tokio::time::timeout(std::time::Duration::from_secs(2), received.recv())
+        let (event, metadata) = tokio::time::timeout(std::time::Duration::from_secs(2), received.recv())
             .await
             .unwrap()
             .unwrap();
+        assert_eq!(metadata.occurred_at, at);
+        assert_eq!(metadata.request_id, None);
         assert_eq!(event.level, tracing::Level::WARN);
         assert_eq!(event.target, "orders");
         assert_eq!(event.message, "Order 17 declined");

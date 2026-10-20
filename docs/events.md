@@ -6,6 +6,7 @@
 - [Registering listeners](#registering-listeners)
 - [Discovering tagged listeners](#discovering-tagged-listeners)
 - [Dispatching events](#dispatching-events)
+    - [Event metadata](#event-metadata)
     - [Failures and cancellation](#failures-and-cancellation)
     - [Background dispatch](#background-dispatch)
 - [Database transactions](#database-transactions)
@@ -39,7 +40,7 @@ Framework events use the same listeners and fakes as application events:
 | `view::events` | `ViewCreating`, `ViewComposing` | [Views](views.md#events) |
 | `foundation::events` | `MessageLogged` | [Logging](logging.md#events) |
 
-Database and Redis events require their Cargo features. Delivery and listener-failure policies depend on the component. In particular, synchronous view, Redis, connection-establishment, and log observations use background delivery rather than blocking the caller. Their guides describe admission, ordering, and shutdown behavior.
+Database and Redis events require their Cargo features. Delivery and listener-failure policies depend on the component. In particular, synchronous view, Redis, connection-establishment, and log observations use background delivery rather than blocking the caller. Their guides describe admission, ordering, and shutdown behavior. All events expose dispatch-time [metadata](#event-metadata) through the listener's `Event<T>` handle.
 
 <a name="defining-events-and-listeners"></a>
 ## Defining events and listeners
@@ -161,6 +162,37 @@ app.scope(order_placed.dispatch()).await?;
 The `dispatch` and `dispatch_background` methods come from `#[derive(Event)]`. Types without the derive dispatch through the functions of the same name, such as `laravel::event::dispatch(order_placed)`, which is useful for types from other crates.
 
 Boot hooks and service factories may dispatch events too. A listener that a factory waits for can't inject the service that factory is building, because that service doesn't exist yet. Resolving it fails as a [cycle](container.md#when-something-goes-wrong).
+
+<a name="event-metadata"></a>
+### Event metadata
+
+Every `Event<T>` handle carries metadata captured once when dispatch begins. The payload struct stays unchanged. Listeners read the metadata with `event.metadata()`:
+
+| Field | Value |
+| --- | --- |
+| `occurred_at` | A UTC `time::Timestamp` from the application's clock, including test time travel |
+| `request_id` | The originating HTTP request's `RequestId`, or `None` outside a request context |
+
+Use these fields when recording events for a request timeline:
+
+```rust
+use laravel::event::Event;
+
+async fn log_order(event: Event<OrderPlaced>) {
+	tracing::info!(
+		occurred_at = %event.metadata().occurred_at,
+		request_id = ?event.metadata().request_id,
+		order_id = event.order_id,
+		"Order placed",
+	);
+}
+```
+
+Awaited dispatch captures metadata when its future is first polled. Background dispatch captures it before scheduling listeners. Events and listeners that wait for a transaction to commit retain the original metadata, not the commit time. `MessageLogged` captures its metadata when the logger observes the message, before scheduling its listeners. Cloned handles, other listeners, and [fake snapshots](#testing-events) share the same metadata.
+
+The request ID matches the request's `X-Request-Id` response header. Background work that retains the request context also retains that ID. Commands, application scopes, and service factories without a request context have no request ID. Background listeners still inherit tracing spans. A request ID is not a distributed trace ID.
+
+The timestamp records dispatch time, not when you constructed the payload or started the operation it describes. Log this captured timestamp rather than the listener's current time. Timestamps can match, and wall clocks can move backwards. They do not guarantee an exact order between concurrent events or across servers. Background delivery remains best effort, not a durable audit trail.
 
 <a name="failures-and-cancellation"></a>
 ### Failures and cancellation

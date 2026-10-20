@@ -71,11 +71,13 @@ impl<S: Subscriber> Layer<S> for LogEvents {
             context: context.values().logged.clone(),
         };
 
+        let notification = crate::event::Event::capture(notification, &context);
         // Keep suppression active through listener resolution, execution, and failure reporting...
         context.without_log_events().sync_scope(|| {
+            let context = Context::expect("log event dispatch");
             let _ = crate::task::background(async move {
                 let _permit = permit;
-                crate::event::dispatch(notification).await
+                crate::event::dispatch_captured(notification, &context).await
             });
         });
     }

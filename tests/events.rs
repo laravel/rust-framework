@@ -74,6 +74,60 @@ async fn handlers_dispatch_to_functions_with_injected_services() {
 }
 
 #[tokio::test]
+async fn metadata_records_dispatch_time_and_originating_request_in_fake_snapshots() {
+    let at: laravel::time::Timestamp = "2026-10-20T12:34:56.123456789Z".parse().unwrap();
+    let later: laravel::time::Timestamp = "2026-10-20T13:00:00Z".parse().unwrap();
+    let app = configure()
+        .with_routing(|routing, _| {
+            routing.routes(|routes| {
+                routes.get("/metadata", || async {
+                    event::dispatch(OrderPlaced { id: 1 }).await?;
+                    event::dispatch_background(OrderPlaced { id: 2 })?;
+                    Ok::<_, laravel::Error>("recorded")
+                });
+            });
+        })
+        .create();
+    let events = app.scope(async { event::fake().only::<OrderPlaced>() }).await;
+    app.travel_to(at);
+    app.get("/metadata")
+        .header("x-request-id", "timeline-origin")
+        .await
+        .assert_ok()
+        .assert_header("x-request-id", "timeline-origin");
+    let recorded = events.dispatched::<OrderPlaced>();
+    assert_eq!(recorded.len(), 2);
+    assert_eq!([recorded[0].id, recorded[1].id], [1, 2]);
+    for event in &recorded {
+        assert_eq!(event.metadata().occurred_at, at);
+        assert_eq!(
+            event.metadata().request_id.as_ref().unwrap().as_str(),
+            "timeline-origin"
+        );
+        assert_eq!(event.clone().metadata(), event.metadata());
+    }
+
+    app.travel_to(later);
+    let response = app.get("/metadata").await;
+    response.assert_ok();
+    let request_id = response.header("x-request-id").unwrap();
+    assert_ne!(request_id, "timeline-origin");
+    for event in &events.dispatched::<OrderPlaced>()[2..] {
+        assert_eq!(event.metadata().occurred_at, later);
+        assert_eq!(event.metadata().request_id.as_ref().unwrap().as_str(), request_id);
+    }
+    assert_eq!(recorded[0].metadata().occurred_at, at);
+
+    let dispatch = event::dispatch(OrderPlaced { id: 3 });
+    app.travel_to(at);
+    app.scope(dispatch).await.unwrap();
+    let recorded = events.dispatched::<OrderPlaced>();
+    assert_eq!(recorded.len(), 5);
+    assert_eq!(recorded[4].metadata().occurred_at, at);
+    assert_eq!(recorded[4].metadata().request_id, None);
+}
+
+#[tokio::test]
 async fn derived_generic_events_dispatch_themselves() {
     #[derive(Event)]
     struct Imported<T>(T);
@@ -494,6 +548,14 @@ async fn background_dispatch_returns_before_listeners_and_keeps_request_context(
         assert_eq!(laravel::context::get::<u64>("order"), Some(event.id));
         gate.entered.notify_one();
         gate.release.notified().await;
+        assert_eq!(
+            event.metadata().occurred_at,
+            "2026-10-20T12:00:00Z".parse::<laravel::time::Timestamp>().unwrap()
+        );
+        assert_eq!(
+            event.metadata().request_id.as_ref().unwrap().as_str(),
+            "background-origin"
+        );
         records.push(event.id.to_string());
         gate.finished.notify_one();
     }
@@ -519,16 +581,23 @@ async fn background_dispatch_returns_before_listeners_and_keeps_request_context(
             });
         })
         .create();
-    tokio::time::timeout(Duration::from_secs(5), app.get("/background").send())
-        .await
-        .unwrap()
-        .assert_ok()
-        .assert_see("scheduled");
+    app.travel_to("2026-10-20T12:00:00Z".parse::<laravel::time::Timestamp>().unwrap());
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        app.get("/background")
+            .header("x-request-id", "background-origin")
+            .send(),
+    )
+    .await
+    .unwrap()
+    .assert_ok()
+    .assert_see("scheduled");
     let gate = app.resolve::<Gate>().await;
     tokio::time::timeout(Duration::from_secs(5), gate.entered.notified())
         .await
         .unwrap();
     assert!(app.resolve::<Records>().await.all().is_empty());
+    app.travel_to("2026-10-20T13:00:00Z".parse::<laravel::time::Timestamp>().unwrap());
     gate.release.notify_one();
     tokio::time::timeout(Duration::from_secs(5), gate.finished.notified())
         .await

@@ -39,6 +39,7 @@ use crate::crypt::{AppEncrypter, Encrypter};
 use crate::error::Result;
 use crate::exceptions::{ExceptionHandler, RecordReports};
 use crate::foundation::{Background, Boot, Shutdown};
+use crate::http::RequestId;
 use crate::routing::RouteTable;
 use crate::session::Session;
 use crate::view::{ViewData, Views};
@@ -122,6 +123,7 @@ pub(crate) struct Shared {
 
 /// What only a request's context has.
 pub(crate) struct RequestState {
+    id: RequestId,
     /// The scheme and host of the request, such as `https://example.com`.
     root: String,
     referer: Option<String>,
@@ -138,8 +140,9 @@ pub(crate) struct RequestState {
 }
 
 impl RequestState {
-    pub(crate) fn new(root: String, referer: Option<String>) -> Self {
+    pub(crate) fn new(id: RequestId, root: String, referer: Option<String>) -> Self {
         Self {
+            id,
             root,
             referer,
             session: Mutex::default(),
@@ -334,6 +337,10 @@ impl Context {
     #[must_use]
     pub fn is_request(&self) -> bool {
         self.state.request.is_some()
+    }
+
+    pub(crate) fn request_id(&self) -> Option<&RequestId> {
+        self.state.request.as_ref().map(|request| &request.id)
     }
 
     pub(crate) fn routes(&self) -> &RouteTable {

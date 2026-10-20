@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use super::{Dispatcher, Event, Payload};
+use super::{Dispatcher, Envelope, Event, Payload};
 use crate::context::Context;
 
 /// Record this application's events without running their listeners.
@@ -122,7 +122,7 @@ impl EventFake {
             .events
             .iter()
             .filter_map(|(_, event)| Arc::clone(event).downcast().ok())
-            .map(Event)
+            .map(|envelope| Event { envelope })
             .collect()
     }
 
@@ -233,7 +233,7 @@ impl EventFake {
             .state()
             .events
             .iter()
-            .filter(|(_, event)| event.is::<E>())
+            .filter(|(_, event)| event.is::<Envelope<E>>())
             .count()
     }
 
@@ -270,7 +270,7 @@ impl Fakes {
     }
 
     /// Record the event with the active fake, or hand it back when no fake records its type.
-    pub(super) fn intercept<E: Send + Sync + 'static>(&self, event: E) -> Result<(), E> {
+    pub(super) fn intercept<E: Send + Sync + 'static>(&self, event: Event<E>) -> Result<(), Event<E>> {
         let Some(recording) = self.active() else {
             return Err(event);
         };
@@ -279,7 +279,7 @@ impl Fakes {
             return Err(event);
         }
 
-        state.events.push((type_name::<E>(), Arc::new(event)));
+        state.events.push((type_name::<E>(), event.envelope));
         Ok(())
     }
 

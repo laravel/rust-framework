@@ -277,6 +277,8 @@ Views dispatch [events](events.md) from `laravel::view::events`:
 
 Both events carry a `view: View` snapshot with the name and view-local data. Shared data is not included. Includes and layouts loaded by the template engine do not dispatch separate events.
 
+For a request timeline, use the timestamp and optional request ID in `event.metadata()`. This [metadata](events.md#event-metadata) is captured at view creation or the start of rendering, before background listeners run.
+
 Register listeners through `with_events`:
 
 ```rust
