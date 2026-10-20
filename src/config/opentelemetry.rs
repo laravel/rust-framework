@@ -4,7 +4,7 @@ use super::{Env, Section};
 
 /// Exporting traces to OpenTelemetry, read from the environment by [`OpenTelemetry::from_env`].
 ///
-/// Traces are exported over OTLP, as HTTP with protobuf, once an endpoint is set:
+/// Laravel Omega exports traces over OTLP, as HTTP with protobuf, once an endpoint is set:
 ///
 /// ```ini
 /// OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
@@ -16,12 +16,12 @@ use super::{Env, Section};
 /// [`Application::run`](crate::Application::run) loads `.env` into.
 #[derive(Debug, Clone, PartialEq, Eq, Section)]
 pub struct OpenTelemetry {
-    /// Whether traces are exported: once `OTEL_EXPORTER_OTLP_ENDPOINT` or
-    /// `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` is set, unless
+    /// Whether to export traces. It's `true` once `OTEL_EXPORTER_OTLP_ENDPOINT`
+    /// or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` is set, unless
     /// `OTEL_SDK_DISABLED` is `true` or `OTEL_TRACES_EXPORTER` is `none`.
     #[env(with = exports_traces)]
     pub enabled: bool,
-    /// The name traces are exported under, or the application's
+    /// The service name to export traces under. The application's
     /// [name](super::App::name) when it's `None`.
     #[env("OTEL_SERVICE_NAME")]
     pub service_name: Option<String>,

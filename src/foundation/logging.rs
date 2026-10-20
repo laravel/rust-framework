@@ -57,9 +57,9 @@ impl LogLayers {
     }
 
     /// Export spans to this OpenTelemetry tracer provider, instead of the
-    /// OTLP exporter the `OTEL_*` variables configure, such as to export
-    /// them another way. The provider is shut down as the logger's
-    /// [guard](LogGuard) is dropped, which exports the spans it holds.
+    /// OTLP exporter that the `OTEL_*` variables configure. Dropping the
+    /// logger's [guard](LogGuard) shuts the provider down, which exports
+    /// the spans it holds.
     ///
     /// ```no_run
     /// use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider};
@@ -106,7 +106,7 @@ impl PendingLayers {
 
 /// Keeps the logger writing: lines are written on background threads, and
 /// dropping the guard flushes them. With the `opentelemetry` feature,
-/// dropping it exports the spans that haven't been sent yet too. Hold it
+/// dropping the guard also exports the spans that are still waiting. Hold it
 /// for as long as the application runs.
 #[derive(Debug)]
 #[must_use = "logs stop being written when the guard is dropped"]
@@ -155,9 +155,10 @@ impl Application {
     /// [`with_logging`](super::ApplicationBuilder::with_logging).
     /// [`Application::run`] does this for every command.
     ///
-    /// With the `opentelemetry` feature, spans are exported too, when the
+    /// With the `opentelemetry` feature, it exports spans too, when the
     /// [`opentelemetry`](crate::config::Config::opentelemetry) section
-    /// enables it or a [tracer provider](LogLayers::tracer_provider) was given.
+    /// enables exporting or the application gave a
+    /// [tracer provider](LogLayers::tracer_provider).
     ///
     /// # Errors
     ///

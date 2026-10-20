@@ -497,7 +497,7 @@ Anywhere the cache takes a lifetime, including locks, you can pass a Jiff span l
 <a name="logging"></a>
 ## Logging
 
-The cache writes a `debug` [log line](logging.md#framework-log-lines) with the `laravel::cache` target for each key it reads, writes, or removes, and when a store is flushed. Each operation is a [span](tracing.md#whats-traced) as well, so traces show how long it took. To see the lines, raise the cache's level:
+The cache writes a `debug` [log line](logging.md#framework-log-lines) with the `laravel::cache` target for each key it reads, writes, or removes, and when a store is flushed. Each operation also runs in a [span](tracing.md#whats-traced), so traces show its duration. To see the lines, raise the cache's level:
 
 ```ini
 LOG_LEVEL=info,laravel::cache=debug

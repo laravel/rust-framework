@@ -582,7 +582,7 @@ laravel::task::background(async move {
 <a name="logging"></a>
 ## Logging
 
-Each request runs in an `http_client` tracing span with its method, URL, and status. With [tracing](tracing.md#traces-across-services), the request sends the W3C `traceparent` and `tracestate` headers too, so the service it calls can continue your trace. Every attempt also logs a `debug` line on the `laravel::http::client` target, with its status and `duration_ms`, or the reason it failed.
+Each request runs in an `http_client` tracing span with its method, URL, and status. When you [export traces](tracing.md#traces-across-services), each request also sends the W3C `traceparent` and `tracestate` headers, so the service it calls can continue your trace. Every attempt also logs a `debug` line on the `laravel::http::client` target, with its status and `duration_ms`, or the reason it failed.
 
 To see these lines, enable the target, for example with `RUST_LOG=laravel::http::client=debug`.
 

@@ -260,12 +260,12 @@ LOG_LEVEL=info,laravel::cache=debug,sqlx::query=debug
 | `laravel::view` | `debug` | Each [view](views.md) rendered, with its `view` name and `duration_ms` |
 | `sqlx::query` | `debug` | Each [database](database.md) statement, from SQLx. Statements slower than a second log at `warn` |
 
-Every line written while handling a request carries the request span, and every line written by a command carries the command span, so their queries, cache lookups, and outgoing requests are grouped with them. Queries, cache operations, and Redis commands also run in `debug` spans of their own, for [tracing](tracing.md). Your channels leave those spans out, so these lines keep the request's or command's span. Use these targets for debugging tools and metrics: a [layer](#sending-logs-elsewhere) filtered to the targets you care about receives each line with its fields. Field names are stable. Message wording may change.
+Every line written while handling a request carries the request span, and every line written by a command carries the command span, so their queries, cache lookups, and outgoing requests are grouped with them. Queries, cache operations, and Redis commands also run in `debug` spans of their own, for [tracing](tracing.md). Your channels leave those spans out, so a query's line shows only the request or command span. Use these targets for debugging tools and metrics: a [layer](#sending-logs-elsewhere) filtered to the targets you care about receives each line with its fields. Field names are stable. Message wording may change.
 
 <a name="sending-logs-elsewhere"></a>
 ## Sending logs elsewhere
 
-Since Laravel Omega logs with `tracing`, anything that receives `tracing` events can receive your logs, such as error trackers or a layer of your own. To export traces to OpenTelemetry, enable the `opentelemetry` feature, as [Tracing](tracing.md) shows. Add these `tracing` *layers* alongside your channels with `with_logging` in your application's `src/app.rs`:
+Since Laravel Omega logs with `tracing`, anything that receives `tracing` events can receive your logs, such as error trackers or a layer of your own. To export traces to OpenTelemetry, see [Tracing](tracing.md). Add these `tracing` *layers* alongside your channels with `with_logging` in your application's `src/app.rs`:
 
 ```rust
 Application::configure()
@@ -311,7 +311,7 @@ impl ServiceProvider for TelemetryServiceProvider {
 <a name="installing-the-logger-yourself"></a>
 ## Installing the logger yourself
 
-Your application's binary installs the logger for every [console command](console.md), including `serve`. If the logger can't write to a channel, such as a `daily` channel whose directory isn't writable, the command doesn't run. If you serve your application from your own code, install the logger yourself and keep the guard it returns. Dropping the guard flushes any lines still waiting to be written, and exports any [spans](tracing.md) still waiting to be sent.
+Your application's binary installs the logger for every [console command](console.md), including `serve`. If the logger can't write to a channel, such as a `daily` channel whose directory isn't writable, the command doesn't run. If you serve your application from your own code, install the logger yourself and keep the guard it returns. Dropping the guard writes any lines that are still waiting, and exports any waiting [spans](tracing.md).
 
 ```rust
 let app = app::create();
