@@ -241,7 +241,7 @@ redis::connection()?.publish("news", "We're open").await?;
 Subscribing takes a connection of its own, so `subscribe` opens one and returns its messages as a stream. A subscriber runs until you stop it, so subscribe from a [console command](console.md):
 
 ```rust
-use futures_util::StreamExt;
+use laravel::stream::StreamExt;
 use laravel::redis;
 
 let mut messages = redis::connection()?.subscribe("orders").await?;

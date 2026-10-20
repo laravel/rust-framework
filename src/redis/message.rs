@@ -13,7 +13,7 @@ use serde::de::DeserializeOwned;
 /// ```no_run
 /// # #[derive(serde::Deserialize)] struct OrderShipped { id: u64 }
 /// # async fn example() -> laravel::Result<()> {
-/// use futures_util::StreamExt;
+/// use laravel::stream::StreamExt;
 /// use laravel::redis;
 ///
 /// let mut messages = redis::connection()?.subscribe("orders").await?;

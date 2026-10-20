@@ -3,12 +3,12 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use futures_util::StreamExt;
 use laravel::Application;
 use laravel::config::Env;
 use laravel::config::redis::{ConnectionConfig, Redis};
 use laravel::redis::client::{self, aio::ConnectionLike};
 use laravel::redis::{self, Commands, Message, RedisManager, Subscription};
+use laravel::stream::StreamExt;
 use laravel::testing::MakesHttpRequests;
 
 /// The server for tests marked `#[ignore]`, such as `redis://127.0.0.1:6379`. They use databases 14 and 15.
