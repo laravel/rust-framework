@@ -55,7 +55,7 @@ In PHP, many mistakes wait until a line of code runs: a typo in a config key, a 
 - **Config values are fields, not dot-notation strings.** `config('app.nmae')` returns `null` without complaint, but `config.app.nmae` doesn't compile.
 - **Routes are identified by their handlers, not by names.** `route('users.show', $user)` becomes `laravel::url::route(users::show, user.id)`, so renaming `users::show` breaks the build instead of your links. Templates use the handler's path: `{{ route("users::show", user) }}`.
 - **Services are found by type.** `Inject<Stripe>` gives you a `Stripe`, never whatever was bound to a string key.
-- **Middleware parameters are fields.** `'role:editor'` becomes `EnsureUserHasRole::new(Role::Editor)`, and a typo in the role is a compile error.
+- **Middleware parameters are typed arguments.** `'role:editor'` becomes `ensure_role(Role::Editor)`, and a typo in the role is a compile error.
 
 You'll spend a little more time getting your code to compile, and a lot less time finding out what's wrong with it later.
 
@@ -206,7 +206,7 @@ pub async fn ensure_user_is_admin(request: Request, next: Next) -> laravel::Resu
 }
 ```
 
-The middleware keeps its shape as a function, with `next.run(request)` in place of `$next($request)`. Middleware with parameters are structs that implement `Middleware`, with the parameters as fields. See [Middleware](middleware.md).
+The middleware keeps its shape as a function, with `next.run(request)` in place of `$next($request)`. Parameters come after `next`, as they do after `$next` in Laravel Classic. See [Middleware parameters](middleware.md#middleware-parameters).
 
 <a name="your-applications-services"></a>
 ### Your application's services

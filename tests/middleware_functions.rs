@@ -57,6 +57,34 @@ async fn needs_missing(_missing: Inject<Missing>, request: Request, next: Next) 
     Ok(next.run(request).await)
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Role {
+    Editor,
+    Admin,
+}
+
+/// Requires a role, given by the route, and stamps the response with a label.
+#[middleware]
+async fn ensure_role(
+    admin: Section<Admin>,
+    request: Request,
+    next: Next,
+    role: Role,
+    label: String,
+) -> laravel::Result<Response> {
+    let given = match request.header("x-role") {
+        Some("editor") => Some(Role::Editor),
+        Some(token) if token == admin.token => Some(Role::Admin),
+        _ => None,
+    };
+    laravel::abort_unless(given == Some(role), 403)?;
+
+    let mut response = next.run(request).await;
+    response.headers_mut().insert("x-label", HeaderValue::try_from(label)?);
+
+    Ok(response)
+}
+
 fn configure(routes: impl FnOnce(&mut Router) + 'static) -> ApplicationBuilder {
     Application::configure()
         .replace_env(Env::default())
@@ -161,4 +189,35 @@ async fn function_middleware_is_global_grouped_removed_and_listed_by_name() {
         .assert_successful()
         .assert_output_contains("middleware_functions::ensure_admin")
         .assert_output_contains("middleware_functions::record_visits");
+}
+
+#[tokio::test]
+async fn arguments_after_next_are_parameters_given_by_the_route() {
+    let app = configure(|route| {
+        route
+            .middleware(ensure_role(Role::Admin, "admin".to_owned()))
+            .group(|route| {
+                route
+                    .get("/drafts", || async { "Drafts" })
+                    .without_middleware::<ensure_role>()
+                    .middleware(ensure_role(Role::Editor, "editor".to_owned()));
+                route.get("/settings", || async { "Settings" });
+                route.get("/up", || async { "Up" }).without_middleware::<ensure_role>();
+            });
+    })
+    .create();
+
+    app.get("/drafts").header("x-role", "secret").await.assert_forbidden();
+    app.get("/drafts")
+        .header("x-role", "editor")
+        .await
+        .assert_ok()
+        .assert_header("x-label", "editor");
+    app.get("/settings").header("x-role", "editor").await.assert_forbidden();
+    app.get("/settings")
+        .header("x-role", "secret")
+        .await
+        .assert_ok()
+        .assert_header("x-label", "admin");
+    app.get("/up").await.assert_ok().assert_see("Up");
 }

@@ -137,7 +137,8 @@ pub fn service(input: TokenStream) -> TokenStream {
         .into()
 }
 
-/// Turn an async function into middleware: a unit struct named after the function.
+/// Turn an async function into middleware: a struct named after the function, with the
+/// arguments after `next` as its fields.
 #[proc_macro_attribute]
 pub fn middleware(args: TokenStream, input: TokenStream) -> TokenStream {
     if !args.is_empty() {

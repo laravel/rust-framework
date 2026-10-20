@@ -39,15 +39,15 @@ pub use self::upload::UploadedFile;
 pub use crate::view::Html;
 /// Turn an async function into middleware.
 ///
-/// The function takes the request and the rest of the stack as its last two arguments,
-/// `request: Request, next: Next`, and returns a `Response`, or a `laravel::Result<Response>`
+/// The function takes the request and the rest of the stack as `request: Request, next: Next`,
+/// and returns a `Response`, or a `laravel::Result<Response>`
 /// when it can fail, as [`Middleware::handle`] does. Any arguments before them are extracted from the request as a
 /// handler's are, such as [`Inject<T>`](crate::container::Inject) services,
 /// [`Section<T>`](crate::config::Section) config sections, route
 /// [`Params<T>`](crate::routing::Params) or your own extractors. One that can't be
 /// extracted responds with its rejection, without running the function.
 ///
-/// The attribute turns the function into a unit struct of the same name, so the
+/// The attribute turns the function into a struct of the same name, so the
 /// middleware is attached, removed and listed like any other:
 ///
 /// ```
@@ -72,8 +72,33 @@ pub use crate::view::Html;
 /// }
 /// ```
 ///
-/// Middleware that takes parameters, such as a role to require, is a struct
-/// implementing [`Middleware`] instead, with the parameters as its fields.
+/// Arguments after `next` are parameters, given when the middleware is attached. They
+/// become the struct's fields, so the struct's name is called with them, and each request
+/// gets a clone:
+///
+/// ```
+/// use laravel::http::{Next, Request, Response, middleware};
+/// use laravel::routing::Router;
+///
+/// #[derive(Clone, Copy, PartialEq)]
+/// pub enum Role {
+///     Editor,
+///     Admin,
+/// }
+///
+/// # fn role_of(_: &Request) -> Role { Role::Admin }
+/// #[middleware]
+/// pub async fn ensure_role(request: Request, next: Next, role: Role) -> laravel::Result<Response> {
+///     laravel::abort_unless(role_of(&request) == role, 403)?;
+///
+///     Ok(next.run(request).await)
+/// }
+///
+/// fn routes(route: &mut Router) {
+///     route.get("/drafts", || async { "Drafts" }).middleware(ensure_role(Role::Editor));
+///     route.get("/settings", || async { "Settings" }).middleware(ensure_role(Role::Admin));
+/// }
+/// ```
 ///
 /// ```compile_fail
 /// #[laravel::http::middleware]

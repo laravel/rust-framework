@@ -97,7 +97,7 @@ pub async fn add_server_timing(request: Request, next: Next) -> laravel::Result<
 
 `#[middleware]` turns the function into a type of the same name, so `ensure_token_is_valid` is both what you attach and how you refer to it elsewhere, such as when [excluding it](#excluding-middleware) from a route with `without_middleware::<ensure_token_is_valid>()`. `route:list -v` lists it by its path.
 
-A middleware can also be a struct that implements the `Middleware` trait. The trait's `handle` method works the same way as a `#[middleware]` function. Middleware that take [parameters](#middleware-parameters) use this form:
+A middleware can also be a struct that implements the `Middleware` trait. The trait's `handle` method works the same way as a `#[middleware]` function:
 
 ```rust
 use laravel::http::Middleware;
@@ -212,29 +212,27 @@ Because global middleware run before routing, they can change how a request is r
 <a name="middleware-parameters"></a>
 ## Middleware parameters
 
-A middleware that takes parameters is a struct that implements `Middleware`. Its parameters are fields, so the compiler checks them:
+A middleware can take parameters that you give it when you attach it to a route, such as the role a user needs. Add them after `next`:
 
 ```rust
-pub struct EnsureUserHasRole {
-    role: Role,
+#[middleware]
+pub async fn ensure_role(request: Request, next: Next, role: Role) -> laravel::Result<Response> {
+    laravel::abort_unless(current_user(&request).has_role(role), 403)?;
+
+    Ok(next.run(request).await)
 }
-
-impl EnsureUserHasRole {
-    pub fn new(role: Role) -> Self {
-        Self { role }
-    }
-}
-
-impl Middleware for EnsureUserHasRole {
-    async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
-        laravel::abort_unless(current_user(&request).has_role(self.role), 403)?;
-
-        Ok(next.run(request).await)
-    }
-}
-
-route.put("/posts/{post}", posts::update).middleware(EnsureUserHasRole::new(Role::Editor));
 ```
+
+Then pass the parameters when you attach the middleware:
+
+```rust
+route.put("/posts/{post}", posts::update).middleware(ensure_role(Role::Editor));
+route.delete("/posts/{post}", posts::destroy).middleware(ensure_role(Role::Admin));
+```
+
+Parameters are typed, so a misspelled role is a compile error. A middleware can take several, in order, and it can take [extracted arguments](#middleware-arguments) before `request` as well. Each request gets its own copy of the parameters, so their types need to implement `Clone`.
+
+To [exclude](#excluding-middleware) the middleware, name it without its parameters: `without_middleware::<ensure_role>()`.
 
 <a name="tower-layers"></a>
 ## Tower layers
