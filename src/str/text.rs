@@ -200,7 +200,7 @@ pub(super) fn swap(value: &str, replacements: &[(&str, &str)]) -> String {
 }
 
 /// Whether the value matches a pattern in which `*` matches any characters.
-pub(super) fn matches_pattern(pattern: &str, value: &str) -> bool {
+pub(super) fn is(pattern: &str, value: &str) -> bool {
     let pattern: Vec<char> = pattern.chars().collect();
     let value: Vec<char> = value.chars().collect();
 
@@ -347,6 +347,6 @@ mod tests {
     #[case("blah/baz", "blah/baz/foo", false)]
     #[case("ä*", "ä/", true)]
     fn patterns_match_with_wildcards(#[case] pattern: &str, #[case] value: &str, #[case] expected: bool) {
-        assert_eq!(matches_pattern(pattern, value), expected);
+        assert_eq!(is(pattern, value), expected);
     }
 }

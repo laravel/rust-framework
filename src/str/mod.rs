@@ -164,9 +164,9 @@ pub trait Str: sealed::Sealed {
     fn swap(&self, replacements: &[(&str, &str)]) -> String;
 
     /// Whether it matches a pattern in which `*` stands for any characters,
-    /// including none: `"posts/1/edit".matches_pattern("posts/*")` is `true`. Matching
+    /// including none: `"posts/1/edit".is("posts/*")` is `true`. Matching
     /// is case-sensitive.
-    fn matches_pattern(&self, pattern: &str) -> bool;
+    fn is(&self, pattern: &str) -> bool;
 
     /// Cut to `limit` characters, ending with `...` when it's longer:
     /// `"The quick brown fox".limit(9)` is `The quick...`.
@@ -375,8 +375,8 @@ impl Str for str {
         text::swap(self, replacements)
     }
 
-    fn matches_pattern(&self, pattern: &str) -> bool {
-        text::matches_pattern(pattern, self)
+    fn is(&self, pattern: &str) -> bool {
+        text::is(pattern, self)
     }
 
     fn limit(&self, limit: usize) -> String {
