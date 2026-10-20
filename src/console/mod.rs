@@ -49,7 +49,7 @@ use crate::container::{self, Inject};
 use crate::context::Context;
 use crate::error::Result;
 
-mod markup;
+pub(crate) mod markup;
 mod output;
 mod progress;
 mod prompt;

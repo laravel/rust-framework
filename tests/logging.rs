@@ -328,6 +328,158 @@ async fn commands_run_in_a_span_that_holds_their_lines_and_failures() {
 }
 
 #[test]
+fn local_request_lines_are_concise_without_changing_other_logs() {
+    use laravel::config::logging::LogFormat;
+    use std::process::Command;
+
+    if let Some(root) = std::env::var_os("OMEGA_TEST_LEAN_REQUEST_LOGS") {
+        let environment = std::env::var("OMEGA_TEST_REQUEST_ENV").unwrap();
+        let app = Application::configure()
+            .replace_env(Env::from_iter([("APP_ENV", environment.as_str())]))
+            .with_config(|config, _| {
+                config.app.base_path = root.into();
+                config.logging.channels = vec![
+                    LogChannel::stderr(),
+                    LogChannel::stdout().format(LogFormat::Json),
+                    LogChannel::daily(),
+                ];
+            })
+            .with_routing(|routing, _| {
+                routing.routes(|route| {
+                    route.get("/users/{user}", || async {
+                        laravel::context::add("tenant", "acme");
+                        tracing::warn!(target: "laravel::request", status = 200, duration_ms = 0.5, "application request warning");
+                        "user"
+                    });
+                    route.options("/ready", || async { "ready" });
+                    route.get("/redirect", || async { laravel::http::StatusCode::FOUND });
+                    route.get("/failure", || async { laravel::http::StatusCode::INTERNAL_SERVER_ERROR });
+                });
+            })
+            .create();
+        let guard = app.init_logging().unwrap();
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            app.get("/users/7").await.assert_ok();
+            app.request(laravel::http::Method::OPTIONS, "/ready").await.assert_ok();
+            app.get("/missing").await.assert_not_found();
+            app.get("/redirect").await.assert_status(302);
+            app.get("/failure").await.assert_status(500);
+        });
+        drop(guard);
+        return;
+    }
+
+    for (environment, ansi) in [
+        ("local", false),
+        ("local", true),
+        ("staging", false),
+        ("production", false),
+    ] {
+        let root = TempDir::new("request-logs");
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "logging::local_request_lines_are_concise_without_changing_other_logs",
+                "--nocapture",
+            ])
+            .env("OMEGA_TEST_LEAN_REQUEST_LOGS", root.as_os_str())
+            .env("OMEGA_TEST_REQUEST_ENV", environment)
+            .env("NO_COLOR", if ansi { "" } else { "1" })
+            .env("FORCE_COLOR", if ansi { "1" } else { "0" })
+            .env("COLORTERM", "truecolor")
+            .env("TERM", "xterm-256color")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let raw = String::from_utf8(output.stderr).unwrap();
+        let stderr = console::strip_ansi_codes(&raw);
+        let request = stderr
+            .lines()
+            .find(|line| line.starts_with("GET") || line.contains("GET /users/7 200 "))
+            .unwrap();
+        let missing = stderr.lines().find(|line| line.contains("/missing")).unwrap();
+        if environment == "local" {
+            assert!(request.starts_with("GET      /users/7  200  "), "{request}");
+            assert!(missing.starts_with("GET      /missing  404  "), "{missing}");
+            let options = stderr.lines().find(|line| line.starts_with("OPTIONS")).unwrap();
+            assert!(options.starts_with("OPTIONS  /ready  200  "), "{options}");
+            for line in [request, missing, options] {
+                assert_eq!(line.find('/'), Some(9), "{line}");
+                assert!(!line.contains("laravel::request"), "{line}");
+                assert!(!line.contains("status="), "{line}");
+                assert!(!line.contains("duration_ms="), "{line}");
+                assert!(!line.contains("tenant="), "{line}");
+            }
+            if ansi {
+                assert!(raw.contains("\x1b[36mGET    \x1b[0m"), "{raw:?}");
+                for (status, color) in [(200, 41), (302, 75), (404, 220), (500, 203)] {
+                    assert!(raw.contains(&format!("\x1b[38;5;{color}m{status}\x1b[0m")), "{raw:?}");
+                }
+                let request = raw
+                    .lines()
+                    .find(|line| line.contains("/users/7  ") && line.starts_with('\x1b'))
+                    .unwrap();
+                assert!(request.contains("\x1b[2m"), "{request:?}");
+                assert!(request.ends_with("\x1b[0m"), "{request:?}");
+            }
+        } else {
+            assert!(request.contains("laravel::request:"), "{request}");
+            assert!(request.contains("status=200"), "{request}");
+        }
+        let warning = stderr
+            .lines()
+            .find(|line| line.contains("application request warning"))
+            .unwrap();
+        assert!(warning.contains("WARN"), "{warning}");
+        assert!(warning.contains("id="), "{warning}");
+        assert!(warning.contains("tenant=\"acme\""), "{warning}");
+        if !ansi {
+            assert!(!raw.contains('\x1b'));
+        }
+
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let json: Vec<Value> = stdout
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .collect();
+        let request = json
+            .iter()
+            .find(|line| {
+                line["fields"]["message"]
+                    .as_str()
+                    .is_some_and(|message| message.starts_with("GET /users/7 200 "))
+            })
+            .unwrap();
+        assert_eq!(request["span"]["method"], "GET");
+        assert_eq!(request["span"]["path"], "/users/7");
+        assert_eq!(request["span"]["route"], "/users/{user}");
+        assert!(request["fields"]["duration_ms"].is_number());
+        let warning = json
+            .iter()
+            .find(|line| line["fields"]["message"] == "application request warning")
+            .unwrap();
+        assert_eq!(warning["context"]["tenant"], "acme");
+
+        let file = std::fs::read_dir(root.join("storage/logs"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.extension().is_some_and(|extension| extension == "log"))
+            .unwrap();
+        let file = std::fs::read_to_string(file).unwrap();
+        let request = file.lines().find(|line| line.contains("GET /users/7 200 ")).unwrap();
+        assert!(request.contains("laravel::request:"), "{request}");
+        assert!(request.contains("status=200"), "{request}");
+        assert!(request.contains("duration_ms="), "{request}");
+        let warning = file
+            .lines()
+            .find(|line| line.contains("application request warning"))
+            .unwrap();
+        assert!(warning.contains("tenant=\"acme\""), "{warning}");
+        assert!(!file.contains('\x1b'));
+    }
+}
+
+#[test]
 fn piped_logs_respect_color_overrides() {
     use laravel::config::logging::LogFormat;
     use std::process::Command;

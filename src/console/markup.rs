@@ -26,7 +26,7 @@ pub fn escape_markup(text: impl AsRef<str>) -> String {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Colors {
+pub(crate) enum Colors {
     Plain,
     Ansi,
     Indexed,
@@ -46,7 +46,7 @@ struct Style {
     options: u8,
 }
 
-pub(super) fn render(text: &str, colors: Colors) -> String {
+pub(crate) fn render(text: &str, colors: Colors) -> String {
     let text = clean(text);
     let mut remaining = text.as_str();
     let mut output = String::new();

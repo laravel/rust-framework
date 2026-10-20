@@ -262,6 +262,8 @@ LOG_LEVEL=info,laravel::cache=debug,sqlx::query=debug
 
 Every line written while handling a request carries the request span, and every line written by a command carries the command span, so their queries, cache lookups, and outgoing requests are grouped with them. Queries, cache operations, and Redis commands also run in `debug` spans of their own, for [tracing](tracing.md). Your channels leave those spans out, so a query's line shows only the request or command span. Use these targets for debugging tools and metrics: a [layer](#sending-logs-elsewhere) filtered to the targets you care about receives each line with its fields. Field names are stable. Message wording may change.
 
+With `APP_ENV=local`, text console channels show request completions as `GET /users 200 12ms`. Daily files, JSON, and added layers retain the full request fields. Other log messages and level filters are unchanged.
+
 <a name="sending-logs-elsewhere"></a>
 ## Sending logs elsewhere
 
