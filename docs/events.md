@@ -31,13 +31,13 @@ Framework events use the same listeners and fakes as application events:
 | Module | Events | Guide |
 | --- | --- | --- |
 | `cache::events` | `RetrievingKey`, `RetrievingManyKeys`, `CacheHit`, `CacheMissed`, `WritingKey`, `WritingManyKeys`, `KeyWritten`, `KeyWriteFailed`, `ForgettingKey`, `KeyForgotten`, `KeyForgetFailed`, `CacheFlushing`, `CacheFlushed`, `CacheFlushFailed`, `CacheFailedOver` | [Cache](cache.md#events) |
-| `db::events` | `ConnectionEstablished`, `QueryExecuted`, `TransactionBeginning`, `TransactionCommitting`, `TransactionCommitted`, `TransactionRolledBack` | [Database](database.md#query-diagnostics) |
-| `redis::events` | `CommandExecuted`, `CommandFailed` | [Redis](redis.md#command-events) |
-| `http::client::events` | `RequestSending`, `ResponseReceived`, `ConnectionFailed` | [HTTP client](http-client.md#lifecycle-events) |
-| `console::events` | `ArtisanStarting`, `CommandStarting`, `CommandFinished` | [Console](console.md#console-events) |
-| `schedule::events` | `ScheduledTaskStarting`, `ScheduledTaskFinished`, `ScheduledTaskSkipped`, `ScheduledTaskFailed` | [Scheduling](scheduling.md#lifecycle-events) |
-| `view::events` | `ViewCreating`, `ViewComposing` | [Views](views.md#view-events) |
-| `foundation::events` | `MessageLogged` | [Logging](logging.md#log-events) |
+| `db::events` | `ConnectionEstablished`, `QueryExecuted`, `TransactionBeginning`, `TransactionCommitting`, `TransactionCommitted`, `TransactionRolledBack` | [Database](database.md#events) |
+| `redis::events` | `CommandExecuted`, `CommandFailed` | [Redis](redis.md#events) |
+| `http::client::events` | `RequestSending`, `ResponseReceived`, `ConnectionFailed` | [HTTP client](http-client.md#events) |
+| `console::events` | `ArtisanStarting`, `CommandStarting`, `CommandFinished` | [Console](console.md#events) |
+| `schedule::events` | `ScheduledTaskStarting`, `ScheduledTaskFinished`, `ScheduledTaskSkipped`, `ScheduledTaskFailed` | [Scheduling](scheduling.md#events) |
+| `view::events` | `ViewCreating`, `ViewComposing` | [Views](views.md#events) |
+| `foundation::events` | `MessageLogged` | [Logging](logging.md#events) |
 
 Database and Redis events require their Cargo features. Delivery and listener-failure policies depend on the component. In particular, synchronous view, Redis, connection-establishment, and log observations use background delivery rather than blocking the caller. Their guides describe admission, ordering, and shutdown behavior.
 

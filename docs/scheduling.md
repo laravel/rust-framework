@@ -12,9 +12,9 @@
     - [Clearing stale locks](#clearing-stale-locks)
 - [Sub-minute tasks](#sub-minute-tasks)
 - [Output and hooks](#output-and-hooks)
-- [Lifecycle events](#lifecycle-events)
 - [Testing](#testing)
 - [Current scope](#current-scope)
+- [Events](#events)
 
 <a name="introduction"></a>
 ## Introduction
@@ -335,22 +335,6 @@ schedule.command("reports:generate")
 
 A failing `before` hook stops the task from running and counts as a failure. Completion hooks run in order even after failures, and the scheduler reports one hook's error without stopping the next hook. Skipped tasks don't run hooks.
 
-<a name="lifecycle-events"></a>
-## Lifecycle events
-
-The scheduler dispatches [events](events.md) from `laravel::schedule::events` as tasks run:
-
-| Event | Dispatched when |
-| --- | --- |
-| `ScheduledTaskStarting` | A task starts, with its `task: TaskInfo` |
-| `ScheduledTaskFinished` | A task and its hooks finish, with its `result: TaskResult` |
-| `ScheduledTaskSkipped` | A due task is skipped by a constraint, a lost election, or an overlap lock |
-| `ScheduledTaskFailed` | A task, constraint, cache lock, or hook fails |
-
-A failed task dispatches `ScheduledTaskFinished` and then `ScheduledTaskFailed`. A constraint or election failure dispatches only `ScheduledTaskFailed`. Tasks excluded by their environment or calendar dispatch nothing. The scheduler reports a listener's error, which makes `schedule:run` fail but doesn't stop any task.
-
-While a task runs, its description is available to your logs as the `scheduled_task` [context](context.md) value.
-
 <a name="testing"></a>
 ## Testing
 
@@ -374,3 +358,34 @@ Time travel picks the minute `schedule:run` starts in, but doesn't advance sub-m
 The scheduler doesn't support `run_in_background`, URL pinging, or emailing output yet. It also has no pause command, no interrupt command, and no maintenance mode integration. For long-running work, dispatch a queued job from a scheduled callback once a queue integration is available.
 
 `task::background` and `event::dispatch_background` are best-effort, in-process work rather than durable queues. `schedule:run` [waits for them](console.md#background-work) after its tasks finish, for up to `SERVER_SHUTDOWN_TIMEOUT`, then cuts them off.
+
+<a name="lifecycle-events"></a>
+<a name="events"></a>
+## Events
+
+The scheduler dispatches [events](events.md) from `laravel::schedule::events` as tasks run:
+
+| Event | Dispatched when |
+| --- | --- |
+| `ScheduledTaskStarting` | A task starts, with its `task: TaskInfo` |
+| `ScheduledTaskFinished` | A task and its hooks finish, with its `result: TaskResult` |
+| `ScheduledTaskSkipped` | A due task is skipped by a constraint, a lost election, or an overlap lock |
+| `ScheduledTaskFailed` | A task, constraint, cache lock, or hook fails, with its `result: TaskResult` |
+
+Register listeners through `with_events`:
+
+```rust
+use laravel::Application;
+use laravel::event::Event;
+use laravel::schedule::events::ScheduledTaskFailed;
+
+let app = Application::configure().with_events(|events, _| {
+	events.listen(|event: Event<ScheduledTaskFailed>| async move {
+		tracing::error!(task = %event.result.task.name, error = ?event.result.error, "Scheduled task failed");
+	});
+}).create();
+```
+
+A failed task dispatches `ScheduledTaskFinished` and then `ScheduledTaskFailed`. A constraint or election failure dispatches only `ScheduledTaskFailed`. Tasks excluded by their environment or calendar dispatch nothing.
+
+Listeners are awaited. The scheduler reports a listener's error, which makes `schedule:run` fail but does not stop any task. While a task runs, its description is available to logs as the `scheduled_task` [context](context.md) value.

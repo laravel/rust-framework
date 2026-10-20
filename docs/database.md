@@ -20,7 +20,6 @@
     - [Scalars, streaming, and multiple results](#scalars-streaming-and-multiple-results)
     - [Metadata, errors, and escaping](#metadata-errors-and-escaping)
 - [Query diagnostics](#query-diagnostics)
-    - [Typed database events](#typed-database-events)
 - [Lost-connection recovery](#lost-connection-recovery)
 - [Transactions](#transactions)
     - [Retrying concurrency failures](#retrying-concurrency-failures)
@@ -29,6 +28,7 @@
 - [Laziness and dynamic connections](#laziness-and-dynamic-connections)
     - [Scoped default connections](#scoped-default-connections)
 - [Native SQLx access](#native-sqlx-access)
+- [Events](#events)
 
 <a name="introduction"></a>
 ## Introduction
@@ -691,48 +691,6 @@ Hooks are synchronous and can call back into the framework. Listeners see each s
 
 Bindings show their Rust type but redact their values. `.bind_visible(value)` opts a binding into its `Debug` representation. Literal SQL and database error messages can still contain secrets, so take care when you log them.
 
-<a name="typed-database-events"></a>
-### Typed database events
-
-Register ordinary async listeners with `with_events` for the types in `db::events`:
-
-```rust
-use laravel::{db::events::QueryExecuted, event::Event};
-
-app.with_events(|events, _| {
-    events.listen(|event: Event<QueryExecuted>| async move {
-        tracing::debug!(sql = %event.query.sql, elapsed = ?event.query.elapsed);
-    });
-});
-```
-
-`QueryExecuted` owns a `QueryInfo` with the same binding redaction policy as synchronous diagnostics.
-Synchronous query listeners run first, followed by awaited async dispatch. Failed queries do not emit
-this event. Cursors emit once on the first successful fetch, including an empty result, just like
-diagnostic listeners; a later streaming error does not retract the observation. Native SQLx queries
-bypass these events.
-
-`TransactionBeginning` follows a successful begin or savepoint creation. `TransactionCommitting`
-precedes the commit or savepoint release attempt. `TransactionCommitted` follows a successful commit
-or release, after resources are released and existing completion callbacks finish (even if a callback
-returns an error). `TransactionRolledBack` follows confirmed awaited rollback and rollback callbacks.
-Drop, cancellation, failed begins, and uncertain rollback outcomes do not emit a confirmed completion.
-Each transaction event owns the connection name, driver name, and scope's nesting `level` (one for a
-root). A savepoint commit is not a durable root commit. Begin, committing, transaction-query, and
-cursor listeners still run while a lease is held: do not acquire the same pool from those listeners
-when its capacity could be exhausted. Root completion listeners may query the released connection.
-
-`ConnectionEstablished` means a managed wrapper was configured, not that a native socket connected.
-The first successful typed lookup for a logical connection emits it. Repeated lookups and clones do
-not. Replacing or purging the definition creates a new identity that can emit it again.
-Because lookup is synchronous, delivery uses the ordinary background dispatcher and is observational:
-it need not finish before lookup returns or before later query events. Background work follows the
-application's shutdown deadline. Configuration and connectivity remain lazy.
-
-Events require an application context; standalone managers retain diagnostics without dispatching
-application events. Listener errors and panics are reported rather than replacing database results or changing
-transaction retry semantics. Awaited event delivery may be interrupted by caller cancellation.
-
 <a name="lost-connection-recovery"></a>
 ## Lost-connection recovery
 
@@ -952,3 +910,43 @@ When you need something Laravel Omega doesn't wrap, such as `query_as`, `raw_sql
 Native queries bypass Laravel Omega's modification tracking, diagnostics, retries, and host failover. Call `set_record_modification_state(true)` after a native write if you rely on sticky reads. Inside a transaction, propagate native errors rather than catching them and continuing, and use Laravel Omega's transactions and savepoints rather than SQL `BEGIN` statements when you need after-commit callbacks.
 
 You don't need SQLx's compile-time query macros. If you use them, enable SQLx's `macros` feature and manage your schema and offline metadata yourself. Laravel Omega doesn't integrate migrations yet.
+
+<a name="events"></a>
+## Events
+
+Database connections dispatch [events](events.md) from `laravel::db::events`:
+
+| Event | Dispatched when |
+| --- | --- |
+| `ConnectionEstablished` | The first typed lookup creates a managed connection wrapper |
+| `QueryExecuted` | A managed query succeeds |
+| `TransactionBeginning` | A transaction begins or a savepoint is created |
+| `TransactionCommitting` | A transaction is about to attempt commit or release a savepoint |
+| `TransactionCommitted` | Commit or savepoint release succeeds, after completion callbacks finish |
+| `TransactionRolledBack` | An awaited rollback is confirmed and rollback callbacks finish |
+
+Register listeners through `with_events`:
+
+```rust
+use laravel::Application;
+use laravel::db::events::QueryExecuted;
+use laravel::event::Event;
+
+let app = Application::configure().with_events(|events, _| {
+	events.listen(|event: Event<QueryExecuted>| async move {
+		tracing::debug!(sql = %event.query.sql, elapsed = ?event.query.elapsed);
+	});
+}).create();
+```
+
+`QueryExecuted` carries owned `QueryInfo` with the same binding redaction as [query diagnostics](#query-diagnostics). Synchronous diagnostic listeners run first, followed by awaited event listeners. Failed queries do not emit `QueryExecuted`. Cursors emit it on the first successful fetch, including an empty result. A later streaming error does not undo that event. Native SQLx queries bypass these events.
+
+Transaction events carry the connection name, driver, and nesting `level`, starting at one for a root transaction. A savepoint commit does not mean the outer transaction committed. Completion events run after callbacks, even when a callback returns an error. Drop, cancellation, failed begins, and uncertain rollback outcomes do not emit confirmed completion events.
+
+Root completion listeners run after the connection is released and may query it again. Begin, committing, transaction-query, and cursor listeners still hold a connection. Do not acquire from the same pool in those listeners if all its connections could be in use.
+
+`ConnectionEstablished` describes a logical wrapper, not an open socket. Repeated lookups and clones do not emit it again. Purging or replacing the connection definition creates a new identity that can emit it. Configuration and connectivity remain lazy.
+
+Connection lookup is synchronous, so `ConnectionEstablished` uses [background delivery](events.md#background-dispatch). Its listeners need not finish before lookup returns or before query listeners run. Background delivery requires a Tokio runtime and stops accepting events during shutdown.
+
+All database events require an application context. Standalone managers retain diagnostics without dispatching application events. Listener errors and panics are reported without changing database results or retry decisions. Cancelling the caller can interrupt awaited delivery.

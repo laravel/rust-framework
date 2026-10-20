@@ -801,7 +801,7 @@ Laravel Omega's encrypted payloads match Laravel Classic's `Crypt`, and Laravel 
 <a name="differs-logging"></a>
 ### Logging
 
-`MessageLogged` is a background observation of messages selected by the default log filter. Unlike Laravel Classic's inline log event, it cannot fail the logging caller. Notifications are bounded and do not recursively observe logs from their listeners. [Logging](logging.md#log-events) describes delivery limits.
+`MessageLogged` is a background observation of messages selected by the default log filter. Unlike Laravel Classic's inline log event, it cannot fail the logging caller. Notifications are bounded and do not recursively observe logs from their listeners. [Logging](logging.md#events) describes delivery limits.
 
 <a name="differs-scheduling"></a>
 ### Task scheduling

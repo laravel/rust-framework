@@ -19,7 +19,6 @@
     - [Dedicated clients](#dedicated-clients)
 - [Concurrent requests](#concurrent-requests)
 - [Logging](#logging)
-- [Lifecycle events](#lifecycle-events)
 - [Testing](#testing)
     - [Faking responses](#faking-responses)
     - [Response sequences](#response-sequences)
@@ -28,6 +27,7 @@
     - [Inspecting requests](#inspecting-requests)
     - [Stray requests](#stray-requests)
     - [Fake lifetime and isolation](#fake-lifetime-and-isolation)
+- [Events](#events)
 
 <a name="introduction"></a>
 ## Introduction
@@ -587,25 +587,6 @@ Each request runs in an `http_client` tracing span with its method, URL, and sta
 
 To see these lines, enable the target, for example with `RUST_LOG=laravel::http::client=debug`.
 
-<a name="lifecycle-events"></a>
-## Lifecycle events
-
-Listen for `http::client::events::{RequestSending, ResponseReceived, ConnectionFailed}`
-through the application's event dispatcher. Events run once per attempt, including faked
-attempts and retries. Existing request and response hooks still run. Sending events run
-after request hooks; response events run after response hooks and before status checks.
-Listener errors return `client::Error::Event` and are not retried.
-
-Events own their request and response snapshots. Buffered bytes are shared rather than
-copied. Request snapshots omit file bodies and multipart file contents so observation
-does not read files eagerly. Response snapshots do not read streaming bodies: successful
-network streams have an empty snapshot body. HTTP error statuses emit `ResponseReceived`,
-not `ConnectionFailed`. Transport errors, including send and buffered-body timeouts, emit
-`ConnectionFailed`; errors polling a returned stream do not emit another lifecycle event.
-
-Snapshots expose raw URLs, headers, and buffered payloads, which can contain credentials.
-Redact these before logging. Existing transport diagnostics retain their URL redaction.
-
 <a name="testing"></a>
 ## Testing
 
@@ -783,3 +764,36 @@ A fake belongs to one application. It covers that application's requests, comman
 
 > [!NOTE]
 > The fake intercepts requests sent with `laravel::http::client`. It doesn't fake libraries that make their own requests, such as an SDK with its own HTTP client. Give those libraries a fake of their own, or point them at a local server.
+
+<a name="events"></a>
+## Events
+
+The HTTP client dispatches [events](events.md) from `laravel::http::client::events` for each attempt, including fakes and retries:
+
+| Event | Dispatched when |
+| --- | --- |
+| `RequestSending` | An attempt is about to be sent, after request hooks |
+| `ResponseReceived` | A response arrives, after response hooks and before status checks |
+| `ConnectionFailed` | Sending or reading a buffered response fails with a transport error, including a timeout |
+
+Register listeners through `with_events`:
+
+```rust
+use laravel::Application;
+use laravel::event::Event;
+use laravel::http::client::events::ResponseReceived;
+
+let app = Application::configure().with_events(|events, _| {
+	events.listen(|event: Event<ResponseReceived>| async move {
+		tracing::debug!(status = %event.response.status(), "HTTP response received");
+	});
+}).create();
+```
+
+Events carry owned request snapshots. `ResponseReceived` also carries a response snapshot, and `ConnectionFailed` carries the transport error. Buffered bytes are shared rather than copied. Request snapshots omit file bodies and multipart file contents without reading them. Response snapshots do not read streaming bodies, so successful network streams have an empty snapshot body.
+
+HTTP error statuses emit `ResponseReceived`, not `ConnectionFailed`. Errors reading a stream after it has been returned do not emit another event. Existing request and response hooks still run.
+
+Listeners are awaited. A listener error returns `client::Error::Event` and is not retried.
+
+Snapshots contain raw URLs, headers, and buffered payloads, which can include credentials. Redact these before logging. Transport diagnostics still redact URLs.

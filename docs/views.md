@@ -10,9 +10,9 @@
 - [Rendering fragments](#rendering-fragments)
 - [Reloading views](#reloading-views)
 - [Views from packages](#views-from-packages)
-- [View events](#view-events)
 - [Testing views](#testing-views)
 - [Other template engines](#other-template-engines)
+- [Events](#events)
 
 <a name="introduction"></a>
 ## Introduction
@@ -205,31 +205,6 @@ You deploy a Rust binary without its dependencies' sources, so embedding is what
 
 `namespace` also takes a directory, such as `views.namespace("mail", "resources/mail")`, for your own views that live outside `resources/views`.
 
-<a name="view-events"></a>
-## View events
-
-Views dispatch typed [events](events.md) from `laravel::view::events`:
-
-| Event | When dispatched |
-| --- | --- |
-| `ViewCreating` | `view(...)` constructs a view, before builder methods change it |
-| `ViewComposing` | Each render attempt begins, even if rendering later fails |
-
-Both events carry a `view: View` snapshot with the name and view-local data. Shared data is not included. Includes and layouts loaded by the template engine do not dispatch separate events.
-
-```rust
-use laravel::event::Event;
-use laravel::view::events::ViewComposing;
-
-Application::configure().with_events(|events, _| {
-    events.listen(|event: Event<ViewComposing>| async move {
-        tracing::debug!(view = event.view.name(), "Rendering view");
-    });
-});
-```
-
-View construction and rendering are synchronous. Listeners run in the background, cannot change the view, and do not delay or fail rendering. Delivery order between events is not guaranteed. Events require an application context and a Tokio runtime, and stop being admitted when shutdown begins. The application drains admitted background work during normal shutdown. Test commands and custom runtimes must wait for listeners themselves. An active event fake records admitted view events before the synchronous call returns.
-
 <a name="testing-views"></a>
 ## Testing views
 
@@ -289,3 +264,33 @@ TemplateError::new(message, template.path()).line(line).contents(template.source
 Engines should also offer Laravel Omega's helpers in their own syntax: `laravel::view::vite`, `laravel::view::vite_react_refresh`, `laravel::view::js`, `laravel::url::to`, `laravel::url::vendor_asset`, `laravel::session::csrf_token`, `laravel::session::csrf_field`, the session's values and old input from `template.session()`, and `laravel::view::Attributes` for components' attributes.
 
 To drop MiniJinja entirely, turn off Laravel Omega's default features and keep the ones you use: `laravel-omega = { path = "../omega-framework", default-features = false, features = ["inertia"] }`.
+
+<a name="events"></a>
+## Events
+
+Views dispatch [events](events.md) from `laravel::view::events`:
+
+| Event | Dispatched when |
+| --- | --- |
+| `ViewCreating` | `view(...)` constructs a view, before builder methods change it |
+| `ViewComposing` | Each render attempt begins, even if rendering later fails |
+
+Both events carry a `view: View` snapshot with the name and view-local data. Shared data is not included. Includes and layouts loaded by the template engine do not dispatch separate events.
+
+Register listeners through `with_events`:
+
+```rust
+use laravel::Application;
+use laravel::event::Event;
+use laravel::view::events::ViewComposing;
+
+let app = Application::configure().with_events(|events, _| {
+	events.listen(|event: Event<ViewComposing>| async move {
+		tracing::debug!(view = event.view.name(), "Rendering view");
+	});
+}).create();
+```
+
+View construction and rendering are synchronous. Listeners use [background delivery](events.md#background-dispatch), cannot change the rendered view, and do not delay or fail rendering. Delivery order between events is not guaranteed.
+
+Events require an application context and a Tokio runtime. Shutdown stops new background events and drains those already accepted. Test commands and custom runtimes must wait for listeners themselves. An active event fake records accepted view events before the synchronous call returns.

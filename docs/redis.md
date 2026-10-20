@@ -12,7 +12,7 @@
 - [Pub / Sub](#pubsub)
 - [Lost connections](#lost-connections)
 - [Managing connections at runtime](#managing-connections-at-runtime)
-- [Command events](#command-events)
+- [Events](#events)
 
 <a name="introduction"></a>
 ## Introduction
@@ -305,27 +305,36 @@ Application::configure().booted(|app| async move {
 
 Requests and commands can call `redis::manager().add_connection(...)`. Lookups after that use the new configuration. Connections you looked up before keep working with the old one, and it closes once you drop them. `manager.purge(name)` gives future lookups a new connection with the same configuration.
 
-<a name="command-events"></a>
-## Command events
+<a name="events"></a>
+## Events
 
-`redis::events::CommandExecuted` observes a successful logical operation with its connection
-name, command, binary parameters, and duration. `CommandFailed` contains that metadata in
-`operation` and the original Redis error. Transport and server errors emit failures; errors
-converting a successful reply into the caller's requested Rust type do not.
+Redis connections dispatch [events](events.md) from `laravel::redis::events`:
 
-Events use background dispatch: listeners cannot change the command's result or replace
-its original error. Listener failures are reported by the background event dispatcher.
-Notifications are not admitted without a Tokio runtime or after shutdown begins. Delivery is
-in-process and best effort, not durable, and commands outside an application context do not emit events. No connection lock is held
-while listeners run. Use an event fake for deterministic assertions.
+| Event | Dispatched when |
+| --- | --- |
+| `CommandExecuted` | A command, pipeline, or transaction succeeds, after any safe internal replay |
+| `CommandFailed` | An operation fails with a transport or server error |
 
-A pipeline or transaction emits one event named `PIPELINE`, with its entire packed RESP
-payload as one binary parameter, rather than an event for each enclosed command. A failed
-batch can have executed some commands. Safe internal replay emits only one final event;
-the duration includes both attempts. Scripts may issue several driver operations, such as
-loading a missing script before replaying it, and each driver operation is observed.
-Dedicated raw driver connections and subscription sockets are not observed.
+`CommandExecuted` carries the connection name, command, binary parameters, and duration. `CommandFailed` carries that metadata in `operation` and the original Redis error. Errors converting a successful reply into your requested Rust type do not emit `CommandFailed`.
 
-Parameters may contain passwords, keys, or application data. Redact them before logging.
-Argument and pipeline payload snapshots are only allocated when a listener or fake observes
-the corresponding event type.
+Register listeners through `with_events`:
+
+```rust
+use laravel::Application;
+use laravel::event::Event;
+use laravel::redis::events::CommandExecuted;
+
+let app = Application::configure().with_events(|events, _| {
+	events.listen(|event: Event<CommandExecuted>| async move {
+		tracing::debug!(connection = %event.connection, command = %event.command, duration = ?event.duration);
+	});
+}).create();
+```
+
+Listeners use [background delivery](events.md#background-dispatch). Their errors are reported without changing command results. Events require an application context and a Tokio runtime. Delivery is best effort, not durable, and stops accepting events during shutdown. No connection lock is held while listeners run. Use an event fake for deterministic assertions.
+
+A pipeline or transaction emits one event with `command` set to `PIPELINE`, not one event for each command. Its entire packed RESP payload is one binary parameter. A failed batch may have executed some commands.
+
+Safe internal replay emits only one final event, with a duration that includes both attempts. Scripts may issue several driver operations, such as loading a missing script before retrying it. Each driver operation is observed. Dedicated raw driver connections and subscription sockets do not emit these events.
+
+Parameters may contain passwords, keys, or application data. Redact them before logging. Parameter snapshots are only allocated when a listener or fake observes the event type.

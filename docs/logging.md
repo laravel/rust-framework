@@ -12,11 +12,11 @@
     - [Request IDs](#request-ids)
     - [Adding context](#adding-context)
 - [Errors and panics](#errors-and-panics)
-- [Log events](#log-events)
 - [Sending logs elsewhere](#sending-logs-elsewhere)
     - [Sentry](#sentry)
     - [From packages](#from-packages)
 - [Installing the logger yourself](#installing-the-logger-yourself)
+- [Events](#events)
 
 <a name="introduction"></a>
 ## Introduction
@@ -229,26 +229,6 @@ ERROR request{id=… method=GET path=/reports}: error reported error=Panic at sr
 > [!NOTE]
 > The `type` field is a diagnostic name from Rust's `std::any::type_name`, and may change between compiler versions. Match error types in code with `error.is::<E>()`, not these strings.
 
-<a name="log-events"></a>
-## Log events
-
-The installed logger dispatches `laravel::foundation::events::MessageLogged` for messages selected by the application's default log-level filter. Each event carries the severity, target, message, structured fields, and public context captured when the message was logged. Hidden context values are excluded. Channel-specific filters still control their destinations independently.
-
-```rust
-use laravel::event::Event;
-use laravel::foundation::events::MessageLogged;
-
-Application::configure().with_events(|events, _| {
-    events.listen(|event: Event<MessageLogged>| async move {
-        send_to_audit_service(&event.message).await;
-    });
-});
-```
-
-Listeners run in the background and cannot fail the logging caller. Messages from a log listener, its injected services, and its framework-spawned tasks still reach log destinations, but do not dispatch another `MessageLogged`. This also applies to reports of listener failures and panics.
-
-Notifications require application context and a Tokio runtime. The logger drops notifications during shutdown or when 256 are already outstanding, without dropping the original log message. Delivery order between messages is not guaranteed. Use a [tracing layer](#sending-logs-elsewhere) when you need synchronous observation or different filtering. `MessageLogged` observes a message, not confirmation that a destination persisted it.
-
 <a name="sending-logs-elsewhere"></a>
 ## Sending logs elsewhere
 
@@ -304,3 +284,34 @@ Your application's binary installs the logger for every [console command](consol
 let app = app::create();
 let _logs = app.init_logging()?;
 ```
+
+<a name="events"></a>
+## Events
+
+The installed logger dispatches [events](events.md) from `laravel::foundation::events`:
+
+| Event | Dispatched when |
+| --- | --- |
+| `MessageLogged` | A message passes the application's default log-level filter |
+
+Each event carries the severity, target, message, structured fields, and public context captured when the message was logged. Hidden context values are excluded. Channel-specific filters still control their destinations independently. The event does not confirm that a destination saved the message.
+
+Register listeners through `with_events`:
+
+```rust
+use laravel::Application;
+use laravel::event::Event;
+use laravel::foundation::events::MessageLogged;
+
+let app = Application::configure().with_events(|events, _| {
+	events.listen(|event: Event<MessageLogged>| async move {
+		if event.level == tracing::Level::ERROR {
+			// Forward the message to your monitoring service.
+		}
+	});
+}).create();
+```
+
+Listeners use [background delivery](events.md#background-dispatch) and cannot fail the logging caller. Messages from a log listener, its injected services, and its framework-spawned tasks still reach log destinations, but do not dispatch another `MessageLogged`. Reports of listener failures and panics also avoid recursive events.
+
+Notifications require an application context and a Tokio runtime. The logger drops notifications during shutdown or when 256 are already outstanding, without dropping the original log message. Delivery order is not guaranteed. Use a [tracing layer](#sending-logs-elsewhere) when you need synchronous observation or different filtering.
