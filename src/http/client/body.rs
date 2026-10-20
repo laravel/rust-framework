@@ -132,6 +132,16 @@ impl Outgoing {
         })
     }
 
+    pub(super) fn observation(&self, mut request: Request) -> Request {
+        match self {
+            Self::Bytes(body) => request.body = body.clone(),
+            Self::Multipart { fields, .. } => request.fields.clone_from(fields),
+            Self::File(_) => {}
+        }
+
+        request
+    }
+
     /// The request as fakes see it, with any files read.
     pub(super) async fn snapshot(&self, mut request: Request) -> Result<Request, Error> {
         match self {

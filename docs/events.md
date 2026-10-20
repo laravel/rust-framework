@@ -1,6 +1,7 @@
 # Events
 
 - [Introduction](#introduction)
+- [Built-in events](#built-in-events)
 - [Defining events and listeners](#defining-events-and-listeners)
 - [Registering listeners](#registering-listeners)
 - [Discovering tagged listeners](#discovering-tagged-listeners)
@@ -21,6 +22,24 @@
 Events let you decouple the parts of your application. When something happens, such as a customer placing an order, you dispatch an event, and any number of listeners react to it independently. Your order code doesn't need to know that a receipt gets emailed or an audit log gets written.
 
 In Laravel Omega, an event is a plain Rust struct that carries the data, and listeners are async functions. Mark a listener with `#[listener]` and Laravel Omega discovers it for you, or register functions and closures yourself.
+
+<a name="built-in-events"></a>
+## Built-in events
+
+Framework events use the same listeners and fakes as application events:
+
+| Module | Events | Guide |
+| --- | --- | --- |
+| `cache::events` | `RetrievingKey`, `RetrievingManyKeys`, `CacheHit`, `CacheMissed`, `WritingKey`, `WritingManyKeys`, `KeyWritten`, `KeyWriteFailed`, `ForgettingKey`, `KeyForgotten`, `KeyForgetFailed`, `CacheFlushing`, `CacheFlushed`, `CacheFlushFailed`, `CacheFailedOver` | [Cache](cache.md#events) |
+| `db::events` | `ConnectionEstablished`, `QueryExecuted`, `TransactionBeginning`, `TransactionCommitting`, `TransactionCommitted`, `TransactionRolledBack` | [Database](database.md#query-diagnostics) |
+| `redis::events` | `CommandExecuted`, `CommandFailed` | [Redis](redis.md#command-events) |
+| `http::client::events` | `RequestSending`, `ResponseReceived`, `ConnectionFailed` | [HTTP client](http-client.md#lifecycle-events) |
+| `console::events` | `ArtisanStarting`, `CommandStarting`, `CommandFinished` | [Console](console.md#console-events) |
+| `schedule::events` | `ScheduledTaskStarting`, `ScheduledTaskFinished`, `ScheduledTaskSkipped`, `ScheduledTaskFailed` | [Scheduling](scheduling.md#lifecycle-events) |
+| `view::events` | `ViewCreating`, `ViewComposing` | [Views](views.md#view-events) |
+| `foundation::events` | `MessageLogged` | [Logging](logging.md#log-events) |
+
+Database and Redis events require their Cargo features. Delivery and listener-failure policies depend on the component. In particular, synchronous view, Redis, connection-establishment, and log observations use background delivery rather than blocking the caller. Their guides describe admission, ordering, and shutdown behavior.
 
 <a name="defining-events-and-listeners"></a>
 ## Defining events and listeners

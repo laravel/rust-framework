@@ -388,3 +388,62 @@ fn a_destination_listed_twice_stops_the_application() {
         .try_create();
     assert!(in_code.is_err());
 }
+
+#[tokio::test]
+async fn installed_logger_dispatches_message_observations() {
+    use laravel::event::Event;
+    use laravel::foundation::events::MessageLogged;
+
+    if std::env::var_os("OMEGA_TEST_LOG_EVENTS").is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "logging::installed_logger_dispatches_message_observations",
+                "--nocapture",
+            ])
+            .env("OMEGA_TEST_LOG_EVENTS", "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        return;
+    }
+
+    let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_events(move |events, _| {
+            events.listen(move |event: Event<MessageLogged>| {
+                let sent = sent.clone();
+                async move {
+                    sent.send((*event).clone()).unwrap();
+                }
+            });
+        })
+        .create();
+    let _logs = app.init_logging().unwrap();
+
+    tracing::warn!("outside application");
+    app.scope(async {
+        laravel::context::add("tenant", "omega");
+        laravel::context::add_hidden("token", "secret");
+        tracing::warn!(target: "orders", order = 17_u64, paid = false, "Order {} declined", 17);
+        laravel::context::add("tenant", "changed");
+        let event = tokio::time::timeout(std::time::Duration::from_secs(2), received.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(event.level, tracing::Level::WARN);
+        assert_eq!(event.target, "orders");
+        assert_eq!(event.message, "Order 17 declined");
+        assert_eq!(
+            serde_json::Value::Object(event.fields),
+            serde_json::json!({ "order": 17, "paid": false })
+        );
+        assert_eq!(
+            serde_json::Value::Object(event.context),
+            serde_json::json!({ "tenant": "omega" })
+        );
+        assert!(received.try_recv().is_err());
+    })
+    .await;
+}

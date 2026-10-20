@@ -26,6 +26,13 @@ impl<DB: Backend> Connection<DB> {
             ));
         }
 
+        if !entry.established.swap(true, Ordering::Relaxed) {
+            crate::event::dispatch_observed_background(|| super::events::ConnectionEstablished {
+                connection: entry.name.clone(),
+                driver: DB::NAME,
+            });
+        }
+
         Ok(Self {
             entry,
             backend: std::marker::PhantomData,

@@ -1,5 +1,5 @@
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ::redis::aio::{ConnectionLike, ConnectionManager, ConnectionManagerConfig, MultiplexedConnection};
 use ::redis::cluster::ClusterClient;
@@ -293,10 +293,34 @@ impl Connection {
 impl ConnectionLike for Connection {
     fn req_packed_command<'a>(&'a mut self, cmd: &'a Cmd) -> RedisFuture<'a, Value> {
         Box::pin(async move {
-            match self.0.target.send(cmd).await {
+            let started = Instant::now();
+            let reply = match self.0.target.send(cmd).await {
                 reply if is_lost_connection(&reply) && is_safe_to_repeat(cmd) => self.0.target.send(cmd).await,
                 reply => reply,
-            }
+            };
+            self.observe(
+                started,
+                || {
+                    let packed = cmd.get_packed_command();
+                    let Value::Array(values) =
+                        ::redis::parse_redis_value(&packed).expect("Redis commands encode valid RESP arrays")
+                    else {
+                        unreachable!("Redis commands encode arrays");
+                    };
+                    let mut args = values.into_iter().map(|value| match value {
+                        Value::BulkString(value) => value,
+                        _ => unreachable!("Redis command arguments encode bulk strings"),
+                    });
+                    let command = String::from_utf8_lossy(&args.next().unwrap_or_default()).into_owned();
+                    (command, args.collect())
+                },
+                match &reply {
+                    Err(error) => Some(error.clone()),
+                    Ok(value) => server_error(value),
+                },
+            );
+
+            reply
         })
     }
 
@@ -307,28 +331,42 @@ impl ConnectionLike for Connection {
         count: usize,
     ) -> RedisFuture<'a, Vec<Value>> {
         Box::pin(async move {
-            match &self.0.target {
-                Target::Server(server) => {
-                    let shared = server.shared();
-                    let replies = (*shared).clone().req_packed_commands(pipeline, offset, count).await;
-                    let lost = match &replies {
-                        Ok(replies) => replies.iter().any(is_read_only),
-                        Err(error) => error.is_connection_dropped(),
-                    };
-                    if lost {
-                        server.forget(&shared);
-                    }
+            let started = Instant::now();
+            let replies = async {
+                match &self.0.target {
+                    Target::Server(server) => {
+                        let shared = server.shared();
+                        let replies = (*shared).clone().req_packed_commands(pipeline, offset, count).await;
+                        let lost = match &replies {
+                            Ok(replies) => replies.iter().any(is_read_only),
+                            Err(error) => error.is_connection_dropped(),
+                        };
+                        if lost {
+                            server.forget(&shared);
+                        }
 
-                    replies
-                }
-                Target::Cluster(cluster) => {
-                    cluster
-                        .connection()
-                        .await?
-                        .req_packed_commands(pipeline, offset, count)
-                        .await
+                        replies
+                    }
+                    Target::Cluster(cluster) => {
+                        cluster
+                            .connection()
+                            .await?
+                            .req_packed_commands(pipeline, offset, count)
+                            .await
+                    }
                 }
             }
+            .await;
+            self.observe(
+                started,
+                || ("PIPELINE".to_owned(), vec![pipeline.get_packed_pipeline()]),
+                match &replies {
+                    Err(error) => Some(error.clone()),
+                    Ok(values) => values.iter().find_map(server_error),
+                },
+            );
+
+            replies
         })
     }
 
@@ -337,6 +375,43 @@ impl ConnectionLike for Connection {
             Target::Server(server) => server.client.get_connection_info().redis_settings().db(),
             Target::Cluster(_) => 0,
         }
+    }
+}
+
+impl Connection {
+    fn observe(
+        &self,
+        started: Instant,
+        arguments: impl FnOnce() -> (String, Vec<Vec<u8>>),
+        error: Option<::redis::RedisError>,
+    ) {
+        use super::events::{CommandExecuted, CommandFailed};
+
+        let duration = started.elapsed();
+        let operation = || {
+            let (command, parameters) = arguments();
+            CommandExecuted {
+                connection: self.name().to_owned(),
+                command,
+                parameters,
+                duration,
+            }
+        };
+        match error {
+            Some(error) => crate::event::dispatch_observed_background(|| CommandFailed {
+                operation: operation(),
+                error,
+            }),
+            None => crate::event::dispatch_observed_background(operation),
+        }
+    }
+}
+
+fn server_error(value: &Value) -> Option<::redis::RedisError> {
+    match value {
+        Value::ServerError(error) => Some(error.clone().into()),
+        Value::Array(values) => values.iter().find_map(server_error),
+        _ => None,
     }
 }
 

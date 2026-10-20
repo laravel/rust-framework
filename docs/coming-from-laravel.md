@@ -33,6 +33,7 @@
     - [Views and templates](#differs-views)
     - [Vite and Inertia](#differs-vite-inertia)
     - [The console](#differs-console)
+    - [Logging](#differs-logging)
     - [Task scheduling](#differs-scheduling)
     - [Services, `once`, and testing](#differs-services)
     - [Strings](#differs-strings)
@@ -557,6 +558,7 @@ Read and write routing, sticky reads, zero-row updates, and sticky state after a
 | PDO connection state follows transaction depth | Laravel Omega holds the physical connection and uses SQLx's transaction manager. An InnoDB deadlock invalidates every savepoint, so Laravel Omega discards the connection and returns the deadlock, rather than masking it with savepoint cleanup errors |
 | Connectors apply Laravel Classic's SQL modes, isolation level, timezone, and SQLite pragmas | SQLx's defaults stand unless you configure them, with native SQLx builders and ordered `initialize` SQL that runs on each new physical connection. For example, SQLite foreign keys stay off unless you enable them |
 | Connections keep query logs and a cumulative duration, with threshold handlers | Listeners see each query's metadata and timing. Your own tooling keeps history and totals. Bindings are redacted unless disclosed with `bind_visible` |
+| Database event listener exceptions can escape the database operation | Listener errors and panics are reported without changing query results, commit outcomes, or retry decisions. Root completion events follow resource release and completion callbacks |
 | Rollback callbacks run synchronously during rollback | Async `after_rollback` callbacks run when a rollback is awaited, including for failed retry attempts. Dropping or canceling a transaction, or an unknown commit outcome, discards them. A failure returns an `AfterRollbackError` |
 
 <a name="differs-cache"></a>
@@ -582,7 +584,8 @@ The [cache](cache.md) keeps Laravel Classic's named stores, `CACHE_STORE`, `CACH
 | The database store lets a lock's owner acquire it again | No store does. Extend a held lock with `refresh` |
 | `Cache::flexible` defers its refresh until after the response | The refresh starts on a background task right away, without delaying the response |
 | `Cache::many(['a', 'b'])` returns values keyed by key | `cache::many(["a", "b"])` returns them in the keys' order |
-| Events come in pairs, `RetrievingKey` before `CacheHit` and `WritingKey` before `KeyWritten`, with `KeyWriteFailed` and `KeyForgetFailed` for failures | `CacheHit`, `CacheMissed`, `KeyWritten`, `KeyForgotten`, and `CacheFlushed` carry the operation's `duration` instead. A failed operation returns its error |
+| Cache failure events generally describe a store returning `false` | Write and flush failure events describe storage errors. `KeyForgetFailed` describes either an error or a missing key. Outcome events also carry the operation's `duration` |
+| `CacheFailedOver` announces a backing-store failure before the fallback succeeds | It fires only after a fallback succeeds, includes `fallback_store`, and does not fire when every store fails |
 | `Cache::extend('mongo', fn ($app, $config) => ...)` with an array of settings | `app.cache().extend("mongo", \|app, definition\| async { .. })`, registered like session drivers. A store's own settings are the driver's type, read with `definition.settings::<T>()`, and factories run on the store's first operation |
 | `Cache::memo()` forgets a value written through the memoized repository, but not one written through `Cache::put` | Any write to the store forgets the memoized value, so a request always reads its own writes |
 | `CACHE_STORE` can name the `array` or `file` store | Neither store exists, so naming one stops the application from starting |
@@ -610,7 +613,8 @@ The [cache](cache.md) keeps Laravel Classic's named stores, `CACHE_STORE`, `CACH
 | Each PHP process has its own connection, so blocking commands such as `BLPOP` run on it | Every request shares one connection per name, so blocking commands and `WATCH` run on a `dedicated()` connection |
 | The `max_retries` and `backoff_*` settings control reconnecting | Reconnecting tries three times, waiting up to a second between attempts, and isn't configurable |
 | Predis can shard keys across servers on the client | Only Redis Cluster spreads keys across servers |
-| `CommandExecuted` events, `Redis::funnel`, `Redis::throttle`, and the Redis queue driver | Not yet implemented |
+| Redis command events run inline | `CommandExecuted` and `CommandFailed` run in the background and cannot change driver results. Pipelines and transactions emit one batch observation, after internal replay |
+| `Redis::funnel`, `Redis::throttle`, and the Redis queue driver | Not yet implemented |
 
 <a name="differs-http-client"></a>
 ### HTTP client
@@ -624,7 +628,7 @@ The [HTTP client](http-client.md) keeps Laravel Classic's request methods, retri
 | Booleans in query parameters and form bodies are sent as `1` and `0` | They're sent as `true` and `false`. Send `1` and `0` as numbers where an API expects them |
 | `timeout(3)` and `retry(3, 100)` take seconds and milliseconds, and `retry([100, 200])` lists the waits | `timeout(3.seconds())` and `retry(3, 100.milliseconds())` take spans or a `Duration`, and `Backoff::exponential(..)` grows the waits |
 | `throw()` fails on `4xx` and `5xx` responses | `ensure_successful()`, named like the process method, fails on any status outside `2xx` |
-| `ConnectionException` and `RequestException` | One `Error` enum with the variants `Connection`, `Status`, `Decode`, and `Invalid`. `Status` holds the response |
+| `ConnectionException` and `RequestException` | One `Error` enum with the variants `Connection`, `Status`, `Decode`, `Invalid`, and `Event`. `Status` holds the response, and `Event` holds a listener failure |
 | `RequestException` messages show the start of the body, 120 characters by default | The same, plus the URL without its query string. The length is fixed |
 | Each response check has a method: `notFound()`, `tooManyRequests()` | Compare the status, as in `response.status() == 404`. `successful`, `failed`, `client_error`, `server_error`, and `redirect` remain |
 | `$response['name']` | `response.json::<Value>()?["name"]`, or decode into your own type |
@@ -633,7 +637,7 @@ The [HTTP client](http-client.md) keeps Laravel Classic's request methods, retri
 | `Http::fake()` lasts until the test ends | A fake lasts while its handle is alive, and belongs to one application |
 | `Http::response(...)`, `Http::sequence()`, `Http::failedConnection()` | `client::response()`, `client::sequence()`, `client::failed_connection()`. A fake can also be a status number, a string, a JSON value, or a closure |
 | `Http::pool`, `Http::batch` | `task::try_join!`, or a stream's `buffered(n)` |
-| `RequestSending`, `ResponseReceived`, and `ConnectionFailed` events | A `debug` log line and tracing span for each request, and the client's `before_sending` and `after_response` hooks |
+| HTTP client events carry request and response objects | Typed events carry owned snapshots per attempt, including fakes and retries. Streaming bodies and file attachments are not eagerly read |
 | `withUrlParameters([...])` with RFC 6570 templates | `url_parameters(..)` with `{name}`, encoded as one path segment, and `{+name}`, inserted as it is. Other template forms aren't supported, and a missing value or an empty, `.`, or `..` segment is an error |
 | A Guzzle `stream` option and `toPsrResponse()->getBody()` to read a body as it arrives | `.stream()` returns a `StreamedResponse` with `chunks()` and parsed server-sent `events()`. Its timeout limits each wait, not the whole stream |
 | `attach($name, $contents, $filename, $headers)`, with contents or a stream resource | `attach(name, Attachment::from_data(contents, file_name))`, `Attachment::from_path(path)` to stream from disk, or a received file as it is, like mail attachments' `fromData` and `fromPath`. The test client's `attach` takes the same `Attachment`. `named` and `mime` replace `as` and `withMime`, and there are no per-file headers |
@@ -761,6 +765,7 @@ Laravel Omega's encrypted payloads match Laravel Classic's `Crypt`, and Laravel 
 | `HtmlString` is never escaped, wherever it is | Only markup given with `with_html` skips escaping. `Html` inside other data is escaped |
 | `$errors` is a `ViewErrorBag` flashed across redirects, with `@error` | `errors` maps each field to its messages, and `error('email')` returns the first, shared from the session or given with `View::with_errors` |
 | `@method`, `asset()`, composers, and creators | Not yet |
+| View creators and composers use mutable views through string events | `ViewCreating` and `ViewComposing` are background observations with read-only snapshots. They cannot modify rendering |
 | `{{ 10.0 }}` prints `10`, and a `true` attribute is `disabled="disabled"` | `10.0`, and a bare `disabled` |
 | `{{ true }}` prints `1`, and `{{ false }}` prints nothing | They print `true` and `false` |
 | Registering a view namespace again adds paths | It replaces them |
@@ -791,6 +796,12 @@ Laravel Omega's encrypted payloads match Laravel Classic's `Crypt`, and Laravel 
 | `info`, `warn`, and `error` write to stdout, and `expectsOutput` checks them | Messages, notes, and progress write to stderr, keeping stdout for `line` and tables. Test them with `assert_error_output_contains` |
 | A `trap` callback can change fields on the command directly | `console.trap(signals, callback)?` takes an owned, synchronous callback. Share a service or stop flag with the handler, and await cleanup there |
 | `untrap` restores previous signal handlers | Traps end with the invocation. Laravel Omega keeps its OS hooks, and applies the default signal action when no Laravel Omega listener remains |
+| Console lifecycle events can throw out of the command flow | Listener errors and panics are reported without replacing the command's exit status. Nested and test invocations also dispatch lifecycle events |
+
+<a name="differs-logging"></a>
+### Logging
+
+`MessageLogged` is a background observation of messages selected by the default log filter. Unlike Laravel Classic's inline log event, it cannot fail the logging caller. Notifications are bounded and do not recursively observe logs from their listeners. [Logging](logging.md#log-events) describes delivery limits.
 
 <a name="differs-scheduling"></a>
 ### Task scheduling

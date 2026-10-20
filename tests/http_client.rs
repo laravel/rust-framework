@@ -16,6 +16,38 @@ use laravel::testing::MakesHttpRequests;
 use laravel::time::ToSpan;
 use serde_json::{Value, json};
 
+#[tokio::test]
+async fn lifecycle_events_observe_each_fake_attempt_and_transport_failure() {
+    use laravel::http::client::events::{ConnectionFailed, RequestSending, ResponseReceived};
+
+    let app = application();
+    app.scope(async {
+        let events = laravel::event::fake();
+        let http = client::fake().with("*", client::response().status(503));
+        let error = client::post("https://example.com/test")
+            .json(json!({"name": "Taylor"}))
+            .retry(2, 0.milliseconds())
+            .await
+            .unwrap_err();
+        assert!(matches!(error, Error::Status(_)));
+        events.assert_dispatched_times::<RequestSending>(2);
+        events.assert_dispatched_times::<ResponseReceived>(2);
+        events.assert_not_dispatched::<ConnectionFailed>();
+        events.assert_dispatched_where::<RequestSending>(|event| event.request.data()["name"] == "Taylor");
+        events.assert_dispatched_where::<ResponseReceived>(|event| event.response.status() == 503);
+        drop(http);
+
+        let _http = client::fake().with("*", client::failed_connection());
+        assert!(matches!(
+            client::get("https://example.com/test").await,
+            Err(Error::Connection(_))
+        ));
+        events.assert_dispatched_times::<ConnectionFailed>(1);
+        events.assert_dispatched_times::<ResponseReceived>(2);
+    })
+    .await;
+}
+
 /// Serve a router on a free local port, returning its URL.
 pub(crate) async fn serve(router: axum::Router) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

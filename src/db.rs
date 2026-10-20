@@ -18,6 +18,7 @@ pub(crate) mod callbacks;
 mod connection;
 pub(crate) mod defaults;
 mod diagnostics;
+pub mod events;
 mod literal;
 #[cfg(feature = "database")]
 mod neutral;
@@ -31,7 +32,7 @@ mod transaction;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::config::database::{ConnectionConfig, Database as DatabaseConfig};
@@ -178,6 +179,7 @@ pub use sqlx::types::Json;
 struct Entry {
     id: u64,
     name: String,
+    established: AtomicBool,
     config: ConnectionConfig,
     base_path: PathBuf,
     pools: Mutex<Arc<Pools>>,
@@ -199,6 +201,7 @@ impl Entry {
         Arc::new(Self {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             name,
+            established: AtomicBool::new(false),
             config,
             base_path,
             pools: Mutex::new(Arc::new(Pools::default())),

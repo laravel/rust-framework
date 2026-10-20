@@ -99,12 +99,17 @@ impl Application {
     ) -> u8 {
         Context::new(Arc::clone(&self.shared), None)
             .scope(async {
+                let mut started = None;
                 let result = AssertUnwindSafe(async {
                     self.boot().await?;
                     match arguments {
                         Ok(mut arguments) => {
                             default_to_serve(&mut arguments);
-                            let code = self.shared.commands.run(self, program, arguments, console).await?;
+                            let code = self
+                                .shared
+                                .commands
+                                .run(self, program, arguments, console, &mut started)
+                                .await?;
                             console.take_failure().map_or(Ok(code), |error| Err(error.into()))
                         }
                         Err(error) => {
@@ -117,10 +122,20 @@ impl Application {
                 .await
                 .unwrap_or_else(|panic| Err(crate::exceptions::panic::into_error(&*panic)));
 
-                match result {
+                let code = match result {
                     Ok(code) => code,
                     Err(error) => self.command_failed(&error, console),
+                };
+
+                if let Some(command) = started {
+                    crate::console::events::notify(|| crate::console::events::CommandFinished {
+                        command,
+                        exit_code: code,
+                    })
+                    .await;
                 }
+
+                code
             })
             .await
     }

@@ -24,6 +24,7 @@
 - [Trapping signals](#trapping-signals)
 - [Registering commands](#registering-commands)
 - [Inspecting registered commands](#inspecting-registered-commands)
+- [Console events](#console-events)
 - [Testing commands](#testing-commands)
 - [Serving your application](#serving-your-application)
     - [Stopping gracefully](#stopping-gracefully)
@@ -642,6 +643,32 @@ let mail = definition.find_subcommand("mail:send");
 ```
 
 The definition is an owned copy, so changing it doesn't affect registration. `commands()` works anywhere with an application context, including HTTP handlers and `Application::scope`. The built-in `list` and `help` commands use it too.
+
+<a name="console-events"></a>
+## Console events
+
+Register listeners through `with_events` for the types in `laravel::console::events`:
+
+- `ArtisanStarting` contains an owned `commands` definition. It runs after application boot, before parsing each invocation, including help and invalid command lines.
+- `CommandStarting` contains the canonical `command` name, executable `program`, and original `arguments` excluding the executable. It runs after successful parsing, immediately before execution.
+- `CommandFinished` contains the same invocation metadata in `command` and the final `exit_code`. It runs after error reporting and output failure handling, before process-level background draining.
+
+```rust
+use laravel::console::events::CommandFinished;
+use laravel::event::Event;
+
+let app = laravel::Application::configure()
+    .with_events(|events, _| {
+        events.listen(|event: Event<CommandFinished>| async move {
+            tracing::info!(command = %event.command.command, exit_code = event.exit_code);
+        });
+    })
+    .create();
+```
+
+Listeners run in the invoked application's context and are awaited in registration order. Listener errors and panics are reported without changing the command's exit status. Event metadata is owned; modifying it doesn't change command registration or input.
+
+Nested invocations and `MakesConsoleRequests` tests emit their own events exactly once. A nested command finishes before its caller finishes. Help and parse failures emit `ArtisanStarting`, but no command start/finish pair because no handler executes. Application boot failures and malformed test command strings do not reach console initialization. Cancelled invocation futures do not emit `CommandFinished`.
 
 <a name="testing-commands"></a>
 ## Testing commands

@@ -1753,3 +1753,74 @@ async fn view_routes_render_a_view_with_only_the_shared_data() {
         .assert_successful()
         .assert_output_contains("view about");
 }
+
+#[tokio::test]
+async fn view_events_capture_creation_and_each_render_attempt() {
+    use laravel::view::events::{ViewComposing, ViewCreating};
+
+    let root = root("events", &[("resources/views/greeting.html", "Hello {{ name }}")]);
+    app(&root, false)
+        .scope(async {
+            let events = laravel::event::fake();
+            let view = view("greeting", data! { name => "Taylor" })
+                .with_errors(laravel::validation::InvalidInput::new().with("email", "Required."));
+
+            events.assert_dispatched_times::<ViewCreating>(1);
+            events.assert_not_dispatched::<ViewComposing>();
+            assert_eq!(view.render().unwrap().as_str(), "Hello Taylor");
+            assert_eq!(view.render().unwrap().as_str(), "Hello Taylor");
+            events.assert_dispatched_times::<ViewComposing>(2);
+            events.assert_dispatched_where::<ViewCreating>(|event| {
+                event.view.name() == "greeting"
+                    && event.view.data().get("name") == Some(&serde_json::json!("Taylor"))
+                    && event.view.data().get("errors").is_none()
+            });
+            events.assert_dispatched_where::<ViewComposing>(|event| {
+                event.view.name() == "greeting"
+                    && event.view.data().get("errors") == Some(&serde_json::json!({ "email": ["Required."] }))
+            });
+
+            assert!(laravel::view("missing", ()).render().is_err());
+            events.assert_dispatched_times::<ViewCreating>(2);
+            events.assert_dispatched_times::<ViewComposing>(3);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn view_listeners_run_without_blocking_synchronous_rendering() {
+    use laravel::event::Event;
+    use laravel::view::events::ViewComposing;
+
+    let root = root(
+        "event-listeners",
+        &[("resources/views/greeting.html", "Hello {{ name }}")],
+    );
+    let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
+        .with_events(move |events, _| {
+            events.listen(move |event: Event<ViewComposing>| {
+                let sent = sent.clone();
+                async move {
+                    tokio::task::yield_now().await;
+                    sent.send(event.view.name().to_owned()).unwrap();
+                }
+            });
+        })
+        .create();
+
+    app.scope(async {
+        assert_eq!(
+            view("greeting", data! { name => "Abigail" }).render().unwrap().as_str(),
+            "Hello Abigail"
+        );
+        assert_eq!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), received.recv())
+                .await
+                .unwrap(),
+            Some("greeting".to_owned())
+        );
+    })
+    .await;
+}

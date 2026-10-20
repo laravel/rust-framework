@@ -561,7 +561,7 @@ where
         {
             state.mark_modified(modified(&value));
         }
-        entry.record_query(&info);
+        entry.record_query(&info).await;
 
         Ok(value)
     }
@@ -625,7 +625,7 @@ where
                     Ok(row) => {
                         if !observed {
                             info.elapsed = started.elapsed();
-                            entry.record_query(&info);
+                            entry.record_query(&info).await;
                             observed = true;
                         }
                         match row {

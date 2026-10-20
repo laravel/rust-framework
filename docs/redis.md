@@ -12,6 +12,7 @@
 - [Pub / Sub](#pubsub)
 - [Lost connections](#lost-connections)
 - [Managing connections at runtime](#managing-connections-at-runtime)
+- [Command events](#command-events)
 
 <a name="introduction"></a>
 ## Introduction
@@ -303,3 +304,28 @@ Application::configure().booted(|app| async move {
 ```
 
 Requests and commands can call `redis::manager().add_connection(...)`. Lookups after that use the new configuration. Connections you looked up before keep working with the old one, and it closes once you drop them. `manager.purge(name)` gives future lookups a new connection with the same configuration.
+
+<a name="command-events"></a>
+## Command events
+
+`redis::events::CommandExecuted` observes a successful logical operation with its connection
+name, command, binary parameters, and duration. `CommandFailed` contains that metadata in
+`operation` and the original Redis error. Transport and server errors emit failures; errors
+converting a successful reply into the caller's requested Rust type do not.
+
+Events use background dispatch: listeners cannot change the command's result or replace
+its original error. Listener failures are reported by the background event dispatcher.
+Notifications are not admitted without a Tokio runtime or after shutdown begins. Delivery is
+in-process and best effort, not durable, and commands outside an application context do not emit events. No connection lock is held
+while listeners run. Use an event fake for deterministic assertions.
+
+A pipeline or transaction emits one event named `PIPELINE`, with its entire packed RESP
+payload as one binary parameter, rather than an event for each enclosed command. A failed
+batch can have executed some commands. Safe internal replay emits only one final event;
+the duration includes both attempts. Scripts may issue several driver operations, such as
+loading a missing script before replaying it, and each driver operation is observed.
+Dedicated raw driver connections and subscription sockets are not observed.
+
+Parameters may contain passwords, keys, or application data. Redact them before logging.
+Argument and pipeline payload snapshots are only allocated when a listener or fake observes
+the corresponding event type.

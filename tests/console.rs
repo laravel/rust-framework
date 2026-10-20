@@ -9,6 +9,9 @@ use laravel::container::{Inject, Registrar};
 use laravel::foundation::ServiceProvider;
 use laravel::testing::MakesConsoleRequests;
 
+#[path = "console_events.rs"]
+mod events;
+
 struct Mailer {
     from: String,
 }

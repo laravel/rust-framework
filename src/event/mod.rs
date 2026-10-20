@@ -371,6 +371,19 @@ pub(crate) async fn dispatch_observed<E: Send + Sync + 'static>(event: impl FnOn
     dispatcher.run(event()).await
 }
 
+/// Observe synchronous infrastructure without requiring an application context or blocking its caller.
+pub(crate) fn dispatch_observed_background<E: Send + Sync + 'static>(event: impl FnOnce() -> E) {
+    let Some(context) = Context::current() else {
+        return;
+    };
+    if !Dispatcher::of(context.services()).observes::<E>() {
+        return;
+    }
+
+    // Shutdown and runtime absence must not turn a synchronous observation into an operation failure...
+    let _ = dispatch_background(event());
+}
+
 /// Dispatch in a background task without waiting for listener completion.
 ///
 /// Inside a database transaction, an [`#[event(after_commit)]`](derive@Event) event

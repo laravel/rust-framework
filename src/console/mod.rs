@@ -47,6 +47,7 @@ use crate::container::{self, Inject};
 use crate::context::Context;
 use crate::error::Result;
 
+pub mod events;
 mod output;
 mod progress;
 mod prompt;
@@ -470,8 +471,15 @@ impl Commands {
         program: OsString,
         arguments: Vec<OsString>,
         console: &mut Console,
+        started: &mut Option<events::CommandStarting>,
     ) -> Result<u8> {
         let definition = self.definition();
+        events::notify(|| {
+            let mut commands = definition.clone().bin_name(program.to_string_lossy().into_owned());
+            commands.build();
+            events::ArtisanStarting { commands }
+        })
+        .await;
         let mut root = with_local_verbosity(definition.clone());
         let input = || std::iter::once(program.clone()).chain(arguments.iter().cloned());
         let mut matches = match root.try_get_matches_from_mut(input()) {
@@ -507,6 +515,13 @@ impl Commands {
 
         let (callbacks, signals) = signals::SignalScope::new(console.is_captured(), console.signals.clone());
         context.set_command_signals(callbacks);
+
+        *started = Some(events::CommandStarting {
+            command: name,
+            program,
+            arguments,
+        });
+        events::notify(|| started.as_ref().expect("command selected").clone()).await;
 
         signals.run((registered.run)(matches, app, console)).await?
     }

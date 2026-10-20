@@ -74,6 +74,8 @@ pub struct Context {
     state: Arc<State>,
     /// What the factory waiting for this work builds, if any.
     building: Option<BuildScope>,
+    /// Prevent log listeners and their descendants from notifying themselves.
+    log_events_suppressed: bool,
     /// The database transaction the task is in, if any.
     #[cfg(feature = "database")]
     transaction: Option<Arc<crate::db::callbacks::Frame>>,
@@ -173,6 +175,9 @@ impl Context {
                 request,
             }),
             building: None,
+            log_events_suppressed: CURRENT
+                .try_with(|context| context.log_events_suppressed)
+                .unwrap_or(false),
             #[cfg(feature = "database")]
             transaction: None,
             #[cfg(feature = "database")]
@@ -202,6 +207,16 @@ impl Context {
     pub(crate) fn without_factory(mut self) -> Self {
         self.building = None;
         self
+    }
+
+    /// Suppress log notifications in this execution, not in unrelated work sharing its state.
+    pub(crate) fn without_log_events(mut self) -> Self {
+        self.log_events_suppressed = true;
+        self
+    }
+
+    pub(crate) const fn log_events_suppressed(&self) -> bool {
+        self.log_events_suppressed
     }
 
     /// The context of the work this task is doing, if any.

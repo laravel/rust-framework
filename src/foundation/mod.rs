@@ -3,6 +3,7 @@
 mod boot;
 mod commands;
 mod console;
+pub mod events;
 mod inspiring;
 pub(crate) use console::shutdown_signal;
 mod kernel;

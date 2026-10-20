@@ -122,6 +122,11 @@ impl Application {
             guards.push(guard);
         }
         layers.extend(self.log_layers.take().0);
+        layers.push(
+            super::events::LogEvents::default()
+                .with_filter(config.level.filter())
+                .boxed(),
+        );
 
         tracing_subscriber::registry()
             .with(layers)

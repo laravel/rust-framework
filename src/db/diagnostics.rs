@@ -96,10 +96,11 @@ impl Entry {
         Ok(())
     }
 
-    pub(super) fn record_query(&self, info: &QueryInfo) {
+    pub(super) async fn record_query(&self, info: &QueryInfo) {
         for listener in self.hooks(|hooks| &hooks.listeners) {
             listener(info);
         }
+        super::events::observe(|| super::events::QueryExecuted { query: info.clone() }).await;
     }
 
     fn hooks<T: Clone>(&self, select: impl Fn(&Hooks) -> &Vec<T>) -> Vec<T> {

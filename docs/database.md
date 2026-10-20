@@ -690,6 +690,47 @@ Hooks are synchronous and can call back into the framework. Listeners see each s
 
 Bindings show their Rust type but redact their values. `.bind_visible(value)` opts a binding into its `Debug` representation. Literal SQL and database error messages can still contain secrets, so take care when you log them.
 
+### Typed database events
+
+Register ordinary async listeners with `with_events` for the types in `db::events`:
+
+```rust
+use laravel::{db::events::QueryExecuted, event::Event};
+
+app.with_events(|events, _| {
+    events.listen(|event: Event<QueryExecuted>| async move {
+        tracing::debug!(sql = %event.query.sql, elapsed = ?event.query.elapsed);
+    });
+});
+```
+
+`QueryExecuted` owns a `QueryInfo` with the same binding redaction policy as synchronous diagnostics.
+Synchronous query listeners run first, followed by awaited async dispatch. Failed queries do not emit
+this event. Cursors emit once on the first successful fetch, including an empty result, just like
+diagnostic listeners; a later streaming error does not retract the observation. Native SQLx queries
+bypass these events.
+
+`TransactionBeginning` follows a successful begin or savepoint creation. `TransactionCommitting`
+precedes the commit or savepoint release attempt. `TransactionCommitted` follows a successful commit
+or release, after resources are released and existing completion callbacks finish (even if a callback
+returns an error). `TransactionRolledBack` follows confirmed awaited rollback and rollback callbacks.
+Drop, cancellation, failed begins, and uncertain rollback outcomes do not emit a confirmed completion.
+Each transaction event owns the connection name, driver name, and scope's nesting `level` (one for a
+root). A savepoint commit is not a durable root commit. Begin, committing, transaction-query, and
+cursor listeners still run while a lease is held: do not acquire the same pool from those listeners
+when its capacity could be exhausted. Root completion listeners may query the released connection.
+
+`ConnectionEstablished` means a managed wrapper was configured, not that a native socket connected.
+The first successful typed lookup for a logical connection emits it. Repeated lookups and clones do
+not. Replacing or purging the definition creates a new identity that can emit it again.
+Because lookup is synchronous, delivery uses the ordinary background dispatcher and is observational:
+it need not finish before lookup returns or before later query events. Background work follows the
+application's shutdown deadline. Configuration and connectivity remain lazy.
+
+Events require an application context; standalone managers retain diagnostics without dispatching
+application events. Listener errors and panics are reported rather than replacing database results or changing
+transaction retry semantics. Awaited event delivery may be interrupted by caller cancellation.
+
 <a name="lost-connection-recovery"></a>
 ## Lost-connection recovery
 

@@ -13,6 +13,43 @@ use laravel::stream::StreamExt;
 use laravel::testing::MakesHttpRequests;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 
+#[tokio::test]
+#[ignore = "requires OMEGA_TEST_REDIS_URL pointing to a disposable Redis server"]
+async fn lifecycle_events_observe_commands_pipeline_and_preserve_server_errors() {
+    use laravel::redis::events::{CommandExecuted, CommandFailed};
+
+    let manager = manager([("observed", ConnectionConfig::new(server()))]);
+    let app = Application::configure().replace_env(Env::default()).create();
+    app.scope(async {
+        let events = laravel::event::fake();
+        let mut connection = manager.named("observed").unwrap();
+        let pong: String = client::cmd("PING").query_async(&mut connection).await.unwrap();
+        assert_eq!(pong, "PONG");
+        events.assert_dispatched_where::<CommandExecuted>(|event| {
+            event.connection == "observed" && event.command == "PING" && event.parameters.is_empty()
+        });
+        let replies: (String, String) = connection
+            .pipeline(|pipe| {
+                pipe.cmd("PING").cmd("PING");
+            })
+            .await
+            .unwrap();
+        assert_eq!(replies, ("PONG".to_owned(), "PONG".to_owned()));
+        events.assert_dispatched_times::<CommandExecuted>(2);
+        events.assert_dispatched_where::<CommandExecuted>(|event| event.command == "PIPELINE");
+
+        let error = client::cmd("OMEGA_INVALID_COMMAND")
+            .query_async::<String>(&mut connection)
+            .await
+            .unwrap_err();
+        events.assert_dispatched_times::<CommandFailed>(1);
+        events.assert_dispatched_where::<CommandFailed>(|event| {
+            event.operation.command == "OMEGA_INVALID_COMMAND" && event.error.to_string() == error.to_string()
+        });
+    })
+    .await;
+}
+
 /// The server for tests marked `#[ignore]`, such as `redis://127.0.0.1:6379`. They use databases 13 to 15.
 pub(crate) fn server() -> String {
     std::env::var("OMEGA_TEST_REDIS_URL").expect("OMEGA_TEST_REDIS_URL points to a disposable Redis server")

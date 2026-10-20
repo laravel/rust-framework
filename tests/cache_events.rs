@@ -5,7 +5,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use laravel::Application;
-use laravel::cache::events::{CacheFlushed, CacheHit, CacheMissed, KeyForgotten, KeyWritten};
+use laravel::cache::events::{
+    CacheFlushFailed, CacheFlushed, CacheFlushing, CacheHit, CacheMissed, ForgettingKey, KeyForgetFailed, KeyForgotten,
+    KeyWriteFailed, KeyWritten, RetrievingKey, RetrievingManyKeys, WritingKey, WritingManyKeys,
+};
 use laravel::cache::{self, CacheManager};
 use laravel::config::Env;
 use laravel::event::{self, Event, EventFake};
@@ -41,6 +44,11 @@ async fn reads_announce_hits_and_misses() -> laravel::Result<()> {
             events.assert_dispatched_where::<CacheHit>(|hit| {
                 hit.store == "memory" && hit.value == "\"Taylor\"" && hit.duration < MINUTE
             });
+            assert_eq!(
+                keys(&events, |event: &RetrievingKey| &event.key),
+                ["user", "user", "user"]
+            );
+            events.assert_dispatched_where::<RetrievingManyKeys>(|event| event.keys == ["user", "missing"]);
             Ok(())
         })
         .await
@@ -69,6 +77,15 @@ async fn writes_announce_each_key_written() -> laravel::Result<()> {
             events.assert_dispatched_where::<KeyWritten>(|written| {
                 written.key == "b" && written.value == "2" && written.ttl == MINUTE && written.store == "memory"
             });
+            assert_eq!(
+                keys(&events, |event: &WritingKey| &event.key),
+                ["user", "claim", "claim"]
+            );
+            events.assert_dispatched_where::<WritingManyKeys>(|event| {
+                event.values == [("a".to_owned(), "1".to_owned()), ("b".to_owned(), "2".to_owned())]
+                    && event.ttl == MINUTE
+            });
+            events.assert_not_dispatched::<KeyWriteFailed>();
             Ok(())
         })
         .await
@@ -88,10 +105,14 @@ async fn removals_and_flushes_are_announced() -> laravel::Result<()> {
             cache::put("c", 1, Duration::ZERO).await?;
             cache::flush().await?;
 
+            assert_eq!(keys(&events, |forgotten: &KeyForgotten| &forgotten.key), ["a", "b"]);
             assert_eq!(
-                keys(&events, |forgotten: &KeyForgotten| &forgotten.key),
+                keys(&events, |event: &ForgettingKey| &event.key),
                 ["a", "missing", "b", "c"]
             );
+            assert_eq!(keys(&events, |event: &KeyForgetFailed| &event.key), ["missing", "c"]);
+            events.assert_dispatched_where::<KeyForgetFailed>(|event| event.key == "missing" && event.error.is_none());
+            events.assert_dispatched_times::<CacheFlushing>(1);
             events.assert_dispatched_times::<CacheFlushed>(1);
             events.assert_dispatched_where::<CacheFlushed>(|flushed| flushed.store == "memory");
             Ok(())
@@ -179,4 +200,132 @@ async fn writes_through_a_store_are_announced() -> laravel::Result<()> {
     app.scope(store.put("user", "Abigail", MINUTE)).await?;
     assert_eq!(writes.load(Ordering::SeqCst), 1);
     Ok(())
+}
+
+#[derive(Clone)]
+struct BrokenStore;
+
+impl laravel::cache::Store for BrokenStore {
+    async fn get(&self, _: &str) -> laravel::Result<Option<String>> {
+        Err(storage_error())
+    }
+    async fn put(&self, _: &str, _: String, _: Duration) -> laravel::Result<()> {
+        Err(storage_error())
+    }
+    async fn add(&self, _: &str, _: String, _: Duration) -> laravel::Result<bool> {
+        Err(storage_error())
+    }
+    async fn increment(&self, _: &str, _: i64) -> laravel::Result<Option<i64>> {
+        Err(storage_error())
+    }
+    async fn forget(&self, _: &str) -> laravel::Result<bool> {
+        Err(storage_error())
+    }
+    async fn flush(&self) -> laravel::Result<()> {
+        Err(storage_error())
+    }
+}
+
+fn storage_error() -> laravel::Error {
+    laravel::Error::msg(503, "storage unavailable")
+}
+
+fn broken_app() -> laravel::foundation::ApplicationBuilder {
+    Application::configure()
+        .replace_env(Env::from_iter([("CACHE_STORE", "broken")]))
+        .with_config(|config, _| {
+            config
+                .cache
+                .add_store("broken", laravel::config::cache::StoreConfig::custom("broken"));
+        })
+        .with_cache(|cache, _| {
+            cache.extend("broken", |_, _| async { Ok(BrokenStore) });
+        })
+}
+
+#[tokio::test]
+async fn storage_errors_emit_failure_payloads_not_success_events() -> laravel::Result<()> {
+    broken_app()
+        .create()
+        .scope(async {
+            let events = event::fake();
+            assert_eq!(cache::put("a", 1, MINUTE).await.unwrap_err().status(), 503);
+            assert_eq!(
+                cache::put_many([("b", 2), ("c", 3)], MINUTE)
+                    .await
+                    .unwrap_err()
+                    .status(),
+                503
+            );
+            assert_eq!(cache::add("d", 4, MINUTE).await.unwrap_err().status(), 503);
+            assert_eq!(cache::forget("a").await.unwrap_err().status(), 503);
+            assert_eq!(cache::flush().await.unwrap_err().status(), 503);
+            assert_eq!(keys(&events, |event: &KeyWriteFailed| &event.key), ["a", "b", "c", "d"]);
+            events.assert_dispatched_where::<KeyWriteFailed>(|event| {
+                event.key == "c"
+                    && event.value == "3"
+                    && event.ttl == MINUTE
+                    && event.store == "broken"
+                    && event.error.contains("storage unavailable")
+            });
+            events.assert_dispatched_where::<KeyForgetFailed>(|event| {
+                event
+                    .error
+                    .as_deref()
+                    .is_some_and(|error| error.contains("storage unavailable"))
+            });
+            events.assert_dispatched_times::<CacheFlushFailed>(1);
+            events.assert_not_dispatched::<KeyWritten>();
+            events.assert_not_dispatched::<KeyForgotten>();
+            events.assert_not_dispatched::<CacheFlushed>();
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn failure_listener_errors_do_not_replace_storage_errors() -> laravel::Result<()> {
+    let app = broken_app()
+        .with_events(|events, _| {
+            events
+                .listen(|_: Event<KeyWriteFailed>| async { Err::<(), _>(laravel::Error::msg(500, "listener failed")) });
+            events.listen(|_: Event<KeyForgetFailed>| async {
+                Err::<(), _>(laravel::Error::msg(500, "listener failed"))
+            });
+            events.listen(|_: Event<CacheFlushFailed>| async {
+                Err::<(), _>(laravel::Error::msg(500, "listener failed"))
+            });
+        })
+        .create();
+    app.scope(async {
+        let errors = [
+            cache::put("a", 1, MINUTE).await.unwrap_err(),
+            cache::put_many([("a", 1)], MINUTE).await.unwrap_err(),
+            cache::add("a", 1, MINUTE).await.unwrap_err(),
+            cache::forget("a").await.unwrap_err(),
+            cache::flush().await.unwrap_err(),
+        ];
+        for error in errors {
+            assert_eq!(error.status(), 503);
+            assert!(error.to_string().contains("storage unavailable"));
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn before_listener_errors_prevent_the_storage_operation() -> laravel::Result<()> {
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_events(|events, _| {
+            events.listen(|_: Event<WritingKey>| async { Err::<(), _>(laravel::Error::msg(422, "write rejected")) });
+        })
+        .create();
+    app.scope(async {
+        assert_eq!(cache::put("a", 1, MINUTE).await.unwrap_err().status(), 422);
+        assert!(!cache::has("a").await?);
+        Ok(())
+    })
+    .await
 }

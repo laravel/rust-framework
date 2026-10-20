@@ -137,6 +137,12 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
         inner.invalidated.clear();
 
         let active = ActiveTransaction::new(connection.entry.routing());
+        super::events::observe(|| super::events::TransactionBeginning {
+            connection: connection.name().to_owned(),
+            driver: DB::NAME,
+            level: DB::TransactionManager::get_transaction_depth(&inner),
+        })
+        .await;
         Ok(Self {
             connection,
             inner,
@@ -260,6 +266,14 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
             return Err(error);
         }
 
+        let level = self.level();
+        super::events::observe(|| super::events::TransactionCommitting {
+            connection: self.connection.name().to_owned(),
+            driver: DB::NAME,
+            level,
+        })
+        .await;
+
         // Interrupted lifecycle commands leave the entire physical transaction's state uncertain...
         self.inner.invalidated.uncertain();
         if let Err(error) = DB::TransactionManager::commit(&mut self.inner).await {
@@ -279,7 +293,14 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
         self.inner.open = false;
         drop(self.inner);
         drop(self.active);
-        self.callbacks.commit().await
+        let result = self.callbacks.commit().await;
+        super::events::observe(|| super::events::TransactionCommitted {
+            connection: self.connection.name().to_owned(),
+            driver: DB::NAME,
+            level,
+        })
+        .await;
+        result
     }
 
     /// Roll back the transaction or savepoint. This does not clear the scope's modification state.
@@ -289,6 +310,7 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
     /// # Errors
     /// Fails when the database cannot roll back.
     pub async fn rollback(mut self) -> Result<()> {
+        let level = self.level();
         if self.inner.invalidated.is_set() && !self.inner.invalidated.rollback_confirmed() {
             return Ok(());
         }
@@ -301,7 +323,14 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
         self.inner.open = false;
         drop(self.inner);
         drop(self.active);
-        self.callbacks.rollback().await
+        let result = self.callbacks.rollback().await;
+        super::events::observe(|| super::events::TransactionRolledBack {
+            connection: self.connection.name().to_owned(),
+            driver: DB::NAME,
+            level,
+        })
+        .await;
+        result
     }
 
     pub(super) async fn rollback_after_error(self, error: &Error) -> Result<()> {

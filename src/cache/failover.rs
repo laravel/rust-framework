@@ -13,11 +13,12 @@ use crate::error::{Error, Result};
 /// Runs each operation on its stores in order, returning the first that doesn't fail.
 ///
 /// Keys arrive already prefixed, so the stores are used directly. A store that starts failing
-/// is announced once, with [`CacheFailedOver`] and a warning, until it works again.
+/// is announced once after a fallback succeeds, with [`CacheFailedOver`] and a warning.
+/// An all-store failure doesn't change announcement state.
 pub(super) struct FailoverStore {
     name: String,
     stores: Vec<(String, Arc<dyn ErasedStore>)>,
-    /// The stores that failed during the latest operation, or in one under way.
+    /// The stores announced as failing during the latest successful operation.
     failing: Mutex<HashSet<String>>,
 }
 
@@ -35,51 +36,45 @@ impl FailoverStore {
         &'a self,
         operation: impl Fn(&'a dyn ErasedStore) -> BoxFuture<'a, Result<T>>,
     ) -> Result<T> {
-        let mut failed = HashSet::new();
-        let mut last_error = None;
+        let mut failed: Vec<(String, Error)> = Vec::new();
 
         for (name, store) in &self.stores {
             match operation(store.as_ref()).await {
                 Ok(value) => {
-                    self.record_failures(failed);
+                    // Publish every failure before listeners can reenter this store...
+                    let newly_failed = {
+                        let mut failing = self.failing.lock().unwrap_or_else(PoisonError::into_inner);
+                        let newly_failed: Vec<bool> = failed.iter().map(|(name, _)| !failing.contains(name)).collect();
+                        *failing = failed.iter().map(|(name, _)| name.clone()).collect();
+                        newly_failed
+                    };
+                    for ((failed_store, error), announce) in failed.iter().zip(newly_failed) {
+                        if announce {
+                            self.announce(failed_store, name, error).await;
+                        }
+                    }
                     return Ok(value);
                 }
-                Err(error) => {
-                    self.announce(name, &error).await;
-                    failed.insert(name.clone());
-                    last_error = Some(error);
-                }
+                Err(error) => failed.push((name.clone(), error)),
             }
         }
 
-        self.record_failures(failed);
-
-        Err(last_error.expect("failover stores are nonempty after configuration validation"))
+        Err(failed
+            .pop()
+            .expect("failover stores are nonempty after configuration validation")
+            .1)
     }
 
     /// Announce a store that wasn't already failing.
-    async fn announce(&self, failed_store: &str, error: &Error) {
-        // Marked before listeners run, so a listener using this store doesn't announce it again...
-        let started_failing = self
-            .failing
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(failed_store.to_owned());
-        if !started_failing {
-            return;
-        }
-
-        tracing::warn!(store = %self.name, failed_store, %error, "The cache failed over to its next store");
+    async fn announce(&self, failed_store: &str, fallback_store: &str, error: &Error) {
+        tracing::warn!(store = %self.name, failed_store, fallback_store, %error, "The cache failed over to a working store");
         let _ = crate::event::dispatch_observed(|| CacheFailedOver {
             store: self.name.clone(),
             failed_store: failed_store.to_owned(),
+            fallback_store: fallback_store.to_owned(),
             error: error.to_string(),
         })
         .await;
-    }
-
-    fn record_failures(&self, failed: HashSet<String>) {
-        *self.failing.lock().unwrap_or_else(PoisonError::into_inner) = failed;
     }
 }
 

@@ -33,6 +33,146 @@ fn application() -> Application {
 }
 
 #[tokio::test]
+async fn connection_events_follow_logical_identity_not_handle_lookups() -> laravel::Result<()> {
+    use laravel::db::events::ConnectionEstablished;
+
+    application()
+        .scope(async {
+            let events = laravel::event::fake().only::<ConnectionEstablished>();
+            let connection = db::connection_for::<Sqlite>()?;
+            let cloned = connection.clone();
+            assert_eq!(connection.name(), cloned.name());
+            let _same = db::connection_for::<Sqlite>()?;
+            let _other = db::manager().named_for::<Sqlite>("reporting")?;
+            events.assert_dispatched_times::<ConnectionEstablished>(2);
+            events.assert_dispatched_where::<ConnectionEstablished>(|event| {
+                event.connection == "primary" && event.driver == "SQLite"
+            });
+            db::manager().purge("primary");
+            let _replacement = db::connection_for::<Sqlite>()?;
+            events.assert_dispatched_times::<ConnectionEstablished>(3);
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn typed_database_events_observe_redaction_and_nested_outcomes() -> laravel::Result<()> {
+    use laravel::db::events::*;
+    use laravel::event::Event;
+
+    let queries = Arc::new(Mutex::new(Vec::new()));
+    let lifecycle = Arc::new(Mutex::new(Vec::new()));
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| {
+            config.database.default = "primary".into();
+            config.database.connections.insert("primary".into(), memory());
+        })
+        .with_events({
+            let queries = Arc::clone(&queries);
+            let lifecycle = Arc::clone(&lifecycle);
+            move |events, _| {
+                events.listen(move |event: Event<QueryExecuted>| {
+                    let queries = Arc::clone(&queries);
+                    async move {
+                        queries.lock().unwrap().push(event.query.clone());
+                    }
+                });
+                let records = Arc::clone(&lifecycle);
+                events.listen(move |event: Event<TransactionBeginning>| {
+                    let records = Arc::clone(&records);
+                    async move {
+                        records.lock().unwrap().push(("begin", event.level));
+                    }
+                });
+                let records = Arc::clone(&lifecycle);
+                events.listen(move |event: Event<TransactionCommitting>| {
+                    let records = Arc::clone(&records);
+                    async move {
+                        records.lock().unwrap().push(("committing", event.level));
+                    }
+                });
+                let records = Arc::clone(&lifecycle);
+                events.listen(move |event: Event<TransactionCommitted>| {
+                    let records = Arc::clone(&records);
+                    async move {
+                        if event.level == 1 {
+                            db::connection_for::<Sqlite>()?.query("SELECT 1").select().await?;
+                        }
+                        records.lock().unwrap().push(("committed", event.level));
+                        Ok::<(), laravel::Error>(())
+                    }
+                });
+                events.listen(move |event: Event<TransactionRolledBack>| {
+                    let records = Arc::clone(&lifecycle);
+                    async move {
+                        records.lock().unwrap().push(("rollback", event.level));
+                    }
+                });
+            }
+        })
+        .create();
+
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        app.scope(async {
+            let connection = db::connection_for::<Sqlite>()?;
+            connection
+                .query("SELECT ?, ?")
+                .bind("secret")
+                .bind_visible(7_i64)
+                .select()
+                .await?;
+            assert!(connection.query("SELECT missing_column").select().await.is_err());
+            let mut root = connection.begin().await?;
+            let records = Arc::clone(&lifecycle);
+            root.after_commit(move || async move {
+                records.lock().unwrap().push(("callback", 1));
+                Ok(())
+            })
+            .await?;
+            root.begin().await?.commit().await?;
+            root.begin().await?.rollback().await?;
+            root.commit().await?;
+            connection.begin().await?.rollback().await?;
+            drop(connection.begin().await?);
+            Ok::<(), laravel::Error>(())
+        }),
+    )
+    .await
+    .expect("committed listeners must not retain the pool lease")?;
+
+    let queries = queries.lock().unwrap();
+    assert_eq!(queries.len(), 2);
+    assert_eq!(queries[0].connection, "primary");
+    assert_eq!(queries[0].driver, "SQLite");
+    assert_eq!(queries[0].sql, "SELECT ?, ?");
+    assert_eq!(queries[0].bindings.len(), 2);
+    assert_eq!(queries[0].bindings[0].value, None);
+    assert_eq!(queries[0].bindings[1].value.as_deref(), Some("7"));
+    assert!(queries[0].read);
+    assert_eq!(
+        *lifecycle.lock().unwrap(),
+        [
+            ("begin", 1),
+            ("begin", 2),
+            ("committing", 2),
+            ("committed", 2),
+            ("begin", 2),
+            ("rollback", 2),
+            ("committing", 1),
+            ("callback", 1),
+            ("committed", 1),
+            ("begin", 1),
+            ("rollback", 1),
+            ("begin", 1),
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn raw_queries_bind_values_and_return_rows_counts_and_insert_ids() -> laravel::Result<()> {
     let app = application();
     let manager = app.resolve::<DatabaseManager>().await;

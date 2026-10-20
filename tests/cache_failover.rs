@@ -161,7 +161,10 @@ async fn a_store_that_starts_failing_is_announced_once() -> laravel::Result<()> 
         cache::forget("a").await?;
         events.assert_dispatched_times::<CacheFailedOver>(1);
         events.assert_dispatched_where::<CacheFailedOver>(|event| {
-            event.store == "failover" && event.failed_store == "primary" && event.error.contains("down")
+            event.store == "failover"
+                && event.failed_store == "primary"
+                && event.fallback_store == "backup"
+                && event.error.contains("down")
         });
         events.assert_dispatched_where::<CacheHit>(|hit| hit.store == "failover");
 
@@ -188,6 +191,7 @@ async fn listeners_can_use_the_cache_that_failed_over() -> laravel::Result<()> {
                     async move {
                         // Stopping after a few nested announcements makes a regression fail, not overflow...
                         if announced.fetch_add(1, Ordering::SeqCst) < 3 {
+                            assert_eq!(cache::get::<String>("user").await?.as_deref(), Some("Taylor"));
                             cache::add("alerted", true, MINUTE).await?;
                         }
                         Ok(())
@@ -219,9 +223,31 @@ async fn when_every_store_fails_the_last_error_is_returned() -> laravel::Result<
     backup.set_down(true);
 
     app.scope(async {
+        let events = event::fake();
         let error = cache::get::<i64>("a").await.unwrap_err();
         assert_eq!(error.status(), 503);
         assert!(error.to_string().contains("The flaky store is down"));
+        events.assert_not_dispatched::<CacheFailedOver>();
+
+        backup.set_down(false);
+        cache::put("a", 7, MINUTE).await?;
+        assert_eq!(cache::get::<i64>("a").await?, Some(7));
+        events.assert_dispatched_times::<CacheFailedOver>(1);
+        events.assert_dispatched_where::<CacheFailedOver>(|event| {
+            event.failed_store == "primary" && event.fallback_store == "backup"
+        });
+
+        backup.set_down(true);
+        assert!(cache::get::<i64>("a").await.is_err());
+        backup.set_down(false);
+        assert_eq!(cache::get::<i64>("a").await?, Some(7));
+        events.assert_dispatched_times::<CacheFailedOver>(1);
+
+        primary.set_down(false);
+        assert_eq!(cache::get::<i64>("a").await?, None);
+        primary.set_down(true);
+        assert_eq!(cache::get::<i64>("a").await?, Some(7));
+        events.assert_dispatched_times::<CacheFailedOver>(2);
         Ok(())
     })
     .await

@@ -14,6 +14,7 @@
 //! ```
 
 mod connection;
+pub mod events;
 mod message;
 mod pending;
 mod subscription;

@@ -36,6 +36,7 @@
 mod attributes;
 mod config;
 mod engine;
+pub mod events;
 mod finder;
 #[cfg(feature = "minijinja")]
 mod jinja;
@@ -83,13 +84,15 @@ use crate::http::response_headers::PendingHeaders;
 /// `{% extends "layouts.app" %}`. A package's views are named with their
 /// namespace, as in `billing::invoice`.
 pub fn view(name: impl Into<String>, data: impl IntoViewData) -> View {
-    View {
+    let view = View {
         name: name.into(),
         data: data.into_view_data(),
         markup: Vec::new(),
         block: None,
         headers: PendingHeaders::default(),
-    }
+    };
+    crate::event::dispatch_observed_background(|| events::ViewCreating { view: view.clone() });
+    view
 }
 
 /// Whether a view exists.
@@ -216,6 +219,7 @@ impl View {
     #[track_caller]
     pub fn render(&self) -> Result<Html> {
         let context = Context::expect("laravel::view()");
+        crate::event::dispatch_observed_background(|| events::ViewComposing { view: self.clone() });
         let views = context.views();
         let session = context.session();
 

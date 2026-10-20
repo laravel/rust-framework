@@ -1,7 +1,7 @@
 //! Events the cache dispatches as values are read, written and removed.
 //!
 //! Listen for them like any other [event](crate::event). They're only built when a listener
-//! or an event fake would receive them, so caching costs nothing extra without one.
+//! or an event fake would receive them.
 //!
 //! ```
 //! use laravel::Application;
@@ -24,7 +24,8 @@
 //! Keys are as the application wrote them, without the cache prefix. Durations measure the
 //! store's operation; for `many` and `put_many`, each key's event carries the whole batch's.
 //! Events are dispatched and awaited before the cache operation returns, so a listener's
-//! error is the operation's error, after the store has already changed.
+//! error is the operation's error. Before-events run before touching the store. Failure
+//! listeners never replace the store's original error.
 
 use std::time::Duration;
 
@@ -92,8 +93,9 @@ pub struct CacheFlushed {
     pub duration: Duration,
 }
 
-/// A failover store's operation failed in one of its stores, which it then skipped. Dispatched
-/// when a store starts failing, not again while it keeps failing.
+/// A fallback successfully completed an operation after another store failed. Dispatched
+/// once per failing store until a successful operation resets its announcement state.
+/// All-store failures do not emit this event or change that state.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct CacheFailedOver {
@@ -101,6 +103,116 @@ pub struct CacheFailedOver {
     pub store: String,
     /// The name of the store that failed.
     pub failed_store: String,
+    /// The store that successfully completed the operation.
+    pub fallback_store: String,
     /// What went wrong.
+    pub error: String,
+}
+
+/// A key is about to be read from the store.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct RetrievingKey {
+    /// The store's name.
+    pub store: String,
+    /// The key without its prefix.
+    pub key: String,
+}
+
+/// A batch of keys is about to be read from the store.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct RetrievingManyKeys {
+    /// The store's name.
+    pub store: String,
+    /// The application keys being read, without their prefixes.
+    pub keys: Vec<String>,
+}
+
+/// A value is about to be written, including a conditional `add` attempt.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct WritingKey {
+    /// The store's name.
+    pub store: String,
+    /// The key without its prefix.
+    pub key: String,
+    /// The encoded JSON value.
+    pub value: String,
+    /// The requested lifetime.
+    pub ttl: Duration,
+}
+
+/// A batch of values is about to be written.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct WritingManyKeys {
+    /// The store's name.
+    pub store: String,
+    /// Application keys and encoded JSON values, in input order.
+    pub values: Vec<(String, String)>,
+    /// The requested lifetime.
+    pub ttl: Duration,
+}
+
+/// A store returned an error while writing a key. A rejected `add` is not a failure.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct KeyWriteFailed {
+    /// The store's name.
+    pub store: String,
+    /// The key without its prefix.
+    pub key: String,
+    /// The attempted encoded JSON value.
+    pub value: String,
+    /// The requested lifetime.
+    pub ttl: Duration,
+    /// How long the store operation took, including the whole batch for batch writes.
+    pub duration: Duration,
+    /// The store error's message.
+    pub error: String,
+}
+
+/// A key is about to be removed.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct ForgettingKey {
+    /// The store's name.
+    pub store: String,
+    /// The key without its prefix.
+    pub key: String,
+}
+
+/// Removing a key returned `false` or an error.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct KeyForgetFailed {
+    /// The store's name.
+    pub store: String,
+    /// The key without its prefix.
+    pub key: String,
+    /// How long removal took.
+    pub duration: Duration,
+    /// The store error, or `None` when no unexpired value existed.
+    pub error: Option<String>,
+}
+
+/// Every cached value is about to be flushed from a store.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct CacheFlushing {
+    /// The store's name.
+    pub store: String,
+}
+
+/// A store returned an error while flushing its values.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct CacheFlushFailed {
+    /// The store's name.
+    pub store: String,
+    /// How long flushing took.
+    pub duration: Duration,
+    /// The store error's message.
     pub error: String,
 }

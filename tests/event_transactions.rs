@@ -291,7 +291,7 @@ async fn fakes_record_marked_events_when_the_transaction_commits() -> laravel::R
     let app = application();
     app.scope(async {
         create_orders().await?;
-        let events = Arc::new(event::fake());
+        let events = Arc::new(event::fake().only::<OrderPlaced>());
         let connection = db::connection_for::<Sqlite>()?;
         let rejected: laravel::Result<()> = connection
             .transaction(async |tx| {

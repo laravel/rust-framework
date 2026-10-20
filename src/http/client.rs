@@ -33,6 +33,7 @@
 pub(crate) mod attachment;
 mod body;
 mod error;
+pub mod events;
 mod fake;
 mod pending;
 mod request;

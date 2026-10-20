@@ -115,7 +115,7 @@ cache.add_store("failover", StoreConfig::failover(["database", "memory"]));
 CACHE_STORE=failover
 ```
 
-Every operation starts with the first store again, so the failover store uses the first store as soon as it recovers. When every store fails, the operation returns the last store's error. When a store starts failing, Laravel Omega logs a warning and dispatches a `CacheFailedOver` [event](#events).
+Every operation starts with the first store again, so the failover store uses the first store as soon as it recovers. When every store fails, the operation returns the last store's error. After a fallback succeeds, Laravel Omega logs a warning and dispatches a `CacheFailedOver` [event](#events) for each newly failing store.
 
 Laravel Omega doesn't copy values and locks between stores. Anything written to the fallback during an outage is invisible once the first store is back. So either fail over to a store that all your servers share, or accept that each server caches and locks on its own during an outage.
 
@@ -501,14 +501,23 @@ The cache dispatches [events](events.md) when it reads, writes, and removes valu
 
 | Event | Dispatched when |
 | --- | --- |
+| `RetrievingKey` | Before reading a key with `get`, `has`, `pull`, or `remember` |
+| `RetrievingManyKeys` | Before a batch read with `many` or `flexible`, including only application keys not already memoized |
 | `CacheHit` | A key read with `get`, `has`, `many`, `pull`, `remember`, or `flexible` has a value |
 | `CacheMissed` | A key read with one of those methods is missing or expired |
 | `KeyWritten` | `put`, `put_many`, `remember`, or `flexible` stores a value, or `add` adds one |
+| `WritingKey` | Before a single write or conditional `add` attempt, including writes by `remember` and `flexible` |
+| `WritingManyKeys` | Before `put_many` writes its batch |
+| `KeyWriteFailed` | A store returns `Err` from a write; batch errors announce each attempted application key |
+| `ForgettingKey` | Before a key is removed |
 | `KeyForgotten` | `forget`, `pull`, or a zero lifetime removes a key |
+| `KeyForgetFailed` | Removal returns `false` (no unexpired value) or `Err` |
+| `CacheFlushing` | Before `flush` clears a store |
 | `CacheFlushed` | `flush` empties a store |
-| `CacheFailedOver` | A [failover store](#failing-over)'s store starts failing, with its name and the error |
+| `CacheFlushFailed` | A store returns `Err` from `flush` |
+| `CacheFailedOver` | A [failover store](#failing-over) successfully uses a fallback after another store fails |
 
-The events live in `laravel::cache::events`. Each event carries the store's name, the key without the cache prefix, and how long the store took. `CacheHit` and `KeyWritten` also carry the stored JSON value, and `KeyWritten` carries the lifetime:
+The events live in `laravel::cache::events` and own their payloads. They carry the store's name and, where applicable, application keys without the cache prefix. Write events carry encoded JSON values and the requested lifetime. Outcome events carry the store operation's duration; each key in a batch carries the whole batch duration. Before-events have no duration. `CacheFailedOver` carries `failed_store`, `fallback_store`, and the error message:
 
 ```rust
 use laravel::cache::events::CacheMissed;
@@ -520,7 +529,11 @@ async fn log_miss(event: Event<CacheMissed>) {
 }
 ```
 
-These operations don't dispatch events: counters, `touch`, locks, reads of values that a [memo](#memoizing-reads) already remembered, and the keys that `flexible` keeps for itself. Listeners run before the cache operation returns, so a listener's error becomes the operation's error, after the store has already changed. The cache builds an event only when something listens for it.
+Counters, nonzero `touch`, locks, memoized reads, and the keys that `flexible` keeps for itself don't dispatch value lifecycle events. Zero lifetimes follow removal events, except `add`, which returns `false` without accessing the store. An `add` rejected because a key already exists emits `WritingKey` but neither `KeyWritten` nor `KeyWriteFailed`: it is not a storage failure. A failed batch may have partially written values; its failure events describe attempted keys, not a rollback.
+
+Listeners are awaited before the operation returns. A before-listener error prevents the store operation; a success-listener error is returned after the store has changed. Failure listeners cannot replace an existing store error. When removal returns `false`, `KeyForgetFailed.error` is `None`, and a listener error is returned normally. Store errors populate failure events with their messages. The cache builds an event only when something listens for it.
+
+Failover warnings and `CacheFailedOver` events are emitted only after a fallback returns `Ok`, including a cache miss or rejected conditional add. An all-store failure returns the last error without announcing a successful failover. Announcement state tracks the failed stores from the latest successful operation, so repeated use of the same fallback doesn't repeat announcements. An all-store outage does not consume or reset that deduplication. Failover listeners may use the same cache without recursively announcing the same outage. Their errors do not replace the successful fallback result.
 
 <a name="custom-drivers"></a>
 ## Custom drivers
