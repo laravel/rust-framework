@@ -351,7 +351,8 @@ To learn more about HTTP tests, see [Testing](testing.md).
 | `Redis::connection('cache')` | `redis::named("cache")?` |
 | `Redis::pipeline(fn ($pipe) => ...)`, `Redis::transaction(fn ($redis) => ...)` | `connection.pipeline(\|pipe\| { .. })`, `connection.transaction(\|tx\| { .. })` |
 | `Redis::publish('orders', json_encode($order))` | `redis::connection()?.publish("orders", order).await?` |
-| `Redis::eval($script, 1, 'key', $value)` | `Script::new(script).key("key").arg(value).invoke_async(&mut connection)` |
+| `Redis::command('CLIENT', ['INFO'])` | `connection.command("CLIENT").arg("INFO").await?` |
+| `Redis::eval($script, 1, 'key', $value)` | `connection.eval(script).key("key").arg(value).await?` |
 | `Redis::subscribe(['orders'], fn ($message) => ...)` | `redis::connection()?.subscribe("orders").await?`, a stream of messages |
 | `->middleware('cache.headers:public;max_age=300;etag')` | `.middleware(CacheHeaders::new().public().max_age(..).etag())` |
 | `resources/views/errors/404.blade.php` | `resources/views/errors/404.html`, and `4xx.html` and `5xx.html` for a whole class of statuses |
@@ -600,10 +601,10 @@ The [cache](cache.md) keeps Laravel Classic's named stores, `CACHE_STORE`, `CACH
 | `REDIS_PREFIX` prefixes every key, with `laravel-database-` by default | Laravel Omega writes keys exactly as given, because the client can't tell which arguments of a command are keys. The cache keeps its own prefix. When several applications share a server, give each its own database or prefix your keys |
 | `REDIS_CLIENT` chooses PhpRedis or Predis | There's one client, the `redis` crate |
 | PhpRedis serializers and compression | Values are strings. Serialize structured values with Serde |
-| Commands are dynamic methods on the facade | The `Commands` trait has a typed method for each command, with a fixed return type. `client::cmd` builds any other command |
+| Commands are dynamic methods on the facade | The `Commands` trait has a typed method for each command, with a fixed return type. `connection.command("NAME").arg(..)` runs any other command |
 | `Redis::pipeline` and `Redis::transaction` return an array of results | `pipeline` and `transaction` decode the results into the type you give them, such as a tuple. Write `let () =` when you don't need them |
 | `Redis::publish` sends the string you give it, so you `json_encode` other values yourself | `publish` sends strings, numbers and booleans as they are, and structs and collections as JSON, which `message.json()` reads |
-| `Redis::eval($script, $numberOfKeys, ...$arguments)` | `client::Script` takes keys with `key` and other values with `arg`, so you never count the keys |
+| `Redis::eval($script, $numberOfKeys, ...$arguments)` | `eval` takes keys with `key` and other values with `arg`, so you never count the keys |
 | `Redis::subscribe` takes a callback and blocks | `subscribe` returns a stream of `Message` values, on a connection of its own |
 | A subscription throws an exception when its connection drops | A subscription reconnects and subscribes again for up to 30 seconds. If it can't, its stream ends |
 | Each PHP process has its own connection, so blocking commands such as `BLPOP` run on it | Every request shares one connection per name, so blocking commands and `WATCH` run on a `dedicated()` connection |

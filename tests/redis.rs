@@ -509,22 +509,39 @@ async fn transactions_run_in_multi_and_pipelines_do_not() {
 
 #[tokio::test]
 #[ignore = "requires OMEGA_TEST_REDIS_URL pointing to a disposable Redis server"]
-async fn scripts_run_on_a_connection() {
+async fn commands_and_scripts_without_methods_run_on_a_connection() {
     let manager = manager([("default", ConnectionConfig::new(server()).database(14))]);
     let mut connection = manager.connection().unwrap();
-    let (first, second) = (key("first"), key("second"));
-    connection.set(second.as_str(), 2).await.unwrap();
+    let (first, second, third) = (key("first"), key("second"), key("third"));
 
-    let script = client::Script::new("return redis.call('INCRBY', KEYS[1], ARGV[1]) + redis.call('GET', KEYS[2])");
-    let total: i64 = script
-        .key(first.as_str())
-        .key(second.as_str())
-        .arg(10)
-        .invoke_async(&mut connection)
+    let () = connection.command("SET").arg(second.as_str()).arg(2).await.unwrap();
+    let encoding: String = connection
+        .command("OBJECT")
+        .arg("ENCODING")
+        .arg(second.as_str())
         .await
         .unwrap();
+    assert_eq!(encoding, "int");
 
-    assert_eq!(total, 12);
+    // The server forgets cached scripts, so the first call sends the whole script...
+    let () = connection.command("SCRIPT").arg("FLUSH").await.unwrap();
+    let script = "return {redis.call('INCRBY', KEYS[1], ARGV[1]) + redis.call('GET', KEYS[2]), #KEYS, #ARGV}";
+    for expected in [12, 22] {
+        let (total, keys, args): (i64, i64, i64) = connection
+            .eval(script)
+            .key(first.as_str())
+            .key(vec![second.as_str(), third.as_str()])
+            .arg(10)
+            .await
+            .unwrap();
+        assert_eq!((total, keys, args), (expected, 3, 1));
+    }
+
+    let failure = connection
+        .eval::<()>("return redis.error_reply('nope')")
+        .await
+        .unwrap_err();
+    assert!(failure.to_string().contains("nope"), "{failure}");
 
     connection.del(&[first.as_str(), second.as_str()]).await.unwrap();
 }

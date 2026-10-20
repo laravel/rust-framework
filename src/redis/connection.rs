@@ -13,6 +13,7 @@ use futures_util::future::{BoxFuture, Shared};
 use serde::Serialize;
 
 use super::message;
+use super::pending::{PendingCommand, PendingScript};
 use super::subscription::{Subscription, Topics};
 use crate::config::redis::{ConnectionConfig, Source};
 use crate::{Error, Result};
@@ -26,7 +27,8 @@ use crate::{Error, Result};
 ///
 /// Every command of the [`client`](crate::redis::client) crate runs on a connection: the typed
 /// [`Commands`](crate::redis::Commands), [pipelines](crate::redis::client::Pipeline) and
-/// [scripts](crate::redis::client::Script).
+/// [scripts](crate::redis::client::Script). [`command`](Self::command) runs any other command, and
+/// [`eval`](Self::eval) runs a Lua script.
 ///
 /// ```no_run
 /// # async fn example() -> laravel::Result<()> {
@@ -80,7 +82,7 @@ impl Connection {
     /// Run commands in one transaction, with `MULTI` and `EXEC`, and return their results.
     ///
     /// No other client's command runs between them. They run once Redis receives the whole transaction, so one
-    /// command can't use another's result: use a [script](crate::redis::client::Script) for that. Commands marked
+    /// command can't use another's result: use a [script](Self::eval) for that. Commands marked
     /// `ignore` leave the results out.
     ///
     /// ```no_run
@@ -129,6 +131,48 @@ impl Connection {
         commands(&mut pipeline);
 
         Ok(pipeline.query_async(&mut self.clone()).await?)
+    }
+
+    /// Build a command that has no [`Commands`](crate::redis::Commands) method, then `.await` it for the reply.
+    ///
+    /// ```no_run
+    /// # async fn example() -> laravel::Result<()> {
+    /// use laravel::redis;
+    ///
+    /// let redis = redis::connection()?;
+    /// let info: String = redis.command("CLIENT").arg("INFO").await?;
+    /// let () = redis.command("CLIENT").arg("SETNAME").arg("worker").await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    /// Awaiting it fails when the command fails, or the reply doesn't decode as `T`.
+    pub fn command<T>(&self, name: &str) -> PendingCommand<T> {
+        PendingCommand::new(self.clone(), name)
+    }
+
+    /// Build a call to a Lua script, then `.await` it for the script's return value.
+    ///
+    /// The script runs on the server as one atomic operation, and reads its keys from `KEYS` and other values
+    /// from `ARGV`. Each call sends the script's SHA-1 hash, and sends the whole script only when the server
+    /// hasn't cached it yet.
+    ///
+    /// ```no_run
+    /// # async fn example() -> laravel::Result<()> {
+    /// use laravel::redis;
+    ///
+    /// let visits: i64 = redis::connection()?
+    ///     .eval("return redis.call('INCRBY', KEYS[1], ARGV[1])")
+    ///     .key("visits")
+    ///     .arg(5)
+    ///     .await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    /// Awaiting it fails when the script fails, or its return value doesn't decode as `T`.
+    pub fn eval<T>(&self, script: &str) -> PendingScript<T> {
+        PendingScript::new(self.clone(), script)
     }
 
     /// Publish a message on a channel, and return how many subscribers received it.

@@ -151,11 +151,13 @@ let mut redis = redis::connection()?;
 let avatar: Option<Vec<u8>> = AsyncCommands::get(&mut redis, "avatar:42").await?;
 ```
 
-For a command that has no method, build it with `client::cmd`:
+For a command that has no method, build it with `command`, add its arguments with `arg`, and await it:
 
 ```rust
-let info: String = client::cmd("CLIENT").arg("INFO").query_async(&mut redis).await?;
+let info: String = redis.command("CLIENT").arg("INFO").await?;
 ```
+
+Like `pipeline`, `command` decodes the reply into the type you give it. Write `let () =` when you don't need the reply.
 
 <a name="pipelines-and-transactions"></a>
 ## Pipelines and transactions
@@ -191,29 +193,27 @@ Both methods decode their results into the type you give them, such as a tuple w
 <a name="lua-scripts"></a>
 ## Lua scripts
 
-A Lua script runs on the server as a single, atomic operation, and it can read values while it runs. This one increments a counter, and increments a second counter once the first passes five:
+A Lua script runs on the server as a single, atomic operation, and it can read values while it runs. Pass the script to `eval`, then add keys with `key` and other values with `arg`. The script reads them as `KEYS` and `ARGV`. This script increments a counter, and increments a second counter once the first passes five:
 
 ```rust
-use laravel::redis::{self, client::Script};
+use laravel::redis;
 
-let script = Script::new(r#"
-    local counter = redis.call("incr", KEYS[1])
+let counter: i64 = redis::connection()?
+    .eval(r#"
+        local counter = redis.call("incr", KEYS[1])
 
-    if counter > 5 then
-        redis.call("incr", KEYS[2])
-    end
+        if counter > 5 then
+            redis.call("incr", KEYS[2])
+        end
 
-    return counter
-"#);
-
-let counter: i64 = script
+        return counter
+    "#)
     .key("first-counter")
     .key("second-counter")
-    .invoke_async(&mut redis::connection()?)
     .await?;
 ```
 
-Pass keys with `key` and other values with `arg`. The script reads them as `KEYS` and `ARGV`. `invoke_async` sends the script's SHA-1 hash, and sends the whole script only when the server hasn't cached it yet. See the [Redis documentation](https://redis.io/docs/latest/develop/programmability/eval-intro/) for more on scripting.
+Each call sends the script's SHA-1 hash, and sends the whole script only when the server hasn't cached it yet. See the [Redis documentation](https://redis.io/docs/latest/develop/programmability/eval-intro/) for more on scripting.
 
 <a name="blocking-commands"></a>
 ## Blocking commands

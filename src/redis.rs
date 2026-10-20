@@ -15,6 +15,7 @@
 
 mod connection;
 mod message;
+mod pending;
 mod subscription;
 
 use std::collections::BTreeMap;
@@ -27,6 +28,7 @@ use crate::{Error, Result};
 
 pub use self::connection::Connection;
 pub use self::message::Message;
+pub use self::pending::{PendingCommand, PendingScript};
 pub use self::subscription::Subscription;
 /// The `redis` crate, re-exported so applications use the framework's version: pipelines, scripts, values and
 /// errors.
