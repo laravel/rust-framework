@@ -36,6 +36,41 @@ impl Greet {
     }
 }
 
+/// Show inline console markup, or render a supplied markup string.
+#[derive(clap::Parser)]
+#[command(name = "console:markup")]
+struct Markup {
+    text: Option<String>,
+}
+
+#[laravel::console::command]
+impl Markup {
+    async fn handle(self, console: &mut Console) {
+        if let Some(text) = self.text {
+            console.markup(text);
+            return;
+        }
+
+        console.line("Laravel Omega / inline console markup");
+        console.new_line();
+        console.markup("<fg=sky-400>Hello, Taylor.</> <fg=emerald-400;options=bold>Ready to ship.</>");
+        console.markup("<fg=amber-400>amber-400</>  <fg=rose-400>rose-400</>  <fg=violet-400>violet-400</>");
+        console.markup("<fg=mauve-400>mauve-400</>  <fg=olive-400>olive-400</>  <fg=mist-400>mist-400</>");
+        console.markup(
+            "<fg=sky-400>Outer sky <options=bold>bold <fg=rose-400>inner rose</> sky bold</> sky restored</> plain",
+        );
+        console.markup("<fg=black;bg=cyan> ANSI background </>  <fg=slate-950;bg=emerald-400;options=bold> Tailwind background </>");
+        console.markup("<fg=#ff8800>Hex #ff8800</>  <options=underscore>underline</>");
+        console.markup(format!(
+            "Literal: {}",
+            laravel::console::escape_markup("<fg=red>not a tag</>")
+        ));
+        console.line("line stays literal: <fg=red>not parsed</>");
+        console.new_line();
+        console.line("No style leaks into the next line.");
+    }
+}
+
 /// Build a greeting interactively.
 #[derive(clap::Parser)]
 #[command(name = "greet:interactive")]
@@ -151,6 +186,7 @@ fn main() -> ExitCode {
         })
         .with_commands(|commands, _| {
             commands.add::<Greet>();
+            commands.add::<Markup>();
             commands.add::<InteractiveGreet>();
             commands.add::<ConsoleShowcase>();
         })

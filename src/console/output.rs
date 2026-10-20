@@ -293,6 +293,50 @@ impl Console {
         self.write_line(Stream::Stdout, message.as_ref(), Verbosity::Normal);
     }
 
+    /// Write inline styled markup to stdout, followed by a newline.
+    ///
+    /// Supports `fg`, `bg`, and `options` attributes, closed with `</>`. Nested tags inherit
+    /// and restore outer formatting. Colors include ANSI names, Tailwind CSS v4.3.3 shades,
+    /// and `#rgb` / `#rrggbb`. Options are `bold`, `underscore`, `blink`, `reverse`, `conceal`.
+    /// Use [`escape_markup`](super::escape_markup) for interpolated literal or untrusted text.
+    ///
+    /// Unknown or invalid tags and their matching `</>` remain literal. Unclosed styles end
+    /// at this call; unmatched `</>` remains literal. `\<` and `\\` escape `<` and `\`.
+    /// Raw terminal escapes and control characters except newlines and tabs are removed.
+    /// Captured, redirected, `NO_COLOR`, and `TERM=dumb` output omits recognized tags and
+    /// styling. Quiet mode suppresses the line, just like [`line`](Self::line).
+    ///
+    /// ```no_run
+    /// # fn example(console: &mut laravel::console::Console) {
+    /// console.markup("<fg=sky-400>Hello, Taylor.</>");
+    /// console.markup("<fg=black;bg=cyan> Notice </> <fg=emerald-400;options=bold>Ready</>");
+    /// # }
+    /// ```
+    pub fn markup(&mut self, message: impl AsRef<str>) {
+        use super::markup::Colors;
+
+        if self.is_quiet() || self.closed.contains(Stream::Stdout) {
+            return;
+        }
+
+        let terminal = console::Term::stdout();
+        let colors = if self.is_captured()
+            || !io::stdout().is_terminal()
+            || !color_allowed()
+            || !terminal.features().colors_supported()
+        {
+            Colors::Plain
+        } else if terminal.features().true_colors_supported() {
+            Colors::Rgb
+        } else if std::env::var("TERM").is_ok_and(|term| term.contains("256color")) {
+            Colors::Indexed
+        } else {
+            Colors::Ansi
+        };
+
+        self.line(super::markup::render(message.as_ref(), colors));
+    }
+
     pub(crate) fn help(&mut self, help: &super::clap::builder::StyledStr) {
         let message = if !self.is_captured() && io::stdout().is_terminal() && color_allowed() {
             help.ansi().to_string()

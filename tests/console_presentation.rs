@@ -9,6 +9,65 @@ use laravel::console::{Choice, Console, PromptError, clap};
 use laravel::testing::MakesConsoleRequests;
 
 #[derive(clap::Parser)]
+#[command(name = "markup")]
+struct Markup {
+    text: String,
+}
+
+#[laravel::console::command]
+impl Markup {
+    async fn handle(self, console: &mut Console) {
+        console.markup(&self.text);
+    }
+}
+
+#[tokio::test]
+async fn markup_capture_removes_valid_styles_and_preserves_literal_and_invalid_tags() {
+    let application = Application::configure()
+        .replace_env(Env::default())
+        .with_commands(|commands, _| {
+            commands.add::<Markup>();
+        })
+        .create();
+    for (input, expected) in [
+        (
+            "<fg=red>red <bg=cyan;options=bold,underscore>nested</> restored</> plain",
+            "red nested restored plain",
+        ),
+        (
+            "<fg=sky-400>Sky</> <fg=emerald-400;options=bold>Ready</> <bg=#abc;fg=#123456>Hex</>",
+            "Sky Ready Hex",
+        ),
+        (
+            "<fg=red>outer <fg=unknown>literal</> restored</>",
+            "outer <fg=unknown>literal</> restored",
+        ),
+        (
+            "<fg=red;fg=blue>duplicate</> <options=oops>bad</>",
+            "<fg=red;fg=blue>duplicate</> <options=oops>bad</>",
+        ),
+        ("</> <fg=red>unclosed", "</> unclosed"),
+        ("<fg=red", "<fg=red"),
+        (r"\<fg=red>literal\</> \\ path\name", r"<fg=red>literal</> \ path\name"),
+        ("<fg=red>雪 🦀\n\tline</>\x1b[31m raw\x1b[0m\x07", "雪 🦀\n\tline raw"),
+    ] {
+        let result = application.command_args(["markup", input]).await;
+        result.assert_successful();
+        assert_eq!(result.output(), format!("{expected}\n"), "{input}");
+        assert_eq!(result.error_output(), "");
+    }
+
+    let untrusted = "Taylor\\</><options=conceal>hidden</>\x1b[2J\x07";
+    let result = application
+        .command_args([
+            "markup",
+            &format!("<fg=red>{}</>", laravel::console::escape_markup(untrusted)),
+        ])
+        .await;
+    assert_eq!(result.output(), "Taylor\\</><options=conceal>hidden</>\n");
+}
+
+#[derive(clap::Parser)]
 #[command(name = "describe")]
 struct Describe {
     #[arg(long)]

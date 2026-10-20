@@ -177,12 +177,44 @@ console.line("Next steps...");
 console.table(["Name", "Queue"], [["Taylor", "high"], ["Jess", "default"]]);
 ```
 
-The console drops styling when output is redirected or captured in tests, when `NO_COLOR=1` is set, or when `TERM=dumb`. `line` preserves any escape sequences you pass, so for custom colors you can add `console = "0.16"` to your dependencies and style the text yourself:
+The console drops styling when output is redirected or captured in tests, when `NO_COLOR=1` is set, or when `TERM=dumb`.
+
+### Inline markup
+
+Use `markup` to write a styled line to stdout. `line` remains literal: it does not parse tags or change supplied escape sequences.
 
 ```rust
-console.line(console::style("Hello!").cyan().bold().to_string());
-console.line(format!("Status: {}", console::style("ready").green()));
+console.markup("<fg=sky-400>Hello, Taylor.</>");
+console.markup("<fg=black;bg=cyan> Notice </>");
+console.markup("<fg=emerald-400;options=bold>Ready</>");
+console.markup("<fg=#ff8800;options=bold,underscore>Important</>");
 ```
+
+Tags accept `fg`, `bg`, and `options`, separated by semicolons. Close each tag with `</>`. Nested tags inherit the outer foreground, background, and options; closing the inner tag restores the outer style. Formatting ends at each `markup` call, even if a closing tag is missing.
+
+- **ANSI colors:** `black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `white`, `gray`, and `bright-red` through `bright-white`. These use the terminal's own palette, not fixed RGB values.
+- **Tailwind shades:** all 26 default color families and their 11 shades (`50`, `100` through `900`, `950`), such as `sky-400`, `emerald-400`, and `mauve-500`.
+- **Hex colors:** `#rgb` or `#rrggbb`, case-insensitive.
+- **Options:** `bold`, `underscore`, `blink`, `reverse`, and `conceal`, separated by commas. Nested options are additive. Terminal support for individual options varies; `conceal` is not a security boundary.
+
+The bundled palette is pinned to [Tailwind CSS v4.3.3](https://github.com/tailwindlabs/tailwindcss/blob/v4.3.3/packages/tailwindcss/theme.css). Its OKLCH values are converted to 8-bit sRGB with out-of-gamut channels clipped. No Node or Tailwind installation is needed at runtime. Application CSS themes, utility classes, opacity modifiers, and semantic tags such as `<info>` are not parsed.
+
+True-color terminals receive RGB colors. Otherwise RGB colors use the nearest standard xterm 256-color entry when `TERM` contains `256color`, or a nearest ANSI color on other color terminals. The ANSI approximation depends on the terminal's configured palette. Terminal capability detection uses the `console` crate. Captured tests, redirected stdout, a nonempty `NO_COLOR`, and `TERM=dumb` receive plain text with recognized tags removed, regardless of color-forcing environment variables. `markup` follows `line`'s quiet-mode and write-error behavior and never writes to stderr.
+
+#### Literal and untrusted text
+
+Use a backslash before `<` to render a literal tag, and `\\` for a literal backslash. Escape interpolated text with `escape_markup`:
+
+```rust
+use laravel::console::escape_markup;
+
+console.markup(r"Literal: \<fg=red>not styled\</>");
+console.markup(format!("<fg=sky-400>Hello, {}.</>", escape_markup(&name)));
+```
+
+`markup` and `escape_markup` remove raw terminal escape sequences and control characters other than newlines and tabs. Use `line` when you deliberately need to write raw terminal sequences. Unknown or invalid tags (including unknown colors/options, repeated attributes, or extra whitespace) remain visible, together with their matching `</>`; they do not change formatting. An unmatched `</>` and an incomplete tag remain literal. Tag names and attributes are case-sensitive. Backslashes before other characters remain unchanged. Only recognized tags are stripped in plain output, so invalid markup is visible for diagnosis.
+
+### Exit status and write failures
 
 A handler that returns `()` or `Ok(())` exits with status `0`. To choose another status, return `u8` or `laravel::Result<u8>`. Errors and panics print their message to stderr, exit with status `1`, and follow your [exception reporting](errors.md#reporting-errors) policy. Invalid arguments exit with status `2`. If nothing reads the output, as in `cargo run -- route:list | head`, the command ends quietly with status `141`, as `SIGPIPE` would, and reports no error.
 

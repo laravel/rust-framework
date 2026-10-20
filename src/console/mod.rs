@@ -48,12 +48,14 @@ use crate::container::{self, Inject};
 use crate::context::Context;
 use crate::error::Result;
 
+mod markup;
 mod output;
 mod progress;
 mod prompt;
 pub(crate) mod signals;
 mod verbosity;
 
+pub use markup::escape_markup;
 pub use output::Console;
 pub(crate) use output::OutputClosed;
 pub use progress::{Progress, ProgressGroup, ProgressUpdate};
