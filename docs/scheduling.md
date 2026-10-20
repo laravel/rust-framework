@@ -351,7 +351,7 @@ The scheduler dispatches [events](events.md) from `laravel::schedule::events` as
 
 A failed task dispatches `ScheduledTaskFinished` and then `ScheduledTaskFailed`. A constraint or election failure dispatches only `ScheduledTaskFailed`. Tasks excluded by their environment or calendar dispatch nothing. The scheduler reports a listener's error, which makes `schedule:run` fail but doesn't stop any task.
 
-While a task runs, its description is available to your logs as the `scheduled_task` [context](context.md) value.
+While a task runs, its description is available to your logs as the `scheduled_task` [context](context.md) value, and its log lines carry a `scheduled_task` [span](logging.md#command-context) for tracing tools.
 
 <a name="testing"></a>
 ## Testing

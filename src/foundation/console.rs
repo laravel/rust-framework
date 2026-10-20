@@ -97,7 +97,10 @@ impl Application {
         arguments: Result<Vec<OsString>, String>,
         console: &mut Console,
     ) -> u8 {
-        Context::new(Arc::clone(&self.shared), None)
+        let started = std::time::Instant::now();
+        let context = Context::new(Arc::clone(&self.shared), None);
+        context
+            .clone()
             .scope(async {
                 let result = AssertUnwindSafe(async {
                     self.boot().await?;
@@ -117,10 +120,20 @@ impl Application {
                 .await
                 .unwrap_or_else(|panic| Err(crate::exceptions::panic::into_error(&*panic)));
 
-                match result {
+                // Report the failure in the command's span, so it's part of the command's trace...
+                let _span = context.command_span().entered();
+                let code = match result {
                     Ok(code) => code,
                     Err(error) => self.command_failed(&error, console),
-                }
+                };
+                tracing::debug!(
+                    target: super::logging::COMMAND_TARGET,
+                    exit_code = code,
+                    duration_ms = crate::foundation::logging::duration_ms(started.elapsed()),
+                    "Command finished",
+                );
+
+                code
             })
             .await
     }

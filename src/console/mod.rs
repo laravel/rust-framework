@@ -41,6 +41,7 @@ use std::panic::AssertUnwindSafe;
 
 use futures_util::future::BoxFuture;
 use indexmap::IndexMap;
+use tracing::Instrument;
 
 use crate::Application;
 use crate::config::Section;
@@ -567,12 +568,25 @@ impl Commands {
         let context = Context::expect("console command execution");
         context.set_console_definition(definition);
 
+        // Long-running commands have no span of their own; their requests and scheduled tasks do...
+        if !LONG_RUNNING.contains(&name.as_str()) {
+            context.set_command_span(
+                tracing::info_span!(target: crate::foundation::logging::COMMAND_TARGET, "command", command = %name),
+            );
+        }
+
         let (callbacks, signals) = signals::SignalScope::new(console.is_captured(), console.signals.clone());
         context.set_command_signals(callbacks);
 
-        signals.run((registered.run)(matches, app, console)).await?
+        signals
+            .run((registered.run)(matches, app, console))
+            .instrument(context.command_span())
+            .await?
     }
 }
+
+/// Commands that run until they're stopped, whose spans would last as long as the process.
+const LONG_RUNNING: [&str; 2] = ["serve", "schedule:work"];
 
 fn render_parse_error(
     error: &clap::Error,

@@ -85,6 +85,8 @@ pub struct Context {
 struct State {
     app: Arc<Shared>,
     console_definition: OnceLock<clap::Command>,
+    /// The span of the console command this context runs, if it has one.
+    command_span: OnceLock<tracing::Span>,
     command_signals: OnceLock<crate::console::signals::Callbacks>,
     memos: Memos,
     cache_memos: crate::cache::Memos,
@@ -163,6 +165,7 @@ impl Context {
             state: Arc::new(State {
                 app,
                 console_definition: OnceLock::new(),
+                command_span: OnceLock::new(),
                 command_signals: OnceLock::new(),
                 memos: Memos::default(),
                 cache_memos: crate::cache::Memos::default(),
@@ -339,6 +342,19 @@ impl Context {
         definition.build();
 
         definition
+    }
+
+    pub(crate) fn set_command_span(&self, span: tracing::Span) {
+        let _ = self.state.command_span.set(span);
+    }
+
+    /// The span of the console command this context runs, or a disabled span.
+    pub(crate) fn command_span(&self) -> tracing::Span {
+        self.state
+            .command_span
+            .get()
+            .cloned()
+            .unwrap_or_else(tracing::Span::none)
     }
 
     pub(crate) fn set_command_signals(&self, callbacks: crate::console::signals::Callbacks) {

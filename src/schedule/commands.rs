@@ -10,6 +10,7 @@ use jiff::{Timestamp, Unit, Zoned};
 use serde::Serialize;
 use tokio::sync::{OnceCell, mpsc, watch};
 use tokio::time::Instant;
+use tracing::Instrument;
 
 use super::events::{ScheduledTaskFailed, ScheduledTaskFinished, ScheduledTaskSkipped, ScheduledTaskStarting};
 use super::{Schedule, Task, TaskResult};
@@ -192,6 +193,7 @@ impl Invocation {
     /// Check, claim and execute one attempt in a fresh application scope, returning whether anything failed.
     async fn attempt(self, index: usize) -> Result<bool> {
         let task = &self.schedule.tasks[index];
+        let span = tracing::info_span!(target: crate::foundation::logging::SCHEDULE_TARGET, "scheduled_task", task = %task.description);
         self.app
             .scope(async {
                 crate::context::add("scheduled_task", &task.description);
@@ -231,6 +233,7 @@ impl Invocation {
                 }
                 Ok(failed)
             })
+            .instrument(span)
             .await
     }
 

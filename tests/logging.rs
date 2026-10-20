@@ -289,6 +289,34 @@ async fn health_checks_are_logged_quietly() {
     assert_eq!(lines.find("GET /up 200")["level"], "DEBUG");
 }
 
+#[tokio::test]
+async fn commands_run_in_a_span_that_holds_their_lines_and_failures() {
+    use laravel::testing::MakesConsoleRequests;
+
+    let (lines, _guard) = Lines::capture();
+    let app = app(Env::default());
+
+    app.command("cache:clear").await.assert_successful();
+    app.command("cache:clear missing-store").await.assert_exit_code(1);
+
+    let spans = |line: &Value| line["spans"].clone();
+    let command = serde_json::json!([{ "name": "command", "command": "cache:clear" }]);
+    assert_eq!(spans(&lines.find("Cache flushed")), command);
+    assert_eq!(spans(&lines.find("error reported")), command);
+
+    let finished: Vec<_> = lines
+        .json()
+        .into_iter()
+        .filter(|line| line["fields"]["message"] == "Command finished")
+        .collect();
+    assert_eq!(finished.len(), 2);
+    assert_eq!(finished[0]["target"], "laravel::console");
+    assert_eq!(finished[0]["fields"]["exit_code"], 0);
+    assert_eq!(finished[1]["fields"]["exit_code"], 1);
+    assert_eq!(spans(&finished[1]), command);
+    assert!(finished[0]["fields"]["duration_ms"].as_f64().is_some());
+}
+
 #[test]
 fn piped_logs_respect_color_overrides() {
     use laravel::config::logging::LogFormat;

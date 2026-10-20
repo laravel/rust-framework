@@ -10,6 +10,7 @@
     - [Structured fields](#structured-fields)
 - [Request context](#request-context)
     - [Request IDs](#request-ids)
+    - [Command context](#command-context)
     - [Adding context](#adding-context)
 - [Errors and panics](#errors-and-panics)
 - [Framework log lines](#framework-log-lines)
@@ -166,6 +167,17 @@ pub async fn show(id: RequestId) -> String {
 }
 ```
 
+<a name="command-context"></a>
+### Command context
+
+Every console command runs inside a `command` span with the command's name, so tracing tools can time a command and group what it did. Each message it writes carries the span, including the error reported if the command fails:
+
+```text
+INFO command{command=reports:generate}: app::reports: Generating the monthly report
+```
+
+`serve` and `schedule:work` run until they're stopped, so they have no command span. Their requests and scheduled tasks have spans of their own. Each [scheduled task](scheduling.md) runs inside a `scheduled_task` span with the task's description.
+
 <a name="adding-context"></a>
 ### Adding context
 
@@ -241,13 +253,14 @@ LOG_LEVEL=info,laravel::cache=debug,sqlx::query=debug
 | Target | Level | What it logs |
 | --- | --- | --- |
 | `laravel::request` | `info` | Each request as it finishes, with its `status` and `duration_ms`, inside the [request span](#request-context). Health checks log at `debug` |
+| `laravel::console` | `debug` | Each [console command](console.md) as it finishes, with its `exit_code` and `duration_ms`, inside the [command span](#command-context) |
 | `laravel::http::client` | `debug` | Each [outgoing request](http-client.md) as it finishes, with its `status` or `error` and `duration_ms`, inside an `http_client` span |
 | `laravel::cache` | `debug` | Each key the [cache](cache.md#logging) reads, writes, or removes, with the `store`, `key`, and `duration_ms` |
 | `laravel::redis` | `debug` | Each [Redis](redis.md) command and pipeline, with the `connection`, `command` name, `commands` count, `duration_ms`, and any `error`. Arguments aren't logged |
 | `laravel::view` | `debug` | Each [view](views.md) rendered, with its `view` name and `duration_ms` |
 | `sqlx::query` | `debug` | Each [database](database.md) statement, from SQLx. Statements slower than a second log at `warn` |
 
-Every line written while handling a request carries the request span, so a request's queries, cache lookups, and outgoing requests share its ID. Use these targets for debugging tools and metrics: a [layer](#sending-logs-elsewhere) filtered to the targets you care about receives each line with its fields. Field names are stable. Message wording may change.
+Every line written while handling a request carries the request span, and every line written by a command carries the command span, so their queries, cache lookups, and outgoing requests are grouped with them. Use these targets for debugging tools and metrics: a [layer](#sending-logs-elsewhere) filtered to the targets you care about receives each line with its fields. Field names are stable. Message wording may change.
 
 <a name="sending-logs-elsewhere"></a>
 ## Sending logs elsewhere

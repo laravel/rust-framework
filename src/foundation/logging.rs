@@ -172,14 +172,18 @@ fn use_ansi(is_terminal: bool) -> bool {
 
 /// A channel's layer: its format, writing to its writer, filtered to its level.
 fn channel_layer(channel: &LogChannel, config: &Logging, writer: NonBlocking, ansi: bool) -> BoxedLayer {
-    // Retain the request span at every channel level so warning-only channels keep request fields...
+    // Retain the request, command and task spans at every channel level so warning-only channels keep their fields...
     let filter = channel
         .level
         .as_ref()
         .unwrap_or(&config.level)
         .filter()
         .or(filter_fn(|metadata| {
-            metadata.is_span() && matches!(metadata.target(), REQUEST_TARGET | TICK_TARGET)
+            metadata.is_span()
+                && matches!(
+                    metadata.target(),
+                    REQUEST_TARGET | TICK_TARGET | COMMAND_TARGET | SCHEDULE_TARGET
+                )
         }));
     let layer = tracing_subscriber::fmt::layer().with_writer(writer);
 
@@ -309,6 +313,12 @@ const REQUEST_TARGET: &str = "laravel::request";
 
 /// The target of a tick's span.
 pub(crate) const TICK_TARGET: &str = "laravel::tick";
+
+/// The target of a console command's span, and the line written as it finishes.
+pub(crate) const COMMAND_TARGET: &str = "laravel::console";
+
+/// The target of a scheduled task's span.
+pub(crate) const SCHEDULE_TARGET: &str = "laravel::schedule";
 
 #[cfg(test)]
 mod tests {

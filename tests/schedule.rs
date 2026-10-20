@@ -56,6 +56,29 @@ fn coordinated(store: laravel::cache::MemoryStore) -> ApplicationBuilder {
 }
 
 #[tokio::test]
+async fn each_task_runs_in_a_span_inside_the_commands() {
+    let (lines, _guard) = crate::logging::Lines::capture();
+    let app = configure()
+        .with_schedule(|schedule, _| {
+            schedule
+                .call(|| async { tracing::info!("heartbeat") })
+                .every_minute()
+                .name("heartbeat");
+        })
+        .create();
+
+    app.command("schedule:run").await.assert_successful();
+
+    assert_eq!(
+        lines.find("heartbeat")["spans"],
+        serde_json::json!([
+            { "name": "command", "command": "schedule:run" },
+            { "name": "scheduled_task", "task": "heartbeat" },
+        ])
+    );
+}
+
+#[tokio::test]
 async fn overlap_locks_cover_completion_hooks_across_minutes_and_release_after_panics() {
     use std::time::Duration;
     use tokio::sync::Notify;
