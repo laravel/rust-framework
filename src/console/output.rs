@@ -316,13 +316,13 @@ impl Console {
         self.line("");
     }
 
-    /// Display an informational message on stderr with a cyan dot.
+    /// Display an informational message on stderr with a blue dot.
     /// Captured, redirected and color-disabled output is a plain line.
     pub fn info(&mut self, message: impl AsRef<str>) {
-        self.message(message.as_ref(), console::style("●").cyan());
+        self.message(message.as_ref(), console::style("●").blue());
     }
 
-    /// Display a successful operation on stderr with a green check.
+    /// Display a successful operation on stderr with a green solid diamond.
     /// Captured, redirected and color-disabled output is a plain line.
     ///
     /// ```no_run
@@ -331,10 +331,10 @@ impl Console {
     /// # }
     /// ```
     pub fn success(&mut self, message: impl AsRef<str>) {
-        self.message(message.as_ref(), console::style("✔").green());
+        self.message(message.as_ref(), console::style("◆").green());
     }
 
-    /// Display a step in a process on stderr with a dim diamond.
+    /// Display a step in a process on stderr with a green hollow diamond.
     ///
     /// ```no_run
     /// # fn example(console: &mut laravel::console::Console) {
@@ -342,7 +342,7 @@ impl Console {
     /// # }
     /// ```
     pub fn step(&mut self, message: impl AsRef<str>) {
-        self.message(message.as_ref(), console::style("◇").dim());
+        self.message(message.as_ref(), console::style("◇").green());
     }
 
     /// Display a warning on stderr with a yellow triangle.
