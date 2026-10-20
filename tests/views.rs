@@ -60,6 +60,25 @@ const INDEX: (&str, &str) = (
 const NAV: (&str, &str) = ("resources/views/users/nav.html", "<nav>Users</nav>");
 
 #[tokio::test]
+async fn each_rendered_view_is_logged_once_with_its_name() {
+    let (lines, _guard) = crate::logging::Lines::capture();
+    let root = root("logged", &[LAYOUT, INDEX, NAV]);
+
+    render(&root, view("users.index", data! { users => ["Taylor"] }))
+        .await
+        .unwrap();
+
+    let logged: Vec<_> = lines
+        .json()
+        .into_iter()
+        .filter(|line| line["target"] == "laravel::view")
+        .collect();
+    assert_eq!(logged.len(), 1, "layouts and includes aren't logged separately");
+    assert_eq!(logged[0]["fields"]["message"], "View rendered");
+    assert_eq!(logged[0]["fields"]["view"], "users.index");
+}
+
+#[tokio::test]
 async fn json_numbers_remain_numeric_in_templates() {
     let root = root(
         "json-numbers",

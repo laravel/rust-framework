@@ -21,7 +21,7 @@
     - [Refreshing locks](#refreshing-locks)
     - [The database lock table](#the-database-lock-table)
 - [Values and expiration](#values-and-expiration)
-- [Events](#events)
+- [Logging](#logging)
 - [Custom drivers](#custom-drivers)
     - [Several stores, one driver](#several-stores-one-driver)
 - [Clearing the cache](#clearing-the-cache)
@@ -115,7 +115,7 @@ cache.add_store("failover", StoreConfig::failover(["database", "memory"]));
 CACHE_STORE=failover
 ```
 
-Every operation starts with the first store again, so the failover store uses the first store as soon as it recovers. When every store fails, the operation returns the last store's error. When a store starts failing, Laravel Omega logs a warning and dispatches a `CacheFailedOver` [event](#events).
+Every operation starts with the first store again, so the failover store uses the first store as soon as it recovers. When every store fails, the operation returns the last store's error. When a store starts failing, Laravel Omega [logs a warning](#logging).
 
 Laravel Omega doesn't copy values and locks between stores. Anything written to the fallback during an outage is invisible once the first store is back. So either fail over to a store that all your servers share, or accept that each server caches and locks on its own during an outage.
 
@@ -494,38 +494,34 @@ The cache stores values as JSON, so you can cache anything that implements `Seri
 
 Anywhere the cache takes a lifetime, including locks, you can pass a Jiff span like `30.seconds()` or `1.day()`, or a `Duration`. Calendar units count from `laravel::now()` in UTC. Expiration follows the application's clock, so [time travel](testing.md#time-travel) in tests expires values without waiting. The `redis` store is the exception. Redis expires its values on its own clock, so time travel doesn't affect them. A zero lifetime stores nothing. `put` removes the key, and `add` returns `false`. The `database` driver rounds lifetimes up to whole seconds, and the `redis` driver drops partial milliseconds.
 
-<a name="events"></a>
-## Events
+<a name="logging"></a>
+## Logging
 
-The cache dispatches [events](events.md) when it reads, writes, and removes values. You can use them for logging, metrics, and debugging tools:
+The cache writes a `debug` [log line](logging.md#framework-log-lines) with the `laravel::cache` target for each key it reads, writes, or removes, and when a store is flushed. To see them, raise the cache's level:
 
-| Event | Dispatched when |
-| --- | --- |
-| `CacheHit` | A key read with `get`, `has`, `many`, `pull`, `remember`, or `flexible` has a value |
-| `CacheMissed` | A key read with one of those methods is missing or expired |
-| `KeyWritten` | `put`, `put_many`, `remember`, or `flexible` stores a value, or `add` adds one |
-| `KeyForgotten` | `forget`, `pull`, or a zero lifetime removes a key |
-| `CacheFlushed` | `flush` empties a store |
-| `CacheFailedOver` | A [failover store](#failing-over)'s store starts failing, with its name and the error |
-
-The events live in `laravel::cache::events`. Each event carries the store's name, the key without the cache prefix, and how long the store took. `CacheHit` and `KeyWritten` also carry the stored JSON value, and `KeyWritten` carries the lifetime:
-
-```rust
-use laravel::cache::events::CacheMissed;
-use laravel::event::{Event, listener};
-
-#[listener]
-async fn log_miss(event: Event<CacheMissed>) {
-    tracing::info!(store = %event.store, key = %event.key, duration = ?event.duration, "cache miss");
-}
+```ini
+LOG_LEVEL=info,laravel::cache=debug
 ```
 
-These operations don't dispatch events: counters, `touch`, locks, reads of values that a [memo](#memoizing-reads) already remembered, and the keys that `flexible` keeps for itself. Listeners run before the cache operation returns, so a listener's error becomes the operation's error, after the store has already changed. The cache builds an event only when something listens for it.
+```text
+DEBUG laravel::cache: Cache missed store="redis" key="user:42" duration_ms=0.412
+DEBUG laravel::cache: Cache key written store="redis" key="user:42" ttl_seconds=300 duration_ms=0.388
+```
+
+| Message | Written when | Fields |
+| --- | --- | --- |
+| `Cache hit` | A key read with `get`, `has`, `many`, `pull`, `remember`, or `flexible` has a value | `store`, `key`, `duration_ms` |
+| `Cache missed` | A key read with one of those methods is missing or expired | `store`, `key`, `duration_ms` |
+| `Cache key written` | `put`, `put_many`, `remember`, or `flexible` stores a value, or `add` adds one | `store`, `key`, `ttl_seconds`, `duration_ms` |
+| `Cache key forgotten` | `forget`, `pull`, or a zero lifetime removes a key | `store`, `key`, `duration_ms` |
+| `Cache flushed` | `flush` empties a store | `store`, `duration_ms` |
+
+Keys are written without the cache prefix, and values are never logged. For `many` and `put_many`, each key's line carries the whole batch's duration. Counters, `touch`, locks, reads of values that a [memo](#memoizing-reads) already remembered, and the keys that `flexible` keeps for itself aren't logged. When a [failover store](#failing-over)'s store starts failing, the cache logs a warning with the failover store's name, the failed store's name, and the error.
 
 <a name="custom-drivers"></a>
 ## Custom drivers
 
-A store is any type that implements `laravel::cache::Store`. Its six async methods keep encoded string values by key. The `Repository` handles serialization, prefixes, lifetimes, events, and memoization. Methods like `increment_or_add`, `touch`, `many`, and `put_many` have default implementations built on the required methods, and a store can override them with a single atomic step. `prune` does nothing unless the store overrides it. Locks are optional. To support them, implement `acquire_lock`, `release_lock`, `force_release_lock`, `refresh_lock`, and `lock_owner`. Without them, locking the store is an error.
+A store is any type that implements `laravel::cache::Store`. Its six async methods keep encoded string values by key. The `Repository` handles serialization, prefixes, lifetimes, logging, and memoization. Methods like `increment_or_add`, `touch`, `many`, and `put_many` have default implementations built on the required methods, and a store can override them with a single atomic step. `prune` does nothing unless the store overrides it. Locks are optional. To support them, implement `acquire_lock`, `release_lock`, `force_release_lock`, `refresh_lock`, and `lock_owner`. Without them, locking the store is an error.
 
 You register drivers by name, as with [session drivers](session.md#session-stores-of-your-own). A package usually registers its store as a singleton that reads settings from the package's own config section, and the driver's factory resolves that singleton:
 

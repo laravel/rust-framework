@@ -239,7 +239,8 @@ impl View {
             .engine(&file.extension)
             .expect("every extension the finder knows has an engine");
 
-        engine.render(&Template {
+        let started = std::time::Instant::now();
+        let html = engine.render(&Template {
             name: &self.name,
             file: &file,
             shared: &views.shared,
@@ -252,7 +253,15 @@ impl View {
             config: context.config(),
             #[cfg(feature = "minijinja")]
             minijinja: &views.minijinja,
-        })
+        })?;
+        tracing::debug!(
+            target: "laravel::view",
+            view = %self.name,
+            duration_ms = crate::foundation::logging::duration_ms(started.elapsed()),
+            "View rendered",
+        );
+
+        Ok(html)
     }
 }
 

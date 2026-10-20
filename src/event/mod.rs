@@ -257,10 +257,6 @@ impl Dispatcher {
     }
 
     /// Whether dispatching `E` would reach a listener or an active fake.
-    fn observes<E: 'static>(&self) -> bool {
-        self.listeners.contains_key(&TypeId::of::<E>()) || self.fakes.records::<E>()
-    }
-
     /// Whether any listener for `E` waits for the active database transaction.
     #[cfg(feature = "database")]
     fn holds_listeners<E: 'static>(&self) -> bool {
@@ -344,31 +340,6 @@ pub fn dispatch<E: Send + Sync + 'static>(event: E) -> impl Future<Output = Resu
 
         dispatcher.run(event).await
     }
-}
-
-/// Whether dispatching `E` here would reach a listener or an active fake.
-///
-/// # Panics
-///
-/// Panics outside the application, as [`dispatch`] does.
-#[track_caller]
-pub(crate) fn observed<E: 'static>() -> bool {
-    Dispatcher::of(Context::expect("laravel::event::dispatch()").services()).observes::<E>()
-}
-
-/// Dispatch an event built only when a listener or fake would receive it, for the framework's
-/// frequent events.
-///
-/// # Panics
-///
-/// Panics outside the application, as [`dispatch`] does.
-pub(crate) async fn dispatch_observed<E: Send + Sync + 'static>(event: impl FnOnce() -> E) -> Result<()> {
-    let dispatcher = Dispatcher::of(Context::expect("laravel::event::dispatch()").services());
-    if !dispatcher.observes::<E>() {
-        return Ok(());
-    }
-
-    dispatcher.run(event()).await
 }
 
 /// Dispatch in a background task without waiting for listener completion.

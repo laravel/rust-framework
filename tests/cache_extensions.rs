@@ -5,12 +5,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use laravel::Application;
-use laravel::cache::events::CacheHit;
 use laravel::cache::{self, MemoryStore, Store};
 use laravel::config::Env;
 use laravel::config::cache::{CustomStore, StoreConfig};
 use laravel::container::Registrar;
-use laravel::event;
 use laravel::foundation::{ApplicationBuilder, ServiceProvider, StartupError};
 
 const MINUTE: Duration = Duration::from_secs(60);
@@ -521,19 +519,20 @@ async fn memoized_many_reads_only_what_it_hasnt_seen() -> laravel::Result<()> {
 }
 
 #[tokio::test]
-async fn memoized_values_are_announced_when_read_from_the_store() -> laravel::Result<()> {
+async fn memoized_values_are_logged_when_read_from_the_store() -> laravel::Result<()> {
     let (app, _stub) = memo_app().await?;
+    let (lines, _guard) = crate::logging::Lines::capture();
 
     app.scope(async {
         cache::put("user", "Taylor", MINUTE).await?;
-        let events = event::fake();
         let memo = cache::memo()?;
 
         memo.get::<String>("user").await?;
         memo.get::<String>("user").await?;
-
-        events.assert_dispatched_times::<CacheHit>(1);
-        Ok(())
+        Ok::<_, laravel::Error>(())
     })
-    .await
+    .await?;
+
+    assert_eq!(crate::cache_logging::logged(&lines, "Cache hit").len(), 1);
+    Ok(())
 }

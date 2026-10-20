@@ -12,6 +12,7 @@
     - [Request IDs](#request-ids)
     - [Adding context](#adding-context)
 - [Errors and panics](#errors-and-panics)
+- [Framework log lines](#framework-log-lines)
 - [Sending logs elsewhere](#sending-logs-elsewhere)
     - [Sentry](#sentry)
     - [From packages](#from-packages)
@@ -227,6 +228,26 @@ ERROR request{id=… method=GET path=/reports}: error reported error=Panic at sr
 
 > [!NOTE]
 > The `type` field is a diagnostic name from Rust's `std::any::type_name`, and may change between compiler versions. Match error types in code with `error.is::<E>()`, not these strings.
+
+<a name="framework-log-lines"></a>
+## Framework log lines
+
+Laravel Omega logs what it does under `laravel::` targets, with structured fields, so you can watch requests, queries, and cache lookups without instrumenting them yourself. Lines below `info` are quiet by default. Raise a target's level to see them:
+
+```ini
+LOG_LEVEL=info,laravel::cache=debug,sqlx::query=debug
+```
+
+| Target | Level | What it logs |
+| --- | --- | --- |
+| `laravel::request` | `info` | Each request as it finishes, with its `status` and `duration_ms`, inside the [request span](#request-context). Health checks log at `debug` |
+| `laravel::http::client` | `debug` | Each [outgoing request](http-client.md) as it finishes, with its `status` or `error` and `duration_ms`, inside an `http_client` span |
+| `laravel::cache` | `debug` | Each key the [cache](cache.md#logging) reads, writes, or removes, with the `store`, `key`, and `duration_ms` |
+| `laravel::redis` | `debug` | Each [Redis](redis.md) command and pipeline, with the `connection`, `command` name, `commands` count, `duration_ms`, and any `error`. Arguments aren't logged |
+| `laravel::view` | `debug` | Each [view](views.md) rendered, with its `view` name and `duration_ms` |
+| `sqlx::query` | `debug` | Each [database](database.md) statement, from SQLx. Statements slower than a second log at `warn` |
+
+Every line written while handling a request carries the request span, so a request's queries, cache lookups, and outgoing requests share its ID. Use these targets for debugging tools and metrics: a [layer](#sending-logs-elsewhere) filtered to the targets you care about receives each line with its fields. Field names are stable. Message wording may change.
 
 <a name="sending-logs-elsewhere"></a>
 ## Sending logs elsewhere

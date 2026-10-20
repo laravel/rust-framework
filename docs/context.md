@@ -152,6 +152,6 @@ Calling one of these helpers outside the application entirely, such as in a task
 `laravel::url::to()` can only be used inside the application: while it handles a request or runs a command, in `Application::scope`, or in a task spawned with `laravel::task::spawn`
 ```
 
-That includes `laravel::now`, `once`, and cache stores. Without a context, `laravel::now` would read the system clock, which a test can't move. `once` would compute again, and cache stores would skip cache events. Instead, they panic and tell you the context is missing. A test without an `Application` argument has no context either, so give the test one when the code it calls uses these helpers.
+That includes `laravel::now`, `once`, and cache stores. Without a context, `laravel::now` would read the system clock, which a test can't move. `once` would compute again, and cache stores would leave stale values in a [memo](cache.md#memoizing-reads). Instead, they panic and tell you the context is missing. A test without an `Application` argument has no context either, so give the test one when the code it calls uses these helpers.
 
 Failures that *can* happen at runtime are errors instead. For example, `laravel::url::route` returns an `Err` when a route parameter is missing.

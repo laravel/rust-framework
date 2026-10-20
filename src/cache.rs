@@ -25,7 +25,6 @@
 #[cfg(feature = "database")]
 mod database;
 mod drivers;
-pub mod events;
 mod failover;
 mod lazy;
 mod lock;

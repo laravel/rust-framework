@@ -167,6 +167,40 @@ async fn a_demoted_primary_reconnects_and_repeats_safe_commands() {
 }
 
 #[tokio::test]
+async fn commands_are_logged_once_without_their_arguments() {
+    let (lines, _guard) = crate::logging::Lines::capture();
+    let (url, _connections) = demoted_primary().await;
+    let mut connection = manager([("default", ConnectionConfig::new(url))]).connection().unwrap();
+
+    connection.set("name", "Taylor").await.unwrap();
+    connection.incr("visits", 1).await.unwrap();
+
+    let logged: Vec<_> = lines
+        .json()
+        .into_iter()
+        .filter(|line| line["target"] == "laravel::redis")
+        .map(|line| line["fields"].clone())
+        .collect();
+    assert_eq!(logged.len(), 2, "a repeated command is logged once: {logged:#?}");
+    assert_eq!(logged[0]["message"], "Redis command executed");
+    assert_eq!(logged[0]["connection"], "default");
+    assert_eq!(logged[0]["command"], "SET");
+    assert_eq!(logged[1]["command"], "INCRBY");
+    assert!(!format!("{logged:?}").contains("Taylor"), "arguments aren't logged");
+
+    let (url, _connections) = demoted_primary().await;
+    let mut connection = manager([("default", ConnectionConfig::new(url))]).connection().unwrap();
+    connection.incr("visits", 1).await.unwrap_err();
+
+    let failed = lines.find("Redis command failed");
+    assert_eq!(failed["fields"]["command"], "INCRBY");
+    assert!(
+        failed["fields"]["error"].as_str().unwrap().contains("ReadOnly"),
+        "{failed}"
+    );
+}
+
+#[tokio::test]
 async fn replacing_a_connection_applies_to_future_lookups_only() {
     let manager = manager([("reports", ConnectionConfig::new("redis://127.0.0.1:6379/1"))]);
     let before = manager.named("reports").unwrap();

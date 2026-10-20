@@ -264,11 +264,6 @@ impl fmt::Debug for EventFake {
 pub(super) struct Fakes(Mutex<Vec<Arc<Recording>>>);
 
 impl Fakes {
-    /// Whether the active fake records `E`.
-    pub(super) fn records<E: 'static>(&self) -> bool {
-        self.active().is_some_and(|recording| recording.state().records::<E>())
-    }
-
     /// Record the event with the active fake, or hand it back when no fake records its type.
     pub(super) fn intercept<E: Send + Sync + 'static>(&self, event: E) -> Result<(), E> {
         let Some(recording) = self.active() else {

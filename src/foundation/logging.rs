@@ -299,6 +299,11 @@ impl<'writer, const CHANNEL: usize> FormatFields<'writer> for ChannelFields<CHAN
     }
 }
 
+/// A duration in milliseconds, to the microsecond, for a log line's `duration_ms` field.
+pub(crate) fn duration_ms(elapsed: std::time::Duration) -> f64 {
+    (elapsed.as_secs_f64() * 1_000_000.0).round() / 1000.0
+}
+
 /// The target of the request's span.
 const REQUEST_TARGET: &str = "laravel::request";
 

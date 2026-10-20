@@ -11,10 +11,10 @@ mod boot;
 mod cache;
 #[cfg(feature = "database-sqlite")]
 mod cache_database;
-mod cache_events;
 mod cache_extensions;
 mod cache_failover;
 mod cache_headers;
+mod cache_logging;
 #[cfg(feature = "redis")]
 mod cache_redis;
 mod concurrency;

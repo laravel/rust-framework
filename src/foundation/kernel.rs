@@ -139,7 +139,7 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
 
     let status = response.status().as_u16();
     let elapsed = started.elapsed();
-    let duration_ms = (elapsed.as_secs_f64() * 1_000_000.0).round() / 1000.0;
+    let duration_ms = crate::foundation::logging::duration_ms(elapsed);
 
     if is_health_check || is_reload_stream {
         tracing::debug!(target: "laravel::request", status, duration_ms, "{method} {path} {status} {elapsed:.1?}");

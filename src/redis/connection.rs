@@ -1,5 +1,5 @@
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ::redis::aio::{ConnectionLike, ConnectionManager, ConnectionManagerConfig, MultiplexedConnection};
 use ::redis::cluster::ClusterClient;
@@ -293,10 +293,14 @@ impl Connection {
 impl ConnectionLike for Connection {
     fn req_packed_command<'a>(&'a mut self, cmd: &'a Cmd) -> RedisFuture<'a, Value> {
         Box::pin(async move {
-            match self.0.target.send(cmd).await {
+            let started = Instant::now();
+            let reply = match self.0.target.send(cmd).await {
                 reply if is_lost_connection(&reply) && is_safe_to_repeat(cmd) => self.0.target.send(cmd).await,
                 reply => reply,
-            }
+            };
+            self.log(Some(cmd), 1, || error_of(&reply), started);
+
+            reply
         })
     }
 
@@ -307,7 +311,8 @@ impl ConnectionLike for Connection {
         count: usize,
     ) -> RedisFuture<'a, Vec<Value>> {
         Box::pin(async move {
-            match &self.0.target {
+            let started = Instant::now();
+            let replies = match &self.0.target {
                 Target::Server(server) => {
                     let shared = server.shared();
                     let replies = (*shared).clone().req_packed_commands(pipeline, offset, count).await;
@@ -321,14 +326,18 @@ impl ConnectionLike for Connection {
 
                     replies
                 }
-                Target::Cluster(cluster) => {
-                    cluster
-                        .connection()
-                        .await?
-                        .req_packed_commands(pipeline, offset, count)
-                        .await
-                }
-            }
+                Target::Cluster(cluster) => match cluster.connection().await {
+                    Ok(mut connection) => connection.req_packed_commands(pipeline, offset, count).await,
+                    Err(error) => Err(error),
+                },
+            };
+            let error = || match &replies {
+                Ok(replies) => replies.iter().find_map(server_error),
+                Err(error) => Some(error.to_string()),
+            };
+            self.log(None, pipeline.len(), error, started);
+
+            replies
         })
     }
 
@@ -345,6 +354,59 @@ impl std::fmt::Debug for Connection {
         f.debug_struct("Connection")
             .field("name", &self.0.name)
             .finish_non_exhaustive()
+    }
+}
+
+impl Connection {
+    /// Log a command, or a pipeline without one, at `debug`. Arguments are left out, since they may hold secrets.
+    fn log(&self, cmd: Option<&Cmd>, commands: usize, error: impl FnOnce() -> Option<String>, started: Instant) {
+        if !tracing::enabled!(target: "laravel::redis", tracing::Level::DEBUG) {
+            return;
+        }
+
+        let command = cmd.map_or_else(|| "PIPELINE".to_owned(), command_name);
+        let duration_ms = crate::foundation::logging::duration_ms(started.elapsed());
+        match error() {
+            None => tracing::debug!(
+                target: "laravel::redis",
+                connection = %self.0.name,
+                command,
+                commands,
+                duration_ms,
+                "Redis command executed",
+            ),
+            Some(error) => tracing::debug!(
+                target: "laravel::redis",
+                connection = %self.0.name,
+                command,
+                commands,
+                duration_ms,
+                error,
+                "Redis command failed",
+            ),
+        }
+    }
+}
+
+/// A command's name, such as `GET`.
+fn command_name(cmd: &Cmd) -> String {
+    match cmd.args_iter().next() {
+        Some(Arg::Simple(name)) => String::from_utf8_lossy(name).to_ascii_uppercase(),
+        _ => String::new(),
+    }
+}
+
+fn error_of(reply: &RedisResult<Value>) -> Option<String> {
+    match reply {
+        Ok(value) => server_error(value),
+        Err(error) => Some(error.to_string()),
+    }
+}
+
+fn server_error(value: &Value) -> Option<String> {
+    match value {
+        Value::ServerError(error) => Some(error.to_string()),
+        _ => None,
     }
 }
 

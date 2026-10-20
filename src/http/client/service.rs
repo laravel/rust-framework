@@ -589,7 +589,7 @@ fn should_retry(pending: &PendingRequest, outcome: &Result<Opened, Error>, attem
 
 fn log(request: &Request, outcome: Result<StatusCode, &Error>, started: Instant) {
     let elapsed = started.elapsed();
-    let duration_ms = (elapsed.as_secs_f64() * 1_000_000.0).round() / 1000.0;
+    let duration_ms = crate::foundation::logging::duration_ms(elapsed);
     let (method, url) = (&request.method, redact(&request.url));
 
     match outcome {

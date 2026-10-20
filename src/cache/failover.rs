@@ -6,14 +6,13 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 
-use super::events::CacheFailedOver;
 use super::store::{ErasedStore, Store};
 use crate::error::{Error, Result};
 
 /// Runs each operation on its stores in order, returning the first that doesn't fail.
 ///
 /// Keys arrive already prefixed, so the stores are used directly. A store that starts failing
-/// is announced once, with [`CacheFailedOver`] and a warning, until it works again.
+/// is logged once, as a warning, until it works again.
 pub(super) struct FailoverStore {
     name: String,
     stores: Vec<(String, Arc<dyn ErasedStore>)>,
@@ -45,7 +44,7 @@ impl FailoverStore {
                     return Ok(value);
                 }
                 Err(error) => {
-                    self.announce(name, &error).await;
+                    self.started_failing(name, &error);
                     failed.insert(name.clone());
                     last_error = Some(error);
                 }
@@ -57,9 +56,8 @@ impl FailoverStore {
         Err(last_error.expect("failover stores are nonempty after configuration validation"))
     }
 
-    /// Announce a store that wasn't already failing.
-    async fn announce(&self, failed_store: &str, error: &Error) {
-        // Marked before listeners run, so a listener using this store doesn't announce it again...
+    /// Log a store that wasn't already failing.
+    fn started_failing(&self, failed_store: &str, error: &Error) {
         let started_failing = self
             .failing
             .lock()
@@ -69,13 +67,13 @@ impl FailoverStore {
             return;
         }
 
-        tracing::warn!(store = %self.name, failed_store, %error, "The cache failed over to its next store");
-        let _ = crate::event::dispatch_observed(|| CacheFailedOver {
-            store: self.name.clone(),
-            failed_store: failed_store.to_owned(),
-            error: error.to_string(),
-        })
-        .await;
+        tracing::warn!(
+            target: "laravel::cache",
+            store = %self.name,
+            failed_store,
+            %error,
+            "The cache failed over to its next store",
+        );
     }
 
     fn record_failures(&self, failed: HashSet<String>) {
