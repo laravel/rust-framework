@@ -39,16 +39,16 @@ pub use self::upload::UploadedFile;
 pub use crate::view::Html;
 /// Turn an async function into middleware.
 ///
-/// The function takes the request and the rest of the stack as `request: Request, next: Next`,
-/// and returns a `Response`, or a `laravel::Result<Response>`
-/// when it can fail, as [`Middleware::handle`] does. Any arguments before them are extracted from the request as a
-/// handler's are, such as [`Inject<T>`](crate::container::Inject) services,
-/// [`Section<T>`](crate::config::Section) config sections, route
-/// [`Params<T>`](crate::routing::Params) or your own extractors. One that can't be
-/// extracted responds with its rejection, without running the function.
+/// The function takes `request: Request, next: Next` and returns a `Response`, or a
+/// `laravel::Result<Response>` when it can fail, as [`Middleware::handle`] does.
 ///
-/// The attribute turns the function into a struct of the same name, so the
-/// middleware is attached, removed and listed like any other:
+/// Arguments before `request` come from the request, the same way a handler's arguments do:
+/// [`Inject<T>`](crate::container::Inject) services, [`Section<T>`](crate::config::Section)
+/// config sections, route [`Params<T>`](crate::routing::Params), or your own extractors. If one
+/// can't be extracted, the function doesn't run, and the response is the rejection.
+///
+/// The attribute turns the function into a struct with the same name. You attach, remove, and
+/// list it like any other middleware:
 ///
 /// ```
 /// use laravel::container::Inject;
@@ -72,9 +72,9 @@ pub use crate::view::Html;
 /// }
 /// ```
 ///
-/// Arguments after `next` are parameters, given when the middleware is attached. They
-/// become the struct's fields, so the struct's name is called with them, and each request
-/// gets a clone:
+/// Arguments after `next` are parameters, which come from the route. To attach the middleware,
+/// call its name with the parameters, in the order you declare them. They become the struct's
+/// fields, and each request gets a clone:
 ///
 /// ```
 /// use laravel::http::{Next, Request, Response, middleware};

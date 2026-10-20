@@ -12,6 +12,7 @@
     - [Excluding middleware](#excluding-middleware)
     - [Ordering](#ordering)
 - [Middleware parameters](#middleware-parameters)
+    - [Where each argument comes from](#argument-order)
 - [Tower layers](#tower-layers)
 - [Laravel Omega's default middleware](#laravels-default-middleware)
     - [Customizing the defaults](#customizing-the-defaults)
@@ -55,7 +56,7 @@ A middleware that never fails can return the `Response` itself, rather than a `l
 <a name="middleware-arguments"></a>
 ### Middleware arguments
 
-Like a handler, a middleware asks for what it needs through its arguments. Laravel Omega extracts any arguments before `request` and `next` from the request, so a middleware can take [services](container.md), [config sections](configuration.md#your-own-config-sections), [route parameters](routing.md#route-parameters), or extractors of your own:
+A middleware can ask for [services](container.md), [config sections](configuration.md#your-own-config-sections), [route parameters](routing.md#route-parameters), or extractors of your own, the same way a handler does. Put these arguments before `request`. Laravel Omega extracts them from each request, then calls the middleware:
 
 ```rust
 use laravel::container::Inject;
@@ -68,7 +69,7 @@ pub async fn check_maintenance(maintenance: Inject<Maintenance>, request: Reques
 }
 ```
 
-If extracting an argument fails, such as for a service that isn't registered, the response is that error, and the middleware doesn't run. Global middleware run before routing, so only route middleware can take route parameters.
+If Laravel Omega can't extract an argument, such as a service that isn't registered, the middleware doesn't run, and the response is that error. Only route middleware can take route parameters, because global middleware run before routing.
 
 <a name="middleware-and-responses"></a>
 ### Middleware and responses
@@ -212,7 +213,7 @@ Because global middleware run before routing, they can change how a request is r
 <a name="middleware-parameters"></a>
 ## Middleware parameters
 
-A middleware can take parameters that you give it when you attach it to a route, such as the role a user needs. Add them after `next`:
+Some middleware need a value from the route that uses them, such as the role a user must have. Put these parameters after `next`:
 
 ```rust
 #[middleware]
@@ -223,16 +224,35 @@ pub async fn ensure_role(request: Request, next: Next, role: Role) -> laravel::R
 }
 ```
 
-Then pass the parameters when you attach the middleware:
+Pass the parameters when you attach the middleware:
 
 ```rust
 route.put("/posts/{post}", posts::update).middleware(ensure_role(Role::Editor));
 route.delete("/posts/{post}", posts::destroy).middleware(ensure_role(Role::Admin));
 ```
 
-Parameters are typed, so a misspelled role is a compile error. A middleware can take several, in order, and it can take [extracted arguments](#middleware-arguments) before `request` as well. Each request gets its own copy of the parameters, so their types need to implement `Clone`.
+Parameters are typed, so the compiler rejects a misspelled role. Each request gets its own clone of the parameters, so their types must implement `Clone`.
 
-To [exclude](#excluding-middleware) the middleware, name it without its parameters: `without_middleware::<ensure_role>()`.
+To [exclude](#excluding-middleware) the middleware from a route, name it without its parameters: `without_middleware::<ensure_role>()`.
+
+<a name="argument-order"></a>
+### Where each argument comes from
+
+A middleware can take both [extracted arguments](#middleware-arguments) and parameters. An argument's position decides where its value comes from:
+
+- Arguments before `request` come from the request.
+- Arguments after `next` come from the route, in the order you declare them.
+
+In this middleware, Laravel Omega resolves `users` from the container for each request, and `role` comes from `ensure_role(Role::Editor)` in the route file:
+
+```rust
+#[middleware]
+pub async fn ensure_role(users: Inject<Users>, request: Request, next: Next, role: Role) -> laravel::Result<Response> {
+    laravel::abort_unless(users.has_role(&request, role), 403)?;
+
+    Ok(next.run(request).await)
+}
+```
 
 <a name="tower-layers"></a>
 ## Tower layers
