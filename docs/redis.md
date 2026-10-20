@@ -154,31 +154,33 @@ let info: String = client::cmd("CLIENT").arg("INFO").query_async(&mut redis).awa
 <a name="pipelines-and-transactions"></a>
 ## Pipelines and transactions
 
-A pipeline sends many commands in one round trip. Redis runs them in order:
+The `transaction` method runs commands in one transaction, with Redis's `MULTI` and `EXEC`, so no other client's command runs between them. Add the commands in the closure, and the method returns their results:
 
 ```rust
-use laravel::redis::{self, client};
+use laravel::redis;
 
-let mut pipe = client::pipe();
-for i in 0..1000 {
-    pipe.set(format!("key:{i}"), i).ignore();
-}
-
-pipe.exec_async(&mut redis::connection()?).await?;
-```
-
-`ignore` drops a command's result. A pipeline marked `atomic` becomes a transaction, which Redis runs with `MULTI` and `EXEC`, so no other client's command runs in the middle of it:
-
-```rust
-let (user_visits, total_visits): (i64, i64) = client::pipe()
-    .atomic()
-    .incr("user_visits", 1)
-    .incr("total_visits", 1)
-    .query_async(&mut redis::connection()?)
+let (user_visits, total_visits): (i64, i64) = redis::connection()?
+    .transaction(|tx| {
+        tx.incr("user_visits", 1).incr("total_visits", 1);
+    })
     .await?;
 ```
 
-Redis runs the commands only once it receives the whole pipeline, so a transaction can't read a value and decide what to write next. Use a [Lua script](#lua-scripts) for that.
+Redis runs the commands only once it receives the whole transaction, so one command can't use another's result. Use a [Lua script](#lua-scripts) for that.
+
+The `pipeline` method sends many commands in one round trip. Redis runs them in order, but other clients' commands may run between them. Mark a command with `ignore` to leave its result out:
+
+```rust
+let () = redis::connection()?
+    .pipeline(|pipe| {
+        for i in 0..1000 {
+            pipe.set(format!("key:{i}"), i).ignore();
+        }
+    })
+    .await?;
+```
+
+Both methods decode their results into the type you give them, such as a tuple with one element for each command that isn't ignored. Rust can't infer that type on its own, so write `let () =` when you don't need any results.
 
 <a name="lua-scripts"></a>
 ## Lua scripts
@@ -225,7 +227,18 @@ let job = worker.blpop("queue:default", 5.0).await?; // Option<[String; 2]>
 <a name="pubsub"></a>
 ## Pub / Sub
 
-Redis can publish messages on named channels to every client that subscribes to them. Subscribing takes a connection of its own, so `subscribe` opens one and returns its messages as a stream. A subscriber runs until you stop it, so subscribe from a [console command](console.md):
+Redis can publish messages on named channels to every client that subscribes to them. Use `publish` on any connection to send a message:
+
+```rust
+use laravel::redis;
+
+redis::connection()?.publish("orders", OrderShipped { id: 42 }).await?;
+redis::connection()?.publish("news", "We're open").await?;
+```
+
+`publish` sends strings, numbers, booleans and fieldless enum variants as they are, so subscribers in any language read them as plain text. It sends structs, maps and collections as JSON. The message can be any type that implements Serde's `Serialize`. `publish` returns the number of subscribers that received the message.
+
+Subscribing takes a connection of its own, so `subscribe` opens one and returns its messages as a stream. A subscriber runs until you stop it, so subscribe from a [console command](console.md):
 
 ```rust
 use futures_util::StreamExt;
@@ -234,22 +247,21 @@ use laravel::redis;
 let mut messages = redis::connection()?.subscribe("orders").await?;
 
 while let Some(message) = messages.next().await {
-    let payload: String = message.get_payload()?;
-    tracing::info!(channel = message.get_channel_name(), payload);
+    let order: OrderShipped = message.json()?;
 }
 ```
 
-Pass a list, such as `["orders", "refunds"]`, to subscribe to several channels. Dropping the stream unsubscribes and closes its connection.
+Each `Message` has these methods:
 
-To publish a message, use the `publish` command on any connection:
+| Method | Returns |
+| --- | --- |
+| `channel()` | The channel the message was published on |
+| `pattern()` | The pattern it matched, for a pattern subscription, or `None` |
+| `body()` | The message's bytes, as published |
+| `text()` | The message as text |
+| `json::<T>()` | The message deserialized from JSON |
 
-```rust
-use laravel::redis::{self, Commands};
-
-redis::connection()?.publish("orders", serde_json::to_string(&order)?).await?;
-```
-
-`psubscribe` subscribes to every channel that matches a pattern. A message's `get_channel_name` returns the channel it came from:
+Pass a slice, such as `&["orders", "refunds"]`, to subscribe to several channels. Dropping the stream unsubscribes and closes its connection. `psubscribe` subscribes to every channel that matches a pattern:
 
 ```rust
 let mut messages = redis::connection()?.psubscribe("users.*").await?;

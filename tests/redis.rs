@@ -8,7 +8,7 @@ use laravel::Application;
 use laravel::config::Env;
 use laravel::config::redis::{ConnectionConfig, Redis};
 use laravel::redis::client::{self, aio::ConnectionLike};
-use laravel::redis::{self, Commands, RedisManager};
+use laravel::redis::{self, Commands, Message, RedisManager, Subscription};
 use laravel::testing::MakesHttpRequests;
 
 /// The server for tests marked `#[ignore]`, such as `redis://127.0.0.1:6379`. They use databases 14 and 15.
@@ -219,40 +219,88 @@ async fn dedicated_connections_block_without_holding_up_the_shared_connection() 
     assert!(ping.1 < Duration::from_millis(500), "PING waited {:?}", ping.1);
 }
 
+async fn next(messages: &mut Subscription) -> Message {
+    let next = tokio::time::timeout(Duration::from_secs(5), messages.next());
+
+    next.await
+        .expect("a message within 5 seconds")
+        .expect("an open subscription")
+}
+
 #[tokio::test]
 #[ignore = "requires OMEGA_TEST_REDIS_URL pointing to a disposable Redis server"]
 async fn subscriptions_receive_published_messages() {
+    #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+    struct OrderShipped {
+        id: u64,
+    }
+
     let manager = manager([("default", ConnectionConfig::new(server()).database(14))]);
     let mut connection = manager.connection().unwrap();
     let channel = key("orders");
     let mut messages = connection.subscribe(channel.as_str()).await.unwrap();
     let mut matching = connection.psubscribe(format!("{channel}*")).await.unwrap();
 
-    connection.publish(channel.as_str(), "shipped").await.unwrap();
+    assert_eq!(connection.publish(&channel, OrderShipped { id: 42 }).await.unwrap(), 2);
+    connection.publish(&channel, "shipped").await.unwrap();
 
-    let next = |stream| tokio::time::timeout(Duration::from_secs(5), StreamExt::next(stream));
-    let message = next(&mut messages).await.unwrap().unwrap();
-    let matched = next(&mut matching).await.unwrap().unwrap();
-    assert_eq!(message.get_channel_name(), channel);
-    assert_eq!(message.get_payload::<String>().unwrap(), "shipped");
-    assert_eq!(matched.get_pattern::<String>().unwrap(), format!("{channel}*"));
-    assert_eq!(matched.get_payload::<String>().unwrap(), "shipped");
+    let order = next(&mut messages).await;
+    let text = next(&mut messages).await;
+    let matched = next(&mut matching).await;
+    assert_eq!(order.channel(), channel);
+    assert_eq!(order.pattern(), None);
+    assert_eq!(order.json::<OrderShipped>().unwrap(), OrderShipped { id: 42 });
+    assert_eq!(order.text(), r#"{"id":42}"#);
+    assert_eq!(text.text(), "shipped");
+    assert_eq!(text.body(), b"shipped");
+    assert_eq!(matched.channel(), channel);
+    assert_eq!(matched.pattern(), Some(format!("{channel}*").as_str()));
 }
 
 #[tokio::test]
 #[ignore = "requires OMEGA_TEST_REDIS_URL pointing to a disposable Redis server"]
-async fn pipelines_transactions_and_scripts_run_on_a_connection() {
+async fn transactions_run_in_multi_and_pipelines_do_not() {
     let manager = manager([("default", ConnectionConfig::new(server()).database(14))]);
     let mut connection = manager.connection().unwrap();
     let (first, second) = (key("first"), key("second"));
 
-    let counts: (i64, i64) = client::pipe()
-        .atomic()
-        .incr(first.as_str(), 1)
-        .incr(second.as_str(), 2)
-        .query_async(&mut connection)
+    let (first_count, second_count, client): (i64, i64, String) = connection
+        .transaction(|tx| {
+            tx.set(first.as_str(), 10).ignore();
+            tx.incr(first.as_str(), 1).incr(second.as_str(), 2);
+            tx.cmd("CLIENT").arg("INFO");
+        })
         .await
         .unwrap();
+    let (values, pipelined): (Vec<i64>, String) = connection
+        .pipeline(|pipe| {
+            pipe.mget(&[first.as_str(), second.as_str()]);
+            pipe.cmd("CLIENT").arg("INFO");
+        })
+        .await
+        .unwrap();
+    let () = connection
+        .pipeline(|pipe| {
+            pipe.del(&[first.as_str(), second.as_str()]).ignore();
+        })
+        .await
+        .unwrap();
+
+    assert_eq!((first_count, second_count), (11, 2));
+    assert!(client.contains(" flags=x "), "{client}");
+    assert_eq!(values, [11, 2]);
+    assert!(pipelined.contains(" flags=N "), "{pipelined}");
+    assert!(!connection.exists(first.as_str()).await.unwrap());
+}
+
+#[tokio::test]
+#[ignore = "requires OMEGA_TEST_REDIS_URL pointing to a disposable Redis server"]
+async fn scripts_run_on_a_connection() {
+    let manager = manager([("default", ConnectionConfig::new(server()).database(14))]);
+    let mut connection = manager.connection().unwrap();
+    let (first, second) = (key("first"), key("second"));
+    connection.set(second.as_str(), 2).await.unwrap();
+
     let script = client::Script::new("return redis.call('INCRBY', KEYS[1], ARGV[1]) + redis.call('GET', KEYS[2])");
     let total: i64 = script
         .key(first.as_str())
@@ -262,8 +310,7 @@ async fn pipelines_transactions_and_scripts_run_on_a_connection() {
         .await
         .unwrap();
 
-    assert_eq!(counts, (1, 2));
-    assert_eq!(total, 13);
+    assert_eq!(total, 12);
 
     connection.del(&[first.as_str(), second.as_str()]).await.unwrap();
 }

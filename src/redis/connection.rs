@@ -1,13 +1,17 @@
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
-use ::redis::aio::{ConnectionLike, ConnectionManager, ConnectionManagerConfig, MultiplexedConnection, PubSubStream};
+use ::redis::aio::{ConnectionLike, ConnectionManager, ConnectionManagerConfig, MultiplexedConnection};
 use ::redis::cluster::ClusterClient;
 use ::redis::cluster_async::ClusterConnection;
-use ::redis::{Arg, AsyncConnectionConfig, Client, Cmd, Pipeline, RedisFuture, RedisResult, ToRedisArgs, Value};
+use ::redis::{
+    Arg, AsyncConnectionConfig, Client, Cmd, FromRedisValue, Pipeline, RedisFuture, RedisResult, ToRedisArgs, Value,
+};
 use futures_util::FutureExt;
 use futures_util::future::{BoxFuture, Shared};
+use serde::Serialize;
 
+use super::message::{self, Subscription};
 use crate::config::redis::{ConnectionConfig, Source};
 use crate::{Error, Result};
 
@@ -23,17 +27,11 @@ use crate::{Error, Result};
 ///
 /// ```no_run
 /// # async fn example() -> laravel::Result<()> {
-/// use laravel::redis::{self, Commands, client};
+/// use laravel::redis::{self, Commands};
 ///
 /// let mut redis = redis::connection()?;
 /// redis.set("name", "Taylor").await?;
-///
-/// let (visits, total): (i64, i64) = client::pipe()
-///     .atomic()
-///     .incr("user_visits", 1)
-///     .incr("total_visits", 1)
-///     .query_async(&mut redis)
-///     .await?;
+/// let name = redis.get("name").await?;
 /// # Ok(()) }
 /// ```
 #[derive(Clone)]
@@ -76,6 +74,84 @@ impl Connection {
         &self.0.name
     }
 
+    /// Run commands in one transaction, with `MULTI` and `EXEC`, and return their results.
+    ///
+    /// No other client's command runs between them. They run once Redis receives the whole transaction, so one
+    /// command can't use another's result: use a [script](crate::redis::client::Script) for that. Commands marked
+    /// `ignore` leave the results out.
+    ///
+    /// ```no_run
+    /// # async fn example() -> laravel::Result<()> {
+    /// use laravel::redis;
+    ///
+    /// let (user_visits, total_visits): (i64, i64) = redis::connection()?
+    ///     .transaction(|tx| {
+    ///         tx.incr("user_visits", 1).incr("total_visits", 1);
+    ///     })
+    ///     .await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    /// Fails when a command fails, or the results don't decode as `T`.
+    pub async fn transaction<T: FromRedisValue>(&self, commands: impl FnOnce(&mut Pipeline)) -> Result<T> {
+        let mut transaction = ::redis::pipe();
+        transaction.atomic();
+        commands(&mut transaction);
+
+        Ok(transaction.query_async(&mut self.clone()).await?)
+    }
+
+    /// Send commands in one round trip, and return their results. Redis runs them in order, but may run other
+    /// clients' commands between them. Commands marked `ignore` leave the results out.
+    ///
+    /// ```no_run
+    /// # async fn example() -> laravel::Result<()> {
+    /// use laravel::redis;
+    ///
+    /// let () = redis::connection()?
+    ///     .pipeline(|pipe| {
+    ///         for i in 0..1000 {
+    ///             pipe.set(format!("key:{i}"), i).ignore();
+    ///         }
+    ///     })
+    ///     .await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    /// Fails when a command fails, or the results don't decode as `T`.
+    pub async fn pipeline<T: FromRedisValue>(&self, commands: impl FnOnce(&mut Pipeline)) -> Result<T> {
+        let mut pipeline = ::redis::pipe();
+        commands(&mut pipeline);
+
+        Ok(pipeline.query_async(&mut self.clone()).await?)
+    }
+
+    /// Publish a message on a channel, and return how many subscribers received it.
+    ///
+    /// Strings, numbers, booleans and fieldless enum variants are sent as they are. Structs, maps and
+    /// collections are sent as JSON, which [`Message::json`](crate::redis::Message::json) reads.
+    ///
+    /// ```no_run
+    /// # #[derive(serde::Serialize)] struct OrderShipped { id: u64 }
+    /// # async fn example() -> laravel::Result<()> {
+    /// use laravel::redis;
+    ///
+    /// redis::connection()?.publish("orders", OrderShipped { id: 42 }).await?;
+    /// redis::connection()?.publish("news", "We're open").await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    /// Fails when the message doesn't serialize, or the command fails.
+    pub async fn publish(&mut self, channel: &str, message: impl Serialize) -> Result<usize> {
+        // `&mut self`, like `Commands::publish`, so calls resolve to this method even with that trait imported...
+        let body = message::body(message)?;
+
+        Ok(::redis::cmd("PUBLISH").arg(channel).arg(body).query_async(self).await?)
+    }
+
     /// Open a connection of its own, for commands that would hold up the shared connection, such as `BLPOP`,
     /// or that keep state on it, such as `WATCH`.
     ///
@@ -105,39 +181,41 @@ impl Connection {
             .await?)
     }
 
-    /// Subscribe to channels, on a connection of its own, and receive their messages as a stream.
-    /// Dropping the stream unsubscribes.
+    /// Subscribe to channels, on a connection of its own, and receive their [messages](crate::redis::Message) as
+    /// a stream. Dropping the stream unsubscribes.
     ///
     /// ```no_run
+    /// # #[derive(serde::Deserialize)] struct OrderShipped { id: u64 }
     /// # async fn example() -> laravel::Result<()> {
     /// use futures_util::StreamExt;
     /// use laravel::redis;
     ///
-    /// let mut messages = redis::connection()?.subscribe("orders").await?;
+    /// let mut messages = redis::connection()?.subscribe(&["orders", "refunds"]).await?;
     /// while let Some(message) = messages.next().await {
-    ///     let payload: String = message.get_payload()?;
+    ///     let order: OrderShipped = message.json()?;
     /// }
     /// # Ok(()) }
     /// ```
     ///
     /// # Errors
     /// Fails when the connection can't be opened, or is a cluster.
-    pub async fn subscribe(&self, channels: impl ToRedisArgs) -> Result<PubSubStream> {
+    pub async fn subscribe(&self, channels: impl ToRedisArgs) -> Result<Subscription> {
         let mut pubsub = self.server("subscriptions")?.pubsub().await?;
         pubsub.subscribe(channels).await?;
 
-        Ok(pubsub.into_on_message())
+        Ok(Subscription::new(pubsub.into_on_message()))
     }
 
     /// Subscribe to the channels that match patterns, such as `users.*`, as [`subscribe`](Self::subscribe) does.
+    /// Each message's [`pattern`](crate::redis::Message::pattern) is the pattern it matched.
     ///
     /// # Errors
     /// Fails when the connection can't be opened, or is a cluster.
-    pub async fn psubscribe(&self, patterns: impl ToRedisArgs) -> Result<PubSubStream> {
+    pub async fn psubscribe(&self, patterns: impl ToRedisArgs) -> Result<Subscription> {
         let mut pubsub = self.server("subscriptions")?.pubsub().await?;
         pubsub.psubscribe(patterns).await?;
 
-        Ok(pubsub.into_on_message())
+        Ok(Subscription::new(pubsub.into_on_message()))
     }
 
     fn server(&self, feature: &str) -> Result<&Server> {

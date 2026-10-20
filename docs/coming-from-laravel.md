@@ -349,7 +349,8 @@ To learn more about HTTP tests, see [Testing](testing.md).
 | `php artisan cache:clear` | `cargo run -- cache:clear` |
 | `Redis::get('key')` | `redis::connection()?.get("key").await?` |
 | `Redis::connection('cache')` | `redis::named("cache")?` |
-| `Redis::pipeline(fn ($pipe) => ...)`, `Redis::transaction(...)` | `client::pipe()`, and `client::pipe().atomic()` for a transaction |
+| `Redis::pipeline(fn ($pipe) => ...)`, `Redis::transaction(fn ($redis) => ...)` | `connection.pipeline(\|pipe\| { .. })`, `connection.transaction(\|tx\| { .. })` |
+| `Redis::publish('orders', json_encode($order))` | `redis::connection()?.publish("orders", order).await?` |
 | `Redis::eval($script, 1, 'key', $value)` | `Script::new(script).key("key").arg(value).invoke_async(&mut connection)` |
 | `Redis::subscribe(['orders'], fn ($message) => ...)` | `redis::connection()?.subscribe("orders").await?`, a stream of messages |
 | `->middleware('cache.headers:public;max_age=300;etag')` | `.middleware(CacheHeaders::new().public().max_age(..).etag())` |
@@ -600,9 +601,10 @@ The [cache](cache.md) keeps Laravel Classic's named stores, `CACHE_STORE`, `CACH
 | `REDIS_CLIENT` chooses PhpRedis or Predis | There's one client, the `redis` crate |
 | PhpRedis serializers and compression | Values are strings. Serialize structured values with Serde |
 | Commands are dynamic methods on the facade | The `Commands` trait has a typed method for each command, with a fixed return type. `client::cmd` builds any other command |
-| `Redis::pipeline` and `Redis::transaction` take a closure | Build a `client::pipe()`, and mark it `atomic()` for a transaction |
+| `Redis::pipeline` and `Redis::transaction` return an array of results | `pipeline` and `transaction` decode the results into the type you give them, such as a tuple. Write `let () =` when you don't need them |
+| `Redis::publish` sends the string you give it, so you `json_encode` other values yourself | `publish` sends strings, numbers and booleans as they are, and structs and collections as JSON, which `message.json()` reads |
 | `Redis::eval($script, $numberOfKeys, ...$arguments)` | `client::Script` takes keys with `key` and other values with `arg`, so you never count the keys |
-| `Redis::subscribe` takes a callback and blocks | `subscribe` returns a stream of messages, on a connection of its own |
+| `Redis::subscribe` takes a callback and blocks | `subscribe` returns a stream of `Message` values, on a connection of its own |
 | Each PHP process has its own connection, so blocking commands such as `BLPOP` run on it | Every request shares one connection per name, so blocking commands and `WATCH` run on a `dedicated()` connection |
 | The `max_retries` and `backoff_*` settings control reconnecting | Reconnecting tries three times, waiting up to a second between attempts, and isn't configurable |
 | Predis can shard keys across servers on the client | Only Redis Cluster spreads keys across servers |
