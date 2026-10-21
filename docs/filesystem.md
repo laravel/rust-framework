@@ -1,5 +1,18 @@
 # File storage
 
+- [Introduction](#introduction)
+- [Configuration](#configuration)
+    - [S3-compatible disks](#s3-compatible-disks)
+- [Reads, writes, and metadata](#reads-writes-and-metadata)
+- [Uploaded files](#uploaded-files)
+- [Copying and moving](#copying-and-moving)
+- [Read-through disks](#read-through-disks)
+- [URLs and HTTP responses](#urls-and-http-responses)
+- [Testing](#testing)
+
+<a name="introduction"></a>
+## Introduction
+
 Laravel Omega stores files on named local and S3-compatible disks. `laravel::storage` uses the default disk. `storage::disk` selects a configured disk:
 
 ```rust
@@ -14,6 +27,7 @@ Operations return `Result`. Reading a missing file returns an error. `exists` re
 
 Disk handles can be cloned and belong to one application. `storage::manager()` returns that application's `StorageManager`, which is also available through dependency injection.
 
+<a name="configuration"></a>
 ## Configuration
 
 `config.filesystems` contains the default disk name and disk definitions. `Filesystems::from_env` reads `FILESYSTEM_DISK` and adds an `s3` definition from AWS environment settings. The default local disks are:
@@ -47,6 +61,7 @@ Disk paths are relative to the disk's root, such as `reports/annual.pdf`. They a
 
 `storage::build` creates a disk without adding it to the named configuration. These local disks cannot generate file URLs, but application handlers can return their [download responses](#urls-and-http-responses).
 
+<a name="s3-compatible-disks"></a>
 ### S3-compatible disks
 
 S3 disks require the `s3` Cargo feature, a bucket, and a signing region. The endpoint is optional for AWS S3. Other S3-compatible services use their own endpoint:
@@ -67,6 +82,7 @@ Without explicit credentials, the AWS SDK finds credentials through its default 
 
 Bucket policies and CDN configuration control public access. Omega does not send object access control lists, or ACLs, and has no per-file visibility methods. Generating a public URL does not make a private file public.
 
+<a name="reads-writes-and-metadata"></a>
 ## Reads, writes, and metadata
 
 `put` writes bytes or a string. `get` reads a file into memory and returns its bytes. `json::<T>` reads and deserializes a JSON file.
@@ -90,6 +106,7 @@ S3 writes upload large files in 8 MiB parts, with at most 10,000 parts per file.
 
 `make_directory` creates a directory or S3 directory marker. `delete_directory` removes the directory and its contents. `delete` removes one file and succeeds if the file is already absent.
 
+<a name="uploaded-files"></a>
 ## Uploaded files
 
 `UploadedFile::store` and `store_as` copy an upload to a disk. The request can still use the original temporary file afterward:
@@ -102,6 +119,7 @@ let path = avatar.store_as("avatars", "profile.png").disk("public").await?;
 
 `store` generates a filename and adds an extension when Omega recognizes the file's contents. `store_as` uses your filename. Both return a path relative to the disk's root. Neither uses the browser's filename automatically. `Disk::put_file` and `put_file_as` provide the same operations on a disk handle.
 
+<a name="copying-and-moving"></a>
 ## Copying and moving
 
 `copy` and `move_to` copy or move a file within one disk. `copy_to_disk` and `move_to_disk` transfer a file to another disk:
@@ -120,6 +138,7 @@ Transfers copy the file's bytes but may not preserve all of its metadata. Compat
 
 A move between buckets copies the file first, then deletes the original. If the copy fails, Omega leaves the original in place. If the copy succeeds but deletion fails, both copies remain.
 
+<a name="read-through-disks"></a>
 ## Read-through disks
 
 A read-through disk reads from two named disks. It checks the primary disk first and uses the fallback when the primary has no file:
@@ -151,6 +170,7 @@ Listings include only the primary disk. Deleting from both disks prevents an old
 
 Transfers to another disk read through the source disk normally, including promotion.
 
+<a name="urls-and-http-responses"></a>
 ## URLs and HTTP responses
 
 `url` returns a public file URL. It is async because a read-through disk may need to check which disk has the file:
@@ -181,6 +201,7 @@ An application handler can check permission on every download before returning `
 
 These responses support HEAD requests and requests for a single range of bytes. Browsers use byte ranges for actions such as seeking in a video. When Omega serves part of an S3 file, it currently downloads and discards the bytes before the requested range. Direct S3 URLs avoid this extra transfer because the browser requests the range from S3 itself.
 
+<a name="testing"></a>
 ## Testing
 
 `storage::fake` replaces a named disk with an isolated temporary local directory, even when the configured disk uses S3. Fakes must be installed before any disk handles are resolved:
