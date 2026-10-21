@@ -3,6 +3,12 @@ use futures_util::{StreamExt, TryStreamExt};
 use laravel::config::filesystems::{Filesystems, LocalDisk, ReadThroughDisk};
 use laravel::storage::{Disk, Error, StorageManager};
 
+fn application() -> laravel::Application {
+    laravel::Application::configure()
+        .replace_env(laravel::config::Env::default())
+        .create()
+}
+
 fn fixture() -> (tempfile::TempDir, StorageManager) {
     let root = tempfile::tempdir().unwrap();
     let mut config = Filesystems::default();
@@ -21,8 +27,8 @@ fn fixture() -> (tempfile::TempDir, StorageManager) {
     (root, manager)
 }
 
-#[tokio::test]
-async fn lookup_is_lazy_and_validates_cycles() {
+#[laravel::test(app = crate::storage::application)]
+async fn lookup_is_lazy_and_validates_cycles(_app: laravel::Application) {
     let (root, manager) = fixture();
     manager.disk("through").unwrap();
     assert!(!root.path().join("primary").exists());
@@ -35,8 +41,8 @@ async fn lookup_is_lazy_and_validates_cycles() {
     assert!(StorageManager::new(&config, root.path()).disk("a").is_err());
 }
 
-#[tokio::test]
-async fn local_files_metadata_json_limits_and_directories() {
+#[laravel::test(app = crate::storage::application)]
+async fn local_files_metadata_json_limits_and_directories(_app: laravel::Application) {
     let (root, manager) = fixture();
     let disk = manager.disk("primary").unwrap();
     disk.put("reports/one.json", r#"{"count":2}"#).await.unwrap();
@@ -76,8 +82,8 @@ async fn local_files_metadata_json_limits_and_directories() {
     assert!(disk.delete_directory("").await.is_err());
 }
 
-#[tokio::test]
-async fn opened_stream_keeps_original_file_and_its_metadata() {
+#[laravel::test(app = crate::storage::application)]
+async fn opened_stream_keeps_original_file_and_its_metadata(_app: laravel::Application) {
     let (_root, manager) = fixture();
     let disk = manager.disk("primary").unwrap();
     disk.put("file.txt", "original").await.unwrap();
@@ -89,8 +95,8 @@ async fn opened_stream_keeps_original_file_and_its_metadata() {
     assert_eq!(disk.get("file.txt").await.unwrap(), "replacement is longer");
 }
 
-#[tokio::test]
-async fn failed_and_cancelled_writes_leave_old_file_and_clean_temporary_files() {
+#[laravel::test(app = crate::storage::application)]
+async fn failed_and_cancelled_writes_leave_old_file_and_clean_temporary_files(_app: laravel::Application) {
     let (root, manager) = fixture();
     let disk = manager.disk("primary").unwrap();
     disk.put("file.txt", "original").await.unwrap();
@@ -103,7 +109,7 @@ async fn failed_and_cancelled_writes_leave_old_file_and_clean_temporary_files() 
 
     let (started, waiting) = tokio::sync::oneshot::channel();
     let writer = disk.clone();
-    let task = tokio::spawn(async move {
+    let task = laravel::task::spawn(async move {
         let stream = async_stream::try_stream! {
             yield Bytes::from_static(b"partial");
             let _ = started.send(());
@@ -122,15 +128,115 @@ async fn failed_and_cancelled_writes_leave_old_file_and_clean_temporary_files() 
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
     assert_eq!(disk.get("file.txt").await.unwrap(), "original");
-    let names = std::fs::read_dir(root.path().join("primary"))
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name())
-        .collect::<Vec<_>>();
-    assert_eq!(names, ["file.txt"]);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let names = std::fs::read_dir(root.path().join("primary"))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect::<Vec<_>>();
+            if names == ["file.txt"] {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
 }
 
+#[test]
+fn cancelling_at_write_await_boundaries_never_publishes_partial_contents() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let app = application();
+        let (root, manager) = fixture();
+        let disk = manager.disk("primary").unwrap();
+        for finish_io in [false, true] {
+            let mut completed = false;
+            let mut staged = false;
+            for polls in 1..32 {
+                app.scope(disk.put("file.txt", "original")).await.unwrap();
+                let chunks = futures_util::stream::iter([
+                    Ok(Bytes::from_static(b"first-")),
+                    Ok(Bytes::from_static(b"second-")),
+                    Ok(Bytes::from_static(b"last")),
+                ]);
+                let mut write = Box::pin(app.scope(disk.write_stream("file.txt", Box::pin(chunks))));
+                for poll in 0..polls {
+                    if let std::task::Poll::Ready(result) = futures_util::poll!(&mut write) {
+                        result.unwrap();
+                        completed = true;
+                        break;
+                    }
+                    // Drain previously queued I/O without polling the caller that would accept its result...
+                    if finish_io || poll + 1 < polls {
+                        tokio::task::spawn_blocking(|| {}).await.unwrap();
+                    }
+                }
+                staged |= std::fs::read_dir(root.path().join("primary")).unwrap().count() > 1;
+                drop(write);
+                tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    loop {
+                        tokio::task::spawn_blocking(|| {}).await.unwrap();
+                        let contents = std::fs::read(root.path().join("primary/file.txt")).unwrap();
+                        assert!(contents == b"original" || contents == b"first-second-last");
+                        if std::fs::read_dir(root.path().join("primary")).unwrap().count() == 1 {
+                            break;
+                        }
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .unwrap();
+                if completed {
+                    assert_eq!(app.scope(disk.get("file.txt")).await.unwrap(), "first-second-last");
+                    break;
+                }
+            }
+            if finish_io {
+                assert!(staged, "exercise cancellation with an unpublished file");
+            }
+            assert!(completed, "also exercise successful publication");
+        }
+    });
+}
+
+#[cfg(unix)]
 #[tokio::test]
-async fn read_through_attributes_do_not_promote_but_stream_reads_finish_promotion() {
+async fn a_blocked_file_open_does_not_block_the_request_worker() {
+    use std::os::unix::ffi::OsStrExt;
+    let app = application();
+    let (root, manager) = fixture();
+    let disk = manager.disk("primary").unwrap();
+    app.scope(disk.put("file.txt", "original")).await.unwrap();
+    let pipe = root.path().join("primary/pipe");
+    let name = std::ffi::CString::new(pipe.as_os_str().as_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let (release, waiting) = std::sync::mpsc::channel();
+    let unblock = std::thread::spawn(move || {
+        let responsive = waiting.recv_timeout(std::time::Duration::from_secs(2)).is_ok();
+        let _writer = std::fs::OpenOptions::new().write(true).open(pipe).unwrap();
+        responsive
+    });
+    app.scope(async move {
+        let read = laravel::task::spawn(async move { disk.read_stream("pipe").await });
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let _ = release.send(());
+        assert!(read.await.unwrap().is_err());
+    })
+    .await;
+    assert!(
+        unblock.join().unwrap(),
+        "a blocked filesystem open stalled the Tokio worker"
+    );
+}
+
+#[laravel::test(app = crate::storage::application)]
+async fn read_through_attributes_do_not_promote_but_stream_reads_finish_promotion(_app: laravel::Application) {
     let (_root, manager) = fixture();
     let primary = manager.disk("primary").unwrap();
     let fallback = manager.disk("fallback").unwrap();
@@ -164,8 +270,8 @@ async fn read_through_attributes_do_not_promote_but_stream_reads_finish_promotio
     assert!(fallback.missing("old/fallback").await.unwrap());
 }
 
-#[tokio::test]
-async fn read_through_can_disable_promotion_and_nest() {
+#[laravel::test(app = crate::storage::application)]
+async fn read_through_can_disable_promotion_and_nest(_app: laravel::Application) {
     let (root, manager) = fixture();
     let fallback = manager.disk("fallback").unwrap();
     fallback.put("file.txt", "fallback").await.unwrap();
@@ -184,8 +290,8 @@ async fn read_through_can_disable_promotion_and_nest() {
     assert_eq!(manager.disk("outer").unwrap().get("file.txt").await.unwrap(), "nested");
 }
 
-#[tokio::test]
-async fn promotion_failures_are_optional_but_primary_read_errors_never_fall_back() {
+#[laravel::test(app = crate::storage::application)]
+async fn promotion_failures_are_optional_but_primary_read_errors_never_fall_back(_app: laravel::Application) {
     let (root, manager) = fixture();
     let fallback = manager.disk("fallback").unwrap();
     fallback.put("blocked/file.txt", "fallback").await.unwrap();
@@ -213,8 +319,8 @@ async fn promotion_failures_are_optional_but_primary_read_errors_never_fall_back
     assert!(manager.disk("strict").unwrap().get("directory.txt").await.is_err());
 }
 
-#[tokio::test]
-async fn copies_and_moves_stream_across_disks_without_promoting_the_source() {
+#[laravel::test(app = crate::storage::application)]
+async fn copies_and_moves_stream_across_disks_without_promoting_the_source(_app: laravel::Application) {
     let (_root, manager) = fixture();
     let primary = manager.disk("primary").unwrap();
     let fallback = manager.disk("fallback").unwrap();
@@ -251,8 +357,8 @@ async fn copies_and_moves_stream_across_disks_without_promoting_the_source() {
 }
 
 #[cfg(unix)]
-#[tokio::test]
-async fn local_confinement_rejects_symlink_escapes_and_identity_aliases() {
+#[laravel::test(app = crate::storage::application)]
+async fn local_confinement_rejects_symlink_escapes_and_identity_aliases(_app: laravel::Application) {
     use std::os::unix::fs::symlink;
     let (root, manager) = fixture();
     let disk = manager.disk("primary").unwrap();
@@ -295,8 +401,8 @@ async fn local_confinement_rejects_symlink_escapes_and_identity_aliases() {
     }
 }
 
-#[tokio::test]
-async fn fakes_are_isolated_and_reject_late_installation() {
+#[laravel::test(app = crate::storage::application)]
+async fn fakes_are_isolated_and_reject_late_installation(_app: laravel::Application) {
     let (root, manager) = fixture();
     let primary = manager.fake("primary").unwrap();
     let fallback = manager.fake("fallback").unwrap();
@@ -317,8 +423,8 @@ async fn fakes_are_isolated_and_reject_late_installation() {
 }
 
 #[cfg(feature = "s3")]
-#[tokio::test]
-async fn s3_lookup_and_presigning_are_offline_and_acl_free() {
+#[laravel::test(app = crate::storage::application)]
+async fn s3_lookup_and_presigning_are_offline_and_acl_free(_app: laravel::Application) {
     use laravel::config::filesystems::{S3Credentials, S3Disk};
     let (_root, manager) = fixture();
     let mut config = S3Disk::new("bucket", "us-east-1");
@@ -470,8 +576,8 @@ mod s3_protocol {
             .unwrap()
     }
 
-    #[tokio::test]
-    async fn cross_endpoint_move_transfers_contents_and_listing_paginates() {
+    #[laravel::test(app = crate::storage::application)]
+    async fn cross_endpoint_move_transfers_contents_and_listing_paginates(_app: laravel::Application) {
         let (_root, manager) = fixture();
         let server = Server::start().await;
         let other = Server::start().await;
@@ -498,8 +604,8 @@ mod s3_protocol {
         assert_eq!(contents, "payload");
     }
 
-    #[tokio::test]
-    async fn read_error_on_existing_primary_never_reads_fallback() {
+    #[laravel::test(app = crate::storage::application)]
+    async fn read_error_on_existing_primary_never_reads_fallback(_app: laravel::Application) {
         let root = tempfile::tempdir().unwrap();
         let server = Server::start().await;
         let mut config = Filesystems::default();
@@ -539,8 +645,8 @@ mod s3_protocol {
         );
     }
 
-    #[tokio::test]
-    async fn cancelled_multipart_upload_is_aborted_without_completing() {
+    #[laravel::test(app = crate::storage::application)]
+    async fn cancelled_multipart_upload_is_aborted_without_completing(_app: laravel::Application) {
         let (_root, manager) = fixture();
         let server = Server::start().await;
         let disk = server.disk(&manager, "target");

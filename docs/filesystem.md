@@ -29,6 +29,8 @@ Operations return `Result`. Reading a missing file returns an error. `exists` re
 
 Disk handles can be cloned and belong to one application. `storage::manager()` returns that application's `StorageManager`, which is also available through dependency injection.
 
+Storage operations run in an application context, including when you use an injected manager or keep a disk handle. Handlers and commands already have that context. Tests can use `Application::scope`.
+
 <a name="configuration"></a>
 ## Configuration
 
@@ -99,6 +101,8 @@ destination.write_stream("export.csv", file.stream).await?;
 ```
 
 A stream can return an error after the read or write has started. Local writes replace the destination only after all bytes have been written successfully.
+
+Local storage uses `laravel::task::spawn_blocking` for synchronous filesystem work, preserving the application context and tracing span. Once a blocking operation starts, cancelling the request cannot stop that operation. For example, a directory deletion can finish after the caller stops waiting.
 
 S3 writes upload large files in 8 MiB parts, with at most 10,000 parts per file. That limits a streaming upload to about 78 GiB. Omega tries to abort failed uploads, but a process crash can leave unfinished uploads in the bucket. A bucket lifecycle rule can remove those unfinished uploads automatically.
 

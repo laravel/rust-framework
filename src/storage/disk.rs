@@ -29,6 +29,7 @@ pub struct ReadFile {
 }
 
 /// A cheaply cloned disk handle. Clones retain fake disk directories and backend resources.
+/// Run disk operations within an application context, including when using a retained handle.
 #[derive(Clone)]
 pub struct Disk(pub(crate) Arc<Backend>);
 
@@ -73,7 +74,10 @@ impl Disk {
                     if !promote {
                         return Ok(read);
                     }
-                    let mut spool = tokio::fs::File::from_std(tempfile::tempfile()?);
+                    let file = crate::task::spawn_blocking(tempfile::tempfile)
+                        .await
+                        .map_err(|e| Error::Backend(Box::new(e)))??;
+                    let mut spool = tokio::fs::File::from_std(file);
                     while let Some(chunk) = read.stream.next().await {
                         spool.write_all(&chunk?).await?;
                     }
@@ -83,7 +87,12 @@ impl Disk {
                         return primary.read(path).await;
                     }
                     let file = spool.into_std().await;
-                    let upload = file.try_clone()?;
+                    let (file, upload) = crate::task::spawn_blocking(move || -> std::io::Result<_> {
+                        let upload = file.try_clone()?;
+                        Ok((file, upload))
+                    })
+                    .await
+                    .map_err(|e| Error::Backend(Box::new(e)))??;
                     let result = primary.write_stream(path, super::local::stream_file(upload)).await;
                     if *throw {
                         result?;
@@ -467,21 +476,21 @@ impl Disk {
         }
     }
 
-    fn same_backend(&self, other: &Disk) -> bool {
+    async fn same_backend(&self, other: &Disk) -> Result<bool> {
         if Arc::ptr_eq(&self.0, &other.0) {
-            return true;
+            return Ok(true);
         }
         match (&*self.0, &*other.0) {
-            (Backend::Local(a), Backend::Local(b)) => a.same_root(b),
+            (Backend::Local(a), Backend::Local(b)) => a.same_root(b).await,
             #[cfg(feature = "s3")]
             // Different endpoints and signing regions may still address the same bucket...
-            (Backend::S3(a), Backend::S3(b)) => a.config.bucket == b.config.bucket,
-            _ => false,
+            (Backend::S3(a), Backend::S3(b)) => Ok(a.config.bucket == b.config.bucket),
+            _ => Ok(false),
         }
     }
 
     async fn same_object(&self, path: &str, other: &Disk, destination: &str) -> Result<bool> {
-        if path == destination && self.same_backend(other) {
+        if path == destination && self.same_backend(other).await? {
             return Ok(true);
         }
         match (&*self.0, &*other.0) {
@@ -503,7 +512,7 @@ impl Disk {
                         || fallback.deletes_destination(path, other, destination).await?)
                 }
                 _ => {
-                    if path == destination && self.same_backend(other) {
+                    if path == destination && self.same_backend(other).await? {
                         return Ok(true);
                     }
                     if !self.exists(path).await? {
