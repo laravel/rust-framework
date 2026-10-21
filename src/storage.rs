@@ -257,7 +257,7 @@ macro_rules! default_disk_operation {
         /// Returns disk configuration or operation errors.
         /// # Panics
         /// Panics outside an application context.
-        pub async fn $name($($arg: $ty),*) -> Result<$output> {
+        pub async fn $name($($arg: $ty),*) -> $output {
             default_disk()?.$name($($arg),*).await
         }
     )* };
@@ -265,41 +265,78 @@ macro_rules! default_disk_operation {
 
 default_disk_operation! {
     /// Write bytes on the default disk.
-    fn put(path: &str, contents: impl Into<bytes::Bytes>) -> ();
+    fn put(path: &str, contents: impl Into<bytes::Bytes>) -> Result<()>;
     /// Read bytes from the default disk with the default buffered-read limit.
-    fn get(path: &str) -> bytes::Bytes;
+    fn get(path: &str) -> Result<bytes::Bytes>;
     /// Read bytes from the default disk with an explicit limit.
-    fn get_with_limit(path: &str, limit: u64) -> bytes::Bytes;
+    fn get_with_limit(path: &str, limit: u64) -> Result<bytes::Bytes>;
     /// Open a stream on the default disk.
-    fn read_stream(path: &str) -> ReadFile;
+    fn read_stream(path: &str) -> Result<ReadFile>;
     /// Write a stream on the default disk.
-    fn write_stream(path: &str, stream: ByteStream) -> ();
+    fn write_stream(path: &str, stream: ByteStream) -> Result<()>;
     /// Check whether a file exists on the default disk.
-    fn exists(path: &str) -> bool;
+    fn exists(path: &str) -> Result<bool>;
     /// Check whether a file is missing on the default disk.
-    fn missing(path: &str) -> bool;
+    fn missing(path: &str) -> Result<bool>;
     /// Delete a file from the default disk.
-    fn delete(path: &str) -> ();
+    fn delete(path: &str) -> Result<()>;
     /// Read metadata on the default disk.
-    fn metadata(path: &str) -> Metadata;
+    fn metadata(path: &str) -> Result<Metadata>;
     /// Read a file's size on the default disk.
-    fn size(path: &str) -> u64;
+    fn size(path: &str) -> Result<u64>;
     /// Read a file's modification time on the default disk.
-    fn last_modified(path: &str) -> Option<std::time::SystemTime>;
+    fn last_modified(path: &str) -> Result<Option<std::time::SystemTime>>;
     /// Read a file's MIME type on the default disk.
-    fn mime_type(path: &str) -> Option<String>;
+    fn mime_type(path: &str) -> Result<Option<String>>;
     /// Copy a file on the default disk.
-    fn copy(path: &str, destination: &str) -> ();
+    fn copy(path: &str, destination: &str) -> Result<()>;
     /// Move a file on the default disk.
-    fn move_to(path: &str, destination: &str) -> ();
+    fn move_to(path: &str, destination: &str) -> Result<()>;
     /// Create a directory on the default disk.
-    fn make_directory(path: &str) -> ();
+    fn make_directory(path: &str) -> Result<()>;
+    /// Check whether a directory exists on the default disk.
+    fn directory_exists(path: &str) -> Result<bool>;
     /// Delete a directory on the default disk.
-    fn delete_directory(path: &str) -> ();
+    fn delete_directory(path: &str) -> Result<()>;
     /// Persist an upload on the default disk.
-    fn put_file(directory: &str, file: &crate::http::UploadedFile) -> String;
+    fn put_file(directory: &str, file: &crate::http::UploadedFile) -> Result<String>;
     /// Persist an upload with an explicit filename on the default disk.
-    fn put_file_as(directory: &str, file: &crate::http::UploadedFile, name: &str) -> String;
+    fn put_file_as(directory: &str, file: &crate::http::UploadedFile, name: &str) -> Result<String>;
+    /// Generate a public URL on the default disk. The disk must support public URLs.
+    fn url(path: &str) -> crate::Result<String>;
+    /// Generate a temporary download URL on the default disk.
+    fn temporary_url(path: &str, expiration: impl crate::url::Expiration) -> crate::Result<String>;
+    /// Generate a temporary upload URL with its required method and headers on the default disk.
+    fn temporary_upload_url(path: &str, expiration: impl crate::url::Expiration) -> crate::Result<SignedRequest>;
+    /// Send a default-disk file as a download. Read errors are handled by the HTTP response boundary.
+    fn download(path: &str) -> crate::Result<FileResponse>;
+    /// Send a default-disk file inline. Read errors are handled by the HTTP response boundary.
+    fn response(path: &str) -> crate::Result<FileResponse>;
+}
+
+macro_rules! default_disk_listing {
+    ($( $(#[$meta:meta])* fn $name:ident; )*) => { $(
+        $(#[$meta])*
+        ///
+        /// # Errors
+        /// Returns disk configuration errors. The returned stream reports path and listing errors.
+        /// # Panics
+        /// Panics outside an application context.
+        pub fn $name(path: &str) -> Result<EntryStream> {
+            Ok(default_disk()?.$name(path))
+        }
+    )* };
+}
+
+default_disk_listing! {
+    /// List immediate files on the default disk.
+    fn files;
+    /// List files recursively on the default disk.
+    fn all_files;
+    /// List immediate directories on the default disk.
+    fn directories;
+    /// List directories recursively on the default disk.
+    fn all_directories;
 }
 
 /// Decode a JSON file on the default disk.

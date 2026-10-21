@@ -23,6 +23,8 @@ let contents = storage::get("reports/monthly.csv").await?;
 let disk = storage::disk("documents")?;
 ```
 
+URL, download, and directory helpers also use `config.filesystems.default`. For example, `storage::temporary_url(...)` uses the same disk as `storage::get(...)`. `storage::disk("name")?` still selects a disk explicitly.
+
 Operations return `Result`. Reading a missing file returns an error. `exists` returns `false` for a missing file, but returns an error for permission or connection failures.
 
 Disk handles can be cloned and belong to one application. `storage::manager()` returns that application's `StorageManager`, which is also available through dependency injection.
@@ -104,6 +106,14 @@ S3 writes upload large files in 8 MiB parts, with at most 10,000 parts per file.
 
 `files` and `directories` list a directory's immediate children. `all_files` and `all_directories` also include its subdirectories. Each method returns a stream of names that can return an error while being read. S3 listings fetch one page at a time. S3 represents directories as shared path prefixes, not directories on a filesystem.
 
+The default-disk listing helpers return `Result<EntryStream>`. The first `?` checks disk configuration. Reading the stream can return a separate listing error:
+
+```rust
+use futures_util::TryStreamExt;
+
+let files: Vec<String> = storage::files("reports")?.try_collect().await?;
+```
+
 `make_directory` creates a directory or S3 directory marker. `delete_directory` removes the directory and its contents. `delete` removes one file and succeeds if the file is already absent.
 
 <a name="uploaded-files"></a>
@@ -178,6 +188,8 @@ Transfers to another disk read through the source disk normally, including promo
 ```rust
 let url = storage::disk("public")?.url("avatars/photo.png").await?;
 ```
+
+`storage::url(path).await?` uses the configured default disk, which must support public URLs. `storage::temporary_url`, `temporary_upload_url`, `download`, and `response` also have default-disk helpers with the same arguments as their `Disk` methods.
 
 For the default public disk, this returns an application URL such as `https://example.com/storage/avatars/photo.png`. Omega serves the file through its mount and URL-encodes the filename.
 

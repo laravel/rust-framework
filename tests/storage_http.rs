@@ -48,6 +48,104 @@ fn app(root: &std::path::Path) -> Application {
 }
 
 #[tokio::test]
+async fn default_disk_helpers_use_the_configured_disk() {
+    use futures_util::TryStreamExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let base = root.path().to_owned();
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(move |config, _| {
+            config.app.base_path = base;
+            config.app.key = Some(laravel::crypt::Encrypter::generate_key(
+                laravel::crypt::Cipher::Aes256Cbc,
+            ));
+            config.filesystems.default = "assets".into();
+            config
+                .filesystems
+                .add_disk("assets", LocalDisk::new("assets").mount("/assets").public());
+        })
+        .with_routing(|routing, _| {
+            routing.api(|route| {
+                route.get("/download", || async { storage::download("report.txt").await });
+                route.get("/inline", || async { storage::response("report.txt").await });
+            });
+        })
+        .create();
+
+    let (url, signed, upload) = app
+        .scope(async {
+            storage::disk("local")
+                .unwrap()
+                .put("report.txt", "wrong disk")
+                .await
+                .unwrap();
+            storage::put("report.txt", "chosen disk").await.unwrap();
+            storage::put("nested/deeper/file.txt", "nested").await.unwrap();
+            assert!(storage::directory_exists("nested").await.unwrap());
+            assert!(!storage::directory_exists("missing").await.unwrap());
+            assert_eq!(
+                storage::files("").unwrap().try_collect::<Vec<_>>().await.unwrap(),
+                ["report.txt"]
+            );
+            let mut files = storage::all_files("").unwrap().try_collect::<Vec<_>>().await.unwrap();
+            files.sort();
+            assert_eq!(files, ["nested/deeper/file.txt", "report.txt"]);
+            assert_eq!(
+                storage::directories("").unwrap().try_collect::<Vec<_>>().await.unwrap(),
+                ["nested"]
+            );
+            let mut directories = storage::all_directories("")
+                .unwrap()
+                .try_collect::<Vec<_>>()
+                .await
+                .unwrap();
+            directories.sort();
+            assert_eq!(directories, ["nested", "nested/deeper"]);
+            assert!(
+                storage::files("../outside")
+                    .unwrap()
+                    .try_collect::<Vec<_>>()
+                    .await
+                    .is_err()
+            );
+            (
+                storage::url("report.txt").await.unwrap(),
+                storage::temporary_url("report.txt", Duration::from_secs(60))
+                    .await
+                    .unwrap(),
+                storage::temporary_upload_url("new.txt", Duration::from_secs(60))
+                    .await
+                    .unwrap(),
+            )
+        })
+        .await;
+
+    assert_eq!(url, "http://localhost/assets/report.txt");
+    app.get(&url).await.assert_ok().assert_see("chosen disk");
+    app.get(&signed).await.assert_ok().assert_see("chosen disk");
+    app.get("/api/download")
+        .await
+        .assert_ok()
+        .assert_see("chosen disk")
+        .assert_header("content-disposition", "attachment; filename=\"report.txt\"");
+    app.get("/api/inline")
+        .await
+        .assert_ok()
+        .assert_see("chosen disk")
+        .assert_header("content-disposition", "inline; filename=\"report.txt\"");
+    app.put(&upload.url)
+        .json(serde_json::json!("uploaded"))
+        .await
+        .assert_no_content();
+    app.scope(async {
+        assert_eq!(storage::get("new.txt").await.unwrap(), "\"uploaded\"");
+        assert!(storage::disk("local").unwrap().missing("new.txt").await.unwrap());
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn mounts_serve_public_files_and_protect_nested_private_files() {
     let root = tempfile::tempdir().unwrap();
     let app = app(root.path());
