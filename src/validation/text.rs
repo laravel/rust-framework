@@ -7,9 +7,8 @@ use regex::Regex;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::addresses::{valid_email, valid_url};
+use super::Field;
 use super::messages::Message;
-use super::{Field, Rule};
 
 static ALPHA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A[\pL\pM]+\z").expect("valid letter pattern"));
 static ALPHA_NUM: LazyLock<Regex> =
@@ -17,131 +16,180 @@ static ALPHA_NUM: LazyLock<Regex> =
 static ALPHA_DASH: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\A[\pL\pM\pN_-]+\z").expect("valid identifier pattern"));
 
-impl Rule {
-    pub(super) fn text_failure(&self, field: &Field<'_>) -> Option<Message> {
-        let string = field.value.and_then(Value::as_str);
-        let scalar = field.value.and_then(scalar_text);
-        let numeric_text = field
-            .value
-            .filter(|value| value.is_string() || value.is_number())
-            .and_then(scalar_text);
-        let simple = |rule, valid: bool| (!valid).then(|| Message::new(rule));
-        let digits = || {
-            numeric_text
-                .as_deref()
-                .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
-                .map(str::len)
-        };
-        let choice = |values: &[String]| scalar.as_ref().is_some_and(|text| values.iter().any(|v| v == text));
-        match self {
-            Self::MinLength(min) => string.map_or_else(
-                || Some(Message::new("string")),
-                |text| (text.chars().count() < *min).then(|| Message::new("min_length").with("min", min.to_string())),
-            ),
-            Self::MaxLength(max) => string.map_or_else(
-                || Some(Message::new("string")),
-                |text| (text.chars().count() > *max).then(|| Message::new("max_length").with("max", max.to_string())),
-            ),
-            Self::Ascii => simple("ascii", string.is_some_and(str::is_ascii)),
-            Self::Alpha => simple("alpha", string.is_some_and(|s| ALPHA.is_match(s))),
-            Self::AlphaNum => simple(
-                "alpha_num",
-                numeric_text.as_deref().is_some_and(|s| ALPHA_NUM.is_match(s)),
-            ),
-            Self::AlphaDash => simple(
-                "alpha_dash",
-                numeric_text.as_deref().is_some_and(|s| ALPHA_DASH.is_match(s)),
-            ),
-            Self::Lowercase => simple("lowercase", string.is_some_and(|s| s.to_lowercase() == s)),
-            Self::Uppercase => simple("uppercase", string.is_some_and(|s| s.to_uppercase() == s)),
-            Self::Email => simple("email", string.is_some_and(valid_email)),
-            Self::Url => simple("url", string.is_some_and(|s| valid_url(s, &["http", "https"]))),
-            Self::UrlSchemes(schemes) => simple("url", string.is_some_and(|s| valid_url(s, schemes))),
-            Self::HexColor => simple(
-                "hex_color",
-                string.is_some_and(|s| {
-                    let s = s.strip_suffix('\n').unwrap_or(s);
-                    s.strip_prefix('#')
-                        .is_some_and(|s| matches!(s.len(), 3 | 4 | 6 | 8) && s.bytes().all(|b| b.is_ascii_hexdigit()))
-                }),
-            ),
-            Self::Ip => simple("ip", string.is_some_and(|s| s.parse::<IpAddr>().is_ok())),
-            Self::Ipv4 => simple("ipv4", string.is_some_and(|s| s.parse::<Ipv4Addr>().is_ok())),
-            Self::Ipv6 => simple("ipv6", string.is_some_and(|s| s.parse::<Ipv6Addr>().is_ok())),
-            Self::MacAddress => simple("mac_address", string.is_some_and(mac_address)),
-            Self::Json => simple("json", scalar.as_deref().is_some_and(valid_json)),
-            Self::Uuid => simple("uuid", string.is_some_and(|s| valid_uuid(s, None))),
-            Self::UuidVersion(version) => simple("uuid", string.is_some_and(|s| valid_uuid(s, Some(*version)))),
-            Self::Ulid => simple(
-                "ulid",
-                string.is_some_and(|s| {
-                    // The parser truncates excess high bits; canonical ULIDs must fit 128 bits...
-                    s.len() == 26 && matches!(s.as_bytes()[0], b'0'..=b'7') && ulid::Ulid::from_string(s).is_ok()
-                }),
-            ),
-            Self::Regex(pattern) => simple("regex", numeric_text.as_deref().is_some_and(|s| pattern.is_match(s))),
-            Self::NotRegex(pattern) => simple(
-                "not_regex",
-                numeric_text.as_deref().is_some_and(|s| !pattern.is_match(s)),
-            ),
-            Self::Base64 => simple(
-                "base64",
-                string.is_some_and(|s| {
-                    !s.is_empty() && STANDARD.decode(s).is_ok_and(|bytes| STANDARD.encode(bytes) == s)
-                }),
-            ),
-            Self::Digits(count) => {
-                (digits() != Some(*count)).then(|| Message::new("digits").with("digits", count.to_string()))
-            }
-            Self::DigitsBetween(min, max) => (!digits().is_some_and(|n| (*min..=*max).contains(&n))).then(|| {
-                Message::new("digits_between")
-                    .with("min", min.to_string())
-                    .with("max", max.to_string())
-            }),
-            Self::MinDigits(min) => digits()
-                .is_none_or(|n| n < *min)
-                .then(|| Message::new("min_digits").with("min", min.to_string())),
-            Self::MaxDigits(max) => digits()
-                .is_none_or(|n| n > *max)
-                .then(|| Message::new("max_digits").with("max", max.to_string())),
-            Self::OneOf(values) => (!choice(values)).then(|| Message::new("one_of").with("values", values.join(", "))),
-            Self::NotOneOf(values) => {
-                choice(values).then(|| Message::new("not_one_of").with("values", values.join(", ")))
-            }
-            Self::StartsWith(values)
-            | Self::EndsWith(values)
-            | Self::DoesntStartWith(values)
-            | Self::DoesntEndWith(values) => {
-                let (rule, suffix, negate) = match self {
-                    Self::StartsWith(_) => ("starts_with", false, false),
-                    Self::EndsWith(_) => ("ends_with", true, false),
-                    Self::DoesntStartWith(_) => ("doesnt_start_with", false, true),
-                    _ => ("doesnt_end_with", true, true),
-                };
-                let valid = numeric_text.as_deref().is_some_and(|s| {
-                    let matches = values
-                        .iter()
-                        .filter(|v| !v.is_empty())
-                        .any(|v| if suffix { s.ends_with(v) } else { s.starts_with(v) });
-                    matches != negate
-                });
-                (!valid).then(|| Message::new(rule).with("values", values.join(", ")))
-            }
-            Self::Same(other) | Self::Different(other) => {
-                let same = strict_equal(
-                    field.value.unwrap_or(&Value::Null),
-                    field.get(other).unwrap_or(&Value::Null),
-                );
-                let (rule, valid) = if matches!(self, Self::Same(_)) {
-                    ("same", same)
-                } else {
-                    ("different", !same || field.get(other).is_none())
-                };
-                (!valid).then(|| Message::new(rule).with("other", field.other_label(other)))
-            }
-            _ => None,
-        }
-    }
+pub(super) fn min_length(field: &Field<'_>, min: usize) -> Option<Message> {
+    field.value.and_then(Value::as_str).map_or_else(
+        || Some(Message::new("string")),
+        |text| (text.chars().count() < min).then(|| Message::new("min_length").with("min", min.to_string())),
+    )
+}
+
+pub(super) fn max_length(field: &Field<'_>, max: usize) -> Option<Message> {
+    field.value.and_then(Value::as_str).map_or_else(
+        || Some(Message::new("string")),
+        |text| (text.chars().count() > max).then(|| Message::new("max_length").with("max", max.to_string())),
+    )
+}
+
+pub(super) fn string(field: &Field<'_>, rule: &'static str, valid: impl FnOnce(&str) -> bool) -> Option<Message> {
+    (!field.value.and_then(Value::as_str).is_some_and(valid)).then(|| Message::new(rule))
+}
+
+pub(super) fn string_or_number(
+    field: &Field<'_>,
+    rule: &'static str,
+    valid: impl FnOnce(&str) -> bool,
+) -> Option<Message> {
+    (!numeric_text(field).as_deref().is_some_and(valid)).then(|| Message::new(rule))
+}
+
+pub(super) fn json(field: &Field<'_>) -> Option<Message> {
+    (!field.value.and_then(scalar_text).as_deref().is_some_and(valid_json)).then(|| Message::new("json"))
+}
+
+pub(super) fn digits(field: &Field<'_>, count: usize) -> Option<Message> {
+    (digit_count(field) != Some(count)).then(|| Message::new("digits").with("digits", count.to_string()))
+}
+
+pub(super) fn digits_between(field: &Field<'_>, min: usize, max: usize) -> Option<Message> {
+    (!digit_count(field).is_some_and(|n| (min..=max).contains(&n))).then(|| {
+        Message::new("digits_between")
+            .with("min", min.to_string())
+            .with("max", max.to_string())
+    })
+}
+
+pub(super) fn min_digits(field: &Field<'_>, min: usize) -> Option<Message> {
+    digit_count(field)
+        .is_none_or(|n| n < min)
+        .then(|| Message::new("min_digits").with("min", min.to_string()))
+}
+
+pub(super) fn max_digits(field: &Field<'_>, max: usize) -> Option<Message> {
+    digit_count(field)
+        .is_none_or(|n| n > max)
+        .then(|| Message::new("max_digits").with("max", max.to_string()))
+}
+
+pub(super) fn one_of(field: &Field<'_>, values: &[String]) -> Option<Message> {
+    (!choice(field, values)).then(|| Message::new("one_of").with("values", values.join(", ")))
+}
+
+pub(super) fn not_one_of(field: &Field<'_>, values: &[String]) -> Option<Message> {
+    choice(field, values).then(|| Message::new("not_one_of").with("values", values.join(", ")))
+}
+
+pub(super) fn prefix(field: &Field<'_>, rule: &'static str, values: &[String], expected: bool) -> Option<Message> {
+    affix(field, rule, values, expected, |text, value| text.starts_with(value))
+}
+
+pub(super) fn suffix(field: &Field<'_>, rule: &'static str, values: &[String], expected: bool) -> Option<Message> {
+    affix(field, rule, values, expected, |text, value| text.ends_with(value))
+}
+
+fn affix(
+    field: &Field<'_>,
+    rule: &'static str,
+    values: &[String],
+    expected: bool,
+    matches: fn(&str, &str) -> bool,
+) -> Option<Message> {
+    let valid = numeric_text(field)
+        .as_deref()
+        .is_some_and(|text| values.iter().filter(|v| !v.is_empty()).any(|v| matches(text, v)) == expected);
+    (!valid).then(|| Message::new(rule).with("values", values.join(", ")))
+}
+
+pub(super) fn same(field: &Field<'_>, other: &str) -> Option<Message> {
+    (!same_as_other(field, other)).then(|| Message::new("same").with("other", field.other_label(other)))
+}
+
+pub(super) fn different(field: &Field<'_>, other: &str) -> Option<Message> {
+    (same_as_other(field, other) && field.get(other).is_some())
+        .then(|| Message::new("different").with("other", field.other_label(other)))
+}
+
+fn same_as_other(field: &Field<'_>, other: &str) -> bool {
+    strict_equal(
+        field.value.unwrap_or(&Value::Null),
+        field.get(other).unwrap_or(&Value::Null),
+    )
+}
+
+pub(super) fn confirmed(field: &Field<'_>) -> Option<Message> {
+    let confirmation =
+        crate::http::input::get(field.input, &format!("{}_confirmation", field.name)).unwrap_or(&Value::Null);
+    field
+        .value
+        .is_none_or(|value| !strict_equal(value, confirmation))
+        .then(|| Message::new("confirmed"))
+}
+
+pub(super) fn hex_color(text: &str) -> bool {
+    let text = text.strip_suffix('\n').unwrap_or(text);
+    text.strip_prefix('#')
+        .is_some_and(|s| matches!(s.len(), 3 | 4 | 6 | 8) && s.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+pub(super) fn ulid(text: &str) -> bool {
+    // The parser truncates excess high bits; canonical ULIDs must fit 128 bits...
+    text.len() == 26 && matches!(text.as_bytes()[0], b'0'..=b'7') && ulid::Ulid::from_string(text).is_ok()
+}
+
+pub(super) fn base64(text: &str) -> bool {
+    !text.is_empty() && STANDARD.decode(text).is_ok_and(|bytes| STANDARD.encode(bytes) == text)
+}
+
+pub(super) fn alpha(text: &str) -> bool {
+    ALPHA.is_match(text)
+}
+
+pub(super) fn alpha_num(text: &str) -> bool {
+    ALPHA_NUM.is_match(text)
+}
+
+pub(super) fn alpha_dash(text: &str) -> bool {
+    ALPHA_DASH.is_match(text)
+}
+
+pub(super) fn lowercase(text: &str) -> bool {
+    text.to_lowercase() == text
+}
+
+pub(super) fn uppercase(text: &str) -> bool {
+    text.to_uppercase() == text
+}
+
+pub(super) fn ip(text: &str) -> bool {
+    text.parse::<IpAddr>().is_ok()
+}
+
+pub(super) fn ipv4(text: &str) -> bool {
+    text.parse::<Ipv4Addr>().is_ok()
+}
+
+pub(super) fn ipv6(text: &str) -> bool {
+    text.parse::<Ipv6Addr>().is_ok()
+}
+
+fn numeric_text<'a>(field: &Field<'a>) -> Option<Cow<'a, str>> {
+    field
+        .value
+        .filter(|value| value.is_string() || value.is_number())
+        .and_then(scalar_text)
+}
+
+fn digit_count(field: &Field<'_>) -> Option<usize> {
+    numeric_text(field)
+        .as_deref()
+        .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
+        .map(str::len)
+}
+
+fn choice(field: &Field<'_>, values: &[String]) -> bool {
+    field
+        .value
+        .and_then(scalar_text)
+        .is_some_and(|text| values.iter().any(|v| *v == text))
 }
 
 fn scalar_text(value: &Value) -> Option<Cow<'_, str>> {
@@ -222,7 +270,7 @@ fn valid_json(s: &str) -> bool {
     true
 }
 
-fn valid_uuid(s: &str, version: Option<u8>) -> bool {
+pub(super) fn valid_uuid(s: &str, version: Option<u8>) -> bool {
     s.len() == 36
         && uuid::Uuid::try_parse(s).is_ok_and(|uuid| match version {
             None => true,
@@ -235,7 +283,7 @@ fn valid_uuid(s: &str, version: Option<u8>) -> bool {
         })
 }
 
-fn mac_address(s: &str) -> bool {
+pub(super) fn mac_address(s: &str) -> bool {
     let (width, separator) = match s.len() {
         17 if matches!(s.as_bytes()[2], b':' | b'-') => (3, s.as_bytes()[2]),
         14 if s.as_bytes()[4] == b'.' => (5, b'.'),

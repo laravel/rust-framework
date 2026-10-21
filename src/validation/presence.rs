@@ -1,111 +1,126 @@
 use serde_json::Value;
 
 use super::messages::Message;
-use super::{Field, Rule, blank};
+use super::{Field, blank};
 
-impl Rule {
-    pub(super) fn presence_failure(&self, field: &Field<'_>) -> Option<Message> {
-        let has_value = filled(field.value);
-        let present = field.value.is_some();
-        let conditional =
-            |other: &str, expected: &Value| condition_matches(field.get(other).unwrap_or(&Value::Null), expected);
-        let message = |rule, other: &str, parameter, value: String| {
-            Message::new(rule)
-                .with("other", field.other_label(other))
-                .with(parameter, value)
+pub(super) fn required(field: &Field<'_>) -> Option<Message> {
+    expect(field, "required", filled)
+}
+
+pub(super) fn filled_when_present(field: &Field<'_>) -> Option<Message> {
+    expect(field, "filled", |value| value.is_none() || filled(value))
+}
+
+pub(super) fn prohibits(field: &Field<'_>, others: &[String]) -> Option<Message> {
+    (filled(field.value) && others.iter().any(|other| filled(field.get(other))))
+        .then(|| Message::new("prohibits").with("other", labels(field, others)))
+}
+
+pub(super) fn expect(field: &Field<'_>, rule: &'static str, valid: fn(Option<&Value>) -> bool) -> Option<Message> {
+    (!valid(field.value)).then(|| Message::new(rule))
+}
+
+pub(super) fn required_if(field: &Field<'_>, other: &str, value: &Value) -> Option<Message> {
+    // An absent other field never requires this one...
+    let valid = filled(field.value) || field.get(other).is_none();
+    equals_failure(field, "required_if", other, value, valid)
+}
+
+pub(super) fn if_equals(
+    field: &Field<'_>,
+    rule: &'static str,
+    other: &str,
+    value: &Value,
+    valid: fn(Option<&Value>) -> bool,
+) -> Option<Message> {
+    equals_failure(field, rule, other, value, valid(field.value))
+}
+
+fn equals_failure(field: &Field<'_>, rule: &'static str, other: &str, value: &Value, valid: bool) -> Option<Message> {
+    let actual = field.get(other).unwrap_or(&Value::Null);
+    (condition_matches(actual, value) && !valid).then(|| {
+        Message::new(rule)
+            .with("other", field.other_label(other))
+            .with("value", display_value(actual))
+    })
+}
+
+pub(super) fn unless_equals(
+    field: &Field<'_>,
+    rule: &'static str,
+    parameter: &'static str,
+    other: &str,
+    value: &Value,
+    valid: fn(Option<&Value>) -> bool,
+) -> Option<Message> {
+    let actual = field.get(other).unwrap_or(&Value::Null);
+    (!condition_matches(actual, value) && !valid(field.value)).then(|| {
+        let configured = if value.is_null() {
+            "null".to_owned()
+        } else {
+            display_value(value)
         };
-        let fields_message = |rule, others: &[String]| Message::new(rule).with("values", labels(field, others));
-        match self {
-            Self::Required => (!has_value).then(|| Message::new("required")),
-            Self::Filled => (present && !has_value).then(|| Message::new("filled")),
-            Self::Present => (!present).then(|| Message::new("present")),
-            Self::Missing => present.then(|| Message::new("missing")),
-            Self::Prohibited => has_value.then(|| Message::new("prohibited")),
-            Self::Accepted => (!accepted(field.value)).then(|| Message::new("accepted")),
-            Self::Declined => (!declined(field.value)).then(|| Message::new("declined")),
-            Self::RequiredIf { field: other, value }
-            | Self::AcceptedIf { field: other, value }
-            | Self::DeclinedIf { field: other, value }
-            | Self::PresentIf { field: other, value }
-            | Self::MissingIf { field: other, value }
-            | Self::ProhibitedIf { field: other, value } => {
-                let (rule, valid) = match self {
-                    Self::RequiredIf { .. } => ("required_if", has_value || field.get(other).is_none()),
-                    Self::AcceptedIf { .. } => ("accepted_if", accepted(field.value)),
-                    Self::DeclinedIf { .. } => ("declined_if", declined(field.value)),
-                    Self::PresentIf { .. } => ("present_if", present),
-                    Self::MissingIf { .. } => ("missing_if", !present),
-                    _ => ("prohibited_if", !has_value),
-                };
-                (conditional(other, value) && !valid).then(|| {
-                    message(
-                        rule,
-                        other,
-                        "value",
-                        display_value(field.get(other).unwrap_or(&Value::Null)),
-                    )
-                })
-            }
-            Self::RequiredUnless { field: other, value }
-            | Self::PresentUnless { field: other, value }
-            | Self::MissingUnless { field: other, value }
-            | Self::ProhibitedUnless { field: other, value } => {
-                let (rule, valid, plural) = match self {
-                    Self::RequiredUnless { .. } => ("required_unless", has_value, true),
-                    Self::PresentUnless { .. } => ("present_unless", present, false),
-                    Self::MissingUnless { .. } => ("missing_unless", !present, false),
-                    _ => ("prohibited_unless", !has_value, true),
-                };
-                (!conditional(other, value) && !valid).then(|| {
-                    let configured = if value.is_null() {
-                        "null".to_owned()
-                    } else {
-                        display_value(value)
-                    };
-                    message(rule, other, if plural { "values" } else { "value" }, configured)
-                })
-            }
-            Self::RequiredIfAccepted(other)
-            | Self::RequiredIfDeclined(other)
-            | Self::ProhibitedIfAccepted(other)
-            | Self::ProhibitedIfDeclined(other) => {
-                let (rule, active, valid) = match self {
-                    Self::RequiredIfAccepted(_) => ("required_if_accepted", accepted(field.get(other)), has_value),
-                    Self::RequiredIfDeclined(_) => ("required_if_declined", declined(field.get(other)), has_value),
-                    Self::ProhibitedIfAccepted(_) => ("prohibited_if_accepted", accepted(field.get(other)), !has_value),
-                    _ => ("prohibited_if_declined", declined(field.get(other)), !has_value),
-                };
-                (active && !valid).then(|| Message::new(rule).with("other", field.other_label(other)))
-            }
-            Self::RequiredWith(others)
-            | Self::RequiredWithAll(others)
-            | Self::RequiredWithout(others)
-            | Self::RequiredWithoutAll(others)
-            | Self::PresentWith(others)
-            | Self::PresentWithAll(others)
-            | Self::MissingWith(others)
-            | Self::MissingWithAll(others) => {
-                let any_filled = || others.iter().any(|other| filled(field.get(other)));
-                let all_filled = || others.iter().all(|other| filled(field.get(other)));
-                let any_present = || others.iter().any(|other| field.get(other).is_some());
-                let all_present = || others.iter().all(|other| field.get(other).is_some());
-                let (rule, active, valid) = match self {
-                    Self::RequiredWith(_) => ("required_with", any_filled(), has_value),
-                    Self::RequiredWithAll(_) => ("required_with_all", all_filled(), has_value),
-                    Self::RequiredWithout(_) => ("required_without", !all_filled(), has_value),
-                    Self::RequiredWithoutAll(_) => ("required_without_all", !any_filled(), has_value),
-                    Self::PresentWith(_) => ("present_with", any_present(), present),
-                    Self::PresentWithAll(_) => ("present_with_all", all_present(), present),
-                    Self::MissingWith(_) => ("missing_with", any_present(), !present),
-                    _ => ("missing_with_all", all_present(), !present),
-                };
-                (active && !valid).then(|| fields_message(rule, others))
-            }
-            Self::Prohibits(others) => (has_value && others.iter().any(|other| filled(field.get(other))))
-                .then(|| Message::new("prohibits").with("other", labels(field, others))),
-            _ => None,
-        }
-    }
+        Message::new(rule)
+            .with("other", field.other_label(other))
+            .with(parameter, configured)
+    })
+}
+
+pub(super) fn when_other(
+    field: &Field<'_>,
+    rule: &'static str,
+    other: &str,
+    active: fn(Option<&Value>) -> bool,
+    valid: fn(Option<&Value>) -> bool,
+) -> Option<Message> {
+    (active(field.get(other)) && !valid(field.value))
+        .then(|| Message::new(rule).with("other", field.other_label(other)))
+}
+
+pub(super) fn with_others(
+    field: &Field<'_>,
+    rule: &'static str,
+    others: &[String],
+    active: fn(&Field<'_>, &[String]) -> bool,
+    valid: fn(Option<&Value>) -> bool,
+) -> Option<Message> {
+    (active(field, others) && !valid(field.value)).then(|| Message::new(rule).with("values", labels(field, others)))
+}
+
+pub(super) fn any_filled(field: &Field<'_>, others: &[String]) -> bool {
+    others.iter().any(|other| filled(field.get(other)))
+}
+
+pub(super) fn all_filled(field: &Field<'_>, others: &[String]) -> bool {
+    others.iter().all(|other| filled(field.get(other)))
+}
+
+pub(super) fn any_empty(field: &Field<'_>, others: &[String]) -> bool {
+    !all_filled(field, others)
+}
+
+pub(super) fn all_empty(field: &Field<'_>, others: &[String]) -> bool {
+    !any_filled(field, others)
+}
+
+pub(super) fn any_present(field: &Field<'_>, others: &[String]) -> bool {
+    others.iter().any(|other| field.get(other).is_some())
+}
+
+pub(super) fn all_present(field: &Field<'_>, others: &[String]) -> bool {
+    others.iter().all(|other| field.get(other).is_some())
+}
+
+pub(super) fn present(value: Option<&Value>) -> bool {
+    value.is_some()
+}
+
+pub(super) fn missing(value: Option<&Value>) -> bool {
+    value.is_none()
+}
+
+pub(super) fn empty(value: Option<&Value>) -> bool {
+    !filled(value)
 }
 
 fn labels(field: &Field<'_>, others: &[String]) -> String {
@@ -116,7 +131,7 @@ fn labels(field: &Field<'_>, others: &[String]) -> String {
         .join(" / ")
 }
 
-fn accepted(value: Option<&Value>) -> bool {
+pub(super) fn accepted(value: Option<&Value>) -> bool {
     match value {
         Some(Value::Bool(true)) => true,
         Some(Value::Number(n)) => n.as_i64() == Some(1),
@@ -125,7 +140,7 @@ fn accepted(value: Option<&Value>) -> bool {
     }
 }
 
-fn declined(value: Option<&Value>) -> bool {
+pub(super) fn declined(value: Option<&Value>) -> bool {
     match value {
         Some(Value::Bool(false)) => true,
         Some(Value::Number(n)) => n.as_i64() == Some(0),
@@ -134,7 +149,7 @@ fn declined(value: Option<&Value>) -> bool {
     }
 }
 
-fn filled(value: Option<&Value>) -> bool {
+pub(super) fn filled(value: Option<&Value>) -> bool {
     match value {
         None | Some(Value::Null) => false,
         Some(Value::String(value)) => !blank(value),

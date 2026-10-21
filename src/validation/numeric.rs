@@ -5,8 +5,8 @@ use std::fmt;
 use num_bigint::BigUint;
 use serde_json::Value;
 
+use super::Field;
 use super::messages::Message;
-use super::{Field, Rule};
 
 /// A numeric validation bound or divisor, constructed from Rust integer or float values.
 ///
@@ -150,87 +150,98 @@ pub(super) fn same_number(left: &serde_json::Number, right: &serde_json::Number)
     }
 }
 
-impl Rule {
-    pub(super) fn decimal_failure(&self, field: &Field<'_>, min: usize, max: Option<usize>) -> Option<Message> {
-        let text = match field.value {
-            Some(Value::String(text)) => Some(Cow::Borrowed(text.as_str())),
-            Some(Value::Number(number)) => Some(Cow::Owned(number.to_string())),
-            _ => None,
-        };
-        let valid = text.is_some_and(|text| {
-            if Decimal::parse(&text).is_none() {
-                return false;
-            }
-            let unsigned = text.strip_prefix(['+', '-']).unwrap_or(&text);
-            let (integer, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
-            integer
-                .bytes()
-                .chain(fraction.bytes())
-                .all(|byte| byte.is_ascii_digit())
-                && (min..=max.unwrap_or(min)).contains(&fraction.len())
-        });
-        (!valid).then(|| {
-            let places = max.map_or_else(|| min.to_string(), |max| format!("{min}-{max}"));
-            Message::new("decimal").with("decimal", places)
-        })
-    }
-
-    pub(super) fn multiple_failure(&self, field: &Field<'_>, divisor: &Number) -> Option<Message> {
-        let valid = Decimal::from_value(field.value)
-            .zip(divisor.decimal.as_ref())
-            .is_some_and(|(value, divisor)| value.multiple_of(divisor));
-        (!valid).then(|| Message::new("multiple_of").with("value", divisor.to_string()))
-    }
-
-    pub(super) fn numeric_failure(&self, field: &Field<'_>) -> Option<Message> {
-        let Some(value) = Decimal::from_value(field.value) else {
-            return Some(Message::new("numeric"));
-        };
-        let at_least = |bound: &Number| {
-            bound
-                .decimal
-                .as_ref()
-                .is_some_and(|bound| value.compare(bound) != Ordering::Less)
-        };
-        let at_most = |bound: &Number| {
-            bound
-                .decimal
-                .as_ref()
-                .is_some_and(|bound| value.compare(bound) != Ordering::Greater)
-        };
-        match self {
-            Self::MinValue(min) => (!at_least(min)).then(|| Message::new("min_value").with("min", min.to_string())),
-            Self::MaxValue(max) => (!at_most(max)).then(|| Message::new("max_value").with("max", max.to_string())),
-            Self::Between { min, max } => (!(at_least(min) && at_most(max))).then(|| {
-                Message::new("between")
-                    .with("min", min.to_string())
-                    .with("max", max.to_string())
-            }),
-            Self::Gt(other) | Self::Gte(other) | Self::Lt(other) | Self::Lte(other) => {
-                let reference = field.get(other);
-                let number = Decimal::from_value(reference);
-                let order = number.as_ref().map(|other| value.compare(other));
-                let (rule, valid) = match self {
-                    Self::Gt(_) => ("gt", order.is_some_and(Ordering::is_gt)),
-                    Self::Gte(_) => ("gte", order.is_some_and(Ordering::is_ge)),
-                    Self::Lt(_) => ("lt", order.is_some_and(Ordering::is_lt)),
-                    Self::Lte(_) => ("lte", order.is_some_and(Ordering::is_le)),
-                    _ => unreachable!(),
-                };
-                (!valid).then(|| {
-                    let label = field.other_label(other);
-                    let display = match (number, reference) {
-                        (Some(_), Some(Value::String(text))) => text.trim().to_owned(),
-                        (Some(_), Some(Value::Number(number))) => {
-                            let text = number.to_string();
-                            text.strip_suffix(".0").unwrap_or(&text).to_owned()
-                        }
-                        _ => label.clone(),
-                    };
-                    Message::new(rule).with("value", display).with("other", label)
-                })
-            }
-            _ => None,
+pub(super) fn decimal(field: &Field<'_>, min: usize, max: Option<usize>) -> Option<Message> {
+    let text = match field.value {
+        Some(Value::String(text)) => Some(Cow::Borrowed(text.as_str())),
+        Some(Value::Number(number)) => Some(Cow::Owned(number.to_string())),
+        _ => None,
+    };
+    let valid = text.is_some_and(|text| {
+        if Decimal::parse(&text).is_none() {
+            return false;
         }
-    }
+        let unsigned = text.strip_prefix(['+', '-']).unwrap_or(&text);
+        let (integer, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
+        integer
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|byte| byte.is_ascii_digit())
+            && (min..=max.unwrap_or(min)).contains(&fraction.len())
+    });
+    (!valid).then(|| {
+        let places = max.map_or_else(|| min.to_string(), |max| format!("{min}-{max}"));
+        Message::new("decimal").with("decimal", places)
+    })
+}
+
+pub(super) fn multiple_of(field: &Field<'_>, divisor: &Number) -> Option<Message> {
+    let valid = Decimal::from_value(field.value)
+        .zip(divisor.decimal.as_ref())
+        .is_some_and(|(value, divisor)| value.multiple_of(divisor));
+    (!valid).then(|| Message::new("multiple_of").with("value", divisor.to_string()))
+}
+
+pub(super) fn min_value(field: &Field<'_>, min: &Number) -> Option<Message> {
+    numeric(field, |value| {
+        (!at_least(&value, min)).then(|| Message::new("min_value").with("min", min.to_string()))
+    })
+}
+
+pub(super) fn max_value(field: &Field<'_>, max: &Number) -> Option<Message> {
+    numeric(field, |value| {
+        (!at_most(&value, max)).then(|| Message::new("max_value").with("max", max.to_string()))
+    })
+}
+
+pub(super) fn between(field: &Field<'_>, min: &Number, max: &Number) -> Option<Message> {
+    numeric(field, |value| {
+        (!(at_least(&value, min) && at_most(&value, max))).then(|| {
+            Message::new("between")
+                .with("min", min.to_string())
+                .with("max", max.to_string())
+        })
+    })
+}
+
+pub(super) fn compare(
+    field: &Field<'_>,
+    other: &str,
+    rule: &'static str,
+    expected: fn(Ordering) -> bool,
+) -> Option<Message> {
+    numeric(field, |value| {
+        let reference = field.get(other);
+        let number = Decimal::from_value(reference);
+        let order = number.as_ref().map(|other| value.compare(other));
+        (!order.is_some_and(expected)).then(|| {
+            let label = field.other_label(other);
+            let display = match (number, reference) {
+                (Some(_), Some(Value::String(text))) => text.trim().to_owned(),
+                (Some(_), Some(Value::Number(number))) => {
+                    let text = number.to_string();
+                    text.strip_suffix(".0").unwrap_or(&text).to_owned()
+                }
+                _ => label.clone(),
+            };
+            Message::new(rule).with("value", display).with("other", label)
+        })
+    })
+}
+
+fn numeric(field: &Field<'_>, check: impl FnOnce(Decimal) -> Option<Message>) -> Option<Message> {
+    Decimal::from_value(field.value).map_or_else(|| Some(Message::new("numeric")), check)
+}
+
+fn at_least(value: &Decimal, bound: &Number) -> bool {
+    bound
+        .decimal
+        .as_ref()
+        .is_some_and(|bound| value.compare(bound) != Ordering::Less)
+}
+
+fn at_most(value: &Decimal, bound: &Number) -> bool {
+    bound
+        .decimal
+        .as_ref()
+        .is_some_and(|bound| value.compare(bound) != Ordering::Greater)
 }

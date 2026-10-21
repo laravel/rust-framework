@@ -4,85 +4,99 @@ use std::hash::{Hash, Hasher};
 
 use serde_json::Value;
 
+use super::Field;
 use super::messages::Message;
-use super::{Field, Rule};
 
-impl Rule {
-    pub(super) fn collection_failure(&self, field: &Field<'_>) -> Option<Message> {
-        match self {
-            Self::MinItems(min) => collection_len(field.value).map_or_else(
-                || Some(Message::new("array")),
-                |len| (len < *min).then(|| Message::new("min_items").with("min", min.to_string())),
-            ),
-            Self::MaxItems(max) => collection_len(field.value).map_or_else(
-                || Some(Message::new("array")),
-                |len| (len > *max).then(|| Message::new("max_items").with("max", max.to_string())),
-            ),
-            Self::List => (!is_list(field.value)).then(|| Message::new("list")),
-            Self::AllowedKeys(keys) => {
-                let submitted = collection_keys(field.value);
-                let unexpected: Vec<_> = submitted
-                    .as_ref()
-                    .map(|submitted| {
-                        submitted
-                            .iter()
-                            .filter(|key| !keys.iter().any(|allowed| allowed == key.as_ref()))
-                            .map(AsRef::as_ref)
-                            .collect()
+pub(super) fn min_items(field: &Field<'_>, min: usize) -> Option<Message> {
+    collection_len(field.value).map_or_else(
+        || Some(Message::new("array")),
+        |len| (len < min).then(|| Message::new("min_items").with("min", min.to_string())),
+    )
+}
+
+pub(super) fn max_items(field: &Field<'_>, max: usize) -> Option<Message> {
+    collection_len(field.value).map_or_else(
+        || Some(Message::new("array")),
+        |len| (len > max).then(|| Message::new("max_items").with("max", max.to_string())),
+    )
+}
+
+pub(super) fn list(field: &Field<'_>) -> Option<Message> {
+    (!is_list(field.value)).then(|| Message::new("list"))
+}
+
+pub(super) fn allowed_keys(field: &Field<'_>, keys: &[String]) -> Option<Message> {
+    let submitted = collection_keys(field.value);
+    let unexpected: Vec<_> = submitted
+        .as_ref()
+        .map(|submitted| {
+            submitted
+                .iter()
+                .filter(|key| !keys.iter().any(|allowed| allowed == key.as_ref()))
+                .map(AsRef::as_ref)
+                .collect()
+        })
+        .unwrap_or_default();
+    (submitted.is_none() || !unexpected.is_empty()).then(|| {
+        Message::new("allowed_keys")
+            .with("values", keys.join(", "))
+            .with("unexpected", unexpected.join(", "))
+    })
+}
+
+pub(super) fn required_keys(field: &Field<'_>, keys: &[String]) -> Option<Message> {
+    collection_keys(field.value)
+        .is_none_or(|submitted| {
+            !keys
+                .iter()
+                .all(|key| submitted.iter().any(|actual| key == actual.as_ref()))
+        })
+        .then(|| Message::new("required_keys").with("values", keys.join(", ")))
+}
+
+pub(super) fn contains(field: &Field<'_>, values: &[Value]) -> Option<Message> {
+    collection(field.value)
+        .is_none_or(|items| {
+            !values
+                .iter()
+                .all(|value| items.iter().any(|item| JsonKey(item) == JsonKey(value)))
+        })
+        .then(|| Message::new("contains"))
+}
+
+pub(super) fn doesnt_contain(field: &Field<'_>, values: &[Value]) -> Option<Message> {
+    collection(field.value)
+        .is_none_or(|items| {
+            values
+                .iter()
+                .any(|value| items.iter().any(|item| JsonKey(item) == JsonKey(value)))
+        })
+        .then(|| {
+            Message::new("doesnt_contain").with(
+                "values",
+                values
+                    .iter()
+                    .map(|value| match value {
+                        Value::String(value) => value.clone(),
+                        _ => value.to_string(),
                     })
-                    .unwrap_or_default();
-                (submitted.is_none() || !unexpected.is_empty()).then(|| {
-                    Message::new("allowed_keys")
-                        .with("values", keys.join(", "))
-                        .with("unexpected", unexpected.join(", "))
-                })
-            }
-            Self::RequiredKeys(keys) => collection_keys(field.value)
-                .is_none_or(|submitted| {
-                    !keys
-                        .iter()
-                        .all(|key| submitted.iter().any(|actual| key == actual.as_ref()))
-                })
-                .then(|| Message::new("required_keys").with("values", keys.join(", "))),
-            Self::Contains(values) => collection(field.value)
-                .is_none_or(|items| {
-                    !values
-                        .iter()
-                        .all(|value| items.iter().any(|item| JsonKey(item) == JsonKey(value)))
-                })
-                .then(|| Message::new("contains")),
-            Self::DoesntContain(values) => collection(field.value)
-                .is_none_or(|items| {
-                    values
-                        .iter()
-                        .any(|value| items.iter().any(|item| JsonKey(item) == JsonKey(value)))
-                })
-                .then(|| {
-                    Message::new("doesnt_contain").with(
-                        "values",
-                        values
-                            .iter()
-                            .map(|value| match value {
-                                Value::String(value) => value.clone(),
-                                _ => value.to_string(),
-                            })
-                            .collect::<Vec<_>>()
-                            .join(", "),
-                    )
-                }),
-            Self::Distinct => collection(field.value).map_or_else(
-                || Some(Message::new("array")),
-                |items| {
-                    let mut seen = HashSet::with_capacity(items.len());
-                    items
-                        .into_iter()
-                        .any(|value| !seen.insert(JsonKey(value)))
-                        .then(|| Message::new("distinct"))
-                },
-            ),
-            _ => None,
-        }
-    }
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            )
+        })
+}
+
+pub(super) fn distinct(field: &Field<'_>) -> Option<Message> {
+    collection(field.value).map_or_else(
+        || Some(Message::new("array")),
+        |items| {
+            let mut seen = HashSet::with_capacity(items.len());
+            items
+                .into_iter()
+                .any(|value| !seen.insert(JsonKey(value)))
+                .then(|| Message::new("distinct"))
+        },
+    )
 }
 
 fn is_list(value: Option<&Value>) -> bool {
@@ -118,7 +132,7 @@ fn collection(value: Option<&Value>) -> Option<Vec<&Value>> {
 }
 
 // Hash JSON objects independent of their key order, as Value's equality does...
-pub(super) struct JsonKey<'a>(pub(super) &'a Value);
+struct JsonKey<'a>(&'a Value);
 
 impl PartialEq for JsonKey<'_> {
     fn eq(&self, other: &Self) -> bool {

@@ -1,10 +1,10 @@
+use std::cmp::Ordering;
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 
 use serde_json::Value;
 
-use super::collections::JsonKey;
 use super::{Field, Number, RuleError, ValidationRule};
 
 /// A built-in or custom input validation rule.
@@ -906,116 +906,152 @@ impl Rule {
 impl ValidationRule for Rule {
     async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
         use super::messages::Message;
+        use super::presence::{
+            accepted, all_empty, all_filled, all_present, any_empty, any_filled, any_present, declined, empty, filled,
+            missing, present,
+        };
+        use super::{collections, dates, numeric, presence, text};
         let failure = match self {
             Self::Bail => None,
-            Self::String => (!field.value.is_some_and(Value::is_string)).then(|| Message::new("string")),
-            Self::MinValue(_)
-            | Self::MaxValue(_)
-            | Self::Between { .. }
-            | Self::Gt(_)
-            | Self::Gte(_)
-            | Self::Lt(_)
-            | Self::Lte(_) => self.numeric_failure(field),
-            Self::Decimal(places) => self.decimal_failure(field, *places, None),
-            Self::DecimalBetween(min, max) => self.decimal_failure(field, *min, Some(*max)),
-            Self::MultipleOf(divisor) => self.multiple_failure(field, divisor),
-            Self::Date
-            | Self::DateTime
-            | Self::Timezone
-            | Self::DateFormat(_)
-            | Self::DateEquals(_)
-            | Self::After(_)
-            | Self::AfterOrEqual(_)
-            | Self::Before(_)
-            | Self::BeforeOrEqual(_) => self.date_failure(field),
-            Self::MinItems(_)
-            | Self::MaxItems(_)
-            | Self::List
-            | Self::AllowedKeys(_)
-            | Self::RequiredKeys(_)
-            | Self::Contains(_)
-            | Self::DoesntContain(_)
-            | Self::Distinct => self.collection_failure(field),
-            Self::Confirmed => {
-                let confirmation = crate::http::input::get(field.input, &format!("{}_confirmation", field.name))
-                    .unwrap_or(&Value::Null);
-                field
-                    .value
-                    .is_none_or(|value| JsonKey(value) != JsonKey(confirmation))
-                    .then(|| Message::new("confirmed"))
-            }
-            Self::Required
-            | Self::RequiredIf { .. }
-            | Self::RequiredWith(_)
-            | Self::ProhibitedIf { .. }
-            | Self::Filled
-            | Self::Present
-            | Self::Missing
-            | Self::Prohibited
-            | Self::Accepted
-            | Self::Declined
-            | Self::AcceptedIf { .. }
-            | Self::DeclinedIf { .. }
-            | Self::PresentIf { .. }
-            | Self::PresentUnless { .. }
-            | Self::MissingIf { .. }
-            | Self::MissingUnless { .. }
-            | Self::RequiredUnless { .. }
-            | Self::ProhibitedUnless { .. }
-            | Self::RequiredWithAll(_)
-            | Self::RequiredWithout(_)
-            | Self::RequiredWithoutAll(_)
-            | Self::PresentWith(_)
-            | Self::PresentWithAll(_)
-            | Self::MissingWith(_)
-            | Self::MissingWithAll(_)
-            | Self::Prohibits(_)
-            | Self::RequiredIfAccepted(_)
-            | Self::RequiredIfDeclined(_)
-            | Self::ProhibitedIfAccepted(_)
-            | Self::ProhibitedIfDeclined(_) => self.presence_failure(field),
-            Self::Ascii
-            | Self::Alpha
-            | Self::AlphaDash
-            | Self::AlphaNum
-            | Self::Lowercase
-            | Self::Uppercase
-            | Self::Email
-            | Self::Url
-            | Self::UrlSchemes(_)
-            | Self::HexColor
-            | Self::Ip
-            | Self::Ipv4
-            | Self::Ipv6
-            | Self::MacAddress
-            | Self::Json
-            | Self::Uuid
-            | Self::UuidVersion(_)
-            | Self::Ulid
-            | Self::Regex(_)
-            | Self::NotRegex(_)
-            | Self::Base64
-            | Self::MinLength(_)
-            | Self::MaxLength(_)
-            | Self::Digits(_)
-            | Self::MinDigits(_)
-            | Self::MaxDigits(_)
-            | Self::StartsWith(_)
-            | Self::EndsWith(_)
-            | Self::DoesntStartWith(_)
-            | Self::DoesntEndWith(_)
-            | Self::OneOf(_)
-            | Self::NotOneOf(_)
-            | Self::Same(_)
-            | Self::Different(_)
-            | Self::DigitsBetween(..) => self.text_failure(field),
             Self::Custom(rule) => return rule.0.validate(field).await,
+
+            Self::Required => presence::required(field),
+            Self::Filled => presence::filled_when_present(field),
+            Self::Present => presence::expect(field, "present", present),
+            Self::Missing => presence::expect(field, "missing", missing),
+            Self::Prohibited => presence::expect(field, "prohibited", empty),
+            Self::Accepted => presence::expect(field, "accepted", accepted),
+            Self::Declined => presence::expect(field, "declined", declined),
+            Self::Prohibits(others) => presence::prohibits(field, others),
+            Self::RequiredIf { field: other, value } => presence::required_if(field, other, value),
+            Self::AcceptedIf { field: other, value } => {
+                presence::if_equals(field, "accepted_if", other, value, accepted)
+            }
+            Self::DeclinedIf { field: other, value } => {
+                presence::if_equals(field, "declined_if", other, value, declined)
+            }
+            Self::PresentIf { field: other, value } => presence::if_equals(field, "present_if", other, value, present),
+            Self::MissingIf { field: other, value } => presence::if_equals(field, "missing_if", other, value, missing),
+            Self::ProhibitedIf { field: other, value } => {
+                presence::if_equals(field, "prohibited_if", other, value, empty)
+            }
+            Self::RequiredUnless { field: other, value } => {
+                presence::unless_equals(field, "required_unless", "values", other, value, filled)
+            }
+            Self::PresentUnless { field: other, value } => {
+                presence::unless_equals(field, "present_unless", "value", other, value, present)
+            }
+            Self::MissingUnless { field: other, value } => {
+                presence::unless_equals(field, "missing_unless", "value", other, value, missing)
+            }
+            Self::ProhibitedUnless { field: other, value } => {
+                presence::unless_equals(field, "prohibited_unless", "values", other, value, empty)
+            }
+            Self::RequiredIfAccepted(other) => {
+                presence::when_other(field, "required_if_accepted", other, accepted, filled)
+            }
+            Self::RequiredIfDeclined(other) => {
+                presence::when_other(field, "required_if_declined", other, declined, filled)
+            }
+            Self::ProhibitedIfAccepted(other) => {
+                presence::when_other(field, "prohibited_if_accepted", other, accepted, empty)
+            }
+            Self::ProhibitedIfDeclined(other) => {
+                presence::when_other(field, "prohibited_if_declined", other, declined, empty)
+            }
+            Self::RequiredWith(others) => presence::with_others(field, "required_with", others, any_filled, filled),
+            Self::RequiredWithAll(others) => {
+                presence::with_others(field, "required_with_all", others, all_filled, filled)
+            }
+            Self::RequiredWithout(others) => {
+                presence::with_others(field, "required_without", others, any_empty, filled)
+            }
+            Self::RequiredWithoutAll(others) => {
+                presence::with_others(field, "required_without_all", others, all_empty, filled)
+            }
+            Self::PresentWith(others) => presence::with_others(field, "present_with", others, any_present, present),
+            Self::PresentWithAll(others) => {
+                presence::with_others(field, "present_with_all", others, all_present, present)
+            }
+            Self::MissingWith(others) => presence::with_others(field, "missing_with", others, any_present, missing),
+            Self::MissingWithAll(others) => {
+                presence::with_others(field, "missing_with_all", others, all_present, missing)
+            }
+
+            Self::String => (!field.value.is_some_and(Value::is_string)).then(|| Message::new("string")),
+            Self::MinLength(min) => text::min_length(field, *min),
+            Self::MaxLength(max) => text::max_length(field, *max),
+            Self::Ascii => text::string(field, "ascii", str::is_ascii),
+            Self::Alpha => text::string(field, "alpha", text::alpha),
+            Self::AlphaNum => text::string_or_number(field, "alpha_num", text::alpha_num),
+            Self::AlphaDash => text::string_or_number(field, "alpha_dash", text::alpha_dash),
+            Self::Lowercase => text::string(field, "lowercase", text::lowercase),
+            Self::Uppercase => text::string(field, "uppercase", text::uppercase),
+            Self::Email => text::string(field, "email", super::addresses::valid_email),
+            Self::Url => text::string(field, "url", |s| super::addresses::valid_url(s, &["http", "https"])),
+            Self::UrlSchemes(schemes) => text::string(field, "url", |s| super::addresses::valid_url(s, schemes)),
+            Self::HexColor => text::string(field, "hex_color", text::hex_color),
+            Self::Ip => text::string(field, "ip", text::ip),
+            Self::Ipv4 => text::string(field, "ipv4", text::ipv4),
+            Self::Ipv6 => text::string(field, "ipv6", text::ipv6),
+            Self::MacAddress => text::string(field, "mac_address", text::mac_address),
+            Self::Json => text::json(field),
+            Self::Uuid => text::string(field, "uuid", |s| text::valid_uuid(s, None)),
+            Self::UuidVersion(version) => text::string(field, "uuid", |s| text::valid_uuid(s, Some(*version))),
+            Self::Ulid => text::string(field, "ulid", text::ulid),
+            Self::Regex(pattern) => text::string_or_number(field, "regex", |s| pattern.is_match(s)),
+            Self::NotRegex(pattern) => text::string_or_number(field, "not_regex", |s| !pattern.is_match(s)),
+            Self::Base64 => text::string(field, "base64", text::base64),
+            Self::Digits(count) => text::digits(field, *count),
+            Self::DigitsBetween(min, max) => text::digits_between(field, *min, *max),
+            Self::MinDigits(min) => text::min_digits(field, *min),
+            Self::MaxDigits(max) => text::max_digits(field, *max),
+            Self::OneOf(values) => text::one_of(field, values),
+            Self::NotOneOf(values) => text::not_one_of(field, values),
+            Self::StartsWith(values) => text::prefix(field, "starts_with", values, true),
+            Self::DoesntStartWith(values) => text::prefix(field, "doesnt_start_with", values, false),
+            Self::EndsWith(values) => text::suffix(field, "ends_with", values, true),
+            Self::DoesntEndWith(values) => text::suffix(field, "doesnt_end_with", values, false),
+            Self::Same(other) => text::same(field, other),
+            Self::Different(other) => text::different(field, other),
+            Self::Confirmed => text::confirmed(field),
+
+            Self::MinValue(min) => numeric::min_value(field, min),
+            Self::MaxValue(max) => numeric::max_value(field, max),
+            Self::Between { min, max } => numeric::between(field, min, max),
+            Self::Gt(other) => numeric::compare(field, other, "gt", Ordering::is_gt),
+            Self::Gte(other) => numeric::compare(field, other, "gte", Ordering::is_ge),
+            Self::Lt(other) => numeric::compare(field, other, "lt", Ordering::is_lt),
+            Self::Lte(other) => numeric::compare(field, other, "lte", Ordering::is_le),
+            Self::Decimal(places) => numeric::decimal(field, *places, None),
+            Self::DecimalBetween(min, max) => numeric::decimal(field, *min, Some(*max)),
+            Self::MultipleOf(divisor) => numeric::multiple_of(field, divisor),
+
+            Self::Date => dates::date(field),
+            Self::DateTime => dates::datetime(field),
+            Self::Timezone => dates::timezone(field),
+            Self::DateFormat(formats) => dates::date_format(field, formats),
+            Self::DateEquals(other) => dates::compare(field, other, "date_equals", Ordering::is_eq),
+            Self::After(other) => dates::compare(field, other, "after", Ordering::is_gt),
+            Self::AfterOrEqual(other) => dates::compare(field, other, "after_or_equal", Ordering::is_ge),
+            Self::Before(other) => dates::compare(field, other, "before", Ordering::is_lt),
+            Self::BeforeOrEqual(other) => dates::compare(field, other, "before_or_equal", Ordering::is_le),
+
+            Self::MinItems(min) => collections::min_items(field, *min),
+            Self::MaxItems(max) => collections::max_items(field, *max),
+            Self::List => collections::list(field),
+            Self::AllowedKeys(keys) => collections::allowed_keys(field, keys),
+            Self::RequiredKeys(keys) => collections::required_keys(field, keys),
+            Self::Contains(values) => collections::contains(field, values),
+            Self::DoesntContain(values) => collections::doesnt_contain(field, values),
+            Self::Distinct => collections::distinct(field),
         };
         failure.map_or(Ok(()), |failure| Err(RuleError::invalid(field.message(&failure))))
     }
 
     fn implicit(&self) -> bool {
         match self {
+            Self::Custom(rule) => rule.0.implicit(),
             Self::Required
             | Self::RequiredIf { .. }
             | Self::RequiredWith(_)
@@ -1040,8 +1076,77 @@ impl ValidationRule for Rule {
             | Self::MissingWithAll(_)
             | Self::RequiredIfAccepted(_)
             | Self::RequiredIfDeclined(_) => true,
-            Self::Custom(rule) => rule.0.implicit(),
-            _ => false,
+            Self::Bail
+            | Self::Prohibited
+            | Self::ProhibitedIf { .. }
+            | Self::ProhibitedUnless { .. }
+            | Self::ProhibitedIfAccepted(_)
+            | Self::ProhibitedIfDeclined(_)
+            | Self::Prohibits(_)
+            | Self::Confirmed
+            | Self::String
+            | Self::MinLength(_)
+            | Self::MaxLength(_)
+            | Self::Ascii
+            | Self::Alpha
+            | Self::AlphaNum
+            | Self::AlphaDash
+            | Self::Lowercase
+            | Self::Uppercase
+            | Self::Email
+            | Self::Url
+            | Self::UrlSchemes(_)
+            | Self::HexColor
+            | Self::Ip
+            | Self::Ipv4
+            | Self::Ipv6
+            | Self::MacAddress
+            | Self::Json
+            | Self::Uuid
+            | Self::UuidVersion(_)
+            | Self::Ulid
+            | Self::Regex(_)
+            | Self::NotRegex(_)
+            | Self::Base64
+            | Self::Digits(_)
+            | Self::DigitsBetween(..)
+            | Self::MinDigits(_)
+            | Self::MaxDigits(_)
+            | Self::OneOf(_)
+            | Self::NotOneOf(_)
+            | Self::StartsWith(_)
+            | Self::DoesntStartWith(_)
+            | Self::EndsWith(_)
+            | Self::DoesntEndWith(_)
+            | Self::Same(_)
+            | Self::Different(_)
+            | Self::MinValue(_)
+            | Self::MaxValue(_)
+            | Self::Between { .. }
+            | Self::Gt(_)
+            | Self::Gte(_)
+            | Self::Lt(_)
+            | Self::Lte(_)
+            | Self::Decimal(_)
+            | Self::DecimalBetween(..)
+            | Self::MultipleOf(_)
+            | Self::Date
+            | Self::DateTime
+            | Self::Timezone
+            | Self::DateFormat(_)
+            | Self::DateEquals(_)
+            | Self::After(_)
+            | Self::AfterOrEqual(_)
+            | Self::Before(_)
+            | Self::BeforeOrEqual(_)
+            | Self::MinItems(_)
+            | Self::MaxItems(_)
+            | Self::List
+            | Self::AllowedKeys(_)
+            | Self::RequiredKeys(_)
+            | Self::Contains(_)
+            | Self::DoesntContain(_)
+            | Self::Distinct => false,
         }
     }
 }
