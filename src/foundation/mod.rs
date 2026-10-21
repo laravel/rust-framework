@@ -695,38 +695,55 @@ impl ApplicationBuilder {
     /// routes for the same method and URI. Each lists every problem of its
     /// kind. Console commands, scheduled tasks, log channels, the session
     /// driver and cache stores are checked too: see [`StartupError`].
-    pub fn try_create(self) -> Result<Application, StartupError> {
+    pub fn try_create(mut self) -> Result<Application, StartupError> {
         crate::exceptions::panic::capture_locations();
 
-        let mut providers = self.framework_providers;
+        let mut providers = std::mem::take(&mut self.framework_providers);
         providers.extend(self.providers.clone());
 
-        let mut env = self.env.unwrap_or_else(Env::from_process);
-        env.set(self.env_vars);
+        let (config, dotenv) = self.read_config(&providers)?;
+        let (registrar, cache_drivers) = self.register(&providers, &config)?;
+
+        self.assemble(registrar, cache_drivers, providers, config, dotenv)
+    }
+
+    /// Read the configuration: the environment, then providers' defaults, the application's
+    /// sections and its config files, in that order. Returns the `.env` file's contents too.
+    fn read_config(&mut self, providers: &Providers) -> Result<(Arc<Config>, Option<Arc<str>>), StartupError> {
+        let mut env = self.env.take().unwrap_or_else(Env::from_process);
+        env.set(std::mem::take(&mut self.env_vars));
         let mut config = Config::from_env(&env);
         for provider in providers.iter() {
             provider.provider.config(&mut config, &env);
         }
         config.discover("app", &env);
-        for configure in self.config_files {
+        for configure in std::mem::take(&mut self.config_files) {
             configure(&mut config, &env);
         }
 
         env.validate()?;
-        let dotenv = env.take_dotenv().map(Arc::from);
         if let Some(destination) = config.logging.duplicate_destination() {
             return Err(StartupError::DuplicateLogChannel(destination.name()));
         }
 
-        let config = Arc::new(config);
-        let mut registrar = Registrar::new(Arc::clone(&config));
+        Ok((Arc::new(config), env.take_dotenv().map(Arc::from)))
+    }
+
+    /// Register providers' and the application's services, events, drivers, middleware,
+    /// routes, views, commands, schedule and ticks, checking each as it's registered.
+    fn register(
+        &mut self,
+        providers: &Providers,
+        config: &Arc<Config>,
+    ) -> Result<(Registrar, Option<crate::cache::Factories>), StartupError> {
+        let mut registrar = Registrar::new(Arc::clone(config));
         for provider in providers.iter() {
             registrar.provider(Some(provider.name));
             provider.provider.register(&mut registrar);
         }
         registrar.provider(None);
         registrar.discover_services("app");
-        for register in self.services {
+        for register in std::mem::take(&mut self.services) {
             register(&mut registrar);
         }
         if !registrar.conflicts.is_empty() {
@@ -734,45 +751,45 @@ impl ApplicationBuilder {
         }
 
         registrar.events.discover("app");
-        for configure in self.events {
-            configure(&mut registrar.events, &config);
+        for configure in std::mem::take(&mut self.events) {
+            configure(&mut registrar.events, config);
         }
 
-        for configure in self.sessions {
-            configure(&mut registrar.sessions, &config);
+        for configure in std::mem::take(&mut self.sessions) {
+            configure(&mut registrar.sessions, config);
         }
         std::mem::take(&mut registrar.sessions)
             .register(&mut registrar)
             .map_err(|error| StartupError::Session(error.to_string()))?;
 
-        for configure in self.cache {
-            configure(&mut registrar.cache, &config);
+        for configure in std::mem::take(&mut self.cache) {
+            configure(&mut registrar.cache, config);
         }
         let cache_drivers = std::mem::take(&mut registrar.cache)
             .register(&registrar)
             .map_err(|error| StartupError::Cache(error.to_string()))?;
 
-        for configure in self.middleware {
-            configure(&mut registrar.middleware, &config);
+        for configure in std::mem::take(&mut self.middleware) {
+            configure(&mut registrar.middleware, config);
         }
-        for configure in self.routing {
-            configure(&mut registrar.routing, &config);
+        for configure in std::mem::take(&mut self.routing) {
+            configure(&mut registrar.routing, config);
         }
-        for configure in self.views {
-            configure(&mut registrar.views, &config);
+        for configure in std::mem::take(&mut self.views) {
+            configure(&mut registrar.views, config);
         }
-        for configure in self.logging {
-            configure(&mut registrar.logging, &config);
+        for configure in std::mem::take(&mut self.logging) {
+            configure(&mut registrar.logging, config);
         }
-        for configure in self.exceptions {
-            configure(&mut registrar.exceptions, &config);
+        for configure in std::mem::take(&mut self.exceptions) {
+            configure(&mut registrar.exceptions, config);
         }
         registrar.commands.discover("app");
-        for configure in self.commands {
-            configure(&mut registrar.commands, &config);
+        for configure in std::mem::take(&mut self.commands) {
+            configure(&mut registrar.commands, config);
         }
-        for configure in self.schedule {
-            configure(&mut registrar.schedule, &config);
+        for configure in std::mem::take(&mut self.schedule) {
+            configure(&mut registrar.schedule, config);
         }
 
         registrar.commands.validate().map_err(StartupError::Commands)?;
@@ -782,14 +799,27 @@ impl ApplicationBuilder {
             .map_err(StartupError::Schedule)?;
         let schedule = std::mem::take(&mut registrar.schedule);
         registrar.instance(schedule);
-        for configure in self.ticks {
-            configure(&mut registrar.ticks, &config);
+        for configure in std::mem::take(&mut self.ticks) {
+            configure(&mut registrar.ticks, config);
         }
         registrar.ticks.validate().map_err(StartupError::Ticks)?;
         let ticks = std::mem::take(&mut registrar.ticks);
         registrar.instance(ticks);
         registrar.register_events();
 
+        Ok((registrar, cache_drivers))
+    }
+
+    /// Build the application from what was registered: compile its routes, share its
+    /// services, and wrap its router in the kernel.
+    fn assemble(
+        self,
+        registrar: Registrar,
+        cache_drivers: Option<crate::cache::Factories>,
+        providers: Providers,
+        config: Arc<Config>,
+        dotenv: Option<Arc<str>>,
+    ) -> Result<Application, StartupError> {
         let Registrar {
             bindings,
             middleware,
