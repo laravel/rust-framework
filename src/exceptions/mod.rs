@@ -635,6 +635,18 @@ where
                 }
             }
 
+            if let Some(crate::storage::web::PendingStorage(file)) = response.extensions_mut().remove() {
+                match file.serve(&snapshot.method, &snapshot.headers).await {
+                    Ok(mut served) => {
+                        keep_headers(response.headers(), served.headers_mut());
+                        return Ok(served);
+                    }
+                    Err(error) => {
+                        response.extensions_mut().insert(PendingError(Arc::new(error)));
+                    }
+                }
+            }
+
             let Some(PendingError(error)) = response.extensions_mut().remove::<PendingError>() else {
                 // Preserve the handler's request for prop failures rendered later by Inertia middleware...
                 #[cfg(feature = "inertia")]

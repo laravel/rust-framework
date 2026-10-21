@@ -349,22 +349,17 @@ Laravel Omega detects `content_type` and `extension` from the file's bytes rathe
 <a name="keeping-uploaded-files"></a>
 ### Keeping uploaded files
 
-Laravel Omega streams uploads to temporary files in the system's temporary directory and deletes them once the request is done with them. To keep an upload, read it with `bytes`, or copy it from its `path`:
+Laravel Omega streams uploads to temporary files in the system's temporary directory and deletes them when their last owner is dropped. To keep an upload, store it on a [filesystem disk](filesystem.md):
 
 ```rust
-let directory = laravel::config().app.storage_path("app/avatars");
-tokio::fs::create_dir_all(&directory).await?;
-let path = directory.join(format!("{}.png", user.id));
-tokio::fs::copy(avatar.path(), &path).await?;
+let path = avatar.store("avatars").disk("public").await?;
+let path = avatar.store_as("avatars", "profile.png").disk("public").await?;
 ```
 
-Name the copy yourself, as above, rather than with `client_name`.
+`store` generates a filename using the content-detected extension. `store_as` uses your filename, not `client_name`. Both stream the upload to persistent storage and return a disk-relative path. Omit `.disk(...)` to use the default disk.
 
 > [!NOTE]
 > `TMPDIR` changes the temporary directory. Some containers keep it in memory, so make sure it has room for your largest uploads.
-
-> [!NOTE]
-> Laravel Omega can't save uploads to a filesystem disk yet.
 
 <a name="input-in-middleware"></a>
 ## Input in middleware

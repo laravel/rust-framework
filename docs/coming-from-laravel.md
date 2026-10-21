@@ -22,6 +22,7 @@
     - [Database connections](#differs-database)
     - [Cache](#differs-cache)
     - [Redis](#differs-redis)
+    - [File storage](#differs-storage)
     - [HTTP client](#differs-http-client)
     - [Routing and URLs](#differs-routing)
     - [Requests and input](#differs-requests)
@@ -589,6 +590,25 @@ The [cache](cache.md) keeps Laravel Classic's named stores, `CACHE_STORE`, `CACH
 | `CACHE_STORE` can name the `array` or `file` store | Neither store exists, so naming one stops the application from starting |
 | A `failover` store whose stores aren't defined fails on first use | Unknown stores, and failover stores that lead back to themselves, stop the application from starting |
 | Tags, `funnel`, `withoutOverlapping`, and file, Memcached, and DynamoDB stores | Not yet implemented |
+
+<a name="differs-storage"></a>
+### File storage
+
+[File storage](filesystem.md) supports local and S3-compatible disks. Read-through disks follow Laravel Classic's primary/fallback selection, promotion, and deletion order.
+
+| Laravel Classic | Laravel Omega |
+| --- | --- |
+| Flysystem adapters, including FTP and SFTP | Local and S3-compatible disks only; S3 requires the `s3` Cargo feature |
+| `Storage` facade | `laravel::storage`, named `Disk` handles, and an injectable `StorageManager` |
+| Writes may return `false`, depending on `throw` | Operations return `Result`; backend failures remain errors |
+| Object visibility and ACL methods | No visibility API; bucket policy controls S3 access, and local mounts are public or signed |
+| `storage:link` publishes local files | Configurable HTTP mounts serve files without symlinks; private downloads and uploads use operation-bound signed URLs |
+| `get` reads the whole object | Buffered reads default to 8 MiB; use an explicit limit or a fallible stream for larger objects |
+| `files` returns a collected list | Listings return fallible streams and paginate remote results |
+| Paths are normalized by Flysystem | Disk keys reject absolute paths, parent traversal, backslashes, and the reserved `.omega-storage-` prefix |
+| `Storage::fake` replaces a resolved disk | Install fakes before resolving disk handles; each application owns its isolated temporary disks |
+
+Cross-bucket moves copy first and delete second, so they are not atomic. If source deletion fails, both copies can remain.
 
 <a name="differs-redis"></a>
 ### Redis

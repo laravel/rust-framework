@@ -157,6 +157,7 @@ pub(super) fn framework() -> Providers {
     #[cfg(feature = "redis")]
     providers.add(crate::redis::RedisServiceProvider);
     providers.add(crate::cache::CacheServiceProvider);
+    providers.add(crate::storage::web::StorageServiceProvider);
     providers.add(crate::http::client::ClientServiceProvider);
     providers
 }

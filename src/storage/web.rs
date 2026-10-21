@@ -1,0 +1,431 @@
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use axum::body::Body;
+use axum::response::{IntoResponse, Response};
+use futures_util::{StreamExt, stream};
+use http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+
+use super::{ByteStream, Disk, Error, StorageManager};
+use crate::config::filesystems::{DiskConfig, Filesystems};
+use crate::container::Registrar;
+use crate::context::Context;
+use crate::foundation::ServiceProvider;
+use crate::http::file::content_disposition;
+use crate::routing::{signed, url::encode_segment};
+use crate::url::Expiration;
+
+/// A temporary upload's URL and the method and headers the client must send unchanged.
+#[derive(Debug, Clone)]
+pub struct SignedRequest {
+    /// The signed, externally reachable URL.
+    pub url: String,
+    /// The HTTP method covered by the upload capability.
+    pub method: Method,
+    /// Headers required by the signature.
+    pub headers: HeaderMap,
+}
+
+/// A disk file served through the request's response boundary, without reopening an unchecked host path.
+#[derive(Clone)]
+#[must_use]
+pub struct FileResponse {
+    disk: Disk,
+    path: String,
+    name: String,
+    attachment: bool,
+    content_type: Option<String>,
+}
+
+impl FileResponse {
+    /// Set the filename shown by the browser.
+    pub fn name(mut self, name: impl Into<String>) -> Self {
+        self.name = name.into();
+        self
+    }
+
+    /// Override the stored content type.
+    pub fn content_type(mut self, content_type: impl Into<String>) -> Self {
+        self.content_type = Some(content_type.into());
+        self
+    }
+
+    pub(crate) async fn serve(&self, method: &Method, headers: &HeaderMap) -> crate::Result<Response> {
+        let file = self.disk.read_stream(&self.path).await.map_err(http_error)?;
+        let size = file.metadata.size;
+        let mut response = Response::new(Body::empty());
+        let content_type = self
+            .content_type
+            .as_deref()
+            .or(file.metadata.content_type.as_deref())
+            .unwrap_or("application/octet-stream");
+        response
+            .headers_mut()
+            .insert(header::CONTENT_TYPE, HeaderValue::try_from(content_type)?);
+        response
+            .headers_mut()
+            .insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+        response.headers_mut().insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("sandbox; default-src 'none'"),
+        );
+        response
+            .headers_mut()
+            .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+        let disposition = if self.attachment { "attachment" } else { "inline" };
+        response.headers_mut().insert(
+            header::CONTENT_DISPOSITION,
+            HeaderValue::try_from(content_disposition(disposition, &self.name))?,
+        );
+
+        // If-Range requests get the complete representation until a strong validator is available...
+        let selected = if *method == Method::GET && !headers.contains_key(header::IF_RANGE) {
+            headers
+                .get(header::RANGE)
+                .and_then(|value| value.to_str().ok())
+                .map(|value| byte_range(value, size))
+                .transpose()
+        } else {
+            Ok(None)
+        };
+        let (start, length) = match selected {
+            Err(()) => {
+                *response.status_mut() = StatusCode::RANGE_NOT_SATISFIABLE;
+                response
+                    .headers_mut()
+                    .insert(header::CONTENT_RANGE, HeaderValue::try_from(format!("bytes */{size}"))?);
+                return Ok(response);
+            }
+            Ok(Some(Some((start, length)))) => {
+                *response.status_mut() = StatusCode::PARTIAL_CONTENT;
+                response.headers_mut().insert(
+                    header::CONTENT_RANGE,
+                    HeaderValue::try_from(format!("bytes {start}-{}/{size}", start + length - 1))?,
+                );
+                (start, length)
+            }
+            _ => (0, size),
+        };
+        response
+            .headers_mut()
+            .insert(header::CONTENT_LENGTH, HeaderValue::from(length));
+        if *method != Method::HEAD {
+            *response.body_mut() = Body::from_stream(slice(file.stream, start, length));
+        }
+        Ok(response)
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct PendingStorage(pub Arc<FileResponse>);
+
+impl IntoResponse for FileResponse {
+    fn into_response(self) -> Response {
+        let mut response = Response::new(Body::empty());
+        response.extensions_mut().insert(PendingStorage(Arc::new(self)));
+        response
+    }
+}
+
+impl Disk {
+    /// Generate a public URL. Read-through disks select the existing reader without promoting it.
+    ///
+    /// # Errors
+    /// Fails when the disk has no public URL, the path is invalid, or selecting a read-through reader fails.
+    pub async fn url(&self, path: &str) -> crate::Result<String> {
+        let encoded = encoded(path)?;
+        let disk = self.read_disk(path).await?;
+        let base = disk
+            .public_url()?
+            .ok_or_else(|| Error::Unsupported("this disk has no public URL".into()))?;
+        let base = if base.starts_with('/') {
+            disk.require_registered_mount(&base)?;
+            format!("{}{}", Context::expect("storage::Disk::url()").root(), base)
+        } else {
+            base
+        };
+        Ok(format!("{}/{encoded}", base.trim_end_matches('/')))
+    }
+
+    /// Generate a temporary download URL for a mounted local disk or an S3 object.
+    ///
+    /// # Errors
+    /// Fails when signing, configuration, path validation, or read-through selection fails.
+    pub async fn temporary_url(&self, path: &str, expiration: impl Expiration) -> crate::Result<String> {
+        let disk = self.read_disk(path).await?;
+        Ok(disk.signed_request(path, expiration.expires_at(), false).await?.url)
+    }
+
+    /// Generate a temporary PUT capability. A read-through disk always uploads to its primary.
+    ///
+    /// # Errors
+    /// Fails when signing, configuration, or path validation fails.
+    pub async fn temporary_upload_url(&self, path: &str, expiration: impl Expiration) -> crate::Result<SignedRequest> {
+        self.write_disk()
+            .signed_request(path, expiration.expires_at(), true)
+            .await
+    }
+
+    async fn signed_request(&self, path: &str, expires: SystemTime, upload: bool) -> crate::Result<SignedRequest> {
+        let encoded = encoded(path)?;
+        if let Some(mount) = self.local_mount() {
+            self.require_registered_mount(mount)?;
+            let context = Context::expect("storage temporary URLs");
+            let expires = expires.duration_since(UNIX_EPOCH)?.as_secs();
+            let operation = if upload { "upload" } else { "download" };
+            let path = format!(
+                "{}/{encoded}?expires={expires}&operation={operation}",
+                mount.trim_end_matches('/')
+            );
+            let url = signed::sign_path(&context.config().app, context.root(), &path)?;
+            Ok(SignedRequest {
+                url,
+                method: if upload { Method::PUT } else { Method::GET },
+                headers: HeaderMap::new(),
+            })
+        } else {
+            Ok(self.presign(path, expires, upload).await?)
+        }
+    }
+
+    fn require_registered_mount(&self, mount: &str) -> super::Result<()> {
+        if !super::manager().owns_mount(self, mount) {
+            return Err(Error::Unsupported(
+                "local URLs require a configured, named disk mount".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Send a stored file as a download, with a filename derived from its key.
+    ///
+    /// # Errors
+    /// Fails for an invalid key. Read errors are finished by the HTTP response boundary.
+    pub async fn download(&self, path: &str) -> crate::Result<FileResponse> {
+        let mut response = self.response(path).await?;
+        response.attachment = true;
+        Ok(response)
+    }
+
+    /// Send a stored file inline. The response owns its disk and streams with backpressure.
+    ///
+    /// # Errors
+    /// Fails for an invalid key. Read errors are finished by the HTTP response boundary.
+    pub async fn response(&self, path: &str) -> crate::Result<FileResponse> {
+        encoded(path)?;
+        Ok(FileResponse {
+            disk: self.clone(),
+            path: path.to_owned(),
+            name: path.rsplit('/').next().unwrap_or(path).to_owned(),
+            attachment: false,
+            content_type: None,
+        })
+    }
+}
+
+pub(crate) struct StorageServiceProvider;
+
+impl ServiceProvider for StorageServiceProvider {
+    fn register(&self, app: &mut Registrar) {
+        app.instance(StorageManager::new(
+            &app.config().filesystems,
+            &app.config().app.base_path,
+        ));
+    }
+}
+
+pub(crate) fn validate(config: &Filesystems) -> Result<(), Vec<String>> {
+    let mut mounts = std::collections::BTreeSet::new();
+    let mut errors = Vec::new();
+    for (name, disk) in &config.disks {
+        if let DiskConfig::Local(local) = disk
+            && let Some(mount) = &local.mount
+        {
+            if !mount.starts_with('/')
+                || mount.ends_with('/')
+                || mount.contains(['?', '#', '%', '{', '}', '\\'])
+                || mount
+                    .split('/')
+                    .skip(1)
+                    .any(|part| part.is_empty() || part == "." || part == "..")
+            {
+                errors.push(format!(
+                    "Storage disk `{name}` needs a non-root URL mount with plain path segments"
+                ));
+            }
+            if !mounts.insert(mount) {
+                errors.push(format!("Storage URL mount `{mount}` is configured more than once"));
+            }
+        }
+    }
+    if errors.is_empty() { Ok(()) } else { Err(errors) }
+}
+
+#[expect(
+    clippy::result_large_err,
+    reason = "Unmatched requests pass intact to the next fallback"
+)]
+pub(crate) async fn serve(request: axum::extract::Request) -> Result<Response, axum::extract::Request> {
+    let config = crate::config();
+    let mount = config
+        .filesystems
+        .disks
+        .iter()
+        .filter_map(|(name, disk)| {
+            let DiskConfig::Local(local) = disk else { return None };
+            let mount = local.mount.as_deref()?;
+            let tail = request.uri().path().strip_prefix(mount)?.strip_prefix('/')?;
+            Some((name, local, mount.len(), tail.to_owned()))
+        })
+        .max_by_key(|(_, _, length, _)| *length);
+    let Some((name, local, _, tail)) = mount else {
+        return Err(request);
+    };
+    let response = serve_file(request, name, local.public, &tail).await;
+    Ok(response.unwrap_or_else(IntoResponse::into_response))
+}
+
+async fn serve_file(request: axum::extract::Request, disk: &str, public: bool, tail: &str) -> crate::Result<Response> {
+    let method = request.method().clone();
+    if method != Method::GET && method != Method::HEAD && method != Method::PUT {
+        return Ok((StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "GET, HEAD, PUT")]).into_response());
+    }
+    let upload = method == Method::PUT;
+    let query: Vec<(String, String)> =
+        serde_urlencoded::from_str(request.uri().query().unwrap_or_default()).unwrap_or_default();
+    let operations: Vec<_> = query
+        .iter()
+        .filter(|(key, _)| key == "operation")
+        .map(|(_, value)| value.as_str())
+        .collect();
+    if !public || upload || !operations.is_empty() {
+        let expected = if upload { "upload" } else { "download" };
+        if operations != [expected] || query.iter().filter(|(key, _)| key == "expires").count() != 1 {
+            return Err(crate::abort(404));
+        }
+        let context = Context::expect("storage serving");
+        let mut app = context.config().app.clone();
+        // Storage capabilities never permit ignored query parameters to weaken the signed operation...
+        app.signed_url_ignore.clear();
+        signed::verify(
+            &app,
+            context.root(),
+            request.uri().path(),
+            request.uri().query(),
+            &[],
+            crate::clock::system_now(),
+        )
+        .map_err(|_| crate::abort(404))?;
+    }
+    let key = percent_encoding::percent_decode_str(tail)
+        .decode_utf8()
+        .map_err(|_| crate::abort(404))?;
+    encoded(&key).map_err(|_| crate::abort(404))?;
+    let disk = super::disk(disk)?;
+    if upload {
+        let limit = crate::http::middleware::limits::max_body(request.extensions(), request.headers());
+        let body = match limit {
+            Some(limit) => Body::new(http_body_util::Limited::new(request.into_body(), limit)),
+            None => request.into_body(),
+        };
+        let stream = body
+            .into_data_stream()
+            .map(|item| item.map_err(|error| std::io::Error::other(error).into()));
+        disk.write_stream(&key, Box::pin(stream)).await.map_err(upload_error)?;
+        Ok(StatusCode::NO_CONTENT.into_response())
+    } else {
+        let mut response = disk.response(&key).await?.serve(&method, request.headers()).await?;
+        if !public {
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+        }
+        Ok(response)
+    }
+}
+
+fn encoded(path: &str) -> super::Result<String> {
+    let path = super::disk::normalize(path, false)?;
+    Ok(path.split('/').map(encode_segment).collect::<Vec<_>>().join("/"))
+}
+
+fn upload_error(error: Error) -> crate::Error {
+    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(&error);
+    while let Some(current) = cause {
+        if current.is::<http_body_util::LengthLimitError>() {
+            return crate::abort(413);
+        }
+        cause = current.source();
+    }
+    error.into()
+}
+
+fn http_error(error: Error) -> crate::Error {
+    if error.is_not_found() {
+        crate::abort(404)
+    } else {
+        error.into()
+    }
+}
+
+fn byte_range(value: &str, size: u64) -> Result<Option<(u64, u64)>, ()> {
+    let Some(value) = value.strip_prefix("bytes=") else {
+        return Ok(None);
+    };
+    if value.contains(',') {
+        return Ok(None);
+    }
+    let Some((start, end)) = value.split_once('-') else {
+        return Ok(None);
+    };
+    if size == 0 {
+        return Err(());
+    }
+    if start.is_empty() {
+        let length: u64 = end.parse().map_err(|_| ())?;
+        if length == 0 {
+            return Err(());
+        }
+        let length = length.min(size);
+        return Ok(Some((size - length, length)));
+    }
+    let start: u64 = start.parse().map_err(|_| ())?;
+    let end = if end.is_empty() {
+        size - 1
+    } else {
+        end.parse::<u64>().map_err(|_| ())?.min(size - 1)
+    };
+    if start >= size || start > end {
+        return Err(());
+    }
+    Ok(Some((start, end - start + 1)))
+}
+
+fn slice(stream: ByteStream, skip: u64, remaining: u64) -> ByteStream {
+    Box::pin(stream::try_unfold(
+        (stream, skip, remaining),
+        |(mut stream, mut skip, remaining)| async move {
+            if remaining == 0 {
+                return Ok(None);
+            }
+            while let Some(bytes) = stream.next().await {
+                let bytes = bytes?;
+                if skip >= bytes.len() as u64 {
+                    skip -= bytes.len() as u64;
+                    continue;
+                }
+                let start = skip as usize;
+                let length = remaining.min((bytes.len() - start) as u64) as usize;
+                return Ok(Some((
+                    bytes.slice(start..start + length),
+                    (stream, 0, remaining - length as u64),
+                )));
+            }
+            Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "stored file ended before its declared length",
+            )
+            .into())
+        },
+    ))
+}

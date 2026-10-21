@@ -1,0 +1,592 @@
+use bytes::Bytes;
+use futures_util::{StreamExt, TryStreamExt};
+use laravel::config::filesystems::{Filesystems, LocalDisk, ReadThroughDisk};
+use laravel::storage::{Disk, Error, StorageManager};
+
+fn fixture() -> (tempfile::TempDir, StorageManager) {
+    let root = tempfile::tempdir().unwrap();
+    let mut config = Filesystems::default();
+    config.add_disk("primary", LocalDisk::new("primary"));
+    config.add_disk("fallback", LocalDisk::new("fallback"));
+    config.add_disk("through", ReadThroughDisk::new("primary", "fallback"));
+    config.add_disk(
+        "no-copy",
+        ReadThroughDisk::new("primary", "fallback").without_promotion(),
+    );
+    config.add_disk(
+        "strict",
+        ReadThroughDisk::new("primary", "fallback").throw_on_promotion_failure(),
+    );
+    let manager = StorageManager::new(&config, root.path());
+    (root, manager)
+}
+
+#[tokio::test]
+async fn lookup_is_lazy_and_validates_cycles() {
+    let (root, manager) = fixture();
+    manager.disk("through").unwrap();
+    assert!(!root.path().join("primary").exists());
+    assert!(!root.path().join("fallback").exists());
+    assert!(manager.disk("unknown").is_err());
+
+    let mut config = Filesystems::default();
+    config.add_disk("a", ReadThroughDisk::new("b", "local"));
+    config.add_disk("b", ReadThroughDisk::new("a", "local"));
+    assert!(StorageManager::new(&config, root.path()).disk("a").is_err());
+}
+
+#[tokio::test]
+async fn local_files_metadata_json_limits_and_directories() {
+    let (root, manager) = fixture();
+    let disk = manager.disk("primary").unwrap();
+    disk.put("reports/one.json", r#"{"count":2}"#).await.unwrap();
+    disk.put("hello.txt", "hello").await.unwrap();
+    assert_eq!(disk.get("hello.txt").await.unwrap(), "hello");
+    assert_eq!(disk.size("hello.txt").await.unwrap(), 5);
+    assert_eq!(
+        disk.mime_type("hello.txt").await.unwrap().as_deref(),
+        Some("text/plain")
+    );
+    assert!(disk.last_modified("hello.txt").await.unwrap().is_some());
+    assert_eq!(
+        disk.json::<serde_json::Value>("reports/one.json").await.unwrap(),
+        serde_json::json!({"count": 2})
+    );
+    assert!(matches!(
+        disk.get_with_limit("hello.txt", 4).await,
+        Err(Error::ReadLimit(4))
+    ));
+    assert_eq!(disk.get_with_limit("hello.txt", 5).await.unwrap(), "hello");
+    assert!(disk.get("absent").await.unwrap_err().is_not_found());
+    assert!(disk.missing("absent").await.unwrap());
+    assert_eq!(disk.files("").try_collect::<Vec<_>>().await.unwrap(), ["hello.txt"]);
+    assert_eq!(disk.directories("").try_collect::<Vec<_>>().await.unwrap(), ["reports"]);
+    let mut files = disk.all_files("").try_collect::<Vec<_>>().await.unwrap();
+    files.sort();
+    assert_eq!(files, ["hello.txt", "reports/one.json"]);
+    disk.make_directory("empty/child").await.unwrap();
+    let mut directories = disk.all_directories("").try_collect::<Vec<_>>().await.unwrap();
+    directories.sort();
+    assert_eq!(directories, ["empty", "empty/child", "reports"]);
+    disk.delete_directory("reports").await.unwrap();
+    assert!(!root.path().join("primary/reports").exists());
+    disk.delete("hello.txt").await.unwrap();
+    disk.delete("hello.txt").await.unwrap();
+    disk.delete_directory("absent").await.unwrap();
+    assert!(disk.delete_directory("").await.is_err());
+}
+
+#[tokio::test]
+async fn opened_stream_keeps_original_file_and_its_metadata() {
+    let (_root, manager) = fixture();
+    let disk = manager.disk("primary").unwrap();
+    disk.put("file.txt", "original").await.unwrap();
+    let mut read = disk.read_stream("file.txt").await.unwrap();
+    disk.put("file.txt", "replacement is longer").await.unwrap();
+    assert_eq!(read.metadata.size, 8);
+    assert_eq!(read.stream.next().await.unwrap().unwrap(), "original");
+    assert!(read.stream.next().await.is_none());
+    assert_eq!(disk.get("file.txt").await.unwrap(), "replacement is longer");
+}
+
+#[tokio::test]
+async fn failed_and_cancelled_writes_leave_old_file_and_clean_temporary_files() {
+    let (root, manager) = fixture();
+    let disk = manager.disk("primary").unwrap();
+    disk.put("file.txt", "original").await.unwrap();
+    let chunks = futures_util::stream::iter([
+        Ok(Bytes::from_static(b"partial")),
+        Err(Error::Invalid("source failed".into())),
+    ]);
+    assert!(disk.write_stream("file.txt", Box::pin(chunks)).await.is_err());
+    assert_eq!(disk.get("file.txt").await.unwrap(), "original");
+
+    let (started, waiting) = tokio::sync::oneshot::channel();
+    let writer = disk.clone();
+    let task = tokio::spawn(async move {
+        let stream = async_stream::try_stream! {
+            yield Bytes::from_static(b"partial");
+            let _ = started.send(());
+            std::future::pending::<()>().await;
+        };
+        writer.write_stream("file.txt", Box::pin(stream)).await
+    });
+    waiting.await.unwrap();
+    assert_eq!(disk.files("").try_collect::<Vec<_>>().await.unwrap(), ["file.txt"]);
+    let staged = std::fs::read_dir(root.path().join("primary"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .find(|name| name.starts_with(".omega-storage-"))
+        .unwrap();
+    assert!(disk.get(&staged).await.is_err());
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    assert_eq!(disk.get("file.txt").await.unwrap(), "original");
+    let names = std::fs::read_dir(root.path().join("primary"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["file.txt"]);
+}
+
+#[tokio::test]
+async fn read_through_attributes_do_not_promote_but_stream_reads_finish_promotion() {
+    let (_root, manager) = fixture();
+    let primary = manager.disk("primary").unwrap();
+    let fallback = manager.disk("fallback").unwrap();
+    let through = manager.disk("through").unwrap();
+    fallback.put("file.txt", "fallback").await.unwrap();
+    assert!(through.exists("file.txt").await.unwrap());
+    assert_eq!(through.size("file.txt").await.unwrap(), 8);
+    assert_eq!(
+        through.mime_type("file.txt").await.unwrap().as_deref(),
+        Some("text/plain")
+    );
+    assert!(through.last_modified("file.txt").await.unwrap().is_some());
+    assert!(primary.missing("file.txt").await.unwrap());
+    assert!(through.files("").try_collect::<Vec<_>>().await.unwrap().is_empty());
+    let mut read = through.read_stream("file.txt").await.unwrap();
+    assert_eq!(primary.get("file.txt").await.unwrap(), "fallback");
+    assert_eq!(read.stream.next().await.unwrap().unwrap(), "fallback");
+    assert!(read.stream.next().await.is_none());
+    primary.put("file.txt", "primary wins").await.unwrap();
+    assert_eq!(through.get("file.txt").await.unwrap(), "primary wins");
+    through.put("new.txt", "write").await.unwrap();
+    assert_eq!(primary.get("new.txt").await.unwrap(), "write");
+    assert!(fallback.missing("new.txt").await.unwrap());
+    through.delete("file.txt").await.unwrap();
+    assert!(primary.missing("file.txt").await.unwrap());
+    assert!(fallback.missing("file.txt").await.unwrap());
+    primary.put("old/primary", "a").await.unwrap();
+    fallback.put("old/fallback", "b").await.unwrap();
+    through.delete_directory("old").await.unwrap();
+    assert!(primary.missing("old/primary").await.unwrap());
+    assert!(fallback.missing("old/fallback").await.unwrap());
+}
+
+#[tokio::test]
+async fn read_through_can_disable_promotion_and_nest() {
+    let (root, manager) = fixture();
+    let fallback = manager.disk("fallback").unwrap();
+    fallback.put("file.txt", "fallback").await.unwrap();
+    let no_copy = manager.disk("no-copy").unwrap();
+    assert_eq!(no_copy.get("file.txt").await.unwrap(), "fallback");
+    assert!(manager.disk("primary").unwrap().missing("file.txt").await.unwrap());
+
+    let mut config = Filesystems::default();
+    config.add_disk("outer", LocalDisk::new("outer"));
+    config.add_disk("nested", ReadThroughDisk::new("outer", "inner"));
+    config.add_disk("inner", ReadThroughDisk::new("local", "public"));
+    let manager = StorageManager::new(&config, root.path());
+    manager.disk("public").unwrap().put("file.txt", "nested").await.unwrap();
+    assert_eq!(manager.disk("nested").unwrap().get("file.txt").await.unwrap(), "nested");
+    assert_eq!(manager.disk("local").unwrap().get("file.txt").await.unwrap(), "nested");
+    assert_eq!(manager.disk("outer").unwrap().get("file.txt").await.unwrap(), "nested");
+}
+
+#[tokio::test]
+async fn promotion_failures_are_optional_but_primary_read_errors_never_fall_back() {
+    let (root, manager) = fixture();
+    let fallback = manager.disk("fallback").unwrap();
+    fallback.put("blocked/file.txt", "fallback").await.unwrap();
+    let primary = manager.disk("primary").unwrap();
+    primary.put("blocked", "not a directory").await.unwrap();
+    // A missing object below a non-directory is a primary existence error, not permission to fall back...
+    assert!(manager.disk("through").unwrap().get("blocked/file.txt").await.is_err());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let outside = tempfile::tempdir().unwrap();
+        symlink(outside.path(), root.path().join("primary/escape")).unwrap();
+        fallback.put("escape/file.txt", "fallback").await.unwrap();
+        assert!(manager.disk("through").unwrap().get("escape/file.txt").await.is_err());
+    }
+
+    // A directory at the destination is absent as a file, but cannot be replaced by a file...
+    primary.make_directory("directory.txt").await.unwrap();
+    fallback.put("directory.txt", "fallback").await.unwrap();
+    assert_eq!(
+        manager.disk("through").unwrap().get("directory.txt").await.unwrap(),
+        "fallback"
+    );
+    assert!(manager.disk("strict").unwrap().get("directory.txt").await.is_err());
+}
+
+#[tokio::test]
+async fn copies_and_moves_stream_across_disks_without_promoting_the_source() {
+    let (_root, manager) = fixture();
+    let primary = manager.disk("primary").unwrap();
+    let fallback = manager.disk("fallback").unwrap();
+    let through = manager.disk("through").unwrap();
+    fallback.put("source", "contents").await.unwrap();
+    through.copy("source", "copy").await.unwrap();
+    assert_eq!(primary.get("copy").await.unwrap(), "contents");
+    assert!(primary.missing("source").await.unwrap());
+    fallback.move_to_disk(&primary, "source").to("moved").await.unwrap();
+    assert!(fallback.missing("source").await.unwrap());
+    assert_eq!(primary.get("moved").await.unwrap(), "contents");
+    primary.put("blocked", "file").await.unwrap();
+    fallback.put("source", "keep me").await.unwrap();
+    assert!(
+        fallback
+            .move_to_disk(&primary, "source")
+            .to("blocked/child")
+            .await
+            .is_err()
+    );
+    assert_eq!(fallback.get("source").await.unwrap(), "keep me");
+    assert!(primary.move_to("moved", "./moved").await.is_err());
+    assert_eq!(primary.get("moved").await.unwrap(), "contents");
+    assert!(through.move_to_disk(&primary, "source").to("source").await.is_err());
+    assert_eq!(fallback.get("source").await.unwrap(), "keep me");
+    through.move_to("source", "renamed").await.unwrap();
+    assert_eq!(primary.get("renamed").await.unwrap(), "keep me");
+    assert!(fallback.missing("source").await.unwrap());
+    fallback.put("cross-disk", "promote me").await.unwrap();
+    let destination = manager.build(LocalDisk::new("destination")).unwrap();
+    through.copy_to_disk(&destination, "cross-disk").await.unwrap();
+    assert_eq!(primary.get("cross-disk").await.unwrap(), "promote me");
+    assert_eq!(destination.get("cross-disk").await.unwrap(), "promote me");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn local_confinement_rejects_symlink_escapes_and_identity_aliases() {
+    use std::os::unix::fs::symlink;
+    let (root, manager) = fixture();
+    let disk = manager.disk("primary").unwrap();
+    disk.put("real/file.txt", "safe").await.unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("secret.txt"), "secret").unwrap();
+    symlink(outside.path(), root.path().join("primary/escape")).unwrap();
+    assert!(disk.get("escape/secret.txt").await.is_err());
+    assert!(disk.put("escape/secret.txt", "overwrite").await.is_err());
+    assert!(disk.delete("escape/secret.txt").await.is_err());
+    assert_eq!(
+        std::fs::read_to_string(outside.path().join("secret.txt")).unwrap(),
+        "secret"
+    );
+    symlink("real", root.path().join("primary/alias")).unwrap();
+    assert!(disk.move_to("real/file.txt", "alias/file.txt").await.is_err());
+    std::fs::hard_link(
+        root.path().join("primary/real/file.txt"),
+        root.path().join("primary/hardlink"),
+    )
+    .unwrap();
+    assert!(disk.copy("real/file.txt", "hardlink").await.is_err());
+    let alias = manager.build(LocalDisk::new(root.path().join("primary"))).unwrap();
+    assert!(
+        disk.move_to_disk(&alias, "real/file.txt")
+            .to("real/file.txt")
+            .await
+            .is_err()
+    );
+    assert_eq!(disk.get("real/file.txt").await.unwrap(), "safe");
+    for path in [
+        "../outside",
+        "/absolute",
+        "real/../../escape",
+        "real\\file",
+        "bad\0name",
+    ] {
+        assert!(disk.put(path, "no").await.is_err());
+        assert!(disk.get(path).await.is_err());
+    }
+}
+
+#[tokio::test]
+async fn fakes_are_isolated_and_reject_late_installation() {
+    let (root, manager) = fixture();
+    let primary = manager.fake("primary").unwrap();
+    let fallback = manager.fake("fallback").unwrap();
+    primary.put("file", "one").await.unwrap();
+    fallback.assert_missing("file").await;
+    primary.assert_exists("file").await;
+    primary.assert_contents("file", "one").await;
+    let disk: Disk = (*primary).clone();
+    manager.disk("primary").unwrap();
+    assert!(manager.fake("primary").is_err());
+    drop(primary);
+    drop(manager);
+    assert_eq!(disk.get("file").await.unwrap(), "one");
+    assert!(!root.path().join("primary").exists());
+    let (_other_root, other_manager) = fixture();
+    let other = other_manager.fake("primary").unwrap();
+    other.assert_missing("file").await;
+}
+
+#[cfg(feature = "s3")]
+#[tokio::test]
+async fn s3_lookup_and_presigning_are_offline_and_acl_free() {
+    use laravel::config::filesystems::{S3Credentials, S3Disk};
+    let (_root, manager) = fixture();
+    let mut config = S3Disk::new("bucket", "us-east-1");
+    config.endpoint = Some("http://127.0.0.1:1".into());
+    config.path_style = true;
+    config.credentials = Some(S3Credentials {
+        access_key: "test-key".into(),
+        secret_key: "test-secret".into(),
+        session_token: None,
+    });
+    let disk = manager.build(config).unwrap();
+    let signed = disk
+        .temporary_upload_url("folder/file.txt", std::time::Duration::from_secs(60))
+        .await
+        .unwrap();
+    assert_eq!(signed.method, http::Method::PUT);
+    assert!(signed.url.contains("/bucket/folder/file.txt?"));
+    assert!(signed.url.contains("X-Amz-Signature="));
+    assert!(!signed.headers.contains_key("x-amz-acl"));
+    assert!(!signed.url.contains("x-amz-acl"));
+}
+
+#[tokio::test]
+async fn application_helpers_share_fakes_only_with_their_application() {
+    use laravel::{Application, config::Env, storage};
+    let first = Application::configure().replace_env(Env::default()).create();
+    let second = Application::configure().replace_env(Env::default()).create();
+    first
+        .scope(async {
+            let fake = storage::fake("local").unwrap();
+            storage::default_disk().unwrap().put("file", "first").await.unwrap();
+            fake.assert_contents("file", "first").await;
+            assert!(storage::fake("local").is_err());
+        })
+        .await;
+    second
+        .scope(async {
+            let fake = storage::fake("local").unwrap();
+            fake.assert_missing("file").await;
+        })
+        .await;
+}
+
+#[cfg(feature = "s3")]
+mod s3_protocol {
+    use super::*;
+    use axum::{
+        body::{Body, to_bytes},
+        extract::{Request, State},
+        response::Response,
+    };
+    use http::{Method, StatusCode, header};
+    use laravel::config::filesystems::{S3Credentials, S3Disk};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct Recording {
+        requests: Vec<(Method, String, Bytes)>,
+    }
+
+    struct Server {
+        url: String,
+        recording: Arc<Mutex<Recording>>,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl Drop for Server {
+        fn drop(&mut self) {
+            self.task.abort();
+        }
+    }
+
+    impl Server {
+        async fn start() -> Self {
+            let recording = Arc::new(Mutex::new(Recording::default()));
+            let app = axum::Router::new().fallback(handle).with_state(recording.clone());
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let task = tokio::spawn(async move {
+                axum::serve(listener, app).await.unwrap();
+            });
+            Self { url, recording, task }
+        }
+
+        fn disk(&self, manager: &StorageManager, bucket: &str) -> Disk {
+            let mut config = S3Disk::new(bucket, "us-east-1");
+            config.endpoint = Some(self.url.clone());
+            config.path_style = true;
+            config.credentials = Some(S3Credentials {
+                access_key: "test".into(),
+                secret_key: "test-secret".into(),
+                session_token: None,
+            });
+            manager.build(config).unwrap()
+        }
+    }
+
+    async fn handle(State(recording): State<Arc<Mutex<Recording>>>, request: Request) -> Response {
+        assert!(!request.headers().contains_key("x-amz-acl"));
+        let method = request.method().clone();
+        let uri = request.uri().to_string();
+        let path = request.uri().path().to_owned();
+        let query = request.uri().query().unwrap_or_default().to_owned();
+        let body = to_bytes(request.into_body(), 10 * 1024 * 1024).await.unwrap();
+        let mut recording = recording.lock().unwrap();
+        recording.requests.push((method.clone(), uri, body));
+        let xml = if method == Method::HEAD {
+            return Response::builder()
+                .header(header::CONTENT_LENGTH, "7")
+                .header(header::CONTENT_TYPE, "text/plain")
+                .body(Body::empty())
+                .unwrap();
+        } else if method == Method::GET && query.contains("list-type=2") {
+            if query.contains("continuation-token=") {
+                "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>second.txt</Key><Size>1</Size></Contents></ListBucketResult>"
+            } else {
+                "<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>next</NextContinuationToken><Contents><Key>first.txt</Key><Size>1</Size></Contents></ListBucketResult>"
+            }
+        } else if method == Method::GET && path.ends_with("/missing") {
+            return Response::builder()
+                .status(StatusCode::NOT_FOUND)
+                .body(Body::from(
+                    "<Error><Code>NoSuchKey</Code><Message>missing</Message></Error>",
+                ))
+                .unwrap();
+        } else if method == Method::GET && path.ends_with("/failure") {
+            return Response::builder()
+                .status(StatusCode::FORBIDDEN)
+                .body(Body::from(
+                    "<Error><Code>AccessDenied</Code><Message>read denied</Message></Error>",
+                ))
+                .unwrap();
+        } else if method == Method::GET {
+            return Response::builder()
+                .header(header::CONTENT_TYPE, "text/plain")
+                .body(Body::from("payload"))
+                .unwrap();
+        } else if method == Method::POST && query.contains("uploads") {
+            "<InitiateMultipartUploadResult><Bucket>target</Bucket><Key>large</Key><UploadId>upload-1</UploadId></InitiateMultipartUploadResult>"
+        } else if method == Method::POST && query.contains("uploadId=") {
+            "<CompleteMultipartUploadResult><Location>http://example.test/large</Location><Bucket>target</Bucket><Key>large</Key><ETag>etag</ETag></CompleteMultipartUploadResult>"
+        } else {
+            ""
+        };
+        Response::builder()
+            .header(header::ETAG, "\"etag\"")
+            .header(header::CONTENT_TYPE, "application/xml")
+            .body(Body::from(xml))
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn cross_endpoint_move_transfers_contents_and_listing_paginates() {
+        let (_root, manager) = fixture();
+        let server = Server::start().await;
+        let other = Server::start().await;
+        let source = server.disk(&manager, "source");
+        let destination = other.disk(&manager, "target");
+        assert_eq!(source.metadata("file").await.unwrap().size, 7);
+        assert!(source.get("missing").await.unwrap_err().is_not_found());
+        source.move_to_disk(&destination, "file").to("file").await.unwrap();
+        let files = destination.all_files("").try_collect::<Vec<_>>().await.unwrap();
+        assert_eq!(files, ["first.txt", "second.txt"]);
+        let recording = server.recording.lock().unwrap();
+        assert!(
+            recording
+                .requests
+                .iter()
+                .any(|(method, uri, _)| *method == Method::DELETE && uri.split('?').next() == Some("/source/file"))
+        );
+        let recording = other.recording.lock().unwrap();
+        let (_, _, contents) = recording
+            .requests
+            .iter()
+            .find(|(method, uri, _)| *method == Method::PUT && uri.split('?').next() == Some("/target/file"))
+            .unwrap();
+        assert_eq!(contents, "payload");
+    }
+
+    #[tokio::test]
+    async fn read_error_on_existing_primary_never_reads_fallback() {
+        let root = tempfile::tempdir().unwrap();
+        let server = Server::start().await;
+        let mut config = Filesystems::default();
+        let mut primary = S3Disk::new("primary", "us-east-1");
+        primary.endpoint = Some(server.url.clone());
+        primary.path_style = true;
+        primary.credentials = Some(S3Credentials {
+            access_key: "test".into(),
+            secret_key: "test-secret".into(),
+            session_token: None,
+        });
+        config.add_disk("primary", primary);
+        config.add_disk("fallback", LocalDisk::new("fallback"));
+        config.add_disk("through", ReadThroughDisk::new("primary", "fallback"));
+        let manager = StorageManager::new(&config, root.path());
+        manager
+            .disk("fallback")
+            .unwrap()
+            .put("failure", "must not be served")
+            .await
+            .unwrap();
+        let error = manager.disk("through").unwrap().get("failure").await.unwrap_err();
+        assert!(!error.is_not_found());
+        assert!(matches!(error, Error::Backend(_)));
+        let recording = server.recording.lock().unwrap();
+        assert!(
+            recording
+                .requests
+                .iter()
+                .any(|(method, uri, _)| method == Method::GET && uri.starts_with("/primary/failure"))
+        );
+        assert!(
+            recording
+                .requests
+                .iter()
+                .all(|(method, _, _)| method == Method::GET || method == Method::HEAD)
+        );
+    }
+
+    #[tokio::test]
+    async fn cancelled_multipart_upload_is_aborted_without_completing() {
+        let (_root, manager) = fixture();
+        let server = Server::start().await;
+        let disk = server.disk(&manager, "target");
+        let (started, waiting) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
+            let stream = async_stream::try_stream! {
+                yield Bytes::from(vec![b'a'; 8 * 1024 * 1024]);
+                let _ = started.send(());
+                std::future::pending::<()>().await;
+            };
+            disk.write_stream("large", Box::pin(stream)).await
+        });
+        waiting.await.unwrap();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let aborted = server
+                    .recording
+                    .lock()
+                    .unwrap()
+                    .requests
+                    .iter()
+                    .any(|(method, uri, _)| method == Method::DELETE && uri.contains("uploadId="));
+                if aborted {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let recording = server.recording.lock().unwrap();
+        assert!(
+            recording
+                .requests
+                .iter()
+                .any(|(method, uri, body)| method == Method::PUT
+                    && uri.contains("partNumber=1")
+                    && body.len() == 8 * 1024 * 1024)
+        );
+        assert!(
+            !recording
+                .requests
+                .iter()
+                .any(|(method, uri, _)| method == Method::POST && uri.contains("uploadId="))
+        );
+    }
+}

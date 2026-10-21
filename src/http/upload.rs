@@ -37,7 +37,7 @@ use crate::error::{Error, Result};
 ///
 /// The upload is written to a temporary file as it arrives, rather than
 /// kept in memory, and the file is deleted when the request is done with
-/// it. To keep it, copy it from its [`path`](UploadedFile::path) first.
+/// it. To keep it, use [`store`](UploadedFile::store) to copy it to a storage disk.
 pub struct UploadedFile {
     path: TempPath,
     client_name: String,
@@ -47,6 +47,26 @@ pub struct UploadedFile {
 }
 
 impl UploadedFile {
+    /// Persist this upload under a generated filename on the default disk.
+    /// Use `.disk("s3")` before awaiting to select another disk.
+    pub fn store(&self, directory: impl Into<String>) -> PendingStore<'_> {
+        PendingStore {
+            file: self,
+            directory: directory.into(),
+            name: None,
+            disk: None,
+        }
+    }
+
+    /// Persist this upload under an explicit filename on the default disk.
+    /// Use `.disk("s3")` before awaiting to select another disk.
+    pub fn store_as(&self, directory: impl Into<String>, name: impl Into<String>) -> PendingStore<'_> {
+        PendingStore {
+            name: Some(name.into()),
+            ..self.store(directory)
+        }
+    }
+
     /// The file's name on the user's computer: the part of what the browser
     /// sent after its last `/` or `\`, so it's never a path to somewhere
     /// else. It's still the user's choice, such as `..`, so never use it as
@@ -105,6 +125,42 @@ impl UploadedFile {
     /// Fails when the file can't be read.
     pub async fn bytes(&self) -> std::io::Result<Vec<u8>> {
         tokio::fs::read(&self.path).await
+    }
+}
+
+/// A borrowed upload waiting to be copied into durable storage. Awaiting returns its disk-relative key.
+#[must_use = "an upload is not persisted until awaited"]
+pub struct PendingStore<'a> {
+    file: &'a UploadedFile,
+    directory: String,
+    name: Option<String>,
+    disk: Option<String>,
+}
+
+impl PendingStore<'_> {
+    /// Select a configured disk instead of the default.
+    pub fn disk(mut self, name: impl Into<String>) -> Self {
+        self.disk = Some(name.into());
+        self
+    }
+}
+
+impl<'a> std::future::IntoFuture for PendingStore<'a> {
+    type Output = crate::storage::Result<String>;
+    type IntoFuture = Pin<Box<dyn std::future::Future<Output = Self::Output> + Send + 'a>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move {
+            let manager = crate::storage::manager();
+            let disk = match self.disk {
+                Some(name) => manager.disk(&name)?,
+                None => manager.default_disk()?,
+            };
+            match self.name {
+                Some(name) => disk.put_file_as(&self.directory, self.file, &name).await,
+                None => disk.put_file(&self.directory, self.file).await,
+            }
+        })
     }
 }
 

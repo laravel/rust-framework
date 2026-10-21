@@ -14,6 +14,7 @@ use axum::routing::{MethodFilter, MethodRouter};
 use http::{Method, StatusCode};
 use indexmap::IndexMap;
 use serde::Serialize;
+use tower::ServiceExt;
 use tower_http::services::ServeDir;
 
 use super::assets::{Assets, ServeAssets};
@@ -604,12 +605,24 @@ fn compile_paths(
     let fallback =
         fallback.fallback_service(root_fallback.unwrap_or_else(|| axum::routing::get(not_found).fallback(not_found)));
 
+    let static_files = ServeDir::new(public_path)
+        .call_fallback_on_method_not_allowed(true)
+        .fallback(ServeAssets { assets, fallback });
+
     router
-        .fallback_service(
-            ServeDir::new(public_path)
-                .call_fallback_on_method_not_allowed(true)
-                .fallback(ServeAssets { assets, fallback }),
-        )
+        .fallback_service(axum::routing::any(move |request: axum::extract::Request| {
+            let static_files = static_files.clone();
+            async move {
+                match crate::storage::web::serve(request).await {
+                    Ok(response) => response,
+                    Err(request) => static_files
+                        .oneshot(request)
+                        .await
+                        .expect("file serving is infallible")
+                        .into_response(),
+                }
+            }
+        }))
         // Axum adds Allow, and OPTIONS returns it with a successful response instead of a 405...
         .method_not_allowed_fallback(|method: Method| async move {
             if method == Method::OPTIONS {

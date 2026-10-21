@@ -76,6 +76,10 @@ mod session_database;
 mod session_redis;
 mod signed;
 mod sse;
+mod storage;
+mod storage_http;
+#[cfg(feature = "s3")]
+mod storage_s3;
 mod streamed;
 mod streaming;
 mod tasks;

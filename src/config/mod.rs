@@ -31,6 +31,7 @@ pub mod cors;
 pub mod database;
 pub(crate) mod dotenv;
 mod env;
+pub mod filesystems;
 pub mod hashing;
 #[cfg(feature = "inertia")]
 pub mod inertia;
@@ -152,6 +153,8 @@ pub struct Config {
     pub session: Session,
     /// Named cache stores.
     pub cache: Cache,
+    /// Named local, S3, and read-through disks.
+    pub filesystems: filesystems::Filesystems,
     /// Named database connections.
     #[cfg(feature = "database")]
     pub database: database::Database,
@@ -185,6 +188,7 @@ impl Config {
             app: App::from_env(env),
             session: Session::from_env(env),
             cache: Cache::from_env(env),
+            filesystems: filesystems::Filesystems::from_env(env),
             #[cfg(feature = "database")]
             database: database::Database::from_env(env),
             cors: Cors::default(),

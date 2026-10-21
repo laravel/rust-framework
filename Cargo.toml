@@ -36,12 +36,14 @@ path = "tests/testing_attribute.rs"
 
 [features]
 default = ["inertia", "minijinja"]
+## S3-compatible object storage, with the AWS default credential chain.
+s3 = ["dep:aws-sdk-s3", "dep:aws-config"]
 ## First-party Inertia support: `laravel::inertia`.
 inertia = ["dep:inertia-omega"]
 ## The built-in view engine: MiniJinja, for `.html` views in Jinja's syntax.
 minijinja = ["dep:minijinja"]
 ## Named, lazy database connections: `laravel::db`. Enable it through a driver feature below.
-database = ["dep:sqlx", "dep:sqlx-core", "dep:async-stream", "dep:chrono"]
+database = ["dep:sqlx", "dep:sqlx-core", "dep:chrono"]
 ## SQLite database connections.
 database-sqlite = ["database", "sqlx/sqlite"]
 ## PostgreSQL database connections.
@@ -57,7 +59,10 @@ opentelemetry = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetr
 aes = "0.9"
 aes-gcm = "0.11"
 anyhow = "1"
-async-stream = { version = "0.3", optional = true }
+async-stream = { version = "0.3" }
+aws-sdk-s3 = { version = "1", optional = true }
+aws-config = { version = "1", optional = true }
+cap-std = "4"
 axum = { version = "0.8", features = ["original-uri", "matched-path"] }
 backtrace = "0.3"
 base64 = "0.23"
