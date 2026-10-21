@@ -7,7 +7,7 @@ use futures_util::{StreamExt, stream};
 use http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 
 use super::{ByteStream, Disk, Error, StorageManager};
-use crate::config::filesystems::{DiskConfig, Filesystems};
+use crate::config::filesystems::{DiskConfig, Filesystems, LocalDisk};
 use crate::container::Registrar;
 use crate::context::Context;
 use crate::foundation::ServiceProvider;
@@ -139,7 +139,7 @@ impl Disk {
             .public_url()?
             .ok_or_else(|| Error::Unsupported("this disk has no public URL".into()))?;
         let base = if base.starts_with('/') {
-            disk.require_registered_mount(&base)?;
+            disk.require_registered_mount(&format!("{}/{encoded}", base.trim_end_matches('/')))?;
             format!("{}{}", Context::expect("storage::Disk::url()").root(), base)
         } else {
             base
@@ -169,14 +169,12 @@ impl Disk {
     async fn signed_request(&self, path: &str, expires: SystemTime, upload: bool) -> crate::Result<SignedRequest> {
         let encoded = encoded(path)?;
         if let Some(mount) = self.local_mount() {
-            self.require_registered_mount(mount)?;
+            let path = format!("{}/{encoded}", mount.trim_end_matches('/'));
+            self.require_registered_mount(&path)?;
             let context = Context::expect("storage temporary URLs");
             let expires = expires.duration_since(UNIX_EPOCH)?.as_secs();
             let operation = if upload { "upload" } else { "download" };
-            let path = format!(
-                "{}/{encoded}?expires={expires}&operation={operation}",
-                mount.trim_end_matches('/')
-            );
+            let path = format!("{path}?expires={expires}&operation={operation}");
             let url = signed::sign_path(&context.config().app, context.root(), &path)?;
             Ok(SignedRequest {
                 url,
@@ -188,10 +186,10 @@ impl Disk {
         }
     }
 
-    fn require_registered_mount(&self, mount: &str) -> super::Result<()> {
-        if !super::manager().owns_mount(self, mount) {
+    fn require_registered_mount(&self, path: &str) -> super::Result<()> {
+        if !super::manager().owns_mount(self, path) {
             return Err(Error::Unsupported(
-                "local URLs require a configured, named disk mount".into(),
+                "local URLs require a configured, named disk mount that serves the requested path".into(),
             ));
         }
         Ok(())
@@ -261,26 +259,31 @@ pub(crate) fn validate(config: &Filesystems) -> Result<(), Vec<String>> {
     if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
 
+pub(super) fn mounted_disk<'a>(config: &'a Filesystems, path: &str) -> Option<(&'a str, &'a LocalDisk)> {
+    config
+        .disks
+        .iter()
+        .filter_map(|(name, disk)| {
+            let DiskConfig::Local(local) = disk else { return None };
+            let mount = local.mount.as_deref()?;
+            path.strip_prefix(mount)?.strip_prefix('/')?;
+            Some((name.as_str(), local, mount.len()))
+        })
+        .max_by_key(|(_, _, length)| *length)
+        .map(|(name, local, _)| (name, local))
+}
+
 #[expect(
     clippy::result_large_err,
     reason = "Unmatched requests pass intact to the next fallback"
 )]
 pub(crate) async fn serve(request: axum::extract::Request) -> Result<Response, axum::extract::Request> {
     let config = crate::config();
-    let mount = config
-        .filesystems
-        .disks
-        .iter()
-        .filter_map(|(name, disk)| {
-            let DiskConfig::Local(local) = disk else { return None };
-            let mount = local.mount.as_deref()?;
-            let tail = request.uri().path().strip_prefix(mount)?.strip_prefix('/')?;
-            Some((name, local, mount.len(), tail.to_owned()))
-        })
-        .max_by_key(|(_, _, length, _)| *length);
-    let Some((name, local, _, tail)) = mount else {
+    let Some((name, local)) = mounted_disk(&config.filesystems, request.uri().path()) else {
         return Err(request);
     };
+    let mount = local.mount.as_deref().expect("matched local mount");
+    let tail = request.uri().path()[mount.len() + 1..].to_owned();
     let response = serve_file(request, name, local.public, &tail).await;
     Ok(response.unwrap_or_else(IntoResponse::into_response))
 }

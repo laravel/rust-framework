@@ -84,6 +84,38 @@ async fn mounts_serve_public_files_and_protect_nested_private_files() {
 }
 
 #[tokio::test]
+async fn parent_mount_cannot_issue_urls_for_a_nested_disk() {
+    let root = tempfile::tempdir().unwrap();
+    let app = app(root.path());
+    app.scope(async {
+        let public = storage::disk("public").unwrap();
+        let private = storage::disk("local").unwrap();
+        private.put("invoice.txt", "private contents").await.unwrap();
+        public.put("private/invoice.txt", "public shadow").await.unwrap();
+        assert!(
+            public
+                .temporary_url("private/invoice.txt", Duration::from_secs(60))
+                .await
+                .is_err(),
+            "a public disk must not issue a download capability for the private disk"
+        );
+        assert!(
+            public
+                .temporary_upload_url("private/invoice.txt", Duration::from_secs(60))
+                .await
+                .is_err(),
+            "a public disk must not issue an upload capability for the private disk"
+        );
+        assert!(public.url("private/invoice.txt").await.is_err());
+        assert_eq!(
+            public.url("private-other/invoice.txt").await.unwrap(),
+            "http://localhost/media/private-other/invoice.txt"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn signed_uploads_are_operation_bound_and_persist_before_success() {
     let root = tempfile::tempdir().unwrap();
     let app = app(root.path());

@@ -37,7 +37,7 @@ config.filesystems.add_disk(
 );
 ```
 
-Mounts must be unique, non-root URL paths. The longest matching mount wins, so a private mount below a public mount remains private. Explicit application routes take precedence over disk mounts. No symbolic link is required.
+Mounts must be unique, non-root URL paths. The longest matching mount wins, so a private mount below a public mount remains private. URL generation rejects keys whose URL would select another disk's nested mount. Explicit application routes take precedence over disk mounts. No symbolic link is required.
 
 Paths passed to a disk are relative keys such as `reports/annual.pdf`, not host filesystem paths. Traversal, absolute paths, and backslashes are rejected. The `.omega-storage-` filename prefix is reserved for unpublished writes. Local operations remain confined to their configured root.
 

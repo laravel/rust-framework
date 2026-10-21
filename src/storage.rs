@@ -110,15 +110,15 @@ impl StorageManager {
         self.disk(&self.config.default)
     }
 
-    pub(crate) fn owns_mount(&self, disk: &Disk, mount: &str) -> bool {
+    pub(crate) fn owns_mount(&self, disk: &Disk, path: &str) -> bool {
+        let Some((name, _)) = web::mounted_disk(&self.config, path) else {
+            return false;
+        };
         let registry = self.registry.lock().unwrap_or_else(PoisonError::into_inner);
-        self.config.disks.iter().any(|(name, config)| {
-            matches!(config, DiskConfig::Local(local) if local.mount.as_deref() == Some(mount))
-                && registry
-                    .disks
-                    .get(name)
-                    .is_some_and(|registered| Arc::ptr_eq(&registered.0, &disk.0))
-        })
+        registry
+            .disks
+            .get(name)
+            .is_some_and(|registered| Arc::ptr_eq(&registered.0, &disk.0))
     }
 
     /// Build an on-demand disk without registering a name.
