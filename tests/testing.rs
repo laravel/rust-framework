@@ -725,3 +725,26 @@ async fn inertia_assertions_on_other_responses_show_the_response() {
         "{message}"
     );
 }
+
+#[tokio::test]
+async fn seen_text_matches_escaped_values_and_a_templates_own_text() {
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.routes(|route| {
+                route.get("/", || async {
+                    laravel::axum::response::Html("<p>O&#039;Reilly &amp; Sons</p><p>Don't wait</p>")
+                });
+            });
+        })
+        .create();
+
+    app.get("/")
+        .await
+        .assert_see("O'Reilly & Sons")
+        .assert_see("Don't wait")
+        .assert_see_in_order(&["O'Reilly", "Don't"])
+        .assert_dont_see("O'Reilly & Daughters")
+        .assert_see_html("<p>O&#039;Reilly")
+        .assert_dont_see_html("O'Reilly");
+}

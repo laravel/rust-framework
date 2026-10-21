@@ -12,6 +12,7 @@ use super::json::{Match, descend, difference, pretty, sorted};
 use crate::error::Error;
 use crate::exceptions::Handled;
 use crate::foundation::Application;
+use crate::html::escape;
 use crate::http::IntoStatusCode;
 use crate::routing::{HandlerId, RouteHandler};
 use crate::url::RouteParams;
@@ -416,7 +417,10 @@ impl TestResponse {
         self
     }
 
-    /// Assert that the body contains the text.
+    /// Assert that the body contains the text, either escaped for HTML, as a
+    /// view prints a value, or as written, as in a template's own text. So
+    /// `assert_see("O'Reilly")` matches both `O&#039;Reilly` and `O'Reilly`. Use
+    /// [`assert_see_html`](Self::assert_see_html) to match markup exactly.
     ///
     /// # Panics
     ///
@@ -424,36 +428,68 @@ impl TestResponse {
     #[track_caller]
     pub fn assert_see(&self, text: &str) -> &Self {
         assert!(
-            self.text().contains(text),
+            find(&self.text(), text).is_some(),
             "expected the response to contain `{text}`.\n\n{}",
             self.summary()
         );
         self
     }
 
+    /// Assert that the body contains the markup, exactly as written.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails.
+    #[track_caller]
+    pub fn assert_see_html(&self, markup: &str) -> &Self {
+        assert!(
+            self.text().contains(markup),
+            "expected the response to contain `{markup}`.\n\n{}",
+            self.summary()
+        );
+        self
+    }
+
     /// Assert that the body contains the texts in the given order, as
-    /// with a list sorted by date.
+    /// with a list sorted by date, each escaped or as written, as with
+    /// [`assert_see`](Self::assert_see).
     ///
     /// # Panics
     ///
     /// Panics when the assertion fails.
     #[track_caller]
     pub fn assert_see_in_order(&self, texts: &[&str]) -> &Self {
+        self.assert_in_order(texts, find)
+    }
+
+    /// Assert that the body contains the markup in the given order, exactly as written.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails.
+    #[track_caller]
+    pub fn assert_see_html_in_order(&self, markup: &[&str]) -> &Self {
+        self.assert_in_order(markup, |body, markup| Some((body.find(markup)?, markup.len())))
+    }
+
+    #[track_caller]
+    fn assert_in_order(&self, texts: &[&str], find: impl Fn(&str, &str) -> Option<(usize, usize)>) -> &Self {
         let body = self.text();
         let mut rest = body.as_str();
         for text in texts {
-            let Some(position) = rest.find(text) else {
+            let Some((position, length)) = find(rest, text) else {
                 panic!(
                     "expected the response to contain {texts:?} in order, but not `{text}` after those before it.\n\n{}",
                     self.summary()
                 );
             };
-            rest = &rest[position + text.len()..];
+            rest = &rest[position + length..];
         }
         self
     }
 
-    /// Assert that the body doesn't contain the text.
+    /// Assert that the body doesn't contain the text, either escaped for HTML or
+    /// as written, as with [`assert_see`](Self::assert_see).
     ///
     /// # Panics
     ///
@@ -461,8 +497,23 @@ impl TestResponse {
     #[track_caller]
     pub fn assert_dont_see(&self, text: &str) -> &Self {
         assert!(
-            !self.text().contains(text),
+            find(&self.text(), text).is_none(),
             "expected the response not to contain `{text}`.\n\n{}",
+            self.summary()
+        );
+        self
+    }
+
+    /// Assert that the body doesn't contain the markup, exactly as written.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails.
+    #[track_caller]
+    pub fn assert_dont_see_html(&self, markup: &str) -> &Self {
+        assert!(
+            !self.text().contains(markup),
+            "expected the response not to contain `{markup}`.\n\n{}",
             self.summary()
         );
         self
@@ -1077,6 +1128,16 @@ impl Drop for TestResponse {
             );
         }
     }
+}
+
+/// Where text first appears in a body, escaped for HTML or as written, and how long it is there.
+fn find(body: &str, text: &str) -> Option<(usize, usize)> {
+    let escaped = escape(text);
+    let found = [
+        body.find(&escaped).map(|at| (at, escaped.len())),
+        body.find(text).map(|at| (at, text.len())),
+    ];
+    found.into_iter().flatten().min_by_key(|(at, _)| *at)
 }
 
 #[cfg(test)]

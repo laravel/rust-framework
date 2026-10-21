@@ -337,9 +337,10 @@ let html = response.text();
 | `assert_header_missing(name)` | That a header is missing. |
 | `assert_cookie(name, value)` | The value the application gave a cookie, decrypted. |
 | `assert_cookie_expired(name)` | That the response removes a cookie. |
-| `assert_see(text)` | That the body contains the text. |
-| `assert_dont_see(text)` | That the body doesn't contain the text. |
-| `assert_see_in_order(&[..])` | That the body contains the texts in order. |
+| `assert_see(text)` | That the body contains the text, escaped as a view prints a value or as written in a template, so `"O'Reilly"` matches `O&#039;Reilly` and `O'Reilly`. |
+| `assert_dont_see(text)` | That the body contains the text in neither form. |
+| `assert_see_in_order(&[..])` | That the body contains the texts in order, each in either form. |
+| `assert_see_html(markup)`, `assert_dont_see_html(markup)`, `assert_see_html_in_order(&[..])` | The same, for markup matched exactly as written, such as `<h1>Posts</h1>` or `&lt;script&gt;`. |
 | `assert_json(json)` | That the JSON body contains the given JSON, with lists matched item by item from the first. |
 | `assert_exact_json(json)` | That the JSON body is exactly the given JSON, with lists in order. |
 | `assert_similar_json(json)` | That the JSON body is the given JSON, with lists in any order. |

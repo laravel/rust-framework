@@ -556,8 +556,8 @@ async fn views_are_html_responses() {
         .await
         .assert_ok()
         .assert_header("content-type", "text/html; charset=utf-8")
-        .assert_see("<li>Abigail</li>");
-    app.get("/raw").await.assert_ok().assert_see("<h1>Raw</h1>");
+        .assert_see_html("<li>Abigail</li>");
+    app.get("/raw").await.assert_ok().assert_see_html("<h1>Raw</h1>");
 }
 
 #[tokio::test]
@@ -868,8 +868,8 @@ async fn the_debug_page_shows_the_templates_source() {
     app.get("/")
         .await
         .assert_server_error()
-        .assert_see("Template</h2>")
-        .assert_see(r#"aria-current="true"><span class="line-number">2</span>{{ nmae }}"#);
+        .assert_see_html("Template</h2>")
+        .assert_see_html(r#"aria-current="true"><span class="line-number">2</span>{{ nmae }}"#);
 }
 
 #[tokio::test]
@@ -1571,15 +1571,15 @@ async fn error_pages_are_the_apps_views_when_it_has_them() {
     app.get("/missing")
         .await
         .assert_not_found()
-        .assert_see("<h1>Lost? 404</h1>");
+        .assert_see_html("<h1>Lost? 404</h1>");
     app.get("/forbidden")
         .await
         .assert_status(403)
-        .assert_see("<h1>403: Only admins may see this.</h1>");
+        .assert_see_html("<h1>403: Only admins may see this.</h1>");
     app.get("/broken")
         .await
         .assert_server_error()
-        .assert_see("<h1>Sorry: Server Error</h1>");
+        .assert_see_html("<h1>Sorry: Server Error</h1>");
 
     app.get("/missing")
         .header("accept", "application/json")
@@ -1758,7 +1758,7 @@ async fn view_routes_render_a_view_with_only_the_shared_data() {
         .await
         .assert_ok()
         .assert_view_is("about")
-        .assert_see("<h1>About Laravel</h1>");
+        .assert_see_html("<h1>About Laravel</h1>");
     app.request(laravel::http::Method::HEAD, "/about").await.assert_ok();
     app.post("/about").await.assert_method_not_allowed();
     app.get("/missing").await.assert_server_error();

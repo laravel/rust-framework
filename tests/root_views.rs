@@ -123,8 +123,8 @@ async fn a_root_view_that_fails_is_an_error_like_any_view() {
 
     response
         .assert_server_error()
-        .assert_see("Template</h2>")
-        .assert_see(r#"aria-current="true"><span class="line-number">2</span>{{ missing.title }}"#);
+        .assert_see_html("Template</h2>")
+        .assert_see_html(r#"aria-current="true"><span class="line-number">2</span>{{ missing.title }}"#);
     assert!(
         response
             .error()
@@ -153,6 +153,6 @@ async fn whole_pages_keep_the_pages_headers() {
         .get("/headed")
         .await
         .assert_ok()
-        .assert_see(r#"data-component="Home""#)
+        .assert_see_html(r#"data-component="Home""#)
         .assert_header("x-page", "home");
 }

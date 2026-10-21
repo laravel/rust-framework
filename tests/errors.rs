@@ -378,8 +378,8 @@ async fn messages_on_the_built_in_error_page_are_escaped() {
         .get("/names/%3Cscript%3Ealert(1)%3C%2Fscript%3E")
         .await
         .assert_status(StatusCode::CONFLICT)
-        .assert_see("The name &lt;script&gt;alert(1)&lt;/script&gt; is taken.")
-        .assert_dont_see("<script>alert(1)");
+        .assert_see_html("The name &lt;script&gt;alert(1)&lt;/script&gt; is taken.")
+        .assert_dont_see_html("<script>alert(1)");
 }
 
 #[tokio::test]
@@ -474,16 +474,16 @@ async fn debug_pages_highlight_the_callers_source_from_the_app_base_path() {
         .header("x-note", "<b>header</b>")
         .await
         .assert_server_error()
-        .assert_see("Caller location</h2>")
+        .assert_see_html("Caller location</h2>")
         .assert_see(&format!("{}:{line}", file!()))
-        .assert_see(&format!(
+        .assert_see_html(&format!(
             r#"aria-current="true"><span class="line-number">{line}</span>return Err(&quot;&lt;script&gt;alert(&#039;source&#039;)&lt;/script&gt;&quot;);"#,
         ))
         .assert_see("// before the failure")
         .assert_see("// after the failure")
-        .assert_see("Cannot render &lt;script&gt; markup")
-        .assert_dont_see("<script>alert('source')</script>")
-        .assert_see("&lt;b&gt;header&lt;/b&gt;")
+        .assert_see_html("Cannot render &lt;script&gt; markup")
+        .assert_dont_see_html("<script>alert('source')</script>")
+        .assert_see_html("&lt;b&gt;header&lt;/b&gt;")
         .assert_dont_see("hidden-token")
         .assert_dont_see("hidden-cookie");
 
@@ -522,9 +522,9 @@ async fn debug_pages_show_where_a_handler_panicked() {
     app.get("/report")
         .await
         .assert_server_error()
-        .assert_see("Panic location</h2>")
+        .assert_see_html("Panic location</h2>")
         .assert_see(&format!("tests/errors.rs:{PANIC_LINE}"))
-        .assert_see(&format!(
+        .assert_see_html(&format!(
             r#"aria-current="true"><span class="line-number">{PANIC_LINE}</span>"#
         ))
         .assert_see("the report exists");
@@ -562,9 +562,9 @@ async fn debug_pages_select_the_application_frame_for_async_database_errors() {
     app.get("/broken-query")
         .await
         .assert_server_error()
-        .assert_see("Application frame</h2>")
+        .assert_see_html("Application frame</h2>")
         .assert_see(&format!("tests/errors.rs:{query_line}"))
-        .assert_see(&format!(
+        .assert_see_html(&format!(
             r#"aria-current="true"><span class="line-number">{query_line}</span>"#
         ))
         .assert_see("syntax error");
@@ -602,7 +602,7 @@ async fn context_is_reported_with_its_causes() {
         .await
         .assert_server_error()
         .assert_reported::<std::io::Error>()
-        .assert_see("The upload can&#039;t be saved")
+        .assert_see_html("The upload can&#039;t be saved")
         .assert_see("Caused by")
         .assert_see("the disk is full");
 

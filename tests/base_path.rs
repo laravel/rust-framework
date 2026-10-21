@@ -78,7 +78,7 @@ async fn routes_match_with_a_trailing_slash_but_public_directories_keep_theirs()
     let app = app(&root);
 
     app.get("/report/").await.assert_ok().assert_see("Revenue is up.");
-    app.get("/docs/").await.assert_ok().assert_see("<h1>Docs</h1>");
+    app.get("/docs/").await.assert_ok().assert_see_html("<h1>Docs</h1>");
 }
 
 #[tokio::test]
@@ -101,7 +101,7 @@ async fn the_root_view_is_in_its_resources_directory() {
         .get("/page")
         .await
         .assert_ok()
-        .assert_see(r#"data-root="base""#);
+        .assert_see_html(r#"data-root="base""#);
 }
 
 #[tokio::test]
