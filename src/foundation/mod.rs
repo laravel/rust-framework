@@ -21,7 +21,6 @@ use std::sync::{Arc, Weak};
 use futures_util::FutureExt;
 
 pub(crate) use self::boot::Boot;
-pub use self::boot::BootResult;
 pub use self::inspiring::Inspiring;
 use self::kernel::Kernel;
 pub(crate) use self::kernel::RecordRoot;
@@ -32,7 +31,7 @@ use crate::cache::CacheManager;
 use crate::clock::Clock;
 use crate::config::{Config, Env, InvalidEnv};
 use crate::console::Commands;
-use crate::container::{self, Container, Inject, Registrar, Services};
+use crate::container::{self, CallbackResult, Container, Inject, Registrar, Services};
 use crate::context::{Context, Shared};
 use crate::crypt::{AppEncrypter, Cipher, Encrypter, KeyError};
 use crate::embed::Embedded;
@@ -529,10 +528,10 @@ impl ApplicationBuilder {
     where
         F: FnOnce(Container) -> Fut + Send + 'static,
         Fut: Future<Output = R> + Send + 'static,
-        R: BootResult + 'static,
+        R: CallbackResult + 'static,
     {
         self.booted
-            .push(Box::new(|app| Box::pin(booted(app).map(BootResult::into_result))));
+            .push(Box::new(|app| Box::pin(booted(app).map(CallbackResult::into_result))));
         self
     }
 

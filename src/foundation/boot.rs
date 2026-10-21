@@ -16,33 +16,6 @@ use crate::context::{self, Context};
 use crate::error::Result;
 use crate::exceptions::panic;
 
-/// What a [`booted`](super::ApplicationBuilder::booted) callback may
-/// return: nothing, or an [`laravel::Result`](crate::Result) when it can
-/// fail, as `fn main` and tests may.
-pub trait BootResult: sealed::Sealed {
-    #[doc(hidden)]
-    fn into_result(self) -> Result<()>;
-}
-
-impl BootResult for () {
-    fn into_result(self) -> Result<()> {
-        Ok(())
-    }
-}
-
-impl BootResult for Result<()> {
-    fn into_result(self) -> Result<()> {
-        self
-    }
-}
-
-mod sealed {
-    pub trait Sealed {}
-
-    impl Sealed for () {}
-    impl Sealed for crate::Result<()> {}
-}
-
 /// A [`booted`](super::ApplicationBuilder::booted) callback.
 pub type Booted = Box<dyn FnOnce(Container) -> BoxFuture<'static, Result<()>> + Send>;
 

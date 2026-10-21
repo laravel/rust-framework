@@ -1,6 +1,5 @@
 //! A store a driver's factory creates on its first operation.
 
-use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -22,15 +21,9 @@ pub(super) struct LazyStore {
     services: Resolver,
     /// The store as the container's wait graph and errors name it.
     work: Arc<str>,
-    state: Arc<Mutex<State>>,
-}
-
-enum State {
-    Idle,
-    /// Every operation awaits the same creation, kept here rather than owned by the first,
-    /// so an operation that stops waiting doesn't cancel it for the others.
-    Creating(Creation),
-    Created(Arc<dyn ErasedStore>),
+    /// The latest creation, which every operation awaits: kept here rather than owned by the
+    /// first operation, so one that stops waiting doesn't cancel it for the others.
+    creation: Mutex<Option<Creation>>,
 }
 
 type Creation = Shared<BoxFuture<'static, Result<Arc<dyn ErasedStore>>>>;
@@ -42,62 +35,47 @@ impl LazyStore {
             definition,
             factory,
             services,
-            state: Arc::new(Mutex::new(State::Idle)),
+            creation: Mutex::new(None),
         }
     }
 
     /// The driver's store, created first if it isn't yet.
     async fn store(&self) -> Result<Arc<dyn ErasedStore>> {
-        if let State::Created(store) = &*self.state() {
+        if let Some(Ok(store)) = self.creation().as_ref().and_then(Shared::peek) {
             return Ok(Arc::clone(store));
         }
 
         // A factory using the store waits for its creation, so a creation needing that factory's service fails...
         let _waiting = container::wait_for_work(&Context::expect("laravel::cache"), &self.work)?;
         let creation = {
-            let mut state = self.state();
-
-            match &*state {
-                State::Created(store) => return Ok(Arc::clone(store)),
-                State::Creating(creation) => creation.clone(),
-                State::Idle => {
-                    let creation = self.create().boxed().shared();
-                    *state = State::Creating(creation.clone());
-
-                    creation
-                }
+            let mut creation = self.creation();
+            match &*creation {
+                Some(attempt) if !matches!(attempt.peek(), Some(Err(_))) => attempt.clone(),
+                _ => creation.insert(self.create()).clone(),
             }
         };
 
         creation.await
     }
 
-    fn create(&self) -> impl Future<Output = Result<Arc<dyn ErasedStore>>> + Send + 'static {
+    fn create(&self) -> Creation {
         let (factory, definition) = (Arc::clone(&self.factory), self.definition.clone());
         let name = definition.name().to_owned();
         let create = self
             .services
             .build_work(&self.work, move |services| factory(services, definition));
-        let state = Arc::downgrade(&self.state);
 
         async move {
-            let created = create
+            create
                 .await
-                .map_err(|error| error.for_boot(format!("Failed to create cache store [{name}].")));
-
-            if let Some(state) = state.upgrade() {
-                *state.lock().unwrap_or_else(PoisonError::into_inner) = match &created {
-                    Ok(store) => State::Created(Arc::clone(store)),
-                    Err(_) => State::Idle,
-                };
-            }
-
-            created
+                .map_err(|error| error.for_boot(format!("Failed to create cache store [{name}].")))
         }
+        .boxed()
+        .shared()
     }
 
-    fn state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    fn creation(&self) -> MutexGuard<'_, Option<Creation>> {
+        self.creation.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

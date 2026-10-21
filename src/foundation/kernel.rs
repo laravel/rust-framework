@@ -1,6 +1,5 @@
 //! The HTTP kernel: what wraps every request.
 
-use std::any::Any;
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
@@ -9,7 +8,6 @@ use axum::middleware::Next;
 use axum::response::Html;
 use axum::response::{IntoResponse, Response};
 use http::{HeaderValue, Method, StatusCode, header};
-use tower_http::catch_panic::CatchPanicLayer;
 use tracing::Instrument;
 
 use crate::context::{Context, InContext, RequestState, Shared};
@@ -40,7 +38,6 @@ pub(super) fn wrap(router: axum::Router, kernel: Kernel, boundary: ResponseBound
         .layer(axum::middleware::from_fn(
             move |request: axum::extract::Request, next: Next| with_services(request, next, Arc::clone(&app)),
         ))
-        .layer(CatchPanicLayer::custom(panic_response))
         // Enforce LimitBody and LimitUploads for framework input and Axum extractors, not Axum's default limit...
         .layer(DefaultBodyLimit::disable())
         .layer(boundary)
@@ -227,13 +224,3 @@ const HEALTHY: &str = r#"<!DOCTYPE html><html lang="en"><head><meta charset="utf
 /// The same page, fading from Tailwind's `red-400`.
 const UNHEALTHY: &str = r#"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Application down</title>
 <style>html{min-height:100%;background:linear-gradient(oklch(70.4% 0.191 22.216),#fff)}</style></head><body></body></html>"#;
-
-/// A panic outside every route's error boundary, such as in a global
-/// middleware.
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "`CatchPanicLayer` hands over the panic by value"
-)]
-fn panic_response(panic: Box<dyn Any + Send + 'static>) -> Response {
-    crate::exceptions::panic::into_error(&*panic).into_response()
-}

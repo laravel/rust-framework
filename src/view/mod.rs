@@ -429,8 +429,10 @@ macro_rules! __view_data {
         $data.insert($crate::view::__private::name(::std::stringify!($name)), &$name);
         $crate::__view_data!(@insert $data; $($($rest)*)?);
     };
+    () => {
+        $crate::view::ViewData::new()
+    };
     ($($tokens:tt)*) => {{
-        #[allow(unused_mut)]
         let mut data = $crate::view::ViewData::new();
         $crate::__view_data!(@insert data; $($tokens)*);
         data

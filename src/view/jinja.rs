@@ -31,7 +31,7 @@ const HELPERS: &[&str] = &[
     "old",
 ];
 
-pub type Configure = Arc<dyn Fn(&mut Environment<'static>) + Send + Sync>;
+pub(crate) type Configure = Arc<dyn Fn(&mut Environment<'static>) + Send + Sync>;
 
 /// The application's and its packages' configuration of the engine, from
 /// [`ViewConfig::minijinja`](super::ViewConfig::minijinja).
@@ -57,10 +57,7 @@ impl fmt::Debug for Configures {
 ///
 /// Add filters and functions of your own with
 /// [`ViewConfig::minijinja`](super::ViewConfig::minijinja).
-/// [`configure`](Self::configure) configures an engine of its own, such as
-/// one registered for another extension.
 pub struct MiniJinja {
-    configure: Vec<Configure>,
     /// Environments by application and extension, kept outside of debug
     /// mode: an engine may serve several applications.
     ///
@@ -88,17 +85,8 @@ impl MiniJinja {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            configure: Vec::new(),
             environments: RwLock::default(),
         }
-    }
-
-    /// Adjust each environment the engine builds, such as to add filters,
-    /// functions and globals.
-    #[must_use]
-    pub fn configure(mut self, configure: impl Fn(&mut Environment<'static>) + Send + Sync + 'static) -> Self {
-        self.configure.push(Arc::new(configure));
-        self
     }
 
     fn prepared(&self, template: &Template<'_>) -> Arc<Prepared> {
@@ -219,8 +207,7 @@ impl MiniJinja {
                 )
         });
 
-        // ViewConfig callbacks run after the engine's callbacks and have the last word...
-        for configure in self.configure.iter().chain(template.minijinja.0.iter()) {
+        for configure in template.minijinja.0.iter() {
             configure(&mut environment);
         }
 
@@ -254,9 +241,10 @@ impl Engine for MiniJinja {
         let failed = |error: minijinja::Error| template_error(error, template);
         let compiled = prepared.environment.get_template(template.name()).map_err(failed)?;
         let markup = match template.block() {
-            // eval_to_state runs extends and top-level assignments without rendering blocks...
-            // This deprecated API remains necessary to render a fragment with the initialized template state...
-            #[allow(deprecated)]
+            #[expect(
+                deprecated,
+                reason = "`eval_to_state` is the only way to render one block with the template's extends and assignments"
+            )]
             Some(block) => compiled
                 .eval_to_state(&context)
                 .and_then(|mut state| state.render_block(block))
@@ -269,9 +257,7 @@ impl Engine for MiniJinja {
 
 impl fmt::Debug for MiniJinja {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("MiniJinja")
-            .field("configure", &self.configure.len())
-            .finish_non_exhaustive()
+        f.debug_struct("MiniJinja").finish_non_exhaustive()
     }
 }
 

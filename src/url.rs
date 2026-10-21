@@ -19,7 +19,7 @@
 //! See [URL Generation](https://github.com/laravel/omega-framework/blob/main/docs/urls.md).
 
 pub use crate::routing::signed::{Expiration, signed_route, temporary_signed_route};
-pub use crate::routing::url::{Params, RouteParam, RouteParams, route, to, vendor_asset};
+pub use crate::routing::url::{RouteParam, RouteParams, route, to, vendor_asset};
 
 /// Why a request's signature isn't valid. Both are `403 Forbidden`s.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]

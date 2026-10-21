@@ -38,7 +38,7 @@ use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 
 use crate::Result;
-use crate::container::{self, Inject, Services};
+use crate::container::{self, CallbackResult, Inject, Services};
 use crate::context::Context;
 
 /// Mark an async function as an event listener.
@@ -141,7 +141,10 @@ type Call = Box<dyn Fn(Payload) -> BoxFuture<'static, Result<()>> + Send + Sync>
 
 struct Registered {
     call: Call,
-    #[cfg_attr(not(feature = "database"), allow(dead_code))]
+    #[cfg_attr(
+        not(feature = "database"),
+        expect(dead_code, reason = "only transactions defer listeners until after commit")
+    )]
     after_commit: bool,
 }
 
@@ -458,25 +461,6 @@ pub trait Listener<E, Args>: Send + Sync + 'static {
     fn call(&self, event: Event<E>) -> impl Future<Output = Result<()>> + Send;
 }
 
-/// The return types supported by listeners: `()` and `laravel::Result<()>`.
-pub trait ListenerResult: sealed::Result {
-    /// Normalize the listener's result.
-    #[doc(hidden)]
-    fn into_result(self) -> Result<()>;
-}
-
-impl ListenerResult for () {
-    fn into_result(self) -> Result<()> {
-        Ok(())
-    }
-}
-
-impl ListenerResult for Result<()> {
-    fn into_result(self) -> Result<()> {
-        self
-    }
-}
-
 #[doc(hidden)]
 pub trait __Dependency: sealed::Dependency + Sized + Send + 'static {
     fn resolve(listener: &'static str) -> impl Future<Output = Result<Self>> + Send;
@@ -495,9 +479,6 @@ impl<T: ?Sized + Send + Sync + 'static> __Dependency for Inject<T> {
 }
 
 mod sealed {
-    pub trait Result {}
-    impl Result for () {}
-    impl Result for crate::Result<()> {}
     pub trait Dependency {}
     impl<T: ?Sized + Send + Sync + 'static> Dependency for crate::container::Inject<T> {}
 }
@@ -508,7 +489,7 @@ macro_rules! listener {
         where E: Send + Sync + 'static,
               H: Fn(Event<E>, $($arg),*) -> F + Send + Sync + 'static,
               F: Future<Output = R> + Send,
-              R: ListenerResult,
+              R: CallbackResult,
               $($arg: __Dependency,)*
         {
             async fn call(&self, event: Event<E>) -> Result<()> {

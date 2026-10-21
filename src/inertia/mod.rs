@@ -52,7 +52,7 @@ use axum::body::Body;
 use axum::response::IntoResponse;
 use http::request::Parts;
 
-pub use ::inertia::axum::InertiaLayer;
+use ::inertia::axum::InertiaLayer;
 use ::inertia::ssr::HttpGateway;
 pub use ::inertia::testing::AssertablePage;
 pub use ::inertia::{
@@ -60,7 +60,6 @@ pub use ::inertia::{
     ScrollMetadata, ValidationErrors, always, deep_merge, defer, lazy, merge, once, optional, props, scroll,
     scroll_with, try_lazy,
 };
-pub use ::vite::Vite;
 
 use crate::context::Context;
 use crate::error::{Error, Result};

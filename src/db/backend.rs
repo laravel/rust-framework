@@ -67,7 +67,6 @@ fn connect_options<DB: Backend>(source: &Source) -> Result<<DB::Connection as sq
     }
 }
 
-#[allow(unused_macros)]
 macro_rules! connection_methods {
     () => {
         fn clone_arguments(arguments: &Self::Arguments) -> Self::Arguments {

@@ -473,7 +473,7 @@ impl Repository {
                 return Ok(value);
             }
 
-            self.refresh_flexible(key, created, stale, callback).await?;
+            self.refresh_flexible(key, created, stale, callback);
             return Ok(value);
         }
 
@@ -722,7 +722,7 @@ impl Repository {
     }
 
     /// Recompute a stale flexible value in the background.
-    async fn refresh_flexible<T, F, Fut>(&self, key: &str, created: i64, stale: Duration, callback: F) -> Result<()>
+    fn refresh_flexible<T, F, Fut>(&self, key: &str, created: i64, stale: Duration, callback: F)
     where
         T: Serialize + DeserializeOwned + Send + 'static,
         F: FnOnce() -> Fut + Send + 'static,
@@ -755,8 +755,6 @@ impl Repository {
         };
 
         let _ = crate::task::background(refresh);
-
-        Ok(())
     }
 }
 

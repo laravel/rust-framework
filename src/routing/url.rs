@@ -179,10 +179,10 @@ impl Params {
     }
 }
 
-/// Conversion into route [`Params`]: implemented for `()`, a single
-/// [`RouteParam`], tuples of them, and arrays or vectors of `(name, value)` pairs.
+/// Values for a route's parameters: `()`, a single [`RouteParam`], tuples of
+/// them, and arrays or vectors of `(name, value)` pairs.
 pub trait RouteParams {
-    /// Convert into parameters.
+    #[doc(hidden)]
     fn into_params(self) -> Params;
 }
 

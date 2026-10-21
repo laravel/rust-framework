@@ -190,27 +190,7 @@ impl Store for DatabaseStore {
     }
 
     async fn put(&self, key: &str, value: String, ttl: Duration) -> Result<()> {
-        self.prune_when_due();
-        let connection = self.connection()?;
-        let upsert = match connection.driver() {
-            Driver::MySql => {
-                "INSERT INTO {table} ({key}, {value}, {expiration}) VALUES (?, ?, ?) \
-                 ON DUPLICATE KEY UPDATE {value} = VALUES({value}), {expiration} = VALUES({expiration})"
-            }
-            _ => {
-                "INSERT INTO {table} ({key}, {value}, {expiration}) VALUES (?, ?, ?) \
-                 ON CONFLICT ({key}) DO UPDATE SET {value} = excluded.{value}, {expiration} = excluded.{expiration}"
-            }
-        };
-
-        self.query(&connection, upsert)
-            .bind(key)
-            .bind(value)
-            .bind(expiration(ttl))
-            .insert()
-            .await?;
-
-        Ok(())
+        self.put_many(vec![(key.to_owned(), value)], ttl).await
     }
 
     async fn add(&self, key: &str, value: String, ttl: Duration) -> Result<bool> {
