@@ -594,21 +594,21 @@ The [cache](cache.md) keeps Laravel Classic's named stores, `CACHE_STORE`, `CACH
 <a name="differs-storage"></a>
 ### File storage
 
-[File storage](filesystem.md) supports local and S3-compatible disks. Read-through disks follow Laravel Classic's primary/fallback selection, promotion, and deletion order.
+[File storage](filesystem.md) supports local and S3-compatible disks. Read-through disks follow Laravel Classic's rules for choosing a disk, copying fallback reads to the primary, and deleting files from both disks.
 
 | Laravel Classic | Laravel Omega |
 | --- | --- |
-| Flysystem adapters, including FTP and SFTP | Local and S3-compatible disks only; S3 requires the `s3` Cargo feature |
+| Flysystem adapters, including FTP and SFTP | Local and S3-compatible disks only. S3 requires the `s3` Cargo feature |
 | `Storage` facade | `laravel::storage`, named `Disk` handles, and an injectable `StorageManager` |
-| Writes may return `false`, depending on `throw` | Operations return `Result`; backend failures remain errors |
-| Object visibility and ACL methods | No visibility API; bucket policy controls S3 access, and local mounts are public or signed |
-| `storage:link` publishes local files | Configurable HTTP mounts serve files without symlinks; private downloads and uploads use operation-bound signed URLs |
-| `get` reads the whole object | Buffered reads default to 8 MiB; use an explicit limit or a fallible stream for larger objects |
-| `files` returns a collected list | Listings return fallible streams and paginate remote results |
+| Writes may return `false`, depending on `throw` | Operations return `Result`. Storage failures return errors |
+| Object visibility and ACL methods | No visibility API. Bucket policy controls S3 access. Local disks serve files publicly or through signed URLs |
+| `storage:link` publishes local files | Configurable URL paths serve files without symlinks. Signed URLs permit either a download or an upload, never both |
+| `get` reads the whole object | `get` reads at most 8 MiB by default. `get_with_limit` accepts a different limit, and `read_stream` avoids loading the whole file into memory |
+| `files` returns a collected list | Listings return streams that can fail while being read. S3 results arrive one page at a time |
 | Paths are normalized by Flysystem | Disk keys reject absolute paths, parent traversal, backslashes, and the reserved `.omega-storage-` prefix |
-| `Storage::fake` replaces a resolved disk | Install fakes before resolving disk handles; each application owns its isolated temporary disks |
+| `Storage::fake` replaces a resolved disk | Fakes must be installed before disk handles are resolved. Each application has separate temporary disks |
 
-Cross-bucket moves copy first and delete second, so they are not atomic. If source deletion fails, both copies can remain.
+Moving a file between buckets copies it first, then deletes the original. If deletion fails, both copies can remain.
 
 <a name="differs-redis"></a>
 ### Redis
