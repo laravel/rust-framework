@@ -435,3 +435,24 @@ async fn handlers_can_await_helpers_that_borrow_the_request() {
 
     app.get("/api/greet?name=Taylor").await.assert_see("Hello, Taylor");
 }
+
+#[test]
+fn debug_output_redacts_credentials_and_passwords() {
+    let request = laravel::Request::from_http(
+        http::Request::get("/login?name=Taylor&password=hunter2&current_password=swordfish")
+            .header("cookie", "laravel_session=session-id")
+            .header("authorization", "Bearer api-token")
+            .header("accept", "text/html")
+            .body(laravel::axum::body::Body::empty())
+            .unwrap(),
+    );
+
+    let debug = format!("{request:?}");
+
+    for secret in ["session-id", "api-token", "hunter2", "swordfish"] {
+        assert!(!debug.contains(secret), "{secret} was shown: {debug}");
+    }
+    for shown in ["/login", "Taylor", "text/html", "\"cookie\": \"[redacted]\""] {
+        assert!(debug.contains(shown), "{shown} wasn't shown: {debug}");
+    }
+}

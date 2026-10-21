@@ -26,6 +26,7 @@ use crate::routing::{CurrentRoute, Group, RouteHandler, signed};
 use crate::session::Session;
 use crate::str::resembles;
 use crate::url::InvalidSignature;
+use crate::validation::PASSWORD_FIELDS;
 
 /// The configuration of requests handled outside of an application, such
 /// as in unit tests: the defaults, without reading the environment.
@@ -59,7 +60,6 @@ pub fn config_of(extensions: &http::Extensions) -> &Arc<Config> {
 ///
 /// To change input whenever it's read, without reading the body to do it,
 /// use [`Request::transform_input`], as `TrimStrings` does.
-#[derive(Debug)]
 pub struct Request {
     parts: Parts,
     // The body is only reached by value or through `&mut self`, so wrapping it makes `&Request` sendable...
@@ -67,6 +67,51 @@ pub struct Request {
     loaded: Option<Loaded>,
     input: Map<String, Value>,
     files: Files,
+}
+
+/// Shows the request without its credentials: the `Cookie`, `Authorization` and
+/// `Proxy-Authorization` headers and password fields are redacted, and the query
+/// string appears only as input.
+impl fmt::Debug for Request {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Request")
+            .field("method", &self.parts.method)
+            .field("path", &self.parts.uri.path())
+            .field("headers", &RedactedHeaders(&self.parts.headers))
+            .field("input", &RedactedInput(&self.input))
+            .finish_non_exhaustive()
+    }
+}
+
+const REDACTED: &str = "[redacted]";
+
+struct RedactedHeaders<'a>(&'a HeaderMap);
+
+impl fmt::Debug for RedactedHeaders<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let credentials = [header::COOKIE, header::AUTHORIZATION, header::PROXY_AUTHORIZATION];
+        let headers = self.0.iter().map(|(name, value)| {
+            let value: &dyn fmt::Debug = if credentials.contains(name) { &REDACTED } else { value };
+            (name, value)
+        });
+        f.debug_map().entries(headers).finish()
+    }
+}
+
+struct RedactedInput<'a>(&'a Map<String, Value>);
+
+impl fmt::Debug for RedactedInput<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let input = self.0.iter().map(|(name, value)| {
+            let value: &dyn fmt::Debug = if PASSWORD_FIELDS.contains(&name.as_str()) {
+                &REDACTED
+            } else {
+                value
+            };
+            (name, value)
+        });
+        f.debug_map().entries(input).finish()
+    }
 }
 
 /// The body, once it's read into input.

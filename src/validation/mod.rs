@@ -733,9 +733,12 @@ where
     }
 }
 
+/// The input fields that hold passwords, which are never flashed or shown.
+pub(crate) const PASSWORD_FIELDS: [&str; 3] = ["password", "password_confirmation", "current_password"];
+
 pub(crate) fn old_input(input: &Map<String, Value>) -> Map<String, Value> {
     let mut input = input.clone();
-    for name in ["password", "password_confirmation", "current_password"] {
+    for name in PASSWORD_FIELDS {
         input.remove(name);
     }
     input
