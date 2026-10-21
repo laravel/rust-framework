@@ -703,8 +703,9 @@ impl TestResponse {
         self
     }
 
-    /// Assert validation errors in JSON or the session. An empty list
-    /// asserts that at least one field failed. Names are literal dotted paths.
+    /// Assert validation errors in JSON or the session's `default` error bag.
+    /// An empty list asserts that at least one field failed. Names are literal
+    /// dotted paths.
     ///
     /// # Panics
     ///
@@ -784,24 +785,46 @@ impl TestResponse {
         self
     }
 
-    /// Assert the session contains errors for the given fields.
+    /// Assert the session contains errors for the given fields, in the
+    /// `default` error bag.
     ///
     /// # Panics
     ///
     /// Panics when there is no session or a checked field has no errors.
     #[track_caller]
     pub fn assert_session_has_errors(&self, fields: &[&str]) -> &Self {
+        self.assert_session_has_errors_in("default", fields)
+    }
+
+    /// Assert the session contains errors for the given fields, in the named
+    /// [error bag](crate::validation::InvalidInput::in_bag).
+    ///
+    /// ```no_run
+    /// # use laravel::testing::MakesHttpRequests;
+    /// # async fn test(app: laravel::Application) {
+    /// app.post("/login").await.assert_session_has_errors_in("login", &["email"]);
+    /// # }
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics when there is no session or a checked field has no errors.
+    #[track_caller]
+    pub fn assert_session_has_errors_in(&self, bag: &str, fields: &[&str]) -> &Self {
         self.expect_session();
-        let errors = self.session("errors").and_then(Value::as_object);
+        let errors = self
+            .session("errors")
+            .and_then(|bags| bags.get(bag))
+            .and_then(Value::as_object);
         assert!(
             errors.is_some_and(|errors| !errors.is_empty()),
-            "expected session validation errors.\n\n{}",
+            "expected session validation errors in the `{bag}` error bag.\n\n{}",
             self.summary()
         );
         for field in fields {
             assert!(
                 errors.is_some_and(|errors| errors.contains_key(*field)),
-                "expected session errors for `{field}`, but the errors are:\n{}\n\n{}",
+                "expected session errors for `{field}` in the `{bag}` error bag, but the errors are:\n{}\n\n{}",
                 errors.map(pretty).unwrap_or_default(),
                 self.summary()
             );
@@ -812,6 +835,7 @@ impl TestResponse {
     fn validation_errors(&self) -> Map<String, Value> {
         let mut errors = self
             .session("errors")
+            .and_then(|bags| bags.get("default"))
             .and_then(Value::as_object)
             .cloned()
             .unwrap_or_default();

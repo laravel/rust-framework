@@ -70,7 +70,7 @@ fn app() -> Application {
                 route.post("/manual", manual);
                 route.get("/form", |request: Request| async move {
                     Json(json!({
-                        "errors": request.session().unwrap().get::<Value>("errors"),
+                        "errors": request.session().unwrap().get::<Value>("errors.default"),
                         "old": request.old("name"),
                     }))
                 });
@@ -483,4 +483,135 @@ async fn inertia_redirects_and_version_reload_preserve_errors() {
             .assert_inertia()
             .equals("errors", json!({}));
     }
+}
+
+#[cfg(any(feature = "minijinja", feature = "inertia"))]
+#[derive(Debug, Deserialize, Validate)]
+#[validate(error_bag = "login")]
+struct Login {
+    #[validate(required)]
+    email: String,
+}
+
+#[cfg(feature = "minijinja")]
+#[tokio::test]
+async fn named_error_bags_keep_each_form_on_a_page_to_its_own_errors() {
+    let root = crate::support::TempDir::with_files(
+        "error-bags",
+        &[(
+            "resources/views/account.html",
+            r#"login:{{ error('email', 'login') }}|register:{{ error('email') }}|count:{{ errors | length }}"#,
+        )],
+    );
+    let base = root.to_path_buf();
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(move |config, _| {
+            config.app.base_path = base;
+            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
+            config.session.driver = Driver::Memory;
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route: &mut Router| {
+                route.get("/account", || async { laravel::view("account", ()) });
+                route.post("/login", |Valid(login): Valid<Login>| async move { login.email });
+                route.post("/register", store);
+                route.post("/both", || async {
+                    Redirect::back()
+                        .with_errors(InvalidInput::new().with("email", "Taken."))
+                        .with_errors(InvalidInput::new().with("email", "Unknown.").in_bag("login"))
+                        .with_errors(InvalidInput::new().with("email", "Locked.").in_bag("login"))
+                });
+                route.post("/fragment", |request: Request| async move {
+                    let errors = request.validate::<Login>().await.unwrap_err();
+                    let ValidationError::Invalid(errors) = errors else {
+                        unreachable!()
+                    };
+                    laravel::view("account", ()).with_errors(errors)
+                });
+            });
+        })
+        .create();
+
+    let login = app
+        .post("/login")
+        .header("referer", "/account")
+        .form([("email", "")])
+        .await;
+    login
+        .assert_redirect_to("/account")
+        .assert_session_has_errors_in("login", &["email"])
+        .assert_session_has("_old_input.email", Value::Null)
+        .assert_valid(&[]);
+    app.get("/account")
+        .with_cookies_from(&login)
+        .await
+        .assert_see("login:The email field is required.|register:|count:0");
+
+    let register = app
+        .post("/register")
+        .header("referer", "/account")
+        .form([("email", ""), ("_error_bag", "signup")])
+        .await;
+    register
+        .assert_session_has_errors_in("signup", &["email"])
+        .assert_valid(&[]);
+
+    let both = app.post("/both").header("referer", "/account").await;
+    assert_eq!(
+        both.session("errors"),
+        Some(&json!({ "default": { "email": ["Taken."] }, "login": { "email": ["Locked."] } }))
+    );
+    app.get("/account")
+        .with_cookies_from(&both)
+        .await
+        .assert_see("login:Locked.|register:Taken.|count:1");
+
+    app.post("/fragment")
+        .form([("email", "")])
+        .await
+        .assert_see("login:The email field is required.|register:|count:0");
+}
+
+#[cfg(feature = "inertia")]
+#[tokio::test]
+async fn inertia_pages_receive_named_error_bags_by_name() {
+    use laravel::inertia::{self, Inertia};
+    struct Handle;
+    impl inertia::Middleware for Handle {}
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| {
+            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
+            config.session.driver = Driver::Memory;
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route: &mut Router| {
+                route.get("/account", |inertia: Inertia| async move {
+                    inertia.render("Account", inertia::props! {})
+                });
+                route.post("/login", |Valid(login): Valid<Login>| async move { login.email });
+            });
+        })
+        .with_middleware(|middleware, _| {
+            middleware.web(|web| {
+                web.append(inertia::middleware(Handle));
+            });
+        })
+        .create();
+    let invalid = app
+        .post("/login")
+        .header("x-inertia", "true")
+        .header("referer", "/account")
+        .form([("email", "")])
+        .await;
+    app.get("/account")
+        .header("x-inertia", "true")
+        .with_cookies_from(&invalid)
+        .await
+        .assert_inertia()
+        .equals(
+            "errors",
+            json!({ "login": { "email": "The email field is required." } }),
+        );
 }

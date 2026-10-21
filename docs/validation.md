@@ -30,6 +30,7 @@
     - [Requiring a sequential list](#requiring-a-sequential-list)
 - [Collection keys](#collection-keys)
 - [Errors and old input](#errors-and-old-input)
+    - [Named error bags](#named-error-bags)
 - [Testing](#testing)
 
 <a name="introduction"></a>
@@ -957,6 +958,32 @@ In Rust, `request.old("name")` returns `Option<serde_json::Value>` and understan
 
 Laravel Omega never flashes the top-level `password`, `password_confirmation`, and `current_password` fields, and uploaded files aren't part of old input.
 
+<a name="named-error-bags"></a>
+### Named error bags
+
+When a page has several forms, such as a login form and a registration form that both have an `email` field, each form's errors would otherwise show up in the other. Put a form's errors in a named error bag to keep them apart. Name the bag on its input type:
+
+```rust
+#[derive(Deserialize, Validate)]
+#[validate(error_bag = "login")]
+struct Login {
+    #[validate(required, email)]
+    email: String,
+    #[validate(required)]
+    password: String,
+}
+```
+
+For errors you build yourself, name the bag with `in_bag`: `Redirect::back().with_errors(errors.in_bag("login"))`. A form can also pick its bag by submitting an `_error_bag` field, as in `<input type="hidden" name="_error_bag" value="login">`, which takes precedence when validation redirects back.
+
+Templates read a bag's messages by passing its name to `error(..)`, and `errors` holds only the default bag:
+
+```html
+{% if error("email", "login") %}<p>{{ error("email", "login") }}</p>{% endif %}
+```
+
+Every bag is also in `error_bags`, by name, as in `{% for message in error_bags.login.email %}`. Flashing errors for one bag keeps other bags' errors in the same redirect, and flashing the same bag twice keeps the later errors. JSON responses don't name the bag. Inertia pages receive a named bag's errors under its name, as in `errors.login.email`.
+
 <a name="testing"></a>
 ## Testing
 
@@ -972,7 +999,7 @@ app.post("/users")
     .assert_valid(&["nickname"]);
 ```
 
-`assert_invalid(&[])` checks that at least one field failed, and `assert_valid(&[])` checks that there were no errors at all. `assert_invalid_messages` checks what the errors say. Each field needs an error that contains the given text. These assertions read JSON and session errors, while `assert_session_has_errors(&["name"])` checks only the session. Field names are literal dotted paths.
+`assert_invalid(&[])` checks that at least one field failed, and `assert_valid(&[])` checks that there were no errors at all. Session errors are read from the default bag. To check a named bag, use `assert_session_has_errors_in("login", &["email"])`. `assert_invalid_messages` checks what the errors say. Each field needs an error that contains the given text. These assertions read JSON and session errors, while `assert_session_has_errors(&["name"])` checks only the session. Field names are literal dotted paths.
 
 > [!NOTE]
-> Database rules, wildcard paths, per-entry rules for maps, conditional exclusion, named error bags, translations, and application-wide message overrides aren't available yet. Inertia's `validator` and `garde` error conversions remain available if you validate Rust values with those crates.
+> Database rules, wildcard paths, per-entry rules for maps, conditional exclusion, translations, and application-wide message overrides aren't available yet. Inertia's `validator` and `garde` error conversions remain available if you validate Rust values with those crates.

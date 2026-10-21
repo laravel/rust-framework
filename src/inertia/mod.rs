@@ -536,15 +536,20 @@ impl ::inertia::Session for crate::session::Session {
             return stored;
         }
 
-        let Some(errors) = Self::pull::<serde_json::Map<String, serde_json::Value>>(self, "errors") else {
+        let Some(flashed) = Self::pull::<serde_json::Map<String, serde_json::Value>>(self, "errors") else {
             return stored;
         };
 
         let mut bags = stored.and_then(|value| value.as_object().cloned()).unwrap_or_default();
-        let default = bags.entry("default").or_insert_with(|| serde_json::json!({}));
-        if let Some(default) = default.as_object_mut() {
+        for (bag, errors) in flashed {
+            let (Some(stored), Some(errors)) = (
+                bags.entry(bag).or_insert_with(|| serde_json::json!({})).as_object_mut(),
+                errors.as_object(),
+            ) else {
+                continue;
+            };
             for (field, messages) in errors {
-                let stored = default.entry(field).or_insert_with(|| serde_json::json!([]));
+                let stored = stored.entry(field).or_insert_with(|| serde_json::json!([]));
                 if let (Some(stored), Some(messages)) = (stored.as_array_mut(), messages.as_array()) {
                     stored.extend(messages.iter().cloned());
                 }

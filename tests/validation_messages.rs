@@ -179,9 +179,9 @@ async fn customized_errors_are_flashed_without_changing_keys_or_old_input() {
     response.assert_redirect_to("/form").assert_nothing_reported();
     assert_eq!(
         response.session("errors"),
-        Some(&json!({
+        Some(&json!({ "default": {
             "email": ["Please enter your email address."], "tags.7": ["Tag #8 cannot be blank."]
-        }))
+        }}))
     );
     response.assert_session_has("_old_input", json!({"email": null, "tags": {"7": null}}));
 }

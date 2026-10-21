@@ -1021,11 +1021,12 @@ impl Request {
                 }
             }
 
-            if errors.is_empty() {
-                decoded.map_err(ValidationError::Invalid)
-            } else {
-                Err(ValidationError::Invalid(errors))
-            }
+            let errors = match decoded {
+                Ok(input) if errors.is_empty() => return Ok(input),
+                Err(invalid) if errors.is_empty() => invalid,
+                _ => errors,
+            };
+            Err(ValidationError::Invalid(errors.in_bag(T::error_bag())))
         }
     }
 

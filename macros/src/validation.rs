@@ -14,9 +14,7 @@ struct Names {
 }
 
 pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
-    if let Some(attr) = input.attrs.iter().find(|attr| attr.path().is_ident("validate")) {
-        return Err(syn::Error::new_spanned(attr, "validation rules belong on input fields"));
-    }
+    let error_bag = error_bag(&input.attrs)?;
     let container = names(&input.attrs)?;
     let Data::Struct(data) = &input.data else {
         return Err(syn::Error::new_spanned(
@@ -132,8 +130,42 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
             fn rules() -> ::laravel::validation::Rules {
                 ::laravel::validation::Rules::new() #(#declarations)*
             }
+            #error_bag
         }
     })
+}
+
+/// The struct's `#[validate(error_bag = "login")]`, as the `error_bag` method.
+/// Rules belong on fields, so it's the only setting a struct takes.
+fn error_bag(attrs: &[Attribute]) -> syn::Result<Option<TokenStream>> {
+    let mut bag = None;
+    for attr in attrs.iter().filter(|attr| attr.path().is_ident("validate")) {
+        let rules_error = || syn::Error::new_spanned(attr, "validation rules belong on input fields");
+        let syn::Meta::List(list) = &attr.meta else {
+            return Err(rules_error());
+        };
+        list.parse_nested_meta(|meta| {
+            if !meta.path.is_ident("error_bag") {
+                return Err(rules_error());
+            }
+            if bag.is_some() {
+                return Err(meta.error("the error bag is already named"));
+            }
+            let name = meta.value()?.parse::<LitStr>()?;
+            if name.value().is_empty() {
+                return Err(syn::Error::new_spanned(name, "the error bag needs a name"));
+            }
+            bag = Some(name);
+            Ok(())
+        })?;
+    }
+    Ok(bag.map(|bag| {
+        quote! {
+            fn error_bag() -> &'static str {
+                #bag
+            }
+        }
+    }))
 }
 
 enum Entry {

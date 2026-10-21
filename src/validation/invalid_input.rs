@@ -25,10 +25,29 @@ use serde::{Deserialize, Serialize};
 /// let errors = InvalidInput::new().with("email", "This email address is already taken.");
 /// assert_eq!(errors.errors()["email"], ["This email address is already taken."]);
 /// ```
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// The errors belong to the `default` error bag unless you name another with
+/// [`in_bag`](Self::in_bag), so a page with several forms can show each form's
+/// errors on their own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct InvalidInput {
     errors: IndexMap<String, Vec<String>>,
+    #[serde(skip, default = "default_bag")]
+    bag: String,
+}
+
+impl Default for InvalidInput {
+    fn default() -> Self {
+        Self {
+            errors: IndexMap::new(),
+            bag: default_bag(),
+        }
+    }
+}
+
+fn default_bag() -> String {
+    "default".to_owned()
 }
 
 impl InvalidInput {
@@ -61,6 +80,28 @@ impl InvalidInput {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.errors.is_empty()
+    }
+
+    /// Put the errors in a named error bag, for a page with several forms.
+    /// Views read them with `error("email", "login")`, and JSON responses
+    /// don't name the bag.
+    ///
+    /// ```
+    /// use laravel::validation::InvalidInput;
+    ///
+    /// let errors = InvalidInput::new().with("email", "These credentials do not match our records.").in_bag("login");
+    /// assert_eq!(errors.bag(), "login");
+    /// ```
+    #[must_use]
+    pub fn in_bag(mut self, bag: impl Into<String>) -> Self {
+        self.bag = bag.into();
+        self
+    }
+
+    /// The error bag the errors belong to: `default` unless named with [`in_bag`](Self::in_bag).
+    #[must_use]
+    pub fn bag(&self) -> &str {
+        &self.bag
     }
 }
 

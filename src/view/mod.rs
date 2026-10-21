@@ -171,6 +171,10 @@ impl View {
     /// empty `errors` map unless you supply one, so templates can always check a
     /// field's messages.
     ///
+    /// Messages in a named [error bag](crate::validation::InvalidInput::in_bag)
+    /// go in `error_bags` instead, under the bag's name, which templates read
+    /// with `error("email", "login")`.
+    ///
     /// ```no_run
     /// # use laravel::http::StatusCode;
     /// # use laravel::validation::InvalidInput;
@@ -187,7 +191,12 @@ impl View {
     /// }
     /// ```
     pub fn with_errors(mut self, errors: impl std::borrow::Borrow<crate::validation::InvalidInput>) -> Self {
-        self.data.insert("errors", errors.borrow().errors());
+        let errors = errors.borrow();
+        if errors.bag() == "default" {
+            self.data.insert("errors", errors.errors());
+        }
+        self.data
+            .insert("error_bags", serde_json::json!({ errors.bag(): errors.errors() }));
         self
     }
 
@@ -222,10 +231,16 @@ impl View {
         let data = self.data.values()?;
         let shared_with_request = context.view_data();
         let mut request = Cow::Borrowed(shared_with_request.values()?);
-        if !request.contains_key("errors")
-            && let Some(errors) = session.as_ref().and_then(|session| session.get::<Value>("errors"))
+        if !request.contains_key("error_bags")
+            && let Some(bags) = session.as_ref().and_then(|session| session.get::<Value>("errors"))
         {
-            request.to_mut().insert("errors".to_owned(), errors);
+            let request = request.to_mut();
+            if !request.contains_key("errors")
+                && let Some(errors) = bags.get("default")
+            {
+                request.insert("errors".to_owned(), errors.clone());
+            }
+            request.insert("error_bags".to_owned(), bags);
         }
 
         if views.finder.extensions().next().is_none() {

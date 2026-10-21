@@ -311,10 +311,16 @@ fn load(finder: &Weak<ViewFinder>, extension: &str, name: &str) -> Result<Option
 }
 
 /// `{{ error("email") }}` returns the field's first message from `errors`, or
-/// nothing. Fields are named with dots, as in `old(..)`.
-fn error(state: &State<'_, '_>, field: &str) -> Value {
-    state
-        .lookup("errors")
+/// nothing. Fields are named with dots, as in `old(..)`. `error("email", "login")`
+/// reads the `login` error bag instead.
+fn error(state: &State<'_, '_>, field: &str, bag: Option<&str>) -> Value {
+    let errors = match bag {
+        None => state.lookup("errors"),
+        Some(bag) => state
+            .lookup("error_bags")
+            .and_then(|bags| bags.get_item(&Value::from(bag)).ok()),
+    };
+    errors
         .and_then(|errors| errors.get_item(&Value::from(field)).ok())
         .filter(|messages| messages.kind() == ValueKind::Seq)
         .and_then(|messages| messages.get_item(&Value::from(0)).ok())

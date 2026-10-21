@@ -3,6 +3,7 @@
 mod page;
 pub(crate) mod panic;
 
+use std::borrow::Cow;
 use std::convert::Infallible;
 use std::error::Error as StdError;
 use std::fmt;
@@ -375,10 +376,15 @@ impl ExceptionHandler {
             && request.session().is_ok()
         {
             let input = crate::context::Context::current().and_then(|context| context.form_input());
+            let input = input.as_deref().unwrap_or_else(|| request.all());
+            let errors = match input.get("_error_bag").and_then(Value::as_str) {
+                Some(bag) if !bag.is_empty() => Cow::Owned(invalid.clone().in_bag(bag)),
+                _ => Cow::Borrowed(invalid),
+            };
 
             return crate::Redirect::back()
-                .with_errors(invalid)
-                .with_input(input.as_deref().unwrap_or_else(|| request.all()))
+                .with_errors(errors)
+                .with_input(input)
                 .into_response();
         }
 

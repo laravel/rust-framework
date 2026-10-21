@@ -14,6 +14,7 @@ use laravel::http::client::Attachment;
 use laravel::http::{Json, MiddlewareConfig, Response};
 use laravel::testing::MakesHttpRequests;
 use laravel::time::{Timestamp, ToSpan};
+use laravel::validation::InvalidInput;
 use laravel::{Application, Redirect, Request};
 use rstest::rstest;
 use serde_json::{Value, json};
@@ -75,7 +76,7 @@ fn app() -> Application {
                         Redirect::to("/")
                     });
                     route.post("/invalid", || async {
-                        Redirect::to("/").with("errors", json!({ "title": ["The title field is required."] }))
+                        Redirect::to("/").with_errors(InvalidInput::new().with("title", "The title field is required."))
                     });
                     route.get("/cookies/set", || async {
                         Response::new("set").with_cookie(("theme", "dark"))
