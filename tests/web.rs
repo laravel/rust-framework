@@ -14,7 +14,7 @@ use laravel::http::client::Attachment;
 use laravel::http::middleware::{LimitBody, Middleware, Next, PreventRequestForgery, TrimStrings};
 use laravel::http::{HeaderValue, Json, Response, header};
 use laravel::routing::Router;
-use laravel::session::{Identity, MemoryStore, Session, SessionStore, StartSession};
+use laravel::session::{Identity, MemoryStore, Session, SessionStore};
 use laravel::testing::MakesHttpRequests;
 use laravel::testing::{TestRequest, TestResponse};
 use laravel::validation::{Valid, Validate};
@@ -294,14 +294,17 @@ impl SessionStore for CountingStore {
 async fn sessions_can_be_kept_in_a_store_of_the_apps_own() {
     let store = CountingStore::default();
     let app = Application::configure()
-        .with_config(|config, _| configure(config, Driver::File))
+        .with_config(|config, _| configure(config, Driver::Custom("counting".to_owned())))
         .with_routing(|routing, _| {
             routing.web(routes);
         })
-        .with_middleware({
+        .with_sessions({
             let store = store.clone();
-            move |middleware, _| {
-                middleware.replace(StartSession::with_store(store));
+            move |sessions, _| {
+                sessions.extend("counting", move |_| {
+                    let store = store.clone();
+                    async move { Ok(store) }
+                });
             }
         })
         .create();

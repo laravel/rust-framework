@@ -432,7 +432,7 @@ impl Default for MiddlewareConfig {
                 .with(ConvertEmptyStringsToNull::default()),
             web: MiddlewareGroup::new()
                 .with(EncryptCookies::default())
-                .with(StartSession::default())
+                .with(StartSession)
                 .with(PreventRequestForgery::default()),
             api: MiddlewareGroup::new(),
             proxies: TrustProxies::default(),

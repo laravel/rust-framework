@@ -18,8 +18,7 @@ use crate::http::Request;
 /// Laravel Omega has [`FileStore`] and [`MemoryStore`], and database and Redis
 /// drivers. A package adds another, such as Memcached, by implementing this
 /// trait and registering a named factory
-/// with [`Drivers::extend`](super::Drivers::extend). Applications can also
-/// use [`StartSession::with_store`](super::StartSession::with_store) directly:
+/// with [`Drivers::extend`](super::Drivers::extend):
 ///
 /// ```
 /// use std::time::Duration;

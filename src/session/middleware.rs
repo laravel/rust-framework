@@ -6,7 +6,7 @@ use http::{Method, header};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::store::{ErasedStore, Identity, SessionStore};
+use super::store::{ErasedStore, Identity};
 use super::{Flash, ID_LENGTH, RecordSession, Saved, SavedSession, Session, SessionSeed, session_cookie};
 use crate::config::session::Session as SessionConfig;
 use crate::context::Context;
@@ -26,20 +26,10 @@ const COOKIE_SIZE_WARNING: usize = 1800;
 /// with the configured driver.
 ///
 /// To keep sessions in a store of your own, such as a package's Memcached
-/// store, replace it in the application's middleware:
-///
-/// ```
-/// # use laravel::session::{MemoryStore as MemcachedStore, StartSession};
-/// # use laravel::http::MiddlewareConfig;
-/// # fn configure(middleware: &mut MiddlewareConfig) {
-/// middleware.replace(StartSession::with_store(MemcachedStore::default()));
-/// # }
-/// ```
-#[derive(Default)]
-pub struct StartSession {
-    /// A directly supplied store, overriding the container's selected backend.
-    store: Option<Backend>,
-}
+/// store, register it as a driver with [`Drivers::extend`](super::Drivers::extend)
+/// and select it with `SESSION_DRIVER`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StartSession;
 
 /// Where the selected driver keeps sessions.
 pub(super) enum Backend {
@@ -59,35 +49,14 @@ struct CookiePayload {
     expires: u64,
 }
 
-impl StartSession {
-    /// Keep sessions in this store, whatever the configured driver.
-    pub fn with_store(store: impl SessionStore) -> Self {
-        Self {
-            store: Some(Backend::Store(Box::new(store))),
-        }
-    }
-}
-
-impl std::fmt::Debug for StartSession {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("StartSession").finish_non_exhaustive()
-    }
-}
-
 impl Middleware for StartSession {
     async fn handle(&self, mut request: Request, next: Next) -> Result<Response> {
         let shared = request.shared_config();
         let config = &shared.session;
-        let resolved;
-        let backend = if let Some(backend) = &self.store {
-            backend
-        } else {
-            resolved = crate::resolve::<Backend>().await?;
-            &resolved
-        };
+        let backend = crate::resolve::<Backend>().await?;
         let encrypter = config.encrypt.then(|| request.encrypter().cloned()).transpose()?;
 
-        if matches!(backend, Backend::Cookie) {
+        if matches!(*backend, Backend::Cookie) {
             ensure_cookie_is_encrypted(&request, &config.cookie)?;
         }
 

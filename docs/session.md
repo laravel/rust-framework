@@ -346,14 +346,4 @@ The driver factory receives the same resolver as singleton factories, so it can 
 
 Driver names are case-insensitive, and a later registration replaces an earlier one, including the built-in drivers. Your application's `with_sessions` callbacks run after every provider's `register`. To select a custom driver in Rust instead of the environment, use `Driver::Custom("cloudflare-kv".to_owned())` or `"cloudflare-kv".parse::<Driver>()?`.
 
-You may also give `StartSession` a store directly, overriding the selected driver:
-
-```rust
-use laravel::session::StartSession;
-
-.with_middleware(|middleware, _| {
-    middleware.replace(StartSession::with_store(laravel::session::MemoryStore::default()));
-})
-```
-
-Laravel Omega then never builds the selected driver. Laravel Omega's own `FileStore` and `MemoryStore` implement the same trait.
+Laravel Omega's own `FileStore` and `MemoryStore` implement the same trait.
