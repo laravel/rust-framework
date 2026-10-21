@@ -483,6 +483,7 @@ mod s3_protocol {
     #[derive(Default)]
     struct Recording {
         requests: Vec<(Method, String, Bytes)>,
+        ranges: Vec<(String, String)>,
     }
 
     struct Server {
@@ -528,12 +529,15 @@ mod s3_protocol {
         let uri = request.uri().to_string();
         let path = request.uri().path().to_owned();
         let query = request.uri().query().unwrap_or_default().to_owned();
+        let range = request.headers().get(header::RANGE).cloned();
+        let condition = request.headers().get(header::IF_MATCH).cloned();
         let body = to_bytes(request.into_body(), 10 * 1024 * 1024).await.unwrap();
         let mut recording = recording.lock().unwrap();
         recording.requests.push((method.clone(), uri, body));
         let xml = if method == Method::HEAD {
             return Response::builder()
                 .header(header::CONTENT_LENGTH, "7")
+                .header(header::ETAG, "\"original\"")
                 .header(header::CONTENT_TYPE, "text/plain")
                 .body(Body::empty())
                 .unwrap();
@@ -556,6 +560,32 @@ mod s3_protocol {
                 .body(Body::from(
                     "<Error><Code>AccessDenied</Code><Message>read denied</Message></Error>",
                 ))
+                .unwrap();
+        } else if method == Method::GET
+            && let Some(range) = range
+        {
+            let range = range.to_str().unwrap().to_owned();
+            let condition = condition.unwrap().to_str().unwrap().to_owned();
+            recording.ranges.push((range.clone(), condition.clone()));
+            assert_eq!(condition, "\"original\"");
+            if path.ends_with("/replaced") {
+                return Response::builder().status(412).body(Body::empty()).unwrap();
+            }
+            let (start, end) = range.strip_prefix("bytes=").unwrap().split_once('-').unwrap();
+            let start: usize = start.parse().unwrap();
+            let end: usize = end.parse().unwrap();
+            return Response::builder()
+                .status(206)
+                .header(header::CONTENT_TYPE, "text/plain")
+                .header(
+                    header::CONTENT_RANGE,
+                    if path.ends_with("/wrong-range") {
+                        "bytes 0-6/7".to_owned()
+                    } else {
+                        format!("bytes {start}-{end}/7")
+                    },
+                )
+                .body(Body::from(&"payload"[start..=end]))
                 .unwrap();
         } else if method == Method::GET {
             return Response::builder()
@@ -602,6 +632,71 @@ mod s3_protocol {
             .find(|(method, uri, _)| *method == Method::PUT && uri.split('?').next() == Some("/target/file"))
             .unwrap();
         assert_eq!(contents, "payload");
+    }
+
+    #[tokio::test]
+    async fn http_ranges_request_only_selected_s3_bytes_and_reject_changed_objects() {
+        use laravel::testing::MakesHttpRequests;
+
+        let (_root, manager) = fixture();
+        let server = Server::start().await;
+        let disk = server.disk(&manager, "source");
+        let app = laravel::Application::configure()
+            .replace_env(laravel::config::Env::default())
+            .with_config(|config, _| {
+                config.app.key = Some(laravel::crypt::Encrypter::generate_key(
+                    laravel::crypt::Cipher::Aes256Cbc,
+                ));
+                config.session.driver = laravel::config::session::Driver::Memory;
+            })
+            .with_routing(move |routing, _| {
+                routing.web(move |route| {
+                    for path in ["file", "replaced", "wrong-range"] {
+                        let disk = disk.clone();
+                        route.get(&format!("/{path}"), move || {
+                            let disk = disk.clone();
+                            async move { disk.response(path).await }
+                        });
+                    }
+                });
+            })
+            .create();
+        for (range, content_range, body) in [
+            ("bytes=2-4", "bytes 2-4/7", "ylo"),
+            ("bytes=-2", "bytes 5-6/7", "ad"),
+            ("bytes=4-", "bytes 4-6/7", "oad"),
+            ("bytes=5-99", "bytes 5-6/7", "ad"),
+        ] {
+            let response = app.get("/file").header("range", range).await;
+            response
+                .assert_status(206)
+                .assert_header("content-range", content_range);
+            assert_eq!(response.text(), body);
+        }
+        assert_eq!(
+            server.recording.lock().unwrap().ranges,
+            [
+                ("bytes=2-4".into(), "\"original\"".into()),
+                ("bytes=5-6".into(), "\"original\"".into()),
+                ("bytes=4-6".into(), "\"original\"".into()),
+                ("bytes=5-6".into(), "\"original\"".into()),
+            ]
+        );
+        app.get("/file")
+            .header("range", "bytes=7-")
+            .await
+            .assert_status(416)
+            .assert_header("content-range", "bytes */7");
+        for path in ["/replaced", "/wrong-range"] {
+            app.get(path).header("range", "bytes=2-4").await.assert_status(500);
+        }
+        let full = app
+            .get("/file")
+            .header("range", "bytes=2-4")
+            .header("if-range", "\"old\"")
+            .await;
+        full.assert_ok();
+        assert_eq!(full.text(), "payload");
     }
 
     #[laravel::test(app = crate::storage::application)]

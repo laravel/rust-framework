@@ -83,6 +83,24 @@ async fn buckets_stream_transfer_paginate_and_sign_without_acls() {
     let copied = destination.get_with_limit("copied.bin", 9 * 1024 * 1024).await.unwrap();
     assert_eq!(&copied[..8 * 1024 * 1024], chunks[0].as_ref());
     assert_eq!(&copied[8 * 1024 * 1024..], b"distinct tail");
+    let disk = destination.clone();
+    let app = laravel::Application::configure()
+        .replace_env(laravel::config::Env::default())
+        .with_routing(move |routing, _| {
+            routing.api(move |route| {
+                route.get("/file", move || {
+                    let disk = disk.clone();
+                    async move { disk.response("copied.bin").await }
+                });
+            });
+        })
+        .create();
+    use laravel::testing::MakesHttpRequests;
+    let response = app.get("/api/file").header("range", "bytes=8388608-").await;
+    response
+        .assert_status(206)
+        .assert_header("content-range", "bytes 8388608-8388620/8388621");
+    assert_eq!(response.text(), "distinct tail");
     source
         .move_to_disk(&destination, "nested/a + résumé.bin")
         .to("moved.bin")

@@ -215,7 +215,9 @@ S3 temporary URLs send the browser directly to the S3 endpoint, which must be re
 
 An application handler can check permission on every download before returning `disk.download("invoice.pdf").await?`. The response supports `.name("Invoice.pdf")` and `.content_type("application/pdf")`. `disk.response(...)` sends the file inline instead of as a download.
 
-These responses support HEAD requests and requests for a single range of bytes. Browsers use byte ranges for actions such as seeking in a video. When Omega serves part of an S3 file, it currently downloads and discards the bytes before the requested range. Direct S3 URLs avoid this extra transfer because the browser requests the range from S3 itself.
+These responses support HEAD requests and requests for a single range of bytes. Browsers use byte ranges for actions such as seeking in a video. Local disks seek to the requested position. S3 disks request only the selected bytes, after checking the object's size and ETag. If the object changes before S3 reads it, the request fails rather than returning bytes with incorrect range headers.
+
+Read-through disks still read and discard the bytes before the requested range. When promotion is enabled, they copy the complete file to the primary disk, even for a range request.
 
 <a name="testing"></a>
 ## Testing

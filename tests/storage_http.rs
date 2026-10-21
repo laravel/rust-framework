@@ -287,6 +287,16 @@ async fn downloads_and_mounts_handle_head_ranges_and_missing_files() {
     let suffix = app.get("/download").header("range", "bytes=-3").await;
     suffix.assert_status(206);
     assert_eq!(suffix.text(), "789");
+    for (range, expected) in [("bytes=7-", "789"), ("bytes=8-99", "89"), ("bytes=0-0", "0")] {
+        let response = app.get("/download").header("range", range).await;
+        response.assert_status(206);
+        assert_eq!(response.text(), expected);
+    }
+    for range in ["bytes=0-1,4-5", "items=2-5"] {
+        let response = app.get("/download").header("range", range).await;
+        response.assert_ok();
+        assert_eq!(response.text(), "0123456789");
+    }
     app.get("/download")
         .header("range", "bytes=10-")
         .await
@@ -305,6 +315,58 @@ async fn downloads_and_mounts_handle_head_ranges_and_missing_files() {
     })
     .await;
     app.get("/media/folder").await.assert_not_found();
+}
+
+#[tokio::test]
+async fn read_through_ranges_still_promote_the_complete_file() {
+    use laravel::config::filesystems::ReadThroughDisk;
+
+    let root = tempfile::tempdir().unwrap();
+    let base = root.path().to_owned();
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(move |config, _| {
+            config.app.base_path = base;
+            config.app.key = Some(laravel::crypt::Encrypter::generate_key(
+                laravel::crypt::Cipher::Aes256Cbc,
+            ));
+            config.session.driver = laravel::config::session::Driver::Memory;
+            config.filesystems.add_disk("primary", LocalDisk::new("primary"));
+            config.filesystems.add_disk("fallback", LocalDisk::new("fallback"));
+            config
+                .filesystems
+                .add_disk("through", ReadThroughDisk::new("primary", "fallback"));
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route.get("/file", || async {
+                    storage::disk("through")?.response("file.txt").await
+                });
+            });
+        })
+        .create();
+    app.scope(async {
+        storage::disk("fallback")
+            .unwrap()
+            .put("file.txt", "0123456789")
+            .await
+            .unwrap();
+    })
+    .await;
+    for _ in 0..2 {
+        let response = app.get("/file").header("range", "bytes=4-6").await;
+        response
+            .assert_status(206)
+            .assert_header("content-range", "bytes 4-6/10");
+        assert_eq!(response.text(), "456");
+        app.scope(async {
+            assert_eq!(
+                storage::disk("primary").unwrap().get("file.txt").await.unwrap(),
+                "0123456789"
+            );
+        })
+        .await;
+    }
 }
 
 #[tokio::test]

@@ -48,10 +48,15 @@ impl Local {
     }
 
     pub async fn read(&self, path: &str) -> Result<ReadFile> {
+        self.read_range(path, None).await
+    }
+
+    pub async fn read_range(&self, path: &str, range: Option<&str>) -> Result<ReadFile> {
         let dir = self.dir().await?;
         let path = path.to_owned();
+        let range = range.map(str::to_owned);
         crate::task::spawn_blocking(move || {
-            let file = dir.open(&path)?;
+            let mut file = dir.open(&path)?;
             let metadata = file.metadata()?;
             if !metadata.is_file() {
                 return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "Not a regular file").into());
@@ -61,6 +66,12 @@ impl Local {
                 content_type: mime_guess::from_path(&path).first_raw().map(str::to_owned),
                 last_modified: metadata.modified().ok().map(|time| time.into_std()),
             };
+            if let Some(Ok(Some((start, _)))) = range
+                .as_deref()
+                .map(|value| super::web::byte_range(value, metadata.size))
+            {
+                std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(start))?;
+            }
             Ok(ReadFile {
                 metadata,
                 stream: stream_file(file.into_std()),

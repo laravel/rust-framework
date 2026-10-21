@@ -73,23 +73,69 @@ impl S3 {
     }
 
     pub async fn read(&self, path: &str) -> Result<ReadFile> {
-        let output = self
-            .client()
-            .await
-            .get_object()
-            .bucket(&self.config.bucket)
-            .key(path)
-            .send()
-            .await
-            .map_err(|e| {
-                if e.as_service_error().is_some_and(|e| e.is_no_such_key()) {
-                    Error::NotFound(path.into())
-                } else {
-                    backend(e)
+        self.read_range(path, None).await
+    }
+
+    pub async fn read_range(&self, path: &str, range: Option<&str>) -> Result<ReadFile> {
+        let client = self.client().await;
+        let mut request = client.get_object().bucket(&self.config.bucket).key(path);
+        let mut selected = None;
+        if let Some(range) = range {
+            let head = client
+                .head_object()
+                .bucket(&self.config.bucket)
+                .key(path)
+                .send()
+                .await
+                .map_err(|e| {
+                    if e.as_service_error().is_some_and(|e| e.is_not_found()) {
+                        Error::NotFound(path.into())
+                    } else {
+                        backend(e)
+                    }
+                })?;
+            let size = head.content_length().unwrap_or(0).max(0) as u64;
+            match super::web::byte_range(range, size) {
+                Ok(Some((start, length))) => {
+                    let etag = head
+                        .e_tag()
+                        .ok_or_else(|| backend(std::io::Error::other("S3 HEAD response has no ETag")))?;
+                    request = request
+                        .range(format!("bytes={start}-{}", start + length - 1))
+                        .if_match(etag);
+                    selected = Some((start, length, size));
                 }
-            })?;
+                Err(()) => {
+                    return Ok(ReadFile {
+                        metadata: Metadata {
+                            size,
+                            content_type: head.content_type().map(str::to_owned),
+                            last_modified: head.last_modified().and_then(|time| SystemTime::try_from(*time).ok()),
+                        },
+                        stream: Box::pin(futures_util::stream::empty()),
+                    });
+                }
+                Ok(None) => {}
+            }
+        }
+        let output = request.send().await.map_err(|e| {
+            if e.as_service_error().is_some_and(|e| e.is_no_such_key()) {
+                Error::NotFound(path.into())
+            } else {
+                backend(e)
+            }
+        })?;
+        let size = if let Some((start, length, size)) = selected {
+            let expected = format!("bytes {start}-{}/{size}", start + length - 1);
+            if output.content_range() != Some(expected.as_str()) || output.content_length() != Some(length as i64) {
+                return Err(backend(std::io::Error::other("S3 returned an unexpected byte range")));
+            }
+            size
+        } else {
+            output.content_length().unwrap_or(0).max(0) as u64
+        };
         let metadata = Metadata {
-            size: output.content_length().unwrap_or(0).max(0) as u64,
+            size,
             content_type: output.content_type().map(str::to_owned),
             last_modified: output.last_modified().and_then(|time| SystemTime::try_from(*time).ok()),
         };

@@ -51,7 +51,20 @@ impl FileResponse {
     }
 
     pub(crate) async fn serve(&self, method: &Method, headers: &HeaderMap) -> crate::Result<Response> {
-        let file = self.disk.read_stream(&self.path).await.map_err(http_error)?;
+        // If-Range requests get the complete representation until a strong validator is available...
+        let range = if *method == Method::GET && !headers.contains_key(header::IF_RANGE) {
+            headers.get(header::RANGE).and_then(|value| value.to_str().ok())
+        } else {
+            None
+        };
+        let path = super::disk::normalize(&self.path, false)?;
+        let (file, positioned) = match &*self.disk.0 {
+            super::disk::Backend::Local(local) => (local.read_range(&path, range).await, true),
+            #[cfg(feature = "s3")]
+            super::disk::Backend::S3(s3) => (s3.read_range(&path, range).await, true),
+            super::disk::Backend::ReadThrough { .. } => (self.disk.read_stream(&path).await, false),
+        };
+        let file = file.map_err(http_error)?;
         let size = file.metadata.size;
         let mut response = Response::new(Body::empty());
         let content_type = self
@@ -78,16 +91,7 @@ impl FileResponse {
             HeaderValue::try_from(content_disposition(disposition, &self.name))?,
         );
 
-        // If-Range requests get the complete representation until a strong validator is available...
-        let selected = if *method == Method::GET && !headers.contains_key(header::IF_RANGE) {
-            headers
-                .get(header::RANGE)
-                .and_then(|value| value.to_str().ok())
-                .map(|value| byte_range(value, size))
-                .transpose()
-        } else {
-            Ok(None)
-        };
+        let selected = range.map(|value| byte_range(value, size)).transpose();
         let (start, length) = match selected {
             Err(()) => {
                 *response.status_mut() = StatusCode::RANGE_NOT_SATISFIABLE;
@@ -110,7 +114,7 @@ impl FileResponse {
             .headers_mut()
             .insert(header::CONTENT_LENGTH, HeaderValue::from(length));
         if *method != Method::HEAD {
-            *response.body_mut() = Body::from_stream(slice(file.stream, start, length));
+            *response.body_mut() = Body::from_stream(slice(file.stream, if positioned { 0 } else { start }, length));
         }
         Ok(response)
     }
@@ -371,7 +375,7 @@ fn http_error(error: Error) -> crate::Error {
     }
 }
 
-fn byte_range(value: &str, size: u64) -> Result<Option<(u64, u64)>, ()> {
+pub(super) fn byte_range(value: &str, size: u64) -> Result<Option<(u64, u64)>, ()> {
     let Some(value) = value.strip_prefix("bytes=") else {
         return Ok(None);
     };
