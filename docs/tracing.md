@@ -46,7 +46,7 @@ Laravel Omega exports traces once an endpoint is set. It sends them in batches o
 | `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` | Which traces to keep. See [sampling](#sampling) |
 | `OTEL_SDK_DISABLED=true`, `OTEL_TRACES_EXPORTER=none` | Stop exporting, and keep the endpoint set |
 
-The exporter also reads OpenTelemetry's other standard variables, such as `OTEL_EXPORTER_OTLP_TIMEOUT` and `OTEL_BSP_SCHEDULE_DELAY`. `Application::run` loads your `.env` into the process's environment before it starts, so the exporter sees the variables in your `.env`.
+The endpoint, the service name, and the variables that stop exporting are read like the rest of your configuration, so they may also come from the application builder's `with_env`. The exporter reads the headers, the sampler, and OpenTelemetry's other standard variables, such as `OTEL_EXPORTER_OTLP_TIMEOUT` and `OTEL_BSP_SCHEDULE_DELAY`, from the process's environment. `Application::run` loads your `.env` into the process's environment before it starts, so the exporter sees the variables in your `.env`.
 
 <a name="sentry"></a>
 ### Sentry
@@ -107,7 +107,7 @@ Any client can send these headers, so a request to a public endpoint can join a 
 
 The exporter sends spans in batches, every five seconds by default. A short console command can finish sooner. So when `Application::run` returns, it exports the spans that are still waiting, after the command and its [background work](tasks.md) finish. The server does the same when it stops. This final export waits at most five seconds, so an unreachable tracing tool can't keep the process from exiting.
 
-If you [install the logger yourself](logging.md#installing-the-logger-yourself), keep its guard until your application stops. Dropping the guard exports the waiting spans. Without `Application::run`, nothing loads your `.env` into the process's environment, so set the exporter's `OTEL_*` variables there yourself.
+If you [install the logger yourself](logging.md#installing-the-logger-yourself), keep its guard until your application stops. Dropping the guard exports the waiting spans. Without `Application::run`, nothing loads your `.env` into the process's environment, so set the exporter's headers and sampler variables there yourself.
 
 <a name="your-own-spans"></a>
 ## Your own spans

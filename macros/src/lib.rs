@@ -219,7 +219,7 @@ fn embed_directory(relative: &str) -> Result<proc_macro2::TokenStream, String> {
     let directory = path_string(&directory)?;
     let entries = files
         .iter()
-        .map(|(name, path)| path_string(path).map(|path| quote! { (#name, include_bytes!(#path) as &[u8]) }))
+        .map(|(name, path)| path_string(path).map(|path| quote! { (#name, ::core::include_bytes!(#path) as &[u8]) }))
         .collect::<Result<Vec<_>, _>>()?;
 
     Ok(quote! {

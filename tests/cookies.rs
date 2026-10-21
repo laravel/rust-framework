@@ -175,3 +175,11 @@ fn cookies_can_be_attached_without_an_application_context() {
         "theme=dark; HttpOnly; SameSite=Lax; Path=/"
     );
 }
+
+#[test]
+fn lifetimes_count_from_the_system_clock_outside_an_application() {
+    let response = Response::new("saved").with_cookie(Cookie::new("remember", "1").max_age(1.hour()));
+
+    let cookie = response.headers()[header::SET_COOKIE].to_str().unwrap();
+    assert!(cookie.contains("Max-Age=3600"), "{cookie}");
+}

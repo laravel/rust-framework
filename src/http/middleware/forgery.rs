@@ -87,6 +87,8 @@ impl PreventRequestForgery {
     }
 
     async fn token(request: &mut Request) -> Result<Option<String>> {
+        // A route without a body limit streams its body itself, so its token comes in a header...
+        let may_read_body = request.max_body().is_some();
         let is_unread_multipart =
             request.media_type().eq_ignore_ascii_case("multipart/form-data") && !request.is_loaded();
 
@@ -98,7 +100,7 @@ impl PreventRequestForgery {
             token
         } else {
             // Leave other bodies unread, so a route that streams one doesn't have it buffered first...
-            if has_input_body(request) {
+            if may_read_body && has_input_body(request) {
                 request.load_input().await?;
             }
             request.string("_token").map(str::to_owned)
@@ -115,7 +117,7 @@ impl PreventRequestForgery {
         }
 
         // A `_token` after the form's first file isn't peeked at, so read the whole form for it...
-        if is_unread_multipart {
+        if is_unread_multipart && may_read_body {
             request.load_input().await?;
             return Ok(request.string("_token").map(str::to_owned));
         }

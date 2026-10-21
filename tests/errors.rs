@@ -868,3 +868,65 @@ async fn error_assertions_fail_when_the_check_does() {
 async fn error_assertions_fail_without_an_error() {
     bookings().post("/paid").await.assert_error::<BookingConflict>();
 }
+
+#[tokio::test]
+async fn a_renderer_that_fails_is_rendered_and_reported_in_its_place() {
+    let reported = Arc::new(Mutex::new(Vec::new()));
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("APP_DEBUG", "false")]))
+        .with_routing(|routing, _| {
+            routing.routes(|route: &mut Router| {
+                route.get("/missing", || async { Err::<(), _>(laravel::abort(404)) });
+            });
+        })
+        .with_exceptions({
+            let reported = Arc::clone(&reported);
+            move |exceptions, _| {
+                exceptions
+                    .render(|_: &laravel::HttpError, _request, status| {
+                        (status == 404).then(|| laravel::view("errors.no-such-view", ()))
+                    })
+                    .report_all(move |error| reported.lock().unwrap().push(error.to_string()));
+            }
+        })
+        .create();
+
+    for uri in ["/missing", "/no-such-route"] {
+        let response = app.get(uri).await;
+        response.assert_server_error();
+        assert!(!response.text().is_empty(), "{uri} rendered an empty page");
+    }
+    let reported = reported.lock().unwrap();
+    assert_eq!(reported.len(), 2, "{reported:?}");
+    assert!(
+        reported.iter().all(|error| error.contains("errors.no-such-view")),
+        "{reported:?}"
+    );
+}
+
+/// A global middleware that panics, outside every route's error boundary.
+struct PanicsBeforeRouting;
+
+impl laravel::http::middleware::Middleware for PanicsBeforeRouting {
+    async fn handle(
+        &self,
+        _request: Request,
+        _next: laravel::http::middleware::Next,
+    ) -> laravel::Result<laravel::Response> {
+        panic!("the middleware failed");
+    }
+}
+
+#[tokio::test]
+async fn panics_in_global_middleware_are_rendered() {
+    Application::configure()
+        .replace_env(Env::from_iter([("APP_DEBUG", "true")]))
+        .with_middleware(|middleware, _| {
+            middleware.append(PanicsBeforeRouting);
+        })
+        .create()
+        .get("/")
+        .await
+        .assert_server_error()
+        .assert_see("the middleware failed");
+}

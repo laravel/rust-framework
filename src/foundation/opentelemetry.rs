@@ -4,6 +4,7 @@
 use http::{HeaderMap, HeaderName, HeaderValue};
 use opentelemetry::propagation::{Extractor, Injector, TextMapPropagator};
 use opentelemetry::trace::{TraceContextExt, TracerProvider};
+use opentelemetry_otlp::WithExportConfig;
 use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::propagation::TraceContextPropagator;
 use opentelemetry_sdk::trace::SdkTracerProvider;
@@ -19,12 +20,13 @@ use crate::config::Config;
 /// export traces. The SDK reads the variables the framework doesn't decide
 /// on itself, such as the headers and sampler, from the process's environment.
 pub(super) fn exporter(config: &Config) -> Result<Option<SdkTracerProvider>, LoggingError> {
-    if !config.opentelemetry.enabled {
+    let Some(endpoint) = &config.opentelemetry.endpoint else {
         return Ok(None);
-    }
+    };
 
     let exporter = opentelemetry_otlp::SpanExporter::builder()
         .with_http()
+        .with_endpoint(endpoint)
         .build()
         .map_err(|error| LoggingError::OpenTelemetry(error.to_string()))?;
     let service_name = config

@@ -54,7 +54,7 @@ pub(crate) fn expand(args: Args, function: ItemFn) -> syn::Result<TokenStream> {
         #function
         ::laravel::event::__inventory::submit! {
             ::laravel::event::__Registration {
-                crate_name: env!("CARGO_CRATE_NAME"),
+                crate_name: ::core::env!("CARGO_CRATE_NAME"),
                 name: || ::std::any::type_name_of_val(&#name),
                 register: |events| { events.#listen(#name); },
             }

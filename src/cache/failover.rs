@@ -56,6 +56,41 @@ impl FailoverStore {
         Err(last_error.expect("failover stores are nonempty after configuration validation"))
     }
 
+    /// Run an operation on each store in turn until one finds what it looks for, returning the
+    /// last answer when none does, or the last failure when every store fails.
+    ///
+    /// A lock lives in whichever store took it, which needn't be the first store that works
+    /// now, and only the lock's owner can release or refresh it, so every store is asked.
+    async fn find<'a, T>(
+        &'a self,
+        operation: impl Fn(&'a dyn ErasedStore) -> BoxFuture<'a, Result<T>>,
+        is_found: impl Fn(&T) -> bool,
+    ) -> Result<T> {
+        let mut failed = HashSet::new();
+        let mut last = None;
+
+        for (name, store) in &self.stores {
+            match operation(store.as_ref()).await {
+                Ok(value) if is_found(&value) => {
+                    self.record_failures(failed);
+                    return Ok(value);
+                }
+                Ok(value) => last = Some(Ok(value)),
+                Err(error) => {
+                    self.started_failing(name, &error);
+                    failed.insert(name.clone());
+                    if !matches!(last, Some(Ok(_))) {
+                        last = Some(Err(error));
+                    }
+                }
+            }
+        }
+
+        self.record_failures(failed);
+
+        last.expect("failover stores are nonempty after configuration validation")
+    }
+
     /// Log a store that wasn't already failing.
     fn started_failing(&self, failed_store: &str, error: &Error) {
         let started_failing = self
@@ -131,18 +166,20 @@ impl Store for FailoverStore {
     }
 
     async fn release_lock(&self, name: &str, owner: &str) -> Result<bool> {
-        self.attempt(|store| store.release_lock(name, owner)).await
+        self.find(|store| store.release_lock(name, owner), |released| *released)
+            .await
     }
 
     async fn force_release_lock(&self, name: &str) -> Result<()> {
-        self.attempt(|store| store.force_release_lock(name)).await
+        self.find(|store| store.force_release_lock(name), |()| false).await
     }
 
     async fn refresh_lock(&self, name: &str, owner: &str, ttl: Duration) -> Result<bool> {
-        self.attempt(|store| store.refresh_lock(name, owner, ttl)).await
+        self.find(|store| store.refresh_lock(name, owner, ttl), |refreshed| *refreshed)
+            .await
     }
 
     async fn lock_owner(&self, name: &str) -> Result<Option<String>> {
-        self.attempt(|store| store.lock_owner(name)).await
+        self.find(|store| store.lock_owner(name), Option::is_some).await
     }
 }

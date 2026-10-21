@@ -27,7 +27,8 @@ use crate::http::{Request, Response, header};
 /// the route, which reads the upload under its own
 /// [`LimitUploads`](super::LimitUploads). So `_method` must come before the
 /// form's file inputs. A URL-encoded form over the global limit, 2 MB
-/// unless the global middleware set another, isn't read for `_method`:
+/// unless the global middleware set another, or without a `Content-Length`,
+/// isn't read for `_method`:
 /// send the header, or `_method` in the query string, instead.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SpoofMethods;
@@ -71,16 +72,17 @@ async fn spoofed(request: &mut Request) -> Result<Option<Method>> {
     Ok(request.string("_method").and_then(spoofable))
 }
 
-/// Whether the body's declared length is within the limit known before
-/// routing.
+/// Whether the body declares a length within the limit known before
+/// routing. A body without one may be larger, so it's left for the route.
 fn is_within_limit(request: &Request) -> bool {
     let length = request
         .header(header::CONTENT_LENGTH)
         .and_then(|length| length.parse::<usize>().ok());
 
     match (request.max_body(), length) {
+        (None, _) => true,
         (Some(max), Some(length)) => length <= max,
-        _ => true,
+        (Some(_), None) => false,
     }
 }
 

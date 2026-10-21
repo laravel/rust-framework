@@ -2,8 +2,7 @@
 
 use std::ops::{Deref, DerefMut};
 
-use axum::extract::rejection::RawPathParamsRejection;
-use axum::extract::{FromRequestParts, RawPathParams};
+use axum::extract::FromRequestParts;
 use http::request::Parts;
 use serde::de::DeserializeOwned;
 
@@ -48,12 +47,7 @@ where
 {
     type Rejection = Error;
 
-    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
-        if let Err(RawPathParamsRejection::InvalidUtf8InPathParam(_)) =
-            RawPathParams::from_request_parts(parts, state).await
-        {
-            return Err(abort(404));
-        }
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
         let Some(route) = parts.extensions.get::<CurrentRoute>() else {
             return Err(Error::msg(500, "`Params` can only be extracted for a route's handler"));
         };

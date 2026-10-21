@@ -227,6 +227,25 @@ async fn locks_use_the_first_store_that_works() -> laravel::Result<()> {
 }
 
 #[tokio::test]
+async fn locks_taken_by_a_later_store_are_kept_there_after_the_first_store_recovers() -> laravel::Result<()> {
+    let (app, primary, _backup) = app();
+    primary.set_down(true);
+
+    app.scope(async {
+        let lock = cache::lock("reports", MINUTE)?;
+        assert!(lock.acquire().await?);
+        primary.set_down(false);
+
+        assert!(cache::lock("reports", MINUTE)?.is_locked().await?);
+        assert!(lock.refresh().await?);
+        assert!(lock.release().await?);
+        assert!(!cache::store("backup")?.lock("reports", MINUTE).is_locked().await?);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn the_default_failover_store_falls_back_to_memory() -> laravel::Result<()> {
     let app = Application::configure()
         .replace_env(Env::from_iter([("CACHE_STORE", "failover")]))

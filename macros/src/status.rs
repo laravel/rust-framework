@@ -100,7 +100,7 @@ fn status(attributes: &[Attribute]) -> syn::Result<Option<TokenStream>> {
                     quote! {
                         match ::laravel::http::StatusCode::from_u16(#code) {
                             ::std::result::Result::Ok(status) => status,
-                            ::std::result::Result::Err(_) => unreachable!(),
+                            ::std::result::Result::Err(_) => ::core::unreachable!(),
                         }
                     }
                 }

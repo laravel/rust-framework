@@ -315,6 +315,20 @@ async fn redirect_routes_fill_in_absolute_destinations() {
 }
 
 #[tokio::test]
+async fn parameters_that_arent_text_match_no_page() {
+    let app = configure(|route| {
+        route.redirect("/articles/{post}", "/posts/{post}");
+        route.get("/teams/{team}", |request: Request| async move {
+            request.route("team").unwrap_or("none").to_owned()
+        });
+    })
+    .create();
+
+    app.get("/articles/%FF").await.assert_not_found();
+    app.get("/teams/%FF").await.assert_not_found();
+}
+
+#[tokio::test]
 async fn redirect_routes_keep_wildcard_destinations_on_the_site() {
     let app = configure(|route| {
         route.permanent_redirect("/blog/{*slug}", "/{*slug}");

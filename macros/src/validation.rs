@@ -429,7 +429,7 @@ impl Arguments {
                 match self {
                     Self::DateFormats => {
                         values.iter().try_for_each(check_date_format)?;
-                        quote!(#rule::DateFormat(vec![#(#values.into()),*]))
+                        quote!(#rule::DateFormat(::std::vec![#(#values.into()),*]))
                     }
                     Self::Schemes => {
                         values.iter().try_for_each(check_scheme)?;
@@ -442,9 +442,9 @@ impl Arguments {
                     }
                     Self::References => {
                         values.iter().try_for_each(check_reference)?;
-                        quote!(#rule::#variant(vec![#(#values.into()),*]))
+                        quote!(#rule::#variant(::std::vec![#(#values.into()),*]))
                     }
-                    _ => quote!(#rule::#variant(vec![#(#values.into()),*])),
+                    _ => quote!(#rule::#variant(::std::vec![#(#values.into()),*])),
                 }
             }
             Self::Conditional => {
@@ -465,7 +465,7 @@ impl Arguments {
                     return Err(usage(span));
                 }
                 let values = values.iter();
-                quote!(#rule::#variant(vec![#((#values).into()),*]))
+                quote!(#rule::#variant(::std::vec![#((#values).into()),*]))
             }
             Self::Bounds => {
                 let bounds: Vec<Expr> = content

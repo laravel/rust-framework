@@ -402,6 +402,32 @@ async fn bodies_read_into_memory_are_limited_to_2_mb() {
 }
 
 #[tokio::test]
+async fn forms_without_a_length_are_left_for_routes_that_allow_more() {
+    use tower::ServiceExt;
+
+    let body = format!("name={}", "x".repeat(3 * MB));
+    let chunked =
+        laravel::axum::body::Body::from_stream(futures_util::stream::once(
+            async move { Ok::<_, std::io::Error>(body) },
+        ));
+    let mut request = http::Request::post("/imports")
+        .header("host", "localhost")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(chunked)
+        .unwrap();
+    request
+        .extensions_mut()
+        .insert(laravel::axum::extract::ConnectInfo(std::net::SocketAddr::from((
+            [127, 0, 0, 1],
+            0,
+        ))));
+
+    let response = sized_app().into_router().oneshot(request).await.unwrap();
+
+    assert_eq!(response.status(), 200);
+}
+
+#[tokio::test]
 async fn multipart_forms_may_be_up_to_16_mb() {
     let app = sized_app();
 

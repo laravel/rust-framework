@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
+use axum::extract::rejection::RawPathParamsRejection;
 use axum::extract::{FromRequestParts, RawPathParams};
 use axum::middleware::Next;
 use axum::response::IntoResponse;
@@ -670,15 +671,15 @@ async fn with_current_route(
     limits: Limits,
 ) -> axum::response::Response {
     let (mut parts, body) = request.into_parts();
-    let mut params: Vec<_> = RawPathParams::from_request_parts(&mut parts, &())
-        .await
-        .map(|params| {
-            params
-                .iter()
-                .map(|(key, value)| (key.to_owned(), value.to_owned()))
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut params: Vec<_> = match RawPathParams::from_request_parts(&mut parts, &()).await {
+        Ok(params) => params
+            .iter()
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+            .collect(),
+        // A parameter that isn't text names no page, so the route never sees it...
+        Err(RawPathParamsRejection::InvalidUtf8InPathParam(_)) => return abort(404).into_response(),
+        Err(_) => Vec::new(),
+    };
 
     if let Some(DomainParams(mut domain)) = parts.extensions.remove::<DomainParams>() {
         domain.append(&mut params);

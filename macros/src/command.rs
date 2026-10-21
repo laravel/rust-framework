@@ -312,7 +312,7 @@ fn registration(ty: &TokenStream, conditions: &[TokenStream]) -> TokenStream {
         #(#conditions)*
         ::laravel::console::__inventory::submit! {
             ::laravel::console::__Registration {
-                crate_name: env!("CARGO_CRATE_NAME"),
+                crate_name: ::core::env!("CARGO_CRATE_NAME"),
                 name: || ::std::any::type_name::<#ty>(),
                 definition: || <#ty as ::laravel::console::clap::CommandFactory>::command(),
                 register: |commands| { commands.add::<#ty>(); },

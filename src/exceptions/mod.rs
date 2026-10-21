@@ -285,13 +285,24 @@ impl ExceptionHandler {
         let status = self.status_of(&error);
         let reported = self.report_with(&error, status, false);
 
-        let mut response = self
+        let rendered = self
             .exceptions
             .renderers
             .iter()
             .rev()
-            .find_map(|render| render(&error, request, status))
-            .unwrap_or_else(|| self.render(&error, status, request));
+            .find_map(|render| render(&error, request, status));
+        let mut response = match rendered {
+            Some(mut rendered) => match rendered.extensions_mut().remove::<PendingError>() {
+                // A renderer that fails, such as with a broken view, gets the built-in page instead...
+                Some(PendingError(failed)) => {
+                    let status = self.status_of(&failed);
+                    self.report_with(&failed, status, false);
+                    self.render(&failed, status, request)
+                }
+                None => rendered,
+            },
+            None => self.render(&error, status, request),
+        };
 
         if let Some(headers) = error.headers() {
             append_missing(headers, response.headers_mut(), &[]);
