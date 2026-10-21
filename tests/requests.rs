@@ -449,10 +449,12 @@ fn debug_output_redacts_credentials_and_passwords() {
 
     let debug = format!("{request:?}");
 
-    for secret in ["session-id", "api-token", "hunter2", "swordfish"] {
-        assert!(!debug.contains(secret), "{secret} was shown: {debug}");
-    }
+    let leaked = ["session-id", "api-token", "hunter2", "swordfish"]
+        .iter()
+        .filter(|secret| debug.contains(**secret))
+        .count();
+    assert_eq!(leaked, 0, "the debug output shows credentials");
     for shown in ["/login", "Taylor", "text/html", "\"cookie\": \"[redacted]\""] {
-        assert!(debug.contains(shown), "{shown} wasn't shown: {debug}");
+        assert!(debug.contains(shown), "the debug output doesn't show {shown}");
     }
 }
