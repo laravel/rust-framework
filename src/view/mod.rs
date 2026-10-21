@@ -171,9 +171,9 @@ impl View {
     /// empty `errors` map unless you supply one, so templates can always check a
     /// field's messages.
     ///
-    /// Messages in a named [error bag](crate::validation::InvalidInput::in_bag)
-    /// go in `error_bags` instead, under the bag's name, which templates read
-    /// with `error("email", "login")`.
+    /// Messages for a named [form](crate::validation::InvalidInput::for_form)
+    /// go in `form_errors` instead, under the form's name, which templates read
+    /// with `error("email", form="login")`.
     ///
     /// ```no_run
     /// # use laravel::http::StatusCode;
@@ -192,11 +192,11 @@ impl View {
     /// ```
     pub fn with_errors(mut self, errors: impl std::borrow::Borrow<crate::validation::InvalidInput>) -> Self {
         let errors = errors.borrow();
-        if errors.bag() == "default" {
+        if errors.form() == "default" {
             self.data.insert("errors", errors.errors());
         }
         self.data
-            .insert("error_bags", serde_json::json!({ errors.bag(): errors.errors() }));
+            .insert("form_errors", serde_json::json!({ errors.form(): errors.errors() }));
         self
     }
 
@@ -231,16 +231,16 @@ impl View {
         let data = self.data.values()?;
         let shared_with_request = context.view_data();
         let mut request = Cow::Borrowed(shared_with_request.values()?);
-        if !request.contains_key("error_bags")
-            && let Some(bags) = session.as_ref().and_then(|session| session.get::<Value>("errors"))
+        if !request.contains_key("form_errors")
+            && let Some(forms) = session.as_ref().and_then(|session| session.get::<Value>("errors"))
         {
             let request = request.to_mut();
             if !request.contains_key("errors")
-                && let Some(errors) = bags.get("default")
+                && let Some(errors) = forms.get("default")
             {
                 request.insert("errors".to_owned(), errors.clone());
             }
-            request.insert("error_bags".to_owned(), bags);
+            request.insert("form_errors".to_owned(), forms);
         }
 
         if views.finder.extensions().next().is_none() {

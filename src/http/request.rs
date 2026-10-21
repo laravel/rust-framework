@@ -1026,7 +1026,7 @@ impl Request {
                 Err(invalid) if errors.is_empty() => invalid,
                 _ => errors,
             };
-            Err(ValidationError::Invalid(errors.in_bag(T::error_bag())))
+            Err(ValidationError::Invalid(errors.for_form(T::form())))
         }
     }
 

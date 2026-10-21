@@ -14,7 +14,7 @@ struct Names {
 }
 
 pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
-    let error_bag = error_bag(&input.attrs)?;
+    let form = form(&input.attrs)?;
     let container = names(&input.attrs)?;
     let Data::Struct(data) = &input.data else {
         return Err(syn::Error::new_spanned(
@@ -130,39 +130,39 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
             fn rules() -> ::laravel::validation::Rules {
                 ::laravel::validation::Rules::new() #(#declarations)*
             }
-            #error_bag
+            #form
         }
     })
 }
 
-/// The struct's `#[validate(error_bag = "login")]`, as the `error_bag` method.
+/// The struct's `#[validate(form = "login")]`, as the `form` method.
 /// Rules belong on fields, so it's the only setting a struct takes.
-fn error_bag(attrs: &[Attribute]) -> syn::Result<Option<TokenStream>> {
-    let mut bag = None;
+fn form(attrs: &[Attribute]) -> syn::Result<Option<TokenStream>> {
+    let mut form = None;
     for attr in attrs.iter().filter(|attr| attr.path().is_ident("validate")) {
         let rules_error = || syn::Error::new_spanned(attr, "validation rules belong on input fields");
         let syn::Meta::List(list) = &attr.meta else {
             return Err(rules_error());
         };
         list.parse_nested_meta(|meta| {
-            if !meta.path.is_ident("error_bag") {
+            if !meta.path.is_ident("form") {
                 return Err(rules_error());
             }
-            if bag.is_some() {
-                return Err(meta.error("the error bag is already named"));
+            if form.is_some() {
+                return Err(meta.error("the form is already named"));
             }
             let name = meta.value()?.parse::<LitStr>()?;
             if name.value().is_empty() {
-                return Err(syn::Error::new_spanned(name, "the error bag needs a name"));
+                return Err(syn::Error::new_spanned(name, "the form needs a name"));
             }
-            bag = Some(name);
+            form = Some(name);
             Ok(())
         })?;
     }
-    Ok(bag.map(|bag| {
+    Ok(form.map(|form| {
         quote! {
-            fn error_bag() -> &'static str {
-                #bag
+            fn form() -> &'static str {
+                #form
             }
         }
     }))

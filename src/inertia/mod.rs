@@ -541,9 +541,11 @@ impl ::inertia::Session for crate::session::Session {
         };
 
         let mut bags = stored.and_then(|value| value.as_object().cloned()).unwrap_or_default();
-        for (bag, errors) in flashed {
+        for (form, errors) in flashed {
             let (Some(stored), Some(errors)) = (
-                bags.entry(bag).or_insert_with(|| serde_json::json!({})).as_object_mut(),
+                bags.entry(form)
+                    .or_insert_with(|| serde_json::json!({}))
+                    .as_object_mut(),
                 errors.as_object(),
             ) else {
                 continue;

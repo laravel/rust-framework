@@ -96,8 +96,7 @@ associative traversal, database/file rules and the rest of the rule
 catalog (including named-zone date-time validation and
 cross-collection references) remain outside the current API. Custom rules currently return one
 message on their field; Classic's multiple-message callbacks, alternate error
-keys, validator mutation and translation APIs are not implemented. Named error
-bags, translation catalogs, application-wide message overrides, deeper index placeholders and ordinal positions remain future work.
+keys, validator mutation and translation APIs are not implemented. Translation catalogs, application-wide message overrides, deeper index placeholders and ordinal positions remain future work.
 
 ## Maintaining fixtures
 

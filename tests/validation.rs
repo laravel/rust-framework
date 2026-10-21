@@ -487,7 +487,7 @@ async fn inertia_redirects_and_version_reload_preserve_errors() {
 
 #[cfg(any(feature = "minijinja", feature = "inertia"))]
 #[derive(Debug, Deserialize, Validate)]
-#[validate(error_bag = "login")]
+#[validate(form = "login")]
 struct Login {
     #[validate(required)]
     email: String,
@@ -495,12 +495,12 @@ struct Login {
 
 #[cfg(feature = "minijinja")]
 #[tokio::test]
-async fn named_error_bags_keep_each_form_on_a_page_to_its_own_errors() {
+async fn named_forms_keep_each_form_on_a_page_to_its_own_errors() {
     let root = crate::support::TempDir::with_files(
-        "error-bags",
+        "forms",
         &[(
             "resources/views/account.html",
-            r#"login:{{ error('email', 'login') }}|register:{{ error('email') }}|count:{{ errors | length }}"#,
+            r#"login:{{ error('email', form='login') }}|register:{{ error('email') }}|count:{{ errors | length }}"#,
         )],
     );
     let base = root.to_path_buf();
@@ -515,12 +515,12 @@ async fn named_error_bags_keep_each_form_on_a_page_to_its_own_errors() {
             routing.web(|route: &mut Router| {
                 route.get("/account", || async { laravel::view("account", ()) });
                 route.post("/login", |Valid(login): Valid<Login>| async move { login.email });
-                route.post("/register", store);
+                route.post("/sign-in", login);
                 route.post("/both", || async {
                     Redirect::back()
                         .with_errors(InvalidInput::new().with("email", "Taken."))
-                        .with_errors(InvalidInput::new().with("email", "Unknown.").in_bag("login"))
-                        .with_errors(InvalidInput::new().with("email", "Locked.").in_bag("login"))
+                        .with_errors(InvalidInput::new().with("email", "Unknown.").for_form("login"))
+                        .with_errors(InvalidInput::new().with("email", "Locked.").for_form("login"))
                 });
                 route.post("/fragment", |request: Request| async move {
                     let errors = request.validate::<Login>().await.unwrap_err();
@@ -548,13 +548,13 @@ async fn named_error_bags_keep_each_form_on_a_page_to_its_own_errors() {
         .await
         .assert_see("login:The email field is required.|register:|count:0");
 
-    let register = app
-        .post("/register")
+    let sign_in = app
+        .post("/sign-in")
         .header("referer", "/account")
-        .form([("email", ""), ("_error_bag", "signup")])
+        .form([("email", "taylor@laravel.com"), ("_form", "sign_in")])
         .await;
-    register
-        .assert_session_has_errors_in("signup", &["email"])
+    sign_in
+        .assert_session_has_errors_in("sign_in", &["email", "password"])
         .assert_valid(&[]);
 
     let both = app.post("/both").header("referer", "/account").await;
@@ -575,7 +575,7 @@ async fn named_error_bags_keep_each_form_on_a_page_to_its_own_errors() {
 
 #[cfg(feature = "inertia")]
 #[tokio::test]
-async fn inertia_pages_receive_named_error_bags_by_name() {
+async fn inertia_pages_receive_a_forms_errors_under_its_name() {
     use laravel::inertia::{self, Inertia};
     struct Handle;
     impl inertia::Middleware for Handle {}

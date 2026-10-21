@@ -377,8 +377,8 @@ impl ExceptionHandler {
         {
             let input = crate::context::Context::current().and_then(|context| context.form_input());
             let input = input.as_deref().unwrap_or_else(|| request.all());
-            let errors = match input.get("_error_bag").and_then(Value::as_str) {
-                Some(bag) if !bag.is_empty() => Cow::Owned(invalid.clone().in_bag(bag)),
+            let errors = match input.get("_form").and_then(Value::as_str) {
+                Some(form) if !form.is_empty() => Cow::Owned(invalid.clone().for_form(form)),
                 _ => Cow::Borrowed(invalid),
             };
 

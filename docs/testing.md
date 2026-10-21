@@ -355,8 +355,8 @@ let html = response.text();
 | `assert_valid(&[..])` | No validation errors for the fields. Pass `&[]` to assert no errors at all. |
 | `assert_session_has(key, value)` | That the session has the value, as the request left it. |
 | `assert_session_missing(key)` | That the session has no value for the key. |
-| `assert_session_has_errors(&[..])` | Validation errors for the fields, in the session's default error bag. |
-| `assert_session_has_errors_in(bag, &[..])` | Validation errors for the fields, in the session's named [error bag](validation.md#named-error-bags). |
+| `assert_session_has_errors(&[..])` | Validation errors for the fields, in the session, for the default form. |
+| `assert_session_has_errors_in(form, &[..])` | Validation errors for the fields, in the session, for the named [form](validation.md#pages-with-several-forms). |
 | `assert_error::<E>()` | That the response was rendered for an error of the type, including one wrapped in context. |
 | `assert_error_where(\|error: &E\| ..)` | That the response's error is of the type and passes the check. |
 | `assert_reported::<E>()` | That an error of the type was [reported](#testing-errors). |

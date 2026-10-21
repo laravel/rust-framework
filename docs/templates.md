@@ -669,7 +669,7 @@ When a form fails validation, the re-rendered view receives `errors` with each f
 
 Name a nested field with dots, as in `error("address.city")`. Every view has an `errors` variable, empty by default, which maps each field to all of its messages. Use it for a summary, as in `{% if errors %}`, or to list every message with `{% for message in errors.email %}`.
 
-On a page with several forms, read a form's [named error bag](validation.md#named-error-bags) with a second argument: `error("email", "login")`. `errors` holds the default bag, and `error_bags` holds every bag by name.
+On a [page with several forms](validation.md#pages-with-several-forms), name the form to read its errors: `error("email", form="login")`. `errors` holds the default form's errors, and `form_errors` holds every named form's errors by name.
 
 To keep what the user typed, use `old(..)`. After a failed validation redirects back, `old(..)` returns the value the field was submitted with, or else its second argument. Name a nested field with dots, as in `old("address.city")`. Password fields are never kept:
 

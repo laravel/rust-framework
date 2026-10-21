@@ -110,10 +110,10 @@ pub trait Validate {
     /// The input's rules, in declaration order.
     fn rules() -> Rules;
 
-    /// The error bag for the input's errors, `default` unless the derive names
-    /// another with `#[validate(error_bag = "login")]`.
+    /// The form the input's errors belong to, `default` unless the derive names
+    /// another with `#[validate(form = "login")]`.
     #[must_use]
-    fn error_bag() -> &'static str {
+    fn form() -> &'static str {
         "default"
     }
 }
@@ -123,8 +123,8 @@ impl<T: Validate> Validate for Box<T> {
         T::rules()
     }
 
-    fn error_bag() -> &'static str {
-        T::error_bag()
+    fn form() -> &'static str {
+        T::form()
     }
 }
 

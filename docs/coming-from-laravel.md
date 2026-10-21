@@ -762,7 +762,7 @@ Laravel Omega's encrypted payloads match Laravel Classic's `Crypt`, and Laravel 
 | Blade recompiles edited views in production | Templates are read once outside debug mode |
 | `HtmlString` is never escaped, wherever it is | Only markup given with `with_html` skips escaping. `Html` inside other data is escaped |
 | `$errors` is a `ViewErrorBag` flashed across redirects, with `@error` | `errors` maps each field to its messages, and `error('email')` returns the first, shared from the session or given with `View::with_errors` |
-| `$errors->login`, `@error('email', 'login')`, and `validateWithBag('login', ..)` | `error_bags.login`, `error('email', 'login')`, and `#[validate(error_bag = "login")]` or `InvalidInput::in_bag` |
+| `$errors->login`, `@error('email', 'login')`, and `validateWithBag('login', ..)` | Named forms: `form_errors.login`, `error('email', form='login')`, and `#[validate(form = "login")]` or `InvalidInput::for_form` |
 | `@method`, `asset()`, composers, and creators | Not yet |
 | `{{ 10.0 }}` prints `10`, and a `true` attribute is `disabled="disabled"` | `10.0`, and a bare `disabled` |
 | `{{ true }}` prints `1`, and `{{ false }}` prints nothing | They print `true` and `false` |

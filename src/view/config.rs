@@ -21,7 +21,7 @@ impl crate::foundation::ServiceProvider for ViewServiceProvider {
         views.engine("html", super::MiniJinja::new());
 
         views.share("errors", Map::<String, Value>::new());
-        views.share("error_bags", Map::<String, Value>::new());
+        views.share("form_errors", Map::<String, Value>::new());
     }
 }
 
