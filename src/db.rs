@@ -110,6 +110,7 @@ pub use laravel_omega_macros::Json;
 /// using those borrowed fields, with parentheses around each row.
 /// Empty expansions fail before the query acquires a connection. Use `{{` and `}}` for literal
 /// braces, including inside quoted SQL or comments. The macro rejects bindings inside quotes or comments.
+/// `--`, `/* */` and `#` start comments, except that `#>`, `#>>` and `#-` are JSON operators.
 /// The macro evaluates the connection expression once and does not consume it. A transaction
 /// stays mutably borrowed until the returned query is executed or dropped.
 /// Without a receiver, the macro resolves the effective default at construction using `?`.

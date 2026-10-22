@@ -35,7 +35,7 @@ impl<'a> From<&&'a PasswordHash> for Value<'a> {
 impl crate::db::__DecodeSealed for PasswordHash {}
 
 impl crate::db::Decode for PasswordHash {
-    fn decode(row: &AnyRow, index: usize) -> crate::Result<Self> {
+    fn decode(row: &AnyRow, index: usize) -> sqlx::Result<Self> {
         String::decode(row, index).map(Self)
     }
 }

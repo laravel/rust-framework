@@ -425,6 +425,28 @@ async fn errors_rendered_as_the_redirect_are_reported() {
 }
 
 #[tokio::test]
+async fn uris_without_a_leading_slash_are_paths() {
+    let app = app();
+
+    app.get("cookies/theme").await.assert_ok().assert_see("none");
+    app.get("api/list?page=2")
+        .await
+        .assert_ok()
+        .assert_json(json!({ "tags": ["rust"] }));
+    app.get("").await.assert_ok().assert_see("home");
+    app.get("http://localhost/cookies/theme")
+        .await
+        .assert_ok()
+        .assert_see("none");
+}
+
+#[test]
+#[should_panic(expected = "The test request URI `/search?q=two words` is invalid")]
+fn invalid_uris_fail_when_the_request_is_made() {
+    let _ = app().get("/search?q=two words");
+}
+
+#[tokio::test]
 #[should_panic(expected = "Followed 10 redirects without arriving at a page")]
 async fn redirect_loops_fail() {
     app().get("/redirect/loop").follow_redirects().await;
@@ -592,7 +614,7 @@ async fn cookies_expire_at_the_applications_time() {
 }
 
 #[tokio::test]
-#[should_panic(expected = "Files can't be attached to a JSON body")]
+#[should_panic(expected = "Files can't be attached to a JSON or raw body")]
 async fn files_cant_be_attached_to_json_bodies() {
     app()
         .post("/echo")

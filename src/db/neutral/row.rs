@@ -10,8 +10,8 @@ use sqlx::{Column as _, Row as _, ValueRef as _};
 use ulid::Ulid;
 use uuid::Uuid;
 
+use crate::Result;
 use crate::numeric::Decimal;
-use crate::{Error, Result};
 
 use super::super::Json;
 use super::temporal;
@@ -99,11 +99,27 @@ impl AnyRow {
     ///
     /// # Errors
     /// Fails for missing columns, SQL NULL without `Option`, incompatible types or integer overflow.
+    /// Decoding errors identify the column as requested, by name or position.
     pub fn try_get<'a, T: Decode>(&self, index: impl Into<ColumnIndex<'a>>) -> Result<T> {
-        let index = match index.into() {
-            ColumnIndex::Position(index) => dispatch!(self, AnyRow, row => row.try_column(index)?.ordinal()),
-            ColumnIndex::Name(name) => dispatch!(self, AnyRow, row => row.try_column(name.as_ref())?.ordinal()),
+        let (index, name) = match index.into() {
+            ColumnIndex::Position(index) => (dispatch!(self, AnyRow, row => row.try_column(index)?.ordinal()), None),
+            ColumnIndex::Name(name) => (
+                dispatch!(self, AnyRow, row => row.try_column(name.as_ref())?.ordinal()),
+                Some(name),
+            ),
         };
+
+        self.decode(index).map_err(|error| match (error, name) {
+            (sqlx::Error::ColumnDecode { source, .. }, Some(name)) => sqlx::Error::ColumnDecode {
+                index: name.into_owned(),
+                source,
+            }
+            .into(),
+            (error, _) => error.into(),
+        })
+    }
+
+    fn decode<T: Decode>(&self, index: usize) -> sqlx::Result<T> {
         // Reject SQL NULL before native decoders can substitute an empty value...
         if !T::NULLABLE && dispatch!(self, AnyRow, row => row.try_get_raw(index)?.is_null()) {
             return Err(conversion_error(index, sqlx::error::UnexpectedNullError));
@@ -133,7 +149,7 @@ pub trait Decode: private::Sealed + Sized {
     #[doc(hidden)]
     const NULLABLE: bool = false;
     #[doc(hidden)]
-    fn decode(row: &AnyRow, index: usize) -> Result<Self>;
+    fn decode(row: &AnyRow, index: usize) -> sqlx::Result<Self>;
 }
 
 mod private {
@@ -145,28 +161,27 @@ mod private {
 pub use private::Sealed as __DecodeSealed;
 
 #[doc(hidden)]
-pub fn __decode_enum<T: serde::de::DeserializeOwned>(row: &AnyRow, index: usize) -> Result<T> {
+pub fn __decode_enum<T: serde::de::DeserializeOwned>(row: &AnyRow, index: usize) -> sqlx::Result<T> {
     let value = String::decode(row, index)?;
     serde_json::from_value(serde_json::Value::String(value)).map_err(|error| conversion_error(index, error))
 }
 
-pub(super) fn conversion_error(index: usize, error: impl Into<sqlx::error::BoxDynError>) -> Error {
+pub(super) fn conversion_error(index: usize, error: impl Into<sqlx::error::BoxDynError>) -> sqlx::Error {
     sqlx::Error::ColumnDecode {
         index: index.to_string(),
         source: error.into(),
     }
-    .into()
 }
 
 impl private::Sealed for i64 {}
 impl Decode for i64 {
-    fn decode(row: &AnyRow, index: usize) -> Result<Self> {
+    fn decode(row: &AnyRow, index: usize) -> sqlx::Result<Self> {
         match row {
             #[cfg(feature = "database-postgres")]
             AnyRow::Postgres(row) => match row.try_get_raw(index)?.type_info().name() {
-                "INT2" => row.try_get::<i16, _>(index).map(Self::from).map_err(Into::into),
-                "INT4" => row.try_get::<i32, _>(index).map(Self::from).map_err(Into::into),
-                _ => row.try_get(index).map_err(Into::into),
+                "INT2" => row.try_get::<i16, _>(index).map(Self::from),
+                "INT4" => row.try_get::<i32, _>(index).map(Self::from),
+                _ => row.try_get(index),
             },
             #[cfg(feature = "database-mysql")]
             AnyRow::MySql(row) => {
@@ -174,10 +189,10 @@ impl Decode for i64 {
                     let value = row.try_get::<u64, _>(index)?;
                     return Self::try_from(value).map_err(|error| conversion_error(index, error));
                 }
-                row.try_get(index).map_err(Into::into)
+                row.try_get(index)
             }
             #[cfg(feature = "database-sqlite")]
-            AnyRow::Sqlite(row) => row.try_get(index).map_err(Into::into),
+            AnyRow::Sqlite(row) => row.try_get(index),
         }
     }
 }
@@ -186,7 +201,7 @@ macro_rules! integer {
     ($($type:ty),+) => { $(
         impl private::Sealed for $type {}
         impl Decode for $type {
-            fn decode(row: &AnyRow, index: usize) -> Result<Self> {
+            fn decode(row: &AnyRow, index: usize) -> sqlx::Result<Self> {
                 Self::try_from(i64::decode(row, index)?).map_err(|error| conversion_error(index, error))
             }
         }
@@ -197,11 +212,11 @@ integer!(i8, i16, i32);
 
 impl private::Sealed for u64 {}
 impl Decode for u64 {
-    fn decode(row: &AnyRow, index: usize) -> Result<Self> {
+    fn decode(row: &AnyRow, index: usize) -> sqlx::Result<Self> {
         match row {
             #[cfg(feature = "database-mysql")]
             AnyRow::MySql(native) if native.try_get_raw(index)?.type_info().name().contains("UNSIGNED") => {
-                native.try_get(index).map_err(Into::into)
+                native.try_get(index)
             }
             _ => Self::try_from(i64::decode(row, index)?).map_err(|error| conversion_error(index, error)),
         }
@@ -212,7 +227,7 @@ macro_rules! unsigned {
     ($($type:ty),+) => { $(
         impl private::Sealed for $type {}
         impl Decode for $type {
-            fn decode(row: &AnyRow, index: usize) -> Result<Self> {
+            fn decode(row: &AnyRow, index: usize) -> sqlx::Result<Self> {
                 Self::try_from(u64::decode(row, index)?).map_err(|error| conversion_error(index, error))
             }
         }
@@ -223,13 +238,13 @@ unsigned!(u8, u16, u32, usize);
 
 impl private::Sealed for f64 {}
 impl Decode for f64 {
-    fn decode(row: &AnyRow, index: usize) -> Result<Self> {
+    fn decode(row: &AnyRow, index: usize) -> sqlx::Result<Self> {
         match row {
             #[cfg(feature = "database-postgres")]
             AnyRow::Postgres(row) if row.try_get_raw(index)?.type_info().name() == "FLOAT4" => {
-                row.try_get::<f32, _>(index).map(Self::from).map_err(Into::into)
+                row.try_get::<f32, _>(index).map(Self::from)
             }
-            _ => dispatch!(row, AnyRow, row => row.try_get(index).map_err(Into::into)),
+            _ => dispatch!(row, AnyRow, row => row.try_get(index)),
         }
     }
 }
@@ -238,8 +253,8 @@ macro_rules! native {
     ($($type:ty),+) => { $(
         impl private::Sealed for $type {}
         impl Decode for $type {
-            fn decode(row: &AnyRow, index: usize) -> Result<Self> {
-                dispatch!(row, AnyRow, row => row.try_get(index).map_err(Into::into))
+            fn decode(row: &AnyRow, index: usize) -> sqlx::Result<Self> {
+                dispatch!(row, AnyRow, row => row.try_get(index))
             }
         }
     )+ };
@@ -251,7 +266,7 @@ macro_rules! address {
     ($($type:ty),+) => { $(
         impl private::Sealed for $type {}
         impl Decode for $type {
-            fn decode(row: &AnyRow, index: usize) -> Result<Self> {
+            fn decode(row: &AnyRow, index: usize) -> sqlx::Result<Self> {
                 String::decode(row, index)?.parse().map_err(|error| conversion_error(index, error))
             }
         }
@@ -262,25 +277,25 @@ address!(IpAddr, Ipv4Addr, Ipv6Addr);
 
 impl<T: serde::de::DeserializeOwned> private::Sealed for Json<T> {}
 impl<T: serde::de::DeserializeOwned> Decode for Json<T> {
-    fn decode(row: &AnyRow, index: usize) -> Result<Self> {
-        dispatch!(row, AnyRow, row => row.try_get(index).map_err(Into::into))
+    fn decode(row: &AnyRow, index: usize) -> sqlx::Result<Self> {
+        dispatch!(row, AnyRow, row => row.try_get(index))
     }
 }
 
 impl private::Sealed for serde_json::Value {}
 impl Decode for serde_json::Value {
-    fn decode(row: &AnyRow, index: usize) -> Result<Self> {
+    fn decode(row: &AnyRow, index: usize) -> sqlx::Result<Self> {
         Json::<Self>::decode(row, index).map(|value| value.0)
     }
 }
 
 impl private::Sealed for Uuid {}
 impl Decode for Uuid {
-    fn decode(row: &AnyRow, index: usize) -> Result<Self> {
+    fn decode(row: &AnyRow, index: usize) -> sqlx::Result<Self> {
         match row {
             #[cfg(feature = "database-postgres")]
             AnyRow::Postgres(native) if native.try_get_raw(index)?.type_info().name() == "UUID" => {
-                native.try_get(index).map_err(Into::into)
+                native.try_get(index)
             }
             _ => String::decode(row, index)?
                 .parse()
@@ -291,7 +306,7 @@ impl Decode for Uuid {
 
 impl private::Sealed for Ulid {}
 impl Decode for Ulid {
-    fn decode(row: &AnyRow, index: usize) -> Result<Self> {
+    fn decode(row: &AnyRow, index: usize) -> sqlx::Result<Self> {
         String::decode(row, index)?
             .parse()
             .map_err(|error| conversion_error(index, error))
@@ -311,7 +326,7 @@ macro_rules! temporal {
     ($type:ty, $native:ty, $convert:ident, $mysql:expr, $sqlite:expr) => {
         impl private::Sealed for $type {}
         impl Decode for $type {
-            fn decode(row: &AnyRow, index: usize) -> Result<Self> {
+            fn decode(row: &AnyRow, index: usize) -> sqlx::Result<Self> {
                 let value = match row {
                     #[cfg(feature = "database-postgres")]
                     AnyRow::Postgres(row) => {
@@ -354,12 +369,12 @@ temporal!(
 
 impl private::Sealed for Decimal {}
 impl Decode for Decimal {
-    fn decode(row: &AnyRow, index: usize) -> Result<Self> {
+    fn decode(row: &AnyRow, index: usize) -> sqlx::Result<Self> {
         match row {
             #[cfg(feature = "database-postgres")]
-            AnyRow::Postgres(row) => row.try_get(index).map_err(Into::into),
+            AnyRow::Postgres(row) => row.try_get(index),
             #[cfg(feature = "database-mysql")]
-            AnyRow::MySql(row) => row.try_get(index).map_err(Into::into),
+            AnyRow::MySql(row) => row.try_get(index),
             #[cfg(feature = "database-sqlite")]
             AnyRow::Sqlite(row) => row
                 .try_get::<String, _>(index)?
@@ -373,7 +388,7 @@ impl<T: Decode> private::Sealed for Option<T> {}
 impl<T: Decode> Decode for Option<T> {
     const NULLABLE: bool = true;
 
-    fn decode(row: &AnyRow, index: usize) -> Result<Self> {
+    fn decode(row: &AnyRow, index: usize) -> sqlx::Result<Self> {
         if dispatch!(row, AnyRow, row => row.try_get_raw(index)?.is_null()) {
             return Ok(None);
         }

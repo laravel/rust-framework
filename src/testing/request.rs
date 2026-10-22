@@ -21,11 +21,21 @@ use crate::http::client::attachment::Source;
 use crate::session::{RecordSession, SavedSession, SessionSeed};
 use crate::view::RenderedView;
 
+/// The URI a test gives, as a full URL with a scheme, or else a path, which may omit its leading `/`.
+#[track_caller]
+fn parse_uri(uri: &str) -> http::Uri {
+    let parsed = match uri.parse::<http::Uri>() {
+        Ok(parsed) if parsed.scheme().is_some() || uri.starts_with('/') => Ok(parsed),
+        _ => format!("/{uri}").parse::<http::Uri>(),
+    };
+
+    parsed.unwrap_or_else(|error| panic!("The test request URI `{uri}` is invalid: {error}"))
+}
+
 /// The `Host` a browser would send for a request to the URI. A URL keeps its
 /// own host, and a path gets the application's host.
-fn host(uri: &str, app_url: &str) -> HeaderValue {
-    let absolute = uri.parse::<http::Uri>().ok().filter(|uri| uri.scheme().is_some());
-    let host = match absolute.as_ref().and_then(http::Uri::authority) {
+fn host(uri: &http::Uri, app_url: &str) -> HeaderValue {
+    let host = match uri.authority() {
         Some(authority) => authority.as_str(),
         None => app_url
             .split_once("://")
@@ -45,7 +55,7 @@ fn host(uri: &str, app_url: &str) -> HeaderValue {
 pub struct TestRequest {
     application: Application,
     method: Method,
-    uri: String,
+    uri: http::Uri,
     headers: HeaderMap,
     /// The cookies to send, by name.
     cookies: Vec<RequestCookie>,
@@ -61,16 +71,18 @@ pub struct TestRequest {
 
 impl TestRequest {
     /// A request from `127.0.0.1` to the application, from one of its own pages.
+    #[track_caller]
     pub(super) fn new(application: Application, method: Method, uri: &str) -> Self {
+        let uri = parse_uri(uri);
         let mut headers = HeaderMap::new();
-        headers.insert(header::HOST, host(uri, &application.config().app.url));
+        headers.insert(header::HOST, host(&uri, &application.config().app.url));
         // Simulate a browser on the application's own pages for forgery protection...
         headers.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
 
         Self {
             application,
             method,
-            uri: uri.to_owned(),
+            uri,
             headers,
             cookies: Vec::new(),
             body: Bytes::new(),
@@ -187,6 +199,26 @@ impl TestRequest {
         self
     }
 
+    /// Send a body exactly as given, such as a webhook's payload or input that
+    /// isn't valid JSON. Set its `content-type` with [`header`](Self::header).
+    /// The last of `body`, [`json`](Self::json) and [`form`](Self::form) gives
+    /// the body, and files can't be [attached](Self::attach) to it.
+    ///
+    /// ```no_run
+    /// # use laravel::testing::MakesHttpRequests;
+    /// # async fn test(app: laravel::Application) {
+    /// app.post("/webhooks/stripe")
+    ///     .header("content-type", "application/json")
+    ///     .body(r#"{"type": "invoice.paid"}"#)
+    ///     .await
+    ///     .assert_ok();
+    /// # }
+    /// ```
+    pub fn body(mut self, content: impl Into<Bytes>) -> Self {
+        self.body = content.into();
+        self
+    }
+
     /// Start the request's session with these values, such as a user's cart.
     /// Keys may use dot notation. The route must start a
     /// session, as the `web` group does.
@@ -235,7 +267,7 @@ impl TestRequest {
     /// Upload a file, as a form with a file input named `name` does. The
     /// request is sent as `multipart/form-data`, along with any
     /// [`form`](TestRequest::form) fields. It can't have a [`json`](TestRequest::json)
-    /// body. Unless the [`Attachment`] sets a content type, the request guesses it
+    /// or raw [`body`](TestRequest::body). Unless the [`Attachment`] sets a content type, the request guesses it
     /// from the file name, as browsers do. A relative path resolves against the
     /// application's base path.
     ///
@@ -302,7 +334,7 @@ impl TestRequest {
         } else {
             assert!(
                 self.body.is_empty(),
-                "Files can't be attached to a JSON body: give the other fields to `form` instead"
+                "Files can't be attached to a JSON or raw body: give the other fields to `form` instead"
             );
             Vec::new()
         };
@@ -352,9 +384,9 @@ impl TestRequest {
     ///
     /// # Panics
     ///
-    /// Panics when the URI is invalid, the application fails to boot, an
+    /// Panics when the application fails to boot, an
     /// [attached](Self::attach) file can't be read or goes with a
-    /// [`json`](Self::json) body, or [`follow_redirects`](Self::follow_redirects)
+    /// [`json`](Self::json) or raw [`body`](Self::body), or [`follow_redirects`](Self::follow_redirects)
     /// follows more than ten redirects.
     pub async fn send(mut self) -> TestResponse {
         if let Err(error) = self.application.boot().await {
@@ -405,7 +437,7 @@ impl TestRequest {
             .method(self.method.clone())
             .uri(self.url(&headers))
             .body(Body::from(self.body.clone()))
-            .expect("a valid request URI");
+            .expect("the request URI was parsed when the request was made");
         *request.headers_mut() = headers;
         let path = request
             .uri()
@@ -461,21 +493,18 @@ impl TestRequest {
 
     /// The URL the request goes to. A path uses the request's `Host` and the
     /// scheme of the application's URL. A full URL stays as given.
-    fn url(&self, headers: &HeaderMap) -> String {
+    fn url(&self, headers: &HeaderMap) -> http::Uri {
         let app_url = Url::parse(&self.application.config().app.url)
             .ok()
             .filter(|url| matches!(url.scheme(), "http" | "https"));
         let host = headers.get(header::HOST).and_then(|host| host.to_str().ok());
 
         match (app_url, host) {
-            (Some(app_url), Some(host)) if self.uri.starts_with('/') => {
-                let url = format!("{}://{host}{}", app_url.scheme(), self.uri);
+            (Some(app_url), Some(host)) if self.uri.scheme().is_none() => {
                 // A `Host` that can't form a URL leaves the path for the application to reject...
-                if url.parse::<http::Uri>().is_ok() {
-                    url
-                } else {
-                    self.uri.clone()
-                }
+                format!("{}://{host}{}", app_url.scheme(), self.uri)
+                    .parse()
+                    .unwrap_or_else(|_| self.uri.clone())
             }
             _ => self.uri.clone(),
         }
@@ -531,7 +560,9 @@ impl TestRequest {
             self.headers.remove(header::CONTENT_LENGTH);
         }
         // The whole URL, so the next request keeps its scheme, as signed URLs and `url::to` need...
-        self.uri = location[..::url::Position::AfterQuery].to_owned();
+        self.uri = location[..::url::Position::AfterQuery]
+            .parse()
+            .expect("a redirect within the application is a valid URI");
         for cookie in response.set_cookies() {
             self.receive_cookie(response, &cookie);
         }

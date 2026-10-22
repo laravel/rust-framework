@@ -106,6 +106,27 @@ async fn raw_queries_bind_values_and_return_rows_counts_and_insert_ids() -> lara
 }
 
 #[tokio::test]
+async fn connection_failures_name_the_connection() -> laravel::Result<()> {
+    let app = application();
+    let manager = app.resolve::<DatabaseManager>().await;
+    manager.add_connection(
+        "archive",
+        ConnectionConfig::new("sqlite://missing/dir/archive.sqlite?mode=ro"),
+    );
+    let connection = manager.named_for::<Sqlite>("archive")?;
+
+    let query = connection.query("SELECT 1").select().await.unwrap_err();
+    let begin = connection.begin().await.err().unwrap();
+    let acquire = connection.acquire().await.unwrap_err();
+
+    for error in [query, begin, acquire] {
+        assert!(format!("{error:#}").contains("`archive`"), "{error:#}");
+        assert!(error.is::<sqlx::Error>());
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn named_connections_are_isolated_and_concurrent_lookups_share_a_pool() -> laravel::Result<()> {
     let app = application();
     let manager = app.resolve::<DatabaseManager>().await;

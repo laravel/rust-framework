@@ -144,13 +144,13 @@ fn parse_template(literal: &LitStr) -> syn::Result<Vec<Part>> {
         let mut consumed = ch.len_utf8();
         match &mut state {
             State::Sql => {
-                if remaining.starts_with("--") || ch == '#' {
+                if remaining.starts_with("--") || is_hash_comment(remaining) {
                     state = State::LineComment;
                 } else if remaining.starts_with("/*") {
                     state = State::BlockComment(1);
                     consumed = 2;
-                } else if matches!(ch, '\'' | '"' | '`' | '[') {
-                    state = State::Quote(if ch == '[' { ']' } else { ch });
+                } else if matches!(ch, '\'' | '"' | '`') {
+                    state = State::Quote(ch);
                 } else if ch == '$' {
                     if let Some(end) = remaining[1..].find('$') {
                         let tag = &remaining[1..end + 1];
@@ -216,6 +216,11 @@ fn parse_template(literal: &LitStr) -> syn::Result<Vec<Part>> {
     parts.push(Part::Sql(chunk));
 
     Ok(parts)
+}
+
+/// Whether `#` starts a MySQL comment here, rather than PostgreSQL's `#>`, `#>>` or `#-` JSON operators.
+fn is_hash_comment(remaining: &str) -> bool {
+    remaining.starts_with('#') && !remaining[1..].starts_with(['>', '-'])
 }
 
 /// Whether `tag` may name a dollar quote, as in `$$` or `$body$`.
@@ -288,7 +293,6 @@ mod tests {
             "SELECT '{value}'",
             "SELECT \"{value}\"",
             "SELECT `{value}`",
-            "SELECT [{value}]",
             "SELECT $$ {value} $$",
             "SELECT $tag$ {value} $tag$",
             "SELECT 1 -- {value}",
@@ -327,6 +331,9 @@ mod tests {
             "SELECT $tag$ {{literal}} $tag$, {value}",
             "SELECT 1 /* outer /* nested */ comment */ + {value}",
             "SELECT 1 -- {{comment}}\n + {value}",
+            "SELECT * FROM posts WHERE tags && ARRAY[{tag}] AND tags[{index}] = {tag}",
+            "SELECT data #>> '{{a,b}}' FROM posts WHERE id = {tag}",
+            "SELECT data #>> {path}, data #> {path}, data #- {path} FROM posts",
         ] {
             let literal = LitStr::new(sql, Span::call_site());
             let input = syn::parse2(quote! { connection, #literal }).unwrap();

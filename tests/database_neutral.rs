@@ -324,10 +324,19 @@ async fn row_mapping_contract(connection: &AnyConnection) -> laravel::Result<()>
             .await?
             .is_none()
     );
-    for sql in [
-        "SELECT 17 AS id, 'mapped' AS label, 3 AS type",
-        "SELECT NULL AS id, 'mapped' AS label, NULL AS note, 3 AS type",
-        "SELECT 256 AS id, 'mapped' AS label, NULL AS note, 3 AS type",
+    for (sql, message) in [
+        (
+            "SELECT 17 AS id, 'mapped' AS label, 3 AS type",
+            "no column found for name: note",
+        ),
+        (
+            "SELECT NULL AS id, 'mapped' AS label, NULL AS note, 3 AS type",
+            "error occurred while decoding column id: unexpected null",
+        ),
+        (
+            "SELECT 256 AS id, 'mapped' AS label, NULL AS note, 3 AS type",
+            "error occurred while decoding column id: number too large to fit in target type",
+        ),
     ] {
         let error = connection
             .query(db::sqlx::AssertSqlSafe(sql))
@@ -335,6 +344,7 @@ async fn row_mapping_contract(connection: &AnyConnection) -> laravel::Result<()>
             .await
             .unwrap_err();
         assert!(error.is::<db::sqlx::Error>());
+        assert!(format!("{error:#}").contains(message), "{error:#}");
     }
     let mut cursor = connection.query(sql).cursor_as::<Record<i64>>();
     assert_eq!(cursor.try_next().await?.unwrap().id, 17);

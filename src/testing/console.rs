@@ -307,13 +307,13 @@ impl TestCommandResult {
     ///
     /// # Panics
     ///
-    /// Panics when the text is absent.
+    /// Panics when the text is absent, including the exit code and both output streams in the message.
     #[track_caller]
     pub fn assert_output_contains(&self, expected: &str) -> &Self {
         assert!(
             self.output.contains(expected),
-            "expected stdout to contain {expected:?}:\n{}",
-            self.output
+            "expected stdout to contain {expected:?}\n{}",
+            self.diagnostics()
         );
         self
     }
@@ -322,13 +322,13 @@ impl TestCommandResult {
     ///
     /// # Panics
     ///
-    /// Panics when the text is absent.
+    /// Panics when the text is absent, including the exit code and both output streams in the message.
     #[track_caller]
     pub fn assert_error_output_contains(&self, expected: &str) -> &Self {
         assert!(
             self.error_output.contains(expected),
-            "expected stderr to contain {expected:?}:\n{}",
-            self.error_output
+            "expected stderr to contain {expected:?}\n{}",
+            self.diagnostics()
         );
         self
     }
@@ -341,8 +341,9 @@ impl TestCommandResult {
     pub fn assert_asked(&self, question: &str) -> &Self {
         assert!(
             self.questions.iter().any(|asked| asked == question),
-            "expected question {question:?}; asked: {:?}",
-            self.questions
+            "expected question {question:?}; asked: {:?}\n{}",
+            self.questions,
+            self.diagnostics()
         );
         self
     }

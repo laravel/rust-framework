@@ -228,7 +228,8 @@ impl Group {
             }
         }
 
-        Err(last_error.into())
+        let context = format!("Could not acquire a connection to database `{}`", entry.name);
+        Err(anyhow::Error::new(last_error).context(context).into())
     }
 
     fn retire(&self) {

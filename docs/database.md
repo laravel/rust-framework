@@ -278,7 +278,7 @@ The macro accepts only plain variables and field paths. Method calls, indexing, 
 
 - Place captures outside SQL quotes and comments, and escape literal braces as `{{` and `}}`.
 - Don't mix captures with manual `?` or `$1` parameters.
-- For dialect-specific syntax the macro can't safely scan, such as PostgreSQL's `?` and `#` operators, use [explicit bindings](#explicit-bindings) instead.
+- `#` starts a comment, except in PostgreSQL's `#>`, `#>>`, and `#-` JSON operators. For dialect-specific syntax the macro can't safely scan, such as PostgreSQL's `?` operators and its `#` XOR operator, use [explicit bindings](#explicit-bindings) instead.
 
 <a name="bulk-row-expansion"></a>
 #### Bulk row expansion
@@ -664,7 +664,7 @@ A cursor streams rows without collecting them and holds its connection until it 
 <a name="metadata-errors-and-escaping"></a>
 ### Metadata, errors, and escaping
 
-`connection.driver_name()` and `configuration()` inspect a handle without connecting, while `server_version().await` asks the writer. Query errors carry the connection name, SQL, and binding metadata, and you can still match them with `error.is::<sqlx::Error>()`. `db::is_unique_violation(&error)` and `db::is_lost_connection(&error)` check native error codes.
+`connection.driver_name()` and `configuration()` inspect a handle without connecting, while `server_version().await` asks the writer. Query errors carry the connection name, SQL, and binding metadata, and errors acquiring a connection name the connection. You can still match both with `error.is::<sqlx::Error>()`. `db::is_unique_violation(&error)` and `db::is_lost_connection(&error)` check native error codes.
 
 Always prefer bindings. When SQL can't accept a parameter, `connection.escape(value)` returns a driver-specific quoted literal for nulls, booleans, numbers, text, and bytes.
 

@@ -45,7 +45,7 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         }
         impl #implementation ::laravel::db::__DecodeSealed for #name #types #constraints {}
         impl #implementation ::laravel::db::Decode for #name #types #constraints {
-            fn decode(row: &::laravel::db::AnyRow, index: usize) -> ::laravel::Result<Self> {
+            fn decode(row: &::laravel::db::AnyRow, index: usize) -> ::laravel::db::sqlx::Result<Self> {
                 ::laravel::db::__decode_enum(row, index)
             }
         }

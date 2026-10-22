@@ -117,7 +117,7 @@ pub(super) fn sqlite_datetime(row: &sqlx::sqlite::SqliteRow, index: usize) -> sq
 }
 
 #[cfg(feature = "database-postgres")]
-pub(super) fn guard_postgres(row: &sqlx::postgres::PgRow, index: usize) -> crate::Result<()> {
+pub(super) fn guard_postgres(row: &sqlx::postgres::PgRow, index: usize) -> sqlx::Result<()> {
     use sqlx::{Row as _, TypeInfo as _, ValueRef as _};
 
     let value = row.try_get_raw(index)?;

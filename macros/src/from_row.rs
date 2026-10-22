@@ -54,7 +54,7 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     Ok(quote! {
         impl #implementation ::laravel::db::FromRow for #name #types #constraints {
             fn from_row(row: &::laravel::db::AnyRow) -> ::laravel::Result<Self> {
-                Ok(Self { #(#assignments),* })
+                ::core::result::Result::Ok(Self { #(#assignments),* })
             }
         }
     })

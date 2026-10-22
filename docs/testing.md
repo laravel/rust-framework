@@ -113,7 +113,7 @@ app.get("/users")
     .assert_ok();
 ```
 
-Requests go to the scheme, host, and port in your `APP_URL`. With `APP_URL=https://example.com`, the application sees `https://example.com/dashboard` for `app.get("/dashboard")`. A full URL goes where it says, such as `app.get("http://admin.example.com/")` for a [domain route](routing.md#domain-routing). A path sent with a `Host` header goes to that host over `APP_URL`'s scheme. The test client sends requests with `Sec-Fetch-Site: same-origin`, like a browser on your own pages, so [CSRF protection](csrf.md) lets them through. To test the protection itself, send `.header("sec-fetch-site", "cross-site")`.
+Requests go to the scheme, host, and port in your `APP_URL`. With `APP_URL=https://example.com`, the application sees `https://example.com/dashboard` for `app.get("/dashboard")`. A path may omit its leading `/`, so `app.get("dashboard")` requests `/dashboard` too. A full URL, which has a scheme, goes where it says, such as `app.get("http://admin.example.com/")` for a [domain route](routing.md#domain-routing). A path sent with a `Host` header goes to that host over `APP_URL`'s scheme. The test client sends requests with `Sec-Fetch-Site: same-origin`, like a browser on your own pages, so [CSRF protection](csrf.md) lets them through. To test the protection itself, send `.header("sec-fetch-site", "cross-site")`.
 
 Requests come from `127.0.0.1`. To send one from another address, such as a load balancer's address when you test which proxies you [trust](middleware.md#trusting-proxies), use `with_ip`:
 
@@ -155,6 +155,16 @@ app.post("/avatar")
 ```
 
 `Attachment::from_path` reads a file relative to your application's base path. For contents built in the test, use `Attachment::from_data(bytes, "taylor.png")`. Send the other fields with `form`, because files can't go with a `json` body.
+
+To send a body exactly as given, such as a webhook's payload or input that isn't valid JSON, use `body` and set its content type with `header`. The last of `body`, `json`, and `form` gives the request's body:
+
+```rust
+app.post("/webhooks/stripe")
+    .header("content-type", "application/json")
+    .body(r#"{"type": "invoice.paid"}"#)
+    .await
+    .assert_ok();
+```
 
 <a name="cookies-and-sessions"></a>
 ### Cookies and sessions

@@ -1220,6 +1220,21 @@ async fn noninteractive_prompts_use_explicit_defaults_or_fail_without_waiting() 
 }
 
 #[tokio::test]
+#[should_panic(expected = "exit code: 1")]
+async fn failed_stdout_assertions_show_the_exit_code_and_stderr() {
+    prompting_app().command("setup").await.assert_output_contains("Sent.");
+}
+
+#[tokio::test]
+#[should_panic(expected = "exit code: 0")]
+async fn failed_stderr_assertions_show_the_exit_code_and_stdout() {
+    prompting_app()
+        .command("list")
+        .await
+        .assert_error_output_contains("Cannot ask");
+}
+
+#[tokio::test]
 #[should_panic(expected = "Unexpected prompt")]
 async fn incorrect_prompt_expectations_fail_even_when_command_errors_are_expected() {
     prompting_app()
