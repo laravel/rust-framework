@@ -1,7 +1,7 @@
 //! Request helpers: typed input, URLs and content negotiation.
 
-use laravel::Request;
 use laravel::axum::body::Body;
+use laravel::http::Request;
 use serde::Deserialize;
 
 fn request(uri: &str, headers: &[(&str, &str)]) -> Request {
@@ -236,10 +236,10 @@ fn bearer_tokens_are_read_whatever_the_schemes_case() {
 
 mod bodies {
     use laravel::config::Env;
-    use laravel::http::{Middleware, Next, Response};
+    use laravel::http::{Middleware, Next, Request, Response};
     use laravel::routing::Router;
     use laravel::testing::MakesHttpRequests;
-    use laravel::{Application, OrAbort, Request};
+    use laravel::{Application, OrAbort};
     use serde::Deserialize;
 
     #[derive(Debug, Deserialize)]
@@ -431,7 +431,7 @@ async fn handlers_can_await_helpers_that_borrow_the_request() {
 
 #[test]
 fn debug_output_redacts_credentials_and_passwords() {
-    let request = laravel::Request::from_http(
+    let request = laravel::http::Request::from_http(
         http::Request::get("/login?name=Taylor&password=hunter2&current_password=swordfish")
             .header("cookie", "laravel_session=session-id")
             .header("authorization", "Bearer api-token")

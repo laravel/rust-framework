@@ -5,11 +5,11 @@ use jiff::{Timestamp, ZonedArithmetic};
 
 use crate::config::session::SameSite;
 
-/// A cookie to send with [`Response::with_cookie`](crate::Response::with_cookie):
+/// A cookie to send with [`Response::with_cookie`](crate::http::Response::with_cookie):
 ///
 /// ```no_run
 /// use laravel::cookie::Cookie;
-/// use laravel::Response;
+/// use laravel::http::Response;
 /// use laravel::time::ToSpan;
 ///
 /// # fn example() {

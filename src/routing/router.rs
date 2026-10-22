@@ -35,7 +35,7 @@ use crate::http::redirect::Redirect;
 /// ```
 ///
 /// Handlers are async functions whose arguments are extractors, such as
-/// [`Request`](crate::Request), and whose return value is a response.
+/// [`Request`](crate::http::Request), and whose return value is a response.
 /// Each route is identified by its handler. [`route(show_user, 1)`](crate::url::route)
 /// is the URL of the route that `show_user` handles.
 #[derive(Debug, Default)]

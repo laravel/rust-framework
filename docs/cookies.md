@@ -36,7 +36,7 @@ In the `web` group, the values arrive already decrypted. `request.cookie` always
 To send a cookie, attach it with `with_cookie`. A `(name, value)` pair makes a cookie that lasts until the browser closes:
 
 ```rust
-use laravel::Response;
+use laravel::http::Response;
 
 Response::new("Saved").with_cookie(("theme", "dark"))
 ```
@@ -44,8 +44,7 @@ Response::new("Saved").with_cookie(("theme", "dark"))
 Redirects, views, files, and streams have the same method. Other response types, such as `Json`, get it from the `ResponseExt` trait, which is in `laravel::prelude`:
 
 ```rust
-use laravel::Redirect;
-use laravel::http::{Json, ResponseExt};
+use laravel::http::{Json, Redirect, ResponseExt};
 
 let redirect = Redirect::to("/").with_cookie(("theme", "dark"));
 
@@ -64,7 +63,7 @@ For more control, build the cookie with `Cookie`. Its lifetime is a [span](time.
 
 ```rust
 use laravel::cookie::{Cookie, SameSite};
-use laravel::Response;
+use laravel::http::Response;
 use laravel::time::ToSpan;
 
 Response::new("Saved")

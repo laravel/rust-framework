@@ -7,11 +7,13 @@ use laravel::config::{Env, Section};
 use laravel::crypt::{Cipher, Encrypter};
 use laravel::exceptions::Exceptions;
 use laravel::foundation::StartupError;
-use laravel::http::{IntoResponse, Json, Method, Middleware, MiddlewareGroup, Next, Response, StatusCode};
+use laravel::http::{
+    IntoResponse, Json, Method, Middleware, MiddlewareGroup, Next, Redirect, Request, Response, StatusCode,
+};
 use laravel::routing::Params;
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
-use laravel::{Application, OrAbort, Redirect, Request};
+use laravel::{Application, OrAbort};
 use rstest::rstest;
 use serde_json::json;
 

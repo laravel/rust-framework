@@ -2,14 +2,14 @@
 
 use crate::support;
 
+use laravel::Application;
 use laravel::config::Env;
 use laravel::crypt::{Cipher, Encrypter};
 use laravel::http::sse::{Event, EventStream};
-use laravel::http::{Download, File, Json, JsonStream, ResponseExt, StatusCode, Streamed, header};
+use laravel::http::{Download, File, Json, JsonStream, Redirect, Response, ResponseExt, StatusCode, Streamed, header};
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
 use laravel::view::{data, view};
-use laravel::{Application, Redirect, Response};
 use serde_json::json;
 use support::{TempDir, WithDir, received_cookie};
 

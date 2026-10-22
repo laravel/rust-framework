@@ -128,7 +128,7 @@ macro_rules! header_methods {
         /// Replaces a cookie with the same name, path and domain.
         ///
         /// ```
-        /// use laravel::{Redirect, Response};
+        /// use laravel::http::{Redirect, Response};
         ///
         /// let response = Response::new("Saved").with_cookie(("theme", "dark"));
         /// let redirect = Redirect::to("/").with_cookie(("theme", "dark"));
@@ -143,7 +143,7 @@ macro_rules! header_methods {
         /// to match a custom path or domain. Incoming request values stay unchanged.
         ///
         /// ```
-        /// use laravel::Response;
+        /// use laravel::http::Response;
         /// use laravel::cookie::Cookie;
         ///
         /// let response = Response::new("Signed out")
@@ -215,7 +215,7 @@ pub(crate) use header_methods;
 /// ```
 /// use laravel::http::{Json, ResponseExt};
 ///
-/// async fn status() -> laravel::Response {
+/// async fn status() -> laravel::http::Response {
 ///     Json(["ok"]).with_header("cache-control", "no-store")
 /// }
 /// ```

@@ -4,12 +4,12 @@
 use std::io;
 use std::sync::{Arc, LazyLock, Mutex};
 
+use laravel::Application;
 use laravel::config::Env;
 use laravel::config::logging::LogChannel;
-use laravel::http::RequestId;
+use laravel::http::{Request, RequestId};
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
-use laravel::{Application, Request};
 use serde_json::Value;
 use tracing::Dispatch;
 use tracing_subscriber::fmt::MakeWriter;

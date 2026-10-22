@@ -2,14 +2,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use laravel::Application;
 use laravel::config::session::Driver;
 use laravel::config::{Config, Env};
 use laravel::container::{Container, Inject, Registrar};
 use laravel::crypt::{Cipher, Encrypter};
 use laravel::foundation::ServiceProvider;
-use laravel::http::{HeaderValue, Middleware, Next, Response};
+use laravel::http::{HeaderValue, Middleware, Next, Request, Response};
 use laravel::testing::{MakesConsoleRequests, MakesHttpRequests};
-use laravel::{Application, Request};
 
 #[derive(Debug, PartialEq)]
 struct Database {

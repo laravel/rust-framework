@@ -152,7 +152,7 @@ impl TestResponse {
     }
 
     /// Assert that the response removes a cookie, as
-    /// [`Response::without_cookie`](crate::Response::without_cookie) does.
+    /// [`Response::without_cookie`](crate::http::Response::without_cookie) does.
     ///
     /// # Panics
     ///

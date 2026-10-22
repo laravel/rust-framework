@@ -9,7 +9,7 @@
 //!   work in any context.
 //! - [`once`](crate::once()) memoizes within one context, so its results last
 //!   as long as the request or the scope.
-//! - [`laravel::cookie`](crate::cookie) and [`Redirect::back`](crate::Redirect::back)'s
+//! - [`laravel::cookie`](crate::cookie) and [`Redirect::back`](crate::http::Redirect::back)'s
 //!   referer belong to a request.
 //!
 //! The application adds values of its own with [`add`], such as the user a

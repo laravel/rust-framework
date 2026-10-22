@@ -131,7 +131,7 @@ pub use clap;
 /// struct Invalid;
 /// #[laravel::console::command]
 /// impl Invalid {
-///     async fn handle(self, request: laravel::Request) {}
+///     async fn handle(self, request: laravel::http::Request) {}
 /// }
 /// ```
 pub use laravel_omega_macros::command;

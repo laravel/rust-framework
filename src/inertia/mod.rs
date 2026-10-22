@@ -4,8 +4,7 @@
 //! Add a `HandleInertiaRequests` middleware to the `web` group:
 //!
 //! ```
-//! use laravel::Request;
-//! use laravel::http::MiddlewareConfig;
+//! use laravel::http::{MiddlewareConfig, Request};
 //! use laravel::inertia::{self, Props, props};
 //!
 //! pub struct HandleInertiaRequests;
@@ -121,7 +120,7 @@ pub trait Middleware: Send + Sync + 'static {
     /// Lazy values are computed when a page renders.
     ///
     /// ```
-    /// use laravel::Request;
+    /// use laravel::http::Request;
     /// use laravel::inertia::{self, Props, props};
     ///
     /// struct HandleInertiaRequests;
@@ -218,7 +217,7 @@ pub fn render(component: impl Into<String>, props: impl IntoProps) -> Result<Res
 /// so the browser's history doesn't keep it. Use it for notifications:
 ///
 /// ```no_run
-/// use laravel::Redirect;
+/// use laravel::http::Redirect;
 /// use laravel::inertia;
 ///
 /// pub async fn store() -> laravel::Result<Redirect> {

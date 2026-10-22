@@ -1,9 +1,9 @@
 //! Cookie attributes and encryption. Read cookies with
-//! [`Request::cookie`](crate::Request::cookie) and send them with
-//! [`Response::with_cookie`](crate::Response::with_cookie).
+//! [`Request::cookie`](crate::http::Request::cookie) and send them with
+//! [`Response::with_cookie`](crate::http::Response::with_cookie).
 //!
 //! ```no_run
-//! use laravel::{Request, Response};
+//! use laravel::http::{Request, Response};
 //! use laravel::cookie::Cookie;
 //! use laravel::time::ToSpan;
 //!

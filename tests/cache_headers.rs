@@ -129,9 +129,10 @@ async fn ranges_arent_hashed_as_if_they_were_the_whole_response() {
 
 #[cfg(feature = "inertia")]
 mod inertia_pages {
+    use laravel::Application;
     use laravel::crypt::{Cipher, Encrypter};
+    use laravel::http::Request;
     use laravel::inertia::{self, Inertia, props};
-    use laravel::{Application, Request};
 
     use super::*;
 

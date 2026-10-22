@@ -1,12 +1,12 @@
 //! Domain groups and trailing optional parameters through real applications.
 
+use laravel::Application;
 use laravel::config::Env;
 use laravel::crypt::{Cipher, Encrypter};
 use laravel::http::middleware::{LimitBody, ValidateSignature};
-use laravel::http::{Json, Method, Middleware, Next, Response};
+use laravel::http::{Json, Method, Middleware, Next, Redirect, Request, Response};
 use laravel::routing::{Params, Router};
 use laravel::testing::{MakesConsoleRequests, MakesHttpRequests};
-use laravel::{Application, Redirect, Request};
 use serde::Deserialize;
 use serde_json::json;
 

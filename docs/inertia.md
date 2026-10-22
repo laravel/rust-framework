@@ -31,7 +31,7 @@ Inertia support is built into Laravel Omega and on by default. The [application 
 Your application has a `HandleInertiaRequests` middleware in `src/http/middleware`. You customize Inertia by implementing methods of the `inertia::Middleware` trait, and each method has a default:
 
 ```rust
-use laravel::Request;
+use laravel::http::Request;
 use laravel::inertia::{self, Props, props};
 
 pub struct HandleInertiaRequests;

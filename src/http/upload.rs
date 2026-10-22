@@ -20,10 +20,10 @@ use super::request::is_over_limit;
 use crate::error::{Error, Result};
 
 /// A file uploaded with a request, from a `multipart/form-data` form.
-/// Get one with [`Request::file`](crate::Request::file).
+/// Get one with [`Request::file`](crate::http::Request::file).
 ///
 /// ```no_run
-/// use laravel::Request;
+/// use laravel::http::Request;
 ///
 /// async fn update_avatar(request: Request) -> laravel::Result<String> {
 ///     let Some(avatar) = request.file("avatar") else {

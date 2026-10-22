@@ -17,7 +17,7 @@ pub const HEADER: &str = "x-request-id";
 ///
 /// A request that arrives with an `X-Request-Id`, such as from a load
 /// balancer, keeps it, so the same ID follows the request through every
-/// service. Take it as a handler argument, or with [`Request::id`](crate::Request::id).
+/// service. Take it as a handler argument, or with [`Request::id`](crate::http::Request::id).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RequestId(Arc<str>);
 

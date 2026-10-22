@@ -2,14 +2,15 @@
 
 use std::time::{Duration, SystemTime};
 
+use laravel::Application;
 use laravel::config::Env;
 use laravel::config::session::Driver;
 use laravel::crypt::{Cipher, Encrypter};
+use laravel::http::Request;
 use laravel::http::middleware::ValidateSignature;
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
 use laravel::url::InvalidSignature;
-use laravel::{Application, Request};
 
 async fn unsubscribe(request: Request) -> String {
     format!("Unsubscribed {}", request.route("user").unwrap_or_default())

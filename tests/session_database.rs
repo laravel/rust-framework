@@ -2,13 +2,14 @@
 
 use std::time::Duration;
 
+use laravel::Application;
 use laravel::config::Env;
 use laravel::config::database::ConnectionConfig;
 use laravel::config::session::{Driver, Lottery};
 use laravel::crypt::{Cipher, Encrypter};
 use laravel::db::{self, AnyConnection, DatabaseManager};
+use laravel::http::Request;
 use laravel::testing::MakesHttpRequests;
-use laravel::{Application, Request};
 use serde_json::json;
 
 use crate::support::TempDir;

@@ -4,12 +4,13 @@
 
 use std::path::Path;
 
+use laravel::Application;
 use laravel::config::Env;
+use laravel::http::Request;
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
 use laravel::time::ToSpan;
 use laravel::view::{Html, View, data, view};
-use laravel::{Application, Request};
 
 use crate::support;
 

@@ -3,16 +3,16 @@
 
 use std::time::Duration;
 
+use laravel::Application;
 use laravel::axum::Json;
 use laravel::config::Env;
 use laravel::config::cors::{Allowed, OriginPattern};
 use laravel::crypt::{Cipher, Encrypter};
 use laravel::http::client::Attachment;
 use laravel::http::middleware::{LimitBody, LimitUploads, TimedOut, Timeout};
-use laravel::http::{Middleware, Next, Response};
+use laravel::http::{Middleware, Next, Request, Response};
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
-use laravel::{Application, Request};
 use serde_json::{Value, json};
 
 fn app(env: &[(&str, &str)]) -> Application {

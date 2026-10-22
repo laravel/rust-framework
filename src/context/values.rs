@@ -20,8 +20,7 @@ pub struct Values {
 /// carries it, including the error reported if the request fails:
 ///
 /// ```no_run
-/// use laravel::http::{Middleware, Next, Response};
-/// use laravel::Request;
+/// use laravel::http::{Middleware, Next, Request, Response};
 ///
 /// # fn tenant_of(request: &Request) -> &'static str { "acme" }
 /// struct IdentifyTenant;

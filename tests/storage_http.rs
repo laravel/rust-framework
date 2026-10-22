@@ -1,11 +1,12 @@
 use std::time::Duration;
 
+use laravel::Application;
 use laravel::config::Env;
 use laravel::config::filesystems::LocalDisk;
+use laravel::http::Request;
 use laravel::http::client::Attachment;
 use laravel::storage;
 use laravel::testing::MakesHttpRequests;
-use laravel::{Application, Request};
 
 fn app(root: &std::path::Path) -> Application {
     let root = root.to_owned();

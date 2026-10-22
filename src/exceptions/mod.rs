@@ -407,7 +407,7 @@ impl ExceptionHandler {
                 _ => Cow::Borrowed(invalid),
             };
 
-            return crate::Redirect::back()
+            return crate::http::Redirect::back()
                 .with_errors(errors)
                 .with_input(input)
                 .into_response();

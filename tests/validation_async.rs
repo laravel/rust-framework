@@ -1,12 +1,12 @@
 use std::sync::{Arc, Mutex};
 
+use laravel::Application;
 use laravel::config::{Env, session::Driver};
 use laravel::crypt::{Cipher, Encrypter};
-use laravel::http::Json;
+use laravel::http::{Json, Request};
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
 use laravel::validation::{Field, Rule, RuleError, Rules, Valid, Validate, ValidationError, ValidationRule};
-use laravel::{Application, Request};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -91,20 +91,20 @@ fn app(unavailable: bool) -> (Application, Calls) {
                     let user = match request.validate::<User>().await {
                         Ok(user) => user,
                         Err(ValidationError::Invalid(errors)) => {
-                            return Ok(laravel::Response::new((
+                            return Ok(laravel::http::Response::new((
                                 laravel::http::StatusCode::UNPROCESSABLE_ENTITY,
                                 Json(errors),
                             )));
                         }
                         Err(ValidationError::Failed(error)) if error.is::<std::io::Error>() => {
-                            return Ok(laravel::Response::new((
+                            return Ok(laravel::http::Response::new((
                                 laravel::http::StatusCode::SERVICE_UNAVAILABLE,
                                 "Try again later.",
                             )));
                         }
                         Err(ValidationError::Failed(error)) => return Err(error),
                     };
-                    Ok(laravel::Response::new(Json(user)))
+                    Ok(laravel::http::Response::new(Json(user)))
                 });
                 route.post("/batch", |Valid(batch): Valid<Batch>| async move { Json(batch) });
                 route.post("/bail", |Valid(user): Valid<BailUser>| async move { Json(user) });

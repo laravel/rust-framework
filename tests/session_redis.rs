@@ -1,12 +1,13 @@
 //! The Redis session driver, against the server in `OMEGA_TEST_REDIS_URL`.
 
+use laravel::Application;
 use laravel::config::Env;
 use laravel::config::redis::ConnectionConfig;
 use laravel::config::session::Driver;
 use laravel::crypt::{Cipher, Encrypter};
+use laravel::http::Request;
 use laravel::redis::{Commands, RedisManager, client};
 use laravel::testing::MakesHttpRequests;
-use laravel::{Application, Request};
 use serde_json::json;
 
 use crate::redis::{key, server};

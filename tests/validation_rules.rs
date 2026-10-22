@@ -1,12 +1,12 @@
 use std::sync::{Arc, Mutex};
 
+use laravel::Application;
 use laravel::config::{Env, session::Driver};
 use laravel::crypt::{Cipher, Encrypter};
-use laravel::http::Json;
+use laravel::http::{Json, Request};
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
 use laravel::validation::{Field, Rule, RuleError, Rules, Valid, Validate, ValidationError, ValidationRule};
-use laravel::{Application, Request};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 

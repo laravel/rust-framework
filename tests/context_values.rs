@@ -2,12 +2,12 @@
 
 use std::sync::{Arc, Mutex};
 
+use laravel::Application;
 use laravel::config::Env;
 use laravel::context::Context;
-use laravel::http::{Middleware, Next, Response};
+use laravel::http::{Middleware, Next, Request, Response};
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
-use laravel::{Application, Request};
 
 /// What a reporter saw: the error, where it was made, and the user the
 /// context said the request was for.

@@ -6,14 +6,14 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
 
+use laravel::Application;
 use laravel::config::{Config, Env};
 use laravel::exceptions::Exceptions;
 use laravel::foundation::ServiceProvider;
-use laravel::http::{File, StatusCode, header};
+use laravel::http::{File, Request, StatusCode, header};
 use laravel::routing::{Params, Router};
 use laravel::testing::MakesHttpRequests;
 use laravel::validation::InvalidInput;
-use laravel::{Application, Request};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -914,7 +914,7 @@ impl laravel::http::middleware::Middleware for PanicsBeforeRouting {
         &self,
         _request: Request,
         _next: laravel::http::middleware::Next,
-    ) -> laravel::Result<laravel::Response> {
+    ) -> laravel::Result<laravel::http::Response> {
         panic!("the middleware failed");
     }
 }

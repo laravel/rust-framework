@@ -4,7 +4,7 @@ use super::InvalidInput;
 
 /// Invalid request input or a failure while checking it.
 ///
-/// [`Request::validate`](crate::Request::validate) and [`Rules::validate`](super::Rules::validate)
+/// [`Request::validate`](crate::http::Request::validate) and [`Rules::validate`](super::Rules::validate)
 /// return this error so handlers can render field errors without downcasting. Using `?`
 /// in a handler returning [`crate::Result`] preserves the normal validation and exception responses.
 ///

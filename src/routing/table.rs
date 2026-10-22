@@ -38,7 +38,7 @@ pub enum Group {
 }
 
 /// The route that matched the current request, available to middleware
-/// and handlers through [`Request::current_route`](crate::Request::current_route).
+/// and handlers through [`Request::current_route`](crate::http::Request::current_route).
 #[derive(Debug, Clone)]
 pub struct CurrentRoute {
     route: Arc<RouteIdentity>,
@@ -79,7 +79,7 @@ impl CurrentRoute {
     /// The domain pattern, if this route is restricted to a host.
     ///
     /// ```
-    /// use laravel::Request;
+    /// use laravel::http::Request;
     ///
     /// async fn show(request: Request) -> String {
     ///     request.current_route().and_then(|route| route.domain()).unwrap_or("any host").to_owned()

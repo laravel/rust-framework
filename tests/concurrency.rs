@@ -5,13 +5,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use laravel::Application;
 use laravel::config::Env;
 use laravel::config::session::Driver;
 use laravel::container::Registrar;
 use laravel::foundation::ServiceProvider;
+use laravel::http::Request;
 use laravel::routing::Router;
 use laravel::testing::{MakesHttpRequests, TestResponse};
-use laravel::{Application, Request};
 use rstest::rstest;
 use serde_json::json;
 
@@ -185,14 +186,14 @@ async fn requests_at_once_each_see_their_own_context() {
                     let first = computation().await;
                     tokio::task::yield_now().await;
                     let again = computation().await;
-                    laravel::Response::new(format!(
+                    laravel::http::Response::new(format!(
                         "{}:{}",
                         index.0,
                         if first == again { "memoized" } else { "recomputed" },
                     ))
                     .with_cookie(("index", index.0.to_string()))
                 });
-                route.get("/index", |request: laravel::Request| async move {
+                route.get("/index", |request: laravel::http::Request| async move {
                     request.cookie("index").unwrap_or_default()
                 });
             });

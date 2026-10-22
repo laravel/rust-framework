@@ -107,12 +107,12 @@ Redirect::route(reports::index, ())
 inertia::render("Reports/Show", props! { report })?.with_headers([("x-report-id", "1"), ("x-report-version", "2")])
 ```
 
-A header replaces any existing header of the same name, including defaults such as a file's `Content-Type`. Other responses, such as `Json`, strings, and tuples, get the same methods from `ResponseExt` in `laravel::prelude`, which turns them into a `laravel::Response`.
+A header replaces any existing header of the same name, including defaults such as a file's `Content-Type`. Other responses, such as `Json`, strings, and tuples, get the same methods from `ResponseExt` in `laravel::prelude`, which turns them into a `laravel::http::Response`.
 
-When a handler's branches return different kinds of responses, wrap each in a `laravel::Response`. It has `with_header`, `with_headers`, `with_cookie`, `without_cookie`, `with_status`, and `with` to flash data to the session:
+When a handler's branches return different kinds of responses, wrap each in a `laravel::http::Response`. It has `with_header`, `with_headers`, `with_cookie`, `without_cookie`, `with_status`, and `with` to flash data to the session:
 
 ```rust
-use laravel::Response;
+use laravel::http::Response;
 
 pub async fn show(request: Request) -> laravel::Result<Response> {
     if request.expects_json() {
@@ -131,7 +131,7 @@ pub async fn show(request: Request) -> laravel::Result<Response> {
 Attach cookies to a response with `with_cookie`, and delete them with `without_cookie`:
 
 ```rust
-use laravel::{Redirect, Response};
+use laravel::http::{Redirect, Response};
 
 let response = Response::new("Saved").with_cookie(("theme", "dark"));
 
@@ -167,7 +167,7 @@ Applications built on the default skeleton render most pages with [Inertia](iner
 Return a `Redirect` to send the user to another path or URL:
 
 ```rust
-use laravel::Redirect;
+use laravel::http::Redirect;
 
 route.get("/dashboard", || async { Redirect::to("/home/dashboard") });
 ```

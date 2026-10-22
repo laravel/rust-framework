@@ -138,7 +138,7 @@ impl TestRequest {
 
     /// Send the cookies a previous response set, as a browser would receive
     /// them. The request doesn't send cookies the response removed, such as with
-    /// [`Response::without_cookie`](crate::Response::without_cookie). After
+    /// [`Response::without_cookie`](crate::http::Response::without_cookie). After
     /// [`follow_redirects`](Self::follow_redirects), the request sends the
     /// cookies that every response along the redirects set, and later responses
     /// win. A [`cookie`](Self::cookie) of the same name takes precedence.

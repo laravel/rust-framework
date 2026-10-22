@@ -1,14 +1,14 @@
 //! Uploaded files: `multipart/form-data` bodies, read into input and files.
 
+use laravel::Application;
 use laravel::config::Env;
 use laravel::config::session::Driver;
 use laravel::crypt::{Cipher, Encrypter};
 use laravel::http::client::Attachment;
 use laravel::http::middleware::{LimitBody, LimitUploads};
-use laravel::http::{HeaderValue, Json, Middleware, Next, Response};
+use laravel::http::{HeaderValue, Json, Middleware, Next, Request, Response};
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
-use laravel::{Application, Request};
 use serde_json::{Value, json};
 
 /// The first bytes of a PNG, which is how its format is recognized.

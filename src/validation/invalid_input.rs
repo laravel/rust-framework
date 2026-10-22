@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 /// { "message": "The email field is required.", "errors": { "email": ["The email field is required."] } }
 /// ```
 ///
-/// [`Request::parse`](crate::Request::parse) fails with one, naming every
-/// field that didn't fit, and [`Request::validate`](crate::Request::validate)
+/// [`Request::parse`](crate::http::Request::parse) fails with one, naming every
+/// field that didn't fit, and [`Request::validate`](crate::http::Request::validate)
 /// also evaluates declared rules. However an `InvalidInput` is created, it
 /// redirects a browser form that has a session back with errors and old input.
 /// Serialization includes only the field messages.

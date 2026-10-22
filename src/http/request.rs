@@ -44,7 +44,7 @@ pub fn config_of(extensions: &http::Extensions) -> &Arc<Config> {
 /// an extractor that reads the body, it must be the last argument.
 ///
 /// ```no_run
-/// async fn store(request: laravel::Request) -> laravel::Result<String> {
+/// async fn store(request: laravel::http::Request) -> laravel::Result<String> {
 ///     let name = request.string("name").unwrap_or("stranger");
 ///     let subscribe = request.boolean("subscribe");
 ///
@@ -329,7 +329,7 @@ impl Request {
     /// Add input, replacing matching top-level keys. Loads the body first.
     ///
     /// ```
-    /// # async fn handle(mut request: laravel::Request) -> laravel::Result<()> {
+    /// # async fn handle(mut request: laravel::http::Request) -> laravel::Result<()> {
     /// request.merge(serde_json::json!({ "source": "import" })).await?;
     /// # Ok(())
     /// # }
@@ -609,8 +609,8 @@ impl Request {
     ///
     /// ```no_run
     /// # fn markdown() -> String { String::new() }
-    /// # async fn page(request: laravel::Request) -> laravel::Result<laravel::Response> {
-    /// use laravel::Response;
+    /// # async fn page(request: laravel::http::Request) -> laravel::Result<laravel::http::Response> {
+    /// use laravel::http::Response;
     ///
     /// match request.prefers(&["text/html", "text/markdown"]) {
     ///     Some("text/markdown") => Ok(Response::new(([("content-type", "text/markdown")], markdown()))),
@@ -671,7 +671,7 @@ impl Request {
     /// The request's session, available on routes in the `web` group:
     ///
     /// ```no_run
-    /// use laravel::{Redirect, Request};
+    /// use laravel::http::{Redirect, Request};
     ///
     /// async fn store(request: Request) -> laravel::Result<Redirect> {
     ///     request.session()?.flash("status", "Saved!");
@@ -705,7 +705,7 @@ impl Request {
     /// Returns `None` before routing or when no route matched.
     ///
     /// ```
-    /// # fn inspect(request: laravel::Request) {
+    /// # fn inspect(request: laravel::http::Request) {
     /// if let Some(route) = request.current_route() {
     ///     let uri = route.uri();
     ///     let domain = route.domain();
@@ -731,7 +731,7 @@ impl Request {
     /// Returns `None` when the parameter is absent or no route has matched.
     ///
     /// ```
-    /// # fn inspect(request: laravel::Request) {
+    /// # fn inspect(request: laravel::http::Request) {
     /// let account = request.route("account");
     /// let user = request.route("user");
     /// # let _ = (account, user);
@@ -758,7 +758,7 @@ impl Request {
     /// # fn verify(payload: &[u8], signature: &str) -> laravel::Result<()> { Ok(()) }
     /// use laravel::OrAbort;
     ///
-    /// async fn stripe_webhook(request: laravel::Request) -> laravel::Result<&'static str> {
+    /// async fn stripe_webhook(request: laravel::http::Request) -> laravel::Result<&'static str> {
     ///     let signature = request.header("stripe-signature").or_abort(400)?;
     ///     verify(request.content().or_abort(400)?, signature)?;
     ///     Ok("received")
@@ -781,7 +781,7 @@ impl Request {
     ///
     /// ```no_run
     /// # #[derive(serde::Deserialize)] struct Item { sku: String }
-    /// async fn import(request: laravel::Request) -> laravel::Result<String> {
+    /// async fn import(request: laravel::http::Request) -> laravel::Result<String> {
     ///     let items: Vec<Item> = request.json()?;
     ///     Ok(format!("{} items", items.len()))
     /// }
@@ -853,7 +853,7 @@ impl Request {
     /// the field was absent or this request has no session.
     ///
     /// ```
-    /// # fn form(request: laravel::Request) {
+    /// # fn form(request: laravel::http::Request) {
     /// let name = request.old("name");
     /// let first_tag = request.old("tags.0");
     /// # }
@@ -935,7 +935,7 @@ impl Request {
     /// naming the field when it doesn't fit the type, as with [`parse`](Request::parse).
     ///
     /// ```no_run
-    /// # async fn search(request: laravel::Request) -> laravel::Result<()> {
+    /// # async fn search(request: laravel::http::Request) -> laravel::Result<()> {
     /// #[derive(serde::Deserialize)]
     /// #[serde(rename_all = "snake_case")]
     /// enum Status { Active, Archived }
@@ -981,7 +981,7 @@ impl Request {
     /// to handle field errors, or use `?` to propagate either kind of failure.
     ///
     /// ```no_run
-    /// # async fn store(request: laravel::Request) -> laravel::Result<()> {
+    /// # async fn store(request: laravel::http::Request) -> laravel::Result<()> {
     /// #[derive(serde::Deserialize, laravel::validation::Validate)]
     /// struct Input { #[validate(bail, required)] name: String }
     /// let input: Input = request.validate().await?;

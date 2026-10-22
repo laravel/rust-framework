@@ -88,8 +88,8 @@ impl Attachment {
 /// original name, and with the content type its bytes show, when they're recognized.
 ///
 /// ```no_run
-/// use laravel::{OrAbort, Request};
-/// use laravel::http::client;
+/// use laravel::OrAbort;
+/// use laravel::http::{Request, client};
 ///
 /// async fn store(request: Request) -> laravel::Result<&'static str> {
 ///     let photo = request.file("photo").or_abort(422)?;

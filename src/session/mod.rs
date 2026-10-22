@@ -4,7 +4,7 @@
 //! [`StartSession`]. Take it as a handler argument:
 //!
 //! ```no_run
-//! use laravel::Redirect;
+//! use laravel::http::Redirect;
 //! use laravel::session::Session;
 //!
 //! async fn store(session: Session) -> Redirect {
@@ -45,7 +45,7 @@ use crate::error::{Error, Result};
 use crate::str::try_random;
 
 /// Data that a response asks to flash to the session, such as with
-/// [`Redirect::with`](crate::Redirect::with). `StartSession` flashes it as
+/// [`Redirect::with`](crate::http::Redirect::with). `StartSession` flashes it as
 /// the response leaves.
 #[derive(Debug, Clone)]
 pub(crate) struct Flash(pub(crate) Vec<(String, Value)>);

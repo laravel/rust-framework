@@ -17,7 +17,7 @@ use crate::validation::InvalidInput;
 /// A redirect, with a `302 Found` status by default.
 ///
 /// ```no_run
-/// use laravel::Redirect;
+/// use laravel::http::Redirect;
 ///
 /// # mod users { pub async fn show() {} }
 /// async fn store() -> Redirect {
@@ -102,7 +102,7 @@ impl Redirect {
     /// message for the next page.
     ///
     /// ```no_run
-    /// use laravel::Redirect;
+    /// use laravel::http::Redirect;
     ///
     /// async fn update() -> Redirect {
     ///     // ...

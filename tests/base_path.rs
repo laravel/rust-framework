@@ -4,14 +4,14 @@
 
 use std::path::Path;
 
+use laravel::Application;
 use laravel::config::Env;
 use laravel::config::session::Driver;
 use laravel::crypt::{Cipher, Encrypter};
-use laravel::http::File;
+use laravel::http::{File, Request};
 use laravel::inertia::{self, Inertia, props};
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
-use laravel::{Application, Request};
 
 use crate::support;
 
