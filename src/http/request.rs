@@ -922,12 +922,14 @@ impl Request {
             .collect()
     }
 
-    /// A query string parameter, ignoring body input.
+    /// A query string parameter, ignoring body input. Input middleware such as
+    /// `TrimStrings` apply here as they do to [`input`](Request::input).
     pub fn query(&self, key: &str) -> Option<String> {
-        let query = self.uri().query()?;
-        input::get(&input::parse_form(query), key)
-            .and_then(Value::as_str)
-            .map(str::to_owned)
+        let mut query = input::parse_form(self.uri().query()?);
+        if let Some(transforms) = Transforms::of(&self.parts.extensions) {
+            transforms.apply(&mut query);
+        }
+        input::get(&query, key).and_then(Value::as_str).map(str::to_owned)
     }
 
     /// An input value, deserialized into a type: a date, an enum, a float,

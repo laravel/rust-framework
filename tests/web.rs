@@ -7,18 +7,18 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use laravel::Application;
 use laravel::config::session::Driver;
 use laravel::config::{Config, Env};
 use laravel::crypt::{Cipher, Encrypter};
 use laravel::http::client::Attachment;
 use laravel::http::middleware::{LimitBody, Middleware, Next, PreventRequestForgery, TrimStrings};
-use laravel::http::{HeaderValue, Json, Response, header};
+use laravel::http::{HeaderValue, Json, Redirect, Request, Response, header};
 use laravel::routing::Router;
 use laravel::session::{Identity, MemoryStore, Session, SessionStore};
 use laravel::testing::MakesHttpRequests;
 use laravel::testing::{TestRequest, TestResponse};
 use laravel::validation::{Valid, Validate};
-use laravel::{Application, Redirect, Request};
 use rstest::rstest;
 use serde::Deserialize;
 use serde_json::json;
@@ -121,6 +121,9 @@ fn routes(route: &mut Router) {
     });
     route.get("/forget", || async { Response::new("deleted").without_cookie("theme") });
     route.post("/echo", echo);
+    route.get("/query", |request: Request| async move {
+        Json(json!({ "name": request.query("name") }))
+    });
     route.get("/token", |request: Request| async move {
         Ok::<_, laravel::Error>(request.session()?.token())
     });
@@ -1097,6 +1100,16 @@ async fn input_is_trimmed_and_empty_strings_become_null() {
         .json(json!({ "name": "  Taylor ", "bio": "", "password": " secret " }))
         .await
         .assert_json(json!({ "name": "Taylor", "bio": null, "password": " secret " }));
+}
+
+#[tokio::test]
+async fn query_parameters_are_transformed_like_input() {
+    let app = app(Driver::Memory);
+
+    app.get("/query?name=%20Taylor%20")
+        .await
+        .assert_json(json!({ "name": "Taylor" }));
+    app.get("/query?name=").await.assert_json(json!({ "name": null }));
 }
 
 #[tokio::test]

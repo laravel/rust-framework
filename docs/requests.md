@@ -59,7 +59,7 @@ For untyped input, files, or headers, take a `Request` instead, as described bel
 To get the current request in a handler, take a `Request` argument:
 
 ```rust
-use laravel::Request;
+use laravel::http::Request;
 
 pub async fn store(request: Request) -> laravel::Result<Redirect> {
     let name = request.string("name").or_abort(422)?;
@@ -165,7 +165,7 @@ let first_tag = request.input("tags.0");
 
 Laravel Omega ignores form fields nested more than 64 levels deep.
 
-To read only the query string, use `query`:
+To read only the query string, use `query`. `TrimStrings` and `ConvertEmptyStringsToNull` apply to it as they do to `input`:
 
 ```rust
 let page = request.query("page");          // Option<String>
@@ -301,7 +301,7 @@ Laravel Omega reads bodies other than multipart forms into memory. A body can be
 Files arrive in a `multipart/form-data` body alongside the form's other fields, which you read as ordinary input. Retrieve an uploaded file with `file`, which returns an `UploadedFile`, or check for one with `has_file`:
 
 ```rust
-use laravel::Request;
+use laravel::http::Request;
 
 pub async fn update(request: Request) -> laravel::Result<Redirect> {
     if let Some(avatar) = request.file("avatar") {
