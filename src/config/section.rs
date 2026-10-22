@@ -1,6 +1,6 @@
 //! The application's own config sections, stored by type.
 
-use std::any::type_name;
+use std::any::{TypeId, type_name};
 use std::fmt;
 use std::num::ParseIntError;
 use std::ops::Deref;
@@ -107,6 +107,15 @@ pub struct __Registration {
     pub configure: fn(&mut Config, &Env),
 }
 inventory::collect!(__Registration);
+
+/// Set a derived section from the environment, keeping the problems that reading it records with
+/// it, so replacing the section with [`Config::set`] drops them.
+#[doc(hidden)]
+pub fn __configure<T: Send + Sync + 'static>(config: &mut Config, env: &Env, from_env: fn(&Env) -> T) {
+    let (section, problems) = env.read_apart(from_env);
+    config.set(section);
+    config.section_problems.insert(TypeId::of::<T>(), problems);
+}
 
 /// Set this crate's derived sections from the environment, in Rust-path order.
 pub(super) fn discover(config: &mut Config, env: &Env, crate_name: &str) {

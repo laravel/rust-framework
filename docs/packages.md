@@ -109,7 +109,7 @@ The application's own configuration runs afterwards, so it always has the last w
 config.section_mut::<InspireConfig>().header = false;
 ```
 
-It may also replace the whole section with `config.set(InspireConfig { .. })`. Your section must implement `Clone` for `section_mut` to work. When the application starts, it reports invalid environment variables that your package reads alongside its own.
+It may also replace the whole section with `config.set(InspireConfig { .. })`, and then the variables your derived section requires are no longer required. Your section must implement `Clone` for `section_mut` to work. When the application starts, it reports invalid environment variables that your package reads alongside its own.
 
 <a name="services"></a>
 ## Services

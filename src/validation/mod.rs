@@ -147,19 +147,20 @@ pub struct Field<'a> {
 }
 
 impl<'a> Field<'a> {
-    /// The friendly label, or the submitted path with underscores replaced by spaces.
+    /// The friendly label, or the submitted path in words: `lastName` and `last_name` are both
+    /// `last name`.
     #[must_use]
     pub fn label(&self) -> String {
         self.presentation
             .label
             .clone()
-            .unwrap_or_else(|| self.name.replace('_', " "))
+            .unwrap_or_else(|| messages::display_name(self.name))
     }
 
     fn other_label(&self, name: &str) -> String {
         self.rules
             .label_for(name)
-            .unwrap_or_else(|| self.qualify(name).replace('_', " "))
+            .unwrap_or_else(|| messages::display_name(&self.qualify(name)))
     }
 
     fn message(&self, message: &Message) -> String {

@@ -348,7 +348,7 @@ An HTML `<input type="date">` submits text like `2024-02-29`. The rules check th
 
 The comparison rules compare two calendar dates or two [timestamps](#date-times). Comparing a date with a timestamp fails, because a date alone isn't an instant. The parameter always names a field, never a literal date or an expression like `"tomorrow"`. References resolve [like other field comparisons](#conditional-rules), and a missing, null, or malformed reference fails.
 
-Messages read like "The departure date field must be a date after or equal to arrival date." `:date` and `:other` hold the referenced field's label, or its path with underscores replaced by spaces. An invalid date uses the `date` message key, even on comparison rules. When several rules on one field produce the same date error, Laravel Omega reports it once.
+Messages read like "The departure date field must be a date after or equal to arrival date." `:date` and `:other` hold the referenced field's label, or its path in words, so `arrival_date` and `arrivalDate` both read "arrival date". An invalid date uses the `date` message key, even on comparison rules. When several rules on one field produce the same date error, Laravel Omega reports it once.
 
 <a name="date-times"></a>
 ### Date-times
@@ -655,7 +655,7 @@ Messages may use these placeholders:
 
 | Placeholder | Value |
 | --- | --- |
-| `:attribute` | Friendly label, or the submitted path with underscores replaced by spaces |
+| `:attribute` | Friendly label, or the submitted path in words: `last_name` and `lastName` both read "last name" |
 | `:Attribute`, `:ATTRIBUTE` | Label with its first letter capitalized, or all letters uppercase |
 | `:min`, `:max`, `:digits` | The rule's limits or digit count, or an integer type's bounds |
 | `:other`, `:value` | Referenced field's label and conditional comparison value. `same` and `different` use `:other`. Numeric field comparisons use `:value` for the referenced number, or its label for an invalid or absent reference |

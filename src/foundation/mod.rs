@@ -721,7 +721,7 @@ impl ApplicationBuilder {
             configure(&mut config, &env);
         }
 
-        env.validate()?;
+        config.validate_env(&env)?;
         if let Some(destination) = config.logging.duplicate_destination() {
             return Err(StartupError::DuplicateLogChannel(destination.name()));
         }

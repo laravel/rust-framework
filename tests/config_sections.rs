@@ -133,6 +133,39 @@ fn invalid_and_missing_required_values_stop_the_application_listing_every_one() 
     }
 }
 
+#[test]
+fn replacing_a_section_drops_the_variables_it_required() {
+    let app = configure(Env::default())
+        .with_config(|config, _| {
+            config.set(Services {
+                stripe_key: "sk_config_file".to_owned(),
+                ..Services::default()
+            });
+        })
+        .try_create()
+        .unwrap();
+
+    assert_eq!(app.config().section::<Services>().stripe_key, "sk_config_file");
+}
+
+#[test]
+fn changing_one_setting_keeps_the_section_s_missing_variables() {
+    let error = configure(Env::default())
+        .with_config(|config, _| {
+            config.section_mut::<Services>().retries = 5;
+        })
+        .try_create()
+        .unwrap_err();
+
+    let StartupError::Env(error) = error else {
+        panic!("expected invalid environment variables, got {error:?}");
+    };
+    assert!(
+        error.to_string().contains("`STRIPE_KEY` is required, but isn't set"),
+        "{error}"
+    );
+}
+
 pub struct Stripe {
     key: String,
 }

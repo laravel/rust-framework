@@ -58,7 +58,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             ::laravel::config::__Registration {
                 crate_name: ::core::env!("CARGO_CRATE_NAME"),
                 name: || ::std::any::type_name::<#name>(),
-                configure: |config, env| { config.set(#name::from_env(env)); },
+                configure: |config, env| ::laravel::config::__configure(config, env, #name::from_env),
             }
         }
     })

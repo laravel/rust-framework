@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::path::Path;
 use std::str::FromStr;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// The environment variables configuration is read from: the process's,
 /// after loading `.env`, or a fixed set, for tests.
@@ -33,9 +33,24 @@ pub struct Env {
 }
 
 /// A variable whose value isn't valid for the type it was read as.
+#[derive(Clone)]
 struct Problem {
     key: String,
     message: String,
+}
+
+/// The problems recorded while reading one config section, kept with the section, so replacing
+/// the section drops them.
+#[derive(Clone, Default)]
+pub(crate) struct Problems(Vec<Problem>);
+
+/// Messages may include values, so `Debug` shows only the names.
+impl fmt::Debug for Problems {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list()
+            .entries(self.0.iter().map(|problem| &problem.key))
+            .finish()
+    }
 }
 
 impl Env {
@@ -155,7 +170,7 @@ impl Env {
     /// Lists every variable that was set to a value that isn't valid for
     /// the type it was read as.
     pub fn validate(&self) -> Result<(), InvalidEnv> {
-        let problems = self.problems.lock().unwrap_or_else(PoisonError::into_inner);
+        let problems = self.problems();
 
         if problems.is_empty() {
             Ok(())
@@ -163,6 +178,22 @@ impl Env {
             Err(InvalidEnv {
                 problems: problems.iter().map(|problem| problem.message.clone()).collect(),
             })
+        }
+    }
+
+    /// Run `read`, keeping the problems it records apart from the others.
+    pub(crate) fn read_apart<T>(&self, read: impl FnOnce(&Self) -> T) -> (T, Problems) {
+        let others = std::mem::take(&mut *self.problems());
+        let value = read(self);
+        let recorded = std::mem::replace(&mut *self.problems(), others);
+
+        (value, Problems(recorded))
+    }
+
+    /// Record problems that were kept apart, for [`Env::validate`].
+    pub(crate) fn record_all(&self, problems: &Problems) {
+        for problem in &problems.0 {
+            self.record(&problem.key, problem.message.clone());
         }
     }
 
@@ -174,7 +205,7 @@ impl Env {
     }
 
     fn record(&self, key: &str, message: String) {
-        let mut problems = self.problems.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut problems = self.problems();
 
         if !problems.iter().any(|problem| problem.key == key) {
             problems.push(Problem {
@@ -182,6 +213,10 @@ impl Env {
                 message,
             });
         }
+    }
+
+    fn problems(&self) -> MutexGuard<'_, Vec<Problem>> {
+        self.problems.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

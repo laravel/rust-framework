@@ -24,6 +24,10 @@
 //! function, and read them with [`Config::section`] or as a [`struct@Section`]
 //! handler argument.
 
+use std::any::TypeId;
+
+use indexmap::IndexMap;
+
 pub mod app;
 pub mod cache;
 pub mod cors;
@@ -47,6 +51,7 @@ mod unknown_value;
 pub use self::app::App;
 pub use self::cache::Cache;
 pub use self::cors::Cors;
+use self::env::Problems;
 pub use self::env::{Env, InvalidEnv};
 pub use self::hashing::Hashing;
 #[cfg(feature = "inertia")]
@@ -57,7 +62,7 @@ pub use self::opentelemetry::OpenTelemetry;
 pub use self::section::Section;
 use self::section::Sections;
 #[doc(hidden)]
-pub use self::section::{__Minutes, __Registration, __Seconds, __split};
+pub use self::section::{__Minutes, __Registration, __Seconds, __configure, __split};
 #[doc(hidden)]
 pub use inventory as __inventory;
 
@@ -176,6 +181,8 @@ pub struct Config {
     pub server: Server,
     /// The application's own sections, by type.
     sections: Sections,
+    /// The environment problems of each derived section, until the section is replaced.
+    section_problems: IndexMap<TypeId, Problems>,
 }
 
 impl Config {
@@ -201,11 +208,14 @@ impl Config {
             redis: redis::Redis::from_env(env),
             server: Server::from_env(env),
             sections: Sections::default(),
+            section_problems: IndexMap::new(),
         }
     }
 
     /// Add a section of the application's own, replacing any section of
-    /// the same type.
+    /// the same type. Replacing a [derived](derive@Section) section drops the
+    /// invalid and missing variables recorded when it was read, so they no
+    /// longer stop the application from starting.
     ///
     /// ```
     /// use laravel::config::{Config, Env};
@@ -224,6 +234,7 @@ impl Config {
     /// ```
     pub fn set<T: Send + Sync + 'static>(&mut self, section: T) -> &mut Self {
         self.sections.insert(section);
+        self.section_problems.shift_remove(&TypeId::of::<T>());
 
         self
     }
@@ -251,6 +262,15 @@ impl Config {
         section::discover(self, env, crate_name);
 
         self
+    }
+
+    /// Check the variables read so far, including those of the derived sections still set.
+    pub(crate) fn validate_env(&self, env: &Env) -> Result<(), InvalidEnv> {
+        for problems in self.section_problems.values() {
+            env.record_all(problems);
+        }
+
+        env.validate()
     }
 
     /// A section of the application's own, or `None` when it wasn't set.

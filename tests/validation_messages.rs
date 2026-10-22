@@ -145,6 +145,36 @@ async fn labels_apply_to_default_messages_and_conditional_references() {
 }
 
 #[tokio::test]
+async fn unlabeled_camel_case_paths_read_as_words() {
+    struct Custom;
+    impl ValidationRule for Custom {
+        async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
+            Err(RuleError::invalid(format!("Check {}.", field.label())))
+        }
+    }
+    let rules = Rules::new()
+        .field("lastName", [Rule::required_unless("firstName", "tAylor")])
+        .field("items.0.unitPrice", [Rule::custom(Custom)]);
+    let errors = rules
+        .validate(
+            json!({"firstName": "dAyle", "lastName": "", "items": [{"unitPrice": 1}]})
+                .as_object()
+                .unwrap(),
+        )
+        .await
+        .unwrap_err()
+        .invalid()
+        .clone();
+    assert_eq!(
+        serde_json::to_value(errors).unwrap(),
+        json!({
+            "lastName": ["The last name field is required unless first name is in tAylor."],
+            "items.0.unitPrice": ["Check items.0.unit price."]
+        })
+    );
+}
+
+#[tokio::test]
 async fn child_labels_follow_aliases_and_original_sparse_form_keys() {
     let response = app()
         .post("/api/children")
