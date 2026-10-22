@@ -1,7 +1,3 @@
-//! Mistakes in the code panic at the caller's line, not Laravel Omega's. Every
-//! panicking helper is `#[track_caller]` and panics outside closures, which
-//! `#[track_caller]` doesn't reach.
-//!
 //! The panic hook is global, so this file is its own test binary, with one
 //! test.
 
@@ -19,7 +15,6 @@ use laravel::{Application, abort};
 
 static LOCATION: Mutex<Option<String>> = Mutex::new(None);
 
-/// Where the function panicked, as `file:line`.
 fn panics_at(function: impl FnOnce()) -> String {
     let panicked = panic::catch_unwind(AssertUnwindSafe(function)).is_err();
     let location = LOCATION.lock().unwrap().take();
@@ -47,7 +42,6 @@ async fn helpers_panic_at_the_callers_line() {
         .create();
     let response = app.get("/text").await;
 
-    // Record panics quietly, restoring the default hook before asserting so failures report as usual...
     let default = panic::take_hook();
     panic::set_hook(Box::new(|info| {
         let location = info.location().expect("a location");

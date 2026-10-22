@@ -1,11 +1,6 @@
-//! `.env` files, read with dotenvy's grammar wherever Laravel Omega reads
-//! one: when the application starts, and when `key:generate` rewrites it.
-
 use std::io;
 use std::path::Path;
 
-/// The variables a `.env` file's contents set, in order. `parse` reads quotes,
-/// `export` prefixes, and a leading byte order mark as dotenvy does.
 pub fn parse(contents: &str) -> Result<Vec<(String, String)>, dotenvy::Error> {
     // dotenvy skips the byte order mark only when loading, not when iterating...
     let contents = contents.strip_prefix('\u{feff}').unwrap_or(contents);
@@ -13,26 +8,20 @@ pub fn parse(contents: &str) -> Result<Vec<(String, String)>, dotenvy::Error> {
     dotenvy::from_read_iter(contents.as_bytes()).collect()
 }
 
-/// The value the contents give a variable: its first assignment, which is
-/// the one dotenvy loads.
 pub fn value<'a>(vars: &'a [(String, String)], key: &str) -> Option<&'a str> {
     vars.iter()
         .find_map(|(name, value)| (name == key).then_some(value.as_str()))
 }
 
-/// Whether a line, on its own, assigns the variable.
 pub fn assigns(line: &str, key: &str) -> bool {
     matches!(parse(line).as_deref(), Ok([(name, _)]) if name == key)
 }
 
-/// A `.env` file, read whole.
 pub struct DotEnv {
     pub(crate) contents: String,
-    /// The variables it sets, in order.
     pub(crate) vars: Vec<(String, String)>,
 }
 
-/// Read a `.env` file whole, or `None` for a missing file, which is fine.
 pub fn read(path: &Path) -> Result<Option<DotEnv>, String> {
     let contents = match std::fs::read_to_string(path) {
         Ok(contents) => contents,

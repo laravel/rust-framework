@@ -1,6 +1,3 @@
-//! Many requests at once: to one session, to an application that hasn't
-//! booted yet, and alongside each other's shared state.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -20,11 +17,8 @@ use crate::support;
 
 use support::TempDir;
 
-/// How many requests each test sends at once.
 const REQUESTS: usize = 50;
 
-/// Send requests at once, each on a task of its own, so they really do run
-/// in parallel on the runtime's threads.
 async fn all_at_once<F, Fut>(send: F) -> Vec<TestResponse>
 where
     F: Fn(usize) -> Fut,
@@ -100,7 +94,6 @@ async fn one_session_survives_many_requests_at_once(#[case] driver: Driver) {
         response.assert_ok().assert_see("Taylor").assert_nothing_reported();
     }
 
-    // For the cookie driver, the session is the cookie the browser kept, which is the last response's...
     let latest = responses.last().unwrap();
     let cookies = if matches!(driver, Driver::Cookie) {
         latest
@@ -113,7 +106,6 @@ async fn one_session_survives_many_requests_at_once(#[case] driver: Driver) {
     assert_eq!(after.json()["token"], before.json()["token"]);
 }
 
-/// Registers a service that takes a while to build, counting how often it is.
 struct SlowService(Arc<AtomicUsize>);
 
 struct Pool;
@@ -160,8 +152,6 @@ async fn the_first_requests_build_a_service_once() {
     assert_eq!(built.load(Ordering::SeqCst), 1);
 }
 
-/// A computation memoized for the request, numbered in the order requests
-/// compute it.
 async fn computation() -> usize {
     static COMPUTED: AtomicUsize = AtomicUsize::new(0);
 

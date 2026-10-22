@@ -1,5 +1,3 @@
-//! Middleware written as async functions with `#[middleware]`.
-
 use std::sync::Mutex;
 
 use laravel::Application;
@@ -17,7 +15,6 @@ struct Admin {
     token: String,
 }
 
-/// Records each visit, before and after the handler.
 #[middleware]
 async fn record_visits(visits: Inject<Visits>, request: Request, next: Next) -> Response {
     visits.0.lock().unwrap().push(format!("before {}", request.path()));
@@ -63,7 +60,6 @@ enum Role {
     Admin,
 }
 
-/// Requires a role, given by the route, and stamps the response with a label.
 #[middleware]
 async fn ensure_role(
     admin: Section<Admin>,
@@ -180,7 +176,6 @@ async fn function_middleware_is_global_grouped_removed_and_listed_by_name() {
     app.get("/guarded").await.assert_forbidden();
     app.get("/open").await.assert_ok().assert_see("Open");
 
-    // The global copy was removed, and the group's runs after `ensure_admin`, which rejected `/guarded`...
     let visits = app.resolve::<Visits>().await;
     assert_eq!(*visits.0.lock().unwrap(), ["before /open", "after 200"]);
 

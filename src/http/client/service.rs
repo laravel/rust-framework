@@ -25,7 +25,6 @@ type BeforeSending = Arc<dyn Fn(PendingRequest) -> PendingRequest + Send + Sync>
 type AfterResponse = Arc<dyn Fn(&Response) + Send + Sync>;
 pub(super) type ConfigureTransport = Arc<dyn Fn(reqwest::ClientBuilder) -> reqwest::ClientBuilder + Send + Sync>;
 
-/// The most a streamed status error retains of its response body.
 const ERROR_BODY_LIMIT: usize = 8 * 1024;
 
 /// An HTTP client: the defaults its outgoing requests start from, hooks that see each one,
@@ -70,7 +69,6 @@ pub struct Client {
     before_sending: Vec<BeforeSending>,
     after_response: Vec<AfterResponse>,
     configure_transport: Vec<ConfigureTransport>,
-    /// Built on first use, so applications that never send a request never load certificates.
     transport: Arc<OnceLock<Result<reqwest::Client, String>>>,
 }
 
@@ -241,9 +239,6 @@ impl Client {
         self
     }
 
-    /// What sending a request needs from the current application, for a helper called at
-    /// `caller`. Use the explicit client when given, otherwise the registered instance, without
-    /// waiting for a factory. Fakes and file paths always come from the current application.
     pub(super) fn current(helper: &str, caller: &Location<'_>, client: Option<Arc<Client>>) -> Sender {
         let Some(context) = Context::current() else {
             panic!(
@@ -265,8 +260,6 @@ impl Client {
         }
     }
 
-    /// Send the request through its hooks, fakes and retries. Streamed bodies are left to arrive,
-    /// unless their status fails the request.
     async fn open(&self, pending: PendingRequest, sender: &Sender, streaming: bool) -> Result<Opened, Error> {
         let pending = self.before_sending.iter().fold(pending, |pending, hook| hook(pending));
         #[cfg_attr(
@@ -308,7 +301,6 @@ impl Client {
         outcome
     }
 
-    /// The request to send: its final URL and body, with the client's headers.
     fn prepare(&self, pending: &PendingRequest, base_path: &Path) -> Result<Prepared, Error> {
         if let Some(reason) = &pending.invalid {
             return Err(Error::Invalid(format!("The HTTP request is invalid: {reason}")));
@@ -335,7 +327,6 @@ impl Client {
         })
     }
 
-    /// Send the request until it succeeds, can't be retried or runs out of attempts.
     async fn attempts(
         &self,
         pending: &PendingRequest,
@@ -420,7 +411,6 @@ impl Client {
         outcome
     }
 
-    /// Send the request over the network, leaving streamed bodies unread unless their status fails.
     async fn dispatch(
         &self,
         request: &Prepared,
@@ -519,7 +509,6 @@ impl fmt::Debug for Client {
     }
 }
 
-/// What sending a request needs from its application.
 pub(super) struct Sender {
     client: Inject<Client>,
     fakes: Arc<Fakes>,
@@ -545,8 +534,6 @@ impl Sender {
     }
 }
 
-/// A request ready to send: its method, URL and headers, and its body. Each attempt reads the
-/// body's files only as it sends them.
 struct Prepared {
     head: Request,
     body: Outgoing,
@@ -554,7 +541,6 @@ struct Prepared {
     transport: OnceLock<Result<reqwest::Client, String>>,
 }
 
-/// A response as it begins, whose body may still be arriving.
 struct Opened {
     status: StatusCode,
     headers: HeaderMap,
@@ -563,7 +549,6 @@ struct Opened {
 }
 
 impl Opened {
-    /// The response so far, for hooks, fakes and errors, without a body that's still arriving.
     fn so_far(&self) -> Response {
         let body = match &self.body {
             Body::Read(body) => body.clone(),
@@ -573,7 +558,6 @@ impl Opened {
         Response::new(self.status, self.headers.clone(), body, self.url.clone())
     }
 
-    /// The whole response, for a request that read its body.
     fn into_response(self) -> Response {
         let Body::Read(body) = self.body else {
             unreachable!("buffered requests read their body before returning");
@@ -596,7 +580,6 @@ impl From<Response> for Opened {
     }
 }
 
-/// Whether a failed attempt may be retried: one that got no response or a status outside `2xx`.
 fn should_retry(pending: &PendingRequest, outcome: &Result<Opened, Error>, attempt: u32) -> bool {
     let status;
     let error = match outcome {
@@ -631,7 +614,6 @@ fn log(request: &Request, outcome: Result<StatusCode, &Error>, started: Instant)
     }
 }
 
-/// Registers the default [`Client`]. An application's own registration replaces it.
 pub(crate) struct ClientServiceProvider;
 
 impl ServiceProvider for ClientServiceProvider {

@@ -1,25 +1,18 @@
-//! Values keyed by their type, such as config sections.
-
 use std::any::{Any, TypeId, type_name};
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
-/// A value of any type, shared by its consumers.
 pub type Shared = Arc<dyn Any + Send + Sync>;
 
-/// Shared values keyed by their type, at most one per type, with the type's
-/// name for messages.
 #[derive(Clone, Default)]
 pub struct TypeMap(HashMap<TypeId, (&'static str, Shared)>);
 
 impl TypeMap {
-    /// The value of type `T`.
     pub(crate) fn get<T: 'static>(&self) -> Option<&T> {
         self.0.get(&TypeId::of::<T>())?.1.downcast_ref()
     }
 
-    /// The type names, sorted, for `Debug` output.
     pub(crate) fn names(&self) -> Vec<&'static str> {
         let mut names: Vec<_> = self.0.values().map(|(name, _)| *name).collect();
         names.sort_unstable();
@@ -27,19 +20,14 @@ impl TypeMap {
         names
     }
 
-    /// Set the value of type `T`, replacing any other.
     pub(crate) fn insert<T: Send + Sync + 'static>(&mut self, value: T) {
         self.0.insert(TypeId::of::<T>(), (type_name::<T>(), Arc::new(value)));
     }
 
-    /// The value of type `T`, to keep.
     pub(crate) fn shared<T: Send + Sync + 'static>(&self) -> Option<Arc<T>> {
         Arc::clone(&self.0.get(&TypeId::of::<T>())?.1).downcast().ok()
     }
 
-    /// The value of type `T`, to change, as `Arc::make_mut` gives it. It
-    /// changes in place when nothing else shares it. Otherwise it's a copy,
-    /// so the other holders don't see the change.
     pub(crate) fn make_mut<T: Clone + Send + Sync + 'static>(&mut self) -> Option<&mut T> {
         let (_, value) = self.0.get_mut(&TypeId::of::<T>())?;
 

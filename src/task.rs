@@ -126,7 +126,6 @@ pub fn background(future: impl Future<Output = Result<()>> + Send + 'static) -> 
     Ok(())
 }
 
-/// Run already-admitted work. Events keep their own admission and fake checks.
 pub(crate) fn run_background(
     context: Context,
     runtime: &Handle,

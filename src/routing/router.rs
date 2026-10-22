@@ -1,5 +1,3 @@
-//! Registering routes.
-
 use std::any::{TypeId, type_name};
 
 use axum::Extension;
@@ -41,12 +39,10 @@ use crate::http::redirect::Redirect;
 #[derive(Debug, Default)]
 pub struct Router {
     routes: Vec<Route>,
-    /// Fallback routes, each for the URIs under its group's prefix.
     fallbacks: Vec<Route>,
     attributes: Attributes,
 }
 
-/// The shared attributes of a group of routes.
 #[derive(Debug, Clone, Default)]
 struct Attributes {
     prefix: String,
@@ -161,7 +157,6 @@ impl Router {
         ResourceRoutes::register(self, name, resource)
     }
 
-    /// Register a route, returning its position for a resource to configure it afterwards.
     pub(super) fn on_index<H, T>(&mut self, methods: &[Method], uri: &str, handler: H) -> usize
     where
         H: Handler<T, ()>,
@@ -171,17 +166,14 @@ impl Router {
         self.routes.len() - 1
     }
 
-    /// A route this router registered, by its position.
     pub(super) fn route_at(&mut self, index: usize) -> &mut Route {
         &mut self.routes[index]
     }
 
-    /// Remove a route this router registered, by its position.
     pub(super) fn remove_at(&mut self, index: usize) {
         self.routes.remove(index);
     }
 
-    /// The group's prefix, which the routes it registers start with.
     pub(super) fn prefix_of_group(&self) -> &str {
         &self.attributes.prefix
     }
@@ -218,7 +210,6 @@ impl Router {
         let route = self.on(ANY, from, handler);
         route.handler_name = format!("redirect {status} → {to}");
         route.redirect_to = Some(to.to_owned());
-        // Every redirect shares the closure's type, and has no handler to link to...
         route.handler_type = None;
         route
     }
@@ -243,7 +234,6 @@ impl Router {
         });
 
         route.handler_name = format!("view {name}");
-        // Every view route shares the closure's type, and has no handler to link to...
         route.handler_type = None;
         route
     }
@@ -269,7 +259,6 @@ impl Router {
         });
 
         route.handler_name = format!("inertia {component}");
-        // Every Inertia route shares the closure's type, and has no handler to link to...
         route.handler_type = None;
         route
     }
@@ -436,15 +425,10 @@ pub struct Route {
     pub(crate) uri: String,
     pub(crate) domain: Option<String>,
     pub(crate) middleware: MiddlewareGroup,
-    /// Middleware the route opted out of, including its group's.
     pub(crate) excluded: Vec<TypeId>,
     pub(crate) handler_name: String,
-    /// The handler's type, which identifies the route, such as to link to
-    /// it with [`url::route`](crate::url::route).
     pub(crate) handler_type: Option<TypeId>,
-    /// A redirect route's destination, checked against its parameters at startup.
     pub(crate) redirect_to: Option<String>,
-    /// Why the route's definition can't work, such as a resource's invalid name, reported at startup.
     pub(crate) problem: Option<String>,
     pub(crate) handler: MethodRouter,
 }
@@ -465,7 +449,6 @@ impl Route {
     }
 }
 
-/// [`ANY`], as a filter.
 const ANY_FILTER: MethodFilter = MethodFilter::GET
     .or(MethodFilter::HEAD)
     .or(MethodFilter::POST)

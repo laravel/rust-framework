@@ -1,5 +1,3 @@
-//! Starting and saving request sessions.
-
 use std::time::UNIX_EPOCH;
 
 use http::{Method, header};
@@ -31,18 +29,13 @@ const COOKIE_SIZE_WARNING: usize = 1800;
 #[derive(Debug, Clone, Copy, Default)]
 pub struct StartSession;
 
-/// Where the selected driver keeps sessions.
 pub(super) enum Backend {
-    /// In the session cookie itself.
     Cookie,
-    /// In a store, by the session ID the session cookie holds.
     Store(Box<dyn ErasedStore>),
 }
 
-/// The cookie driver's cookie: the session's ID and data, and when it expires.
 #[derive(Serialize, Deserialize)]
 struct CookiePayload {
-    /// Empty when the cookie has no ID, so the session starts with a new one.
     #[serde(default)]
     id: String,
     data: Map<String, Value>,
@@ -116,7 +109,6 @@ impl Middleware for StartSession {
 }
 
 impl Backend {
-    /// The session the request's session cookie carries, with its data.
     async fn start(
         &self,
         incoming: Option<String>,
@@ -150,7 +142,6 @@ impl Backend {
         }
     }
 
-    /// Keep a saved session, and return the session cookie's value.
     async fn save(
         &self,
         saved: Saved,
@@ -202,9 +193,6 @@ fn ensure_cookie_is_encrypted(request: &Request, cookie: &str) -> Result<()> {
     }
 }
 
-/// The stored attributes. Data that can't be decrypted or parsed, such as
-/// data written before encryption was enabled or with another key, starts
-/// an empty session.
 fn decode(payload: &str, encrypter: Option<&Encrypter>) -> Map<String, Value> {
     let payload = match encrypter {
         Some(encrypter) => match encrypter.decrypt_string(payload) {
@@ -226,14 +214,12 @@ fn encode(attributes: &Map<String, Value>, encrypter: Option<&Encrypter>) -> Res
     }
 }
 
-/// A cookie session, unless it has expired by the given time.
 fn unexpired(cookie: &str, now: u64) -> Option<CookiePayload> {
     serde_json::from_str::<CookiePayload>(cookie)
         .ok()
         .filter(|payload| payload.expires > now)
 }
 
-/// The session ID, or a new one when there's none or it isn't one this middleware makes.
 fn id_or_new(id: Option<String>) -> Result<String> {
     match id.filter(|id| is_valid_id(id)) {
         Some(id) => Ok(id),

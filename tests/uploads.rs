@@ -1,5 +1,3 @@
-//! Uploaded files: `multipart/form-data` bodies, read into input and files.
-
 use laravel::Application;
 use laravel::config::Env;
 use laravel::config::session::Driver;
@@ -11,7 +9,6 @@ use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
 use serde_json::{Value, json};
 
-/// The first bytes of a PNG, which is how its format is recognized.
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
 
 fn describe(request: &Request, name: &str) -> Value {
@@ -28,7 +25,6 @@ fn describe(request: &Request, name: &str) -> Value {
     }
 }
 
-/// Notes whether a middleware sees the upload, once it reads the body.
 struct SeesUploads;
 
 impl Middleware for SeesUploads {
@@ -124,7 +120,6 @@ fn app_with(configure: impl FnOnce(&mut laravel::config::Config) + 'static) -> A
             });
         })
         .with_middleware(|middleware, _| {
-            // The limit is below the size of the uploads in the tests below, so method spoofing can't read them all...
             middleware.prepend(LimitUploads::bytes(2_000));
         })
         .create()

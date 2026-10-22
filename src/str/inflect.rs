@@ -1,18 +1,11 @@
-//! English plurals and singulars, from the `pluralizer` crate's rules.
-
-/// The plural of an English word, or of the last word in a name such as
-/// `blog_post` or `BlogPost`.
 pub(super) fn plural(value: &str) -> String {
     inflect(value, 2)
 }
 
-/// The singular of an English word, or of the last word in a name such as
-/// `blog_posts` or `BlogPosts`.
 pub(super) fn singular(value: &str) -> String {
     inflect(value, 1)
 }
 
-/// The value with its last word in the form for `count`, keeping its case.
 fn inflect(value: &str, count: isize) -> String {
     let (stem, word) = value.split_at(last_word(value));
     if word.is_empty() {
@@ -22,8 +15,6 @@ fn inflect(value: &str, count: isize) -> String {
     format!("{stem}{}", pluralizer::pluralize(word, count, false))
 }
 
-/// Where the last word starts: after the last character that isn't a
-/// letter, or at the last capital in a word that has lowercase letters.
 fn last_word(value: &str) -> usize {
     let start = value
         .char_indices()

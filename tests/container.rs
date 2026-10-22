@@ -33,8 +33,6 @@ struct MailerConfig {
 #[derive(Default)]
 struct BootOrder(Mutex<Vec<&'static str>>);
 
-/// Registers a database and a mailer that depends on it, in the "wrong"
-/// order, with the mailer first.
 struct DatabaseProvider;
 
 impl ServiceProvider for DatabaseProvider {
@@ -75,8 +73,6 @@ async fn mailer(mailer: Inject<Mailer>) -> String {
     format!("{} via {}", mailer.from, mailer.database.url)
 }
 
-/// Debug mode, to see server errors' messages, a key for the `web` group's
-/// cookies, and sessions kept in memory rather than in files.
 fn testing(config: &mut Config, _: &Env) {
     config.app.debug = true;
     config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
@@ -141,7 +137,6 @@ struct ReportsConfig {
 
 struct Reports;
 
-/// Adds its service and route only when it's enabled.
 struct ReportsProvider;
 
 impl ServiceProvider for ReportsProvider {
@@ -189,7 +184,6 @@ async fn providers_skip_what_the_final_config_disables() {
     assert!(app.boot().await.is_ok());
 }
 
-/// Counts how many times its service is built.
 struct Counted(Arc<AtomicUsize>);
 
 struct Counter;
@@ -603,8 +597,6 @@ async fn factories_keep_the_same_non_clone_service_with_final_configuration() {
         .assert_see("receipts@example.com via sqlite://app.sqlite");
 }
 
-/// The application's own provider. It swaps the package's database and
-/// configures the mailer before anything is built.
 struct AppProvider;
 
 impl ServiceProvider for AppProvider {
@@ -901,7 +893,6 @@ async fn the_applications_failing_boot_fails_the_boot() {
     );
 }
 
-/// Depends on a service nobody registers.
 struct NeedsDatabase;
 
 impl ServiceProvider for NeedsDatabase {
@@ -916,7 +907,6 @@ impl ServiceProvider for NeedsDatabase {
     }
 }
 
-/// Why resolving `T` fails, from inside the application.
 async fn resolve_error<T: ?Sized + Send + Sync + 'static>(app: &Application) -> laravel::Error {
     app.scope(async { laravel::resolve::<T>().await.map(drop) })
         .await
@@ -1063,7 +1053,6 @@ async fn cancelled_transients_retire_their_resolvers_without_cancelling_shared_d
     another.resolve::<A>().await.unwrap();
 }
 
-/// Registers two services that need each other.
 struct Cycle;
 
 impl ServiceProvider for Cycle {
@@ -1098,8 +1087,6 @@ struct Exports;
 struct Notifier;
 struct Dashboard;
 
-/// Registers a dashboard that resolves two services at once, each of
-/// which needs the same, slow, connection pool.
 struct Diamond(Arc<AtomicUsize>);
 
 impl ServiceProvider for Diamond {
@@ -1143,7 +1130,6 @@ async fn services_resolved_at_once_share_their_dependencies() {
     assert_eq!(built.load(Ordering::SeqCst), 1);
 }
 
-/// Registers two services that need each other, resolved at once by a third.
 struct ConcurrentCycle;
 
 impl ServiceProvider for ConcurrentCycle {
@@ -1215,7 +1201,6 @@ async fn a_build_that_stops_being_awaited_is_resumed() {
     assert_eq!(builds.load(Ordering::SeqCst), 1);
 }
 
-/// A service whose factory starts a worker that outlives the build.
 struct Flusher {
     flush: Arc<tokio::sync::Notify>,
     worker: Mutex<Option<tokio::task::JoinHandle<laravel::Result<()>>>>,
@@ -1319,7 +1304,6 @@ async fn resolving_outside_the_application_panics_naming_the_caller() {
     _ = laravel::resolve::<Pool>().await;
 }
 
-/// Registers a service whose factory panics.
 struct Panics;
 
 impl ServiceProvider for Panics {
@@ -1362,7 +1346,6 @@ async fn panicking_factories_fail_every_resolution() {
     }
 }
 
-/// A factory that fails.
 struct Unreachable;
 
 impl ServiceProvider for Unreachable {
@@ -1388,7 +1371,6 @@ async fn failing_factories_fail_their_resolution_but_not_the_boot() {
     );
 }
 
-/// Fails to boot.
 struct FailsToBoot;
 
 impl ServiceProvider for FailsToBoot {
@@ -1522,7 +1504,6 @@ async fn dependent_factory_failures_keep_startup_and_anyhow_context() {
 async fn a_failed_service_gives_its_error_to_everything_that_resolves_it() {
     use std::io;
 
-    // The notifier starts building the pool, so exports wait for it, then see it fail...
     let started = Arc::new(tokio::sync::Notify::new());
     let concurrent = Application::configure()
         .replace_env(Env::default())
@@ -1755,7 +1736,6 @@ async fn missing_services_are_server_errors() {
         .assert_see("There's no `integration::container::Database` service");
 }
 
-/// Adds a header to every web response, using a service.
 struct Signed;
 
 impl Middleware for Signed {
@@ -1771,7 +1751,6 @@ impl Middleware for Signed {
     }
 }
 
-/// A package that adds middleware.
 struct SignedProvider;
 
 impl ServiceProvider for SignedProvider {
@@ -1853,7 +1832,6 @@ async fn the_application_adds_routes_and_middleware_from_the_final_config() {
     reports_app_inline(false).get("/reports").await.assert_not_found();
 }
 
-/// Adds a fallback route.
 struct FallbackProvider;
 
 impl ServiceProvider for FallbackProvider {

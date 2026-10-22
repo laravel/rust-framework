@@ -1,5 +1,3 @@
-//! Decode a route's domain and path parameters, including absent optional ones.
-
 use std::fmt;
 
 use serde::de::{
@@ -42,8 +40,6 @@ impl de::Error for Failure {
 }
 
 impl Failure {
-    /// A mismatch between the route and the handler's type, rather than a
-    /// value that doesn't parse.
     fn programmer(message: String) -> Self {
         Self {
             message,
@@ -181,8 +177,6 @@ impl<'de> de::Deserializer<'de> for Parameters<'de> {
     unsupported! { deserialize_identifier; deserialize_ignored_any; }
 }
 
-/// A tuple element: a parameter's value, or an optional parameter the
-/// request left out, which only an `Option` accepts.
 enum Element<'a> {
     Present(Value<'a>),
     Absent { expected: usize, got: usize },

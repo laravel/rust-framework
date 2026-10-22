@@ -18,7 +18,6 @@ use serde_json::{Value, json};
 use crate::http_client::serve;
 use crate::support::TempDir;
 
-/// Describe a multipart form's fields and files, as a server receives them.
 async fn describe(mut form: Multipart) -> Json<Value> {
     let mut fields = serde_json::Map::new();
     let mut files = Vec::new();
@@ -54,7 +53,6 @@ async fn raw(headers: HeaderMap, body: Bytes) -> Json<Value> {
     }))
 }
 
-/// A server that describes uploads, and fails each `/flaky` upload's first attempt.
 async fn server() -> String {
     let attempts = Arc::new(AtomicUsize::new(0));
     let router = axum::Router::new()
@@ -210,7 +208,6 @@ async fn unreadable_files_and_attachments_on_raw_bodies_are_invalid() {
     .await;
 }
 
-/// Forwards an upload the application received to another service.
 async fn forward(request: Request) -> laravel::Result<&'static str> {
     let photo = request.file("photo").or_abort(422)?;
     client::post("https://storage.example.com/photos")

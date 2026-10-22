@@ -483,12 +483,10 @@ where
     }
 }
 
-/// The HTTP fakes of one application, newest last.
 #[derive(Default)]
 pub(crate) struct Fakes(Mutex<Vec<Arc<Recording>>>);
 
 impl Fakes {
-    /// The fake answering requests now, if any.
     pub(super) fn active(&self) -> Option<Arc<Recording>> {
         self.lock().last().cloned()
     }
@@ -504,7 +502,6 @@ impl fmt::Debug for Fakes {
     }
 }
 
-/// One fake's patterns and the requests it saw.
 #[derive(Default)]
 pub(super) struct Recording(Mutex<State>);
 
@@ -516,12 +513,9 @@ struct State {
     sent: Vec<(Request, Option<Response>)>,
 }
 
-/// How a fake answers a request.
 pub(super) enum Answer {
     Faked(Result<Response, Error>),
-    /// Send it over the network, and record it.
     Allowed,
-    /// Refuse it without recording it.
     Stray(Error),
 }
 
@@ -561,8 +555,6 @@ impl Recording {
     }
 }
 
-/// Whether a URL matches a pattern, where `*` matches anything and the pattern may start
-/// anywhere. A URL's root path matches without its slash, so `https://example.com` matches.
 fn matches(pattern: &str, url: &str) -> bool {
     let pattern = format!("*{}", pattern.trim_start_matches('*'));
 

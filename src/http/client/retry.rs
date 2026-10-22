@@ -31,7 +31,6 @@ impl Backoff {
         }
     }
 
-    /// The wait after the given attempt, counting from 1.
     pub(super) fn delay(self, attempt: u32) -> Duration {
         if !self.exponential {
             return self.base;
@@ -52,14 +51,12 @@ impl<T: Into<ZonedArithmetic>> From<T> for Backoff {
     }
 }
 
-/// A request's attempts, and the wait between them.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Retry {
     pub(super) times: u32,
     pub(super) backoff: Backoff,
 }
 
-/// Decides whether a failed attempt is retried, given its error and number.
 pub(super) type RetryWhen = Arc<dyn Fn(&Error, u32) -> bool + Send + Sync>;
 
 #[cfg(test)]

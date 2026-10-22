@@ -45,7 +45,6 @@ impl Middleware for SpoofMethods {
     }
 }
 
-/// The method a `POST` asks for, if it's one that can be spoofed.
 async fn spoofed(request: &mut Request) -> Result<Option<Method>> {
     if let Some(method) = request.header("x-http-method-override") {
         return Ok(spoofable(method));
@@ -72,8 +71,6 @@ async fn spoofed(request: &mut Request) -> Result<Option<Method>> {
     Ok(request.string("_method").and_then(spoofable))
 }
 
-/// Whether the body declares a length within the limit known before
-/// routing. A body without one may be larger, so the middleware leaves it for the route.
 fn is_within_limit(request: &Request) -> bool {
     let length = request
         .header(header::CONTENT_LENGTH)
@@ -86,7 +83,6 @@ fn is_within_limit(request: &Request) -> bool {
     }
 }
 
-/// The method a `_method` asks for, if it's one that can be spoofed.
 fn spoofable(method: &str) -> Option<Method> {
     Method::from_bytes(method.to_ascii_uppercase().as_bytes())
         .ok()

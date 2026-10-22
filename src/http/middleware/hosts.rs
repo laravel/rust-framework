@@ -89,16 +89,12 @@ impl Middleware for TrustHosts {
     }
 }
 
-/// Whether a host matches a pattern: exactly, or as a subdomain of a
-/// `*.example.com` pattern.
 fn matches(pattern: &str, host: &str) -> bool {
     pattern
         .strip_prefix("*.")
         .map_or_else(|| pattern == host, |parent| is_subdomain(host, parent))
 }
 
-/// Whether a host is a subdomain of another, such as `api.example.com` of
-/// `example.com`.
 fn is_subdomain(host: &str, parent: &str) -> bool {
     host.strip_suffix(parent)
         .and_then(|subdomain| subdomain.strip_suffix('.'))

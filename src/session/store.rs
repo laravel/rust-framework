@@ -1,5 +1,3 @@
-//! Where session data is kept, for drivers that keep it server-side.
-
 use std::collections::HashMap;
 use std::future::Future;
 use std::net::IpAddr;
@@ -118,7 +116,6 @@ pub struct Identity {
     user_agent: Option<String>,
 }
 
-/// The longest user agent kept, in characters.
 const USER_AGENT_LENGTH: usize = 500;
 
 impl Identity {
@@ -279,9 +276,6 @@ impl SessionStore for MemoryStore {
     }
 }
 
-/// A [`SessionStore`] behind a pointer, so the store can be chosen when
-/// the application runs. `SessionStore`'s `async fn`s can't be called
-/// through `dyn`, so `ErasedStore` boxes their futures.
 pub(super) trait ErasedStore: Send + Sync {
     fn read<'a>(&'a self, id: &'a str, lifetime: Duration) -> BoxFuture<'a, Result<Option<String>>>;
     fn write<'a>(

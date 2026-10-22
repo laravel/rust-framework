@@ -1,5 +1,3 @@
-//! The cache's log lines as values are read, written and removed.
-
 use std::time::Duration;
 
 use laravel::Application;
@@ -15,7 +13,6 @@ fn app() -> Application {
     Application::configure().replace_env(Env::default()).create()
 }
 
-/// The `laravel::cache` lines with the given message.
 pub(crate) fn logged(lines: &Lines, message: &str) -> Vec<Value> {
     lines
         .json()

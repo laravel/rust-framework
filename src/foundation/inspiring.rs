@@ -1,5 +1,3 @@
-//! Inspiring quotes, for a moment of reflection between deploys.
-
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
 

@@ -1,9 +1,3 @@
-//! Signed URLs are links that prove the application made them, such as an
-//! unsubscribe link in an email. They work without a session.
-//!
-//! Signatures are an HMAC-SHA256 of the absolute URL, keyed with the raw
-//! `APP_KEY` string. Relative signatures aren't supported.
-
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use hmac::{Hmac, Mac};
@@ -303,7 +297,6 @@ fn mac(key: &[u8], payload: &str) -> HmacSha256 {
     mac
 }
 
-/// A query string's parameter, decoded: `utm%5Fsource=a+b` is `utm_source`, `a b`.
 fn decode(part: &str) -> (String, String) {
     serde_urlencoded::from_str::<Vec<(String, String)>>(part)
         .ok()

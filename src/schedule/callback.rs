@@ -23,7 +23,6 @@ impl FilterResult for Result<bool> {
     }
 }
 
-/// Erase a `when` or `skip` predicate, sharing it between the futures it creates.
 pub(super) fn boxed_filter<H, Args>(filter: H) -> Filter
 where
     H: Callback<Args>,

@@ -198,7 +198,6 @@ impl<'c, DB: Backend> Query<'c, DB> {
         }
     }
 
-    /// The query's tracing span, at `debug` level and named by its operation, such as `SELECT`.
     fn span(&self) -> tracing::Span {
         let system = match DB::NAME {
             "PostgreSQL" => "postgresql",
@@ -531,7 +530,6 @@ where
         self.update().await
     }
 
-    /// Run the query in its span.
     async fn run<T: Send>(
         self,
         read: bool,

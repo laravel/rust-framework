@@ -1,5 +1,3 @@
-//! The `redis` driver: sessions in Redis, through the application's Redis connections.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,17 +7,12 @@ use crate::container::Registrar;
 use crate::error::Result;
 use crate::redis::{Commands, Connection, RedisManager, milliseconds};
 
-/// Keeps each session's payload under the cache prefix and the session's ID. The key lasts for the session's
-/// lifetime, and every write renews it. Redis expires idle sessions, so there's no garbage to collect.
-///
-/// The store looks up the connection for each operation, so replaced definitions apply.
 struct RedisStore {
     redis: Arc<RedisManager>,
     connection: Option<String>,
     prefix: String,
 }
 
-/// Register the store, built from the Redis manager when a request first uses the session.
 pub(super) fn register(app: &mut Registrar) {
     let config = app.config();
     let (connection, prefix) = (config.session.connection.clone(), config.cache.prefix.clone());

@@ -1,6 +1,3 @@
-//! Inertia's root view, which the application's middleware renders through
-//! the view system by default.
-
 #![cfg(all(feature = "inertia", feature = "minijinja"))]
 
 use std::path::Path;
@@ -18,12 +15,10 @@ use crate::support;
 
 use support::TempDir;
 
-/// The skeleton's middleware, which uses the default root view.
 struct HandleInertiaRequests;
 
 impl inertia::Middleware for HandleInertiaRequests {}
 
-/// Renders the root view without any engine.
 struct PlainRootView;
 
 impl inertia::Middleware for PlainRootView {
@@ -37,7 +32,6 @@ impl inertia::Middleware for PlainRootView {
     }
 }
 
-/// A temporary application root, with the given root view.
 fn root(name: &str, root_view: &str) -> TempDir {
     TempDir::with_files(
         &format!("root-views-{name}"),

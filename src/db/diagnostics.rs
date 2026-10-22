@@ -32,7 +32,6 @@ pub struct QueryInfo {
 }
 
 impl QueryInfo {
-    /// A native error, with this query as its context.
     #[track_caller]
     pub(super) fn error(&self, error: sqlx::Error) -> crate::Error {
         anyhow::Error::new(error).context(self.clone()).into()

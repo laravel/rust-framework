@@ -1,5 +1,3 @@
-//! Request IDs: one per request, in its log lines and its response.
-
 use std::fmt;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -22,7 +20,6 @@ pub const HEADER: &str = "x-request-id";
 pub struct RequestId(Arc<str>);
 
 impl RequestId {
-    /// The ID a request arrived with, if it's a reasonable one, or a new one.
     pub(crate) fn of(headers: &HeaderMap) -> Self {
         headers
             .get(HEADER)
@@ -31,7 +28,6 @@ impl RequestId {
             .map_or_else(Self::generate, |id| Self(id.into()))
     }
 
-    /// A new, random ID: 32 hexadecimal characters.
     fn generate() -> Self {
         let mut bytes = [0_u8; 16];
 

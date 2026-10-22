@@ -1,5 +1,3 @@
-//! Fixtures the integration tests share.
-
 #![allow(dead_code, reason = "each test file uses what it needs")]
 
 use std::ops::Deref;
@@ -16,7 +14,6 @@ use laravel::Application;
 pub struct TempDir(PathBuf);
 
 impl TempDir {
-    /// An empty directory, named for what it's for.
     pub fn new(name: &str) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
 
@@ -31,7 +28,6 @@ impl TempDir {
         Self(path)
     }
 
-    /// A directory holding the given files, by path and contents.
     pub fn with_files(name: &str, files: &[(&str, &str)]) -> Self {
         let directory = Self::new(name);
         for (path, contents) in files {
@@ -40,7 +36,6 @@ impl TempDir {
         directory
     }
 
-    /// Write a file in the directory, creating its parents.
     pub fn write(&self, path: &str, contents: &str) {
         let path = self.0.join(path);
         std::fs::create_dir_all(path.parent().expect("a file's directory")).expect("the directory should be created");
@@ -92,7 +87,6 @@ impl Deref for WithDir {
     }
 }
 
-/// Field errors from validating input directly, for asserting on them.
 pub trait Invalid {
     /// The field errors, panicking on an operational failure.
     fn invalid(&self) -> &laravel::validation::InvalidInput;

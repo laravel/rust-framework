@@ -48,21 +48,17 @@ pub struct EncryptCookies {
     except: Arc<[String]>,
 }
 
-/// Marks a request whose cookies `EncryptCookies` decrypted, and lists the excepted cookies it left as sent.
 #[derive(Debug, Clone)]
 pub(crate) struct CookiesDecrypted {
     except: Arc<[String]>,
 }
 
 impl CookiesDecrypted {
-    /// Whether a cookie was decrypted, rather than excepted from encryption.
     pub(crate) fn decrypted(&self, name: &str) -> bool {
         !excepts(&self.except, name)
     }
 }
 
-/// The cookies a test request sends as plain text, which `EncryptCookies`
-/// passes on as they are.
 #[derive(Debug, Clone)]
 pub(crate) struct PlaintextCookies(pub(crate) Vec<(String, String)>);
 
@@ -74,7 +70,6 @@ impl PlaintextCookies {
     }
 }
 
-/// Whether a cookie is among those excepted from encryption.
 fn excepts(except: &[String], name: &str) -> bool {
     except.iter().any(|except| except == name)
 }
@@ -95,7 +90,6 @@ impl EncryptCookies {
         excepts(&self.except, name)
     }
 
-    /// Decrypt the request's cookies.
     fn decrypt(&self, request: &mut Request, encrypter: &Encrypter) {
         let plaintext = request.extension::<PlaintextCookies>();
         let cookies: Vec<(String, String)> = parse(request.headers())
@@ -195,8 +189,6 @@ impl Middleware for EncryptCookies {
     }
 }
 
-/// Attach a cookie to this response, replacing one with the same name,
-/// path and domain while preserving other `Set-Cookie` headers.
 pub(crate) fn attach(target: &mut impl crate::http::response_headers::HeaderTarget, cookie: Cookie, removal: bool) {
     let mut cookie = ::cookie::Cookie::from(cookie);
     let context = crate::context::Context::current();
@@ -239,8 +231,6 @@ pub(crate) fn attach(target: &mut impl crate::http::response_headers::HeaderTarg
     target_headers.append(header::SET_COOKIE, value);
 }
 
-/// Whether the application sends cookies only over HTTPS. The session's
-/// `secure` setting decides, and without it, `APP_URL` must start with `https://`.
 pub(crate) fn secure(config: &crate::config::Config) -> bool {
     config
         .session
@@ -274,13 +264,10 @@ fn apply_defaults(cookie: &mut ::cookie::Cookie<'_>, config: &crate::config::Con
     }
 }
 
-/// The `Set-Cookie` header for a cookie. Values are percent-encoded, so a
-/// `;` or non-ASCII text survives the trip through the headers.
 pub(crate) fn to_header(cookie: &::cookie::Cookie<'_>) -> Option<HeaderValue> {
     HeaderValue::try_from(cookie.encoded().to_string()).ok()
 }
 
-/// The cookie a `Set-Cookie` header sets, with its value decoded.
 pub(crate) fn parse_set_cookie(value: &HeaderValue) -> Option<::cookie::Cookie<'static>> {
     let value = std::str::from_utf8(value.as_bytes()).ok()?;
 
@@ -289,7 +276,6 @@ pub(crate) fn parse_set_cookie(value: &HeaderValue) -> Option<::cookie::Cookie<'
         .map(::cookie::Cookie::into_owned)
 }
 
-/// The cookies in a request's `Cookie` headers, with their values decoded.
 pub(crate) fn parse(headers: &HeaderMap) -> impl Iterator<Item = ::cookie::Cookie<'static>> {
     headers
         .get_all(header::COOKIE)
@@ -300,7 +286,6 @@ pub(crate) fn parse(headers: &HeaderMap) -> impl Iterator<Item = ::cookie::Cooki
         .map(::cookie::Cookie::into_owned)
 }
 
-/// The prefix binding a cookie's value to its name.
 pub(crate) fn prefix(name: &str, key: &[u8]) -> String {
     let mut mac = <Hmac<Sha1> as KeyInit>::new_from_slice(key).expect("HMAC accepts keys of any size");
     mac.update(name.as_bytes());
@@ -309,8 +294,6 @@ pub(crate) fn prefix(name: &str, key: &[u8]) -> String {
     format!("{}|", hex::encode(mac.finalize().into_bytes()))
 }
 
-/// The decrypted value without its prefix, if the prefix matches the cookie's
-/// name under any of the application's keys.
 pub(crate) fn validate_prefix<'a>(name: &str, value: &'a str, encrypter: &Encrypter) -> Option<&'a str> {
     encrypter
         .keys()

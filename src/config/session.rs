@@ -55,13 +55,11 @@ pub struct Session {
     pub same_site: SameSite,
 }
 
-/// `SESSION_COOKIE`, or else a cookie named after `APP_NAME`.
 fn cookie_from_env(env: &Env) -> Option<String> {
     env.get("SESSION_COOKIE")
         .or_else(|| env.get::<String>("APP_NAME").map(|name| cookie_name(&name)))
 }
 
-/// The session cookie named after the application: `My App` uses `my_app_session`.
 fn cookie_name(app_name: &str) -> String {
     format!("{}_session", super::app::slug(app_name))
 }
@@ -77,7 +75,6 @@ pub struct Lottery {
 }
 
 impl Lottery {
-    /// Draw: whether this request wins. A lottery out of 0 never does.
     pub(crate) fn draw(self) -> bool {
         let mut bytes = [0; 4];
 

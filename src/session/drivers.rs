@@ -1,5 +1,3 @@
-//! Named session stores supplied by applications and packages.
-
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;

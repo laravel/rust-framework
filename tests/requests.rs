@@ -1,5 +1,3 @@
-//! Request helpers: typed input, URLs and content negotiation.
-
 use laravel::axum::body::Body;
 use laravel::http::Request;
 use serde::Deserialize;
@@ -255,8 +253,6 @@ mod bodies {
         subscribe: bool,
     }
 
-    /// Checks a webhook's "signature" against the body's exact bytes, as a
-    /// middleware verifying Stripe's would.
     struct VerifySignature;
 
     impl Middleware for VerifySignature {
@@ -305,7 +301,6 @@ mod bodies {
             .create()
     }
 
-    /// Send a body exactly as given, as a webhook's sender would.
     async fn send(uri: &str, body: &'static str, headers: &[(&str, &str)]) -> (u16, String) {
         let mut request = app().post(uri).header("content-type", "application/json").body(body);
         for (name, value) in headers {
@@ -406,7 +401,6 @@ mod bodies {
     }
 }
 
-/// A helper that reads the request across an await, as one loading the signed-in user would.
 async fn greeting(request: &Request) -> String {
     tokio::task::yield_now().await;
 

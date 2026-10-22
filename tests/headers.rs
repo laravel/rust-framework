@@ -1,5 +1,3 @@
-//! Headers sent with any response: `with_header` and `with_headers`.
-
 use crate::support;
 
 use laravel::Application;

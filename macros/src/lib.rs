@@ -213,7 +213,6 @@ fn embed_directory(relative: &str) -> Result<proc_macro2::TokenStream, String> {
 
     let mut files = Vec::new();
     collect(&directory, "", &mut files).map_err(|error| format!("{} can't be read: {error}", directory.display()))?;
-    // Sort so the files can be found by binary search...
     files.sort();
 
     let directory = path_string(&directory)?;
@@ -230,8 +229,6 @@ fn embed_directory(relative: &str) -> Result<proc_macro2::TokenStream, String> {
     })
 }
 
-/// Every file under the directory, by its path relative to the directory,
-/// with `/` separators.
 fn collect(directory: &Path, prefix: &str, files: &mut Vec<(String, PathBuf)>) -> std::io::Result<()> {
     for entry in std::fs::read_dir(directory)? {
         let entry = entry?;

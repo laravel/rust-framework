@@ -1,5 +1,3 @@
-//! Response bodies read in their request's context.
-
 use std::panic::{self, AssertUnwindSafe};
 use std::pin::Pin;
 use std::task::{self, Poll};
@@ -10,19 +8,6 @@ use tracing::Span;
 
 use super::Context;
 
-/// A response body that's read in its request's context and span.
-///
-/// The kernel runs the handler in the request's context, but the server
-/// reads some bodies after the handler returns, and the body produces its
-/// data as the server reads it. Examples are an event stream, or a body of
-/// known length that's read lazily, such as a file's. Reading the body in
-/// the context keeps helpers such as `view()` and `url()` working while it
-/// streams, and tags what the body logs with the request.
-///
-/// When a body panics, `InContext` reports the panic and fails the
-/// response, since the status has already been sent. The body also stops
-/// when the server cuts off requests at the end of its grace period.
-/// `InContext` then fails the response so the connection closes.
 pub struct InContext {
     body: Body,
     context: Context,
@@ -31,7 +16,6 @@ pub struct InContext {
 }
 
 impl InContext {
-    /// The body, read in the context.
     pub(crate) fn wrap(body: Body, context: Context, span: Span) -> Body {
         let cut_off = Box::pin(context.cutting_off());
 
@@ -96,8 +80,6 @@ mod tests {
     use crate::routing::Router;
     use crate::testing::MakesHttpRequests;
 
-    /// A body of known length, produced as it's read. Its data says whether
-    /// it was read in a context.
     struct Lazy(bool);
 
     impl HttpBody for Lazy {
@@ -120,9 +102,6 @@ mod tests {
         }
     }
 
-    /// Holds a request part way. Its handler says when it has started, then
-    /// waits to be released, so a test can stop the server while the request
-    /// runs.
     #[derive(Default)]
     struct Gate {
         started: Notify,
@@ -161,7 +140,6 @@ mod tests {
             .create()
     }
 
-    /// A request straight to the router, so a test can read its body as it streams.
     fn get(uri: &str) -> http::Request<Body> {
         http::Request::get(uri)
             .header("host", "localhost")

@@ -1,5 +1,3 @@
-//! `CacheHeaders`: `Cache-Control`, `ETag`s and `304 Not Modified`.
-
 use std::time::Duration;
 
 use laravel::Application;
@@ -165,7 +163,6 @@ mod inertia_pages {
 
     #[tokio::test]
     async fn pages_are_tagged_once_theyre_rendered() {
-        // A page is rendered after the route's middleware, so tagging what they see would tag every page alike...
         let app = app();
         let etag = app
             .get("/plans?plan=pro")

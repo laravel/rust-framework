@@ -7,10 +7,8 @@ description = "Laravel Omega: a full-stack Rust web framework, inspired by PHP L
 license = "MIT"
 repository = "https://github.com/laravel/omega-framework"
 exclude = ["macros"]
-# Integration tests share one binary, so a run links once: see `tests/main.rs`.
 autotests = false
 
-# Applications write `use laravel::…`, whatever the package is called.
 [lib]
 name = "laravel"
 
@@ -102,7 +100,6 @@ laravel-omega-macros = { path = "macros", version = "0.1.0" }
 num-bigint = "0.5"
 opentelemetry = { version = "0.33", optional = true, default-features = false, features = ["trace"] }
 # The exporter sends from the batch processor's own thread, so it needs the blocking client.
-# `internal-logs` logs failed exports.
 opentelemetry-otlp = { version = "0.33", optional = true, default-features = false, features = ["trace", "http-proto", "reqwest-blocking-client", "internal-logs"] }
 opentelemetry_sdk = { version = "0.33", optional = true, default-features = false, features = ["trace", "internal-logs"] }
 percent-encoding = "2"
@@ -111,7 +108,6 @@ redis = { version = "1.7", optional = true, default-features = false, features =
 regex = "1"
 # Redis's TLS needs a process-wide crypto provider, since dependencies enable both of rustls's.
 rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std"] }
-# The same version and TLS as Inertia's SSR gateway; `multipart` and `stream` send files from disk.
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "multipart", "stream"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
@@ -144,22 +140,17 @@ signal-hook = { version = "0.3.18", default-features = false }
 
 [dev-dependencies]
 async-trait = "0.1"
-# Axum's own `Multipart`, to prove method spoofing leaves upload bodies for it.
 axum = { version = "0.8", features = ["multipart"] }
-# The in-memory exporter, for `LogLayers::tracer_provider`'s example.
 opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace", "testing"] }
 rstest = { version = "0.26", default-features = false }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "test-util"] }
 uuid = "1"
 
-# Line tables keep file and line numbers in backtraces, with smaller binaries
-# that link faster than full debug info.
 [profile.dev]
 debug = "line-tables-only"
 
 [lints.clippy]
 all = { level = "warn", priority = -1 }
-# Select additional checks individually, preserving explicit control flow and side-effect APIs.
 cast_lossless = "warn"
 cloned_instead_of_copied = "warn"
 format_collect = "warn"

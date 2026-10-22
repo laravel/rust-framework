@@ -1,5 +1,3 @@
-//! The environment that configuration is read from.
-
 use std::collections::HashMap;
 use std::fmt;
 use std::path::Path;
@@ -32,15 +30,12 @@ pub struct Env {
     dotenv: Option<String>,
 }
 
-/// A variable whose value isn't valid for the type it was read as.
 #[derive(Clone)]
 struct Problem {
     key: String,
     message: String,
 }
 
-/// The problems recorded while reading one config section, kept with the section, so replacing
-/// the section drops them.
 #[derive(Clone, Default)]
 pub(crate) struct Problems(Vec<Problem>);
 
@@ -90,12 +85,10 @@ impl Env {
         env
     }
 
-    /// Set variables, replacing any with the same name.
     pub(crate) fn set(&mut self, vars: Vec<(String, String)>) {
         self.vars.extend(vars);
     }
 
-    /// The `.env` file's contents, if it was read.
     pub(crate) const fn take_dotenv(&mut self) -> Option<String> {
         self.dotenv.take()
     }
@@ -181,7 +174,6 @@ impl Env {
         }
     }
 
-    /// Run `read`, keeping the problems it records apart from the others.
     pub(crate) fn read_apart<T>(&self, read: impl FnOnce(&Self) -> T) -> (T, Problems) {
         let others = std::mem::take(&mut *self.problems());
         let value = read(self);
@@ -190,14 +182,12 @@ impl Env {
         (value, Problems(recorded))
     }
 
-    /// Record problems that were kept apart, for [`Env::validate`].
     pub(crate) fn record_all(&self, problems: &Problems) {
         for problem in &problems.0 {
             self.record(&problem.key, problem.message.clone());
         }
     }
 
-    /// A variable's value, without the quotes around it, unless it's blank.
     fn value(&self, key: &str) -> Option<&str> {
         let value = self.vars.get(key).filter(|value| !is_blank(value))?;
 
@@ -263,7 +253,6 @@ impl fmt::Display for InvalidEnv {
 
 impl std::error::Error for InvalidEnv {}
 
-/// Parse a value, retrying the words people use for booleans as `true` or `false`.
 fn parse<T: FromStr>(value: &str) -> Result<T, T::Err> {
     value.parse().or_else(|error| match boolean(value) {
         Some(boolean) => boolean.parse().map_err(|_| error),
@@ -279,7 +268,6 @@ fn boolean(value: &str) -> Option<&'static str> {
     }
 }
 
-/// Whether a value is blank: empty, `null`, `(null)`, `empty`, or `(empty)`, ignoring case.
 fn is_blank(value: &str) -> bool {
     value.is_empty()
         || ["null", "(null)", "empty", "(empty)"]
@@ -287,7 +275,6 @@ fn is_blank(value: &str) -> bool {
             .any(|word| value.eq_ignore_ascii_case(word))
 }
 
-/// A value without the matching single or double quotes around it: `"My App"` is `My App`.
 fn unquote(value: &str) -> &str {
     ['"', '\'']
         .into_iter()

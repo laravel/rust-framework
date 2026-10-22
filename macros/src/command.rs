@@ -86,7 +86,6 @@ pub(crate) fn expand(implementation: ItemImpl) -> syn::Result<TokenStream> {
     })
 }
 
-/// A function command's options: its name, then any of clap's `#[command(..)]` options.
 pub(crate) struct Options {
     name: Option<LitStr>,
     rest: Punctuated<Meta, Token![,]>,
@@ -125,7 +124,6 @@ impl Options {
     }
 }
 
-/// What a function command's parameter becomes.
 enum Parameter<'a> {
     Console,
     Application,
@@ -133,8 +131,6 @@ enum Parameter<'a> {
     Argument(&'a syn::Ident),
 }
 
-/// Expand `#[command("name")]` on an async function into a clap struct of the same name, built from
-/// the function's arguments. The struct's `Command::handle` calls the function.
 pub(crate) fn expand_function(options: Options, mut function: ItemFn) -> syn::Result<TokenStream> {
     let signature = &function.sig;
     if signature.asyncness.is_none()
@@ -261,7 +257,6 @@ pub(crate) fn expand_function(options: Options, mut function: ItemFn) -> syn::Re
     let path = quote!(#module::#name);
     let registration = registration(&path, &conditions);
 
-    // A command's arguments are its command line, so long parameter lists are expected...
     function
         .attrs
         .push(syn::parse_quote!(#[allow(clippy::too_many_arguments)]));
@@ -306,7 +301,6 @@ pub(crate) fn expand_function(options: Options, mut function: ItemFn) -> syn::Re
     })
 }
 
-/// Register a command type for discovery in its crate.
 fn registration(ty: &TokenStream, conditions: &[TokenStream]) -> TokenStream {
     quote! {
         #(#conditions)*
@@ -321,7 +315,6 @@ fn registration(ty: &TokenStream, conditions: &[TokenStream]) -> TokenStream {
     }
 }
 
-/// The impl's `handle` method, which must be a safe, non-generic async method consuming `self`.
 fn handler(implementation: &ItemImpl) -> syn::Result<&ImplItemFn> {
     let handler = implementation
         .items
@@ -365,7 +358,6 @@ fn is_application(ty: &Type) -> bool {
     is_reference_to(ty, false, "Application")
 }
 
-/// Whether the type is a service or config section the command receives, rather than an argument.
 fn is_dependency(ty: &Type) -> bool {
     matches!(ty, Type::Path(path) if path.path.segments.last().is_some_and(|segment| segment.ident == "Inject" || segment.ident == "Section"))
 }

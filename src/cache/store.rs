@@ -1,5 +1,3 @@
-//! Where cached values are kept: the contract every cache driver implements.
-
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -367,7 +365,6 @@ fn locks_unsupported() -> Error {
     Error::msg(500, "This cache store doesn't support locks")
 }
 
-/// Add `by` to a stored integer, for stores that increment by reading and writing the value.
 pub(super) fn add_to_integer(key: &str, value: &str, by: i64) -> Result<i64> {
     let Ok(current) = value.parse::<i64>() else {
         return Err(Error::msg(500, format!("The cached value of `{key}` isn't an integer")));
@@ -378,8 +375,6 @@ pub(super) fn add_to_integer(key: &str, value: &str, by: i64) -> Result<i64> {
         .ok_or_else(|| Error::msg(500, format!("Incrementing the cached value of `{key}` overflows")))
 }
 
-/// A [`Store`] behind a pointer, so stores can be chosen when the application runs.
-/// `Store`'s `async fn`s can't be called through `dyn`, so this trait boxes their futures.
 pub(super) trait ErasedStore: Send + Sync {
     fn get<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<String>>>;
     fn put<'a>(&'a self, key: &'a str, value: String, ttl: Duration) -> BoxFuture<'a, Result<()>>;

@@ -1,5 +1,3 @@
-//! Escaping text for HTML.
-
 /// Escape text for HTML content and quoted attributes.
 pub fn escape(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());

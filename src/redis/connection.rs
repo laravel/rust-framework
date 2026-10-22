@@ -416,7 +416,6 @@ impl Connection {
     }
 }
 
-/// A command's name, such as `GET`.
 fn command_name(cmd: &Cmd) -> String {
     match cmd.args_iter().next() {
         Some(Arg::Simple(name)) => String::from_utf8_lossy(name).to_ascii_uppercase(),

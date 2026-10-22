@@ -1,5 +1,3 @@
-//! Resource routes registered with `resource!(..)`.
-
 use laravel::Application;
 use laravel::config::Env;
 use laravel::foundation::ApplicationBuilder;

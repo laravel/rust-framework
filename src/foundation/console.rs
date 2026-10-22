@@ -1,5 +1,3 @@
-//! The application's console: serving, and commands such as `route:list`.
-
 use std::ffi::OsString;
 use std::net::SocketAddr;
 use std::panic::AssertUnwindSafe;
@@ -49,7 +47,6 @@ impl Application {
         self.run_with(program, arguments.collect())
     }
 
-    /// Run a command as the process's own, as [`run`](Self::run) does.
     fn run_with(self, program: OsString, arguments: Vec<OsString>) -> ExitCode {
         // Fail before exporting `.env`, which is only safe before any runtime thread starts...
         if tokio::runtime::Handle::try_current().is_ok() {
@@ -91,7 +88,6 @@ impl Application {
         ExitCode::from(code)
     }
 
-    /// Run the process's command, then stop the application it leaves running.
     async fn run_and_finish(
         &self,
         program: OsString,
@@ -133,7 +129,6 @@ impl Application {
                 .await
                 .unwrap_or_else(|panic| Err(crate::exceptions::panic::into_error(&*panic)));
 
-                // Report the failure in the command's span, so it's part of the command's trace...
                 let span = context.command_span().entered();
                 let code = match result {
                     Ok(code) => code,
@@ -292,8 +287,6 @@ fn close_database(shared: &Shared) -> impl Future<Output = ()> + Send + use<> {
     }
 }
 
-/// Stop admitting background work and let admitted work finish, cutting it off at the
-/// grace period's end or when interrupted, then close the database.
 async fn finish(shared: &Shared, interrupted: impl Future<Output = ()>) {
     if shared.shutdown.is_stopping() {
         return;
@@ -340,7 +333,6 @@ fn default_to_serve(arguments: &mut Vec<OsString>) {
     }
 }
 
-/// How long connections and background work get to close once they are cut off.
 const CLOSING: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Wait for Ctrl+C, or for `SIGTERM` on platforms with signals.
@@ -389,7 +381,6 @@ mod tests {
     use crate::container::Inject;
     use futures_util::future::BoxFuture;
 
-    /// Background work for the `work` command to start, set by each test.
     struct Work(std::sync::Mutex<Option<BoxFuture<'static, crate::Result<()>>>>);
 
     #[derive(clap::Parser)]
@@ -419,7 +410,6 @@ mod tests {
             })
     }
 
-    /// Run a command as the process's own on another task, so a hang fails the test.
     async fn run_and_finish(
         app: &Application,
         command: &str,
@@ -940,7 +930,6 @@ mod tests {
         }
     }
 
-    /// Serve `app` on another task until the returned sender stops it.
     fn serving(
         app: Application,
     ) -> (

@@ -315,7 +315,6 @@ async fn read_write_application(sticky: bool) -> laravel::Result<(Application, t
                     Ok::<_, laravel::Error>(value(&db::default_connection_for::<Sqlite>()?).await?.to_string())
                 });
                 route.get("/transaction", || async {
-                    // Handlers need `Send` futures, including closures that borrow locals...
                     let connection = db::default_connection_for::<Sqlite>()?;
                     let id = 1_i64;
                     connection
@@ -1331,7 +1330,6 @@ async fn background_work_begins_its_own_transaction_after_the_one_it_started_in(
     .await
 }
 
-/// A second writer on the default connection would wait for the transaction around it, so begin fails fast.
 async fn assert_rejects_nested_begin() -> laravel::Result<()> {
     let connection = db::default_connection_for::<Sqlite>()?;
     let error = tokio::time::timeout(Duration::from_secs(5), connection.begin())

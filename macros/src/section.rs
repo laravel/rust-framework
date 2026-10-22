@@ -4,7 +4,6 @@ use syn::parse::{Parse, ParseStream};
 use syn::spanned::Spanned;
 use syn::{Data, DeriveInput, Expr, Fields, GenericArgument, LitStr, Path, PathArguments, Token, Type};
 
-/// Expand `#[derive(Section)]` into the section's `Default` and `from_env`, and its registration for discovery.
 pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     if !input.generics.params.is_empty() || input.generics.where_clause.is_some() {
         return Err(syn::Error::new_spanned(
@@ -64,7 +63,6 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     })
 }
 
-/// One field of a section: where it's read from and what it defaults to.
 struct Field<'a> {
     ident: &'a syn::Ident,
     ty: &'a Type,
@@ -115,7 +113,6 @@ impl<'a> Field<'a> {
         })
     }
 
-    /// The field's default, as `Default` builds it.
     fn default_value(&self) -> TokenStream {
         let ident = &self.ident;
         let ty = self.ty;
@@ -144,7 +141,6 @@ impl<'a> Field<'a> {
         quote_spanned!(default.span()=> #ident: #value)
     }
 
-    /// The field's value in `from_env`: read from the environment, or else its default.
     fn read(&self) -> TokenStream {
         let ident = &self.ident;
         let Some(env) = &self.env else {
@@ -176,7 +172,6 @@ impl<'a> Field<'a> {
         }
     }
 
-    /// The field's row in `from_env`'s table of variables.
     fn row(&self) -> String {
         let variable = self.env.as_ref().map_or_else(String::new, EnvAttribute::describe);
         let default = match &self.default {
@@ -203,7 +198,6 @@ impl<'a> Field<'a> {
     }
 }
 
-/// `#[env("NAME", "FALLBACK", required, seconds, separator = ",", with = path, default = ..)]`.
 struct EnvAttribute {
     names: Vec<LitStr>,
     required: bool,
@@ -282,7 +276,6 @@ impl Parse for EnvAttribute {
 }
 
 impl EnvAttribute {
-    /// Reject combinations that can't work, where they're written.
     fn check(&self, ty: &Type, default: Option<&Expr>) -> syn::Result<()> {
         let span = ty.span();
         let error = |message: &str| Err(syn::Error::new(span, message));
@@ -313,7 +306,6 @@ impl EnvAttribute {
         Ok(())
     }
 
-    /// Read one variable as the field's value type, through its unit or separator.
     fn read(&self, name: &LitStr, value_ty: &Type) -> TokenStream {
         match (&self.unit, &self.separator) {
             (Some(unit), _) => {
@@ -327,7 +319,6 @@ impl EnvAttribute {
         }
     }
 
-    /// How the table describes where the field is read from.
     fn describe(&self) -> String {
         let mut text = match &self.with {
             Some(with) => format!("read by `{}`", compact(&quote!(#with))),
@@ -357,7 +348,6 @@ impl EnvAttribute {
     }
 }
 
-/// Tokens as they'd be written, without the spaces `to_string` puts between them.
 fn compact(tokens: &TokenStream) -> String {
     let mut text = tokens.to_string();
     for (spaced, written) in [
@@ -377,7 +367,6 @@ fn compact(tokens: &TokenStream) -> String {
     text
 }
 
-/// `T` when the field is written as `Option<T>`.
 fn option_inner(ty: &Type) -> Option<&Type> {
     let Type::Path(path) = ty else {
         return None;
@@ -396,7 +385,6 @@ fn option_inner(ty: &Type) -> Option<&Type> {
     }
 }
 
-/// Whether the field is written as a `Vec`.
 fn is_vec(ty: &Type) -> bool {
     matches!(ty, Type::Path(path) if path.path.segments.last().is_some_and(|segment| segment.ident == "Vec"))
 }

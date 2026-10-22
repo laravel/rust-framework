@@ -1,5 +1,3 @@
-//! The `failover` driver: other stores, in order, using the first that works.
-
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -9,15 +7,9 @@ use futures_util::future::BoxFuture;
 use super::store::{ErasedStore, Store};
 use crate::error::{Error, Result};
 
-/// Runs each operation on its stores in order, returning the result of the first store that
-/// doesn't fail. Locks don't fail over. They always use the first store.
-///
-/// Keys arrive already prefixed, so the failover store passes them to its stores unchanged. It
-/// logs a store that starts failing once, as a warning, until that store works again.
 pub(super) struct FailoverStore {
     name: String,
     stores: Vec<(String, Arc<dyn ErasedStore>)>,
-    /// The stores that failed during the latest operation, or in one under way.
     failing: Mutex<HashSet<String>>,
 }
 
@@ -30,7 +22,6 @@ impl FailoverStore {
         }
     }
 
-    /// Run an operation on each store in turn until one succeeds, or return the last failure.
     async fn attempt<'a, T>(
         &'a self,
         operation: impl Fn(&'a dyn ErasedStore) -> BoxFuture<'a, Result<T>>,
@@ -65,7 +56,6 @@ impl FailoverStore {
         self.stores[0].1.as_ref()
     }
 
-    /// Log a store that wasn't already failing.
     fn started_failing(&self, failed_store: &str, error: &Error) {
         let started_failing = self
             .failing

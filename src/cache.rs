@@ -74,7 +74,6 @@ pub struct CacheManager {
     services: Resolver,
 }
 
-/// A store as configured, until its first use creates it.
 enum Slot {
     Defined(StoreConfig),
     Created { id: u64, store: Arc<dyn ErasedStore> },
@@ -125,7 +124,6 @@ impl CacheManager {
         Ok(Repository::new(name, Arc::clone(&self.prefix), store, id))
     }
 
-    /// A store by name, created on first use.
     fn resolve(&self, name: &str) -> Result<(u64, Arc<dyn ErasedStore>)> {
         let config = match self.stores.lock().unwrap_or_else(PoisonError::into_inner).get(name) {
             None => return Err(Error::msg(500, format!("Cache store [{name}] is not defined."))),
@@ -175,8 +173,6 @@ impl CacheManager {
             .collect()
     }
 
-    /// Check that the default store is defined, by configuration or by a boot hook's
-    /// [`add_store`](Self::add_store).
     pub(crate) fn check_default_store(&self) -> Result<()> {
         let defined = self
             .stores
@@ -284,7 +280,6 @@ impl CacheManager {
         Ok(Arc::new(redis::RedisStore::new(redis, config)))
     }
 
-    /// A store whose driver isn't compiled in. Each operation fails, so a failover store moves on to its next store.
     #[cfg(not(all(feature = "database", feature = "redis")))]
     fn unavailable(&self, name: &str, config: &StoreConfig, message: &'static str) -> Arc<dyn ErasedStore> {
         Arc::new(lazy::LazyStore::new(

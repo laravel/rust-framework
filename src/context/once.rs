@@ -1,5 +1,3 @@
-//! Memoized results for a unit of work, such as a request.
-
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hash, RandomState};
@@ -105,8 +103,6 @@ where
     }
 }
 
-/// Fails the build when a closure captures variables. Only the closure
-/// types that capture nothing have a size of zero.
 const fn assert_captures_nothing<F>() {
     assert!(
         size_of::<F>() == 0,
@@ -115,9 +111,6 @@ const fn assert_captures_nothing<F>() {
     );
 }
 
-/// The closure's type and the key identify a result. The closure's type
-/// is unique to the place the closure is written and to the generic
-/// parameters around it.
 async fn memoize<Fut, T>(context: &Context, site: TypeId, key: u128, compute: impl FnOnce() -> Fut) -> T
 where
     Fut: Future<Output = T>,
@@ -127,8 +120,6 @@ where
     cell.get_or_init(compute).await.clone()
 }
 
-/// A context's memoized results, each computed by whichever call gets there
-/// first while the others wait.
 #[derive(Default)]
 pub struct Memos(Mutex<HashMap<(TypeId, u128), Arc<dyn Any + Send + Sync>>>);
 
@@ -162,7 +153,6 @@ mod tests {
     use super::*;
     use crate::context::Shared;
 
-    /// A context without a request, since memoizing doesn't need one.
     fn context() -> Context {
         Context::new(Shared::empty(), None)
     }

@@ -1,5 +1,3 @@
-//! Files as responses: shown in the browser, or downloaded.
-
 use laravel::Application;
 use laravel::config::Env;
 use laravel::config::session::Driver;
@@ -12,12 +10,10 @@ use crate::support;
 
 use support::{TempDir, WithDir};
 
-/// A directory with a file of known contents.
 fn reports() -> TempDir {
     TempDir::with_files("reports", &[("report.txt", "Revenue is up.")])
 }
 
-/// Adds a header to the responses of the routes it's on.
 struct Tagged;
 
 impl Middleware for Tagged {

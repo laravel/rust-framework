@@ -5,7 +5,6 @@ use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::{Data, DeriveInput, Fields, FnArg, ItemFn, ReturnType, Token, Type};
 
-/// The trait contracts a service is also registered under: empty, or `as = dyn Trait`, repeated.
 #[derive(Default)]
 pub(crate) struct Contracts(Vec<Type>);
 
@@ -32,7 +31,6 @@ impl Parse for Contract {
     }
 }
 
-/// Expand `#[singleton]` by keeping the function and registering it for discovery as its service's factory.
 pub(crate) fn expand_singleton(contracts: Contracts, function: ItemFn) -> syn::Result<TokenStream> {
     let signature = &function.sig;
     if signature.asyncness.is_none()
@@ -78,7 +76,6 @@ pub(crate) fn expand_singleton(contracts: Contracts, function: ItemFn) -> syn::R
     })
 }
 
-/// Expand `#[derive(Service)]` by registering the struct for discovery, built from its resolved fields.
 pub(crate) fn expand_derive(input: DeriveInput) -> syn::Result<TokenStream> {
     if !input.generics.params.is_empty() || input.generics.where_clause.is_some() {
         return Err(syn::Error::new_spanned(
@@ -167,7 +164,6 @@ pub(crate) fn expand_derive(input: DeriveInput) -> syn::Result<TokenStream> {
     })
 }
 
-/// A field's value: resolved from the container, or its type's default with `#[service(default)]`.
 fn field_value(field: &syn::Field) -> syn::Result<TokenStream> {
     let mut default = false;
     for attribute in field
@@ -192,13 +188,10 @@ fn field_value(field: &syn::Field) -> syn::Result<TokenStream> {
     })
 }
 
-/// Resolve one dependency from the factory's `resolver`. The tokens are spanned to the dependency's
-/// type, so the compiler reports a type that can't be injected where it's written.
 fn dependency(ty: &Type) -> TokenStream {
     quote_spanned!(ty.span()=> <#ty as ::laravel::container::__Dependency>::resolve(&resolver).await?)
 }
 
-/// Register a service built by `build`, and each contract with the same lifetime.
 fn register(build: TokenStream, contracts: &[Type], transient: bool) -> TokenStream {
     let contracts = contracts
         .iter()

@@ -1,6 +1,3 @@
-//! Exporting traces to OpenTelemetry. A request continues its caller's trace and passes it on to
-//! the services it calls, and the logger exports spans still waiting in a batch as it stops.
-//!
 //! Installing the logger sets the process's subscriber, so this file is its own test binary, with
 //! one test.
 
@@ -19,7 +16,6 @@ use opentelemetry::{Value, trace::Status};
 use opentelemetry_sdk::error::OTelSdkResult;
 use opentelemetry_sdk::trace::{BatchConfigBuilder, BatchSpanProcessor, SdkTracerProvider, SpanData, SpanExporter};
 
-/// The spans exported, kept after the provider shuts down.
 #[derive(Debug, Clone, Default)]
 struct Exported(Arc<Mutex<Vec<SpanData>>>);
 
@@ -43,7 +39,6 @@ impl Report {
     }
 }
 
-/// Charge an order with the payment service, answering with the trace headers the service got.
 async fn charge() -> laravel::Result<String> {
     laravel::cache::put("order:7", "charging", Duration::from_secs(60)).await?;
     #[cfg(feature = "database-sqlite")]
@@ -72,7 +67,6 @@ const CALLER: &str = "00f067aa0ba902b7";
 #[tokio::test]
 async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() {
     let exported = Exported::default();
-    // A batch that's never due on its own, so only stopping the logger exports it...
     let batch = BatchConfigBuilder::default()
         .with_scheduled_delay(Duration::from_secs(3600))
         .build();

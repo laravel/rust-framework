@@ -1,5 +1,3 @@
-//! Views rendered with the built-in engine, MiniJinja.
-
 #![cfg(feature = "minijinja")]
 
 use std::path::Path;
@@ -18,7 +16,6 @@ use http_body_util::BodyExt;
 use support::TempDir;
 use tower::ServiceExt;
 
-/// A temporary application root holding the given files.
 fn root(name: &str, files: &[(&str, &str)]) -> TempDir {
     TempDir::with_files(&format!("views-{name}"), files)
 }
@@ -41,7 +38,6 @@ fn app(root: &Path, debug: bool) -> Application {
         .create()
 }
 
-/// Render a view inside the application.
 async fn render(root: &Path, view: View) -> laravel::Result<String> {
     app(root, false)
         .scope(async move { view.render().map(Html::into_string) })
@@ -358,7 +354,6 @@ mod admin {
     }
 }
 
-/// Render a view in an application with routes to link to.
 async fn render_with_routes(root: &Path, view: View) -> laravel::Result<String> {
     Application::configure()
         .replace_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
@@ -521,7 +516,6 @@ async fn pages_reload_once_the_server_restarts_while_vite_runs_in_debug() {
     assert!(html.contains(r#"new EventSource("/_laravel/reload")"#), "{html}");
     assert!(html.contains("laravel:restarted"), "{html}");
 
-    // The page knows the process that rendered it, so only the next one's ID reloads it...
     let response = app.into_router().oneshot(get("/_laravel/reload")).await.unwrap();
     assert_eq!(response.headers()["content-type"], "text/event-stream");
     let frame = tokio::time::timeout(std::time::Duration::from_secs(2), response.into_body().frame())
@@ -900,7 +894,6 @@ async fn minijinja_renders_whichever_extension_its_registered_for() {
     assert_eq!(html.as_str(), "-- Hi Taylor");
 }
 
-/// A package that adds filters of its own to the built-in engine.
 struct Shouting;
 
 impl laravel::foundation::ServiceProvider for Shouting {
@@ -1080,7 +1073,6 @@ async fn the_views_data_takes_the_place_of_shared_data() {
     assert_eq!(html.as_str(), "Laravel: Taylor, admin");
 }
 
-/// The examples of `docs/templates.md`, rendered, so the guide stays true.
 #[tokio::test]
 async fn the_template_guide_is_accurate() {
     let cases: &[(&str, &str, &str)] = &[
@@ -1392,8 +1384,6 @@ async fn attributes_that_cant_be_displayed_are_template_errors() {
     }
 }
 
-/// The component examples of `docs/templates.md`, rendered, so the guide
-/// stays true.
 #[tokio::test]
 async fn the_component_attribute_guide_is_accurate() {
     let root = root(
@@ -1454,8 +1444,6 @@ async fn the_component_attribute_guide_is_accurate() {
     );
 }
 
-/// Run a test on a thread of its own, failing it if it doesn't finish in
-/// time, such as when it waits on a lock it holds.
 fn within_seconds(seconds: u64, test: impl FnOnce() + Send + 'static) {
     let (done, finished) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -1517,7 +1505,6 @@ fn configuring_the_engine_can_render_views() {
             .replace_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
             .with_views(|views, _| {
                 views.minijinja(|_| {
-                    // Rendering a view builds an environment too, so only the outermost one renders the footer...
                     if !RENDERING.swap(true, Ordering::SeqCst) {
                         *FOOTER.lock().unwrap() = Some(view("footer", ()).render().unwrap().into_string());
                     }
@@ -1717,7 +1704,6 @@ async fn for_humans_is_relative_to_the_applications_time() {
         "2 days ago"
     );
 
-    // Dates without a time say what `civil::Date::for_humans` says, not hours since midnight...
     app.travel_to("2026-10-05T18:00:00Z".parse::<laravel::time::Timestamp>().unwrap());
     for (date, expected) in [
         ("2026-10-05", "today"),

@@ -9,7 +9,6 @@ use crate::error::{Result, abort_with};
 use crate::http::{Request, Response, upload};
 use crate::session::{Session, session_cookie};
 
-/// The cookie JavaScript clients read the CSRF token from.
 const XSRF_COOKIE: &str = "XSRF-TOKEN";
 
 /// Rejects cross-site requests that change state.
@@ -67,7 +66,6 @@ impl PreventRequestForgery {
         self
     }
 
-    /// Whether the browser says the request comes from the same origin.
     fn has_valid_origin(&self, request: &Request) -> Result<bool> {
         match request.header("sec-fetch-site") {
             Some("same-origin") => Ok(true),
@@ -77,9 +75,6 @@ impl PreventRequestForgery {
         }
     }
 
-    /// Whether the request carries the session's CSRF token: in its `_token`
-    /// field, or else its `X-CSRF-TOKEN` header, or else its `X-XSRF-TOKEN`
-    /// header, in that order.
     async fn tokens_match(request: &mut Request, session: &Session) -> Result<bool> {
         let token = Self::token(request).await?;
 
@@ -165,8 +160,6 @@ impl Middleware for PreventRequestForgery {
     }
 }
 
-/// Whether the body is a form or JSON, the bodies with input that may
-/// hold a `_token` field.
 fn has_input_body(request: &Request) -> bool {
     let media_type = request.media_type().to_ascii_lowercase();
 
@@ -176,8 +169,6 @@ fn has_input_body(request: &Request) -> bool {
     ) || media_type.ends_with("+json")
 }
 
-/// The token in the `X-XSRF-TOKEN` header, which holds the encrypted
-/// `XSRF-TOKEN` cookie.
 fn xsrf_token(request: &Request) -> Result<Option<String>> {
     let Some(encrypted) = request.header("x-xsrf-token") else {
         return Ok(None);

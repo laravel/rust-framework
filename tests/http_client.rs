@@ -16,7 +16,6 @@ use laravel::testing::MakesHttpRequests;
 use laravel::time::ToSpan;
 use serde_json::{Value, json};
 
-/// Serve a router on a free local port, returning its URL.
 pub(crate) async fn serve(router: axum::Router) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -25,8 +24,6 @@ pub(crate) async fn serve(router: axum::Router) -> String {
     format!("http://{address}")
 }
 
-/// A server that describes each request it receives, and fails on `/flaky` until its third
-/// request.
 async fn server() -> (String, Arc<AtomicUsize>) {
     let hits = Arc::new(AtomicUsize::new(0));
     let flaky = Arc::clone(&hits);
@@ -83,7 +80,6 @@ async fn server() -> (String, Arc<AtomicUsize>) {
     (serve(router).await, hits)
 }
 
-/// A body that sends its first chunk at once, then each later one after `delay_ms` milliseconds.
 fn body_of(chunks: &'static [&'static str], delay_ms: u64) -> axum::body::Body {
     let state = (chunks.iter().copied(), true);
     let stream = futures_util::stream::unfold(state, move |(mut chunks, first)| async move {
@@ -885,7 +881,6 @@ async fn a_client_built_by_a_factory_names_the_registration_to_use() {
     .await;
 }
 
-/// The handler under test, which calls GitHub's API.
 async fn profile() -> laravel::Result<String> {
     let user: Value = client::base_url("https://api.github.com")
         .token("github-token")
@@ -1382,7 +1377,6 @@ async fn streamed_error_statuses_survive_stalled_broken_and_large_bodies() {
     .await;
 }
 
-/// Relays a streamed completion to the browser, one event for each piece of the reply.
 async fn relay() -> laravel::Result<EventStream> {
     let events = client::post("https://api.openai.com/v1/chat/completions")
         .token("test-key")

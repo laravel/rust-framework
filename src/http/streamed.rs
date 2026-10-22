@@ -1,5 +1,3 @@
-//! Streaming text and JSON responses.
-
 use std::fmt;
 use std::panic::AssertUnwindSafe;
 
@@ -154,7 +152,6 @@ impl Sender {
 #[error("the client is no longer receiving the response")]
 pub struct ClientGone;
 
-/// A streamed response failed part way.
 #[derive(Debug, Clone, Copy, thiserror::Error)]
 #[error("the response failed part way")]
 struct StreamFailed;

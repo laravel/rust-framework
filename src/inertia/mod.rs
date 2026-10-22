@@ -264,7 +264,6 @@ pub fn location(url: impl AsRef<str>) -> Result<HttpResponse> {
     Ok(current("laravel::inertia::location()")?.location(url))
 }
 
-/// The current request's Inertia.
 #[track_caller]
 fn current(helper: &str) -> Result<Inertia> {
     Context::expect(helper).inertia().ok_or_else(|| {
@@ -277,7 +276,6 @@ fn current(helper: &str) -> Result<Inertia> {
 
 /// An Inertia [`Middleware`], adapted into middleware. Create one with
 /// [`middleware()`].
-// A wrapper avoids a blanket implementation that would prevent adapting closures or other middleware traits...
 #[derive(Debug, Clone)]
 pub struct Adapter<M>(M);
 
@@ -291,7 +289,6 @@ impl<M: Middleware> IntoMiddleware for Adapter<M> {
     }
 }
 
-/// Handles requests with an Inertia middleware's settings.
 struct Handle<M>(Arc<M>);
 
 impl<M: Middleware> crate::http::Middleware for Handle<M> {
@@ -358,11 +355,6 @@ impl<M: Middleware> crate::http::Middleware for Handle<M> {
     }
 }
 
-/// Render a prop's failure the way the boundary around the page's handler
-/// would have rendered the handler's failure. It uses the request the
-/// handler got and the application's error pages, which may be Inertia
-/// pages themselves. A prop's error may be a `laravel::Error` with a status
-/// of its own, such as an `abort(404)`.
 fn render_prop_failure(error: Error, request: Option<&Arc<http::request::Parts>>) -> axum::response::Response {
     match (Context::current(), request) {
         (Some(context), Some(parts)) => {
@@ -373,8 +365,6 @@ fn render_prop_failure(error: Error, request: Option<&Arc<http::request::Parts>>
     }
 }
 
-/// Renders the root view with the application's middleware, keeping a
-/// failure for [`Handle`] to return.
 struct AppRootView<M> {
     middleware: Arc<M>,
     title: String,
@@ -477,7 +467,6 @@ impl fmt::Debug for RootPage<'_> {
     }
 }
 
-/// Errors rendered as the page component, through the request's Inertia.
 fn error_pages(inertia: Inertia, component: String) -> ErrorPages {
     ErrorPages(Arc::new(move |status, message| {
         let props = props! { status => status.as_u16(), message };
@@ -486,16 +475,6 @@ fn error_pages(inertia: Inertia, component: String) -> ErrorPages {
     }))
 }
 
-/// The conventional configuration: the application's root view, Vite's
-/// manifest as the asset version, and SSR when enabled.
-///
-/// The configuration checks the manifest, Vite's hot file and the SSR bundle
-/// for changes only in debug mode. In production they change only with a
-/// deploy, which restarts the application. Each is therefore read once
-/// instead of checked on every render.
-///
-/// The configuration is built per request, so middleware overrides can use
-/// request-local state.
 fn config<T: Middleware>(middleware: &T, root_view: AppRootView<T>, request: &Request) -> Config {
     let settings = request.shared_config();
     let vite = crate::view::assets(&settings);

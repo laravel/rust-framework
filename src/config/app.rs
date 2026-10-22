@@ -149,15 +149,12 @@ impl fmt::Display for Environment {
     }
 }
 
-/// The app's name as a slug with underscores, for the names of its cookies
-/// and keys: `My App!` is `my_app`.
 pub(super) fn slug(name: &str) -> String {
     let ascii: String = name.chars().filter(char::is_ascii).collect();
 
     ascii.slug_with("_")
 }
 
-/// `APP_URL` without trailing slashes, so built URLs can append their paths.
 fn url_from_env(env: &Env) -> Option<String> {
     env.get::<String>("APP_URL")
         .map(|url| url.trim_end_matches('/').to_owned())

@@ -51,8 +51,6 @@ impl Embedded {
         self.files.iter().copied()
     }
 
-    /// Whether files are read from the directory rather than the binary,
-    /// which happens in debug mode while the directory exists.
     pub(crate) fn on_disk(&self, debug: bool) -> bool {
         debug && self.directory().is_dir()
     }
@@ -72,7 +70,6 @@ impl Embedded {
         self.get(path).map(Cow::Borrowed)
     }
 
-    /// Where a file is, or was when it was embedded, for messages.
     pub(crate) fn path(&self, path: &str) -> PathBuf {
         self.directory().join(path)
     }
@@ -96,7 +93,6 @@ pub(crate) fn is_plain_path(path: &str) -> bool {
             .all(|part| !part.is_empty() && !part.starts_with('.') && !part.contains(['\\', ':']))
 }
 
-/// A short hash of a file's contents, for cache-busting URLs and `ETag`s.
 pub(crate) fn hash(contents: &[u8]) -> String {
     hex::encode(&Sha256::digest(contents)[..8])
 }

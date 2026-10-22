@@ -44,7 +44,6 @@ impl<DB: Backend> ManagedPools for Vec<Pool<DB>> {
     }
 }
 
-/// Own initialized pools independently of names and escaped native handles...
 #[derive(Default)]
 pub(super) struct Lifecycle(Mutex<Resources>);
 
@@ -73,7 +72,6 @@ impl Lifecycle {
         Ok(())
     }
 
-    /// Stop tracking pools whose native clones now belong to the application alone.
     fn forget(&self, pools: &Arc<dyn ManagedPools>) {
         let mut resources = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         resources
@@ -113,7 +111,6 @@ impl Pools {
         self.reader.retire();
     }
 
-    /// Close the pools of a logical connection that no handle can reach anymore.
     pub(super) fn release(&self, lifecycle: &Lifecycle) {
         self.writer.release(lifecycle);
         self.reader.release(lifecycle);
@@ -252,7 +249,6 @@ impl Group {
     }
 }
 
-/// One lazy pool per endpoint host, in random order, with the connection's pool settings and initialization SQL.
 fn lazy_pools<DB: Backend>(entry: &Entry, endpoint: Option<&Endpoint>) -> Result<Vec<Pool<DB>>> {
     let config = &entry.config;
     let source = match endpoint.and_then(|endpoint| endpoint.url.as_ref()) {
@@ -289,7 +285,6 @@ fn lazy_pools<DB: Backend>(entry: &Entry, endpoint: Option<&Endpoint>) -> Result
         .collect()
 }
 
-/// The endpoint's host overrides in random order, or the source's own host.
 fn shuffled_hosts(endpoint: Option<&Endpoint>) -> Result<Vec<Option<&str>>> {
     let mut hosts: Vec<Option<&str>> = match endpoint {
         Some(endpoint) if !endpoint.hosts.is_empty() => endpoint.hosts.iter().map(|host| Some(host.as_str())).collect(),

@@ -1,5 +1,3 @@
-//! Console commands written as async functions with `#[command("..")]`.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 

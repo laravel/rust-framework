@@ -1,5 +1,3 @@
-//! `attributes(..)`: [`Attributes`] in templates, for components.
-
 use std::fmt;
 use std::sync::Arc;
 
@@ -23,13 +21,10 @@ pub(super) fn attributes(given: Option<Value>) -> Result<Value, Error> {
     }
 }
 
-/// Attributes, in a template.
 #[derive(Debug)]
 pub(super) struct TemplateAttributes(Attributes);
 
 impl TemplateAttributes {
-    /// The attributes' markup, for Laravel Omega's formatter, which displays
-    /// it as it is.
     pub(super) fn markup(&self) -> String {
         self.0.to_string()
     }
@@ -89,7 +84,6 @@ impl Object for TemplateAttributes {
     }
 }
 
-/// The names given to `only` and `except`, as separate arguments or as one list.
 fn names(args: &[Value]) -> Result<Vec<String>, Error> {
     let mut names = Vec::new();
     for arg in args {
@@ -144,7 +138,6 @@ fn insert(attributes: &mut Attributes, name: &str, value: &Value) -> Result<(), 
         .map_err(|error| Error::new(ErrorKind::InvalidOperation, error.to_string()))
 }
 
-/// Classes, from a string, a list, or a map of classes to conditions.
 fn classes(value: &Value) -> Result<Vec<String>, Error> {
     let mut classes = Vec::new();
     match value.kind() {

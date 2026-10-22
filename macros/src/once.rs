@@ -2,8 +2,6 @@ use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::{FnArg, ItemFn, Type};
 
-/// Expand `#[once]` by moving the function's body into an inner function. The outer function
-/// calls the inner one through `laravel::once_for`, keyed by its arguments.
 pub(crate) fn expand(function: ItemFn) -> syn::Result<TokenStream> {
     let signature = &function.sig;
     if signature.asyncness.is_none()
@@ -67,7 +65,6 @@ pub(crate) fn expand(function: ItemFn) -> syn::Result<TokenStream> {
     })
 }
 
-/// Whether the type borrows for less than `'static`. A remembered result's key can't hold such a borrow.
 fn has_reference(ty: &Type) -> bool {
     match ty {
         Type::Reference(reference) => {

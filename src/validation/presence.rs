@@ -21,7 +21,6 @@ pub(super) fn expect(field: &Field<'_>, rule: &'static str, valid: fn(Option<&Va
 }
 
 pub(super) fn required_if(field: &Field<'_>, other: &str, value: &Value) -> Option<Message> {
-    // An absent other field never requires this one...
     let valid = filled(field.value) || field.get(other).is_none();
     equals_failure(field, "required_if", other, value, valid)
 }
@@ -168,7 +167,6 @@ fn display_value(value: &Value) -> String {
     }
 }
 
-// Parse only the expected scalar type using form conversions, and never use a recovery value from failed decoding...
 fn condition_matches(actual: &Value, expected: &Value) -> bool {
     match expected {
         Value::Bool(expected) => crate::http::typed::deserialize::<bool>(actual, &[]).ok() == Some(*expected),

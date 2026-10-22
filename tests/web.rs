@@ -1,6 +1,3 @@
-//! The `web` group's middleware: encrypted cookies, sessions, forgery
-//! protection, and the global input and proxy middleware.
-
 use crate::support::received_cookie;
 
 use std::sync::Arc;
@@ -174,7 +171,6 @@ fn app(driver: Driver) -> Application {
         .create()
 }
 
-/// Store a name and flash a status, as the first request of a session.
 async fn remember_taylor(app: &Application) -> TestResponse {
     app.post("/remember").json(json!({ "name": "Taylor" })).await
 }
@@ -248,8 +244,6 @@ async fn cookie_sessions_refuse_a_session_cookie_left_unencrypted() {
 
 #[tokio::test]
 async fn a_semicolon_in_the_url_doesnt_end_a_cookie_session() {
-    // The session remembers the URL as the previous one...
-    // A link to such a URL from another site mustn't be able to log a user out...
     let app = app(Driver::Cookie);
     let first = remember_taylor(&app).await;
     let visit = app.get("/show?x;y").with_cookies_from(&first).await;
@@ -271,7 +265,6 @@ async fn response_cookies_keep_values_with_semicolons_and_non_ascii_text() {
         .assert_see("dark; café+");
 }
 
-/// A store of the application's own, in memory, that counts its writes.
 #[derive(Clone, Default)]
 struct CountingStore {
     sessions: MemoryStore,
@@ -725,7 +718,6 @@ async fn cookies_on_discarded_responses_arent_sent_after_a_panic() {
     assert!(response.cookie("theme").is_none());
 }
 
-/// Adds cookies after the inner middleware have returned.
 struct CookieAfterResponse;
 
 impl Middleware for CookieAfterResponse {
@@ -838,7 +830,6 @@ async fn forgotten_cookies_expire() {
     assert!(set_cookie.contains("Max-Age=0"), "{set_cookie}");
 }
 
-/// A cross-site request, which lacks the browser's same-origin header.
 fn cross_site(app: &Application) -> TestRequest {
     app.post("/echo").header("sec-fetch-site", "cross-site")
 }
@@ -931,7 +922,6 @@ async fn bodies_without_a_limit_are_left_for_the_route_to_read() {
         .iter()
         .filter_map(|value| value.to_str().ok()?.split(';').next())
         .collect();
-    // A JSON body that never ends, as a client streaming a large upload sends...
     let endless = futures_util::stream::once(async { Ok::<_, std::io::Error>(axum::body::Bytes::from("{")) })
         .chain(futures_util::stream::pending());
     let mut request = http::Request::post("/unlimited")

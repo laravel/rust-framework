@@ -44,13 +44,11 @@ pub struct RunningProcess {
     outcome: Outcome,
 }
 
-/// How a started process ends: through its driver, or with its faked result.
 enum Outcome {
     Running(Driver),
     Faked(Result<ProcessResult>),
 }
 
-/// The task driving a process, and the channel that reaches it.
 struct Driver {
     task: JoinHandle<Result<ProcessResult>>,
     controls: mpsc::UnboundedSender<Control>,
@@ -58,7 +56,6 @@ struct Driver {
 
 impl Drop for Driver {
     fn drop(&mut self) {
-        // Cancelling the task drops the child, which kills its group, even when a `wait` or `stop` is abandoned...
         self.task.abort();
     }
 }
@@ -233,7 +230,6 @@ impl RunningProcess {
             Outcome::Faked(result) => return result,
         };
 
-        // Sending fails only when the driver has finished, and then the task holds the result...
         #[cfg(unix)]
         {
             let _ = driver.controls.send(Control::Signal(Signal::Terminate));
@@ -267,7 +263,6 @@ impl RunningProcess {
     }
 }
 
-/// The driver's result, or its panic resumed here.
 fn result(joined: std::result::Result<Result<ProcessResult>, JoinError>) -> Result<ProcessResult> {
     match joined {
         Ok(result) => result,

@@ -111,7 +111,6 @@ pub enum Cipher {
     Aes256Gcm,
 }
 
-/// The size of a GCM authentication tag, in bytes.
 const GCM_TAG_SIZE: usize = 16;
 
 impl Cipher {
@@ -343,7 +342,6 @@ impl Encrypter {
         }
     }
 
-    /// Decrypt with the first key whose MAC matches.
     fn cbc_decrypt<C>(
         &self,
         payload: &Payload,
@@ -368,7 +366,6 @@ impl Encrypter {
         cbc_decrypt::<C>(key, iv, ciphertext).ok_or(DecryptError::Failed)
     }
 
-    /// Decrypt with the first key whose tag matches.
     fn gcm_decrypt<C: KeyInit + AeadInOut>(
         &self,
         iv: &[u8],
@@ -393,8 +390,6 @@ impl fmt::Debug for Encrypter {
     }
 }
 
-/// The application's encrypter, or why it has none, shared by the
-/// application, the request context and requests.
 #[derive(Debug, Clone)]
 pub(crate) struct AppEncrypter(Arc<Result<Encrypter, KeyError>>);
 
@@ -403,17 +398,11 @@ impl AppEncrypter {
         Self(Arc::new(encrypter))
     }
 
-    /// The encrypter.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the application has no valid key.
     pub(crate) fn get(&self) -> Result<&Encrypter, KeyError> {
         self.0.as_ref().as_ref().map_err(Clone::clone)
     }
 }
 
-/// The encrypted payload's JSON envelope.
 #[derive(Serialize, Deserialize)]
 struct Payload {
     iv: String,
@@ -439,7 +428,6 @@ impl Payload {
     }
 }
 
-/// Decode an `APP_KEY`: `base64:...`, or the raw key.
 fn parse_key(key: &str) -> Result<Vec<u8>, KeyError> {
     key.strip_prefix("base64:").map_or_else(
         || Ok(key.as_bytes().to_vec()),
@@ -456,7 +444,6 @@ fn random_bytes(length: usize) -> Result<Vec<u8>, EncryptError> {
 
 type HmacSha256 = Hmac<Sha256>;
 
-/// The hex HMAC-SHA256 of the base64 IV and value.
 fn mac(key: &[u8], iv: &str, value: &str) -> String {
     let mut mac = <HmacSha256 as hmac::KeyInit>::new_from_slice(key).expect("HMAC accepts keys of any length");
     mac.update(iv.as_bytes());

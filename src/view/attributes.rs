@@ -1,5 +1,3 @@
-//! The attributes of an element, such as those a component is given.
-
 use std::fmt;
 
 use super::Html;
@@ -209,7 +207,6 @@ impl<T: Into<Self>> From<Option<T>> for AttributeValue {
     }
 }
 
-/// A given `class` or `style` added to its default.
 fn append(name: &str, default: &AttributeValue, given: &AttributeValue) -> AttributeValue {
     use AttributeValue::{Flag, Html as Markup, Text};
 
@@ -231,7 +228,6 @@ fn append(name: &str, default: &AttributeValue, given: &AttributeValue) -> Attri
     }
 }
 
-/// Two classes or styles joined, with the default's first.
 fn join(name: &str, default: &str, given: &str) -> String {
     if name == "class" {
         let mut classes: Vec<&str> = Vec::new();

@@ -1,7 +1,3 @@
-//! Reloading the browser after the server restarts, while developing. The
-//! page watches a stream that tells it which server process it's talking to,
-//! and reloads when a new process answers.
-
 use std::convert::Infallible;
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -12,7 +8,6 @@ use futures_util::StreamExt;
 
 use crate::context::Context;
 
-/// Where the page listens for the server, in debug mode.
 pub(crate) const PATH: &str = "/_laravel/reload";
 
 /// This server process's ID, which changes after every restart.
@@ -27,8 +22,6 @@ static BOOT: LazyLock<String> = LazyLock::new(|| {
     hex::encode(bytes)
 });
 
-/// The stream sends this process's ID, then nothing until the server stops,
-/// so the page notices and reconnects to the next process.
 pub(super) fn stream(context: &Context) -> Response {
     let boot = Event::default().event("boot").data(BOOT.as_str());
     let events = futures_util::stream::once(async { Ok::<_, Infallible>(boot) })

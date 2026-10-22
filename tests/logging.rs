@@ -1,6 +1,3 @@
-//! Logging: request IDs, the request's fields on every line, panic
-//! locations, and the daily channel.
-
 use std::io;
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -18,7 +15,6 @@ use crate::support;
 
 use support::TempDir;
 
-/// Log lines, written to memory.
 #[derive(Clone, Default)]
 pub(crate) struct Lines(Arc<Mutex<Vec<u8>>>);
 
@@ -54,7 +50,6 @@ impl Lines {
             .collect()
     }
 
-    /// The line whose message starts with the given text.
     pub(crate) fn find(&self, message: &str) -> Value {
         self.json()
             .into_iter()

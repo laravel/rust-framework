@@ -214,7 +214,6 @@ pub struct DriverSettings {
     type_name: &'static str,
 }
 
-/// Settings that can be read back as their own type, and shown in debug output.
 trait Settings: Any + fmt::Debug + Send + Sync {}
 
 impl<T: Any + fmt::Debug + Send + Sync> Settings for T {}
@@ -436,7 +435,6 @@ impl From<RedisStore> for StoreConfig {
     }
 }
 
-/// The key prefix named after the application: `My App` uses `my_app_cache_`.
 fn prefix(app_name: &str) -> String {
     format!("{}_cache_", super::app::slug(app_name))
 }

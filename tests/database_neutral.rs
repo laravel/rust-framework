@@ -1487,7 +1487,6 @@ async fn temporal_and_decimal_contract(connection: &AnyConnection) -> laravel::R
         Some(expected)
     );
     if connection.driver() == Driver::Sqlite {
-        // These binary-exact fractions are 1.318359375 seconds either side of the Unix epoch...
         for (julian, expected) in [
             (2440587.5 - 1.0 / 65536.0, "1969-12-31T23:59:58.681640625Z"),
             (2440587.5 + 1.0 / 65536.0, "1970-01-01T00:00:01.318359375Z"),

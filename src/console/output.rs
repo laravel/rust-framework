@@ -63,15 +63,11 @@ enum Output {
     },
 }
 
-/// Why a write failed when nothing reads the terminal's output anymore, such
-/// as after `head` has its lines. The command can end quietly.
 #[derive(Debug, thiserror::Error)]
 #[error("the console's output was closed")]
 pub(crate) struct OutputClosed;
 
 impl OutputClosed {
-    /// Whether an error is the console's own output being closed, rather than
-    /// another pipe, such as a child process's input.
     pub(crate) fn is(error: &crate::Error) -> bool {
         error
             .downcast_ref::<io::Error>()
@@ -79,7 +75,6 @@ impl OutputClosed {
             .is_some_and(|inner| inner.is::<Self>())
     }
 
-    /// The error a write to the terminal fails with once its reader has gone.
     fn mark(error: io::Error) -> io::Error {
         match error.kind() {
             io::ErrorKind::BrokenPipe => io::Error::new(io::ErrorKind::BrokenPipe, Self),
@@ -165,7 +160,6 @@ impl Console {
         }
     }
 
-    /// A console whose stdout nothing reads anymore, with captured stderr.
     #[cfg(test)]
     pub(crate) fn with_closed_stdout() -> Self {
         Self {
@@ -216,7 +210,6 @@ impl Console {
         !self.is_captured() && !self.no_interaction && io::stdin().is_terminal() && io::stderr().is_terminal()
     }
 
-    /// Whether progress displays may animate. Unlike [`is_interactive`](Self::is_interactive), it ignores stdin.
     pub(super) fn can_animate(&self) -> bool {
         !self.is_captured() && !self.no_interaction && io::stderr().is_terminal()
     }
@@ -464,7 +457,6 @@ impl Console {
         self.take_failure().map_or(Ok(()), Err)
     }
 
-    /// The first write failure that the command hasn't seen yet.
     pub(crate) const fn take_failure(&mut self) -> Option<io::Error> {
         self.failure.take()
     }
@@ -493,7 +485,6 @@ impl Console {
         !self.is_captured() && io::stderr().is_terminal() && color_allowed()
     }
 
-    /// Write a plain status line to stderr, unless quiet.
     pub(super) fn write_status(&mut self, message: &str) -> io::Result<()> {
         if self.verbosity < Verbosity::Normal {
             return Ok(());

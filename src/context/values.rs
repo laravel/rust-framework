@@ -1,5 +1,3 @@
-//! Context values attached to log lines.
-
 use std::sync::{Arc, PoisonError};
 
 use serde::Serialize;
@@ -125,7 +123,6 @@ pub fn all() -> Map<String, Value> {
 }
 
 impl Context {
-    /// The context's values, as they are now.
     pub(crate) fn values(&self) -> Arc<Values> {
         Arc::clone(&self.state.values.lock().unwrap_or_else(PoisonError::into_inner))
     }
@@ -155,8 +152,6 @@ impl Context {
         T::deserialize(values.get(key)?).ok()
     }
 
-    /// Change the values, copying them only while a log line still holds
-    /// the last version.
     fn change_values<R>(&self, change: impl FnOnce(&mut Values) -> R) -> R {
         let mut values = self.state.values.lock().unwrap_or_else(PoisonError::into_inner);
 

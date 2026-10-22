@@ -610,7 +610,6 @@ impl Console {
         }
     }
 
-    /// Describe rejected scripted answers and expected prompts the command never asked.
     pub(crate) fn unmet_prompts(&self) -> Vec<String> {
         let Interaction::Scripted { expected, failures } = &self.interaction else {
             return Vec::new();

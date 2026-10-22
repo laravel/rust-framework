@@ -1,7 +1,3 @@
-//! Case conversions, slugs and headlines.
-
-/// Words joined by a delimiter, split before each capital letter and at
-/// whitespace, in lowercase.
 pub(super) fn delimited(value: &str, delimiter: char) -> String {
     if !value.is_empty() && value.chars().all(|c| c.is_ascii_lowercase()) {
         return value.to_owned();
@@ -26,7 +22,6 @@ pub(super) fn delimited(value: &str, delimiter: char) -> String {
     words.to_lowercase()
 }
 
-/// A word with its first letter in uppercase.
 pub(super) fn upper_first(word: &str) -> String {
     let mut chars = word.chars();
 
@@ -36,7 +31,6 @@ pub(super) fn upper_first(word: &str) -> String {
     }
 }
 
-/// A word with its first letter in lowercase.
 pub(super) fn lower_first(word: &str) -> String {
     let mut chars = word.chars();
 
@@ -46,7 +40,6 @@ pub(super) fn lower_first(word: &str) -> String {
     }
 }
 
-/// A slug: letters and digits, in lowercase, in words joined by the separator.
 pub(super) fn slug(value: &str, separator: &str) -> String {
     let flip = if separator == "-" { '_' } else { '-' };
     let value = value.replace('@', &format!("{separator}at{separator}")).to_lowercase();
@@ -68,8 +61,6 @@ pub(super) fn slug(value: &str, separator: &str) -> String {
     slug
 }
 
-/// Each word's first letter in uppercase and the rest in lowercase. A word
-/// starts after any character that isn't a letter, a digit or an apostrophe.
 pub(super) fn title(value: &str) -> String {
     let mut title = String::with_capacity(value.len());
     let mut word_starts = true;
@@ -85,7 +76,6 @@ pub(super) fn title(value: &str) -> String {
     title
 }
 
-/// The pieces of a string, split before each uppercase letter.
 pub(super) fn split_upper(value: &str) -> Vec<&str> {
     let mut pieces = Vec::new();
     let mut start = 0;
@@ -102,8 +92,6 @@ pub(super) fn split_upper(value: &str) -> Vec<&str> {
     pieces
 }
 
-/// Words split at whitespace, `-`, `_` and, in a single word, capitals,
-/// each in title case and joined by spaces.
 pub(super) fn headline(value: &str) -> String {
     let parts: Vec<&str> = value.split_whitespace().collect();
     let parts = if parts.len() > 1 {

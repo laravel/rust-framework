@@ -1,5 +1,3 @@
-//! HTML error pages with production and debug layouts.
-
 use std::borrow::Cow;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
@@ -13,7 +11,6 @@ use crate::http::Request;
 
 const STYLE: &str = include_str!("page.css");
 
-/// The page shown in production, with only the status.
 pub(super) fn simple(status: StatusCode, message: &str) -> String {
     format!(
         r#"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{code} {message}</title><style>body{{margin:0}}{STYLE}</style></head><body><div class="laravel-error"><div class="center"><strong>{code}</strong><span>{message}</span></div></div></body></html>"#,
@@ -22,7 +19,6 @@ pub(super) fn simple(status: StatusCode, message: &str) -> String {
     )
 }
 
-/// The page shown with `APP_DEBUG` on: the error, its causes and the request.
 pub(super) fn debug(error: &Error, status: StatusCode, request: &Request) -> String {
     let location = error.location().map(ToString::to_string).unwrap_or_default();
 
@@ -45,7 +41,6 @@ pub(super) fn debug(error: &Error, status: StatusCode, request: &Request) -> Str
     )
 }
 
-/// Where the error came from, in source excerpts, and the errors that caused it.
 fn diagnostics(error: &Error, base_path: &Path) -> String {
     let mut diagnostics = String::new();
 
@@ -157,7 +152,6 @@ fn application_frame(error: &Error, base_path: &Path) -> Option<(PathBuf, u32)> 
     None
 }
 
-/// A source file's contents, when it's on disk.
 fn read(path: &Path) -> Option<String> {
     std::fs::read_to_string(path).ok()
 }

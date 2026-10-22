@@ -1,5 +1,3 @@
-//! Laravel Omega's response.
-
 use std::fmt;
 use std::ops::{Deref, DerefMut};
 

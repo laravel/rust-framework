@@ -1,6 +1,3 @@
-//! Packages' assets, embedded in the binary and served at
-//! `/vendor/<namespace>/<path>`.
-
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -19,22 +16,14 @@ use tower::Service;
 
 use crate::embed::{self, Embedded};
 
-/// Where packages' assets are served from.
 const PREFIX: &str = "/vendor/";
 
-/// The assets packages registered, by namespace.
 pub struct Assets {
-    /// The latest registration for a namespace wins, since the application's
-    /// registrations come after every package's.
     namespaces: Vec<(String, Embedded)>,
-    /// In debug mode, assets are read from the directories they were
-    /// embedded from, while those directories exist, and hashed on every request.
     debug: bool,
-    /// Embedded files' hashes, by `namespace/path`, computed once.
     hashes: OnceLock<HashMap<String, String>>,
 }
 
-/// An asset to serve.
 struct Asset {
     contents: Cow<'static, [u8]>,
     hash: String,
@@ -49,7 +38,6 @@ impl Assets {
         }
     }
 
-    /// The hash of an asset's contents, so the asset's URL changes when the contents do.
     pub(crate) fn hash(&self, namespace: &str, path: &str) -> Option<String> {
         self.find(namespace, path).map(|asset| asset.hash)
     }
@@ -82,8 +70,6 @@ impl Assets {
         })
     }
 
-    /// The response for an asset request, or `None` when the request isn't
-    /// for an asset, so the request goes on to the fallback route.
     fn respond(&self, request: &Request) -> Option<Response> {
         if !matches!(*request.method(), Method::GET | Method::HEAD) {
             return None;
@@ -146,8 +132,6 @@ impl fmt::Debug for Assets {
     }
 }
 
-/// Serves packages' assets, and sends every other request on to the
-/// fallback route.
 #[derive(Clone)]
 pub struct ServeAssets<S> {
     pub(crate) assets: Arc<Assets>,

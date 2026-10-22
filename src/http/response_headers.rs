@@ -1,7 +1,3 @@
-//! Cookies and headers sent with a response: `with_cookie`, `without_cookie`,
-//! `with_header` and `with_headers`, on every response type of Laravel
-//! Omega's, and through [`ResponseExt`] on the rest.
-
 use std::fmt;
 use std::sync::Arc;
 
@@ -57,8 +53,6 @@ impl PendingHeaders {
         &mut self.map
     }
 
-    /// Send a `Content-Type` with the response, replacing its own, or fail
-    /// the response when it isn't a valid header.
     pub(crate) fn content_type(&mut self, content_type: &str) {
         match HeaderValue::from_str(content_type) {
             Ok(value) => {
@@ -68,19 +62,16 @@ impl PendingHeaders {
         }
     }
 
-    /// Fail the response, unless it failed already.
     pub(crate) fn fail(&mut self, failure: String) {
         self.failure.get_or_insert_with(|| failure.into());
     }
 
-    /// Why the response fails, if a header couldn't be sent.
     pub(crate) fn failure(&self) -> Option<Error> {
         self.failure
             .as_deref()
             .map(|failure| Error::msg(500, failure.to_owned()))
     }
 
-    /// Send the headers with the response, or fail it.
     pub(crate) fn finish(&self, mut response: HttpResponse) -> HttpResponse {
         if let Some(error) = self.failure() {
             return error.into_response();

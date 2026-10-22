@@ -75,7 +75,6 @@ fn application() -> Application {
         .create()
 }
 
-/// Records the order, reading the committed row through the connection pool.
 async fn record_order(event: Event<OrderPlaced>, records: Inject<Records>) -> laravel::Result<()> {
     let orders: Option<i64> = db::default_connection_for::<Sqlite>()?
         .query("SELECT COUNT(*) FROM orders WHERE id = ?")

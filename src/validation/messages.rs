@@ -2,7 +2,6 @@ use indexmap::IndexMap;
 
 use crate::str::Str;
 
-/// Presentation is independent of which rules a field runs.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Presentation {
     pub label: Option<String>,
@@ -53,12 +52,10 @@ impl Message {
     }
 }
 
-/// A path without a label, as words: `lastName` and `last_name` are both `last name`.
 pub(super) fn display_name(path: &str) -> String {
     path.snake().replace('_', " ")
 }
 
-// Scan once so labels and submitted values remain literal, even when they resemble placeholders...
 fn replace_placeholders(template: &str, parameters: &[(&str, String)]) -> String {
     let mut output = String::with_capacity(template.len());
     let mut rest = template;

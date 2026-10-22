@@ -172,7 +172,6 @@ fn cancelling_at_write_await_boundaries_never_publishes_partial_contents() {
                         completed = true;
                         break;
                     }
-                    // Drain previously queued I/O without polling the caller that would accept its result...
                     if finish_io || poll + 1 < polls {
                         tokio::task::spawn_blocking(|| {}).await.unwrap();
                     }
@@ -297,7 +296,6 @@ async fn promotion_failures_are_optional_but_primary_read_errors_never_fall_back
     fallback.put("blocked/file.txt", "fallback").await.unwrap();
     let primary = manager.disk("primary").unwrap();
     primary.put("blocked", "not a directory").await.unwrap();
-    // A missing object below a non-directory is a primary existence error, not permission to fall back...
     assert!(manager.disk("through").unwrap().get("blocked/file.txt").await.is_err());
 
     #[cfg(unix)]
@@ -309,7 +307,6 @@ async fn promotion_failures_are_optional_but_primary_read_errors_never_fall_back
         assert!(manager.disk("through").unwrap().get("escape/file.txt").await.is_err());
     }
 
-    // A directory at the destination is absent as a file, but cannot be replaced by a file...
     primary.make_directory("directory.txt").await.unwrap();
     fallback.put("directory.txt", "fallback").await.unwrap();
     assert_eq!(

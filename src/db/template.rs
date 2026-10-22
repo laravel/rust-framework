@@ -1,5 +1,3 @@
-//! SQL for the framework's own tables, such as the database cache and session drivers.
-
 use std::fmt::Write;
 
 use super::sqlx::AssertSqlSafe;
@@ -42,7 +40,6 @@ pub(crate) fn is_identifier_path(table: &str) -> bool {
     table.split('.').count() <= 2 && table.split('.').all(is_identifier)
 }
 
-/// Rewrite `?` placeholders as PostgreSQL's `$1`, `$2`, ...
 fn numbered_placeholders(sql: &str) -> String {
     let mut numbered = String::with_capacity(sql.len() + 8);
     let mut count = 0;

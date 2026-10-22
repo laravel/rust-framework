@@ -1,5 +1,3 @@
-//! Redirect responses.
-
 use axum::response::{IntoResponse, Response};
 use http::{HeaderValue, StatusCode, header};
 use serde::Serialize;
@@ -28,7 +26,6 @@ use crate::validation::InvalidInput;
 #[derive(Debug)]
 #[must_use = "a redirect does nothing unless it is returned"]
 pub struct Redirect {
-    /// A failed route URL, kept for the response, so redirects chain without `?`.
     target: Result<String>,
     status: StatusCode,
     flash: Vec<(String, Value)>,

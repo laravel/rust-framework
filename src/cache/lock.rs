@@ -1,5 +1,3 @@
-//! Atomic locks, kept by a cache store so every process using the store respects them.
-
 use std::fmt;
 use std::future::{Future, IntoFuture};
 use std::pin::Pin;
@@ -227,8 +225,6 @@ impl Lock {
         Ok(self.store().lock_owner(&self.key).await?.as_deref() == Some(self.owner.as_str()))
     }
 
-    /// The lock's store, after checking that the operation runs inside the application, as the
-    /// store's own operations do.
     fn store(&self) -> &dyn ErasedStore {
         super::repository::context();
 

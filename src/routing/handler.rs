@@ -1,5 +1,3 @@
-//! Handlers as the identity of their routes.
-
 use std::any::{TypeId, type_name};
 
 /// A function that handles routes, such as `users::show`. The function
@@ -42,7 +40,6 @@ pub struct HandlerId {
 }
 
 impl HandlerId {
-    /// The identity of a handler. Only the handler's type matters, so `of` drops the handler.
     pub(crate) fn of<H: RouteHandler<T>, T>(handler: H) -> Self {
         drop(handler);
 

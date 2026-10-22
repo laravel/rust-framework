@@ -60,10 +60,8 @@ impl CallbackResult for Result<()> {
     }
 }
 
-/// A callback that runs for its effect, with its result normalized and its type erased.
 pub(crate) type BoxedCall = Box<dyn Fn() -> BoxFuture<'static, Result<()>> + Send + Sync>;
 
-/// Erase a callback, sharing it between the futures it creates.
 pub(crate) fn boxed<H, Args>(callback: H) -> BoxedCall
 where
     H: Callback<Args>,
@@ -76,8 +74,6 @@ where
     })
 }
 
-/// A callback as listings and logs name it: a function by its path, and a closure by
-/// where it's registered, such as `Closure at: src/app.rs:12`.
 pub(crate) fn describe<H>(location: &Location<'_>) -> String {
     match type_name::<H>() {
         name if name.ends_with("{{closure}}") => format!("Closure at: {}:{}", location.file(), location.line()),

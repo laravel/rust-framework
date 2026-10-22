@@ -1,5 +1,3 @@
-//! The `redis` driver: values and locks in Redis, through the application's Redis connections.
-
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -11,9 +9,6 @@ use crate::error::Result;
 use crate::redis::client::{ExistenceCheck, Script, SetExpiry, SetOptions};
 use crate::redis::{Commands, Connection, RedisManager, milliseconds};
 
-/// Keeps values on one Redis connection and locks on another, each a string key that Redis expires.
-///
-/// The store looks up its connections for each operation, so replaced definitions apply.
 pub(super) struct RedisStore {
     redis: Arc<RedisManager>,
     connection: String,
@@ -70,7 +65,6 @@ impl RedisStore {
     }
 }
 
-/// `SET` options storing a value only when the key has none, for `ttl`.
 fn only_new(ttl: Duration) -> SetOptions {
     SetOptions::default()
         .conditional_set(ExistenceCheck::NX)
@@ -130,7 +124,6 @@ impl Store for RedisStore {
     }
 
     async fn put_many(&self, values: Vec<(String, String)>, ttl: Duration) -> Result<()> {
-        // Send the writes concurrently, so the shared connection pipelines them and a cluster routes each by its key...
         let connection = self.connection()?;
         let ttl = milliseconds(ttl);
         try_join_all(values.into_iter().map(|(key, value)| {

@@ -4,8 +4,6 @@ use syn::{Ident, UseTree};
 
 const ACTIONS: [&str; 7] = ["index", "create", "store", "show", "edit", "update", "destroy"];
 
-/// Expand `resource!(photos)` or `resource!(photos::{index, show})` into a registration on the
-/// caller's `route`, named after the module.
 pub(crate) fn expand(tree: UseTree) -> syn::Result<TokenStream> {
     let mut path = Vec::new();
     let mut tree = &tree;
@@ -58,8 +56,6 @@ pub(crate) fn expand(tree: UseTree) -> syn::Result<TokenStream> {
     })
 }
 
-/// The resource's name from its module's path: the segments after any `crate`, `self` or `super`
-/// and the last `handlers`, joined with dots, so `handlers::photos::comments` is `photos.comments`.
 fn name(path: &[&Ident]) -> Option<String> {
     let segments: Vec<String> = path.iter().map(ToString::to_string).collect();
     let start = segments
@@ -82,7 +78,6 @@ fn name(path: &[&Ident]) -> Option<String> {
     Some(segments.join("."))
 }
 
-/// A `Resource` with each listed handler as the action of the same name.
 fn listed_actions(module: &[&Ident], handlers: Vec<&Ident>) -> syn::Result<TokenStream> {
     let mut seen = Vec::new();
     let mut actions = Vec::new();
@@ -108,10 +103,7 @@ fn listed_actions(module: &[&Ident], handlers: Vec<&Ident>) -> syn::Result<Token
     })
 }
 
-/// A `Resource` with every handler the module has that's named after an action.
 fn found_actions(module: &[&Ident]) -> TokenStream {
-    // A glob import in an inner block shadows the outer placeholders, so each name is the
-    // module's handler if it has one, and a placeholder that adds nothing if not...
     let names: Vec<Ident> = ACTIONS.iter().map(|action| format_ident!("{action}")).collect();
     let variants: Vec<Ident> = ACTIONS
         .iter()

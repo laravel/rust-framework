@@ -1,5 +1,3 @@
-//! Server-sent events: event streams, and streamed bodies that render views.
-
 #![cfg(feature = "minijinja")]
 
 use std::convert::Infallible;

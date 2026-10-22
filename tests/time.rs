@@ -1,5 +1,3 @@
-//! The application's time: `laravel::now()` and tests' time travel.
-
 use laravel::Application;
 use laravel::config::Env;
 use laravel::time::{ToSpan, Zoned, civil};
@@ -84,7 +82,6 @@ mod dates {
     #[tokio::test]
     async fn calendar_checks_use_a_zoned_dates_timezone_and_utc_for_timestamps() {
         let app = app();
-        // Monday, October 5 in UTC, but still Sunday, October 4 in Chicago...
         app.travel_to(at("2026-10-05T03:00:00Z"));
 
         app.scope(async {

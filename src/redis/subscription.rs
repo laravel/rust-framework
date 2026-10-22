@@ -10,7 +10,6 @@ use tokio::time::Instant;
 
 use super::Message;
 
-/// How long a subscription keeps trying to reconnect before it ends...
 const RECONNECT_WINDOW: Duration = Duration::from_secs(30);
 const FIRST_DELAY: Duration = Duration::from_millis(100);
 const MAX_DELAY: Duration = Duration::from_secs(5);
@@ -22,7 +21,6 @@ const MAX_DELAY: Duration = Duration::from_secs(5);
 /// Messages published while it's reconnecting are lost. If it can't reconnect in time, the stream ends.
 pub struct Subscription(BoxStream<'static, Message>);
 
-/// What a subscription subscribes to, kept so that it can subscribe again after reconnecting...
 pub(super) struct Topics {
     pub(super) channels: Vec<Vec<u8>>,
     pub(super) patterns: Vec<Vec<u8>>,
@@ -35,7 +33,6 @@ struct Listener {
 }
 
 impl Subscription {
-    /// Subscribe, returning the first connection's error, then keep the subscription alive...
     pub(super) async fn open(client: Client, connect_timeout: Duration, topics: Topics) -> crate::Result<Self> {
         let listener = Listener {
             client,
@@ -83,7 +80,6 @@ impl Listener {
         Ok(())
     }
 
-    /// Reconnect with backoff, or give up once the window has passed...
     async fn resubscribe(&self) -> Option<PubSubStream> {
         let deadline = Instant::now() + RECONNECT_WINDOW;
         let mut delay = FIRST_DELAY;

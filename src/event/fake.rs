@@ -264,7 +264,6 @@ impl fmt::Debug for EventFake {
 pub(super) struct Fakes(Mutex<Vec<Arc<Recording>>>);
 
 impl Fakes {
-    /// Record the event with the active fake, or hand it back when no fake records its type.
     pub(super) fn intercept<E: Send + Sync + 'static>(&self, event: E) -> Result<(), E> {
         let Some(recording) = self.active() else {
             return Err(event);
@@ -278,7 +277,6 @@ impl Fakes {
         Ok(())
     }
 
-    /// The newest fake, which controls dispatch.
     fn active(&self) -> Option<Arc<Recording>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).last().cloned()
     }
@@ -301,8 +299,6 @@ struct State {
 }
 
 impl State {
-    /// Whether this fake records events of type `E`. The fake records every
-    /// type, or only the selected types, and never the excepted types.
     fn records<E: 'static>(&self) -> bool {
         let event = TypeId::of::<E>();
 

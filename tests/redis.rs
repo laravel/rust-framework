@@ -28,7 +28,6 @@ fn manager(connections: impl IntoIterator<Item = (&'static str, ConnectionConfig
     RedisManager::new(&config)
 }
 
-/// A key no other test or run uses...
 pub(crate) fn key(name: &str) -> String {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let nanos = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
@@ -94,8 +93,6 @@ async fn tls_connections_reach_the_handshake() {
     assert!(error.is_io_error(), "{error:?}");
 }
 
-/// A primary that a failover demoted: its first connection answers writes with `READONLY`, and later
-/// connections, to the new primary, accept them. Returns its URL and how many connections it accepted...
 async fn demoted_primary() -> (String, Arc<AtomicUsize>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("redis://{}", listener.local_addr().unwrap());
@@ -126,7 +123,6 @@ async fn answer(socket: tokio::net::TcpStream, replica: bool) {
     }
 }
 
-/// Read one command, an array of bulk strings, and return its name...
 async fn read_command(reader: &mut (impl AsyncBufRead + Unpin)) -> Option<String> {
     let mut line = String::new();
     reader.read_line(&mut line).await.ok().filter(|&read| read > 0)?;
@@ -373,7 +369,6 @@ async fn subscriptions_receive_published_messages() {
     assert_eq!(matched.pattern(), Some(format!("{channel}*").as_str()));
 }
 
-/// A proxy in front of the test server, so a test can drop its own connections without touching other tests'...
 struct Proxy {
     url: String,
     connections: Arc<Mutex<Vec<tokio::task::AbortHandle>>>,
@@ -411,7 +406,6 @@ impl Proxy {
         }
     }
 
-    /// Close every connection open now, and with `refuse`, every later one too...
     fn drop_connections(&self, refuse: bool) {
         self.refusing.store(refuse, Ordering::SeqCst);
         for connection in self.connections.lock().unwrap().drain(..) {
@@ -445,7 +439,6 @@ async fn subscriptions_resubscribe_after_a_lost_connection() {
         .psubscribe(format!("{pattern}*"))
         .await
         .unwrap();
-    // Read the way a listener does, so each subscription reconnects while it waits for its next message...
     let read_until = |mut messages: Subscription, last: &'static str| {
         tokio::spawn(async move {
             loop {
@@ -495,7 +488,6 @@ async fn subscriptions_end_when_they_cant_reconnect_within_30_seconds() {
         .await
         .unwrap();
 
-    // Skip through the retries' sleeps, so the test takes milliseconds rather than 30 seconds...
     // A paused clock jumps to its next timer whenever the runtime waits, so the time limit is a thread's sleep...
     tokio::time::pause();
     proxy.drop_connections(true);
@@ -570,7 +562,6 @@ async fn commands_and_scripts_without_methods_run_on_a_connection() {
         .unwrap();
     assert_eq!(encoding, "int");
 
-    // The server forgets cached scripts, so the first call sends the whole script...
     let () = connection.command("SCRIPT").arg("FLUSH").await.unwrap();
     let script = "return {redis.call('INCRBY', KEYS[1], ARGV[1]) + redis.call('GET', KEYS[2]), #KEYS, #ARGV}";
     for expected in [12, 22] {

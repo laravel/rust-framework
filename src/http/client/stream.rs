@@ -44,10 +44,8 @@ pub struct StreamedResponse {
     body: Body,
 }
 
-/// A response's body: already read, or still arriving.
 pub(super) enum Body {
     Read(Bytes),
-    /// The network response, and how long to wait for each chunk, where zero waits forever.
     Network(reqwest::Response, Duration),
 }
 
@@ -207,7 +205,6 @@ impl fmt::Debug for StreamedResponse {
     }
 }
 
-/// A body's remaining chunks.
 enum Chunks {
     Read(VecDeque<Bytes>),
     Network(reqwest::Response, Duration),
@@ -222,7 +219,6 @@ impl Chunks {
     }
 }
 
-/// Wait for a network operation for up to `limit`, where zero waits forever.
 pub(super) async fn within<T>(
     limit: Duration,
     url: &Url,
@@ -239,7 +235,6 @@ pub(super) async fn within<T>(
     outcome.map_err(|error| Error::Connection(ConnectionError::new(url, error)))
 }
 
-/// A body's lines, each with its line ending, as a faked stream's chunks.
 fn lines(body: &Bytes) -> VecDeque<Bytes> {
     let mut lines = VecDeque::new();
     let mut start = 0;
@@ -290,11 +285,9 @@ impl ServerSentEvent {
     }
 }
 
-/// Turns chunks of an event stream into events, whatever lines the chunks split.
 #[derive(Default)]
 struct EventParser {
     line: Vec<u8>,
-    /// Whether the last byte ended a line with `\r`, so a following `\n` belongs to it.
     after_carriage_return: bool,
     name: Option<String>,
     data: String,
@@ -322,7 +315,6 @@ impl EventParser {
         events
     }
 
-    /// Apply one line: a field, a comment, or the blank line that ends an event.
     fn process(&mut self, line: &[u8]) -> Option<ServerSentEvent> {
         if line.is_empty() {
             return self.dispatch();

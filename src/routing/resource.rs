@@ -1,6 +1,3 @@
-//! Resource routes: the conventional routes for creating, reading, updating and deleting a
-//! resource, registered from a module of handlers.
-
 use std::collections::HashMap;
 use std::fmt;
 
@@ -50,7 +47,6 @@ impl Action {
         }
     }
 
-    /// Whether the action is about one existing resource, so its URI names it.
     const fn is_member(self) -> bool {
         matches!(self, Self::Show | Self::Edit | Self::Update | Self::Destroy)
     }
@@ -363,7 +359,6 @@ impl<'a> ResourceRoutes<'a> {
             .collect()
     }
 
-    /// Recompute every route's URI after a change to how they're built.
     fn rebuild(&mut self) {
         for (action, index) in self.routes.clone() {
             let uri = join(&self.prefix, &self.uri(action));
@@ -371,7 +366,6 @@ impl<'a> ResourceRoutes<'a> {
         }
     }
 
-    /// Record definitions that can't work, for the application to report when it starts.
     fn check(&mut self) {
         let invalid_name = self.name.is_empty()
             || self
@@ -398,7 +392,6 @@ impl<'a> ResourceRoutes<'a> {
         }
     }
 
-    /// The action's URI, before the group's prefix.
     fn uri(&self, action: Action) -> String {
         let segments: Vec<&str> = self.name.split('.').collect();
         let Some((last, parents)) = segments.split_last() else {
@@ -426,8 +419,6 @@ impl<'a> ResourceRoutes<'a> {
         uri.concat()
     }
 
-    /// The parameter naming one of a segment's resources: one given with `parameters`, or the
-    /// segment's singular, with dashes as underscores.
     fn parameter(&self, segment: &str) -> String {
         self.parameters
             .get(segment)

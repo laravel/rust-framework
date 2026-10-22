@@ -1,14 +1,7 @@
-//! The server's shutdown, as seen by responses that never finish on their
-//! own.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::{Notify, watch};
 
-/// How far the server is in stopping. Responses that never finish on their
-/// own, such as event streams, end when shutdown begins, rather than holding up
-/// a deploy for the whole grace period. Requests still running when the grace
-/// period is over are cut off.
 #[derive(Debug)]
 pub struct Shutdown {
     stage: watch::Sender<Stage>,
@@ -21,7 +14,6 @@ struct BackgroundWork {
     finished: Notify,
 }
 
-/// Counts one admitted background task, so graceful shutdown waits until it's dropped.
 pub struct Background(Arc<BackgroundWork>);
 
 impl Drop for Background {
@@ -59,7 +51,6 @@ impl Shutdown {
         }
     }
 
-    /// Wait for admitted background work, including tasks dropped before polling.
     pub(crate) async fn background_finished(&self) {
         loop {
             let notified = self.background.finished.notified();
@@ -72,7 +63,6 @@ impl Shutdown {
         }
     }
 
-    /// Begin to stop.
     pub(crate) fn begin(&self) {
         self.stage.send_if_modified(|stage| advance(stage, Stage::Stopping));
     }
@@ -81,12 +71,10 @@ impl Shutdown {
         *self.stage.borrow() >= Stage::Stopping
     }
 
-    /// Cut off the requests still running.
     pub(crate) fn cut_off(&self) {
         self.stage.send_if_modified(|stage| advance(stage, Stage::CutOff));
     }
 
-    /// Resolves once the server begins to stop, or the application is gone.
     pub(crate) fn begun(&self) -> impl Future<Output = ()> + Send + 'static {
         let mut stage = self.stage.subscribe();
         async move {

@@ -91,7 +91,6 @@ impl Redis {
     }
 }
 
-/// Whether a URL names its database, in the path such as `redis://host/2`, or in `?db=2` for a Unix socket.
 fn selects_database(url: &str) -> bool {
     let Ok(url) = url::Url::parse(url) else {
         return false;

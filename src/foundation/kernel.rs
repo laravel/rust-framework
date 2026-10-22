@@ -1,5 +1,3 @@
-//! The HTTP kernel: what wraps every request.
-
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
@@ -18,18 +16,12 @@ use crate::http::request::root;
 use crate::http::request_id;
 use crate::session::Flash;
 
-/// What the kernel gives every request.
 pub(super) struct Kernel {
     pub(super) app: Arc<Shared>,
     pub(super) proxies: TrustProxies,
-    /// The path health checks are answered at, if any.
     pub(super) health: Option<String>,
 }
 
-/// Wrap the router in the kernel, from the inside out. Requests get the
-/// application's services, panics become errors, and errors are rendered.
-/// Before that, the kernel checks every request's proxies, then gives the
-/// request the application's context and a log line.
 pub(super) fn wrap(router: axum::Router, kernel: Kernel, boundary: ResponseBoundary) -> axum::Router {
     let kernel = Arc::new(kernel);
     let app = Arc::clone(&kernel.app);
@@ -46,7 +38,6 @@ pub(super) fn wrap(router: axum::Router, kernel: Kernel, boundary: ResponseBound
         ))
 }
 
-/// Give the request the application's services, booting it first if needed.
 async fn with_services(mut request: axum::extract::Request, next: Next, app: Arc<Shared>) -> Response {
     match app.boot.run().await {
         Ok(()) => {
@@ -164,8 +155,6 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
     response.map(|body| InContext::wrap(body, context, span.clone()))
 }
 
-/// Marks a test request, so the kernel records its scheme and host, as the application
-/// sees them behind trusted proxies, for the test client's redirect assertions.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct RecordRoot(pub(crate) Arc<OnceLock<String>>);
 
@@ -205,7 +194,6 @@ async fn trim_trailing_slashes(request: &mut axum::extract::Request, config: &cr
     }
 }
 
-/// A health check's answer: up once the application has booted.
 async fn health(app: &Shared) -> Response {
     match app.boot.run().await {
         Ok(()) => Html(HEALTHY).into_response(),
@@ -216,11 +204,8 @@ async fn health(app: &Shared) -> Response {
     }
 }
 
-/// A blank page, fading from Tailwind's `emerald-300` to white. Its title
-/// says the application is up, for anyone who opens it in a browser.
 const HEALTHY: &str = r#"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Application up</title>
 <style>html{min-height:100%;background:linear-gradient(oklch(84.5% 0.143 164.978),#fff)}</style></head><body></body></html>"#;
 
-/// The same page, fading from Tailwind's `red-400`.
 const UNHEALTHY: &str = r#"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Application down</title>
 <style>html{min-height:100%;background:linear-gradient(oklch(70.4% 0.191 22.216),#fff)}</style></head><body></body></html>"#;

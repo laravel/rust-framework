@@ -1,5 +1,3 @@
-//! Select a host's path router before Axum matches the request path.
-
 use std::convert::Infallible;
 use std::sync::Arc;
 
@@ -100,8 +98,6 @@ async fn dispatch(mut request: Request, routes: Arc<Vec<HostRoutes>>) -> Result<
     selected.router.clone().oneshot(request).await
 }
 
-/// A `405` with an `Allow` header listing the methods the path accepts, or a
-/// `200` with that header for an `OPTIONS` request.
 fn method_not_allowed(method: &Method, mut allowed: Vec<Method>) -> Response {
     allowed.sort_by(|left, right| left.as_str().cmp(right.as_str()));
     allowed.dedup();

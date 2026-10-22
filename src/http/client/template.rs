@@ -1,10 +1,7 @@
 use percent_encoding::{AsciiSet, CONTROLS, NON_ALPHANUMERIC, utf8_percent_encode};
 
-/// Everything but unreserved characters, so a value stays within one path segment.
 const SEGMENT: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
 
-/// Only what a URL can't contain, so a `{+name}` value keeps its slashes, query and existing
-/// percent-encoding.
 const RESERVED: &AsciiSet = &CONTROLS
     .add(b' ')
     .add(b'"')
@@ -17,7 +14,6 @@ const RESERVED: &AsciiSet = &CONTROLS
     .add(b'|')
     .add(b'}');
 
-/// Fill a URL's `{name}` and `{+name}` placeholders from its parameters, where later values win.
 pub(super) fn expand(url: &str, parameters: &[(String, String)]) -> Result<String, String> {
     if parameters.is_empty() {
         return Ok(url.to_owned());

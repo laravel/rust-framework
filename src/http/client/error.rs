@@ -7,7 +7,6 @@ use url::Url;
 
 use super::Response;
 
-/// How much of a body error messages show, in characters.
 const SUMMARY_LENGTH: usize = 120;
 
 /// Why an outgoing request failed.
@@ -197,7 +196,6 @@ pub(super) fn redact(url: &Url) -> String {
     url.into()
 }
 
-/// The start of a body, for messages: `None` when it's empty.
 pub(super) fn summarize(body: &[u8]) -> Option<String> {
     let text = String::from_utf8_lossy(body);
     let text = text.trim();

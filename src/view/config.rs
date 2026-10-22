@@ -1,5 +1,3 @@
-//! Configuring views: engines, namespaces, and data shared with every view.
-
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
@@ -145,7 +143,6 @@ impl ViewConfig {
         self.engines.iter().map(|(extension, _)| extension.as_str())
     }
 
-    /// Freeze the configuration, for the application.
     pub(crate) fn build(self, config: &Config) -> Views {
         let extensions = self.engines.iter().map(|(extension, _)| extension.clone()).collect();
         let finder = ViewFinder::new(

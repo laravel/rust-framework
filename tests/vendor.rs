@@ -1,6 +1,3 @@
-//! Packages' files, embedded in the binary: views by namespace, and assets
-//! served at `/vendor/<namespace>`.
-
 use std::path::Path;
 
 use laravel::Application;
@@ -14,7 +11,6 @@ use crate::support;
 
 use support::TempDir;
 
-/// A package with views and assets, embedded from `tests/fixtures/package`.
 struct PackageProvider;
 
 impl ServiceProvider for PackageProvider {
@@ -32,7 +28,6 @@ impl ServiceProvider for PackageProvider {
     }
 }
 
-/// An application root, with the given files in it.
 fn root(name: &str, files: &[(&str, &str)]) -> TempDir {
     TempDir::with_files(&format!("vendor-{name}"), files)
 }

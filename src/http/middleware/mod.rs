@@ -119,12 +119,8 @@ impl fmt::Debug for Next {
 type ApplyToRoute = dyn Fn(MethodRouter) -> MethodRouter + Send + Sync;
 type ApplyToRouter = dyn Fn(axum::Router) -> axum::Router + Send + Sync;
 
-/// A middleware, erased so different types can be stored together.
 #[derive(Clone)]
 struct Entry {
-    /// The middleware's type. A wrapped middleware, such as a tower layer,
-    /// is known both by its own type, `L`, and by its wrapper's, `Layer<L>`,
-    /// so either one finds it.
     ids: [TypeId; 2],
     name: &'static str,
     /// The limits, when the middleware is a [`LimitBody`] or a
@@ -191,7 +187,6 @@ impl MiddlewareGroup {
         self
     }
 
-    /// The group without middleware of the given types.
     pub(crate) fn without(&self, excluded: &[TypeId]) -> Self {
         let mut group = self.clone();
         group
@@ -231,7 +226,6 @@ impl MiddlewareGroup {
         self.entries.is_empty()
     }
 
-    /// The body limits closest to the route, of those the group sets.
     pub(crate) fn limits(&self) -> Limits {
         self.entries
             .iter()
@@ -239,7 +233,6 @@ impl MiddlewareGroup {
             .fold(Limits::default(), |closest, entry| closest.or(entry.limits))
     }
 
-    /// Wrap a route in the group's middleware.
     pub(crate) fn apply_to_route(&self, mut route: MethodRouter) -> MethodRouter {
         // Layers wrap what came before, so the first middleware goes on last...
         for entry in self.entries.iter().rev() {
@@ -301,8 +294,6 @@ impl<M: Middleware> IntoMiddleware for M {
 }
 
 impl MiddlewareGroup {
-    /// A group of one middleware, known by the given types and listed by
-    /// the given name. Wrappers pass the type they wrap, too.
     pub(crate) fn of<M: Middleware>(middleware: M, ids: [TypeId; 2], name: &'static str) -> Self {
         let limits = Limits::of(&middleware);
         let middleware = Arc::new(middleware);

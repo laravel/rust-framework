@@ -295,8 +295,6 @@ async fn charge() -> laravel::Result<&'static str> {
     })?
 }
 
-/// Renders a declined card as JSON where it's expected, and as an Inertia
-/// page otherwise.
 fn billing_app() -> Application {
     app_with(|routing| {
         routing.web(|route: &mut Router| {
@@ -419,7 +417,6 @@ async fn inertia_pages_keep_response_cookies_when_the_placeholder_is_finished() 
     }));
 }
 
-/// Shares asynchronously, fails on some paths, and shares a session value both eagerly and lazily.
 struct FallibleSharing;
 
 impl inertia::Middleware for FallibleSharing {

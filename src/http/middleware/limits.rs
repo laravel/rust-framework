@@ -40,7 +40,6 @@ use crate::http::{Request, Response};
 pub struct LimitBody(Option<usize>);
 
 impl LimitBody {
-    /// The limit when nothing sets one.
     pub(crate) const DEFAULT: Self = Self::megabytes(2);
 
     /// Bodies up to this many bytes.
@@ -92,7 +91,6 @@ impl Middleware for LimitBody {
 pub struct LimitUploads(Option<usize>);
 
 impl LimitUploads {
-    /// The limit when nothing sets one.
     pub(crate) const DEFAULT: Self = Self::megabytes(16);
 
     /// Forms up to this many bytes.
@@ -135,7 +133,6 @@ pub struct Limits {
 }
 
 impl Limits {
-    /// The limits a middleware sets, if it's one of them.
     pub(crate) fn of(middleware: &dyn std::any::Any) -> Self {
         Self {
             body: middleware.downcast_ref().copied(),
@@ -143,7 +140,6 @@ impl Limits {
         }
     }
 
-    /// These limits, with an outer group's limit wherever these don't set one.
     pub(crate) fn or(self, outer: Self) -> Self {
         Self {
             body: self.body.or(outer.body),
@@ -151,12 +147,10 @@ impl Limits {
         }
     }
 
-    /// Whether neither limit is set.
     pub(crate) const fn is_empty(&self) -> bool {
         self.body.is_none() && self.upload.is_none()
     }
 
-    /// Record the limits on a request, as their middleware would.
     pub(crate) fn publish(self, extensions: &mut http::Extensions) {
         if let Some(body) = self.body {
             extensions.insert(body);
@@ -199,7 +193,6 @@ pub(crate) fn max_in_memory(extensions: &http::Extensions) -> Option<usize> {
         .max()
 }
 
-/// Whether a request's body is a multipart form.
 fn is_multipart(headers: &HeaderMap) -> bool {
     headers
         .get(header::CONTENT_TYPE)
@@ -236,7 +229,6 @@ pub struct RouteLimits(pub(crate) Limits);
 pub struct Timeout(Option<Duration>);
 
 impl Timeout {
-    /// The timeout when nothing sets one.
     pub(crate) const DEFAULT: Self = Self::after(Duration::from_secs(30));
 
     /// Time out after the given duration.

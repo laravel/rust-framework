@@ -3,7 +3,6 @@ use quote::quote;
 use syn::ItemFn;
 use syn::parse::{Parse, ParseStream};
 
-/// The listener's options: empty, or `after_commit`.
 #[derive(Default)]
 pub(crate) struct Args {
     after_commit: bool,

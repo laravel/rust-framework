@@ -1,13 +1,5 @@
-//! Redirect routes' destinations, whose `{name}` placeholders are filled in
-//! from the parameters of the route that matched.
-
 use super::url::encode_segment;
 
-/// Fill a redirect destination's placeholders from the route's parameters.
-/// A route at `/old/{id}` can redirect to `/new/{id}`, `/posts/{id}.html`,
-/// `https://example.com/new/{id}`, or `/search?tag={tag}`.
-///
-/// Returns a destination that [`check`] rejected unchanged.
 pub(super) fn destination(destination: &str, params: &[(String, String)]) -> String {
     if !destination.contains(['{', '}']) {
         return destination.to_owned();
@@ -19,14 +11,6 @@ pub(super) fn destination(destination: &str, params: &[(String, String)]) -> Str
         .unwrap_or_else(|| destination.to_owned())
 }
 
-/// Check a redirect destination against the parameters of its route, in
-/// order, each with whether it's optional, so that every request the route
-/// matches has a destination.
-///
-/// # Errors
-///
-/// Fails with an explanation when a placeholder is malformed, or when the
-/// route can't fill it.
 pub(super) fn check(destination: &str, parameters: &[(&str, bool)]) -> Result<(), String> {
     let template = Template::parse(destination)?;
     let parameter_index = |placeholder: &Placeholder| {
@@ -75,21 +59,17 @@ pub(super) fn check(destination: &str, parameters: &[(&str, bool)]) -> Result<()
     Ok(())
 }
 
-/// A destination, split into its scheme and host, its path's segments, and
-/// its query string and fragment.
 struct Template<'a> {
     origin: &'a str,
     segments: Vec<Vec<Part<'a>>>,
     suffix: Vec<Part<'a>>,
 }
 
-/// Literal text, with escaped braces unescaped, or a placeholder.
 enum Part<'a> {
     Text(String),
     Placeholder(Placeholder<'a>),
 }
 
-/// A placeholder: `{name}`, the wildcard `{*name}`, or the optional `{name?}`.
 struct Placeholder<'a> {
     name: &'a str,
     wildcard: bool,
@@ -149,8 +129,6 @@ impl<'a> Template<'a> {
         Ok(template)
     }
 
-    /// The destination, or `None` when a placeholder has no value, or when an
-    /// omitted segment would be skipped. For example, `/a/{b?}/{c?}` can't fill `c` alone.
     fn fill(&self, params: &[(String, String)]) -> Option<String> {
         // An empty value would drop the segment and link elsewhere, so it counts as missing...
         let value = |name: &str| {
@@ -242,8 +220,6 @@ fn placeholders<'p, 'a>(parts: &'p [Part<'a>]) -> impl Iterator<Item = &'p Place
     })
 }
 
-/// Where an absolute destination's path starts, after its scheme and host,
-/// or `0` for a relative one.
 fn path_start(destination: &str) -> usize {
     let Some(scheme) = destination
         .find("://")

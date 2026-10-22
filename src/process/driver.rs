@@ -1,6 +1,3 @@
-//! Drive a running process: write its input, read its output, enforce its
-//! timeouts and deliver its signals, until it exits.
-
 use std::future::pending;
 use std::time::Duration;
 
@@ -19,19 +16,14 @@ pub(super) use crate::console::Signal;
 #[cfg(not(unix))]
 pub(super) type Signal = std::convert::Infallible;
 
-/// What a [`RunningProcess`](super::RunningProcess) asks of its driver.
 pub(super) enum Control {
-    /// Send the process a signal.
     #[cfg_attr(not(unix), allow(dead_code, reason = "signals are Unix-only"))]
     Signal(Signal),
-    /// Kill the process, and finish reading what it wrote.
     Kill,
 }
 
-/// How long to keep reading after a process exits, for output still in its pipes.
 const DRAIN: Duration = Duration::from_millis(100);
 
-/// Run the process until it exits, or until it times out.
 pub(super) async fn drive(
     child: Child,
     invocation: Invocation,
@@ -100,11 +92,9 @@ pub(super) async fn drive(
         }
     }
 
-    // Read what's left in the pipes, without waiting for background programs that may hold them open...
     let drained = Instant::now() + DRAIN;
     while (stdout.is_some() || stderr.is_some()) && Instant::now() < drained {
         tokio::select! {
-            // Read first, so the loop reads output already waiting before the drain deadline...
             biased;
             read = read(&mut stdout, &mut stdout_buffer), if stdout.is_some() => {
                 let read = read.with_context(|| format!("Failed to read the output of `{command}`"))?;
@@ -128,7 +118,6 @@ pub(super) async fn drive(
     Ok(sink.into_result(command, exit_code))
 }
 
-/// Pass on what a read returned, closing the pipe at its end. Returns whether there was output.
 fn received<T>(sink: &mut Sink, kind: OutputKind, pipe: &mut Option<T>, bytes: &[u8]) -> bool {
     if bytes.is_empty() {
         *pipe = None;
@@ -140,7 +129,6 @@ fn received<T>(sink: &mut Sink, kind: OutputKind, pipe: &mut Option<T>, bytes: &
     true
 }
 
-/// Kill a process that ran too long, keeping what it wrote.
 async fn kill(
     mut child: ProcessGroup,
     mut sink: Sink,
@@ -181,7 +169,6 @@ async fn receive(controls: &mut Option<mpsc::UnboundedReceiver<Control>>) -> Opt
 struct ProcessGroup(Child);
 
 impl ProcessGroup {
-    /// Kill the process and everything else in its group.
     fn kill(&mut self) {
         #[cfg(unix)]
         self.signal(libc::SIGKILL);
@@ -218,14 +205,12 @@ fn send(_: &ProcessGroup, signal: Signal) {
     match signal {}
 }
 
-/// Where a process's output goes: its result, a callback and a stream of chunks.
 pub(super) struct Sink {
     quietly: bool,
     on_output: Option<OnOutput>,
     chunks: Option<mpsc::UnboundedSender<Output>>,
     output: Vec<u8>,
     error_output: Vec<u8>,
-    /// The start of a UTF-8 character that a read split, for each stream.
     pending: [Vec<u8>; 2],
 }
 
@@ -245,7 +230,6 @@ impl Sink {
         }
     }
 
-    /// Keep bytes the process wrote, and pass them on as a chunk.
     fn push(&mut self, kind: OutputKind, bytes: &[u8]) {
         if !self.quietly {
             match kind {
@@ -266,7 +250,6 @@ impl Sink {
         }
     }
 
-    /// Pass on what's left of a stream that has ended.
     fn finish(&mut self, kind: OutputKind) {
         let rest = std::mem::take(&mut self.pending[kind as usize]);
         if !rest.is_empty() {
@@ -285,7 +268,6 @@ impl Sink {
         }
     }
 
-    /// The result of a faked process, with its output passed on as one line per chunk.
     pub(super) fn replay(mut self, process: &Invocation, faked: &FakeResult) -> Result<ProcessResult> {
         for (kind, output) in [
             (OutputKind::Stdout, &faked.output),
@@ -320,7 +302,6 @@ impl Sink {
     }
 }
 
-/// How many bytes at the end start a UTF-8 character that the next read completes.
 fn incomplete_character(bytes: &[u8]) -> usize {
     for back in 1..=bytes.len().min(3) {
         let byte = bytes[bytes.len() - back];

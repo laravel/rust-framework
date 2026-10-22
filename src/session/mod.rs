@@ -44,27 +44,18 @@ use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::str::try_random;
 
-/// Data that a response asks to flash to the session, such as with
-/// [`Redirect::with`](crate::http::Redirect::with). `StartSession` flashes it as
-/// the response leaves.
 #[derive(Debug, Clone)]
 pub(crate) struct Flash(pub(crate) Vec<(String, Value)>);
 
-/// Values that a test request starts its session with, from the test
-/// client's `with_session`.
 #[derive(Debug, Clone)]
 pub(crate) struct SessionSeed(pub(crate) Map<String, Value>);
 
-/// Marks a test request, so that `StartSession` keeps the saved session on
-/// the response for the test client's session assertions.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RecordSession;
 
-/// The session as a test request saved it.
 #[derive(Debug, Clone)]
 pub(crate) struct SavedSession(pub(crate) Map<String, Value>);
 
-/// The length of session IDs and CSRF tokens.
 const ID_LENGTH: usize = 40;
 
 /// The current request's session. Clones share it.
@@ -88,7 +79,6 @@ impl<S: Send + Sync> FromRequestParts<S> for Session {
     }
 }
 
-/// The error for a request without a session.
 pub(crate) fn missing() -> Error {
     crate::abort_with(
         http::StatusCode::INTERNAL_SERVER_ERROR,
@@ -108,12 +98,6 @@ struct Store {
 }
 
 impl Session {
-    /// Start a session with stored attributes, making sure it has a CSRF token.
-    ///
-    /// # Errors
-    ///
-    /// Fails when a CSRF token is needed and the operating system can't
-    /// provide random bytes.
     pub(crate) fn start(id: String, attributes: Map<String, Value>) -> Result<Self> {
         let mut store = Store {
             started_as: id.clone(),
@@ -308,7 +292,6 @@ impl Session {
         self.store().put("_previous.url", Value::String(url.to_owned()));
     }
 
-    /// Age the flash data, and take what to store.
     pub(crate) fn save(&self) -> Saved {
         let mut store = self.store();
 
@@ -327,11 +310,9 @@ impl Session {
     }
 }
 
-/// A session as a request leaves it, to be stored.
 pub(crate) struct Saved {
     pub(crate) id: String,
     pub(crate) attributes: Map<String, Value>,
-    /// The ID whose stored data to destroy, when the session was regenerated or invalidated.
     pub(crate) destroy: Option<String>,
 }
 
@@ -340,8 +321,6 @@ impl Store {
         lookup(&self.attributes, key)
     }
 
-    /// Move the session to a new ID and CSRF token, leaving the old ID's
-    /// stored data to be destroyed.
     fn migrate(&mut self, id: String, token: String) {
         self.id = id;
         self.migrated = true;
@@ -369,7 +348,6 @@ impl Store {
     }
 }
 
-/// A value as JSON, or `None` after logging an error when it can't be serialized.
 fn to_json(key: &str, value: impl Serialize) -> Option<Value> {
     serde_json::to_value(value)
         .inspect_err(
@@ -385,7 +363,6 @@ impl fmt::Debug for Session {
     }
 }
 
-/// A cookie with the session's attributes: path, `HttpOnly`, `Secure`, `SameSite`, lifetime, and domain.
 pub(crate) fn session_cookie(app: &Config, name: &str, value: String) -> CookieBuilder<'static> {
     let config = &app.session;
     let mut cookie = Cookie::build((name.to_owned(), value))
@@ -505,7 +482,6 @@ mod tests {
         Session::start("a".repeat(ID_LENGTH), Map::new()).unwrap()
     }
 
-    /// The session of the next request, after this one is saved.
     fn next_request(session: &Session) -> Session {
         let saved = session.save();
         Session::start(saved.id, saved.attributes).unwrap()
@@ -722,7 +698,6 @@ mod tests {
             static SESSION: std::cell::RefCell<Option<Session>> = const { std::cell::RefCell::new(None) };
         }
 
-        /// Reads the CSRF token as it's deserialized.
         struct WithToken(String);
 
         impl<'de> Deserialize<'de> for WithToken {
@@ -750,7 +725,6 @@ mod tests {
             static SESSION: std::cell::RefCell<Option<Session>> = const { std::cell::RefCell::new(None) };
         }
 
-        /// Reads the CSRF token as it's serialized.
         struct WithToken;
 
         impl Serialize for WithToken {

@@ -65,10 +65,7 @@ impl From<Msg> for Message {
     }
 }
 
-/// The body to publish: strings, numbers, booleans and fieldless enum variants as they are, and anything else
-/// as JSON.
 pub(super) fn body(value: impl Serialize) -> serde_json::Result<String> {
-    // Numbers and booleans read the same as JSON, so only strings need unquoting...
     Ok(match serde_json::to_value(value)? {
         serde_json::Value::String(text) => text,
         other => other.to_string(),

@@ -3,7 +3,6 @@ use std::error::Error as StdError;
 use std::fmt;
 use std::time::Duration;
 
-/// How much of each output a failure's message shows, from the end.
 const MESSAGE_OUTPUT_LIMIT: usize = 2_000;
 
 /// What a finished process wrote, and how it exited.
@@ -198,7 +197,6 @@ impl fmt::Debug for ProcessTimedOut {
 
 impl StdError for ProcessTimedOut {}
 
-/// The end of each output, for a failure's message.
 fn write_output(f: &mut fmt::Formatter<'_>, result: &ProcessResult) -> fmt::Result {
     for (title, output) in [("Output", result.output()), ("Error output", result.error_output())] {
         let output = output.trim_end();
@@ -210,7 +208,6 @@ fn write_output(f: &mut fmt::Formatter<'_>, result: &ProcessResult) -> fmt::Resu
     Ok(())
 }
 
-/// The last characters of the text, marked when some were cut.
 fn tail(text: &str) -> Cow<'_, str> {
     if text.len() <= MESSAGE_OUTPUT_LIMIT {
         return Cow::Borrowed(text);

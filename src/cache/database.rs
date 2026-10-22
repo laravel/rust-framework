@@ -1,5 +1,3 @@
-//! The `database` driver: values in a table, through the application's database connections.
-
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Weak};
@@ -10,15 +8,6 @@ use crate::config::cache::DatabaseStore as DatabaseStoreConfig;
 use crate::db::{AnyConnection, AnyQuery, DatabaseManager, Driver};
 use crate::error::{Error, Result};
 
-/// Keeps values in a table with `key`, `value` and `expiration` columns, and locks
-/// in a table with `key`, `owner` and `expiration` columns.
-///
-/// The store looks up its connections for each operation, so scoped default connections and
-/// replaced definitions apply. Expirations are Unix timestamps in seconds.
-///
-/// The store prunes expired rows in the background after a write. It prunes at most once per
-/// `prune_every` in each process, and at most once per interval across every process sharing the
-/// tables.
 pub(super) struct DatabaseStore {
     database: Arc<DatabaseManager>,
     connection: Option<String>,
@@ -32,10 +21,8 @@ pub(super) struct DatabaseStore {
     this: Weak<Self>,
 }
 
-/// How many expired rows one prune statement deletes, keeping each statement short.
 const PRUNE_BATCH: u64 = 1000;
 
-/// How many batches a background prune deletes from each table, so a backlog is cleared over several intervals.
 const PRUNE_BATCHES: usize = 10;
 
 impl DatabaseStore {
@@ -78,8 +65,6 @@ impl DatabaseStore {
             .map_or_else(|| self.connection(), |name| self.database.connection(name))
     }
 
-    /// Prepare SQL written with `{table}` and `{locks}` tables, `{key}`, `{value}`, `{owner}` and
-    /// `{expiration}` columns, and `?` placeholders.
     fn query(&self, connection: &AnyConnection, template: &str) -> AnyQuery<'static> {
         crate::db::template::prepare(
             connection,
@@ -95,7 +80,6 @@ impl DatabaseStore {
         )
     }
 
-    /// Start a background prune when this process's interval has passed. Each write calls it.
     fn prune_when_due(&self) {
         let Some(interval) = self.prune_every else {
             return;
@@ -126,9 +110,6 @@ impl DatabaseStore {
         });
     }
 
-    /// Prune unless another process has pruned within the interval. The pruning process holds the
-    /// prune lock for the whole interval and never releases it, so the processes sharing these
-    /// tables prune once per interval.
     async fn prune_once_per_interval(&self, interval: Duration) -> Result<()> {
         let name = format!("laravel:cache:prune:{}", self.table);
         if !Store::acquire_lock(self, &name, &super::lock::owner_token(), interval).await? {
@@ -138,7 +119,6 @@ impl DatabaseStore {
         self.prune_expired(Some(PRUNE_BATCHES)).await
     }
 
-    /// Delete expired values and locks in batches, up to `batches` per table, or until none are left.
     async fn prune_expired(&self, batches: Option<usize>) -> Result<()> {
         let values = self.connection()?;
         let locks = self.lock_connection()?;
@@ -462,7 +442,6 @@ impl Store for DatabaseStore {
     }
 }
 
-/// The application's time, in whole seconds since the Unix epoch.
 fn now() -> i64 {
     let elapsed = crate::clock::system_now()
         .duration_since(UNIX_EPOCH)
@@ -471,7 +450,6 @@ fn now() -> i64 {
     i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
 }
 
-/// When a value stored now with `ttl` expires, rounding partial seconds up so it's never already expired.
 fn expiration(ttl: Duration) -> i64 {
     let seconds = ttl.as_secs().saturating_add(u64::from(ttl.subsec_nanos() > 0));
 

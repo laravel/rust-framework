@@ -1,6 +1,3 @@
-//! The view layer, whatever the engine: engines, namespaces, shared data
-//! and the CSRF helpers.
-
 use std::path::{Path, PathBuf};
 
 use laravel::Application;
@@ -18,8 +15,6 @@ use crate::support;
 
 use support::TempDir;
 
-/// Fills `{name}` placeholders with the view's data, and `{session.name}`
-/// placeholders with the session's, as text.
 struct Placeholders;
 
 impl Engine for Placeholders {
@@ -44,8 +39,6 @@ impl Engine for Placeholders {
     }
 }
 
-/// Fails every view at its second line, at a path that isn't on disk, as an
-/// engine whose views are embedded would, with the view's source.
 struct Broken;
 
 impl Engine for Broken {
@@ -58,7 +51,6 @@ impl Engine for Broken {
     }
 }
 
-/// A package with views of its own.
 struct BillingServiceProvider {
     views: PathBuf,
 }
@@ -69,7 +61,6 @@ impl ServiceProvider for BillingServiceProvider {
     }
 }
 
-/// Shares the signed-in user with the views of the request.
 struct ShareUser;
 
 impl Middleware for ShareUser {
@@ -79,7 +70,6 @@ impl Middleware for ShareUser {
     }
 }
 
-/// A temporary application root holding the given files.
 fn root(name: &str, files: &[(&str, &str)]) -> TempDir {
     TempDir::with_files(&format!("view-engines-{name}"), files)
 }
@@ -129,7 +119,6 @@ fn app(root: &Path) -> Application {
         .create()
 }
 
-/// Render a view inside the application.
 async fn render(root: &Path, view: laravel::view::View) -> laravel::Result<String> {
     app(root)
         .scope(async move { view.render().map(Html::into_string) })

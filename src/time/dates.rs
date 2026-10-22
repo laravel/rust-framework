@@ -359,7 +359,6 @@ impl Dates for Date {
             return "today".to_owned();
         }
 
-        // Compare both dates at midnight, so the difference is in days or longer units...
         let midnight = |date: Date| date.to_zoned(TimeZone::UTC).expect("a date has a midnight in UTC");
         relative(&midnight(*self), &midnight(today))
     }
@@ -370,8 +369,6 @@ impl Dates for Date {
     }
 }
 
-/// The largest whole unit between two times, in words: "3 minutes ago",
-/// "in 2 hours" or "just now".
 fn relative(then: &Zoned, now: &Zoned) -> String {
     let (earlier, later, future) = if then <= now {
         (then, now, false)
@@ -406,7 +403,6 @@ fn relative(then: &Zoned, now: &Zoned) -> String {
     }
 }
 
-/// Today's date in a zoned date's timezone.
 #[track_caller]
 fn local_today(zoned: &Zoned) -> Date {
     crate::now().with_time_zone(zoned.time_zone().clone()).date()
@@ -420,7 +416,6 @@ const fn is_weekend(weekday: Weekday) -> bool {
     matches!(weekday, Weekday::Saturday | Weekday::Sunday)
 }
 
-/// The span from one zoned date to another, after converting the second date to the first's timezone.
 fn between(from: &Zoned, to: &Zoned, largest: Unit) -> Span {
     from.until((largest, &to.with_time_zone(from.time_zone().clone())))
         .expect("the time between two dates fits in a span")

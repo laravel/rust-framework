@@ -1,5 +1,3 @@
-//! Finding a view's file from its name.
-
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
@@ -23,12 +21,7 @@ pub struct ViewFinder {
     directory: PathBuf,
     namespaces: BTreeMap<String, ViewSource>,
     extensions: Vec<String>,
-    /// In debug mode, the finder reads embedded views from the directory they
-    /// were embedded from while that directory exists, and caches nothing.
     debug: bool,
-    /// Found files by name, cached outside debug mode because production views
-    /// change only with a deploy. Names are canonical, so the cache holds at
-    /// most one entry per file.
     found: Option<RwLock<HashMap<String, Arc<ViewFile>>>>,
 }
 
@@ -75,7 +68,6 @@ pub struct ViewFile {
     pub path: PathBuf,
     /// Its extension, without the dot.
     pub extension: String,
-    /// Its contents, when it's embedded in the binary.
     embedded: Option<&'static [u8]>,
 }
 
@@ -114,7 +106,6 @@ impl fmt::Debug for ViewFile {
     }
 }
 
-/// A place where the finder looks for views, in search order.
 enum Location<'a> {
     Directory(Cow<'a, Path>),
     Embedded(&'a Embedded),
@@ -296,8 +287,6 @@ impl ViewFinder {
         })
     }
 
-    /// The places to look for a view, in order, with the view's name in each.
-    /// The places are the views directory, or a namespace's overrides and then its source.
     fn locations<'a>(&'a self, name: &'a str) -> Result<(Vec<Location<'a>>, &'a str), ViewError> {
         let Some((namespace, view)) = name.split_once("::") else {
             return Ok((vec![Location::Directory(Cow::Borrowed(&self.directory))], name));

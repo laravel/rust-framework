@@ -157,7 +157,6 @@ impl Application {
         self
     }
 
-    /// The application's time in UTC.
     fn now(&self) -> jiff::Zoned {
         let now = jiff::Timestamp::try_from(self.clock().now()).unwrap_or(jiff::Timestamp::UNIX_EPOCH);
         now.to_zoned(jiff::tz::TimeZone::UTC)

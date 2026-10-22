@@ -104,7 +104,6 @@ pub(super) fn formatted(format: &str, text: &str) -> Result<(), jiff::Error> {
         )));
     }
     let time = parsed.to_time()?;
-    // Rebuild from real components so redundant directives cannot disagree...
     let mut normalized = if has_date {
         BrokenDownTime::from(jiff::civil::DateTime::from_parts(parsed.to_date()?, time))
     } else {

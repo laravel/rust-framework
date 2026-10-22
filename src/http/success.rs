@@ -1,5 +1,3 @@
-//! Responses for common successes without a page: `201 Created` and `204 No Content`.
-
 use axum::response::{IntoResponse, Response};
 use http::StatusCode;
 use serde::Serialize;

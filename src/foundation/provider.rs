@@ -1,6 +1,3 @@
-//! Service providers: how packages, and the application itself, add
-//! services, config, routes and middleware.
-
 use std::any::type_name;
 use std::fmt;
 use std::future::Future;
@@ -112,7 +109,6 @@ pub trait ServiceProvider: Send + Sync + 'static {
     }
 }
 
-/// A provider, as the application keeps it.
 pub(crate) trait AnyProvider: Send + Sync + 'static {
     fn config(&self, config: &mut Config, env: &Env);
 
@@ -147,7 +143,6 @@ pub struct Provider {
 #[derive(Default, Clone)]
 pub struct Providers(Vec<Provider>);
 
-/// Framework providers run before package and application providers in every phase.
 pub(super) fn framework() -> Providers {
     let mut providers = Providers::default();
     providers.add(super::commands::ConsoleServiceProvider);

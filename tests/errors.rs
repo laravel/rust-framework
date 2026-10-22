@@ -1,6 +1,3 @@
-//! Errors: statuses by type, headers, invalid input, and what tests can
-//! see of them.
-
 use std::any::type_name;
 use std::sync::{Arc, Mutex};
 
@@ -56,7 +53,6 @@ async fn upload() -> laravel::Result<&'static str> {
     Err(std::io::Error::other("the disk is full")).context("The upload can't be saved")?
 }
 
-/// Code that returns anyhow's errors, such as a library's.
 fn queue() -> anyhow::Result<()> {
     anyhow::bail!("the queue is down")
 }
@@ -138,7 +134,6 @@ fn app(debug: bool, reported: &Arc<Mutex<Vec<String>>>) -> Application {
         .create()
 }
 
-/// Tags every response it sees with the content type it saw.
 struct TagResponses;
 
 impl laravel::http::Middleware for TagResponses {
@@ -154,11 +149,9 @@ impl laravel::http::Middleware for TagResponses {
     }
 }
 
-/// The tenant a request is for.
 #[derive(Clone)]
 struct Tenant(&'static str);
 
-/// Identifies the request's tenant, as route middleware.
 struct IdentifyTenant;
 
 impl laravel::http::Middleware for IdentifyTenant {
@@ -497,7 +490,6 @@ async fn debug_pages_highlight_the_callers_source_from_the_app_base_path() {
         .assert_see("Source unavailable.");
 }
 
-/// A report the handler below expects to find, and doesn't.
 fn find_report() -> Option<&'static str> {
     None
 }
@@ -641,7 +633,6 @@ async fn errors_on_api_routes_render_as_json_whatever_the_client_accepts() {
         .assert_header("content-type", "text/html; charset=utf-8");
 }
 
-/// A package that gives its error a status and a renderer.
 struct BillingProvider;
 
 impl ServiceProvider for BillingProvider {
@@ -653,7 +644,6 @@ impl ServiceProvider for BillingProvider {
 }
 
 fn billing_app(configure: impl FnOnce(&mut Exceptions, &Config) + 'static) -> Application {
-    // The application's exceptions are configured before the provider is added, and still run last...
     Application::configure()
         .replace_env(Env::default())
         .with_routing(checkout_routes)
@@ -906,7 +896,6 @@ async fn a_renderer_that_fails_is_rendered_and_reported_in_its_place() {
     );
 }
 
-/// A global middleware that panics, outside every route's error boundary.
 struct PanicsBeforeRouting;
 
 impl laravel::http::middleware::Middleware for PanicsBeforeRouting {

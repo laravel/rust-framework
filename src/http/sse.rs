@@ -164,7 +164,6 @@ impl Event {
         self
     }
 
-    /// The event for Axum, or `None` when it can't be sent, after reporting why.
     fn into_sse(self) -> Option<sse::Event> {
         match self.sse() {
             Ok(event) => Some(event),
@@ -234,8 +233,6 @@ enum Data {
     Text(String),
     Html(Html),
     View(Box<View>),
-    /// The JSON, or why the value couldn't be serialized, reported when
-    /// the event is sent.
     Json(Result<String, String>),
 }
 

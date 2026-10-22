@@ -1,5 +1,3 @@
-//! A cache store's typed API: values in, values out, with the application's prefix.
-
 use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
@@ -17,7 +15,6 @@ use crate::context::Context;
 use crate::error::Result;
 use crate::foundation::logging::duration_ms;
 
-/// The target of the cache's log lines.
 const TARGET: &str = crate::foundation::logging::CACHE_TARGET;
 
 /// One named cache store, with typed values. [`laravel::cache::store`](super::store) returns it.
@@ -47,7 +44,6 @@ pub struct Repository {
     name: Arc<str>,
     prefix: Arc<str>,
     store: Arc<dyn ErasedStore>,
-    /// Identifies the store for the memoized values of each context.
     id: u64,
     memoized: bool,
 }
@@ -560,8 +556,6 @@ impl Repository {
         format!("{}{key}", self.prefix)
     }
 
-    /// Read a key's value from the store and log the hit or miss, or return the value memoized in
-    /// this context.
     async fn read(&self, key: &str) -> Result<Option<String>> {
         let prefixed = self.key(key);
         let memos = self.memos(context());
@@ -585,8 +579,6 @@ impl Repository {
         Ok(value)
     }
 
-    /// Read several keys' values in one store operation, logging the hits and misses of the
-    /// keys `logged` accepts. Values memoized in this context aren't read again.
     async fn read_many(&self, keys: &[String], logged: impl Fn(&str) -> bool) -> Result<Vec<Option<String>>> {
         let prefixed: Vec<String> = keys.iter().map(|key| self.key(key)).collect();
         let memos = self.memos(context());
@@ -626,17 +618,14 @@ impl Repository {
         Ok(values.into_iter().map(Option::flatten).collect())
     }
 
-    /// The context, when this repository memoizes what it reads in it.
     fn memos(&self, context: Context) -> Option<Context> {
         self.memoized.then_some(context)
     }
 
-    /// Forget memoized values of keys that changed, whichever repository changed them.
     fn forget_memoized<'a>(&self, context: &Context, keys: impl IntoIterator<Item = &'a str>) {
         context.cache_memos().forget(self.id, keys);
     }
 
-    /// A store operation's `debug` span for tracing tools, named by the operation, such as `cache.get`.
     fn span(&self, operation: &'static str, key: Option<&str>) -> tracing::Span {
         tracing::debug_span!(
             target: TARGET,
@@ -668,7 +657,6 @@ impl Repository {
         );
     }
 
-    /// Store encoded values by their keys without the prefix, logging each.
     async fn put_encoded(&self, values: Vec<(String, String)>, ttl: Duration) -> Result<()> {
         let context = context();
         if ttl.is_zero() {
@@ -697,7 +685,6 @@ impl Repository {
         Ok(())
     }
 
-    /// Store a flexible value and when it was computed, logging only the value.
     async fn put_flexible(&self, key: &str, value: String, stale: Duration) -> Result<()> {
         let context = context();
         let created_key = self.key(&flexible_created_key(key));
@@ -725,7 +712,6 @@ impl Repository {
         Ok(())
     }
 
-    /// Recompute a stale flexible value in the background.
     fn refresh_flexible<T, F, Fut>(&self, key: &str, created: i64, stale: Duration, callback: F)
     where
         T: Serialize + DeserializeOwned + Send + 'static,
@@ -762,18 +748,15 @@ impl Repository {
     }
 }
 
-/// The context an operation runs in, checked before it touches the store.
 #[track_caller]
 pub(super) fn context() -> Context {
     Context::expect("laravel::cache")
 }
 
-/// The key holding when a flexible value was computed, in milliseconds since the Unix epoch.
 fn flexible_created_key(key: &str) -> String {
     format!("laravel:flexible:created:{key}")
 }
 
-/// The application's time, in milliseconds since the Unix epoch.
 fn milliseconds_now() -> i64 {
     let elapsed = crate::clock::system_now()
         .duration_since(UNIX_EPOCH)

@@ -29,7 +29,7 @@
 
 pub use crate::OrAbort;
 pub use crate::config::{Config, Env};
-// Export the section type alone, since deriving a section names `laravel::config::Section` where it's declared...
+
 pub use crate::config::section::Section;
 pub use crate::container::{Container, Inject, Registrar};
 pub use crate::foundation::{Application, LogLayers, Providers, Routing, ServiceProvider};

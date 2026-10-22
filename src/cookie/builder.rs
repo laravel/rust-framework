@@ -1,5 +1,3 @@
-//! Cookies to send with a response: [`Cookie`].
-
 use cookie::time::{Duration, OffsetDateTime};
 use jiff::{Timestamp, ZonedArithmetic};
 

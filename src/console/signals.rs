@@ -200,7 +200,6 @@ impl ScriptedSignals {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = signals.into_iter().map(Signal::canonical).collect();
     }
 
-    /// Describe scripted signals the command never trapped.
     pub(crate) fn unmet(&self) -> Option<String> {
         let remaining = self.0.lock().unwrap_or_else(PoisonError::into_inner).clone();
 
@@ -405,7 +404,6 @@ mod unix {
     }
 }
 
-/// Register a trap for the current command invocation. A panic names the caller as `helper`.
 #[track_caller]
 pub(crate) fn trap(
     helper: &str,

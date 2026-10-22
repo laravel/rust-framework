@@ -37,9 +37,7 @@ pub struct PendingRequest {
     pub(super) method: Method,
     pub(super) base_url: Option<String>,
     pub(super) url: Option<String>,
-    /// Encoded query strings, appended to the URL's own in order.
     pub(super) query: Vec<String>,
-    /// Values for the URL's `{name}` placeholders, where later values win.
     pub(super) url_parameters: Vec<(String, String)>,
     pub(super) headers: HeaderMap,
     pub(super) payload: Payload,
@@ -48,7 +46,6 @@ pub struct PendingRequest {
     pub(super) retry: Option<Retry>,
     pub(super) retry_when: Option<RetryWhen>,
     pub(super) ensure_successful: bool,
-    /// The first invalid option, returned when the request is sent.
     pub(super) invalid: Option<String>,
 }
 
@@ -570,13 +567,10 @@ impl PendingRequest {
     }
 }
 
-/// Encode pairs, a struct or a map as `application/x-www-form-urlencoded`.
 fn url_encode(value: impl Serialize) -> Result<String, String> {
     Ok(encode(&text_pairs(value)?))
 }
 
-/// Pairs, a struct or a map as text pairs, without `None` values. Values are converted
-/// through JSON, so numbers of every kind become text the same way.
 fn text_pairs(value: impl Serialize) -> Result<Vec<(String, String)>, String> {
     let pairs: Vec<(Value, Value)> = match serde_json::to_value(value).map_err(|error| error.to_string())? {
         Value::Object(fields) => fields
@@ -602,7 +596,6 @@ fn text_pairs(value: impl Serialize) -> Result<Vec<(String, String)>, String> {
     Ok(texts)
 }
 
-/// A two-item list, as a tuple serializes.
 fn pair(item: Value) -> Result<(Value, Value), String> {
     match item {
         Value::Array(pair) if pair.len() == 2 => {

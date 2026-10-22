@@ -1,5 +1,3 @@
-//! The database cache driver, on SQLite, and on PostgreSQL and MySQL when they're available.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -52,7 +50,6 @@ async fn recreate_tables(connection: &AnyConnection, tables: &[&str]) -> laravel
     Ok(())
 }
 
-/// An application whose `database` store and a `reports` store share one connection, in separate tables.
 async fn application(connection: ConnectionConfig) -> laravel::Result<Application> {
     let app = Application::configure()
         .replace_env(Env::from_iter([("CACHE_STORE", "database")]))
@@ -96,7 +93,6 @@ async fn store(app: &Application, name: &str) -> laravel::Result<Repository> {
     app.resolve::<CacheManager>().await.store(name)
 }
 
-/// The behavior every database the driver supports shares.
 async fn store_contract(app: &Application) -> laravel::Result<()> {
     app.freeze_time();
     let cache = store(app, "database").await?;
@@ -155,7 +151,6 @@ async fn store_contract(app: &Application) -> laravel::Result<()> {
     Ok(())
 }
 
-/// How many rows a table has.
 async fn count_rows(app: &Application, table: &str) -> laravel::Result<i64> {
     let connection = app.resolve::<DatabaseManager>().await.default_connection()?;
     let count = connection
@@ -166,7 +161,6 @@ async fn count_rows(app: &Application, table: &str) -> laravel::Result<i64> {
     Ok(count.unwrap_or_default())
 }
 
-/// How many rows a table has that expired on the application's clock.
 async fn count_expired(app: &Application, table: &str) -> laravel::Result<i64> {
     let now = app.scope(async { laravel::now().timestamp().as_second() }).await;
     let connection = app.resolve::<DatabaseManager>().await.default_connection()?;
@@ -514,7 +508,6 @@ async fn mysql_stores_values_in_their_tables() -> laravel::Result<()> {
     app.scope(concurrency_contract(&app)).await
 }
 
-/// An application sharing `directory`'s database, standing in for one of several servers.
 fn server(directory: &TempDir, store: DatabaseStore) -> Application {
     let connection = sqlite(directory);
 

@@ -1,5 +1,3 @@
-//! The `memory` driver: values in the application's memory.
-
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
@@ -25,7 +23,6 @@ struct Entries {
     writes_since_sweep: usize,
 }
 
-/// A value, or a lock whose value is its owner.
 #[derive(Debug)]
 struct Entry {
     value: String,
@@ -56,7 +53,6 @@ impl Entries {
     fn insert(&mut self, key: &str, value: String, ttl: Duration, now: SystemTime) {
         self.values.insert(key.to_owned(), Entry::new(value, ttl, now));
 
-        // Sweeping once per as many writes as there are entries keeps each write's share constant...
         self.writes_since_sweep += 1;
         if self.writes_since_sweep >= (self.values.len() + self.locks.len()).max(64) {
             self.values.retain(|_, entry| entry.is_live(now));

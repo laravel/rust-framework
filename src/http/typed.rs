@@ -1,19 +1,3 @@
-//! Reading input into types, for `Request::parse`, `json` and `get`.
-//!
-//! Forms and query strings send every value as text, so text is read as the
-//! number or boolean a type asks for: `age=42` is a `u32`, and a checkbox's
-//! `on` is `true`. Every field that doesn't fit is reported at once with
-//! validation messages, rather than only the first field serde stops at.
-//!
-//! serde stops at the first error a type's `Deserialize` returns, such as a
-//! missing field. So this deserializer notes a field it can't carry on from,
-//! and reads the input again with a placeholder in that field's place, until
-//! a reading completes. If the type rejects the placeholder too, such as a
-//! `NonZeroU32` rejecting its `0`, the next reading leaves the field out
-//! instead. The deserializer catches values that don't fit their type before
-//! the type sees them, and reads a placeholder instead, so those values need
-//! no second reading.
-
 use std::cell::{Cell, RefCell};
 use std::fmt;
 
@@ -23,8 +7,6 @@ use serde_json::{Map, Value};
 
 use crate::validation::{InvalidInput, messages::Message};
 
-/// The most fields read again with a placeholder. The limit bounds the
-/// readings, though the type's own fields bound them anyway.
 const MAX_READINGS: usize = 256;
 
 /// The most values read, over every reading. Each reading reads the input
@@ -33,13 +15,10 @@ const MAX_READINGS: usize = 256;
 /// input of up to 1,024 values is never cut short.
 const MAX_VALUES_READ: usize = MAX_READINGS * 1024;
 
-/// Read all input into a type.
 pub fn deserialize_input<T: DeserializeOwned>(input: &Map<String, Value>) -> Result<T, InvalidInput> {
     read(Slot::Object(input), &[], &default_message)
 }
 
-/// Read a value, at the given path in the input, into a type. The path `[]`
-/// reads a body that's all one value.
 pub fn deserialize<T: DeserializeOwned>(value: &Value, path: &[String]) -> Result<T, InvalidInput> {
     read(Slot::Value(value), path, &default_message)
 }
@@ -109,17 +88,11 @@ fn read<T: DeserializeOwned>(
     }
 }
 
-/// A field an earlier reading couldn't carry on from.
 struct Failed {
     message: Message,
-    /// Whether the type rejected even the placeholder, so the field is left
-    /// out.
     skip: bool,
 }
 
-/// What a reading shares: the errors it finds, the fields an earlier
-/// reading couldn't carry on from, with their messages, and how many values
-/// every reading so far has read.
 struct State<'f> {
     errors: RefCell<InvalidInput>,
     failed: &'f IndexMap<Vec<String>, Failed>,
@@ -138,7 +111,6 @@ impl State<'_> {
     }
 }
 
-/// A field's key in the errors: its dot-notation path.
 fn key(path: &[String]) -> String {
     if path.is_empty() {
         "input".to_owned()
@@ -147,13 +119,9 @@ fn key(path: &[String]) -> String {
     }
 }
 
-/// The value read for a field: the input's value, or a placeholder for a
-/// field that failed. The placeholder lets the reading go on to the rest of
-/// the input.
 #[derive(Clone, Copy)]
 enum Slot<'a> {
     Value(&'a Value),
-    /// All input, which is a map rather than a value.
     Object(&'a Map<String, Value>),
     Placeholder,
 }
@@ -177,8 +145,6 @@ impl<'a> Input<'a, '_> {
         }
     }
 
-    /// Record why the value doesn't fit, so the reading carries on with a
-    /// placeholder.
     fn mismatch(&self, message: Message) {
         let message = match self.slot {
             Slot::Value(Value::Null) => Message::new("required"),
@@ -194,7 +160,6 @@ impl<'a> Input<'a, '_> {
         }
     }
 
-    /// The value's errors are the field's, unless they name another.
     fn at<T>(&self, result: Result<T, Failure>) -> Result<T, Failure> {
         result.map_err(|failure| failure.at(&self.path))
     }
@@ -521,7 +486,6 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
     }
 }
 
-/// A list's items, by index.
 struct Items<'p, 'a, 's, I> {
     parent: &'p Input<'a, 's>,
     items: I,
@@ -559,7 +523,6 @@ impl<'a, I: Iterator<Item = (String, &'a Value)>> de::SeqAccess<'a> for Items<'_
     }
 }
 
-/// A tuple's placeholder items.
 struct Placeholders<'p, 'a, 's> {
     parent: &'p Input<'a, 's>,
     index: usize,
@@ -586,12 +549,8 @@ impl<'a> de::SeqAccess<'a> for Placeholders<'_, 'a, '_> {
     }
 }
 
-/// An object's fields: the type's own first, in the order it declares them,
-/// with a placeholder for each that failed in an earlier reading, then the
-/// rest of the input's.
 struct Fields<'p, 'a, 's> {
     parent: &'p Input<'a, 's>,
-    /// `None` for a field left out, whose placeholder its type rejected.
     entries: std::vec::IntoIter<(&'a str, Option<Slot<'a>>)>,
     value: Option<(&'a str, Slot<'a>)>,
 }
@@ -621,8 +580,6 @@ impl<'p, 'a, 's> Fields<'p, 'a, 's> {
         }
     }
 
-    /// Every field as a placeholder, for a struct that's itself a placeholder.
-    /// It records no errors for the fields, since the struct is what failed.
     fn placeholder(parent: &'p Input<'a, 's>, fields: &'static [&'static str]) -> Self {
         Self {
             parent,
@@ -687,7 +644,6 @@ impl<'a> de::MapAccess<'a> for Fields<'_, 'a, '_> {
     }
 }
 
-/// A map key, read as a number for a map with numeric keys.
 struct Key<'a>(&'a str);
 
 macro_rules! key_integer {
@@ -728,7 +684,6 @@ impl<'a> de::Deserializer<'a> for Key<'a> {
     }
 }
 
-/// An enum's variant, and what it holds.
 struct Variant<'a, 's> {
     variant: &'a str,
     content: Option<Input<'a, 's>>,
@@ -744,7 +699,6 @@ impl<'a, 's> de::EnumAccess<'a> for Variant<'a, 's> {
     }
 }
 
-/// What an enum's variant holds, if anything.
 struct Content<'a, 's>(Option<Input<'a, 's>>);
 
 impl<'a> de::VariantAccess<'a> for Content<'a, '_> {
@@ -774,8 +728,6 @@ impl<'a> de::VariantAccess<'a> for Content<'a, '_> {
     }
 }
 
-/// Why a type couldn't be read from a field, as the type's `Deserialize`
-/// says it: the field it was reading, once known, and what went wrong.
 #[derive(Debug)]
 pub struct Failure {
     path: Option<Vec<String>>,
@@ -784,14 +736,9 @@ pub struct Failure {
 
 #[derive(Debug)]
 enum Kind {
-    /// A field of the struct at the path is missing.
     Missing(&'static str),
-    /// A field of the struct at the path isn't one it takes, with
-    /// `#[serde(deny_unknown_fields)]`.
     Unknown(String),
-    /// The value isn't one of an enum's variants.
     Selected,
-    /// Anything else: the type rejected the value.
     Invalid,
 }
 
@@ -805,7 +752,6 @@ impl Failure {
         self
     }
 
-    /// The field that failed, and the message for it.
     fn resolve(self) -> (Vec<String>, Message) {
         let mut path = self.path.unwrap_or_default();
 

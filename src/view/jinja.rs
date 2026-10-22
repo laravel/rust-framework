@@ -1,6 +1,3 @@
-//! The built-in engine: [MiniJinja](https://docs.rs/minijinja), for views
-//! written in Jinja's syntax.
-
 mod attributes;
 mod dates;
 mod routes;
@@ -16,8 +13,6 @@ use crate::context::Context;
 use crate::error::Result;
 use crate::html::escape_into;
 
-/// The functions templates have. Under Jinja's scoping, view data with a
-/// helper's name hides that helper, and the render error explains why.
 const HELPERS: &[&str] = &[
     "attributes",
     "vite",
@@ -58,24 +53,11 @@ impl fmt::Debug for Configures {
 /// Add filters and functions of your own with
 /// [`ViewConfig::minijinja`](super::ViewConfig::minijinja).
 pub struct MiniJinja {
-    /// Environments by application and extension, kept outside debug mode,
-    /// because an engine may serve several applications.
-    ///
-    /// The list holds one entry per application and extension, so it usually
-    /// has a single entry. Concurrent renders scan it under a shared read lock,
-    /// and the scan needs no key built on every render.
-    ///
-    /// Each entry identifies its application by a weak reference to the
-    /// application's finder. The weak reference keeps another finder from
-    /// reusing the address while the entry exists, and lets the engine drop the
-    /// entry once the application is dropped.
     environments: RwLock<Vec<Cached>>,
 }
 
 type Cached = (Weak<ViewFinder>, String, Arc<Prepared>);
 
-/// An environment, with the data the application shares with every view
-/// already converted.
 struct Prepared {
     environment: Environment<'static>,
     shared: Value,
@@ -290,7 +272,6 @@ fn json_value(value: &serde_json::Value) -> Value {
     }
 }
 
-/// Load a template by its view name, with the engine's extension.
 fn load(finder: &Weak<ViewFinder>, extension: &str, name: &str) -> Result<Option<String>, minijinja::Error> {
     let finder = finder
         .upgrade()
@@ -361,7 +342,6 @@ fn format(output: &mut Output<'_>, state: &State<'_, '_>, value: &Value) -> Resu
     }
 }
 
-/// Escape a value as Laravel Omega's formatter does, for `|e` and `|escape`.
 fn escape_filter(value: &Value) -> Result<Value, minijinja::Error> {
     if value.is_safe() {
         return Ok(value.clone());
@@ -382,8 +362,6 @@ fn escape_filter(value: &Value) -> Result<Value, minijinja::Error> {
     Ok(Value::from_safe_string(escaped))
 }
 
-/// A `MiniJinja` error, at the file and line of its template. The result keeps
-/// the original error's cause, such as a template that isn't UTF-8.
 fn template_error(error: minijinja::Error, template: &Template<'_>) -> crate::Error {
     let message = match hidden_helpers(&error, template).as_slice() {
         [] => match error.detail() {
@@ -427,8 +405,6 @@ fn template_error(error: minijinja::Error, template: &Template<'_>) -> crate::Er
     located.into()
 }
 
-/// The helpers that view data hides, when the error could come from calling one.
-/// Calling hidden data fails like calling a string, and that error doesn't say why.
 fn hidden_helpers(error: &minijinja::Error, template: &Template<'_>) -> Vec<&'static str> {
     let not_callable = error.kind() == ErrorKind::InvalidOperation
         && error.detail().is_some_and(|detail| detail.ends_with("is not callable"));
@@ -449,8 +425,6 @@ fn hidden_helpers(error: &minijinja::Error, template: &Template<'_>) -> Vec<&'st
         .collect()
 }
 
-/// An error of one of Laravel Omega's helpers, for `MiniJinja` to report
-/// with the template's name and line.
 fn helper_error(error: &crate::Error) -> minijinja::Error {
     minijinja::Error::new(ErrorKind::InvalidOperation, error.to_string())
 }

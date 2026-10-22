@@ -1,5 +1,3 @@
-//! Responses sent as they're made: `Streamed` and `JsonStream`.
-
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -15,7 +13,6 @@ use tower::ServiceExt;
 
 static STOPPED: AtomicBool = AtomicBool::new(false);
 
-/// Fails to serialize, as a value with a broken `Serialize` would.
 struct Unserializable;
 
 impl Serialize for Unserializable {
@@ -87,8 +84,6 @@ fn app(reported: Arc<Mutex<Vec<String>>>) -> Application {
         .create()
 }
 
-/// Read a response's body straight from the router, because the test client
-/// fails on a broken one.
 async fn body_of(app: Application, uri: &str) -> Result<String, String> {
     let request = http::Request::get(uri)
         .header("host", "localhost")

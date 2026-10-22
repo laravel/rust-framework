@@ -1,6 +1,3 @@
-//! Streamed responses and event streams pass through the `web` group,
-//! including Inertia, as they're produced. Nothing buffers them.
-
 #![cfg(feature = "inertia")]
 
 use std::convert::Infallible;
@@ -22,11 +19,8 @@ use tokio::sync::mpsc;
 use tokio::time::timeout;
 use tower::ServiceExt;
 
-/// How long to wait for what should arrive right away, so a buffered
-/// stream fails the test instead of hanging it.
 const PATIENCE: Duration = Duration::from_secs(2);
 
-/// The chunks a test sends, for the route to stream.
 type Chunks = Arc<Mutex<Option<mpsc::UnboundedReceiver<&'static str>>>>;
 
 fn stream_of(chunks: &Chunks) -> impl Stream<Item = &'static str> + use<> {
@@ -41,7 +35,6 @@ struct HandleInertiaRequests;
 
 impl inertia::Middleware for HandleInertiaRequests {}
 
-/// An application whose `web` routes stream the chunks the test sends.
 async fn app() -> (laravel::axum::Router, mpsc::UnboundedSender<&'static str>) {
     let (sender, receiver) = mpsc::unbounded_channel();
     let chunks: Chunks = Arc::new(Mutex::new(Some(receiver)));
@@ -84,7 +77,6 @@ fn get(uri: &str) -> http::Request<Body> {
         .unwrap()
 }
 
-/// The next chunk of a body, as text.
 async fn next_chunk(body: &mut Body) -> String {
     let frame = timeout(PATIENCE, body.frame())
         .await

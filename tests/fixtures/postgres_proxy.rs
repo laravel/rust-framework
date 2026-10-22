@@ -57,7 +57,6 @@ impl PostgresProxy {
                                                 && matches!(body.as_slice(), b"BEGIN\0" | b"SAVEPOINT\0" | b"COMMIT\0" | b"RELEASE\0" | b"ROLLBACK\0")
                                                 && pause_next.swap(false, Ordering::AcqRel)
                                             {
-                                                // The server accepted the command; hold its acknowledgment until cancellation...
                                                 started.notify_one();
                                                 release.notified().await;
                                             }

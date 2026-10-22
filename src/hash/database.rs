@@ -1,5 +1,3 @@
-//! Binding and decoding [`PasswordHash`] as text.
-
 use std::borrow::Cow;
 
 use sqlx::encode::IsNull;

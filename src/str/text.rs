@@ -1,8 +1,5 @@
-//! Shortening, padding, masking and replacing text.
-
 use std::ops::{Bound, RangeBounds};
 
-/// The value cut to `limit` characters, followed by `end`.
 pub(super) fn limit(value: &str, limit: usize, end: &str) -> String {
     match value.char_indices().nth(limit) {
         Some((index, _)) => format!("{}{end}", value[..index].trim_end()),
@@ -10,7 +7,6 @@ pub(super) fn limit(value: &str, limit: usize, end: &str) -> String {
     }
 }
 
-/// The value cut to `words` words, followed by `end`.
 pub(super) fn words(value: &str, words: usize, end: &str) -> String {
     let mut seen = 0;
     let mut in_word = false;
@@ -29,8 +25,6 @@ pub(super) fn words(value: &str, words: usize, end: &str) -> String {
     value.to_owned()
 }
 
-/// The text around the first match of `phrase`, ignoring case, with up to
-/// `radius` characters on each side.
 pub(super) fn excerpt(text: &str, phrase: &str, radius: usize) -> Option<String> {
     let (start, end) = find_ignoring_case(text, phrase)?;
 
@@ -59,8 +53,6 @@ pub(super) fn excerpt(text: &str, phrase: &str, radius: usize) -> Option<String>
     Some(format!("{before}{}{after}", &text[start..end]))
 }
 
-/// The byte range of the first match of `phrase`, comparing characters
-/// in lowercase.
 fn find_ignoring_case(text: &str, phrase: &str) -> Option<(usize, usize)> {
     let lower = |c: char| c.to_lowercase().next().unwrap_or(c);
 
@@ -80,7 +72,6 @@ fn find_ignoring_case(text: &str, phrase: &str) -> Option<(usize, usize)> {
         })
 }
 
-/// The value with the characters in `range` replaced by `character`.
 pub(super) fn mask(value: &str, character: char, range: impl RangeBounds<usize>) -> String {
     let start = match range.start_bound() {
         Bound::Included(&start) => start,
@@ -100,7 +91,6 @@ pub(super) fn mask(value: &str, character: char, range: impl RangeBounds<usize>)
         .collect()
 }
 
-/// Where padding goes.
 #[derive(Clone, Copy)]
 pub(super) enum Side {
     Start,
@@ -108,7 +98,6 @@ pub(super) enum Side {
     Both,
 }
 
-/// The value padded with `pad` to `width` characters.
 pub(super) fn pad(value: &str, width: usize, pad: char, side: Side) -> String {
     let missing = width.saturating_sub(value.chars().count());
     let (left, right) = match side {
@@ -124,8 +113,6 @@ pub(super) fn pad(value: &str, width: usize, pad: char, side: Side) -> String {
     padded
 }
 
-/// The value with lines broken at spaces so each is at most `width`
-/// characters, where its words allow.
 pub(super) fn word_wrap(value: &str, width: usize) -> String {
     value
         .split('\n')
@@ -152,7 +139,6 @@ pub(super) fn word_wrap(value: &str, width: usize) -> String {
         .join("\n")
 }
 
-/// Whitespace trimmed and each run of it replaced by a single space.
 pub(super) fn squish(value: &str) -> String {
     value
         .split(|c: char| c.is_whitespace() || c == '\u{3164}' || c == '\u{1160}')
@@ -161,7 +147,6 @@ pub(super) fn squish(value: &str) -> String {
         .join(" ")
 }
 
-/// Each run of `character` replaced by a single one.
 pub(super) fn deduplicate(value: &str, character: char) -> String {
     let mut deduplicated = String::with_capacity(value.len());
     let mut previous = None;
@@ -175,8 +160,6 @@ pub(super) fn deduplicate(value: &str, character: char) -> String {
     deduplicated
 }
 
-/// Every occurrence of each key replaced by its value in one pass, longest
-/// keys first, so replacements aren't replaced again.
 pub(super) fn swap(value: &str, replacements: &[(&str, &str)]) -> String {
     let mut keys: Vec<&(&str, &str)> = replacements.iter().filter(|(key, _)| !key.is_empty()).collect();
     keys.sort_by_key(|(key, _)| std::cmp::Reverse(key.len()));
@@ -199,7 +182,6 @@ pub(super) fn swap(value: &str, replacements: &[(&str, &str)]) -> String {
     swapped
 }
 
-/// Whether the value matches a pattern in which `*` matches any characters.
 pub(crate) fn resembles(pattern: &str, value: &str) -> bool {
     let pattern: Vec<char> = pattern.chars().collect();
     let value: Vec<char> = value.chars().collect();

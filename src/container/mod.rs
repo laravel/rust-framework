@@ -54,7 +54,6 @@ use crate::view::ViewConfig;
 
 type Factory = Arc<dyn Fn(Resolver) -> BoxFuture<'static, Result<Shared>> + Send + Sync>;
 
-/// How a service comes to be.
 enum Source {
     Instance(Shared),
     Factory(Factory, Lifetime),
@@ -66,7 +65,6 @@ enum Lifetime {
     Transient,
 }
 
-/// A registered service.
 pub(crate) struct Binding {
     type_id: TypeId,
     name: &'static str,
@@ -156,18 +154,14 @@ impl Registrar {
         }
     }
 
-    /// Attribute what's registered next to a provider, or to the
-    /// application with `None`, for error messages.
     pub(crate) const fn provider(&mut self, provider: Option<&'static str>) {
         self.provider = provider;
     }
 
-    /// Whether a service is registered under `T`.
     pub(crate) fn is_bound<T: ?Sized + 'static>(&self) -> bool {
         self.bindings.iter().any(|binding| binding.type_id == TypeId::of::<T>())
     }
 
-    /// Register the configured listeners as the application's dispatcher.
     pub(crate) fn register_events(&mut self) {
         let events = std::mem::take(&mut self.events);
         self.instance(events);
@@ -461,7 +455,6 @@ impl Registrar {
         self
     }
 
-    /// Register this crate's discovered services, in Rust-path order, each attributed to its own path.
     pub(crate) fn discover_services(&mut self, crate_name: &str) {
         if !self.discovered_crates.insert(crate_name.to_owned()) {
             return;
@@ -689,7 +682,6 @@ pub struct __Registration {
 }
 inventory::collect!(__Registration);
 
-/// A registered service: how it's built, and how building it went.
 struct Slot {
     type_id: TypeId,
     name: &'static str,
@@ -739,7 +731,6 @@ impl Slot {
     }
 }
 
-/// The application's services, each built when it's first resolved.
 #[derive(Clone)]
 pub(crate) struct Services(Arc<Inner>);
 
@@ -754,8 +745,6 @@ struct Inner {
     waiting: Mutex<Vec<(Product, Product)>>,
 }
 
-/// What a factory builds, as the wait graph tracks it: a service, or framework work with a
-/// factory of its own, such as a cache store a driver creates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Product {
     Service(TypeId),
@@ -763,7 +752,6 @@ pub(crate) enum Product {
     Work(Arc<str>),
 }
 
-/// One factory invocation. Transient ancestry is local, and only shared builds enter the wait graph.
 #[derive(Clone)]
 pub(crate) struct BuildScope(Arc<BuildFrame>);
 
@@ -823,7 +811,6 @@ impl BuildScope {
     }
 }
 
-/// Retire a factory's tracking even when its future is cancelled.
 struct FinishBuild {
     scope: BuildScope,
 }
@@ -858,17 +845,14 @@ impl Services {
             .cloned()
     }
 
-    /// Whether a service is registered, built or not.
     pub(crate) fn is_registered(&self, type_id: TypeId) -> bool {
         self.slot(type_id).is_some()
     }
 
-    /// A service, built first if it isn't yet.
     pub(crate) async fn resolve<T: ?Sized + Send + Sync + 'static>(&self) -> Result<Arc<T>> {
         self.resolve_for(None).await
     }
 
-    /// A service, built first if it isn't yet, for the service whose factory needs it, if any.
     async fn resolve_for<T: ?Sized + Send + Sync + 'static>(&self, scope: Option<&BuildScope>) -> Result<Arc<T>> {
         let scope = scope.filter(|scope| scope.active());
         let dependent = scope.map(BuildScope::product);
@@ -911,12 +895,10 @@ impl Services {
             .ok_or_else(|| self.missing(type_name::<T>(), dependent))
     }
 
-    /// A service that's already built, for code that can't wait for one to be built.
     pub(crate) fn built<T: ?Sized + Send + Sync + 'static>(&self) -> Option<Arc<T>> {
         self.slot(TypeId::of::<T>())?.built()?.downcast_ref::<Arc<T>>().cloned()
     }
 
-    /// A resolver for code the framework builds outside a factory, such as cache stores.
     pub(crate) fn resolver(&self) -> Resolver {
         Resolver {
             config: Arc::clone(&self.0.config),
@@ -925,8 +907,6 @@ impl Services {
         }
     }
 
-    /// Register a service in place of what's registered under `T`. What's built already
-    /// keeps the service it was given.
     pub(crate) fn insert<T: ?Sized + Send + Sync + 'static>(&self, service: Arc<T>) {
         let slot = Slot::new(Binding {
             type_id: TypeId::of::<T>(),
@@ -946,7 +926,6 @@ impl Services {
         drop(replaced);
     }
 
-    /// Build a service, or wait for the build already under way, then share how it went.
     async fn build(&self, slot: &Arc<Slot>) -> Result<Shared> {
         let build = {
             let mut state = slot.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -968,8 +947,6 @@ impl Services {
         build.await
     }
 
-    /// Record that a factory waits for another, unless the other is already waiting
-    /// for it, since that wait would never end.
     fn wait_for(&self, dependent: Product, dependency: Product) -> Result<Waiting> {
         let mut waiting = self.0.waiting.lock().unwrap_or_else(PoisonError::into_inner);
 
@@ -985,8 +962,6 @@ impl Services {
         })
     }
 
-    /// The error for factories waiting for each other in a cycle. The message starts from a service
-    /// when the cycle has one.
     fn depends_on_itself(&self, mut cycle: Vec<Product>) -> Error {
         let first_service = cycle
             .iter()
@@ -1054,7 +1029,6 @@ impl Services {
         }
     }
 
-    /// What a factory builds, as a sentence names it: a service's type in backticks, or the work.
     fn describe(&self, product: &Product) -> String {
         match product {
             Product::Service(_) => format!("`{}`", self.name(product)),
@@ -1063,8 +1037,6 @@ impl Services {
     }
 }
 
-/// Run a factory in a context of its own, so its waits are tracked and a
-/// panic fails like an error.
 async fn run_factory<T>(
     app: &Weak<context::Shared>,
     scope: BuildScope,
@@ -1082,8 +1054,6 @@ async fn run_factory<T>(
         .unwrap_or_else(|panic| Err(panic::into_error(&*panic)))
 }
 
-/// Record that the factory `context` runs for, if any, waits for `work`'s factory, so a cycle
-/// back to it fails rather than hangs. The wait lasts until the returned guard is dropped.
 pub(crate) fn wait_for_work(context: &Context, work: &str) -> Result<Option<Waiting>> {
     let Some(dependent) = context.build_scope().and_then(BuildScope::shared_owner) else {
         return Ok(None);
@@ -1105,7 +1075,6 @@ impl fmt::Debug for Services {
     }
 }
 
-/// A factory waiting for another, until it's done or the wait is cancelled.
 pub(crate) struct Waiting {
     services: Services,
     edge: (Product, Product),
@@ -1121,8 +1090,6 @@ impl Drop for Waiting {
     }
 }
 
-/// The chain of products from `from` to `to`, both included, in which each product's
-/// factory waits for the next one, if there's such a chain.
 fn dependency_chain(waiting: &[(Product, Product)], from: &Product, to: &Product) -> Option<Vec<Product>> {
     if from == to {
         return Some(vec![from.clone()]);
@@ -1172,9 +1139,6 @@ impl Resolver {
         Services(services).resolve_for(self.dependent.as_ref()).await
     }
 
-    /// Run framework work's factory, such as a cache driver's, the way a service's factory runs.
-    /// The factory runs in a context of its own, with a resolver whose waits are the work's, and a
-    /// panic fails like an error. `work` names the work in errors, such as "the cache store `redis`".
     pub(crate) fn build_work<T, F, Fut>(
         &self,
         work: &str,
@@ -1203,7 +1167,6 @@ impl Resolver {
         }
     }
 
-    /// A service that's already built, for code that can't wait for one to be built.
     #[cfg(any(feature = "database", feature = "redis"))]
     pub(crate) fn built<T: ?Sized + Send + Sync + 'static>(&self) -> Option<Arc<T>> {
         Services(self.services.upgrade()?).built()
@@ -1397,23 +1360,15 @@ where
     }
 }
 
-/// A service, built first if it isn't yet, as [`Inject`] holds it.
 pub(crate) async fn inject<T: ?Sized + Send + Sync + 'static>(services: &Services) -> Result<Inject<T>> {
     services.resolve().await.map(Inject)
 }
 
-/// A service for code running in `context`, such as an event listener.
 pub(crate) async fn inject_in<T: ?Sized + Send + Sync + 'static>(context: &Context) -> Result<Inject<T>> {
     // Inside a factory, wait as the factory would, so a cycle back to its service fails rather than hangs...
     context.services().resolve_for(context.build_scope()).await.map(Inject)
 }
 
-/// A service the framework registers as an instance, for helpers that can't wait for one
-/// to be built.
-///
-/// # Panics
-///
-/// Panics outside of the application, or when the service isn't built.
 #[track_caller]
 pub(crate) fn built<T: ?Sized + Send + Sync + 'static>(helper: &str) -> Inject<T> {
     let context = Context::expect(helper);
@@ -1427,7 +1382,6 @@ pub(crate) fn built<T: ?Sized + Send + Sync + 'static>(helper: &str) -> Inject<T
     Inject(service)
 }
 
-/// Why a service can't be found, and how to register it.
 pub(crate) fn unregistered(name: &str, needed_by: &str) -> Error {
     boot_error(format!(
         "There's no `{name}` service{needed_by}: register it with a `#[singleton]` function, `app.singleton(..)` \

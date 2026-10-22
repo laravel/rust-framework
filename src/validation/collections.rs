@@ -131,7 +131,6 @@ fn collection(value: Option<&Value>) -> Option<Vec<&Value>> {
     }
 }
 
-// Hash JSON objects independent of their key order, as Value's equality does...
 struct JsonKey<'a>(&'a Value);
 
 impl PartialEq for JsonKey<'_> {

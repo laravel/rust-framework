@@ -1,7 +1,3 @@
-//! Check a route's URI pattern, and expand trailing optional segments while
-//! retaining the logical route's URI. Paths have their static text percent-encoded,
-//! as clients send it.
-
 use super::table::Segment;
 
 pub(super) fn paths(uri: &str) -> Result<Vec<String>, String> {
@@ -43,7 +39,6 @@ pub(super) fn paths(uri: &str) -> Result<Vec<String>, String> {
         .collect())
 }
 
-/// The path with each segment's static text percent-encoded.
 fn encode(uri: &str) -> String {
     uri.split('/')
         .map(|segment| Segment::parse(segment).encoded())
@@ -51,7 +46,6 @@ fn encode(uri: &str) -> String {
         .join("/")
 }
 
-/// Check escaped braces and require a parameter to end its segment.
 fn validate_segment(segment: &str) -> Result<(), String> {
     let mut characters = segment.char_indices().peekable();
 
@@ -80,7 +74,6 @@ fn validate_segment(segment: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The concrete paths used to select and compile a scoped fallback.
 pub(super) fn fallback_paths(uri: &str) -> Result<Vec<String>, String> {
     if uri.contains('?') {
         return Err("fallback prefixes cannot contain optional parameters".to_owned());

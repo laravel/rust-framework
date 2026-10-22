@@ -446,7 +446,6 @@ impl Disk {
             Backend::S3(_) => None,
         }
     }
-    /// The faked disk's name, when this is a fake without a mount to serve its files.
     pub(crate) fn fake_without_mount(&self) -> Option<&str> {
         match &*self.0 {
             Backend::Local(local) if local.config.mount.is_none() => local.fake.as_deref(),

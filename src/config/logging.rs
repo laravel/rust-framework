@@ -85,9 +85,6 @@ impl Logging {
         }
     }
 
-    /// A destination that two channels write to, if there is one. Each
-    /// destination may have only one channel, because two channels would
-    /// write every line at both levels twice.
     pub(crate) fn duplicate_destination(&self) -> Option<Destination> {
         self.channels.iter().enumerate().find_map(|(index, channel)| {
             self.channels[..index]
@@ -240,8 +237,6 @@ impl LogChannel {
         Self::to(Destination::Daily)
     }
 
-    /// The channel's level from the environment, such as `LOG_DAILY_LEVEL`,
-    /// when it's set.
     fn with_env_level(mut self, env: &Env) -> Self {
         let key = format!("LOG_{}_LEVEL", self.destination.name().to_ascii_uppercase());
         self.level = env.get(&key).or(self.level);
@@ -295,7 +290,6 @@ impl FromStr for LogChannel {
     }
 }
 
-/// Channels as `LOG_CHANNEL` lists them: `daily,stderr`.
 struct Channels(Vec<LogChannel>);
 
 impl FromStr for Channels {

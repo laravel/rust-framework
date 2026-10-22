@@ -105,8 +105,6 @@ impl CacheHeaders {
     }
 }
 
-/// The largest body the middleware computes an `ETag` for. Larger bodies are
-/// usually files or exports, which are better left alone than read to be hashed.
 const ETAG_LIMIT: u64 = 1024 * 1024;
 
 impl Middleware for CacheHeaders {
@@ -141,12 +139,10 @@ impl Middleware for CacheHeaders {
     }
 }
 
-/// The `If-None-Match` of a request for a page to tag once it's rendered.
 #[cfg(feature = "inertia")]
 #[derive(Debug, Clone)]
 struct PendingEtag(Option<String>);
 
-/// Give a rendered page the `ETag` its route's [`CacheHeaders`] asked for.
 #[cfg(feature = "inertia")]
 pub(crate) async fn tag_rendered(mut response: Response) -> Result<Response> {
     match response.extensions_mut().remove::<PendingEtag>() {
@@ -155,8 +151,6 @@ pub(crate) async fn tag_rendered(mut response: Response) -> Result<Response> {
     }
 }
 
-/// Give a complete `200` response whose body is in memory an `ETag` of
-/// its contents, or answer a request that already has them with a `304`.
 async fn tag(response: Response, if_none_match: Option<&str>) -> Result<Response> {
     let in_memory = http_body::Body::size_hint(response.body())
         .exact()

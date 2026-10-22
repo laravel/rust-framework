@@ -1,6 +1,3 @@
-//! The test client: requests sent as a browser sends them, and assertions
-//! that fail when they should, saying why.
-
 use crate::support::received_cookie;
 
 use std::panic::AssertUnwindSafe;
@@ -133,7 +130,6 @@ fn app() -> Application {
         .create()
 }
 
-/// The message an assertion fails with.
 #[track_caller]
 fn failure(assertion: impl FnOnce()) -> String {
     let panic = std::panic::catch_unwind(AssertUnwindSafe(assertion)).expect_err("the assertion should fail");

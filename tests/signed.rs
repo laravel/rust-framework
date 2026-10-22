@@ -1,5 +1,3 @@
-//! Signed URLs: generating them, and validating them with `ValidateSignature`.
-
 use std::time::{Duration, SystemTime};
 
 use laravel::Application;
@@ -57,7 +55,6 @@ fn app_with_key(key: Option<String>) -> Application {
         .create()
 }
 
-/// The path and query of a URL, for the test client.
 fn path(url: &str) -> &str {
     url.strip_prefix("http://localhost").unwrap()
 }

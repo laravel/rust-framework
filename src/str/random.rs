@@ -1,5 +1,3 @@
-//! Random strings and identifiers.
-
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ulid::Ulid;
@@ -26,7 +24,6 @@ pub fn random(length: usize) -> String {
     try_random(length).expect("The operating system couldn't provide random bytes")
 }
 
-/// A random string of letters and digits, or the operating system's error.
 pub(crate) fn try_random(length: usize) -> Result<String, getrandom::Error> {
     let alphabet: Vec<char> = format!("{LETTERS}{DIGITS}").chars().collect();
 
@@ -116,7 +113,6 @@ pub fn ulid() -> Ulid {
     Ulid::from_parts(milliseconds(), u128::from_be_bytes(bytes()))
 }
 
-/// Milliseconds since the Unix epoch, by the system clock.
 fn milliseconds() -> u64 {
     let since_epoch = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
 
@@ -129,12 +125,10 @@ fn bytes<const N: usize>() -> [u8; N] {
     bytes
 }
 
-/// A random element.
 fn pick<T: Copy>(items: &[T]) -> T {
     items[below(items.len()).expect("The operating system couldn't provide random bytes")]
 }
 
-/// The items in a random order.
 fn shuffled<T>(mut items: Vec<T>) -> Vec<T> {
     for last in (1..items.len()).rev() {
         let other = below(last + 1).expect("The operating system couldn't provide random bytes");
@@ -144,7 +138,6 @@ fn shuffled<T>(mut items: Vec<T>) -> Vec<T> {
     items
 }
 
-/// A random number below `bound`, with every number equally likely.
 fn below(bound: usize) -> Result<usize, getrandom::Error> {
     let bound = u64::try_from(bound).expect("a bound fits in 64 bits");
     // Numbers in the last partial run of `bound` would favor the smallest results, so draw again...

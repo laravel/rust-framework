@@ -116,18 +116,15 @@ pub fn needs_rehash(hash: impl AsRef<str>) -> bool {
     cost(hash.as_ref()) != Some(rounds)
 }
 
-/// The configured rounds, from the current context.
 #[track_caller]
 fn rounds(helper: &str) -> u32 {
     Context::expect(helper).config().hashing.rounds
 }
 
-/// Whether a hash is in one of bcrypt's formats that verify alike.
 fn is_bcrypt(hash: &str) -> bool {
     ["$2y$", "$2b$", "$2a$"].iter().any(|prefix| hash.starts_with(prefix))
 }
 
-/// The rounds of a well-formed `$2y$` hash.
 fn cost(hash: &str) -> Option<u32> {
     if !hash.starts_with("$2y$") {
         return None;

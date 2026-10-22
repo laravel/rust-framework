@@ -273,7 +273,6 @@ pub struct FakeResult {
     failure: Option<Failure>,
 }
 
-/// How a faked process fails, as a real one could.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Failure {
     TimedOut,
@@ -329,7 +328,6 @@ impl FakeResult {
         self
     }
 
-    /// The error for a fake that fails to start.
     fn start_failure(&self, process: &Invocation) -> Option<crate::Error> {
         match self.failure {
             Some(Failure::FailedToStart(kind)) => Some(super::failed_to_start(process, kind.into())),
@@ -337,7 +335,6 @@ impl FakeResult {
         }
     }
 
-    /// Whether the fake times out.
     pub(super) fn times_out(&self) -> bool {
         self.failure == Some(Failure::TimedOut)
     }
@@ -418,14 +415,10 @@ impl fmt::Debug for FakeHandler {
     }
 }
 
-/// An application's active process fakes, the newest last.
 #[derive(Default)]
 pub(crate) struct Fakes(Mutex<Vec<Arc<Recording>>>);
 
 impl Fakes {
-    /// The faked result of a process, or `None` to run it for real.
-    ///
-    /// Fails for a stray process, an exhausted sequence, or a fake that fails to start.
     pub(super) fn intercept(&self, process: &Invocation) -> Option<Result<FakeResult>> {
         let recording = self.0.lock().unwrap_or_else(PoisonError::into_inner).last().cloned()?;
         let (handler, prevent_stray_processes) = {

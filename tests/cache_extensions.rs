@@ -1,5 +1,3 @@
-//! Custom cache drivers registered by name, and memoized repositories.
-
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -13,7 +11,6 @@ use laravel::foundation::{ApplicationBuilder, ServiceProvider, StartupError};
 
 const MINUTE: Duration = Duration::from_secs(60);
 
-/// A stand-in for a package's driver: values in memory, with every read that reaches it recorded.
 #[derive(Clone, Default)]
 struct StubStore {
     values: MemoryStore,
@@ -139,7 +136,6 @@ fn stores_with_unregistered_drivers_stop_the_application_from_starting() {
     );
 }
 
-/// The error that the first use of an application's `stub` store fails with. Its driver reads `StubSettings`.
 async fn first_use_error(store: CustomStore) -> String {
     let app = Application::configure()
         .replace_env(Env::default())
@@ -233,7 +229,6 @@ async fn failing_drivers_fail_their_operations_and_are_tried_again() -> laravel:
     Ok(())
 }
 
-/// An application whose default store, `stub`, uses the `stub` driver the test registers.
 fn with_stub_store() -> ApplicationBuilder {
     Application::configure()
         .replace_env(Env::from_iter([("CACHE_STORE", "stub")]))
@@ -313,7 +308,6 @@ async fn an_operation_that_stops_waiting_doesnt_cancel_its_stores_creation() -> 
     Ok(())
 }
 
-/// A service whose factory uses the cache, while the cache's driver needs the service.
 struct Warmed;
 
 #[tokio::test]
@@ -426,7 +420,6 @@ async fn packages_register_drivers_and_the_application_replaces_them() -> larave
     Ok(())
 }
 
-/// An application whose default store is a stub, to see which reads reach it.
 async fn memo_app() -> laravel::Result<(Application, StubStore)> {
     let stub = StubStore::default();
     let app = Application::configure()

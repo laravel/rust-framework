@@ -1,6 +1,3 @@
-//! Booting the application: running its providers' boot hooks, then its
-//! own, once.
-
 use std::any::Any;
 use std::fmt;
 use std::panic::AssertUnwindSafe;
@@ -16,10 +13,8 @@ use crate::context::{self, Context};
 use crate::error::Result;
 use crate::exceptions::panic;
 
-/// A [`booted`](super::ApplicationBuilder::booted) callback.
 pub type Booted = Box<dyn FnOnce(Container) -> BoxFuture<'static, Result<()>> + Send>;
 
-/// Booting the application, once, on first use.
 pub struct Boot {
     /// The one boot, which every caller awaits. `Boot` keeps the future
     /// instead of the first caller owning it, so a caller that stops waiting,
@@ -27,12 +22,9 @@ pub struct Boot {
     boot: Shared<BoxFuture<'static, Result<()>>>,
 }
 
-/// What's needed to boot.
 struct Pending {
-    /// The application, held weakly since it holds the boot.
     app: Weak<context::Shared>,
     providers: Providers,
-    /// The application's own `booted` callbacks, which run last.
     booted: Vec<Booted>,
 }
 
@@ -52,12 +44,10 @@ impl Boot {
         }
     }
 
-    /// Whether the application has booted.
     pub(crate) fn is_booted(&self) -> bool {
         matches!(self.boot.peek(), Some(Ok(())))
     }
 
-    /// Boot, if the application hasn't yet, or how booting went.
     pub(crate) async fn run(&self) -> Result<()> {
         self.boot.clone().await
     }
@@ -82,7 +72,6 @@ impl Pending {
         Context::new(app, None).scope(self.run_hooks(container)).await
     }
 
-    /// Boot the providers, then the application.
     async fn run_hooks(self, container: Container) -> Result<()> {
         for provider in self.providers.iter() {
             run_hook(|| provider.provider.boot(&container))
@@ -105,7 +94,6 @@ impl Pending {
     }
 }
 
-/// Run a boot hook. A panic in the hook becomes an error that says where it happened, as a failure would.
 async fn run_hook<'a>(hook: impl FnOnce() -> BoxFuture<'a, Result<()>>) -> Result<()> {
     let hook = match std::panic::catch_unwind(AssertUnwindSafe(hook)) {
         Ok(hook) => hook,

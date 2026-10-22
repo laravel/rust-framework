@@ -1,5 +1,3 @@
-//! Generating URLs.
-
 use std::fmt::Write;
 
 use super::handler::{HandlerId, RouteHandler};
@@ -95,7 +93,6 @@ pub fn to(path: &str) -> String {
     url
 }
 
-/// Whether a path is a URL already.
 fn is_url(path: &str) -> bool {
     ["#", "//", "http://", "https://", "mailto:", "tel:", "sms:"]
         .iter()
@@ -238,7 +235,6 @@ fn named<K: AsRef<str>, V: RouteParam>(pairs: impl IntoIterator<Item = (K, V)>) 
     }
 }
 
-/// Percent-encode a path segment.
 pub fn encode_segment(segment: &str) -> String {
     let mut encoded = String::with_capacity(segment.len());
 

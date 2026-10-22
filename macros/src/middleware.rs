@@ -3,9 +3,6 @@ use quote::{format_ident, quote, quote_spanned};
 use syn::spanned::Spanned;
 use syn::{FnArg, ItemFn, ReturnType, Type};
 
-/// Expand `#[middleware]` into a struct named after the function. The struct's `Middleware::handle`
-/// extracts the arguments before `request` from the request, then calls the function. Arguments
-/// after `next` are parameters, which become the struct's fields and are cloned for each request.
 pub(crate) fn expand(mut function: ItemFn) -> syn::Result<TokenStream> {
     let signature = &function.sig;
     if signature.asyncness.is_none()
@@ -96,7 +93,6 @@ pub(crate) fn expand(mut function: ItemFn) -> syn::Result<TokenStream> {
             #name(#(#bindings,)* __laravel_request, __laravel_next, #(#parameter_bindings),*).await
         )
     };
-    // Parameters are tuple fields, so the struct's constructor reads as a call: `ensure_role(Role::Editor)`...
     let definition = if parameters.is_empty() {
         quote! {
             #[derive(Debug, Clone, Copy, Default)]
@@ -133,7 +129,6 @@ pub(crate) fn expand(mut function: ItemFn) -> syn::Result<TokenStream> {
     })
 }
 
-/// Whether the type is written as a path ending in `name`, such as `laravel::http::Next`.
 fn is_named(ty: &Type, name: &str) -> bool {
     matches!(ty, Type::Path(path) if path.path.segments.last().is_some_and(|segment| segment.ident == name))
 }

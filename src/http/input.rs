@@ -1,5 +1,3 @@
-//! Parsing request input into JSON values, and transforming it.
-
 use std::fmt;
 use std::sync::Arc;
 
@@ -10,14 +8,10 @@ use crate::error::Error;
 
 type Transform = Arc<dyn Fn(&mut Map<String, Value>) + Send + Sync>;
 
-/// The changes middleware asked for, applied to input whenever it's read,
-/// in the order they were asked for. They're kept in the request's extensions,
-/// so they stay with the request through the middleware stack.
 #[derive(Clone, Default)]
 pub struct Transforms(Vec<Transform>);
 
 impl Transforms {
-    /// The transforms a request has, if any.
     pub(crate) fn of(extensions: &http::Extensions) -> Option<&Self> {
         extensions.get()
     }
@@ -39,8 +33,6 @@ impl fmt::Debug for Transforms {
     }
 }
 
-/// Call `visit` with every string in the input, and its dot-notation path,
-/// such as `user.name` or `tags.0`.
 pub fn each_string(input: &mut Map<String, Value>, visit: &impl Fn(&str, &mut Value)) {
     for (key, value) in input.iter_mut() {
         walk(value, key, visit);
@@ -64,8 +56,6 @@ fn walk(value: &mut Value, path: &str, visit: &impl Fn(&str, &mut Value)) {
     }
 }
 
-/// Parse an `application/x-www-form-urlencoded` string, supporting the
-/// bracket syntax of HTML forms: `tags[]=a&tags[]=b` and `user[name]=Taylor`.
 pub fn parse_form(query: &str) -> Map<String, Value> {
     parse_pairs(fields(query.as_bytes()))
 }
@@ -83,12 +73,10 @@ pub fn parse_form_body(body: &[u8], max_fields: usize) -> Result<Map<String, Val
     Ok(parse_pairs(pairs))
 }
 
-/// A form's fields, decoded, as their names and values.
 fn fields(form: &[u8]) -> impl Iterator<Item = (String, String)> {
     url::form_urlencoded::parse(form).map(|(name, value)| (name.into_owned(), value.into_owned()))
 }
 
-/// The error for a form with more fields than it may have.
 pub fn too_many_fields(max_fields: usize) -> Error {
     Error::msg(
         StatusCode::PAYLOAD_TOO_LARGE,
@@ -96,8 +84,6 @@ pub fn too_many_fields(max_fields: usize) -> Error {
     )
 }
 
-/// Input from a form's fields, by name: `user[name]` nests, and `tags[]`
-/// is a list. Fields without a name are left out.
 pub fn parse_pairs(pairs: impl IntoIterator<Item = (String, String)>) -> Map<String, Value> {
     let mut input = Value::Object(Map::new());
 
@@ -121,9 +107,6 @@ pub fn parse_pairs(pairs: impl IntoIterator<Item = (String, String)>) -> Map<Str
 /// a limit a long enough key would overflow the stack and abort the process.
 const MAX_NESTING: usize = 64;
 
-/// `user[address][city]` becomes `["user", "address", "city"]`, and `tags[]`
-/// becomes `["tags", ""]`. A key nested deeper than [`MAX_NESTING`] becomes
-/// `None`, and the caller drops it.
 pub fn key_segments(key: &str) -> Option<Vec<String>> {
     let Some(bracket) = key.find('[') else {
         return Some(vec![key.to_owned()]);
@@ -180,7 +163,6 @@ fn insert(target: &mut Value, segment: String, mut rest: impl Iterator<Item = St
     }
 }
 
-/// Look up a dot-notation path, such as `user.name` or `items.0.id`, in the input.
 pub fn get<'a>(input: &'a Map<String, Value>, path: &str) -> Option<&'a Value> {
     let mut segments = path.split('.');
     let mut value = input.get(segments.next()?)?;

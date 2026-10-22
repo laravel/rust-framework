@@ -223,7 +223,6 @@ fn is_hash_comment(remaining: &str) -> bool {
     remaining.starts_with('#') && !remaining[1..].starts_with(['>', '-'])
 }
 
-/// Whether `tag` may name a dollar quote, as in `$$` or `$body$`.
 fn is_dollar_quote_tag(tag: &str) -> bool {
     tag.is_empty()
         || (tag.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')

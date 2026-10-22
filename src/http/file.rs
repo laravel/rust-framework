@@ -1,5 +1,3 @@
-//! File responses and downloads.
-
 use std::fmt::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -47,7 +45,6 @@ pub struct File {
 impl File {
     super::response_headers::header_methods!();
 
-    /// The headers to send with the file, which win over its own.
     pub(crate) const fn headers(&self) -> &HeaderMap {
         self.headers.map()
     }
@@ -94,7 +91,6 @@ impl File {
         self
     }
 
-    /// Serve the file in response to a request.
     pub(crate) async fn serve(&self, mut request: http::Request<Body>) -> Option<Response> {
         let is_head = request.method() == Method::HEAD;
         // The route already accepted the method, so methods other than GET and HEAD get the whole file...
@@ -149,8 +145,6 @@ impl File {
     }
 }
 
-/// A file's body, which deletes the file once the body is sent, or dropped
-/// because the client has gone.
 struct DeleteAfterSend {
     body: Body,
     path: PathBuf,

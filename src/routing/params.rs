@@ -1,5 +1,3 @@
-//! Route parameters, as a handler argument.
-
 use std::ops::{Deref, DerefMut};
 
 use axum::extract::FromRequestParts;

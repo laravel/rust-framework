@@ -1,5 +1,3 @@
-//! The base path: where the application's files are, wherever it's started.
-
 #![cfg(feature = "inertia")]
 
 use std::path::Path;
@@ -17,7 +15,6 @@ use crate::support;
 
 use support::TempDir;
 
-/// A temporary application root, with a file in each of its directories.
 fn root(name: &str) -> TempDir {
     TempDir::with_files(
         &format!("base-{name}"),

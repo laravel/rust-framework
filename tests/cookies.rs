@@ -1,5 +1,3 @@
-//! Cookies belong to the incoming request and the returned response.
-
 use laravel::Application;
 use laravel::config::Env;
 use laravel::cookie::{Cookie, SameSite};

@@ -21,7 +21,6 @@ use crate::http::client::attachment::Source;
 use crate::session::{RecordSession, SavedSession, SessionSeed};
 use crate::view::RenderedView;
 
-/// The URI a test gives, as a full URL with a scheme, or else a path, which may omit its leading `/`.
 #[track_caller]
 fn parse_uri(uri: &str) -> http::Uri {
     let parsed = match uri.parse::<http::Uri>() {
@@ -32,8 +31,6 @@ fn parse_uri(uri: &str) -> http::Uri {
     parsed.unwrap_or_else(|error| panic!("The test request URI `{uri}` is invalid: {error}"))
 }
 
-/// The `Host` a browser would send for a request to the URI. A URL keeps its
-/// own host, and a path gets the application's host.
 fn host(uri: &http::Uri, app_url: &str) -> HeaderValue {
     let host = match uri.authority() {
         Some(authority) => authority.as_str(),
@@ -57,20 +54,15 @@ pub struct TestRequest {
     method: Method,
     uri: http::Uri,
     headers: HeaderMap,
-    /// The cookies to send, by name.
     cookies: Vec<RequestCookie>,
     body: Bytes,
-    /// Files to upload, by the field they're sent under.
     attachments: Vec<(String, Attachment)>,
-    /// Values the request's session starts with.
     session: Option<Map<String, Value>>,
-    /// The address the request comes from.
     ip: IpAddr,
     follow_redirects: bool,
 }
 
 impl TestRequest {
-    /// A request from `127.0.0.1` to the application, from one of its own pages.
     #[track_caller]
     pub(super) fn new(application: Application, method: Method, uri: &str) -> Self {
         let uri = parse_uri(uri);
@@ -156,7 +148,6 @@ impl TestRequest {
         self
     }
 
-    /// Keep a cookie a response set, as the browser received it.
     fn receive_cookie(&mut self, response: &TestResponse, cookie: &cookie::Cookie<'_>) {
         if response.removes(cookie) {
             self.cookies.retain(|existing| existing.name != cookie.name());
@@ -322,7 +313,6 @@ impl TestRequest {
         self
     }
 
-    /// The body as a multipart form, with the form's fields and the files.
     async fn multipart(&mut self) {
         const BOUNDARY: &str = "laravel-omega-test-boundary";
 
@@ -424,7 +414,6 @@ impl TestRequest {
         response
     }
 
-    /// Send the request as it stands, once.
     async fn dispatch(&mut self) -> TestResponse {
         let mut headers = self.headers.clone();
         if !self.cookies.is_empty() {
@@ -492,8 +481,6 @@ impl TestRequest {
         }
     }
 
-    /// The URL the request goes to. A path uses the request's `Host` and the
-    /// scheme of the application's URL. A full URL stays as given.
     fn url(&self, headers: &HeaderMap) -> http::Uri {
         let app_url = Url::parse(&self.application.config().app.url)
             .ok()
@@ -511,7 +498,6 @@ impl TestRequest {
         }
     }
 
-    /// The `Cookie` header, combining the request's own header, if any, with its cookies.
     fn cookie_header(&self) -> HeaderValue {
         let own = self.headers.get(header::COOKIE).and_then(|value| value.to_str().ok());
         let cookies = self.cookies.iter().map(|cookie| {
@@ -524,7 +510,6 @@ impl TestRequest {
         HeaderValue::try_from(header.join("; ")).expect("encoded cookies are a valid header")
     }
 
-    /// The cookies the test gave as plain text, for `EncryptCookies` to pass on as they are.
     fn plaintext_cookies(&self) -> PlaintextCookies {
         PlaintextCookies(
             self.cookies
@@ -535,8 +520,6 @@ impl TestRequest {
         )
     }
 
-    /// Make this the request a browser sends next, when the response
-    /// redirects within the application.
     fn follow(&mut self, response: &TestResponse) -> bool {
         let status = response.status.as_u16();
         let Some(location) = response
@@ -572,7 +555,6 @@ impl TestRequest {
     }
 }
 
-/// The body as the client receives it, with the error if it failed part way.
 async fn read_body(mut body: Body) -> (Bytes, Option<String>) {
     let mut bytes = Vec::new();
     let failed = loop {
@@ -590,16 +572,13 @@ async fn read_body(mut body: Body) -> (Bytes, Option<String>) {
     (bytes.into(), failed)
 }
 
-/// A cookie a test request sends.
 #[derive(Debug)]
 struct RequestCookie {
     name: String,
     value: String,
-    /// Whether the test gave the value as plain text, rather than taking it from a response.
     plaintext: bool,
 }
 
-/// How many redirects [`TestRequest::follow_redirects`] follows.
 const MAX_REDIRECTS: usize = 10;
 
 impl IntoFuture for TestRequest {

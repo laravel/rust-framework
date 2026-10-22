@@ -53,7 +53,6 @@ use crate::Result;
 use crate::context::Context;
 use driver::Sink;
 
-/// How long a process may run unless its builder says otherwise.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Run a command and wait for its result, with the default options.
@@ -382,7 +381,6 @@ impl Process {
         Ok(RunningProcess::started(command, id, task, controls, receiver))
     }
 
-    /// The invocation to run or fake, and where its output goes.
     fn prepare(self, context: &Context, chunks: Option<mpsc::UnboundedSender<Output>>) -> (Invocation, Sink) {
         let base_path = &context.config().app.base_path;
         let path = self.path.map_or_else(|| base_path.clone(), |path| base_path.join(path));
@@ -544,7 +542,6 @@ pub enum OutputKind {
     Stderr,
 }
 
-/// Start the process, with its output piped for reading.
 fn spawn(invocation: &Invocation) -> Result<tokio::process::Child> {
     if invocation.program.is_empty() {
         return Err(crate::Error::msg(500, "A process needs a program to run"));
@@ -578,7 +575,6 @@ fn spawn(invocation: &Invocation) -> Result<tokio::process::Child> {
     command.spawn().map_err(|error| failed_to_start(invocation, error))
 }
 
-/// Why a process couldn't start, naming its command and directory.
 fn failed_to_start(invocation: &Invocation, error: std::io::Error) -> crate::Error {
     let hint = if invocation.program.to_string_lossy().contains(char::is_whitespace) {
         "; pass its arguments as separate items, such as `[\"node\", \"report.js\"]`"
@@ -594,12 +590,10 @@ fn failed_to_start(invocation: &Invocation, error: std::io::Error) -> crate::Err
     anyhow::Error::new(error).context(message).into()
 }
 
-/// A time limit, where zero or a negative value means no limit.
 fn limit(limit: impl Into<ZonedArithmetic>) -> Option<Duration> {
     Some(crate::clock::exact_duration(limit)).filter(|limit| !limit.is_zero())
 }
 
-/// The arguments as one command line, quoted for a shell.
 fn display(arguments: &[OsString]) -> String {
     let words: Vec<Cow<'_, str>> = arguments.iter().map(|argument| argument.to_string_lossy()).collect();
 

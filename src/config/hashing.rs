@@ -21,12 +21,10 @@ pub struct Hashing {
     pub rounds: u32,
 }
 
-/// `BCRYPT_ROUNDS`, when it's a cost bcrypt accepts.
 fn rounds_from_env(env: &Env) -> Option<u32> {
     env.get::<Rounds>("BCRYPT_ROUNDS").map(|rounds| rounds.0)
 }
 
-/// A cost bcrypt accepts. Parsing rejects other costs, so the `Env` records them for startup validation.
 struct Rounds(u32);
 
 impl FromStr for Rounds {

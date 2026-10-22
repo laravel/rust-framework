@@ -264,7 +264,6 @@ impl Config {
         self
     }
 
-    /// Check the variables read so far, including those of the derived sections still set.
     pub(crate) fn validate_env(&self, env: &Env) -> Result<(), InvalidEnv> {
         for problems in self.section_problems.values() {
             env.record_all(problems);

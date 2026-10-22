@@ -92,7 +92,6 @@ impl<T> Allowed<T> {
         S: TryInto<T> + fmt::Debug + Clone,
         S::Error: fmt::Debug,
     {
-        // Avoid a closure so panics report the caller's location...
         let mut allowed = Vec::new();
         for value in values {
             match value.clone().try_into() {
@@ -135,7 +134,6 @@ impl OriginPattern {
         }
     }
 
-    /// A pattern for an origin with `*` wildcards, which match anything.
     pub(crate) fn wildcard(origin: &str) -> Self {
         let pattern = regex::escape(origin).replace(r"\*", ".*");
         Self::new(&pattern)

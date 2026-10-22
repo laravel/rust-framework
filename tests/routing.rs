@@ -1,5 +1,3 @@
-//! Domain groups and trailing optional parameters through real applications.
-
 use laravel::Application;
 use laravel::config::Env;
 use laravel::crypt::{Cipher, Encrypter};

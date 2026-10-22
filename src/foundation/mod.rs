@@ -77,8 +77,6 @@ pub struct Application {
     shared: Arc<Shared>,
     providers: Providers,
     log_layers: Arc<logging::PendingLayers>,
-    /// The `.env` file's contents, for [`run`](Self::run) to load into the
-    /// process's environment.
     dotenv: Option<Arc<str>>,
 }
 
@@ -250,24 +248,19 @@ impl Application {
         &self.shared.config
     }
 
-    /// The application's services, which tests may swap.
     pub(crate) fn services(&self) -> &Services {
         &self.shared.services
     }
 
-    /// The application's clock, which tests may stop.
     pub(crate) fn clock(&self) -> &Clock {
         &self.shared.clock
     }
 
-    /// Begin to stop, as the server does on a signal.
     #[cfg(test)]
     pub(crate) fn begin_shutdown(&self) {
         self.shared.shutdown.begin();
     }
 
-    /// Cut off the requests still running, as the server does at the end
-    /// of its grace period.
     #[cfg(test)]
     pub(crate) fn cut_off_requests(&self) {
         self.shared.shutdown.cut_off();
@@ -707,8 +700,6 @@ impl ApplicationBuilder {
         self.assemble(registrar, cache_drivers, providers, config, dotenv)
     }
 
-    /// Read the configuration: the environment, then providers' defaults, the application's
-    /// sections and its config files, in that order. Returns the `.env` file's contents too.
     fn read_config(&mut self, providers: &Providers) -> Result<(Arc<Config>, Option<Arc<str>>), StartupError> {
         let mut env = self.env.take().unwrap_or_else(Env::from_process);
         env.set(std::mem::take(&mut self.env_vars));
@@ -729,8 +720,6 @@ impl ApplicationBuilder {
         Ok((Arc::new(config), env.take_dotenv().map(Arc::from)))
     }
 
-    /// Register providers' and the application's services, events, drivers, middleware,
-    /// routes, views, commands, schedule and ticks, checking each as it's registered.
     fn register(
         &mut self,
         providers: &Providers,
@@ -810,8 +799,6 @@ impl ApplicationBuilder {
         Ok((registrar, cache_drivers))
     }
 
-    /// Build the application from what was registered: compile its routes, share its
-    /// services, and wrap its router in the kernel.
     fn assemble(
         self,
         registrar: Registrar,

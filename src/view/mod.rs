@@ -114,11 +114,8 @@ pub fn exists(name: &str) -> bool {
 pub struct View {
     name: String,
     data: ViewData,
-    /// Markup to display as it is, by name. Markup replaces data with the
-    /// same names.
     markup: Vec<(String, Html)>,
     block: Option<String>,
-    /// Headers to send with the view, from `with_header`.
     headers: PendingHeaders,
 }
 
@@ -298,7 +295,6 @@ impl IntoResponse for View {
     }
 }
 
-/// The view a response rendered, for tests.
 #[derive(Debug, Clone)]
 pub(crate) struct RenderedView {
     pub(crate) name: String,
@@ -314,8 +310,6 @@ pub(crate) struct RenderedView {
 #[derive(Debug, Clone, Default)]
 pub struct ViewData {
     values: Map<String, Value>,
-    /// The first value that couldn't be serialized, or data that wasn't a
-    /// map.
     error: Option<Arc<str>>,
 }
 
@@ -331,7 +325,6 @@ impl ViewData {
         self.insert_serialized(name.into(), serde_json::to_value(value));
     }
 
-    /// Add a value serialized already, or record why it couldn't be serialized.
     pub(crate) fn insert_serialized(&mut self, name: String, value: serde_json::Result<Value>) {
         match value {
             Ok(value) => {
@@ -361,7 +354,6 @@ impl ViewData {
         self.values.is_empty()
     }
 
-    /// The values, or why they can't be rendered.
     pub(crate) fn values(&self) -> Result<&Map<String, Value>> {
         self.error
             .as_ref()
@@ -562,8 +554,6 @@ pub fn js(value: impl Serialize) -> Result<Html> {
     Ok(Html::raw(script))
 }
 
-/// The application's Vite assets in `public`. The framework checks them for
-/// changes only in debug mode, because production assets change only with a deploy.
 pub(crate) fn assets(config: &Config) -> ::vite::Vite {
     ::vite::Vite::with_public_dir(config.app.public_path("")).watch(config.app.debug)
 }

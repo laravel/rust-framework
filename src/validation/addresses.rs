@@ -21,7 +21,6 @@ pub(super) fn valid_email(value: &str) -> bool {
         return false;
     }
 
-    // Project SMTPUTF8 characters to ASCII for syntax checks, after the length checks on UTF-8 bytes above...
     let local: String = local.chars().map(|c| if c.is_ascii() { c } else { 'a' }).collect();
     EmailAddress::is_valid_local_part(&local)
 }

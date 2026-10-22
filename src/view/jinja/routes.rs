@@ -1,5 +1,3 @@
-//! The `route(..)` function: links to routes by their handlers' paths.
-
 use minijinja::value::{Kwargs, Rest, ValueKind};
 use minijinja::{Error, ErrorKind, Value};
 
@@ -26,8 +24,6 @@ pub(super) fn route(name: &str, parameters: Rest<Value>, named: Kwargs) -> Resul
         .map_err(|error| Error::new(ErrorKind::InvalidOperation, error.to_string()))
 }
 
-/// A parameter's value: a string or number as it is, or a map's `id`, such
-/// as a post's.
 fn param(value: &Value) -> Result<String, Error> {
     match value.kind() {
         ValueKind::String | ValueKind::Number => Ok(value.to_string()),

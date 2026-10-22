@@ -1,5 +1,3 @@
-//! The cache: helpers, named stores, the memory and null drivers, locks, and the cache commands.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;

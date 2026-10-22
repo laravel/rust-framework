@@ -19,7 +19,6 @@ fn encrypter(cipher: Cipher) -> Encrypter {
     Encrypter::new(&[7; 32][..cipher.key_size()], cipher).unwrap()
 }
 
-/// The payload with its ciphertext changed.
 fn tamper(payload: &str, change: impl FnOnce(&mut Vec<u8>)) -> String {
     let mut json: serde_json::Value = serde_json::from_slice(&BASE64.decode(payload).unwrap()).unwrap();
     let mut value = BASE64.decode(json["value"].as_str().unwrap()).unwrap();

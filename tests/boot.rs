@@ -1,5 +1,3 @@
-//! Booting: the context boot hooks run in, whatever starts the boot, and their panics.
-
 use std::sync::{Arc, Mutex};
 
 use laravel::Application;
@@ -11,7 +9,6 @@ use laravel::foundation::ServiceProvider;
 use laravel::testing::MakesHttpRequests;
 use tower::ServiceExt;
 
-/// Whether each `booted` callback ran in a request's context, or `None` outside the application.
 type Contexts = Arc<Mutex<Vec<Option<bool>>>>;
 
 fn app(contexts: &Contexts) -> Application {
@@ -34,7 +31,6 @@ fn app(contexts: &Contexts) -> Application {
         .create()
 }
 
-/// Send a request straight to the router, which boots lazily, unlike the test client.
 async fn first_request(app: Application, uri: &str) -> http::StatusCode {
     let request = http::Request::get(uri)
         .header("host", "localhost")
@@ -65,7 +61,6 @@ async fn boot_hooks_run_in_an_application_context_of_their_own_whatever_boots_fi
 
 pub struct Mailer;
 
-/// A provider whose boot uses a service nobody registered.
 struct NeedsMailer;
 
 impl ServiceProvider for NeedsMailer {

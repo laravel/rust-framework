@@ -1,5 +1,3 @@
-//! Serving: the health route, and the `server` configuration.
-
 use std::time::Duration;
 
 use laravel::Application;
@@ -9,7 +7,6 @@ use laravel::foundation::ServiceProvider;
 use laravel::testing::MakesHttpRequests;
 use tower::ServiceExt;
 
-/// A provider whose boot fails, as one with an unreachable database would.
 struct Broken;
 
 impl ServiceProvider for Broken {
@@ -43,7 +40,6 @@ async fn health_checks_answer_head_requests() {
 
 #[tokio::test]
 async fn health_checks_are_answered_for_any_host() {
-    // Load balancers probe by IP address, which `TrustHosts` would reject...
     app(|_| {}).get("/up").header("host", "10.0.0.5:8000").await.assert_ok();
 }
 
@@ -53,7 +49,6 @@ async fn an_app_that_cant_boot_is_down() {
         providers.add(Broken);
     });
 
-    // Send the request straight to the router, because the test client boots first and panics if it can't...
     let request = http::Request::get("/up")
         .header("host", "example.com")
         .body(laravel::axum::body::Body::empty())
@@ -90,8 +85,6 @@ fn invalid_ports_stop_the_application() {
     );
 }
 
-/// The client's IP address, as the application sees a request from a
-/// load balancer at 10.0.0.1 that forwards one from 203.0.113.7.
 async fn client_ip(env: &[(&str, &str)]) -> String {
     let app = Application::configure()
         .replace_env(env.iter().copied().collect())

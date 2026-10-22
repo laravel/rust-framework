@@ -1,5 +1,3 @@
-//! Host patterns for routing and URL generation.
-
 use super::url::Params;
 use crate::error::{Error, Result};
 

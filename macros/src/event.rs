@@ -49,7 +49,6 @@ pub(crate) fn expand(event: DeriveInput) -> syn::Result<TokenStream> {
     })
 }
 
-/// Whether the event is marked `#[event(after_commit)]`.
 fn after_commit(event: &DeriveInput) -> syn::Result<bool> {
     let mut after_commit = false;
     for attribute in event

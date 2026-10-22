@@ -337,7 +337,6 @@ impl Task {
         }
     }
 
-    /// The process command line for display, with arguments quoted for a POSIX shell, or `None` for callbacks.
     pub(super) fn command_line(&self) -> Option<String> {
         let mut command = match &self.action {
             Action::Call(_) => return None,
@@ -562,7 +561,6 @@ impl Task {
     }
 }
 
-/// An inclusive UTC time-of-day window that a task runs within, or outside of.
 struct Window {
     start: Time,
     end: Time,

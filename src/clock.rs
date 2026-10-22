@@ -1,5 +1,3 @@
-//! The current time, which tests can move with the application's travel helpers.
-
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -38,15 +36,10 @@ pub fn now() -> Zoned {
     utc(Context::expect("laravel::now()").clock().now())
 }
 
-/// The application's time as an instant, for the framework's own expiry
-/// checks, which need no timezone. Stores, sessions and configuration may be
-/// used outside of the application, where `system_now` returns the system's time.
 pub fn system_now() -> SystemTime {
     Context::current().map_or_else(SystemTime::now, |context| context.clock().now())
 }
 
-/// A lifetime as an exact duration from now, on the application's clock. Calendar units count
-/// in UTC. A negative lifetime becomes zero, and one too long to represent becomes the longest duration.
 pub fn exact_duration(lifetime: impl Into<ZonedArithmetic>) -> Duration {
     let now = utc(system_now());
     let Ok(later) = now.checked_add(lifetime) else {
@@ -62,11 +55,8 @@ fn utc(time: SystemTime) -> Zoned {
         .to_zoned(TimeZone::UTC)
 }
 
-/// An application's clock: the system's, or a time a test stopped it at.
 #[derive(Debug, Default)]
 pub struct Clock {
-    /// Nanoseconds since the Unix epoch, or `0` for the system's time. It's an
-    /// atomic rather than a lock, since every request reads it.
     stopped_at: AtomicU64,
 }
 
@@ -78,11 +68,6 @@ impl Clock {
         }
     }
 
-    /// Stop the clock at a time, or start it again with `None`.
-    ///
-    /// # Panics
-    ///
-    /// Panics for a time before 1970, or after 2554.
     #[track_caller]
     pub(crate) fn stop_at(&self, time: Option<SystemTime>) {
         // Match outside the closure so panics report the caller's location...

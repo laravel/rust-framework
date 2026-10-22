@@ -13,7 +13,6 @@ pub struct Request {
     pub(super) url: Url,
     pub(super) headers: HeaderMap,
     pub(super) body: Bytes,
-    /// A multipart form's text fields.
     pub(super) fields: Vec<(String, String)>,
     pub(super) files: Vec<SentFile>,
 }

@@ -1,5 +1,3 @@
-//! `#[laravel::once]` on async functions.
-
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use laravel::Application;

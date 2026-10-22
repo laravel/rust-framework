@@ -481,7 +481,6 @@ impl Rules {
         }
     }
 
-    // Failed requirements and bail tell the decoder merge which child errors to suppress...
     pub(crate) async fn validate_input(&self, input: &Map<String, Value>) -> crate::Result<Validation> {
         let mut validation = Validation::default();
         self.validate_object(input, "", input, &mut validation).await?;
@@ -540,7 +539,6 @@ impl Rules {
             };
             match each {
                 Each::Typed(rules) => {
-                    // Build once per submitted list, not while declaring a recursive schema...
                     let rules = rules();
                     for (key, value) in entries {
                         let path = format!("{path}.{key}");
@@ -611,7 +609,6 @@ impl Rules {
     }
 }
 
-// Retain selected presentations so decoding failures and replays do not rebuild child rules...
 #[derive(Default)]
 pub(crate) struct Validation {
     pub errors: InvalidInput,

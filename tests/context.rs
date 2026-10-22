@@ -1,7 +1,3 @@
-//! The context: memoizing with `once`, services and URLs from helpers,
-//! taking the context into spawned tasks, and working in the application
-//! outside of a request.
-
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use laravel::Application;
@@ -16,7 +12,6 @@ use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
 use serde_json::{Value, json};
 
-/// Counts its lookups, which `once` should save.
 #[derive(Default)]
 struct Teams {
     lookups: AtomicUsize,
@@ -38,7 +33,6 @@ impl ServiceProvider for TeamsProvider {
     }
 }
 
-/// The current team. A real app would read it from the session.
 async fn current_team() -> String {
     laravel::once(|| async { laravel::resolve::<Teams>().await.unwrap().name(1).await }).await
 }

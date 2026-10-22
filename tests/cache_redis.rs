@@ -42,7 +42,6 @@ async fn stores(app: &Application) -> laravel::Result<(Repository, Connection, C
     ))
 }
 
-/// How many milliseconds a key has left, or a negative number when it has no expiry or doesn't exist.
 async fn expires_in(connection: &mut Connection, key: &str) -> i64 {
     client::cmd("PTTL").arg(key).query_async(connection).await.unwrap()
 }
@@ -100,7 +99,6 @@ async fn values_contract(app: &Application, prefix: &str) -> laravel::Result<()>
     assert!((59 * 60 * 1000..=60 * 60 * 1000).contains(&expires_in(&mut values, &raw("a")).await));
     assert!(!cache.touch("missing", HOUR).await?);
 
-    // The longest lifetime is too long for Redis as is, so the store caps it...
     cache.put("forever", 1, Duration::MAX).await?;
     cache.put_many([("eternal", 1)], Duration::MAX).await?;
     assert!(cache.add("claimed forever", 1, Duration::MAX).await?);

@@ -1,5 +1,3 @@
-//! A store a driver's factory creates on its first operation.
-
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -12,17 +10,11 @@ use crate::container::{self, Resolver};
 use crate::context::Context;
 use crate::error::Result;
 
-/// Stands in for a driver's store until the first operation creates that store. The factory runs
-/// in a context of its own, as a service's factory does. The lazy store doesn't keep a failed
-/// creation, so the next operation calls the factory again.
 pub(super) struct LazyStore {
     definition: StoreDefinition,
     factory: Factory,
     services: Resolver,
-    /// The store as the container's wait graph and errors name it.
     work: Arc<str>,
-    /// The latest creation, which every operation awaits. The lazy store keeps it, rather than the
-    /// first operation, so an operation that stops waiting doesn't cancel the creation for the others.
     creation: Mutex<Option<Creation>>,
 }
 
@@ -39,13 +31,11 @@ impl LazyStore {
         }
     }
 
-    /// The driver's store, created first if it isn't yet.
     async fn store(&self) -> Result<Arc<dyn ErasedStore>> {
         if let Some(Ok(store)) = self.creation().as_ref().and_then(Shared::peek) {
             return Ok(Arc::clone(store));
         }
 
-        // A factory using the store waits for its creation, so a creation needing that factory's service fails...
         let _waiting = container::wait_for_work(&Context::expect("laravel::cache"), &self.work)?;
         let creation = {
             let mut creation = self.creation();

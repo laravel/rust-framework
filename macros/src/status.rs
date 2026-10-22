@@ -2,8 +2,6 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Attribute, Data, DeriveInput, Expr, Fields, Lit};
 
-/// Expand `#[derive(Status)]` into a function, registered for the exception handler, that gives
-/// each value of the error type its `#[status(..)]`.
 pub(crate) fn expand(error: DeriveInput) -> syn::Result<TokenStream> {
     if !error.generics.params.is_empty() || error.generics.where_clause.is_some() {
         return Err(syn::Error::new_spanned(
@@ -79,7 +77,6 @@ pub(crate) fn expand(error: DeriveInput) -> syn::Result<TokenStream> {
     })
 }
 
-/// The status in a `#[status(..)]` attribute, as an expression for a `StatusCode`.
 fn status(attributes: &[Attribute]) -> syn::Result<Option<TokenStream>> {
     let mut found = None;
     for attribute in attributes

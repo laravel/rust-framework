@@ -1,5 +1,3 @@
-//! Password hashing: `laravel::hash`, configured by `BCRYPT_ROUNDS`.
-
 use laravel::Application;
 use laravel::config::{Env, Hashing};
 use laravel::hash::{self, PasswordHash, PasswordTooLong};

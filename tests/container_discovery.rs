@@ -11,7 +11,6 @@ struct StripeConfig {
     key: String,
 }
 
-/// Counts how many times the discovered factories run, per application.
 #[derive(Default)]
 struct Builds(AtomicUsize);
 
@@ -125,7 +124,6 @@ async fn derived_transient_services_and_their_contracts_are_built_on_each_resolu
     assert!(Arc::ptr_eq(&http, &second.http.clone().into()));
 }
 
-/// Discovers this crate's services, as a package's provider would.
 struct DiscoveringProvider;
 
 impl ServiceProvider for DiscoveringProvider {

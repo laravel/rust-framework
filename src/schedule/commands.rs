@@ -84,7 +84,6 @@ impl Run {
             } else if initial < due.len() {
                 Some((initial, due[initial]))
             } else {
-                // Resume after the last definition so slow sequential repeats cannot starve later tasks...
                 let ready = (0..due.len())
                     .map(|offset| (repeat_cursor + offset) % due.len())
                     .map(|position| (position, due[position]))
@@ -137,7 +136,6 @@ impl Run {
                     } else {
                         repeat_cursor = (position + 1) % due.len();
                     }
-                    // Advance even occupied ticks, without queuing work behind an active execution...
                     repeats[index] = task.repeat_seconds.map(|seconds| checked + Duration::from_secs(u64::from(seconds)));
                     if active[index] { continue; }
                     active[index] = true;
@@ -168,11 +166,9 @@ fn write_progress(message: Progress, console: &mut Console) -> Result<()> {
         Progress::Error(message) => console.error(message),
     }
 
-    // Stop starting tasks once nothing reads the output...
     Ok(console.ensure_written()?)
 }
 
-/// What every attempt in one `schedule:run` invocation shares.
 #[derive(Clone)]
 struct Invocation {
     app: Application,
@@ -183,14 +179,12 @@ struct Invocation {
     captured: bool,
 }
 
-/// Whether a due attempt may execute, holding its overlap lock when it has one.
 enum Admission {
     Skipped,
     Admitted(Option<Lock>),
 }
 
 impl Invocation {
-    /// Check, claim and execute one attempt in a fresh application scope, returning whether anything failed.
     async fn attempt(self, index: usize) -> Result<bool> {
         let task = &self.schedule.tasks[index];
         let span = tracing::info_span!(target: crate::foundation::logging::SCHEDULE_TARGET, "scheduled_task", task = %task.description, otel.name = %task.description);
@@ -268,7 +262,6 @@ impl Invocation {
         Ok(Admission::Admitted(overlap))
     }
 
-    /// Print a failed attempt and dispatch its failed event.
     async fn fail(&self, result: TaskResult) -> Result<()> {
         let error = result.error.as_deref().unwrap_or("task failed.");
         self.output
@@ -279,7 +272,6 @@ impl Invocation {
     }
 }
 
-/// Release an attempt's overlap lock, reporting a failure and returning its message.
 async fn release(overlap: Option<Lock>) -> Result<(), String> {
     let Some(lock) = overlap else {
         return Ok(());
@@ -408,7 +400,6 @@ fn due_date(time: &Zoned) -> String {
     time.strftime("%Y-%m-%d %H:%M:%S %:z").to_string()
 }
 
-/// Describe a future time in the largest whole calendar unit, such as `3 days from now`.
 fn from_now(now: Timestamp, next: &Zoned) -> Result<String> {
     let current = now.to_zoned(jiff::tz::TimeZone::UTC);
     let months = (i64::from(next.year()) - i64::from(current.year())) * 12 + i64::from(next.month())
@@ -504,7 +495,6 @@ impl Work {
     }
 }
 
-/// Start `schedule:run` in a fresh process of the application.
 fn spawn_run(app: &Application, quiet: bool) -> std::io::Result<tokio::process::Child> {
     let mut command = tokio::process::Command::new(std::env::current_exe()?);
     command
@@ -529,7 +519,6 @@ fn remaining_minute(now: Timestamp) -> Duration {
     Duration::from_nanos((60_000_000_000 - nanos) as u64)
 }
 
-/// Trap SIGINT and SIGTERM for this invocation, flagging the returned receiver when either arrives.
 fn trap_stop(command: &impl Command) -> std::io::Result<watch::Receiver<bool>> {
     let mut signals = vec![Signal::Interrupt];
     #[cfg(unix)]
@@ -552,7 +541,6 @@ where
         .unwrap_or_else(|panic| Err(crate::exceptions::panic::into_error(&*panic)))
 }
 
-/// Dispatch a lifecycle event, reporting a listener failure and returning whether one failed.
 async fn emit<E: Send + Sync + 'static>(event: E) -> bool {
     let Err(error) = catch(event::dispatch(event)).await else {
         return false;

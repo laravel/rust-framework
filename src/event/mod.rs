@@ -251,7 +251,6 @@ impl Dispatcher {
         self
     }
 
-    /// The application's dispatcher, which every application registers.
     fn of(services: &Services) -> Inject<Self> {
         Inject::new(
             services
@@ -260,7 +259,6 @@ impl Dispatcher {
         )
     }
 
-    /// Whether any listener for `E` waits for the active database transaction.
     #[cfg(feature = "database")]
     fn holds_listeners<E: 'static>(&self) -> bool {
         self.listeners
@@ -275,7 +273,6 @@ impl Dispatcher {
         }
     }
 
-    /// Run the selected listeners in order, holding after-commit listeners for the active transaction.
     async fn run_listeners<E: 'static>(&self, event: Payload, selected: fn(&Registered) -> bool) -> Result<()> {
         let Some(listeners) = self.listeners.get(&TypeId::of::<E>()) else {
             return Ok(());
@@ -387,7 +384,6 @@ pub fn dispatch_background<E: Send + Sync + 'static>(event: E) -> Result<()> {
     spawn(context, dispatcher, event)
 }
 
-/// Admit and spawn a background dispatch, or record it with the active fake.
 fn spawn<E: Send + Sync + 'static>(context: Context, dispatcher: Inject<Dispatcher>, event: E) -> Result<()> {
     let (runtime, work) = admit(&context)?;
     let event: Payload = match dispatcher.fakes.intercept(event) {
@@ -429,7 +425,6 @@ fn spawn<E: Send + Sync + 'static>(context: Context, dispatcher: Inject<Dispatch
     Ok(())
 }
 
-/// Check that background work can start now: a Tokio runtime exists and shutdown hasn't begun.
 fn admit(context: &Context) -> Result<(tokio::runtime::Handle, crate::foundation::Background)> {
     let runtime = tokio::runtime::Handle::try_current().map_err(|error| {
         crate::Error::msg(
@@ -525,7 +520,6 @@ pub struct __AfterCommit {
 }
 inventory::collect!(__AfterCommit);
 
-/// Whether `E` is marked with `#[event(after_commit)]`.
 #[cfg(feature = "database")]
 fn waits_for_commit<E: 'static>() -> bool {
     static EVENTS: std::sync::LazyLock<HashSet<TypeId>> = std::sync::LazyLock::new(|| {

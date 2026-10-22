@@ -1,5 +1,3 @@
-//! Template engines, which render views' files. A view's extension chooses its engine.
-
 use std::borrow::Cow;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -84,7 +82,6 @@ pub struct Template<'a> {
     pub(super) finder: &'a Arc<ViewFinder>,
     pub(super) session: Option<&'a Session>,
     pub(super) config: &'a Config,
-    /// The application's and its packages' configuration of `MiniJinja`.
     #[cfg(feature = "minijinja")]
     pub(super) minijinja: &'a super::jinja::Configures,
 }
@@ -285,7 +282,6 @@ impl TemplateError {
         self.line
     }
 
-    /// The template's source, if the engine gave it.
     pub(crate) fn file_contents(&self) -> Option<&str> {
         self.contents.as_deref()
     }

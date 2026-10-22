@@ -1,5 +1,3 @@
-//! The failover driver: other stores, in order, using the first that works.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -14,7 +12,6 @@ use crate::logging::Lines;
 
 const MINUTE: Duration = Duration::from_secs(60);
 
-/// A store that can be taken down. Every operation fails while it's down.
 #[derive(Clone, Default)]
 struct FlakyStore {
     values: MemoryStore,
@@ -81,7 +78,6 @@ impl Store for FlakyStore {
     }
 }
 
-/// An application whose default `failover` store uses a flaky `primary`, then a flaky `backup`.
 fn app() -> (Application, FlakyStore, FlakyStore) {
     let (app, primary, backup) = configure();
 

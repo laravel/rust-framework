@@ -1,5 +1,3 @@
-//! Work that repeats while the server runs.
-
 use std::fmt;
 use std::panic::{AssertUnwindSafe, Location};
 use std::sync::Arc;
@@ -88,7 +86,6 @@ impl Ticks {
         self.ticks.last_mut().expect("the tick was just added")
     }
 
-    /// Check the ticks' options, before the application starts.
     pub(crate) fn validate(&self) -> Result<(), String> {
         for (index, tick) in self.ticks.iter().enumerate() {
             tick.validate()
@@ -161,7 +158,6 @@ impl Tick {
         Ok(())
     }
 
-    /// How long to wait for the next tick: the interval, give or take up to the jitter.
     fn wait(&self) -> Duration {
         let jitter = u64::try_from(self.jitter.as_millis()).unwrap_or(u64::MAX);
         if jitter == 0 {
@@ -174,7 +170,6 @@ impl Tick {
             .saturating_sub(self.jitter)
     }
 
-    /// Run the callback once, in a context of its own, and return its result.
     async fn run(&self, app: &Arc<Shared>) -> Result<()> {
         Context::new(Arc::clone(app), None)
             .scope(self.invoke())
@@ -182,7 +177,6 @@ impl Tick {
             .await
     }
 
-    /// Run the callback once, in a context of its own, and report its failure there.
     async fn run_and_report(&self, app: &Arc<Shared>) {
         let context = Context::new(Arc::clone(app), None);
 
@@ -197,7 +191,6 @@ impl Tick {
             .await;
     }
 
-    /// Call the callback, with a panic as an error.
     async fn invoke(&self) -> Result<()> {
         AssertUnwindSafe((self.call)())
             .catch_unwind()
@@ -228,7 +221,6 @@ impl fmt::Debug for Tick {
     }
 }
 
-/// Check that every service the ticks inject is registered, as the application is created.
 pub(crate) fn check_dependencies(app: &Shared) -> Result<(), String> {
     let ticks = app
         .services
@@ -246,13 +238,11 @@ pub(crate) fn check_dependencies(app: &Shared) -> Result<(), String> {
     Ok(())
 }
 
-/// The application's ticks, running while it serves. Dropping it stops them.
 pub(crate) struct Running {
     ticks: Arc<Ticks>,
     loops: Vec<JoinHandle<()>>,
 }
 
-/// Start repeating the application's ticks.
 pub(crate) fn start(app: &Arc<Shared>) -> Running {
     let ticks = app
         .services
@@ -266,8 +256,6 @@ pub(crate) fn start(app: &Arc<Shared>) -> Running {
 }
 
 impl Running {
-    /// Run the ticks that run on shutdown, once the server's requests, their background
-    /// work and the ticks in progress have finished.
     pub(crate) async fn finish(self, app: &Arc<Shared>) {
         let last = self.ticks.ticks.iter().filter(|tick| tick.run_on_shutdown);
         futures_util::future::join_all(last.map(|tick| tick.run_and_report(app))).await;
@@ -282,7 +270,6 @@ impl Drop for Running {
     }
 }
 
-/// Run a tick at its interval until the server begins to stop.
 async fn repeat(ticks: Arc<Ticks>, index: usize, app: Arc<Shared>) {
     let tick = &ticks.ticks[index];
     let stopping = app.shutdown.begun();
@@ -310,7 +297,6 @@ async fn repeat(ticks: Arc<Ticks>, index: usize, app: Arc<Shared>) {
     }
 }
 
-/// Run the tick named `name` once.
 pub(crate) async fn run_named(app: &Arc<Shared>, name: &str) -> Option<Result<()>> {
     let ticks = app
         .services

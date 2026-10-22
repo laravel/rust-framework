@@ -1,6 +1,3 @@
-//! Panics, as errors. The nearest error boundary catches a handler's or
-//! middleware's panic and renders it like any other failure.
-
 use std::any::Any;
 use std::cell::RefCell;
 use std::fmt;
@@ -22,8 +19,6 @@ struct Panicked {
     message: Option<String>,
 }
 
-/// Remember where panics happen, keeping whatever the process already does
-/// with them, such as printing them.
 pub fn capture_locations() {
     static INSTALLED: Once = Once::new();
 
@@ -47,8 +42,6 @@ pub fn capture_locations() {
     });
 }
 
-/// The error a caught panic becomes: a `500` whose message says where it
-/// happened.
 pub fn into_error(panic: &(dyn Any + Send)) -> Error {
     let message = panic
         .downcast_ref::<String>()
@@ -69,8 +62,6 @@ pub fn into_error(panic: &(dyn Any + Send)) -> Error {
     Error::new(StatusCode::INTERNAL_SERVER_ERROR, panic).without_location()
 }
 
-/// A caught panic: its message, and where it happened, when the panic hook
-/// saw it.
 #[derive(Debug)]
 pub struct Panic {
     message: String,
@@ -78,7 +69,6 @@ pub struct Panic {
 }
 
 impl Panic {
-    /// Where the panic happened.
     pub(crate) const fn location(&self) -> Option<&PanicLocation> {
         self.location.as_ref()
     }
@@ -95,8 +85,6 @@ impl fmt::Display for Panic {
 
 impl std::error::Error for Panic {}
 
-/// Where a panic happened: a source file, as the compiler recorded it, and
-/// the line and column in it.
 #[derive(Debug)]
 pub struct PanicLocation {
     pub(crate) file: String,

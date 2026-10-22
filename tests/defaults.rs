@@ -1,6 +1,3 @@
-//! The production defaults: trusted hosts, CORS, method spoofing, and the
-//! limits on a request's body and time.
-
 use std::time::Duration;
 
 use laravel::Application;
@@ -284,8 +281,6 @@ async fn bodies_over_the_routes_limit_are_too_large() {
         .assert_status(413);
 }
 
-/// Reads the body before the route's own middleware run, as
-/// `PreventRequestForgery` does for forms without a token header.
 struct ReadsInput;
 
 impl Middleware for ReadsInput {
@@ -484,7 +479,6 @@ async fn slow_requests_time_out() {
     response.assert_status(503).assert_reported::<TimedOut>();
 }
 
-/// Notes the order middleware run in, on the request's `x-order` header.
 struct Mark(&'static str);
 
 impl Middleware for Mark {

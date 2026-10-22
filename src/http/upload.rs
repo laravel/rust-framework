@@ -1,5 +1,3 @@
-//! Uploaded files: `multipart/form-data` bodies, read into input and files.
-
 use std::convert::Infallible;
 use std::fmt;
 use std::path::Path;
@@ -187,12 +185,10 @@ fn base_name(name: &str) -> String {
 pub struct Files(Arc<Vec<(String, UploadedFile)>>);
 
 impl Files {
-    /// The file at a path.
     pub(crate) fn get(&self, path: &str) -> Option<&UploadedFile> {
         self.0.iter().find(|(name, _)| name == path).map(|(_, file)| file)
     }
 
-    /// The file at a path, or the files of the list at it, in order.
     pub(crate) fn list(&self, path: &str) -> Vec<&UploadedFile> {
         self.0
             .iter()
@@ -207,13 +203,11 @@ impl Files {
             .collect()
     }
 
-    /// Every file, with its path.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, &UploadedFile)> {
         self.0.iter().map(|(name, file)| (name.as_str(), file))
     }
 }
 
-/// How many of a file's first bytes are kept to recognize its format.
 const SNIFFED: usize = 8192;
 
 /// Read a `multipart/form-data` body: its text fields as input, as a form's
@@ -286,8 +280,6 @@ pub async fn read(
     Ok((input::parse_pairs(fields), Files(Arc::new(files)), read))
 }
 
-/// Write a file part to a temporary file as it arrives, keeping its first
-/// bytes to recognize its format.
 async fn store(mut field: multer::Field<'_>, first_chunk: Option<Bytes>, client_name: String) -> Result<UploadedFile> {
     let client_content_type = field.content_type().map(ToString::to_string);
     let temporary = tempfile::Builder::new()
@@ -325,8 +317,6 @@ async fn store(mut field: multer::Field<'_>, first_chunk: Option<Bytes>, client_
     })
 }
 
-/// A file's next chunk of content, skipping empty ones, so a part without
-/// content has none.
 async fn next_chunk(field: &mut multer::Field<'_>) -> Result<Option<Bytes>> {
     loop {
         match field.chunk().await.map_err(|error| multipart_error(&error))? {
@@ -336,8 +326,6 @@ async fn next_chunk(field: &mut multer::Field<'_>) -> Result<Option<Bytes>> {
     }
 }
 
-/// A file's input path: `photos[]` is `photos.0`, then `photos.1`, as its
-/// place in the list.
 fn file_path(name: &str, files: &[(String, UploadedFile)]) -> String {
     let mut path = String::new();
 
@@ -374,7 +362,6 @@ fn multipart_error(error: &multer::Error) -> Error {
     }
 }
 
-/// How much of a multipart body is read, at most, looking for a field.
 const PEEKED: usize = 64 * 1024;
 
 /// A text field of a multipart body, such as `_method` or `_token`, if it
@@ -404,7 +391,6 @@ pub async fn peek_field(body: Body, content_type: &str, name: &str) -> (Option<S
         });
         let mut multipart = multer::Multipart::new(stream, boundary);
 
-        // Stop at the first file, the peek limit or invalid multipart data without consuming the remaining body...
         loop {
             match multipart.next_field().await {
                 Ok(Some(field)) if field.file_name().is_none() => {
@@ -432,19 +418,14 @@ pub async fn peek_field(body: Body, content_type: &str, name: &str) -> (Option<S
     (value, Body::from_stream(replayed))
 }
 
-/// A body being peeked at: what's left of it, and what's been read.
 struct Peeking {
     body: Body,
     read: Vec<Bytes>,
     length: usize,
-    /// An error reading the body, kept to replay in its place.
     failed: Option<axum::Error>,
 }
 
 impl Peeking {
-    /// The next chunk for the parser, recorded to replay. The parser sees
-    /// the end once enough has been read, or when reading fails, and the
-    /// failure is replayed for the route.
     fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Option<Result<Bytes, Infallible>>> {
         loop {
             if self.length >= PEEKED || self.failed.is_some() {
@@ -489,8 +470,6 @@ mod tests {
         )
     }
 
-    /// A body that arrives in pieces of a given size: a byte at a time, as
-    /// a slow or hostile client can send one.
     fn in_pieces(body: &str, size: usize) -> Body {
         let pieces: Vec<Result<Bytes, Infallible>> = body
             .as_bytes()

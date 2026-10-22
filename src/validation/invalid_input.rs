@@ -1,5 +1,3 @@
-//! Input that isn't valid, by field.
-
 use std::fmt;
 
 use indexmap::IndexMap;

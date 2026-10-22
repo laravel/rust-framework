@@ -1,5 +1,3 @@
-//! HTTP status codes, by number or by name.
-
 use http::StatusCode;
 
 /// A status code, as a number or a [`StatusCode`], so `abort(404)` and

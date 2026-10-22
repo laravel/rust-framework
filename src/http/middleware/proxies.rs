@@ -49,12 +49,6 @@ const FORWARDED_HEADERS: [&str; 6] = [
 ];
 
 impl TrustProxies {
-    /// Trust the given proxies: IP addresses, networks such as `10.0.0.0/8`,
-    /// or `*` for any proxy.
-    ///
-    /// # Panics
-    ///
-    /// Panics when a proxy isn't an IP address or network.
     #[track_caller]
     pub(crate) fn at<I, S>(proxies: I) -> Self
     where
@@ -85,14 +79,11 @@ impl TrustProxies {
         }
     }
 
-    /// Note whether the application runs on Laravel Cloud.
     pub(crate) const fn on_laravel_cloud(mut self, laravel_cloud: bool) -> Self {
         self.laravel_cloud = laravel_cloud;
         self
     }
 
-    /// Keep the forwarded headers of a trusted proxy, recording the client's
-    /// IP address, and remove them from any other request.
     pub(crate) fn apply<B>(&self, request: &mut http::Request<B>) {
         let proxies = match &self.proxies {
             Proxies::Unset if self.laravel_cloud => &Proxies::All,

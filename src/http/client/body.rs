@@ -9,27 +9,21 @@ use super::attachment::{Attachment, Source};
 use super::request::SentFile;
 use super::{Error, Request};
 
-/// What a pending request will send as its body, besides any attachments.
 #[derive(Clone, Default)]
 pub(super) enum Payload {
     #[default]
     Empty,
-    /// JSON or a raw body, whose content type is already a header.
     Bytes(Bytes),
-    /// Form fields: urlencoded, or multipart fields alongside attachments.
     Form(Vec<(String, String)>),
-    /// A file streamed from disk, whose content type is already a header.
     File(PathBuf),
 }
 
-/// An attachment and the form field it's sent under.
 #[derive(Clone)]
 pub(super) struct FilePart {
     pub(super) name: String,
     pub(super) attachment: Attachment,
 }
 
-/// A body ready to send. Each attempt reads files on disk only as it sends them.
 #[derive(Clone)]
 pub(super) enum Outgoing {
     Bytes(Bytes),
@@ -41,8 +35,6 @@ pub(super) enum Outgoing {
 }
 
 impl Outgoing {
-    /// The body to send for a payload and attachments, setting or removing the content type to
-    /// match. Relative paths resolve against `base_path`.
     pub(super) fn prepare(
         payload: &Payload,
         attachments: &[FilePart],
@@ -89,7 +81,6 @@ impl Outgoing {
         Ok(Self::Multipart { fields, parts })
     }
 
-    /// Give this body to a network request, opening any files.
     pub(super) async fn apply(&self, builder: reqwest::RequestBuilder) -> Result<reqwest::RequestBuilder, Error> {
         Ok(match self {
             Self::Bytes(body) if body.is_empty() => builder,
@@ -132,7 +123,6 @@ impl Outgoing {
         })
     }
 
-    /// The request as fakes see it, with any files read.
     pub(super) async fn snapshot(&self, mut request: Request) -> Result<Request, Error> {
         match self {
             Self::Bytes(body) => request.body = body.clone(),
@@ -162,7 +152,6 @@ impl Outgoing {
     }
 }
 
-/// Form fields as `application/x-www-form-urlencoded`.
 pub(super) fn encode(fields: &[(String, String)]) -> String {
     let mut encoded = url::form_urlencoded::Serializer::new(String::new());
     for (name, value) in fields {

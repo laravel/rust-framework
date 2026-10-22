@@ -1,6 +1,3 @@
-//! Exporting the framework's spans to OpenTelemetry, and carrying traces
-//! across services in W3C `traceparent` and `tracestate` headers.
-
 use http::{HeaderMap, HeaderName, HeaderValue};
 use opentelemetry::propagation::{Extractor, Injector, TextMapPropagator};
 use opentelemetry::trace::{TraceContextExt, TracerProvider};
@@ -43,9 +40,6 @@ pub(super) fn exporter(config: &Config) -> Result<Option<SdkTracerProvider>, Log
     ))
 }
 
-/// The layer that turns spans into OpenTelemetry spans. It exports every span up to
-/// `debug`, including the framework's query, cache and Redis spans. It also exports
-/// the events that the log level lets through, as events of their spans.
 pub(super) fn layer(provider: &SdkTracerProvider, config: &Config) -> BoxedLayer {
     let spans = filter_fn(|metadata| metadata.is_span() && *metadata.level() <= Level::DEBUG);
     let events = config
@@ -64,19 +58,16 @@ pub(super) fn layer(provider: &SdkTracerProvider, config: &Config) -> BoxedLayer
         .boxed()
 }
 
-/// Shut down the provider, exporting the spans it hasn't sent yet.
 pub(super) fn shut_down(provider: &SdkTracerProvider) {
     if let Err(error) = provider.shutdown() {
         tracing::warn!(target: "laravel::opentelemetry", %error, "Spans couldn't be exported before exiting");
     }
 }
 
-/// Rename a span that has started, as a request's span is renamed once routing finds its route.
 pub(crate) fn rename(span: &Span, name: String) {
     span.context().span().update_name(name);
 }
 
-/// Continue the trace an incoming request's `traceparent` header names, if it has a valid one.
 pub(crate) fn continue_trace(span: &Span, headers: &HeaderMap) {
     let parent = TraceContextPropagator::new().extract(&Headers(headers));
     if parent.span().span_context().is_valid() {
@@ -84,8 +75,6 @@ pub(crate) fn continue_trace(span: &Span, headers: &HeaderMap) {
     }
 }
 
-/// Name the span's trace in an outgoing request's `traceparent` and `tracestate` headers,
-/// when the span is exported.
 pub(crate) fn propagate(span: &Span, headers: &mut HeaderMap) {
     TraceContextPropagator::new().inject_context(&span.context(), &mut OutgoingHeaders(headers));
 }

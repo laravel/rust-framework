@@ -1,6 +1,3 @@
-//! Installing the application's logger, from its `logging` configuration
-//! and the layers it was given.
-
 use std::fmt;
 use std::io::IsTerminal;
 use std::sync::{Mutex, PoisonError};
@@ -21,7 +18,6 @@ use super::Application;
 use crate::config::logging::{Destination, LogChannel, LogFormat, Logging};
 use crate::context::Context;
 
-/// A `tracing` layer, boxed so layers of different types can be kept together.
 pub(super) type BoxedLayer = Box<dyn Layer<Registry> + Send + Sync>;
 
 /// Extra places for log events to go alongside the configured channels.
@@ -86,7 +82,6 @@ impl fmt::Debug for LogLayers {
     }
 }
 
-/// The layers waiting to be installed. The first install takes them.
 #[derive(Debug, Default)]
 pub struct PendingLayers(Mutex<Option<LogLayers>>);
 
@@ -207,8 +202,6 @@ impl Application {
         })
     }
 
-    /// The channel's writer, on a background thread so logging never slows
-    /// a request, and whether its output should show colors.
     fn writer(&self, channel: &LogChannel, config: &Logging) -> Result<(NonBlocking, WorkerGuard, bool), LoggingError> {
         Ok(match channel.destination {
             Destination::Stderr => {
@@ -246,7 +239,6 @@ fn use_ansi(is_terminal: bool) -> bool {
     std::env::var_os("FORCE_COLOR").map_or(is_terminal, |value| value != "0")
 }
 
-/// A channel's layer: its format, writing to its writer, filtered to its level.
 fn channel_layer(channel: &LogChannel, config: &Logging, writer: NonBlocking, ansi: bool, local: bool) -> BoxedLayer {
     // Retain the request, command and task spans at every channel level so warning-only channels keep their fields...
     let filter = channel
@@ -298,9 +290,6 @@ fn channel_layer(channel: &LogChannel, config: &Logging, writer: NonBlocking, an
     }
 }
 
-/// A channel's line format, plus the context values written with each line.
-/// Text lines show them after the event's fields, and JSON lines show them
-/// as `context`.
 struct WithContext<F> {
     format: F,
     json: bool,
@@ -465,8 +454,6 @@ impl<'writer, const CHANNEL: usize> FormatFields<'writer> for ChannelFields<CHAN
     }
 }
 
-/// How a JSON channel formats its spans' fields: as a JSON object, without
-/// the [OpenTelemetry fields](is_telemetry_field).
 struct JsonChannelFields;
 
 impl<'writer> FormatFields<'writer> for JsonChannelFields {
@@ -500,7 +487,6 @@ impl<'writer> FormatFields<'writer> for JsonChannelFields {
     }
 }
 
-/// Visits fields, leaving out the [OpenTelemetry fields](is_telemetry_field).
 struct WithoutTelemetry<'a, V>(&'a mut V);
 
 impl<V: tracing::field::Visit> tracing::field::Visit for WithoutTelemetry<'_, V> {
@@ -565,9 +551,6 @@ impl<V: tracing::field::Visit> tracing::field::Visit for WithoutTelemetry<'_, V>
     }
 }
 
-/// The fields the framework's spans record for OpenTelemetry, under the names
-/// from its semantic conventions. Channels leave them out, since each one repeats
-/// a field the line already has, such as `method`, or matters only to a tracing tool.
 fn is_telemetry_field(name: &str) -> bool {
     matches!(
         name,
@@ -586,37 +569,26 @@ fn is_telemetry_field(name: &str) -> bool {
     )
 }
 
-/// Whether a span times one database query, cache operation or Redis
-/// command. Those spans are for tracing tools, so channels leave them out,
-/// and their lines keep the request's or command's span.
 fn is_operation_span(metadata: &Metadata<'_>) -> bool {
     metadata.is_span() && matches!(metadata.target(), DB_TARGET | CACHE_TARGET | REDIS_TARGET)
 }
 
-/// A duration in milliseconds, to the microsecond, for a log line's `duration_ms` field.
 pub(crate) fn duration_ms(elapsed: std::time::Duration) -> f64 {
     (elapsed.as_secs_f64() * 1_000_000.0).round() / 1000.0
 }
 
-/// The target of the request's span.
 const REQUEST_TARGET: &str = "laravel::request";
 
-/// The target of a tick's span.
 pub(crate) const TICK_TARGET: &str = "laravel::tick";
 
-/// The target of a console command's span, and the line written as it finishes.
 pub(crate) const COMMAND_TARGET: &str = "laravel::console";
 
-/// The target of a scheduled task's span.
 pub(crate) const SCHEDULE_TARGET: &str = "laravel::schedule";
 
-/// The target of a database query's span.
 pub(crate) const DB_TARGET: &str = "laravel::db";
 
-/// The target of a cache operation's span, and the lines written as it finishes.
 pub(crate) const CACHE_TARGET: &str = "laravel::cache";
 
-/// The target of a Redis command's span, and the lines written as it finishes.
 pub(crate) const REDIS_TARGET: &str = "laravel::redis";
 
 #[cfg(test)]
@@ -628,7 +600,6 @@ mod tests {
 
     use super::*;
 
-    /// Log lines, written to memory.
     #[derive(Clone, Default)]
     struct Lines(Arc<Mutex<Vec<u8>>>);
 
@@ -746,7 +717,6 @@ mod tests {
         );
     }
 
-    /// The lines a channel writes, in a context with values.
     fn lines_in_context(format: LogFormat, ansi: bool) -> String {
         let lines = Lines::default();
         let (writer, guard) = tracing_appender::non_blocking(lines.clone());

@@ -135,8 +135,6 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
     })
 }
 
-/// The struct's `#[validate(form = "login")]`, as the `form` method.
-/// Rules belong on fields, so it's the only setting a struct takes.
 fn form(attrs: &[Attribute]) -> syn::Result<Option<TokenStream>> {
     let mut form = None;
     for attr in attrs.iter().filter(|attr| attr.path().is_ident("validate")) {
@@ -309,7 +307,6 @@ fn closest<'a>(name: &str, candidates: impl Iterator<Item = &'a str>) -> Option<
         .map(|(_, candidate)| candidate)
 }
 
-// Optimal string alignment distance, so a transposed pair counts as one typo...
 fn distance(left: &str, right: &str) -> usize {
     let (left, right): (Vec<char>, Vec<char>) = (left.chars().collect(), right.chars().collect());
     let mut rows = vec![(0..=right.len()).collect::<Vec<_>>()];
@@ -557,7 +554,6 @@ fn builtin(name: &str) -> Option<(&'static str, Arguments, bool)> {
         .map(|&(_, variant, arguments, implicit)| (variant, arguments, implicit))
 }
 
-// Attribute name, rule variant, argument syntax, and whether the rule is implicit...
 const BUILTINS: &[(&str, &str, Arguments, bool)] = {
     use Arguments::*;
     &[
@@ -787,7 +783,6 @@ impl ParsedRules {
     }
 }
 
-// Mirror the framework's runtime format check, so `Rule::date_format` and the derive accept the same formats...
 fn check_date_format(format: &LitStr) -> syn::Result<()> {
     let value = format.value();
     let check = || -> Result<(), jiff::Error> {

@@ -1,5 +1,3 @@
-//! The `database` driver: sessions in a table, through the application's database connections.
-
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -10,11 +8,6 @@ use crate::db::template::{is_identifier_path, prepare};
 use crate::db::{AnyConnection, AnyQuery, DatabaseManager, Driver};
 use crate::error::{Error, Result};
 
-/// Keeps sessions in a table with `id`, `user_id`, `ip_address`, `user_agent`, `payload` and
-/// `last_activity` columns. Writes leave `user_id` alone.
-///
-/// The store looks up the connection for each operation, so scoped default connections and replaced
-/// definitions apply. Last activity is a Unix timestamp in seconds.
 struct DatabaseStore {
     database: Arc<DatabaseManager>,
     connection: Option<String>,
@@ -56,8 +49,6 @@ impl DatabaseStore {
         }
     }
 
-    /// Prepare SQL written with the `{table}` table, `{id}`, `{ip_address}`, `{user_agent}`,
-    /// `{payload}` and `{last_activity}` columns, and `?` placeholders.
     fn query(&self, connection: &AnyConnection, template: &str) -> AnyQuery<'static> {
         prepare(
             connection,
@@ -144,7 +135,6 @@ impl SessionStore for DatabaseStore {
     }
 }
 
-/// The application's time, in whole seconds since the Unix epoch.
 fn now() -> i64 {
     let elapsed = crate::clock::system_now()
         .duration_since(UNIX_EPOCH)
@@ -153,7 +143,6 @@ fn now() -> i64 {
     i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
 }
 
-/// The earliest last activity of a session that hasn't been idle longer than `lifetime`.
 fn idle_since(lifetime: Duration) -> i64 {
     now().saturating_sub(i64::try_from(lifetime.as_secs()).unwrap_or(i64::MAX))
 }

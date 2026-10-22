@@ -1,6 +1,3 @@
-//! The `date` and `for_humans` filters: dates as people read them, in UTC unless
-//! explicitly converted for display.
-
 use jiff::civil::{Date, DateTime};
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, Zoned};
@@ -9,7 +6,6 @@ use minijinja::{Error, ErrorKind};
 
 use crate::time::Dates;
 
-/// The format `date` uses when it's given none: `October 5, 2026`.
 const DEFAULT_FORMAT: &str = "%B %-d, %Y";
 
 /// `{{ post.created_at|date }}`, `{{ post.created_at|date("%b %-d, %H:%M") }}`,
@@ -51,17 +47,11 @@ pub(super) fn for_humans(value: &Value) -> Result<Value, Error> {
     Ok(Value::from(then.for_humans()))
 }
 
-/// A date without a time, such as `2026-10-05`, which reads as "today"
-/// rather than as hours since midnight.
 fn date_only(text: &str) -> Option<Date> {
     // Jiff also reads a date from the start of a date-time, so only the date's own form counts...
     text.parse::<Date>().ok().filter(|date| date.to_string() == text)
 }
 
-/// The value as a date. The value may be an RFC 3339 timestamp, as `jiff`,
-/// `chrono` and `time` serialize them, or a `jiff` zoned date-time. It may
-/// also be a date-time or a date without a zone, read in `zone`, or a Unix
-/// timestamp in seconds. A missing value prints nothing, as `None` does.
 fn read(value: &Value, filter: &str, zone: &TimeZone) -> Result<Option<Zoned>, Error> {
     if value.is_none() || value.is_undefined() {
         return Ok(None);
@@ -110,7 +100,6 @@ fn unreadable(filter: &str, value: &str) -> Error {
     )
 }
 
-/// The timezone a filter was given with `tz=`, or UTC.
 fn zone(kwargs: &Kwargs) -> Result<TimeZone, Error> {
     kwargs.get::<Option<&str>>("tz")?.map_or_else(
         || Ok(TimeZone::UTC),

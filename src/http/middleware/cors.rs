@@ -22,7 +22,6 @@ use crate::http::{Request, Response};
 /// other `OPTIONS` request reaches its route, like other requests do.
 #[derive(Debug, Default)]
 pub struct HandleCors {
-    /// Built from the application's configuration on the first request.
     layer: OnceLock<CorsLayer>,
 }
 
@@ -60,8 +59,6 @@ impl Middleware for HandleCors {
     }
 }
 
-/// Whether the request asks which cross-origin requests are allowed, rather
-/// than being one.
 fn is_preflight<B>(request: &http::Request<B>) -> bool {
     request.method() == Method::OPTIONS && request.headers().contains_key(header::ACCESS_CONTROL_REQUEST_METHOD)
 }
@@ -135,7 +132,6 @@ fn allowed_origins(config: &Cors) -> AllowOrigin {
     })
 }
 
-/// Whether a list allows anything, by listing `*`.
 fn has_wildcard<T: AsRef<str>>(values: &[T]) -> bool {
     values.iter().any(|value| value.as_ref() == "*")
 }

@@ -1,5 +1,3 @@
-//! External processes: running and starting them, their options, and fakes.
-
 #![cfg(unix)]
 
 use std::path::Path;
@@ -33,7 +31,6 @@ fn app(base_path: &Path) -> Application {
         .create()
 }
 
-/// Each chunk's stream and text.
 fn chunks(outputs: &[Output]) -> Vec<(OutputKind, String)> {
     outputs
         .iter()
@@ -41,7 +38,6 @@ fn chunks(outputs: &[Output]) -> Vec<(OutputKind, String)> {
         .collect()
 }
 
-/// Everything one stream wrote, however it was split into chunks.
 fn written(outputs: &[Output], kind: OutputKind) -> String {
     outputs
         .iter()
@@ -466,7 +462,6 @@ async fn timeouts_drops_and_stops_end_everything_the_process_started() {
     assert!(!root.join("stopped").exists());
 }
 
-/// Wait for a process to create a file.
 async fn appears(path: &Path) {
     tokio::time::timeout(Duration::from_secs(10), async {
         while !path.exists() {

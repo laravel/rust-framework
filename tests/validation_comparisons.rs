@@ -138,7 +138,6 @@ async fn comparisons_accept_json_and_forms_and_keep_nullable_entries() {
         .await;
     response.assert_ok();
     assert_eq!(response.json()["minimum"], json!(9007199254740992_u64));
-    // Rules see the submitted decimal digits before the f64 field is decoded...
     assert_eq!(response.json()["above"], json!(9007199254740992.0));
 }
 

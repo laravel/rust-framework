@@ -210,7 +210,6 @@ impl<'a, T: Clone + Eq + Send + 'static> IntoFuture for MultiselectPrompt<'a, T>
     }
 }
 
-// Only scripted selections need type erasure, because one invocation may ask unrelated typed menus...
 pub struct ChoiceAnswer {
     value: Box<dyn Any + Send>,
     name: &'static str,

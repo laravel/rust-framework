@@ -32,7 +32,6 @@ enum Status {
     Aborted,
 }
 
-/// How a transaction finished, deciding which of its frames' callbacks run.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Outcome {
     Committed,
@@ -210,7 +209,6 @@ impl Drop for Callbacks {
     }
 }
 
-/// Whether this task runs inside a pending transaction of `connection`, directly or through other transactions.
 pub(super) fn is_inside(connection: u64) -> bool {
     let mut frame = current();
     while let Some(transaction) = frame {

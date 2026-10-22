@@ -1,5 +1,3 @@
-//! Config sections derived with `#[derive(Section)]`, and their discovery.
-
 use std::time::Duration;
 
 use laravel::Application;
@@ -30,7 +28,6 @@ pub struct Services {
     pub retries: u8,
 }
 
-/// `SERVICES_REGION`, lowercased.
 fn region_from_env(env: &Env) -> Option<String> {
     env.get::<String>("SERVICES_REGION").map(|region| region.to_lowercase())
 }
@@ -102,7 +99,6 @@ fn configure(env: Env) -> ApplicationBuilder {
     })
 }
 
-/// Discovers this crate's sections, as a package's provider would.
 struct DiscoveringProvider;
 
 impl ServiceProvider for DiscoveringProvider {

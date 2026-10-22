@@ -1,5 +1,3 @@
-//! Reading the application's configuration from the environment.
-
 use laravel::Application;
 use laravel::config::Config;
 use laravel::config::Env;
