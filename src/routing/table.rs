@@ -3,6 +3,7 @@
 
 use std::any::TypeId;
 use std::collections::HashMap;
+use std::fmt::Write;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -332,7 +333,7 @@ pub fn fill<'a>(uri: &'a str, params: &mut Params) -> std::result::Result<String
         let Segment { text, parameter } = Segment::parse(segment);
         let Some(parameter) = parameter else {
             path.push('/');
-            path.push_str(&text);
+            path.push_str(&encode_text(&text));
             continue;
         };
         let (parameter, optional) = parameter
@@ -353,7 +354,7 @@ pub fn fill<'a>(uri: &'a str, params: &mut Params) -> std::result::Result<String
         }
         let value = value.ok_or(name)?;
         path.push('/');
-        path.push_str(&text);
+        path.push_str(&encode_text(&text));
         if wildcard {
             path.push_str(&value.split('/').map(encode_segment).collect::<Vec<_>>().join("/"));
         } else {
@@ -406,6 +407,32 @@ impl<'a> Segment<'a> {
         self.parameter
             .map(|parameter| parameter.trim_start_matches('*').trim_end_matches('?'))
     }
+
+    /// The segment as clients send it: its text percent-encoded, then its parameter in braces.
+    pub(super) fn encoded(&self) -> String {
+        let mut encoded = encode_text(&self.text);
+        if let Some(parameter) = self.parameter {
+            let _ = write!(encoded, "{{{parameter}}}");
+        }
+        encoded
+    }
+}
+
+/// Percent-encode a route's static text as browsers do in a path, with
+/// uppercase hex. Other characters, including `%`, stay as written.
+fn encode_text(text: &str) -> String {
+    let mut encoded = String::with_capacity(text.len());
+
+    for byte in text.bytes() {
+        if byte <= b' ' || byte >= 0x7F || matches!(byte, b'"' | b'#' | b'<' | b'>' | b'?' | b'^' | b'`' | b'{' | b'}')
+        {
+            let _ = write!(encoded, "%{byte:02X}");
+        } else {
+            encoded.push(byte as char);
+        }
+    }
+
+    encoded
 }
 
 /// The routes of the application's route files.
@@ -848,8 +875,10 @@ mod tests {
     #[case::wildcard_keeps_slashes("/files/{*path}", params(&["docs/a b.pdf"], &[]), "/files/docs/a%20b.pdf")]
     #[case::after_static_text("/user-{id}", params(&["42"], &[]), "/user-42")]
     #[case::named_after_static_text("/user-{id}", params(&[], &[("id", "42")]), "/user-42")]
-    #[case::escaped_braces("/{{hello}}/{id}", params(&["1"], &[]), "/{hello}/1")]
-    #[case::escaped_braces_before_a_parameter("/{{x}}-{id}", params(&["1"], &[]), "/{x}-1")]
+    #[case::escaped_braces("/{{hello}}/{id}", params(&["1"], &[]), "/%7Bhello%7D/1")]
+    #[case::escaped_braces_before_a_parameter("/{{x}}-{id}", params(&["1"], &[]), "/%7Bx%7D-1")]
+    #[case::non_ascii_text("/café/{id}", params(&["1"], &[]), "/caf%C3%A9/1")]
+    #[case::sub_delimiters_and_percent_escapes("/@a:b+c/caf%C3%A9", params(&[], &[]), "/@a:b+c/caf%C3%A9")]
     fn fills_route_parameters(#[case] uri: &str, #[case] mut params: Params, #[case] expected: &str) {
         assert_eq!(fill(uri, &mut params).unwrap(), expected);
     }

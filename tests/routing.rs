@@ -683,6 +683,51 @@ async fn signed_urls_cover_the_generated_domain() {
         .assert_status(403);
 }
 
+async fn cafe() -> &'static str {
+    "café"
+}
+
+async fn literal_braces(Params(id): Params<u64>) -> String {
+    format!("braces {id}")
+}
+
+async fn signed_cafe() {}
+
+#[tokio::test]
+async fn static_route_text_matches_and_links_in_its_percent_encoded_form() {
+    let app = configure(|route| {
+        route.get("/café", cafe);
+        route.get("/{{hello}}/{id}", literal_braces);
+        route.get("/signé", signed_cafe).middleware(ValidateSignature::new());
+        route.get("/@team:a+b", || async { "sub-delimiters" });
+    })
+    .create();
+    app.get("/caf%C3%A9").await.assert_ok().assert_see("café");
+    app.get("/%7Bhello%7D/1").await.assert_ok().assert_see("braces 1");
+    app.get("/@team:a+b").await.assert_ok();
+
+    let (cafe_url, braces_url, signed) = app
+        .scope(async {
+            (
+                laravel::url::route(cafe, ()).unwrap(),
+                laravel::url::route(literal_braces, 1).unwrap(),
+                laravel::url::signed_route(signed_cafe, ()).unwrap(),
+            )
+        })
+        .await;
+    assert_eq!(cafe_url, "http://example.com:8000/caf%C3%A9");
+    assert_eq!(braces_url, "http://example.com:8000/%7Bhello%7D/1");
+    assert!(signed.starts_with("http://example.com:8000/sign%C3%A9?"), "{signed}");
+    app.get(signed.strip_prefix("http://example.com:8000").unwrap())
+        .await
+        .assert_ok();
+
+    let result = app.command("route:list --json").await;
+    let routes: serde_json::Value = serde_json::from_str(result.output()).unwrap();
+    assert_eq!(routes[0]["uri"], "/café");
+    assert_eq!(routes[1]["uri"], "/{{hello}}/{id}");
+}
+
 #[tokio::test]
 async fn route_listing_includes_domains_and_logical_optional_patterns() {
     let app = configure(|route| {
@@ -711,6 +756,8 @@ fn malformed_patterns_and_optional_route_conflicts_fail_at_startup() {
         ("/posts/{*path?}", "whole trailing"),
         ("/users/:id", "in braces"),
         ("/files/*", "in braces"),
+        ("/posts/{id", "unmatched brace"),
+        ("/posts/a}b", "unmatched brace"),
     ] {
         let error = configure(move |route| {
             route.get(uri, || async {});

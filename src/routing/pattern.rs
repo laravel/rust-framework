@@ -1,5 +1,8 @@
 //! Check a route's URI pattern, and expand trailing optional segments while
-//! retaining the logical route's URI.
+//! retaining the logical route's URI. Paths have their static text percent-encoded,
+//! as clients send it.
+
+use super::table::Segment;
 
 pub(super) fn paths(uri: &str) -> Result<Vec<String>, String> {
     if let Some(segment) = uri.split('/').find(|segment| segment.starts_with([':', '*'])) {
@@ -13,8 +16,13 @@ pub(super) fn paths(uri: &str) -> Result<Vec<String>, String> {
              though text may come before it, as in `post-{{id}}`"
         ));
     }
+    if let Some(segment) = uri.split('/').find(|segment| has_unmatched_brace(segment)) {
+        return Err(format!(
+            "`{segment}` has an unmatched brace: write `{{{{` or `}}}}` for a literal brace"
+        ));
+    }
     if !uri.contains('?') {
-        return Ok(vec![uri.to_owned()]);
+        return Ok(vec![encode(uri)]);
     }
     let mut segments = Vec::new();
     let mut first_optional = None;
@@ -39,8 +47,32 @@ pub(super) fn paths(uri: &str) -> Result<Vec<String>, String> {
     let minimum = first_optional.unwrap_or(segments.len());
     Ok((minimum..=segments.len())
         .rev()
-        .map(|length| format!("/{}", segments[..length].join("/")))
+        .map(|length| encode(&format!("/{}", segments[..length].join("/"))))
         .collect())
+}
+
+/// The path with each segment's static text percent-encoded.
+fn encode(uri: &str) -> String {
+    uri.split('/')
+        .map(|segment| Segment::parse(segment).encoded())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// Whether a segment has a `}` that closes nothing, or a `{` that's never closed.
+fn has_unmatched_brace(segment: &str) -> bool {
+    let mut characters = segment.char_indices().peekable();
+
+    while let Some((index, character)) = characters.next() {
+        match character {
+            '{' | '}' if characters.next_if(|(_, next)| *next == character).is_some() => {}
+            '{' => return !segment[index..].contains('}'),
+            '}' => return true,
+            _ => {}
+        }
+    }
+
+    false
 }
 
 /// Whether a segment continues after a parameter, as in `{post}.html` or
@@ -72,6 +104,7 @@ pub(super) fn fallback_paths(uri: &str) -> Result<Vec<String>, String> {
     if prefix.is_empty() {
         Ok(Vec::new())
     } else {
-        Ok(vec![prefix.to_owned(), format!("{prefix}/{{*fallback}}")])
+        let prefix = encode(prefix);
+        Ok(vec![prefix.clone(), format!("{prefix}/{{*fallback}}")])
     }
 }
