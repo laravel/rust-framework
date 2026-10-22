@@ -164,7 +164,7 @@ Routing follows the query method you call, because Laravel Omega never parses yo
 
 Reads use the writer instead while a transaction is active on that connection in the current scope, when you force it, or when the connection is `sticky` and the current scope has modified records. Each HTTP request, console command, and `Application::scope` starts with fresh state. Rolling back a transaction doesn't clear the modified state. Outside an application context, reads always use the writer.
 
-With multiple hosts, Laravel Omega picks one at random and tries another host if one fails to connect. A host that refuses connections fails at once, before its pool opens a connection, so the next host is tried without waiting for the `acquire_timeout`. The host that worked is remembered for later acquisitions. A configured reader that's unavailable returns an error rather than quietly falling back to the writer. `max_connections` and `acquire_timeout` apply to each host's pool separately.
+With multiple hosts, Laravel Omega picks one at random and tries another host if one fails to connect. A configured reader that's unavailable returns an error rather than quietly falling back to the writer. `max_connections` and `acquire_timeout` apply to each host's pool separately.
 
 > [!WARNING]
 > A read running concurrently with a write has no read-after-write guarantee. Await the write first so sticky routing can take effect.

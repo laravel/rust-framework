@@ -1,7 +1,5 @@
-use std::io;
 use std::path::Path;
 
-use futures_util::future::BoxFuture;
 use sqlx::Database;
 
 use crate::config::database::Source;
@@ -17,7 +15,7 @@ pub trait Backend: Database<Connection: Sync> + Sync + private::Sealed {
     fn initialize<'c>(
         connection: &'c mut Self::Connection,
         statements: &'c [sqlx::SqlStr],
-    ) -> BoxFuture<'c, sqlx::Result<()>>;
+    ) -> futures_util::future::BoxFuture<'c, sqlx::Result<()>>;
     #[doc(hidden)]
     fn native(source: &Source) -> Option<&<Self::Connection as sqlx::Connection>::Options>;
     #[doc(hidden)]
@@ -31,13 +29,6 @@ pub trait Backend: Database<Connection: Sync> + Sync + private::Sealed {
         base_path: &Path,
         host: Option<&str>,
     ) -> Result<<Self::Connection as sqlx::Connection>::Options>;
-    /// Check that the host accepts TCP connections. The pool retries a refused host until its
-    /// acquire timeout, as if the server were starting up, so this runs before the pool opens its
-    /// first connection to fail at once instead, and lets another host be tried.
-    #[doc(hidden)]
-    fn reach(_: &<Self::Connection as sqlx::Connection>::Options) -> BoxFuture<'_, io::Result<()>> {
-        Box::pin(async { Ok(()) })
-    }
     #[doc(hidden)]
     fn rows_affected(result: &Self::QueryResult) -> u64;
     #[doc(hidden)]
@@ -76,17 +67,6 @@ fn connect_options<DB: Backend>(source: &Source) -> Result<<DB::Connection as sq
     }
 }
 
-/// Open and drop a TCP connection to the host. A socket needs no check: the pool doesn't retry a missing one.
-#[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
-fn reach_tcp(address: Option<(&str, u16)>) -> BoxFuture<'_, io::Result<()>> {
-    Box::pin(async move {
-        if let Some(address) = address {
-            tokio::net::TcpStream::connect(address).await?;
-        }
-        Ok(())
-    })
-}
-
 macro_rules! connection_methods {
     () => {
         fn clone_arguments(arguments: &Self::Arguments) -> Self::Arguments {
@@ -96,7 +76,7 @@ macro_rules! connection_methods {
         fn initialize<'c>(
             connection: &'c mut Self::Connection,
             statements: &'c [sqlx::SqlStr],
-        ) -> BoxFuture<'c, sqlx::Result<()>> {
+        ) -> futures_util::future::BoxFuture<'c, sqlx::Result<()>> {
             Box::pin(async move {
                 for statement in statements {
                     sqlx::raw_sql(statement.clone()).execute(&mut *connection).await?;
@@ -125,10 +105,6 @@ impl Backend for sqlx::Postgres {
             Some(host) => options.host(host),
             None => options,
         })
-    }
-    fn reach(options: &sqlx::postgres::PgConnectOptions) -> BoxFuture<'_, io::Result<()>> {
-        let tcp = options.get_socket().is_none() && !options.get_host().starts_with('/');
-        reach_tcp(tcp.then(|| (options.get_host(), options.get_port())))
     }
     fn rows_affected(result: &Self::QueryResult) -> u64 {
         result.rows_affected()
@@ -168,14 +144,6 @@ impl Backend for sqlx::MySql {
             Some(host) => options.host(host),
             None => options,
         })
-    }
-    fn reach(options: &sqlx::mysql::MySqlConnectOptions) -> BoxFuture<'_, io::Result<()>> {
-        reach_tcp(
-            options
-                .get_socket()
-                .is_none()
-                .then(|| (options.get_host(), options.get_port())),
-        )
     }
     fn rows_affected(result: &Self::QueryResult) -> u64 {
         result.rows_affected()
