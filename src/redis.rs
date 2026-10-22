@@ -170,7 +170,12 @@ pub fn named(name: &str) -> Result<Connection> {
 
 /// A lifetime in whole milliseconds, as `PX` and `PEXPIRE` take it. It's at least one, since Redis rejects zero.
 pub(crate) fn milliseconds(lifetime: std::time::Duration) -> u64 {
-    u64::try_from(lifetime.as_millis()).unwrap_or(u64::MAX).max(1)
+    // Redis rejects lifetimes that overflow a signed 64-bit time once added to now, so cap them at millions of years...
+    const LONGEST: u64 = i64::MAX as u64 / 2;
+
+    u64::try_from(lifetime.as_millis())
+        .unwrap_or(u64::MAX)
+        .clamp(1, LONGEST)
 }
 
 pub(crate) struct RedisServiceProvider;
@@ -178,5 +183,20 @@ pub(crate) struct RedisServiceProvider;
 impl ServiceProvider for RedisServiceProvider {
     fn register(&self, app: &mut Registrar) {
         app.instance(RedisManager::new(&app.config().redis));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::milliseconds;
+
+    #[test]
+    fn lifetimes_are_whole_milliseconds_redis_accepts() {
+        assert_eq!(milliseconds(Duration::ZERO), 1);
+        assert_eq!(milliseconds(Duration::from_micros(1_500)), 1);
+        assert_eq!(milliseconds(Duration::from_secs(60)), 60_000);
+        assert_eq!(milliseconds(Duration::MAX), i64::MAX as u64 / 2);
     }
 }

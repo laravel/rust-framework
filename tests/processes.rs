@@ -432,6 +432,40 @@ async fn abandoning_a_wait_or_stop_kills_the_process() {
     assert!(!root.join("stopped").exists());
 }
 
+#[tokio::test]
+async fn timeouts_drops_and_stops_end_everything_the_process_started() {
+    let root = TempDir::new("process-groups");
+    let app = app(&root);
+
+    app.scope(async {
+        let error = Process::shell("touch timing; (sleep 1; touch timed) & wait")
+            .timeout(Duration::from_millis(300))
+            .run()
+            .await
+            .unwrap_err();
+        assert!(error.downcast_ref::<ProcessTimedOut>().is_some());
+
+        let dropped = Process::shell("touch dropping; (sleep 1; touch dropped) & wait")
+            .start()
+            .unwrap();
+        appears(&root.join("dropping")).await;
+        drop(dropped);
+
+        let stopping = Process::shell("touch stopping; (sleep 1; touch stopped) & wait")
+            .start()
+            .unwrap();
+        appears(&root.join("stopping")).await;
+        assert_eq!(stopping.stop(5.seconds()).await.unwrap().exit_code(), None);
+    })
+    .await;
+
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(root.join("timing").exists());
+    assert!(!root.join("timed").exists());
+    assert!(!root.join("dropped").exists());
+    assert!(!root.join("stopped").exists());
+}
+
 /// Wait for a process to create a file.
 async fn appears(path: &Path) {
     tokio::time::timeout(Duration::from_secs(10), async {

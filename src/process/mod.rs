@@ -562,6 +562,9 @@ fn spawn(invocation: &Invocation) -> Result<tokio::process::Child> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    // Lead a new process group, so timeouts, drops and signals reach everything the process starts...
+    #[cfg(unix)]
+    command.process_group(0);
     if !invocation.inherit_env {
         command.env_clear();
     }

@@ -117,7 +117,9 @@ CACHE_STORE=failover
 
 Every operation starts with the first store again, so the failover store uses the first store as soon as it recovers. When every store fails, the operation returns the last store's error. When a store starts failing, Laravel Omega [logs a warning](#logging).
 
-Laravel Omega doesn't copy values and locks between stores. Anything written to the fallback during an outage is invisible once the first store is back. So either fail over to a store that all your servers share, or accept that each server caches and locks on its own during an outage.
+Laravel Omega doesn't copy values between stores. Anything written to the fallback during an outage is invisible once the first store is back. So either fail over to a store that all your servers share, or accept that each server caches on its own during an outage.
+
+[Locks](#atomic-locks) don't fail over. They always use the first store, so while it's down, lock operations return its error. A lock taken in the fallback would stop protecting anything once the first store recovers, because another process could take the same lock there. Values do fail over, so a claim made with `add` can succeed in the fallback during an outage. Use a lock when only one process may do the work.
 
 A failover store can list only configured stores, and it can't lead back to itself. Either mistake stops the application from starting.
 

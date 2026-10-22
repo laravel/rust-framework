@@ -33,7 +33,7 @@ const DRAIN: Duration = Duration::from_millis(100);
 
 /// Run the process until it exits, or until it times out.
 pub(super) async fn drive(
-    mut child: Child,
+    child: Child,
     invocation: Invocation,
     mut sink: Sink,
     mut controls: Option<mpsc::UnboundedReceiver<Control>>,
@@ -46,15 +46,16 @@ pub(super) async fn drive(
         input,
         ..
     } = invocation;
+    let mut child = ProcessGroup(child);
     let started = Instant::now();
     let deadline = timeout.and_then(|timeout| started.checked_add(timeout));
     let mut idle_deadline = idle_timeout.and_then(|timeout| started.checked_add(timeout));
-    let mut stdout = child.stdout.take();
-    let mut stderr = child.stderr.take();
+    let mut stdout = child.0.stdout.take();
+    let mut stderr = child.0.stderr.take();
     let mut stdout_buffer = vec![0; 8192];
     let mut stderr_buffer = vec![0; 8192];
 
-    let stdin = child.stdin.take();
+    let stdin = child.0.stdin.take();
     let write_input = async move {
         if let (Some(mut stdin), Some(input)) = (stdin, input) {
             // A process may exit without reading all its input, which isn't an error...
@@ -80,13 +81,12 @@ pub(super) async fn drive(
                 }
             }
             () = &mut write_input, if writing => writing = false,
-            exited = child.wait() => {
+            exited = child.0.wait() => {
                 status = Some(exited.with_context(|| format!("Failed to wait for `{command}`"))?);
             }
             control = receive(&mut controls), if controls.is_some() => match control {
                 Some(Control::Signal(signal)) => send(&child, signal),
-                // Killing fails only when the process has already exited...
-                Some(Control::Kill) => drop(child.start_kill()),
+                Some(Control::Kill) => child.kill(),
                 None => controls = None,
             },
             () = sleep_until(deadline.unwrap_or(started)), if deadline.is_some() => {
@@ -141,10 +141,15 @@ fn received<T>(sink: &mut Sink, kind: OutputKind, pipe: &mut Option<T>, bytes: &
 }
 
 /// Kill a process that ran too long, keeping what it wrote.
-async fn kill(mut child: Child, mut sink: Sink, command: String, timeout: Duration, idle: bool) -> ProcessTimedOut {
-    // Killing fails only when the process has already exited, which is fine...
-    let _ = child.start_kill();
-    let _ = child.wait().await;
+async fn kill(
+    mut child: ProcessGroup,
+    mut sink: Sink,
+    command: String,
+    timeout: Duration,
+    idle: bool,
+) -> ProcessTimedOut {
+    child.kill();
+    let _ = child.0.wait().await;
     sink.finish(OutputKind::Stdout);
     sink.finish(OutputKind::Stderr);
 
@@ -169,19 +174,47 @@ async fn receive(controls: &mut Option<mpsc::UnboundedReceiver<Control>>) -> Opt
     }
 }
 
-/// Send a signal unless the process has been reaped. A reaped process's ID may belong to another process.
-#[cfg(unix)]
-fn send(child: &Child, signal: Signal) {
-    if let Some(id) = child.id().and_then(|id| i32::try_from(id).ok()) {
-        // SAFETY: `kill` takes plain integers, and the ID is our unreaped child's...
-        unsafe {
-            libc::kill(id, signal.number());
+/// A process leading its own process group, so signals reach everything it started.
+///
+/// Dropping it while the process runs kills the whole group. Once the process has exited and
+/// been reaped, programs it left running in the background are left alone.
+struct ProcessGroup(Child);
+
+impl ProcessGroup {
+    /// Kill the process and everything else in its group.
+    fn kill(&mut self) {
+        #[cfg(unix)]
+        self.signal(libc::SIGKILL);
+        // Killing fails only when the process has already exited, which is fine...
+        let _ = self.0.start_kill();
+    }
+
+    /// Signal the group unless the process has been reaped. A reaped process's ID may name another group.
+    #[cfg(unix)]
+    fn signal(&self, signal: i32) {
+        if let Some(id) = self.0.id().and_then(|id| i32::try_from(id).ok()) {
+            // SAFETY: `killpg` takes plain integers, and the ID is our unreaped child's, which leads its group...
+            unsafe {
+                libc::killpg(id, signal);
+            }
         }
     }
 }
 
+#[cfg(unix)]
+impl Drop for ProcessGroup {
+    fn drop(&mut self) {
+        self.signal(libc::SIGKILL);
+    }
+}
+
+#[cfg(unix)]
+fn send(child: &ProcessGroup, signal: Signal) {
+    child.signal(signal.number());
+}
+
 #[cfg(not(unix))]
-fn send(_: &Child, signal: Signal) {
+fn send(_: &ProcessGroup, signal: Signal) {
     match signal {}
 }
 

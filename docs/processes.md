@@ -101,7 +101,7 @@ Process::new(["npm", "run", "build"]).path("frontend").run().await?;
 <a name="timeouts"></a>
 ### Timeouts
 
-Laravel Omega stops a process that runs for more than 60 seconds, and `run` returns a `ProcessTimedOut` error. The error's `result()` holds whatever the process wrote before it stopped. Change the limit with `timeout`, or remove it with `forever`. Like the cache's lifetimes, a limit can be a span, such as `5.minutes()` with `laravel::time::ToSpan` in scope, or a `std::time::Duration`:
+Laravel Omega stops a process that runs for more than 60 seconds, and `run` returns a `ProcessTimedOut` error. The error's `result()` holds whatever the process wrote before it stopped. On Unix, a timeout also stops the programs the process started, as described in [Signals and stopping](#signals-and-stopping). Change the limit with `timeout`, or remove it with `forever`. Like the cache's lifetimes, a limit can be a span, such as `5.minutes()` with `laravel::time::ToSpan` in scope, or a `std::time::Duration`:
 
 ```rust
 Process::new(["bash", "import.sh"]).timeout(5.minutes()).run().await?;
@@ -291,8 +291,10 @@ let result = server.stop(10.seconds()).await?;
 
 Dropping a `RunningProcess` kills the process immediately. So does dropping a `run`, `wait`, or `stop` that hasn't finished. That happens when a client disconnects mid-request or when the server's shutdown deadline cuts off a handler.
 
+On Unix, each process runs in its own process group. Signals, `stop`, timeouts, and drops reach the whole group, so they also stop the programs the process started, such as those a shell command runs. Because the process isn't in your terminal's group, pressing Ctrl+C reaches your application but not the process directly. The process stops when your application drops it, such as when the shutdown deadline cuts off the handler that started it.
+
 > [!WARNING]
-> Stopping a process doesn't stop the programs it started in the background, such as those a shell command started. Those programs may keep running, so prefer `Process::new` for long-running work.
+> A process that exits on its own doesn't take its background programs with it. A program started with `&` keeps running after the process finishes, and so does a program that moves to a group of its own.
 
 <a name="concurrent-processes"></a>
 ## Concurrent processes

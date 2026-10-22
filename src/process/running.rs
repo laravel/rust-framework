@@ -17,7 +17,8 @@ use crate::Result;
 /// A process [started](super::Process::start) in the background.
 ///
 /// A background task reads the output as the process runs, so the process
-/// never waits on a full pipe. Dropping the handle kills the process.
+/// never waits on a full pipe. Dropping the handle kills the process and
+/// everything it started.
 /// [`wait`](Self::wait) for it to finish, or [`stop`](Self::stop) it gracefully.
 ///
 /// ```no_run
@@ -57,7 +58,7 @@ struct Driver {
 
 impl Drop for Driver {
     fn drop(&mut self) {
-        // Cancelling the task drops the child, which kills it, even when a `wait` or `stop` is abandoned...
+        // Cancelling the task drops the child, which kills its group, even when a `wait` or `stop` is abandoned...
         self.task.abort();
     }
 }
@@ -167,7 +168,8 @@ impl RunningProcess {
 
     /// Send a signal to the process, such as [`Signal::Terminate`] or [`Signal::User2`].
     ///
-    /// A faked process ignores signals.
+    /// The process runs in its own process group, so the signal also reaches the programs it
+    /// started. A faked process ignores signals.
     ///
     /// ```no_run
     /// use laravel::console::Signal;
@@ -196,8 +198,8 @@ impl RunningProcess {
 
     /// Stop the process gracefully, and return its result.
     ///
-    /// On Unix, this sends the process [`Signal::Terminate`], then kills it if it's
-    /// still running after the grace period, such as `10.seconds()` or a
+    /// On Unix, this sends the process and the programs it started [`Signal::Terminate`],
+    /// then kills them if the process is still running after the grace period, such as `10.seconds()` or a
     /// `std::time::Duration`. On Windows, this kills the process immediately. A process
     /// that finishes on its own first returns its result as usual. Dropping the
     /// future kills the process.

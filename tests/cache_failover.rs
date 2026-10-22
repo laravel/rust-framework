@@ -212,34 +212,23 @@ async fn when_every_store_fails_the_last_error_is_returned() -> laravel::Result<
 }
 
 #[tokio::test]
-async fn locks_use_the_first_store_that_works() -> laravel::Result<()> {
+async fn locks_always_use_the_first_store() -> laravel::Result<()> {
     let (app, primary, _backup) = app();
     primary.set_down(true);
 
     app.scope(async {
         let lock = cache::lock("reports", MINUTE)?;
-        assert!(lock.acquire().await?);
-        assert!(cache::store("backup")?.lock("reports", MINUTE).is_locked().await?);
-        assert!(lock.release().await?);
-        Ok(())
-    })
-    .await
-}
-
-#[tokio::test]
-async fn locks_taken_by_a_later_store_are_kept_there_after_the_first_store_recovers() -> laravel::Result<()> {
-    let (app, primary, _backup) = app();
-    primary.set_down(true);
-
-    app.scope(async {
-        let lock = cache::lock("reports", MINUTE)?;
-        assert!(lock.acquire().await?);
-        primary.set_down(false);
-
-        assert!(cache::lock("reports", MINUTE)?.is_locked().await?);
-        assert!(lock.refresh().await?);
-        assert!(lock.release().await?);
+        let error = lock.acquire().await.unwrap_err();
+        assert_eq!(error.status(), 503);
+        assert!(lock.is_locked().await.is_err());
         assert!(!cache::store("backup")?.lock("reports", MINUTE).is_locked().await?);
+        assert!(cache::add("claim", true, MINUTE).await?, "values still fail over");
+
+        primary.set_down(false);
+        assert!(lock.acquire().await?);
+        assert!(!cache::lock("reports", MINUTE)?.acquire().await?);
+        assert!(cache::store("primary")?.lock("reports", MINUTE).is_locked().await?);
+        assert!(lock.release().await?);
         Ok(())
     })
     .await

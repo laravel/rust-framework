@@ -100,6 +100,16 @@ async fn values_contract(app: &Application, prefix: &str) -> laravel::Result<()>
     assert!((59 * 60 * 1000..=60 * 60 * 1000).contains(&expires_in(&mut values, &raw("a")).await));
     assert!(!cache.touch("missing", HOUR).await?);
 
+    // The longest lifetime is too long for Redis as is, so the store caps it...
+    cache.put("forever", 1, Duration::MAX).await?;
+    cache.put_many([("eternal", 1)], Duration::MAX).await?;
+    assert!(cache.add("claimed forever", 1, Duration::MAX).await?);
+    assert_eq!(cache.increment_or_add("counted forever", 1, Duration::MAX).await?, 1);
+    assert!(cache.touch("a", Duration::MAX).await?);
+    for key in ["forever", "eternal", "claimed forever", "counted forever", "a"] {
+        assert!(expires_in(&mut values, &raw(key)).await > 1_000_000_000_000_000);
+    }
+
     cache.put("brief", true, Duration::from_millis(50)).await?;
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(cache.get::<bool>("brief").await?, None);
@@ -156,6 +166,11 @@ async fn locks_contract(app: &Application, prefix: &str) -> laravel::Result<()> 
     assert!(second.acquire().await?);
     first.force_release().await?;
     assert!(!second.is_locked().await?);
+
+    let forever = cache.lock("forever", Duration::MAX);
+    assert!(forever.acquire().await?);
+    assert!(forever.refresh_for(Duration::MAX).await?);
+    assert!(forever.release().await?);
 
     Ok(())
 }
