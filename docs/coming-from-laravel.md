@@ -382,6 +382,9 @@ To learn more about HTTP tests, see [Testing](testing.md).
 | `TransformsRequest` middleware | `request.transform_input(\|input\| ..)` in a middleware |
 | `max_file_uploads` and `max_input_vars` in `php.ini` | `SERVER_MAX_FILE_UPLOADS` and `SERVER_MAX_INPUT_VARS`, 20 and 1,000 by default |
 | `DB::select('select * from users where email = ?', [$email])` | `db::query!("SELECT * FROM users WHERE email = {email}").select().await?` |
+| `DB::connection('reporting')->select(..)` | `db::query!(db::connection("reporting")?, "..").select().await?` |
+| `DB::transaction(fn () => ..)`, `DB::beginTransaction()` | `db::transaction(async \|tx\| { .. }).await?`, `db::begin().await?` |
+| `DB::listen(fn ($query) => ..)` | `db::listen(\|query\| { .. })` |
 | `abort(404)` | `laravel::abort!(404)` |
 | `abort(429, headers: [...])` | `laravel::abort(429).with_header(..)` |
 | An exception's status | [`#[derive(Status)]`](errors.md#errors-with-their-own-status) with `#[status(402)]` on the error type, or `exceptions.status::<E>(402)` for another crate's type |

@@ -586,6 +586,81 @@ pub fn connection_for<DB: Backend>(name: &str) -> Result<Connection<DB>> {
     manager().connection_for(name)
 }
 
+/// Begin a writer transaction on the default connection.
+///
+/// # Errors
+/// Fails on connection lookup, writer acquisition or transaction startup.
+/// # Panics
+/// Panics outside an application context.
+#[cfg(feature = "database")]
+#[track_caller]
+pub fn begin() -> impl Future<Output = Result<AnyTransaction<'static>>> {
+    let connection = default_connection();
+    async move { connection?.begin().await }
+}
+
+/// Run a callback in a writer transaction on the default connection, committing success and rolling back errors.
+///
+/// # Errors
+/// Returns connection lookup, startup, callback, commit, rollback or deferred callback failures.
+/// # Panics
+/// Panics outside an application context.
+///
+/// ```no_run
+/// # #[cfg(feature = "database")]
+/// # async fn example() -> laravel::Result<()> {
+/// use laravel::db;
+///
+/// let order_id = db::transaction(async |tx| {
+///     let order = db::query!(tx, "INSERT INTO orders (total) VALUES (100)").insert().await?;
+///     db::query!(tx, "INSERT INTO audits (subject) VALUES ('order')").insert().await?;
+///     Ok(order.last_insert_id()?)
+/// })
+/// .await?;
+/// # Ok(()) }
+/// ```
+#[cfg(feature = "database")]
+#[track_caller]
+pub fn transaction<T, F>(callback: F) -> impl Future<Output = Result<T>>
+where
+    F: AsyncFnOnce(&mut AnyTransaction<'_>) -> Result<T>,
+{
+    let connection = default_connection();
+    async move { connection?.transaction(callback).await }
+}
+
+/// Retry a complete transaction on the default connection after a classified concurrency failure.
+/// See [`AnyConnection::transaction_with_attempts`] for the retry rules.
+///
+/// # Errors
+/// Returns connection lookup failures, invalid attempt counts, exhaustion or non-retryable errors.
+/// # Panics
+/// Panics outside an application context.
+#[cfg(feature = "database")]
+#[track_caller]
+pub fn transaction_with_attempts<T, F>(attempts: u32, callback: F) -> impl Future<Output = Result<T>>
+where
+    F: AsyncFnOnce(&mut AnyTransaction<'_>) -> Result<T> + Clone,
+{
+    let connection = default_connection();
+    async move { connection?.transaction_with_attempts(attempts, callback).await }
+}
+
+/// Observe successful managed queries on every connection, with redacted binding values by default.
+///
+/// # Panics
+/// Panics outside an application context, or when the manager isn't registered.
+///
+/// ```no_run
+/// laravel::db::listen(|query| {
+///     tracing::debug!(connection = %query.connection, sql = %query.sql, elapsed = ?query.elapsed);
+/// });
+/// ```
+#[track_caller]
+pub fn listen(callback: impl Fn(&QueryInfo) + Send + Sync + 'static) {
+    manager().listen(callback);
+}
+
 /// Run a future with a task-local default connection in the application context.
 /// See [`DatabaseManager::using_connection`] for inheritance and restoration behavior.
 ///

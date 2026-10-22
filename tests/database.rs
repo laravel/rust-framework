@@ -1765,3 +1765,88 @@ async fn retries_roll_back_busy_attempts_and_only_dispatch_successful_attempt_ca
         .await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn module_helpers_run_transactions_and_listen_on_the_default_connection() -> laravel::Result<()> {
+    let app = application();
+    let queries = Arc::new(Mutex::new(Vec::new()));
+    let records = Arc::new(Mutex::new(Vec::new()));
+    app.scope({
+        let queries = Arc::clone(&queries);
+        let records = Arc::clone(&records);
+        async move {
+            db::listen({
+                let queries = Arc::clone(&queries);
+                move |query| queries.lock().unwrap().push(query.sql.clone())
+            });
+            db::query!("CREATE TABLE records (value INTEGER)").statement().await?;
+
+            let id = db::transaction({
+                let records = Arc::clone(&records);
+                async move |tx| {
+                    db::query!(tx, "INSERT INTO records VALUES (11)").insert().await?;
+                    record_after_commit(records, 1).await?;
+                    Ok(tx.query("SELECT last_insert_rowid()").scalar::<i64>().await?.unwrap())
+                }
+            })
+            .await?;
+            assert_eq!(id, 1);
+            assert_eq!(*records.lock().unwrap(), vec![1]);
+
+            let failed = db::transaction({
+                let records = Arc::clone(&records);
+                async move |tx| {
+                    db::query!(tx, "INSERT INTO records VALUES (29)").insert().await?;
+                    record_after_commit(records, 2).await?;
+                    Err::<(), _>(laravel::Error::msg(409, "roll back"))
+                }
+            })
+            .await
+            .unwrap_err();
+            assert_eq!(failed.to_string(), "roll back");
+            assert_eq!(*records.lock().unwrap(), vec![1]);
+
+            let attempts = Arc::new(AtomicUsize::new(0));
+            db::transaction_with_attempts(3, {
+                let attempts = Arc::clone(&attempts);
+                async move |tx| {
+                    attempts.fetch_add(1, Ordering::SeqCst);
+                    db::query!(tx, "INSERT INTO records VALUES (43)").insert().await?;
+                    Ok(())
+                }
+            })
+            .await?;
+            assert_eq!(attempts.load(Ordering::SeqCst), 1);
+
+            let mut transaction = db::begin().await?;
+            db::query!(transaction, "INSERT INTO records VALUES (57)")
+                .insert()
+                .await?;
+            transaction.rollback().await?;
+
+            let values = db::query!("SELECT value FROM records ORDER BY value")
+                .select()
+                .await?
+                .iter()
+                .map(|row| row.try_get::<i64>("value"))
+                .collect::<laravel::Result<Vec<_>>>()?;
+            assert_eq!(values, vec![11, 43]);
+
+            let queries = queries.lock().unwrap();
+            assert!(
+                queries.contains(&"INSERT INTO records VALUES (11)".to_string()),
+                "{queries:?}"
+            );
+            assert!(
+                queries.contains(&"INSERT INTO records VALUES (57)".to_string()),
+                "{queries:?}"
+            );
+            assert!(
+                queries.contains(&"SELECT value FROM records ORDER BY value".to_string()),
+                "{queries:?}"
+            );
+            Ok::<_, laravel::Error>(())
+        }
+    })
+    .await
+}

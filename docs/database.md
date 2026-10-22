@@ -674,10 +674,10 @@ Always prefer bindings. When SQL can't accept a parameter, `connection.escape(va
 <a name="query-diagnostics"></a>
 ## Query diagnostics
 
-You can listen for executed queries, or inspect them before they run, on the manager or on a single connection:
+You can listen for executed queries on every connection with `db::listen`, typically from a `booted` hook or a service provider, or inspect them before they run on the manager or a single connection:
 
 ```rust
-manager.listen(|query| {
+db::listen(|query| {
     tracing::debug!(connection = %query.connection, sql = %query.sql, elapsed = ?query.elapsed);
 });
 manager.before_executing(|query| {
@@ -705,27 +705,28 @@ This replays the query once after reconnecting. Use it only for idempotent queri
 <a name="transactions"></a>
 ## Transactions
 
-A transaction pins one writer connection. The `transaction` method commits when your closure succeeds and rolls back when it returns an error:
+A transaction pins one writer connection. `db::transaction` runs your closure in a transaction on the default connection, committing when it succeeds and rolling back when it returns an error:
 
 ```rust
-connection.transaction(async |tx| {
-    tx.query("UPDATE accounts SET balance = balance - ? WHERE id = ?")
-        .bind(25_i64).bind(1_i64).update().await?;
-    tx.query("UPDATE accounts SET balance = balance + ? WHERE id = ?")
-        .bind(25_i64).bind(2_i64).update().await?;
+use laravel::db;
+
+let amount = 25_i64;
+db::transaction(async |tx| {
+    db::query!(tx, "UPDATE accounts SET balance = balance - {amount} WHERE id = 1").update().await?;
+    db::query!(tx, "UPDATE accounts SET balance = balance + {amount} WHERE id = 2").update().await?;
     Ok(())
 }).await?;
 ```
 
-The closure is an async closure, so it can borrow the transaction and your local variables across awaits. It can also return a value.
+The closure is an async closure, so it can borrow the transaction and your local variables across awaits. It can also return a value. To run a transaction on another connection, call `transaction` on that connection, such as `db::connection("reporting")?.transaction(..)`.
 
 > [!WARNING]
 > Queries join the transaction only when they run through it, using `tx.query(...)` or `db::query!(tx, ...)`. A query through the connection, or a connection-free `db::query!`, runs on a separate pooled connection. With a pool size of one, that query waits for the transaction's connection and may time out. Likewise, calling `transaction` or `begin` on another connection inside the closure starts a separate transaction. On the same connection it returns an error straight away, because a second writer would wait for the transaction around it. Use `tx.begin()` to nest.
 
-You can also manage transactions yourself. Calling `begin` on a transaction creates a savepoint:
+You can also manage transactions yourself with `db::begin`, or `begin` on a connection. Calling `begin` on a transaction creates a savepoint:
 
 ```rust
-let mut transaction = connection.begin().await?;
+let mut transaction = db::begin().await?;
 transaction.query("INSERT INTO notes (body) VALUES (?)")
     .bind("Keep this note").insert().await?;
 
@@ -747,9 +748,8 @@ Once a transaction fails in a way that leaves its state uncertain, such as a tim
 `transaction_with_attempts` retries the closure when the database reports a deadlock or similar conflict:
 
 ```rust
-connection.transaction_with_attempts(3, async |tx| {
-    tx.query("UPDATE accounts SET balance = balance + 1 WHERE id = ?")
-        .bind(42_i64).update().await?;
+db::transaction_with_attempts(3, async |tx| {
+    db::query!(tx, "UPDATE accounts SET balance = balance + 1 WHERE id = 42").update().await?;
     Ok(())
 }).await?;
 ```
@@ -779,8 +779,8 @@ async fn announce_order(order_id: i64) -> laravel::Result<()> {
     }).await
 }
 
-connection.transaction(async |tx| {
-    tx.query("INSERT INTO orders (id) VALUES (?)").bind(42_i64).insert().await?;
+db::transaction(async |tx| {
+    db::query!(tx, "INSERT INTO orders (id) VALUES (42)").insert().await?;
     announce_order(42).await?;
     Ok(())
 }).await?;
