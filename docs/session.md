@@ -209,7 +209,7 @@ session.flush();
 <a name="regenerating-the-session-id"></a>
 ### Regenerating the session ID
 
-Regenerate the session ID when a user logs in to prevent session fixation:
+Regenerate the session ID when a user logs in to prevent session fixation. The session keeps its data under the new ID, and the old ID's stored data is destroyed when the response is sent, so a cookie holding the old ID starts an empty session:
 
 ```rust
 session.regenerate()?;

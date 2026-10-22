@@ -100,11 +100,11 @@ pub(crate) fn missing() -> Error {
 struct Store {
     id: String,
     attributes: Map<String, Value>,
-    /// The ID the session started with. Invalidating the session destroys
-    /// this ID's stored data, however many new IDs the session has had since,
-    /// because the new IDs were never stored.
+    /// The ID the session started with. Regenerating or invalidating the
+    /// session destroys this ID's stored data, however many new IDs the
+    /// session has had since, because the new IDs were never stored.
     started_as: String,
-    invalidated: bool,
+    migrated: bool,
 }
 
 impl Session {
@@ -119,7 +119,7 @@ impl Session {
             started_as: id.clone(),
             id,
             attributes,
-            invalidated: false,
+            migrated: false,
         };
 
         if store.get("_token").is_none_or(Value::is_null) {
@@ -269,7 +269,9 @@ impl Session {
     }
 
     /// Give the session a new ID and CSRF token, keeping its data. Do this
-    /// when a user logs in, to prevent session fixation.
+    /// when a user logs in, to prevent session fixation. `StartSession`
+    /// destroys the old ID's stored data, so a cookie holding the old ID
+    /// starts an empty session.
     ///
     /// # Errors
     ///
@@ -277,9 +279,7 @@ impl Session {
     pub fn regenerate(&self) -> Result<()> {
         let (id, token) = (try_random(ID_LENGTH)?, try_random(ID_LENGTH)?);
 
-        let mut store = self.store();
-        store.id = id;
-        store.put("_token", Value::String(token));
+        self.store().migrate(id, token);
         Ok(())
     }
 
@@ -294,9 +294,7 @@ impl Session {
 
         let mut store = self.store();
         store.attributes.clear();
-        store.id = id;
-        store.invalidated = true;
-        store.put("_token", Value::String(token));
+        store.migrate(id, token);
         Ok(())
     }
 
@@ -324,7 +322,7 @@ impl Session {
         Saved {
             id: store.id.clone(),
             attributes: store.attributes.clone(),
-            destroy: std::mem::take(&mut store.invalidated).then(|| store.started_as.clone()),
+            destroy: std::mem::take(&mut store.migrated).then(|| store.started_as.clone()),
         }
     }
 }
@@ -333,13 +331,21 @@ impl Session {
 pub(crate) struct Saved {
     pub(crate) id: String,
     pub(crate) attributes: Map<String, Value>,
-    /// The ID whose stored data to destroy, when the session was invalidated.
+    /// The ID whose stored data to destroy, when the session was regenerated or invalidated.
     pub(crate) destroy: Option<String>,
 }
 
 impl Store {
     fn get(&self, key: &str) -> Option<&Value> {
         lookup(&self.attributes, key)
+    }
+
+    /// Move the session to a new ID and CSRF token, leaving the old ID's
+    /// stored data to be destroyed.
+    fn migrate(&mut self, id: String, token: String) {
+        self.id = id;
+        self.migrated = true;
+        self.put("_token", Value::String(token));
     }
 
     fn put(&mut self, key: &str, value: Value) {
@@ -805,11 +811,12 @@ mod tests {
     }
 
     #[test]
-    fn regenerating_destroys_nothing() {
+    fn regenerating_destroys_the_old_session() {
         let session = session();
+        let old = session.id();
         session.regenerate().unwrap();
 
-        assert_eq!(session.save().destroy, None);
+        assert_eq!(session.save().destroy, Some(old));
     }
 
     #[test]

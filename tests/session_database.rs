@@ -61,6 +61,11 @@ async fn application(connection: ConnectionConfig, lottery: Lottery) -> laravel:
                         "name": request.session()?.get::<String>("name"),
                     })))
                 });
+                route.post("/login", |request: Request| async move {
+                    let session = request.session()?;
+                    session.regenerate()?;
+                    Ok::<_, laravel::Error>(session.id())
+                });
                 route.post("/logout", |request: Request| async move {
                     let session = request.session()?;
                     session.invalidate()?;
@@ -84,7 +89,7 @@ async fn application(connection: ConnectionConfig, lottery: Lottery) -> laravel:
 }
 
 async fn sessions(app: &Application) -> laravel::Result<AnyConnection> {
-    app.resolve::<DatabaseManager>().await.named("sessions")
+    app.resolve::<DatabaseManager>().await.connection("sessions")
 }
 
 fn sqlite(directory: &TempDir) -> ConnectionConfig {
@@ -197,12 +202,29 @@ async fn session_contract(app: &Application) -> laravel::Result<()> {
         .with_cookies_from(&second)
         .json(json!({ "name": "Jess" }))
         .await;
-    let new_id = app.post("/logout").with_cookies_from(&third).await.text();
-    assert_ne!(new_id, id);
+    let login = app.post("/login").with_cookies_from(&third).await;
+    let login_id = login.text();
+    assert_ne!(login_id, id);
+    assert_eq!(
+        rows(app).await?.into_iter().map(|(id, _)| id).collect::<Vec<_>>(),
+        std::slice::from_ref(&login_id),
+        "regenerating destroys the old ID's session"
+    );
+    app.get("/show")
+        .with_cookies_from(&login)
+        .await
+        .assert_json(json!({ "id": login_id, "name": "Jess" }));
+
+    let new_id = app.post("/logout").with_cookies_from(&login).await.text();
+    assert_ne!(new_id, login_id);
     assert_eq!(
         rows(app).await?.into_iter().map(|(id, _)| id).collect::<Vec<_>>(),
         [new_id]
     );
+    app.get("/show")
+        .with_cookies_from(&third)
+        .await
+        .assert_json(json!({ "id": id, "name": null }));
 
     identity_contract(app).await
 }
