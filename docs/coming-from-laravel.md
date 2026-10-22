@@ -348,13 +348,13 @@ To learn more about HTTP tests, see [Testing](testing.md).
 | `Cache::remember('key', 300, fn () => ...)` | `cache::remember("key", ttl, \|\| async { .. }).await?` |
 | `Cache::store('redis')` | `cache::store("redis")?` |
 | `php artisan cache:clear` | `cargo run -- cache:clear` |
-| `Redis::get('key')` | `redis::connection()?.get("key").await?` |
-| `Redis::connection('cache')` | `redis::named("cache")?` |
+| `Redis::get('key')` | `redis::default_connection()?.get("key").await?` |
+| `Redis::connection('cache')` | `redis::connection("cache")?` |
 | `Redis::pipeline(fn ($pipe) => ...)`, `Redis::transaction(fn ($redis) => ...)` | `connection.pipeline(\|pipe\| { .. })`, `connection.transaction(\|tx\| { .. })` |
-| `Redis::publish('orders', json_encode($order))` | `redis::connection()?.publish("orders", order).await?` |
+| `Redis::publish('orders', json_encode($order))` | `redis::default_connection()?.publish("orders", order).await?` |
 | `Redis::command('CLIENT', ['INFO'])` | `connection.command("CLIENT").arg("INFO").await?` |
 | `Redis::eval($script, 1, 'key', $value)` | `connection.eval(script).key("key").arg(value).await?` |
-| `Redis::subscribe(['orders'], fn ($message) => ...)` | `redis::connection()?.subscribe("orders").await?`, a stream of messages |
+| `Redis::subscribe(['orders'], fn ($message) => ...)` | `redis::default_connection()?.subscribe("orders").await?`, a stream of messages |
 | `->middleware('cache.headers:public;max_age=300;etag')` | `.middleware(CacheHeaders::new().public().max_age(..).etag())` |
 | `resources/views/errors/404.blade.php` | `resources/views/errors/404.html`, and `4xx.html` and `5xx.html` for a whole class of statuses |
 | Controller classes | Modules of handler functions |
@@ -520,7 +520,7 @@ Laravel Omega aims to feel like Laravel Classic without copying it. Some differe
 | The default session driver is `database` | `cookie`, which needs no table. The `database` driver works once you [create its table](session.md#the-database-session-table) |
 | The in-memory session and cache drivers are named `array` | They're named `memory`, as in `SESSION_DRIVER=memory` and `CACHE_STORE=memory` |
 | Database connections use individual `DB_HOST`, `DB_DATABASE`, and credential settings, or `DB_URL` | Each named connection has a SQLx URL or SQLx's typed options. `DB_CONNECTION` and `DATABASE_URL`, not `DB_URL`, configure the default |
-| Connection lookup and query results are dynamically typed | Lookup is driver-neutral and decodes primitive values by default. `connection_for` and `typed` give typed SQLx access |
+| Connection lookup and query results are dynamically typed | Lookup is driver-neutral and decodes primitive values by default. `default_connection_for` and `typed` give typed SQLx access |
 | Logs go to `storage/logs/laravel.log` at `debug` | Logs go to standard error at `info`. `LOG_CHANNEL` lists channels, such as `daily,stderr`, instead of naming a `stack` |
 | Daily files are named `laravel-2026-10-05.log` | `laravel.2026-10-05.log` |
 | A log file that can't be written fails the request that logs | It stops every command, including `serve`, from starting |

@@ -514,7 +514,7 @@ async fn one_server_uses_shared_database_locks_and_distinguishes_process_definit
                 .create(),
         );
     }
-    let connection = apps[0].resolve::<DatabaseManager>().await.named("elections")?;
+    let connection = apps[0].resolve::<DatabaseManager>().await.connection("elections")?;
     connection
         .query("CREATE TABLE cache_locks (key TEXT PRIMARY KEY, owner TEXT NOT NULL, expiration INTEGER NOT NULL)")
         .statement()
@@ -573,7 +573,10 @@ async fn overlap_backend_failures_fail_closed_and_release_errors_fail_the_invoca
             schedule
                 .call(|db: Inject<DatabaseManager>, records: Inject<Records>| async move {
                     records.add("body");
-                    db.named("locks")?.query("DROP TABLE cache_locks").statement().await?;
+                    db.connection("locks")?
+                        .query("DROP TABLE cache_locks")
+                        .statement()
+                        .await?;
                     Ok(())
                 })
                 .name("break-backend")
@@ -595,7 +598,7 @@ async fn overlap_backend_failures_fail_closed_and_release_errors_fail_the_invoca
     app.command("schedule:clear-cache").await.assert_exit_code(1);
     app.resolve::<DatabaseManager>()
         .await
-        .named("locks")?
+        .connection("locks")?
         .query("CREATE TABLE cache_locks (key TEXT PRIMARY KEY, owner TEXT NOT NULL, expiration INTEGER NOT NULL)")
         .statement()
         .await?;

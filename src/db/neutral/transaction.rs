@@ -12,7 +12,7 @@ use super::AnyQuery;
 ///
 /// ```no_run
 /// # async fn example() -> laravel::Result<()> {
-/// let connection = laravel::db::connection()?;
+/// let connection = laravel::db::default_connection()?;
 /// connection.transaction(async |tx| {
 ///     let name = "Taylor";
 ///     laravel::db::query!(tx, "INSERT INTO users (name) VALUES ({name})").insert().await?;

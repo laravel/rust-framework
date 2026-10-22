@@ -305,24 +305,24 @@ The macro doesn't chunk anything for you, so split large collections yourself to
 <a name="driver-neutral-connections"></a>
 ### Choosing a connection
 
-Without a connection, `db::query!` runs on your default connection. To use another, pass it first. `db::connection()` returns the default connection, and `db::named` returns one by name. A transaction works here too:
+Without a connection, `db::query!` runs on your default connection. To use another, pass it first. `db::default_connection()` returns the default connection, and `db::connection` returns one by name. A transaction works here too:
 
 ```rust
 use laravel::db;
 
-let reporting = db::named("reporting")?;
+let reporting = db::connection("reporting")?;
 let email = "taylor@example.com";
 
 let user = db::query!(reporting, "SELECT id, email FROM users WHERE email = {email}")
     .select_one()
     .await?;
 
-let mut transaction = db::connection()?.begin().await?;
+let mut transaction = db::default_connection()?.begin().await?;
 db::query!(transaction, "UPDATE users SET active = true WHERE email = {email}").update().await?;
 transaction.commit().await?;
 ```
 
-Looking up a connection never opens one. Resolve connections when you run a query rather than at startup, so that [scoped defaults](#scoped-default-connections) apply. The connection-free form uses `?` on lookup errors, so it needs a function that returns a `Result`. Handlers and services can also inject `Inject<laravel::db::DatabaseManager>` and call `database.connection()`, `database.named("reporting")`, or `database.connect(config)`. Code that holds the application, such as a `booted` hook, uses `app.resolve::<DatabaseManager>().await`.
+Looking up a connection never opens one. Resolve connections when you run a query rather than at startup, so that [scoped defaults](#scoped-default-connections) apply. The connection-free form uses `?` on lookup errors, so it needs a function that returns a `Result`. Handlers and services can also inject `Inject<laravel::db::DatabaseManager>` and call `database.default_connection()`, `database.connection("reporting")`, or `database.connect(config)`. Code that holds the application, such as a `booted` hook, uses `app.resolve::<DatabaseManager>().await`.
 
 Connections are driver-neutral. They return Laravel Omega's `AnyConnection`, `AnyQuery`, `AnyRow`, and `AnyQueryResult` types, which dispatch to the concrete driver. Laravel Omega doesn't translate SQL between databases, so use `connection.driver()` when you need dialect-specific SQL.
 
@@ -571,10 +571,10 @@ struct NewPayment {
 <a name="typed-access"></a>
 ### Typed access
 
-When you need SQLx's native types, ask for a typed connection with `db::connection_for::<Postgres>()` or `db::named_for::<Postgres>("reporting")`. The manager has matching `connection_for`, `named_for`, and `connect_for` methods. You can also convert a neutral handle without creating new pools:
+When you need SQLx's native types, ask for a typed connection with `db::default_connection_for::<Postgres>()` or `db::connection_for::<Postgres>("reporting")`. The manager has matching `default_connection_for`, `connection_for`, and `connect_for` methods. You can also convert a neutral handle without creating new pools:
 
 ```rust
-let connection = db::connection()?;
+let connection = db::default_connection()?;
 let postgres = connection.typed::<Postgres>()?; // Errors on a driver mismatch.
 let pool = postgres.pool().await?; // Native SQLx escape hatch.
 ```
@@ -590,7 +590,7 @@ Typed connections bind values with `bind`, keeping SQLx's native value and row t
 use laravel::db::{self, sqlx::{Row, Sqlite}};
 
 async fn active_users() -> laravel::Result<Vec<String>> {
-    let connection = db::connection_for::<Sqlite>()?;
+    let connection = db::default_connection_for::<Sqlite>()?;
     let rows = connection.query("SELECT name FROM users WHERE active = ?")
         .bind(true)
         .select()
@@ -806,7 +806,7 @@ Savepoints work the same way. Work registered in a savepoint waits for the outer
 ```rust
 connection.transaction(async |tx| {
     tx.query("INSERT INTO orders (id) VALUES (?)").bind(44_i64).insert().await?;
-    db::named("audit")?.transaction(async |audit| {
+    db::connection("audit")?.transaction(async |audit| {
         audit.query("INSERT INTO entries (order_id) VALUES (?)").bind(44_i64).insert().await?;
         // Runs when the audit transaction commits.
         announce_order(44).await
@@ -893,7 +893,7 @@ The server closes database pools during [graceful shutdown](console.md#stopping-
 
 ```rust
 db::using_connection("tenant_42", async {
-    let tenant = db::connection_for::<Sqlite>()?;
+    let tenant = db::default_connection_for::<Sqlite>()?;
     tenant.query("SELECT 1").select().await?;
     Ok::<_, laravel::Error>(())
 }).await?;

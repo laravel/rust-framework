@@ -4,7 +4,7 @@
 //! # #[cfg(feature = "database-sqlite")]
 //! # async fn example() -> laravel::Result<()> {
 //! use laravel::db::{self, sqlx::{Row, Sqlite}};
-//! let connection = db::connection_for::<Sqlite>()?;
+//! let connection = db::default_connection_for::<Sqlite>()?;
 //! let users = connection.query("SELECT name FROM users WHERE active = ?")
 //!     .bind(true).select().await?;
 //! for user in users {
@@ -123,7 +123,7 @@ pub use laravel_omega_macros::Json;
 /// # #[cfg(feature = "database-sqlite")]
 /// # async fn example() -> laravel::Result<()> {
 /// use laravel::db::{self, sqlx::Sqlite};
-/// let connection = db::connection_for::<Sqlite>()?;
+/// let connection = db::default_connection_for::<Sqlite>()?;
 /// let email = String::from("taylor@example.com");
 /// let roles = vec!["admin", "editor"];
 /// let users = db::query!(connection,
@@ -301,10 +301,10 @@ impl DatabaseManager {
     ///
     /// ```no_run
     /// # async fn example() {
-    /// let name = laravel::db::manager().default_connection();
+    /// let name = laravel::db::manager().default_connection_name();
     /// # }
     /// ```
-    pub fn default_connection(&self) -> String {
+    pub fn default_connection_name(&self) -> String {
         defaults::name(self.id).unwrap_or_else(|| {
             self.registry
                 .lock()
@@ -384,7 +384,7 @@ impl DatabaseManager {
     /// # async fn example() -> laravel::Result<()> {
     /// let manager = laravel::db::manager();
     /// manager.using_connection("reporting", async {
-    ///     assert_eq!(laravel::db::manager().default_connection(), "reporting");
+    ///     assert_eq!(laravel::db::manager().default_connection_name(), "reporting");
     /// }).await;
     /// # Ok(()) }
     /// ```
@@ -396,7 +396,7 @@ impl DatabaseManager {
     ///
     /// # Errors
     /// Fails when the default name is undefined or its source uses another backend.
-    pub fn connection_for<DB: Backend>(&self) -> Result<Connection<DB>> {
+    pub fn default_connection_for<DB: Backend>(&self) -> Result<Connection<DB>> {
         Connection::new(self.default_entry()?)
     }
 
@@ -404,7 +404,7 @@ impl DatabaseManager {
     ///
     /// # Errors
     /// Fails when the name is undefined or its source uses another backend.
-    pub fn named_for<DB: Backend>(&self, name: &str) -> Result<Connection<DB>> {
+    pub fn connection_for<DB: Backend>(&self, name: &str) -> Result<Connection<DB>> {
         Connection::new(self.entry(name)?)
     }
 
@@ -548,8 +548,8 @@ pub fn manager() -> Inject<DatabaseManager> {
 /// Panics outside an application context.
 #[cfg(feature = "database")]
 #[track_caller]
-pub fn connection() -> Result<AnyConnection> {
-    manager().connection()
+pub fn default_connection() -> Result<AnyConnection> {
+    manager().default_connection()
 }
 
 /// Resolve a named driver-neutral connection, without opening it.
@@ -560,8 +560,8 @@ pub fn connection() -> Result<AnyConnection> {
 /// Panics outside an application context.
 #[cfg(feature = "database")]
 #[track_caller]
-pub fn named(name: &str) -> Result<AnyConnection> {
-    manager().named(name)
+pub fn connection(name: &str) -> Result<AnyConnection> {
+    manager().connection(name)
 }
 
 /// Get the default connection from the application context, without opening it.
@@ -571,8 +571,8 @@ pub fn named(name: &str) -> Result<AnyConnection> {
 /// # Panics
 /// Panics outside an application context.
 #[track_caller]
-pub fn connection_for<DB: Backend>() -> Result<Connection<DB>> {
-    manager().connection_for()
+pub fn default_connection_for<DB: Backend>() -> Result<Connection<DB>> {
+    manager().default_connection_for()
 }
 
 /// Get a named connection from the application context, without opening it.
@@ -582,8 +582,8 @@ pub fn connection_for<DB: Backend>() -> Result<Connection<DB>> {
 /// # Panics
 /// Panics outside an application context.
 #[track_caller]
-pub fn named_for<DB: Backend>(name: &str) -> Result<Connection<DB>> {
-    manager().named_for(name)
+pub fn connection_for<DB: Backend>(name: &str) -> Result<Connection<DB>> {
+    manager().connection_for(name)
 }
 
 /// Run a future with a task-local default connection in the application context.
@@ -595,7 +595,7 @@ pub fn named_for<DB: Backend>(name: &str) -> Result<Connection<DB>> {
 /// ```no_run
 /// # async fn example() {
 /// laravel::db::using_connection("reporting", async {
-///     assert_eq!(laravel::db::manager().default_connection(), "reporting");
+///     assert_eq!(laravel::db::manager().default_connection_name(), "reporting");
 /// }).await;
 /// # }
 /// ```

@@ -12,7 +12,7 @@ use serde::de::DeserializeOwned;
 /// use laravel::stream::StreamExt;
 /// use laravel::redis;
 ///
-/// let mut messages = redis::connection()?.subscribe("orders").await?;
+/// let mut messages = redis::default_connection()?.subscribe("orders").await?;
 /// while let Some(message) = messages.next().await {
 ///     let order: OrderShipped = message.json()?;
 /// }

@@ -51,8 +51,8 @@ pub(super) fn register(app: &mut Registrar) -> Result<()> {
 impl DatabaseStore {
     fn connection(&self) -> Result<AnyConnection> {
         match &self.connection {
-            Some(name) => self.database.named(name),
-            None => self.database.connection(),
+            Some(name) => self.database.connection(name),
+            None => self.database.default_connection(),
         }
     }
 

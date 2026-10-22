@@ -64,7 +64,7 @@ async fn sessions_are_kept_on_the_session_connection_for_their_lifetime() -> lar
     let prefix = key("sessions");
     let app = application(&prefix);
     let redis = app.resolve::<RedisManager>().await;
-    let (mut sessions, mut default) = (redis.named("sessions")?, redis.named("default")?);
+    let (mut sessions, mut default) = (redis.connection("sessions")?, redis.connection("default")?);
 
     let first = app.post("/remember").json(json!({ "name": "Taylor" })).await;
     let id = first.text();

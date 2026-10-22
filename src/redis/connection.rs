@@ -35,7 +35,7 @@ use crate::{Error, Result};
 /// # async fn example() -> laravel::Result<()> {
 /// use laravel::redis::{self, Commands};
 ///
-/// let mut redis = redis::connection()?;
+/// let mut redis = redis::default_connection()?;
 /// redis.set("name", "Taylor").await?;
 /// let name = redis.get("name").await?;
 /// # Ok(()) }
@@ -90,7 +90,7 @@ impl Connection {
     /// # async fn example() -> laravel::Result<()> {
     /// use laravel::redis;
     ///
-    /// let (user_visits, total_visits): (i64, i64) = redis::connection()?
+    /// let (user_visits, total_visits): (i64, i64) = redis::default_connection()?
     ///     .transaction(|tx| {
     ///         tx.incr("user_visits", 1).incr("total_visits", 1);
     ///     })
@@ -115,7 +115,7 @@ impl Connection {
     /// # async fn example() -> laravel::Result<()> {
     /// use laravel::redis;
     ///
-    /// let () = redis::connection()?
+    /// let () = redis::default_connection()?
     ///     .pipeline(|pipe| {
     ///         for i in 0..1000 {
     ///             pipe.set(format!("key:{i}"), i).ignore();
@@ -140,7 +140,7 @@ impl Connection {
     /// # async fn example() -> laravel::Result<()> {
     /// use laravel::redis;
     ///
-    /// let redis = redis::connection()?;
+    /// let redis = redis::default_connection()?;
     /// let info: String = redis.command("CLIENT").arg("INFO").await?;
     /// let () = redis.command("CLIENT").arg("SETNAME").arg("worker").await?;
     /// # Ok(()) }
@@ -162,7 +162,7 @@ impl Connection {
     /// # async fn example() -> laravel::Result<()> {
     /// use laravel::redis;
     ///
-    /// let visits: i64 = redis::connection()?
+    /// let visits: i64 = redis::default_connection()?
     ///     .eval("return redis.call('INCRBY', KEYS[1], ARGV[1])")
     ///     .key("visits")
     ///     .arg(5)
@@ -186,8 +186,8 @@ impl Connection {
     /// # async fn example() -> laravel::Result<()> {
     /// use laravel::redis;
     ///
-    /// redis::connection()?.publish("orders", OrderShipped { id: 42 }).await?;
-    /// redis::connection()?.publish("news", "We're open").await?;
+    /// redis::default_connection()?.publish("orders", OrderShipped { id: 42 }).await?;
+    /// redis::default_connection()?.publish("news", "We're open").await?;
     /// # Ok(()) }
     /// ```
     ///
@@ -210,7 +210,7 @@ impl Connection {
     /// # async fn example() -> laravel::Result<()> {
     /// use laravel::redis::{self, Commands};
     ///
-    /// let mut worker = redis::connection()?.dedicated().await?;
+    /// let mut worker = redis::default_connection()?.dedicated().await?;
     /// let job = worker.blpop("queue:default", 5.0).await?;
     /// # Ok(()) }
     /// ```
@@ -239,7 +239,7 @@ impl Connection {
     /// use laravel::stream::StreamExt;
     /// use laravel::redis;
     ///
-    /// let mut messages = redis::connection()?.subscribe(&["orders", "refunds"]).await?;
+    /// let mut messages = redis::default_connection()?.subscribe(&["orders", "refunds"]).await?;
     /// while let Some(message) = messages.next().await {
     ///     let order: OrderShipped = message.json()?;
     /// }

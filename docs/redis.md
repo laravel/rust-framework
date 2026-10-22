@@ -34,7 +34,7 @@ The [cache](cache.md#the-redis-store) and [sessions](session.md#redis-sessions) 
 <a name="configuration"></a>
 ## Configuration
 
-Your application's Redis settings live in `config.redis`. It defines two connections: `default`, which `redis::connection()` uses, and `cache`. By default, `cache` uses a separate database, so clearing the cache doesn't erase application data. Both read the same environment variables:
+Your application's Redis settings live in `config.redis`. It defines two connections: `default`, which `redis::default_connection()` uses, and `cache`. By default, `cache` uses a separate database, so clearing the cache doesn't erase application data. Both read the same environment variables:
 
 | Connection | URL | Database, when the URL doesn't name one |
 | --- | --- | --- |
@@ -102,10 +102,10 @@ Import the `Commands` trait, then call any Redis command as a method on a connec
 ```rust
 use laravel::redis::{self, Commands};
 
-redis::connection()?.set("name", "Taylor").await?;
+redis::default_connection()?.set("name", "Taylor").await?;
 
-let name = redis::connection()?.get("name").await?;
-let names = redis::connection()?.lrange("names", 5, 10).await?;
+let name = redis::default_connection()?.get("name").await?;
+let names = redis::default_connection()?.lrange("names", 5, 10).await?;
 ```
 
 Each method returns a fixed Rust type: `get` returns `Option<String>`, `lrange` returns `Vec<String>`, `incr` returns `isize`, `exists` returns `bool`, and `hgetall` returns a `HashMap<String, String>`. A missing key is `None` or an empty collection, not an error. Commands that take a lifetime have their own methods, such as `set_ex(key, value, seconds)` and `expire(key, seconds)`.
@@ -121,10 +121,10 @@ let settings: Option<Settings> = redis.get(key).await?.map(|json| serde_json::fr
 <a name="choosing-a-connection"></a>
 ### Choosing a connection
 
-`redis::connection()` returns the default connection, and `redis::named` returns one by name:
+`redis::default_connection()` returns the default connection, and `redis::connection` returns one by name:
 
 ```rust
-let visits = redis::named("cache")?.incr("visits", 1).await?;
+let visits = redis::connection("cache")?.incr("visits", 1).await?;
 ```
 
 Looking up a connection never opens it. Its first command does, and that's when connection errors surface. Every lookup of a name returns a handle to the same connection, which sends the commands of every request over one socket. Lookups are cheap, so look connections up where you use them. Connections you [replace at runtime](#managing-connections-at-runtime) then take effect.
@@ -132,12 +132,12 @@ Looking up a connection never opens it. Its first command does, and that's when 
 Command methods take `&mut self`. A connection returned by a lookup satisfies that, and so does a `let mut` binding:
 
 ```rust
-let mut redis = redis::named("reports")?;
+let mut redis = redis::connection("reports")?;
 redis.hset("report:42", "status", "done").await?;
 redis.expire("report:42", 3600).await?;
 ```
 
-Handlers and services can also inject `Inject<laravel::redis::RedisManager>` and call `redis.connection()` or `redis.named("cache")`. Code that holds the application, such as a `booted` hook, uses `app.resolve::<RedisManager>().await`.
+Handlers and services can also inject `Inject<laravel::redis::RedisManager>` and call `redis.default_connection()` or `redis.connection("cache")`. Code that holds the application, such as a `booted` hook, uses `app.resolve::<RedisManager>().await`.
 
 <a name="other-commands-and-return-types"></a>
 ### Other commands and return types
@@ -147,7 +147,7 @@ The `Commands` methods cover Redis's commands with the most common return type. 
 ```rust
 use laravel::redis::client::{self, AsyncCommands};
 
-let mut redis = redis::connection()?;
+let mut redis = redis::default_connection()?;
 let avatar: Option<Vec<u8>> = AsyncCommands::get(&mut redis, "avatar:42").await?;
 ```
 
@@ -167,7 +167,7 @@ The `transaction` method runs commands in one transaction, with Redis's `MULTI` 
 ```rust
 use laravel::redis;
 
-let (user_visits, total_visits): (i64, i64) = redis::connection()?
+let (user_visits, total_visits): (i64, i64) = redis::default_connection()?
     .transaction(|tx| {
         tx.incr("user_visits", 1).incr("total_visits", 1);
     })
@@ -179,7 +179,7 @@ Redis runs the commands only once it receives the whole transaction, so one comm
 The `pipeline` method sends many commands in one round trip. Redis runs them in order, but other clients' commands may run between them. Mark a command with `ignore` to leave its result out:
 
 ```rust
-let () = redis::connection()?
+let () = redis::default_connection()?
     .pipeline(|pipe| {
         for i in 0..1000 {
             pipe.set(format!("key:{i}"), i).ignore();
@@ -198,7 +198,7 @@ A Lua script runs on the server as a single, atomic operation, and it can read v
 ```rust
 use laravel::redis;
 
-let counter: i64 = redis::connection()?
+let counter: i64 = redis::default_connection()?
     .eval(r#"
         local counter = redis.call("incr", KEYS[1])
 
@@ -223,7 +223,7 @@ Redis answers a connection's commands in order, and every lookup of a name share
 ```rust
 use laravel::redis::{self, Commands};
 
-let mut worker = redis::connection()?.dedicated().await?;
+let mut worker = redis::default_connection()?.dedicated().await?;
 
 let job = worker.blpop("queue:default", 5.0).await?; // Option<[String; 2]>
 ```
@@ -238,8 +238,8 @@ Redis can publish messages on named channels to every client that subscribes to 
 ```rust
 use laravel::redis;
 
-redis::connection()?.publish("orders", OrderShipped { id: 42 }).await?;
-redis::connection()?.publish("news", "We're open").await?;
+redis::default_connection()?.publish("orders", OrderShipped { id: 42 }).await?;
+redis::default_connection()?.publish("news", "We're open").await?;
 ```
 
 `publish` sends strings, numbers, booleans and fieldless enum variants as they are, so subscribers in any language read them as plain text. It sends structs, maps and collections as JSON. The message can be any type that implements Serde's `Serialize`. `publish` returns the number of subscribers that received the message.
@@ -250,7 +250,7 @@ Subscribing takes a connection of its own, so `subscribe` opens one and returns 
 use laravel::stream::StreamExt;
 use laravel::redis;
 
-let mut messages = redis::connection()?.subscribe("orders").await?;
+let mut messages = redis::default_connection()?.subscribe("orders").await?;
 
 while let Some(message) = messages.next().await {
     let order: OrderShipped = message.json()?;
@@ -270,7 +270,7 @@ Each `Message` has these methods:
 Pass a slice, such as `&["orders", "refunds"]`, to subscribe to several channels. Dropping the stream unsubscribes and closes its connection. `psubscribe` subscribes to every channel that matches a pattern:
 
 ```rust
-let mut messages = redis::connection()?.psubscribe("users.*").await?;
+let mut messages = redis::default_connection()?.psubscribe("users.*").await?;
 ```
 
 If a subscription loses its connection, it reconnects and subscribes to the same channels again. It tries for up to 30 seconds, waiting longer after each failed attempt, up to 5 seconds. If it can't reconnect in that time, the stream ends, and so does your `while let` loop. Each attempt logs a warning. Redis doesn't keep messages for subscribers, so any message published while the subscription reconnects is lost. For messages that must arrive, use a list or a stream instead.

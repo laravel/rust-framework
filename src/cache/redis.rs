@@ -62,11 +62,11 @@ impl RedisStore {
     }
 
     fn connection(&self) -> Result<Connection> {
-        self.redis.named(&self.connection)
+        self.redis.connection(&self.connection)
     }
 
     fn lock_connection(&self) -> Result<Connection> {
-        self.redis.named(&self.lock_connection)
+        self.redis.connection(&self.lock_connection)
     }
 }
 

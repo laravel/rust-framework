@@ -47,7 +47,7 @@ enum State {
 pub fn expand(input: Input) -> syn::Result<TokenStream> {
     let parts = parse_template(&input.sql)?;
     let connection = input.connection.map_or_else(
-        || quote! { ::laravel::db::connection()? },
+        || quote! { ::laravel::db::default_connection()? },
         |connection| quote! { #connection },
     );
     let query = Ident::new("__omega_query", Span::mixed_site());

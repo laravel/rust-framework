@@ -37,8 +37,8 @@ async fn stores(app: &Application) -> laravel::Result<(Repository, Connection, C
 
     Ok((
         app.resolve::<CacheManager>().await.default_store()?,
-        redis.named("cache")?,
-        redis.named("default")?,
+        redis.connection("cache")?,
+        redis.connection("default")?,
     ))
 }
 

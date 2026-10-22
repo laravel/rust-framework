@@ -40,8 +40,8 @@ pub(super) fn register(app: &mut Registrar) {
 impl RedisStore {
     fn connection(&self) -> Result<Connection> {
         match &self.connection {
-            Some(name) => self.redis.named(name),
-            None => self.redis.connection(),
+            Some(name) => self.redis.connection(name),
+            None => self.redis.default_connection(),
         }
     }
 

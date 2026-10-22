@@ -7,9 +7,9 @@
 //! # async fn example() -> laravel::Result<()> {
 //! use laravel::redis::{self, Commands};
 //!
-//! redis::connection()?.set_ex("user:1:name", "Taylor", 60).await?;
-//! let name = redis::connection()?.get("user:1:name").await?;
-//! let visits = redis::named("cache")?.incr("visits", 1).await?;
+//! redis::default_connection()?.set_ex("user:1:name", "Taylor", 60).await?;
+//! let name = redis::default_connection()?.get("user:1:name").await?;
+//! let visits = redis::connection("cache")?.incr("visits", 1).await?;
 //! # Ok(()) }
 //! ```
 
@@ -66,17 +66,17 @@ impl RedisManager {
     ///
     /// # Errors
     /// Fails when the default connection isn't defined, or its configuration is invalid.
-    pub fn connection(&self) -> Result<Connection> {
+    pub fn default_connection(&self) -> Result<Connection> {
         let default = self.lock().default.clone();
 
-        self.named(&default)
+        self.connection(&default)
     }
 
     /// Get a connection by name, without opening it. Every lookup of a name shares one connection.
     ///
     /// # Errors
     /// Fails when the name isn't defined, or its configuration is invalid, such as a URL that doesn't parse.
-    pub fn named(&self, name: &str) -> Result<Connection> {
+    pub fn connection(&self, name: &str) -> Result<Connection> {
         let mut registry = self.lock();
         if let Some(connection) = registry.connections.get(name) {
             return Ok(connection.clone());
@@ -153,8 +153,8 @@ pub fn manager() -> Inject<RedisManager> {
 /// # Panics
 /// Panics outside an application context.
 #[track_caller]
-pub fn connection() -> Result<Connection> {
-    manager().connection()
+pub fn default_connection() -> Result<Connection> {
+    manager().default_connection()
 }
 
 /// Get a connection by name, without opening it.
@@ -164,8 +164,8 @@ pub fn connection() -> Result<Connection> {
 /// # Panics
 /// Panics outside an application context.
 #[track_caller]
-pub fn named(name: &str) -> Result<Connection> {
-    manager().named(name)
+pub fn connection(name: &str) -> Result<Connection> {
+    manager().connection(name)
 }
 
 /// A lifetime in whole milliseconds, as `PX` and `PEXPIRE` take it. It's at least one, since Redis rejects zero.

@@ -66,15 +66,16 @@ impl DatabaseStore {
     }
 
     fn connection(&self) -> Result<AnyConnection> {
-        self.connection
-            .as_ref()
-            .map_or_else(|| self.database.connection(), |name| self.database.named(name))
+        self.connection.as_ref().map_or_else(
+            || self.database.default_connection(),
+            |name| self.database.connection(name),
+        )
     }
 
     fn lock_connection(&self) -> Result<AnyConnection> {
         self.lock_connection
             .as_ref()
-            .map_or_else(|| self.connection(), |name| self.database.named(name))
+            .map_or_else(|| self.connection(), |name| self.database.connection(name))
     }
 
     /// Prepare SQL written with `{table}` and `{locks}` tables, `{key}`, `{value}`, `{owner}` and

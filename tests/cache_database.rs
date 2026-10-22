@@ -79,7 +79,7 @@ async fn application(connection: ConnectionConfig) -> laravel::Result<Applicatio
         })
         .create();
 
-    let connection = app.resolve::<DatabaseManager>().await.connection()?;
+    let connection = app.resolve::<DatabaseManager>().await.default_connection()?;
     recreate_tables(&connection, &["omega_cache", "omega_report_cache", "omega_cache_locks"]).await?;
 
     Ok(app)
@@ -157,7 +157,7 @@ async fn store_contract(app: &Application) -> laravel::Result<()> {
 
 /// How many rows a table has.
 async fn count_rows(app: &Application, table: &str) -> laravel::Result<i64> {
-    let connection = app.resolve::<DatabaseManager>().await.connection()?;
+    let connection = app.resolve::<DatabaseManager>().await.default_connection()?;
     let count = connection
         .query(db::sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
         .scalar::<i64>()
@@ -169,7 +169,7 @@ async fn count_rows(app: &Application, table: &str) -> laravel::Result<i64> {
 /// How many rows a table has that expired on the application's clock.
 async fn count_expired(app: &Application, table: &str) -> laravel::Result<i64> {
     let now = app.scope(async { laravel::now().timestamp().as_second() }).await;
-    let connection = app.resolve::<DatabaseManager>().await.connection()?;
+    let connection = app.resolve::<DatabaseManager>().await.default_connection()?;
     let placeholder = if connection.driver() == Driver::Postgres {
         "$1"
     } else {
@@ -402,7 +402,7 @@ async fn rows_hold_prefixed_keys_json_values_and_unix_expirations() -> laravel::
     let rows = app
         .resolve::<DatabaseManager>()
         .await
-        .connection()?
+        .default_connection()?
         .query("SELECT \"key\", \"value\", expiration FROM omega_cache ORDER BY \"key\"")
         .select()
         .await?;
@@ -432,7 +432,7 @@ async fn the_connection_is_chosen_for_each_operation() -> laravel::Result<()> {
     let manager = app.resolve::<DatabaseManager>().await;
     let tenant = TempDir::new("cache-sqlite-tenant");
     manager.add_connection("tenant", sqlite(&tenant));
-    recreate_tables(&manager.named("tenant")?, &["omega_report_cache"]).await?;
+    recreate_tables(&manager.connection("tenant")?, &["omega_report_cache"]).await?;
 
     app.scope(async {
         let reports = store(&app, "reports").await?;
@@ -545,7 +545,7 @@ async fn eventually(mut done: impl AsyncFnMut() -> laravel::Result<bool>) -> lar
 async fn cache_prune_deletes_expired_values_and_locks() -> laravel::Result<()> {
     let directory = TempDir::new("cache-sqlite-prune");
     let app = server(&directory, DatabaseStore::new().without_pruning());
-    let connection = app.resolve::<DatabaseManager>().await.connection()?;
+    let connection = app.resolve::<DatabaseManager>().await.default_connection()?;
     recreate_tables(&connection, &["omega_cache", "omega_cache_locks"]).await?;
     app.freeze_time();
 
@@ -575,7 +575,7 @@ async fn servers_sharing_the_tables_prune_once_per_interval() -> laravel::Result
     let directory = TempDir::new("cache-sqlite-background-prune");
     let first = server(&directory, DatabaseStore::new());
     let second = server(&directory, DatabaseStore::new());
-    let connection = first.resolve::<DatabaseManager>().await.connection()?;
+    let connection = first.resolve::<DatabaseManager>().await.default_connection()?;
     recreate_tables(&connection, &["omega_cache", "omega_cache_locks"]).await?;
     let start = "2026-10-12T12:00:00Z".parse::<laravel::time::Timestamp>()?;
     let travel = |offset: Duration| {
@@ -623,7 +623,7 @@ async fn servers_sharing_the_tables_prune_once_per_interval() -> laravel::Result
 async fn stores_without_pruning_leave_expired_rows() -> laravel::Result<()> {
     let directory = TempDir::new("cache-sqlite-no-prune");
     let app = server(&directory, DatabaseStore::new().without_pruning());
-    let connection = app.resolve::<DatabaseManager>().await.connection()?;
+    let connection = app.resolve::<DatabaseManager>().await.default_connection()?;
     recreate_tables(&connection, &["omega_cache", "omega_cache_locks"]).await?;
     app.freeze_time();
 

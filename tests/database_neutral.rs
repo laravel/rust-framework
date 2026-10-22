@@ -947,7 +947,7 @@ async fn validated_contact_contract(definition: ConnectionConfig) -> laravel::Re
                 });
             });
         }).create();
-    let connection = app.resolve::<DatabaseManager>().await.connection()?;
+    let connection = app.resolve::<DatabaseManager>().await.default_connection()?;
     connection.query("CREATE TEMPORARY TABLE neutral_contacts (id BIGINT PRIMARY KEY, status TEXT, optional_status TEXT, ip TEXT, ipv4 TEXT, ipv6 TEXT, optional_ip TEXT)")
         .statement().await?;
     let input = json!({
@@ -1130,7 +1130,7 @@ async fn validated_payment_contract(definition: ConnectionConfig) -> laravel::Re
                 });
             });
         }).create();
-    let connection = app.resolve::<DatabaseManager>().await.connection()?;
+    let connection = app.resolve::<DatabaseManager>().await.default_connection()?;
     let decimal = match connection.driver() {
         Driver::Postgres => "NUMERIC",
         Driver::MySql => "DECIMAL(60,30)",
@@ -1662,11 +1662,11 @@ async fn default_macros_share_typed_pools_capture_identity_and_isolate_scoped_de
         })
         .create();
     let manager = app.resolve::<DatabaseManager>().await;
-    let primary = manager.connection()?;
+    let primary = manager.default_connection()?;
     let typed = primary.typed::<Sqlite>()?;
     assert_eq!(typed.pool().await?.size(), 0);
     for (name, value) in [("primary", 17), ("reporting", 29)] {
-        let connection = manager.named(name)?;
+        let connection = manager.connection(name)?;
         connection
             .query("CREATE TABLE records (value INTEGER)")
             .statement()
@@ -1691,7 +1691,7 @@ async fn default_macros_share_typed_pools_capture_identity_and_isolate_scoped_de
         let branch = |name, expected| async move {
             db::using_connection(name, async move {
                 tokio::task::yield_now().await;
-                assert_eq!(db::connection()?.name(), name);
+                assert_eq!(db::default_connection()?.name(), name);
                 assert_eq!(
                     db::query!("SELECT value FROM records").scalar::<i64>().await?,
                     Some(expected)
@@ -1703,7 +1703,7 @@ async fn default_macros_share_typed_pools_capture_identity_and_isolate_scoped_de
         let (primary, reporting) = tokio::join!(branch("primary", 17), branch("reporting", 29));
         primary?;
         reporting?;
-        let connection = db::connection()?;
+        let connection = db::default_connection()?;
         let mut tx = connection.begin().await?;
         assert_eq!(tx.query("SELECT value FROM records").scalar::<i64>().await?, Some(17));
         assert!(
@@ -1722,7 +1722,7 @@ async fn default_macros_share_typed_pools_capture_identity_and_isolate_scoped_de
     })
     .await?;
     app.scope(async {
-        assert!(!db::connection().unwrap().has_modified_records());
+        assert!(!db::default_connection().unwrap().has_modified_records());
     })
     .await;
     manager.add_connection("primary", definition("sqlite::memory:"));
@@ -1732,17 +1732,17 @@ async fn default_macros_share_typed_pools_capture_identity_and_isolate_scoped_de
     );
     assert!(
         manager
-            .connection()?
+            .default_connection()?
             .query("SELECT value FROM records")
             .select()
             .await
             .is_err()
     );
-    assert!(manager.named("missing").is_err());
+    assert!(manager.connection("missing").is_err());
     manager.add_connection("unsupported", definition("unknown://credentials-must-not-leak"));
     assert!(
         !manager
-            .named("unsupported")
+            .connection("unsupported")
             .unwrap_err()
             .to_string()
             .contains("credentials")

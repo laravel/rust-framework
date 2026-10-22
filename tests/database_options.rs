@@ -155,8 +155,8 @@ async fn every_sqlx_url_scheme_selects_its_driver() -> laravel::Result<()> {
         .create();
 
     app.scope(async {
-        assert_eq!(db::connection()?.driver(), Driver::MySql);
-        assert_eq!(db::connection_for::<MySql>()?.pool().await?.size(), 0);
+        assert_eq!(db::default_connection()?.driver(), Driver::MySql);
+        assert_eq!(db::default_connection_for::<MySql>()?.pool().await?.size(), 0);
         Ok(())
     })
     .await

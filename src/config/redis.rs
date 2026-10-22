@@ -30,7 +30,7 @@ use super::Env;
 /// ```
 #[derive(Debug, Clone)]
 pub struct Redis {
-    /// The name of the connection `laravel::redis::connection()` uses.
+    /// The name of the connection `laravel::redis::default_connection()` uses.
     pub default: String,
     /// Connection definitions, keyed by arbitrary application-defined names.
     pub connections: BTreeMap<String, ConnectionConfig>,

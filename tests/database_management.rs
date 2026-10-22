@@ -30,7 +30,7 @@ fn application() -> Application {
 #[test]
 fn introspection_is_lazy_and_tracks_runtime_definitions() -> laravel::Result<()> {
     let manager = DatabaseManager::new(&Database::default(), ".");
-    assert_eq!(manager.default_connection(), "postgres");
+    assert_eq!(manager.default_connection_name(), "postgres");
     assert!(manager.connection_names().is_empty());
     manager.add_connection("invalid", ConnectionConfig::new("not a URL"));
     assert_eq!(manager.connection_names(), ["invalid"]);
@@ -67,9 +67,9 @@ async fn defaults_restore_and_concurrent_branches_are_isolated() -> laravel::Res
             manager
                 .using_connection(name, async {
                     tokio::task::yield_now().await;
-                    assert_eq!(manager.default_connection(), name);
-                    assert_eq!(manager.connection_for::<Sqlite>()?.name(), name);
-                    assert_eq!(other.default_connection(), "postgres");
+                    assert_eq!(manager.default_connection_name(), name);
+                    assert_eq!(manager.default_connection_for::<Sqlite>()?.name(), name);
+                    assert_eq!(other.default_connection_name(), "postgres");
                     Ok::<_, laravel::Error>(())
                 })
                 .await
@@ -82,30 +82,30 @@ async fn defaults_restore_and_concurrent_branches_are_isolated() -> laravel::Res
         .using_connection("reporting", async {
             manager
                 .using_connection("missing", async {
-                    assert!(manager.connection_for::<Sqlite>().is_err());
+                    assert!(manager.default_connection_for::<Sqlite>().is_err());
                 })
                 .await;
-            assert_eq!(manager.default_connection(), "reporting");
+            assert_eq!(manager.default_connection_name(), "reporting");
             let panic = AssertUnwindSafe(manager.using_connection("panic", async { panic!("scope panic") }))
                 .catch_unwind()
                 .await;
             assert!(panic.is_err());
-            assert_eq!(manager.default_connection(), "reporting");
+            assert_eq!(manager.default_connection_name(), "reporting");
             let timeout = tokio::time::timeout(
                 Duration::from_millis(10),
                 manager.using_connection("cancelled", async {
-                    assert_eq!(manager.default_connection(), "cancelled");
+                    assert_eq!(manager.default_connection_name(), "cancelled");
                     std::future::pending::<()>().await;
                 }),
             )
             .await;
             assert!(timeout.is_err());
-            assert_eq!(manager.default_connection(), "reporting");
+            assert_eq!(manager.default_connection_name(), "reporting");
             manager.set_default_connection("updated");
-            assert_eq!(manager.default_connection(), "reporting");
+            assert_eq!(manager.default_connection_name(), "reporting");
         })
         .await;
-    assert_eq!(manager.default_connection(), "updated");
+    assert_eq!(manager.default_connection_name(), "updated");
     Ok(())
 }
 
@@ -114,20 +114,20 @@ async fn shutdown_closes_all_generations_and_native_handles_without_opening_unus
 {
     let app = application();
     let manager = app.resolve::<DatabaseManager>().await;
-    let original = manager.connection_for::<Sqlite>()?;
+    let original = manager.default_connection_for::<Sqlite>()?;
     let retired = original.pool().await?;
     let lease = retired.acquire().await?;
     original.disconnect();
     let replacement = original.pool().await?;
     manager.purge("primary");
-    let purged = manager.connection_for::<Sqlite>()?.pool().await?;
+    let purged = manager.default_connection_for::<Sqlite>()?.pool().await?;
     manager.remove_connection("primary");
     let native = manager
         .connect_for::<Sqlite>(ConnectionConfig::new("sqlite::memory:"))?
         .pool()
         .await?;
-    let mut transaction = manager.named("reporting")?.begin().await?;
-    let reporting = manager.named_for::<Sqlite>("reporting")?.pool().await?;
+    let mut transaction = manager.connection("reporting")?.begin().await?;
+    let reporting = manager.connection_for::<Sqlite>("reporting")?.pool().await?;
     let mut split = ConnectionConfig::new("sqlite::memory:");
     split.read = Some(laravel::config::database::Endpoint {
         url: Some("sqlite::memory:".into()),
@@ -135,7 +135,7 @@ async fn shutdown_closes_all_generations_and_native_handles_without_opening_unus
     });
     manager.add_connection("split", split);
     let reader = app
-        .scope(async { manager.named_for::<Sqlite>("split")?.read_pool().await })
+        .scope(async { manager.connection_for::<Sqlite>("split")?.read_pool().await })
         .await?;
     manager.add_connection("unused", ConnectionConfig::new("not a database URL"));
 
@@ -158,8 +158,8 @@ async fn shutdown_closes_all_generations_and_native_handles_without_opening_unus
     manager.add_connection("late", ConnectionConfig::new("sqlite::memory:"));
     for connection in [
         original,
-        manager.named_for::<Sqlite>("reporting")?,
-        manager.named_for::<Sqlite>("late")?,
+        manager.connection_for::<Sqlite>("reporting")?,
+        manager.connection_for::<Sqlite>("late")?,
     ] {
         assert!(connection.pool().await.unwrap_err().is::<db::sqlx::Error>());
     }
@@ -211,14 +211,14 @@ async fn replaced_purged_and_removed_definitions_close_their_pools_once_released
 
     let (replaced, wal) = wal_database(&directory, "replaced");
     manager.add_connection("tenant", replaced);
-    create_marker(&manager.named_for::<Sqlite>("tenant")?).await?;
+    create_marker(&manager.connection_for::<Sqlite>("tenant")?).await?;
     assert!(wal.exists());
     manager.add_connection("tenant", wal_database(&directory, "replacement").0);
     assert_closed(&wal).await;
 
     let (purged, wal) = wal_database(&directory, "purged");
     manager.add_connection("tenant", purged);
-    let held = manager.named_for::<Sqlite>("tenant")?;
+    let held = manager.connection_for::<Sqlite>("tenant")?;
     create_marker(&held).await?;
     manager.purge("tenant");
     assert_eq!(
@@ -231,7 +231,7 @@ async fn replaced_purged_and_removed_definitions_close_their_pools_once_released
 
     let (removed, wal) = wal_database(&directory, "removed");
     manager.add_connection("tenant", removed);
-    let connection = manager.named_for::<Sqlite>("tenant")?;
+    let connection = manager.connection_for::<Sqlite>("tenant")?;
     create_marker(&connection).await?;
     let mut transaction = connection.begin().await?;
     drop(connection);
@@ -276,34 +276,34 @@ async fn context_snapshots_inherit_defaults_but_fresh_scopes_and_raw_tasks_do_no
         .scope(async {
             manager
                 .using_connection("reporting", async {
-                    assert_eq!(db::connection_for::<Sqlite>()?.name(), "reporting");
+                    assert_eq!(db::default_connection_for::<Sqlite>()?.name(), "reporting");
                     assert_eq!(
-                        laravel::task::spawn(async { db::manager().default_connection() }).await?,
+                        laravel::task::spawn(async { db::manager().default_connection_name() }).await?,
                         "reporting"
                     );
                     assert_eq!(
-                        laravel::task::spawn_blocking(|| db::manager().default_connection()).await?,
+                        laravel::task::spawn_blocking(|| db::manager().default_connection_name()).await?,
                         "reporting"
                     );
                     let raw_manager = app.resolve::<DatabaseManager>().await;
                     assert_eq!(
-                        tokio::spawn(async move { raw_manager.default_connection() }).await?,
+                        tokio::spawn(async move { raw_manager.default_connection_name() }).await?,
                         "primary"
                     );
                     app.scope(async {
-                        assert_eq!(db::manager().default_connection(), "primary");
+                        assert_eq!(db::manager().default_connection_name(), "primary");
                     })
                     .await;
-                    assert_eq!(db::manager().default_connection(), "reporting");
+                    assert_eq!(db::manager().default_connection_name(), "reporting");
                     Ok::<_, laravel::Error>(Context::current().unwrap())
                 })
                 .await
         })
         .await?;
-    assert_eq!(manager.default_connection(), "primary");
+    assert_eq!(manager.default_connection_name(), "primary");
     captured
         .scope(async {
-            assert_eq!(db::manager().default_connection(), "reporting");
+            assert_eq!(db::manager().default_connection_name(), "reporting");
         })
         .await;
     Ok(())

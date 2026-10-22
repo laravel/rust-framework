@@ -68,7 +68,7 @@ pub enum Driver {
 ///
 /// ```no_run
 /// # async fn example() -> laravel::Result<()> {
-/// let connection = laravel::db::connection()?;
+/// let connection = laravel::db::default_connection()?;
 /// let email = "taylor@example.com";
 /// let user = laravel::db::query!(connection, "SELECT email FROM users WHERE email = {email}")
 ///     .select_one().await?;
@@ -283,7 +283,7 @@ impl DatabaseManager {
     ///
     /// # Errors
     /// Fails for missing definitions, or for drivers that are unsupported or disabled.
-    pub fn connection(&self) -> Result<AnyConnection> {
+    pub fn default_connection(&self) -> Result<AnyConnection> {
         AnyConnection::new(self.default_entry()?)
     }
 
@@ -291,7 +291,7 @@ impl DatabaseManager {
     ///
     /// # Errors
     /// Fails for missing definitions, or for drivers that are unsupported or disabled.
-    pub fn named(&self, name: &str) -> Result<AnyConnection> {
+    pub fn connection(&self, name: &str) -> Result<AnyConnection> {
         AnyConnection::new(self.entry(name)?)
     }
 
