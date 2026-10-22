@@ -102,7 +102,7 @@ destination.write_stream("export.csv", file.stream).await?;
 
 A stream can return an error after the read or write has started. Local writes replace the destination only after all bytes have been written successfully.
 
-On Unix, local writes publish files with mode `0644` on public disks, so a web server running as another user can read them, and with mode `0600` on other disks.
+On Unix, local writes publish files with mode `0644` on public disks, so a web server running as another user can read them. On other disks, files get mode `0600`.
 
 Local storage uses `laravel::task::spawn_blocking` for synchronous filesystem work, preserving the application context and tracing span. Once a blocking operation starts, cancelling the request cannot stop that operation. For example, a directory deletion can finish after the caller stops waiting.
 
@@ -150,7 +150,7 @@ source.move_to_disk(&destination, "reports/annual.pdf")
 	.await?;
 ```
 
-Moving a file within a local disk renames it, keeping its metadata. Other transfers copy the file's bytes but may not preserve all of its metadata. Compatible S3 disks ask the storage service to copy the file directly when possible. Other transfers stream through the application.
+Moving a file within a local disk renames the file and keeps its metadata. Other transfers copy the file's bytes but may not preserve all of its metadata. Compatible S3 disks ask the storage service to copy the file directly when possible. Other transfers stream through the application.
 
 A move between buckets copies the file first, then deletes the original. If the copy fails, Omega leaves the original in place. If the copy succeeds but deletion fails, both copies remain.
 
@@ -211,7 +211,7 @@ let upload = disk.temporary_upload_url("incoming/file.bin", Duration::from_secs(
 
 Local temporary URLs contain an expiry time, an operation, and a signature made with the application key. A download URL cannot be used to upload a file, or the reverse.
 
-Anyone with the URL can use it until it expires. The application is responsible for checking the user's permission before issuing it. Upload requests must use the returned method and headers unchanged. Local PUT requests stream to disk, so they are held to the global [`LimitUploads`](middleware.md#body-size) limit, 16 MB by default, whatever their content type. They replace the destination only after the write succeeds.
+Anyone with the URL can use it until it expires. The application is responsible for checking the user's permission before issuing it. Upload requests must use the returned method and headers unchanged. Local PUT requests stream to disk, so the global [`LimitUploads`](middleware.md#body-size) limit applies to them whatever their content type. That limit is 16 MB by default. Local PUT requests replace the destination only after the write succeeds.
 
 S3 temporary URLs send the browser directly to the S3 endpoint, which must be reachable by the browser. Replacing the hostname with a CDN hostname invalidates the signature.
 
@@ -234,6 +234,6 @@ disk.assert_contents("report.txt", "expected contents").await;
 disk.assert_missing("removed.txt").await;
 ```
 
-A fake of a disk without a mount, such as an S3 disk, still generates URLs. `url` returns an application URL under the disk's name, such as `https://example.com/s3/avatars/photo.png`. Temporary URLs add `expires` and `operation` parameters but no signature, and the application does not serve them.
+A fake of a disk without a mount, such as an S3 disk, still generates URLs. `url` returns an application URL under the disk's name, such as `https://example.com/s3/avatars/photo.png`. Temporary URLs add `expires` and `operation` parameters but no signature. The application does not serve any of these URLs.
 
 Each fake belongs to one application. Separate test applications do not share files. Installing a fake after disk resolution returns an error, so existing handles cannot accidentally keep writing to real storage.

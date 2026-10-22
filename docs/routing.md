@@ -53,7 +53,7 @@ pub fn routes(route: &mut Router) {
 
 Trailing slashes don't matter, so `/users/` reaches the `/users` route.
 
-Write a route's URI as readable text. The router percent-encodes its text the way browsers do, so `/café` matches requests for `/caf%C3%A9`, and links to the route use the encoded form. For literal braces, write `{{` and `}}`: `/{{draft}}` matches `/%7Bdraft%7D`. `route:list` shows URIs as you wrote them.
+Write a route's URI as readable text. The router percent-encodes the URI's static text the way browsers do, so `/café` matches requests for `/caf%C3%A9`. Links to the route use the encoded form. To match literal braces, write `{{` and `}}`, so `/{{draft}}` matches `/%7Bdraft%7D`. `route:list` shows URIs as you wrote them.
 
 <a name="the-default-route-files"></a>
 ### The default route files

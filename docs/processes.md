@@ -291,10 +291,10 @@ let result = server.stop(10.seconds()).await?;
 
 Dropping a `RunningProcess` kills the process immediately. So does dropping a `run`, `wait`, or `stop` that hasn't finished. That happens when a client disconnects mid-request or when the server's shutdown deadline cuts off a handler.
 
-On Unix, each process runs in its own process group. Signals, `stop`, timeouts, and drops reach the whole group, so they also stop the programs the process started, such as those a shell command runs. Because the process isn't in your terminal's group, pressing Ctrl+C reaches your application but not the process directly. The process stops when your application drops it, such as when the shutdown deadline cuts off the handler that started it.
+On Unix, each process runs in its own process group. Signals, `stop`, timeouts, and dropping the process all reach the whole group, so they also stop the programs that the process started, such as the programs a shell command runs. The process isn't in your terminal's process group, so pressing Ctrl+C signals your application but not the process. The process stops when your application drops it, such as when the shutdown deadline cuts off the handler that started it.
 
 > [!WARNING]
-> A process that exits on its own doesn't take its background programs with it. A program started with `&` keeps running after the process finishes, and so does a program that moves to a group of its own.
+> When a process exits on its own, the programs it started in the background keep running. That includes a program started with `&`. A program that moves to its own process group also keeps running.
 
 <a name="concurrent-processes"></a>
 ## Concurrent processes

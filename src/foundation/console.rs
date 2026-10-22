@@ -24,8 +24,8 @@ impl Application {
     /// `cargo run -- route:list`.
     ///
     /// It starts its own async runtime, so call it from a synchronous `main`,
-    /// outside any runtime. Inside one, `run` fails with exit status `1`;
-    /// use [`serve`](Self::serve) there instead.
+    /// outside any runtime. Inside a runtime, `run` fails with exit status `1`.
+    /// Use [`serve`](Self::serve) there instead.
     ///
     /// It loads `.env` into the process's environment first, for libraries
     /// that read it directly, so call it from `main` before starting threads

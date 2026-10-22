@@ -201,8 +201,9 @@ impl TestRequest {
 
     /// Send a body exactly as given, such as a webhook's payload or input that
     /// isn't valid JSON. Set its `content-type` with [`header`](Self::header).
-    /// The last of `body`, [`json`](Self::json) and [`form`](Self::form) gives
-    /// the body, and files can't be [attached](Self::attach) to it.
+    /// If you call more than one of `body`, [`json`](Self::json), and
+    /// [`form`](Self::form), the last call sets the body. Files can't be
+    /// [attached](Self::attach) to a raw body.
     ///
     /// ```no_run
     /// # use laravel::testing::MakesHttpRequests;

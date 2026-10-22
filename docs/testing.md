@@ -156,7 +156,7 @@ app.post("/avatar")
 
 `Attachment::from_path` reads a file relative to your application's base path. For contents built in the test, use `Attachment::from_data(bytes, "taylor.png")`. Send the other fields with `form`, because files can't go with a `json` body.
 
-To send a body exactly as given, such as a webhook's payload or input that isn't valid JSON, use `body` and set its content type with `header`. The last of `body`, `json`, and `form` gives the request's body:
+To send a body exactly as given, such as a webhook's payload or input that isn't valid JSON, use `body`. Set its content type with `header`. If you call more than one of `body`, `json`, and `form`, the last call sets the request's body:
 
 ```rust
 app.post("/webhooks/stripe")

@@ -278,7 +278,7 @@ The macro accepts only plain variables and field paths. Method calls, indexing, 
 
 - Place captures outside SQL quotes and comments, and escape literal braces as `{{` and `}}`.
 - Don't mix captures with manual `?` or `$1` parameters.
-- `#` starts a comment, except in PostgreSQL's `#>`, `#>>`, and `#-` JSON operators. For dialect-specific syntax the macro can't safely scan, such as PostgreSQL's `?` operators and its `#` XOR operator, use [explicit bindings](#explicit-bindings) instead.
+- The macro reads `#` as the start of a comment, except in PostgreSQL's `#>`, `#>>`, and `#-` JSON operators. For dialect-specific syntax the macro can't safely scan, such as PostgreSQL's `?` operators and its `#` XOR operator, use [explicit bindings](#explicit-bindings) instead.
 
 <a name="bulk-row-expansion"></a>
 #### Bulk row expansion
@@ -664,7 +664,7 @@ A cursor streams rows without collecting them and holds its connection until it 
 <a name="metadata-errors-and-escaping"></a>
 ### Metadata, errors, and escaping
 
-`connection.driver_name()` and `configuration()` inspect a handle without connecting, while `server_version().await` asks the writer. Query errors carry the connection name, SQL, and binding metadata, and errors acquiring a connection name the connection. You can still match both with `error.is::<sqlx::Error>()`. `db::is_unique_violation(&error)` and `db::is_lost_connection(&error)` check native error codes.
+`connection.driver_name()` and `configuration()` inspect a handle without connecting, while `server_version().await` asks the writer. Query errors carry the connection name, SQL, and binding metadata. Errors from acquiring a connection carry the connection name too. You can still match both with `error.is::<sqlx::Error>()`. `db::is_unique_violation(&error)` and `db::is_lost_connection(&error)` check native error codes.
 
 Always prefer bindings. When SQL can't accept a parameter, `connection.escape(value)` returns a driver-specific quoted literal for nulls, booleans, numbers, text, and bytes.
 
@@ -674,7 +674,7 @@ Always prefer bindings. When SQL can't accept a parameter, `connection.escape(va
 <a name="query-diagnostics"></a>
 ## Query diagnostics
 
-You can listen for executed queries on every connection with `db::listen`, typically from a `booted` hook or a service provider, or inspect them before they run on the manager or a single connection:
+`db::listen` observes executed queries on every connection. Register listeners in a `booted` hook or a service provider. To inspect queries before they run, call `before_executing` on the manager or on a single connection:
 
 ```rust
 db::listen(|query| {
@@ -705,7 +705,7 @@ This replays the query once after reconnecting. Use it only for idempotent queri
 <a name="transactions"></a>
 ## Transactions
 
-A transaction pins one writer connection. `db::transaction` runs your closure in a transaction on the default connection, committing when it succeeds and rolling back when it returns an error:
+A transaction pins one writer connection. `db::transaction` runs your closure in a transaction on the default connection. It commits when the closure succeeds and rolls back when the closure returns an error:
 
 ```rust
 use laravel::db;
@@ -723,7 +723,7 @@ The closure is an async closure, so it can borrow the transaction and your local
 > [!WARNING]
 > Queries join the transaction only when they run through it, using `tx.query(...)` or `db::query!(tx, ...)`. A query through the connection, or a connection-free `db::query!`, runs on a separate pooled connection. With a pool size of one, that query waits for the transaction's connection and may time out. Likewise, calling `transaction` or `begin` on another connection inside the closure starts a separate transaction. On the same connection it returns an error straight away, because a second writer would wait for the transaction around it. Use `tx.begin()` to nest.
 
-You can also manage transactions yourself with `db::begin`, or `begin` on a connection. Calling `begin` on a transaction creates a savepoint:
+To manage a transaction yourself, call `db::begin`, or `begin` on a connection. Calling `begin` on a transaction creates a savepoint:
 
 ```rust
 let mut transaction = db::begin().await?;

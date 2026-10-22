@@ -599,7 +599,8 @@ pub fn begin() -> impl Future<Output = Result<AnyTransaction<'static>>> {
     async move { connection?.begin().await }
 }
 
-/// Run a callback in a writer transaction on the default connection, committing success and rolling back errors.
+/// Run a callback in a writer transaction on the default connection.
+/// Commit when the callback succeeds, and roll back when it returns an error.
 ///
 /// # Errors
 /// Returns connection lookup, startup, callback, commit, rollback or deferred callback failures.
@@ -646,7 +647,8 @@ where
     async move { connection?.transaction_with_attempts(attempts, callback).await }
 }
 
-/// Observe successful managed queries on every connection, with redacted binding values by default.
+/// Call `callback` after each successful managed query on every connection.
+/// The callback receives redacted binding values by default.
 ///
 /// # Panics
 /// Panics outside an application context, or when the manager isn't registered.

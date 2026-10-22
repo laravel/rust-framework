@@ -209,11 +209,13 @@ session.flush();
 <a name="regenerating-the-session-id"></a>
 ### Regenerating the session ID
 
-Regenerate the session ID when a user logs in to prevent session fixation. The session keeps its data under the new ID, and the old ID's stored data is destroyed when the response is sent, so a cookie holding the old ID starts an empty session:
+Regenerate the session ID when a user logs in to prevent session fixation:
 
 ```rust
 session.regenerate()?;
 ```
+
+The session keeps its data under the new ID. When the response is sent, Laravel Omega destroys the data stored under the old ID, so a cookie that holds the old ID starts an empty session.
 
 When a user logs out, use `invalidate`, which removes all of the session's data and gives it a new ID:
 

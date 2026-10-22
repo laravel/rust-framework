@@ -10,7 +10,7 @@ use super::store::{ErasedStore, Store};
 use crate::error::{Error, Result};
 
 /// Runs each operation on its stores in order, returning the result of the first store that
-/// doesn't fail. Locks are the exception: they always use the first store.
+/// doesn't fail. Locks don't fail over. They always use the first store.
 ///
 /// Keys arrive already prefixed, so the failover store passes them to its stores unchanged. It
 /// logs a store that starts failing once, as a warning, until that store works again.
@@ -57,7 +57,7 @@ impl FailoverStore {
         Err(last_error.expect("failover stores are nonempty after configuration validation"))
     }
 
-    /// The store that holds every lock: the first store.
+    /// The first store, which holds every lock.
     ///
     /// Locks don't fail over. A lock taken in a later store during an outage would let a second
     /// owner take the same lock in the first store once it recovers.

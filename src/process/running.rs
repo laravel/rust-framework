@@ -198,11 +198,11 @@ impl RunningProcess {
 
     /// Stop the process gracefully, and return its result.
     ///
-    /// On Unix, this sends the process and the programs it started [`Signal::Terminate`],
-    /// then kills them if the process is still running after the grace period, such as `10.seconds()` or a
-    /// `std::time::Duration`. On Windows, this kills the process immediately. A process
-    /// that finishes on its own first returns its result as usual. Dropping the
-    /// future kills the process.
+    /// On Unix, this sends [`Signal::Terminate`] to the process and the programs
+    /// it started. If the process is still running after the grace period, such
+    /// as `10.seconds()` or a `std::time::Duration`, this kills them. On Windows,
+    /// this kills the process immediately. A process that finishes on its own
+    /// first returns its result as usual. Dropping the future kills the process.
     ///
     /// ```no_run
     /// use laravel::process::Process;

@@ -238,7 +238,7 @@ A singleton that stores a transient dependency keeps the instance it received wh
 
 A [service function](#service-functions) takes the services it depends on as arguments. A factory closure resolves the services it depends on with `resolve`. `resolve` returns an `Arc<T>`, a shared handle that the factory can store without copying the service, even when the service isn't `Clone`. You can register services in any order, because resolving a service that isn't built yet builds it first.
 
-A factory resolves through its `Resolver`. The container detects when services depend on each other in a cycle, so a factory whose dependencies lead back to its own service gets an error instead of waiting forever. This holds for `laravel::resolve` inside a factory, and in tasks the factory spawns, too.
+A factory usually resolves services through its `Resolver`. The container detects when services depend on each other in a cycle. A factory whose dependencies lead back to its own service gets an error instead of waiting forever. The container also detects the cycle when the factory calls `laravel::resolve`, or when a task the factory spawns calls it.
 
 ```rust
 app.singleton(|app| async move {

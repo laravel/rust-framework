@@ -187,7 +187,7 @@ pub struct Services {
 
 Laravel Omega finds the sections in your application's library, as it does [service functions](container.md#service-functions), and reads them from the environment before your config files run. Declare the module with `mod` so the compiler includes it.
 
-`STRIPE_KEY` is [required](#required-variables), so the application won't start without it, unless a config file replaces the whole section with `config.set(Services { .. })`. The startup error [lists](#invalid-values) an invalid `SERVICES_TIMEOUT` with the other invalid variables. A field without a variable, or whose variable has no value, takes its `default` if it has one and its type's default otherwise.
+`STRIPE_KEY` is [required](#required-variables), so the application won't start without it. A config file that replaces the whole section with `config.set(Services { .. })` removes that requirement. The startup error [lists](#invalid-values) an invalid `SERVICES_TIMEOUT` with the other invalid variables. A field without a variable, or whose variable has no value, takes its `default` if it has one and its type's default otherwise.
 
 Each field's `#[env(..)]` takes the variable's name, followed by any of these options:
 

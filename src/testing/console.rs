@@ -307,7 +307,7 @@ impl TestCommandResult {
     ///
     /// # Panics
     ///
-    /// Panics when the text is absent, including the exit code and both output streams in the message.
+    /// Panics when stdout doesn't contain the text. The panic message includes the exit code and both output streams.
     #[track_caller]
     pub fn assert_output_contains(&self, expected: &str) -> &Self {
         assert!(
@@ -322,7 +322,7 @@ impl TestCommandResult {
     ///
     /// # Panics
     ///
-    /// Panics when the text is absent, including the exit code and both output streams in the message.
+    /// Panics when stderr doesn't contain the text. The panic message includes the exit code and both output streams.
     #[track_caller]
     pub fn assert_error_output_contains(&self, expected: &str) -> &Self {
         assert!(
