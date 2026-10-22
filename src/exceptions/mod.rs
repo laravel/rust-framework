@@ -324,21 +324,19 @@ impl ExceptionHandler {
         self.render(failed, status, request)
     }
 
-    /// Report the panic of a renderer or responder, then render it with a
-    /// minimal page that calls no application code, since that code panicked.
+    /// Report the panic of a renderer or responder, then answer with a minimal
+    /// response that calls no application code, since that code panicked. In
+    /// debug mode the answer is always JSON carrying the panic message.
     pub(crate) fn render_panic(&self, panic: Error, request: &Request) -> Response {
         let status = StatusCode::INTERNAL_SERVER_ERROR;
         let reported = self.report_with(&panic, status, false);
-        let message = if self.debug {
-            panic.to_string()
-        } else {
-            "Server Error".to_owned()
-        };
 
-        let mut response = if request.expects_json() {
-            (status, axum::Json(json!({ "message": message }))).into_response()
+        let mut response = if self.debug {
+            (status, axum::Json(json!({ "message": panic.to_string() }))).into_response()
+        } else if request.expects_json() {
+            (status, axum::Json(json!({ "message": "Server Error" }))).into_response()
         } else {
-            (status, Html(page::simple(status, &message))).into_response()
+            (status, Html(page::simple(status, "Server Error"))).into_response()
         };
         response.extensions_mut().insert(Handled {
             error: Arc::new(panic),

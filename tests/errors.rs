@@ -992,3 +992,25 @@ async fn a_renderer_that_panics_gets_the_built_in_page() {
     assert_eq!(reported.len(), 2, "{reported:?}");
     assert!(reported.iter().all(|error| error.contains("a route")), "{reported:?}");
 }
+
+#[tokio::test]
+async fn a_renderer_that_panics_in_debug_mode_answers_json_with_the_panic() {
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("APP_DEBUG", "true")]))
+        .with_exceptions(|exceptions, _| {
+            exceptions.render(|_: &laravel::HttpError, request, status| {
+                request.current_route().expect("a route");
+                Some((status, "unreachable"))
+            });
+        })
+        .create();
+
+    let response = app.get("/no-such-route").header("accept", "text/html").await;
+    response
+        .assert_server_error()
+        .assert_header("content-type", "application/json");
+    let message = response.json()["message"].as_str().unwrap().to_owned();
+    assert!(message.starts_with("Panic at tests/errors.rs:"), "{message}");
+    assert!(message.ends_with(": a route"), "{message}");
+    assert_eq!(response.json().as_object().unwrap().len(), 1, "{}", response.text());
+}

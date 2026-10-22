@@ -339,6 +339,8 @@ The component receives the error's `status` and `message` as props, along with y
 
 If a handler panics, Laravel Omega catches the panic and renders it as a `500`, the same as a returned failure, so your middleware and error pages, such as [Inertia's](inertia.md#error-pages), still apply. The panic is [logged](logging.md#errors-and-panics) with the file and line where it happened, and your application carries on serving other requests.
 
+A panic in one of your error renderers or pages is caught too, but it can't be rendered through them again. Laravel Omega reports it and answers with a built-in `500`: in debug mode, always JSON with the panic message, so you can see what went wrong whatever the request accepts; otherwise a plain "Server Error" page or JSON body.
+
 Laravel Omega reads a [streamed response](responses.md#streamed-responses) after sending its status, so a panic during that read can't become an error page. Laravel Omega reports the panic the same way and ends the response abruptly, so the client can tell it was cut short.
 
 <a name="customizing-the-error-handler"></a>
