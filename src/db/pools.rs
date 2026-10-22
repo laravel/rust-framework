@@ -2,6 +2,7 @@ use std::any::Any;
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use futures_util::future::{BoxFuture, join_all};
 use sqlx::Pool;
@@ -212,7 +213,7 @@ impl Group {
         let mut last_error = sqlx::Error::PoolClosed;
         for offset in 0..pools.len() {
             let index = (start + offset) % pools.len();
-            match pools[index].acquire().await {
+            match open(&pools[index], entry.config.acquire_timeout).await {
                 Ok(connection) => {
                     if let Some(state) = state {
                         *state.reader.lock().unwrap_or_else(PoisonError::into_inner) = Some((self.id, index));
@@ -250,6 +251,20 @@ impl Group {
             pools.retire();
         }
     }
+}
+
+/// Acquire from a pool, first checking that its host is reachable when it has no connection yet. The
+/// pool would otherwise retry a refused host until the acquire timeout.
+async fn open<DB: Backend>(pool: &Pool<DB>, timeout: Duration) -> sqlx::Result<PoolConnection<DB>> {
+    if pool.size() == 0 {
+        let options = pool.connect_options();
+        match tokio::time::timeout(timeout, DB::reach(&options)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => return Err(sqlx::Error::Io(error)),
+            Err(_) => return Err(sqlx::Error::PoolTimedOut),
+        }
+    }
+    pool.acquire().await
 }
 
 /// One lazy pool per endpoint host, in random order, with the connection's pool settings and initialization SQL.

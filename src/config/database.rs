@@ -90,7 +90,8 @@ pub struct ConnectionConfig {
     pub init_sql: Vec<sqlx::SqlStr>,
     /// The most physical connections each host's pool opens. Defaults to 5. Use 1 for in-memory SQLite.
     pub max_connections: u32,
-    /// How long acquiring a connection from each host's pool may take, including opening it. Defaults to 30 seconds.
+    /// How long acquiring a connection from each host's pool may take, including opening it. Defaults to 30
+    /// seconds. A host that refuses connections fails at once rather than waiting this long.
     pub acquire_timeout: Duration,
     /// How long an unused physical connection stays open. Defaults to 10 minutes.
     pub idle_timeout: Option<Duration>,

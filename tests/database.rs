@@ -857,6 +857,38 @@ async fn unreachable_postgres_does_not_prevent_boot_or_cli_commands() -> laravel
     Ok(())
 }
 
+#[cfg(feature = "database-postgres")]
+#[tokio::test]
+async fn refused_hosts_fail_without_waiting_for_the_acquire_timeout() -> laravel::Result<()> {
+    use laravel::db::sqlx::Postgres;
+    let port = tokio::net::TcpListener::bind("127.0.0.1:0").await?.local_addr()?.port();
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(move |config, _| {
+            let mut database = ConnectionConfig::new(format!("postgres://user:password@127.0.0.1:{port}/app"));
+            database.read = Some(Endpoint::hosts(["127.0.0.1", "localhost"]));
+            config.database.connections.insert("primary".into(), database);
+            config.database.default = "primary".into();
+        })
+        .create();
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        app.scope(async {
+            let connection = db::connection_for::<Postgres>()?;
+            let write = connection.query("SELECT 1").statement().await.unwrap_err();
+            let read = connection.query("SELECT 1").select().await.unwrap_err();
+            for error in [write, read] {
+                assert!(format!("{error:#}").contains("`primary`"), "{error:#}");
+                assert!(format!("{error:#}").contains("Connection refused"), "{error:#}");
+                assert!(error.is::<sqlx::Error>());
+            }
+            Ok::<_, laravel::Error>(())
+        }),
+    )
+    .await
+    .expect("refused hosts fail before the acquire timeout")
+}
+
 async fn record_after_commit(records: Arc<Mutex<Vec<i64>>>, value: i64) -> laravel::Result<()> {
     db::after_commit(move || async move {
         records.lock().unwrap().push(value);
