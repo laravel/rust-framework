@@ -1327,3 +1327,10 @@ async fn cancelled_prompts_exit_without_reporting_an_application_failure() {
     assert!(result.error_output().is_empty());
     assert_eq!(reports.load(Ordering::SeqCst), 0);
 }
+
+#[tokio::test]
+async fn running_inside_an_async_runtime_fails_without_side_effects() {
+    let app = Application::configure().replace_env(Env::default()).create();
+
+    assert_eq!(app.run(), std::process::ExitCode::FAILURE);
+}

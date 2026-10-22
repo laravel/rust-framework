@@ -28,7 +28,7 @@ use std::fmt;
 use std::future::Future;
 use std::marker::PhantomData;
 use std::ops::Deref;
-use std::panic::AssertUnwindSafe;
+use std::panic::{AssertUnwindSafe, Location};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 
@@ -788,7 +788,7 @@ impl BuildScope {
         !self.0.done.load(Ordering::Acquire)
     }
 
-    pub(crate) fn product(&self) -> &Product {
+    fn product(&self) -> &Product {
         &self.0.product
     }
 
@@ -935,11 +935,15 @@ impl Services {
             source: Source::Instance(Arc::new(service)),
         });
 
-        self.0
+        let replaced = self
+            .0
             .slots
             .write()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(slot.type_id, Arc::new(slot));
+
+        // Drop the replaced service after the lock, since its `Drop` can reenter the container...
+        drop(replaced);
     }
 
     /// Build a service, or wait for the build already under way, then share how it went.
@@ -1293,25 +1297,19 @@ impl fmt::Debug for Container {
 ///
 /// # Errors
 ///
-/// Fails when no provider registered the service, when building it fails, or inside a
-/// factory, which resolves services from its [`Resolver`] instead.
+/// Fails when no provider registered the service, when building it fails, or when
+/// the service depends on itself, such as when its own factory resolves it.
 ///
 /// # Panics
 ///
 /// Panics outside of the application. See [`Context`].
 #[track_caller]
 pub fn resolve<T: ?Sized + Send + Sync + 'static>() -> impl Future<Output = Result<Inject<T>>> + Send {
-    let context = Context::expect("laravel::resolve()");
-
+    // Look the context up on first poll so `app.scope(laravel::resolve())` works...
+    let caller = Location::caller();
     async move {
-        if context.being_built().is_some() {
-            return Err(boot_error(
-                "`laravel::resolve()` can't be used while a service is built: factories resolve services \
-                 from their `Resolver`",
-            ));
-        }
-
-        context.services().resolve().await.map(Inject)
+        let context = Context::expect_for("laravel::resolve()", caller);
+        inject_in(&context).await
     }
 }
 

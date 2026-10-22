@@ -23,6 +23,10 @@ impl Application {
     /// Commands run in the app's own binary, so they see its routes:
     /// `cargo run -- route:list`.
     ///
+    /// It starts its own async runtime, so call it from a synchronous `main`,
+    /// outside any runtime. Inside one, `run` fails with exit status `1`;
+    /// use [`serve`](Self::serve) there instead.
+    ///
     /// It loads `.env` into the process's environment first, for libraries
     /// that read it directly, so call it from `main` before starting threads
     /// of your own.
@@ -47,6 +51,15 @@ impl Application {
 
     /// Run a command as the process's own, as [`run`](Self::run) does.
     fn run_with(self, program: OsString, arguments: Vec<OsString>) -> ExitCode {
+        // Fail before exporting `.env`, which is only safe before any runtime thread starts...
+        if tokio::runtime::Handle::try_current().is_ok() {
+            eprintln!(
+                "`Application::run` starts its own async runtime, so call it from a synchronous `fn main`. \
+                 Inside a runtime, use `Application::serve`."
+            );
+            return ExitCode::FAILURE;
+        }
+
         // Export `.env` for external libraries before the runtime and logging threads can read it...
         if let Some(contents) = &self.dotenv {
             dotenv::export(contents);

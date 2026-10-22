@@ -113,3 +113,26 @@ async fn boot_hooks_that_panic_are_named_with_where_they_panicked() {
     );
     assert!(error.contains("the mailer is missing"), "{error}");
 }
+
+#[tokio::test]
+async fn a_boot_that_stops_being_awaited_is_resumed() {
+    let release = Arc::new(tokio::sync::Notify::new());
+    let runs = Arc::new(Mutex::new(0));
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .booted({
+            let (release, runs) = (Arc::clone(&release), Arc::clone(&runs));
+            move |_| async move {
+                *runs.lock().unwrap() += 1;
+                release.notified().await;
+            }
+        })
+        .create();
+
+    let abandoned = tokio::time::timeout(std::time::Duration::from_millis(10), app.boot()).await;
+    assert!(abandoned.is_err(), "the hook is still waiting");
+    release.notify_one();
+
+    app.boot().await.unwrap();
+    assert_eq!(*runs.lock().unwrap(), 1);
+}

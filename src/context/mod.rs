@@ -34,7 +34,7 @@ pub use self::values::{add, add_hidden, all, forget, forget_hidden, get, get_hid
 use crate::clock::Clock;
 use crate::config::Config;
 use crate::console::{Commands, clap};
-use crate::container::{BuildScope, Product, Services};
+use crate::container::{BuildScope, Services};
 use crate::crypt::{AppEncrypter, Encrypter};
 use crate::error::Result;
 use crate::exceptions::{ExceptionHandler, RecordReports};
@@ -192,11 +192,6 @@ impl Context {
             building: Some(scope),
             ..Self::new(app, None)
         }
-    }
-
-    /// What the factory waiting for this work builds, if any, until its build is done.
-    pub(crate) fn being_built(&self) -> Option<&Product> {
-        self.build_scope().map(BuildScope::product)
     }
 
     /// The active factory's dependency tracking, shared with its resolver.

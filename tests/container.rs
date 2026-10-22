@@ -1,5 +1,6 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use laravel::config::session::Driver;
 use laravel::config::{Config, Env};
@@ -1253,6 +1254,71 @@ async fn tasks_a_factory_spawns_resolve_services_after_the_build() {
         .expect("the worker resolves a service once the build is done");
 }
 
+#[tokio::test]
+async fn tasks_a_factory_awaits_resolve_built_services() {
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_services(|services| {
+            services.instance(Pool);
+            services.singleton(|_| async {
+                laravel::task::spawn(async { laravel::resolve::<Pool>().await.map(drop) })
+                    .await
+                    .unwrap()?;
+                Ok(Exports)
+            });
+        })
+        .create();
+
+    let resolved = app.scope(async { laravel::resolve::<Exports>().await.map(drop) }).await;
+
+    resolved.expect("the factory's task resolves the instance");
+}
+
+#[tokio::test]
+async fn factories_that_resolve_their_own_service_fail_without_hanging() {
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_services(|services| {
+            services.singleton(|_| async {
+                laravel::resolve::<Pool>().await?;
+                Ok(Pool)
+            });
+        })
+        .create();
+
+    let resolved = tokio::time::timeout(Duration::from_secs(5), resolve_error::<Pool>(&app)).await;
+
+    let error = resolved.expect("the cycle fails rather than hangs").to_string();
+    assert!(
+        error.contains("`integration::container::Pool` depends on itself"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn resolve_can_be_scoped_directly() {
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_services(|services| {
+            services.instance(Pool);
+        })
+        .create();
+
+    let resolved = app.scope(laravel::resolve::<Pool>()).await;
+
+    assert!(resolved.is_ok());
+}
+
+#[tokio::test]
+#[should_panic(
+    expected = "`laravel::resolve()` can only be used inside the application: while it handles a request or runs \
+                a command, in `Application::scope`, or in a task spawned with `laravel::task::spawn` (called at \
+                tests/container.rs:"
+)]
+async fn resolving_outside_the_application_panics_naming_the_caller() {
+    _ = laravel::resolve::<Pool>().await;
+}
+
 /// Registers a service whose factory panics.
 struct Panics;
 
@@ -1503,7 +1569,7 @@ async fn a_failed_service_gives_its_error_to_everything_that_resolves_it() {
 }
 
 #[tokio::test]
-async fn resolving_from_the_context_in_a_factory_points_to_its_resolver() {
+async fn factories_resolve_services_from_the_context() {
     let app = Application::configure()
         .replace_env(Env::default())
         .with_services(|services| {
@@ -1515,11 +1581,9 @@ async fn resolving_from_the_context_in_a_factory_points_to_its_resolver() {
         })
         .create();
 
-    let error = resolve_error::<Pool>(&app).await.to_string();
-    assert!(
-        error.contains("`laravel::resolve()` can't be used while a service is built"),
-        "{error}"
-    );
+    let resolved = app.scope(async { laravel::resolve::<Pool>().await.map(drop) }).await;
+
+    resolved.expect("the factory resolves the instance");
 }
 
 #[tokio::test]
