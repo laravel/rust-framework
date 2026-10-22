@@ -16,6 +16,8 @@ pub(crate) struct Local {
     root: PathBuf,
     dir: tokio::sync::OnceCell<Arc<Dir>>,
     pub config: crate::config::filesystems::LocalDisk,
+    /// The faked disk's name, when this disk is a fake.
+    pub fake: Option<String>,
     pub _lifetime: Option<Arc<tempfile::TempDir>>,
 }
 
@@ -25,6 +27,7 @@ impl Local {
             root,
             dir: tokio::sync::OnceCell::new(),
             config,
+            fake: None,
             _lifetime: None,
         }
     }
@@ -128,13 +131,44 @@ impl Local {
         }
 
         // Once started, commit may outlive its caller, so it owns both the file and its cleanup guard...
+        #[cfg(unix)]
+        let public = self.config.public;
         crate::task::spawn_blocking(move || -> Result<()> {
+            // Staging stays owner-only until complete, then public files become readable by web servers...
+            #[cfg(unix)]
+            if public {
+                use std::os::unix::fs::PermissionsExt;
+                let permissions = cap_std::fs::Permissions::from_std(std::fs::Permissions::from_mode(0o644));
+                temporary.file.as_ref().unwrap().set_permissions(permissions)?;
+            }
             temporary.file.as_ref().unwrap().sync_all()?;
             drop(temporary.file.take());
             temporary
                 .dir
                 .rename(&temporary.path, &temporary.dir, &temporary.destination)?;
             Ok(())
+        })
+        .await
+        .map_err(|e| super::Error::Backend(Box::new(e)))?
+    }
+
+    /// Rename a regular file within this root, returning `false` when only a copy can move it.
+    pub async fn rename(&self, path: &str, destination: &str) -> Result<bool> {
+        let dir = self.dir().await?;
+        let path = path.to_owned();
+        let destination = PathBuf::from(destination);
+        crate::task::spawn_blocking(move || -> Result<bool> {
+            if !dir.symlink_metadata(&path)?.is_file() {
+                return Ok(false);
+            }
+            if let Some(parent) = destination.parent().filter(|p| !p.as_os_str().is_empty()) {
+                dir.create_dir_all(parent)?;
+            }
+            match dir.rename(&path, &dir, &destination) {
+                Ok(()) => Ok(true),
+                Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => Ok(false),
+                Err(e) => Err(e.into()),
+            }
         })
         .await
         .map_err(|e| super::Error::Backend(Box::new(e)))?

@@ -358,6 +358,79 @@ async fn copies_and_moves_stream_across_disks_without_promoting_the_source(_app:
 
 #[cfg(unix)]
 #[laravel::test(app = crate::storage::application)]
+async fn moves_within_a_local_disk_rename_the_file(_app: laravel::Application) {
+    use std::os::unix::fs::MetadataExt;
+    let (root, manager) = fixture();
+    let disk = manager.disk("primary").unwrap();
+    disk.put("drafts/report.txt", "final").await.unwrap();
+    let inode = std::fs::metadata(root.path().join("primary/drafts/report.txt"))
+        .unwrap()
+        .ino();
+
+    disk.move_to("drafts/report.txt", "archive/2026/report.txt")
+        .await
+        .unwrap();
+
+    assert!(disk.missing("drafts/report.txt").await.unwrap());
+    assert_eq!(disk.get("archive/2026/report.txt").await.unwrap(), "final");
+    let moved = std::fs::metadata(root.path().join("primary/archive/2026/report.txt")).unwrap();
+    assert_eq!(moved.ino(), inode);
+}
+
+#[cfg(unix)]
+#[laravel::test(app = crate::storage::application)]
+async fn local_writes_publish_public_files_world_readable_and_private_files_owner_only(_app: laravel::Application) {
+    use std::os::unix::fs::PermissionsExt;
+    let (root, manager) = fixture();
+    manager
+        .disk("public")
+        .unwrap()
+        .put("avatar.png", "public")
+        .await
+        .unwrap();
+    manager
+        .disk("primary")
+        .unwrap()
+        .put("secret.txt", "private")
+        .await
+        .unwrap();
+
+    let mode = |path: &str| std::fs::metadata(root.path().join(path)).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode("storage/app/public/avatar.png"), 0o644);
+    assert_eq!(mode("primary/secret.txt"), 0o600);
+}
+
+#[laravel::test(app = crate::storage::application)]
+async fn fakes_of_unmounted_disks_generate_application_urls(_app: laravel::Application) {
+    use laravel::storage;
+    use std::time::Duration;
+    let disk = storage::fake("s3").unwrap();
+
+    assert_eq!(
+        disk.url("avatars/a photo.png").await.unwrap(),
+        "http://localhost/s3/avatars/a%20photo.png"
+    );
+    let download = disk.temporary_url("report.pdf", Duration::from_secs(60)).await.unwrap();
+    assert!(
+        download.starts_with("http://localhost/s3/report.pdf?expires="),
+        "{download}"
+    );
+    assert!(download.ends_with("&operation=download"), "{download}");
+    let upload = disk
+        .temporary_upload_url("incoming/file.bin", Duration::from_secs(60))
+        .await
+        .unwrap();
+    assert_eq!(upload.method, http::Method::PUT);
+    assert!(
+        upload.url.starts_with("http://localhost/s3/incoming/file.bin?expires="),
+        "{}",
+        upload.url
+    );
+    assert!(upload.url.ends_with("&operation=upload"), "{}", upload.url);
+}
+
+#[cfg(unix)]
+#[laravel::test(app = crate::storage::application)]
 async fn local_confinement_rejects_symlink_escapes_and_identity_aliases(_app: laravel::Application) {
     use std::os::unix::fs::symlink;
     let (root, manager) = fixture();

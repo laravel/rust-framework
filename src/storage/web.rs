@@ -139,6 +139,9 @@ impl Disk {
     pub async fn url(&self, path: &str) -> crate::Result<String> {
         let encoded = encoded(path)?;
         let disk = self.read_disk(path).await?;
+        if let Some(name) = disk.fake_without_mount() {
+            return Ok(crate::url::to(&format!("{}/{encoded}", encode_segment(name))));
+        }
         let base = disk
             .public_url()?
             .ok_or_else(|| Error::Unsupported("this disk has no public URL".into()))?;
@@ -172,22 +175,27 @@ impl Disk {
 
     async fn signed_request(&self, path: &str, expires: SystemTime, upload: bool) -> crate::Result<SignedRequest> {
         let encoded = encoded(path)?;
-        if let Some(mount) = self.local_mount() {
+        let operation = if upload { "upload" } else { "download" };
+        let query = format!(
+            "expires={}&operation={operation}",
+            expires.duration_since(UNIX_EPOCH)?.as_secs()
+        );
+        let url = if let Some(mount) = self.local_mount() {
             let path = format!("{}/{encoded}", mount.trim_end_matches('/'));
             self.require_registered_mount(&path)?;
             let context = Context::expect("storage temporary URLs");
-            let expires = expires.duration_since(UNIX_EPOCH)?.as_secs();
-            let operation = if upload { "upload" } else { "download" };
-            let path = format!("{path}?expires={expires}&operation={operation}");
-            let url = signed::sign_path(&context.config().app, context.root(), &path)?;
-            Ok(SignedRequest {
-                url,
-                method: if upload { Method::PUT } else { Method::GET },
-                headers: HeaderMap::new(),
-            })
+            signed::sign_path(&context.config().app, context.root(), &format!("{path}?{query}"))?
+        } else if let Some(name) = self.fake_without_mount() {
+            // Nothing serves a fake's URLs, so they carry the request's terms without a signature...
+            crate::url::to(&format!("{}/{encoded}?{query}", encode_segment(name)))
         } else {
-            Ok(self.presign(path, expires, upload).await?)
-        }
+            return Ok(self.presign(path, expires, upload).await?);
+        };
+        Ok(SignedRequest {
+            url,
+            method: if upload { Method::PUT } else { Method::GET },
+            headers: HeaderMap::new(),
+        })
     }
 
     fn require_registered_mount(&self, path: &str) -> super::Result<()> {
@@ -330,7 +338,8 @@ async fn serve_file(request: axum::extract::Request, disk: &str, public: bool, t
     encoded(&key).map_err(|_| crate::abort(404))?;
     let disk = super::disk(disk)?;
     if upload {
-        let limit = crate::http::middleware::limits::max_body(request.extensions(), request.headers());
+        // The body streams to disk, so it is held to the upload limit whatever its content type...
+        let limit = crate::http::middleware::limits::max_upload(request.extensions());
         let body = match limit {
             Some(limit) => Body::new(http_body_util::Limited::new(request.into_body(), limit)),
             None => request.into_body(),

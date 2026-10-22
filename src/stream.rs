@@ -4,7 +4,8 @@
 //! A [`Stream`] is the async version of an `Iterator`, so you may have to
 //! wait for each value. [`StreamExt`] gives every stream its methods, such as
 //! `map`, `filter`, `then` and `chain`. Like any trait's methods, they can be
-//! called only where `StreamExt` is imported. Both traits come from the
+//! called only where `StreamExt` is imported. [`TryStreamExt`] adds methods
+//! for streams of `Result`s, such as `try_collect`. These traits come from the
 //! `futures-util` crate, re-exported so an application can stream with
 //! nothing but Laravel Omega.
 //!
@@ -19,4 +20,4 @@
 //! # }
 //! ```
 
-pub use futures_util::stream::{Stream, StreamExt, empty, iter, once};
+pub use futures_util::stream::{Stream, StreamExt, TryStreamExt, empty, iter, once};

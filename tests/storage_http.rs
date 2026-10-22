@@ -27,6 +27,7 @@ fn app(root: &std::path::Path) -> Application {
         })
         .with_middleware(|middleware, _| {
             middleware.prepend(laravel::http::middleware::LimitBody::bytes(1024));
+            middleware.prepend(laravel::http::middleware::LimitUploads::megabytes(4));
         })
         .with_routing(|routing, _| {
             routing.web(|route| {
@@ -243,26 +244,45 @@ async fn signed_uploads_are_operation_bound_and_persist_before_success() {
         .await
         .assert_no_content();
     app.get(&download).await.assert_ok().assert_see("42");
-    app.put(&upload.url)
-        .json(serde_json::json!({"oversized": "x".repeat(2048)}))
-        .await
-        .assert_status(413);
-    app.scope(async {
-        assert_eq!(
-            storage::disk("local")
-                .unwrap()
-                .json::<serde_json::Value>("new.json")
-                .await
-                .unwrap(),
-            serde_json::json!({"saved": 42})
-        );
-    })
-    .await;
     app.travel(Duration::from_secs(61));
     app.put(&upload.url)
         .json(serde_json::json!({"saved": 99}))
         .await
         .assert_not_found();
+}
+
+#[tokio::test]
+async fn signed_uploads_stream_past_the_body_limit_up_to_the_upload_limit() {
+    let root = tempfile::tempdir().unwrap();
+    let app = app(root.path());
+    let upload = app
+        .scope(async {
+            storage::disk("local")
+                .unwrap()
+                .temporary_upload_url("large.json", Duration::from_secs(60))
+                .await
+                .unwrap()
+        })
+        .await;
+    let large = serde_json::json!({"data": "x".repeat(3 * 1024 * 1024)});
+
+    app.put(&upload.url).json(&large).await.assert_no_content();
+    app.put(&upload.url)
+        .json(serde_json::json!({"oversized": "x".repeat(5 * 1024 * 1024)}))
+        .await
+        .assert_status(413);
+
+    app.scope(async {
+        assert_eq!(
+            storage::disk("local")
+                .unwrap()
+                .json::<serde_json::Value>("large.json")
+                .await
+                .unwrap(),
+            large
+        );
+    })
+    .await;
 }
 
 #[tokio::test]

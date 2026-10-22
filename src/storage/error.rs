@@ -2,6 +2,7 @@ use std::io;
 
 /// A storage operation failed. Backend errors retain their source.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
     /// Local I/O failed.
     #[error(transparent)]

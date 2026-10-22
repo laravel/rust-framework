@@ -294,7 +294,8 @@ impl Disk {
             self.copy_to_disk(self, path).to(destination).await
         }
     }
-    /// Move to another path on this disk. Source deletion follows successful copy.
+    /// Move to another path on this disk. Local disks rename the file. Other disks delete the source after a
+    /// successful copy.
     ///
     /// # Errors
     /// Returns copy or source deletion errors; a failed deletion may leave both files.
@@ -445,6 +446,13 @@ impl Disk {
             Backend::S3(_) => None,
         }
     }
+    /// The faked disk's name, when this is a fake without a mount to serve its files.
+    pub(crate) fn fake_without_mount(&self) -> Option<&str> {
+        match &*self.0 {
+            Backend::Local(local) if local.config.mount.is_none() => local.fake.as_deref(),
+            _ => None,
+        }
+    }
     pub(crate) fn public_url(&self) -> Result<Option<String>> {
         match &*self.0 {
             Backend::Local(local) if local.config.public => Ok(local.config.mount.clone()),
@@ -571,6 +579,13 @@ impl Transfer {
             if self.delete {
                 self.source.delete(&path).await?;
             }
+            return Ok(());
+        }
+        if self.delete
+            && let (Backend::Local(source), Backend::Local(target)) = (&*self.source.0, &*destination_disk.0)
+            && source.same_root(target).await?
+            && source.rename(&path, &destination).await?
+        {
             return Ok(());
         }
         let read = self.source.read_stream(&path).await?;

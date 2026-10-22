@@ -170,17 +170,22 @@ impl Limits {
 /// The most bytes a request's body may have: its route's limit for its kind
 /// of body, or else the closest middleware's, or else the default.
 pub fn max_body(extensions: &http::Extensions, headers: &HeaderMap) -> Option<usize> {
-    let route = extensions.get::<RouteLimits>().map(|route| route.0).unwrap_or_default();
-
     if is_multipart(headers) {
-        route
-            .upload
-            .or_else(|| extensions.get().copied())
-            .unwrap_or(LimitUploads::DEFAULT)
-            .max()
+        max_upload(extensions)
     } else {
         max_in_memory(extensions)
     }
+}
+
+/// The most bytes a request may stream to disk, such as a multipart form or a storage upload.
+pub(crate) fn max_upload(extensions: &http::Extensions) -> Option<usize> {
+    let route = extensions.get::<RouteLimits>().map(|route| route.0).unwrap_or_default();
+
+    route
+        .upload
+        .or_else(|| extensions.get().copied())
+        .unwrap_or(LimitUploads::DEFAULT)
+        .max()
 }
 
 /// The most bytes a request may read into memory, including a multipart form's text fields.

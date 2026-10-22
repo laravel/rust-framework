@@ -183,6 +183,7 @@ impl StorageManager {
     /// Replace an unresolved disk with an isolated temporary local disk.
     ///
     /// Install fakes before resolving any disks; existing disk handles are never silently replaced.
+    /// A fake of a disk without a mount generates unsigned application URLs under the disk's name.
     /// # Errors
     /// Returns an error after resolution has started, for unknown names, or if a temp directory cannot be made.
     pub fn fake(&self, name: &str) -> Result<FakeDisk> {
@@ -200,6 +201,7 @@ impl StorageManager {
         };
         config.root = directory.path().into();
         let mut local = local::Local::new(directory.path().into(), config);
+        local.fake = Some(name.into());
         local._lifetime = Some(directory);
         let disk = Disk(Arc::new(Backend::Local(Arc::new(local))));
         registry.disks.insert(name.into(), disk.clone());

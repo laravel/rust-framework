@@ -634,7 +634,7 @@ connection.query("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)")
 let count = connection.query("SELECT COUNT(*) FROM users").scalar::<i64>().await?;
 let nullable = connection.query("SELECT NULL").scalar::<Option<String>>().await?;
 
-use futures_util::TryStreamExt;
+use laravel::stream::TryStreamExt;
 let mut cursor = connection.query("SELECT * FROM users ORDER BY id").cursor();
 while let Some(row) = cursor.try_next().await? {
     // Process a native row without collecting the complete result.

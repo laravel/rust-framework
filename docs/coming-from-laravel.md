@@ -601,7 +601,8 @@ The [cache](cache.md) keeps Laravel Classic's named stores, `CACHE_STORE`, `CACH
 | Flysystem adapters, including FTP and SFTP | Local and S3-compatible disks only. S3 requires the `s3` Cargo feature |
 | `Storage` facade | `laravel::storage`, named `Disk` handles, and an injectable `StorageManager` |
 | Writes may return `false`, depending on `throw` | Operations return `Result`. Storage failures return errors |
-| Object visibility and ACL methods | No visibility API. Bucket policy controls S3 access. Local disks serve files publicly or through signed URLs |
+| Object visibility and ACL methods | No visibility API. Bucket policy controls S3 access. Local disks serve files publicly or through signed URLs. Files on public local disks are `0644` and files on other local disks are `0600`, regardless of the umask |
+| `Storage::fake` builds unsigned temporary URLs with an `expiration` parameter | Fakes of disks without a mount build unsigned URLs with `expires` and `operation` parameters, under the disk's name |
 | `storage:link` publishes local files | Configurable URL paths serve files without symlinks. Signed URLs permit either a download or an upload, never both |
 | `get` reads the whole object | `get` reads at most 8 MiB by default. `get_with_limit` accepts a different limit, and `read_stream` avoids loading the whole file into memory |
 | `files` returns a collected list | Listings return streams that can fail while being read. S3 results arrive one page at a time |
@@ -686,7 +687,7 @@ The [HTTP client](http-client.md) keeps Laravel Classic's request methods, retri
 
 | Laravel Classic | Laravel Omega |
 | --- | --- |
-| `$file->store('avatars')` saves an upload to a disk | Not yet. Copy the file from its `path` |
+| `$file->store('avatars')` saves an upload to a disk | `avatar.store("avatars").await?` saves to the default disk. `.disk("public")` selects another disk before awaiting |
 | Invalid input in a form redirects back with its errors and old input | So does any `InvalidInput`, whether from [`Valid<T>`](validation.md), `request.validate()`, `request.parse()`, or the handler itself. JSON requests get the same `422` JSON as in Laravel Classic |
 | A body that isn't valid JSON is ignored | It's a `400`. Laravel Omega parses `application/json` and `+json` media types as JSON |
 | A JSON body that's a list or a single value is input, keyed `0`, `1`, … | It isn't input. Read it with `request.json::<T>()?` |
