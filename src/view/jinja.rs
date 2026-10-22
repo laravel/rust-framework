@@ -313,7 +313,10 @@ fn load(finder: &Weak<ViewFinder>, extension: &str, name: &str) -> Result<Option
 /// `{{ error("email") }}` returns the field's first message from `errors`, or
 /// nothing. Fields are named with dots, as in `old(..)`. `error("email", form="login")`
 /// reads the `login` form's errors instead.
-#[expect(clippy::needless_pass_by_value, reason = "MiniJinja passes keyword arguments by value")]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "MiniJinja passes keyword arguments by value"
+)]
 fn error(state: &State<'_, '_>, field: &str, options: Kwargs) -> Result<Value, minijinja::Error> {
     let form: Option<&str> = options.get("form")?;
     options.assert_all_used()?;

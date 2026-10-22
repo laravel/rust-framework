@@ -165,13 +165,6 @@ impl Error {
         self.headers.as_deref()
     }
 
-    /// Whether this contains an [`HttpError`] from an abort helper.
-    /// Reporting depends on the status, so `abort(500)` is still a failure.
-    #[must_use]
-    pub fn is_http(&self) -> bool {
-        self.is::<HttpError>()
-    }
-
     /// The error's diagnostic type name as it was converted. An error from
     /// anyhow is an `anyhow::Error`. As with [`std::any::type_name`], the exact
     /// spelling can change between Rust versions. Use [`Self::is`] to check the type.
@@ -548,7 +541,7 @@ mod tests {
 
     #[test]
     fn converted_errors_are_not_http_errors() {
-        assert!(!io_error().is_http());
+        assert!(!io_error().is::<HttpError>());
     }
 
     #[test]
@@ -558,7 +551,7 @@ mod tests {
 
     #[test]
     fn abort_is_an_http_error() {
-        assert!(abort(404).is_http());
+        assert!(abort(404).is::<HttpError>());
     }
 
     #[test]

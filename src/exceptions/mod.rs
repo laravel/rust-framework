@@ -295,12 +295,7 @@ impl ExceptionHandler {
             .find_map(|render| render(&error, request, status));
         let mut response = match rendered {
             Some(mut rendered) => match rendered.extensions_mut().remove::<PendingError>() {
-                // A renderer that fails, such as with a broken view, gets the built-in page instead...
-                Some(PendingError(failed)) => {
-                    let status = self.status_of(&failed);
-                    self.report_with(&failed, status, false);
-                    self.render(&failed, status, request)
-                }
+                Some(PendingError(failed)) => self.render_failed_renderer(&failed, request),
                 None => rendered,
             },
             None => self.render(&error, status, request),
@@ -317,6 +312,38 @@ impl ExceptionHandler {
             .fold(response, |response, respond| respond(response, &error, request));
 
         response.extensions_mut().insert(Handled { error, reported });
+        response
+    }
+
+    /// Report the error that a renderer failed with, such as a broken view
+    /// or a file that isn't there, then render it with the built-in page.
+    pub(crate) fn render_failed_renderer(&self, failed: &Error, request: &Request) -> Response {
+        let status = self.status_of(failed);
+        self.report_with(failed, status, false);
+
+        self.render(failed, status, request)
+    }
+
+    /// Report the panic of a renderer or responder, then render it with a
+    /// minimal page that calls no application code, since that code panicked.
+    pub(crate) fn render_panic(&self, panic: Error, request: &Request) -> Response {
+        let status = StatusCode::INTERNAL_SERVER_ERROR;
+        let reported = self.report_with(&panic, status, false);
+        let message = if self.debug {
+            panic.to_string()
+        } else {
+            "Server Error".to_owned()
+        };
+
+        let mut response = if request.expects_json() {
+            (status, axum::Json(json!({ "message": message }))).into_response()
+        } else {
+            (status, Html(page::simple(status, &message))).into_response()
+        };
+        response.extensions_mut().insert(Handled {
+            error: Arc::new(panic),
+            reported,
+        });
         response
     }
 
@@ -615,37 +642,11 @@ where
             let handled = AssertUnwindSafe(async move { inner.call(request).await })
                 .catch_unwind()
                 .await;
-            let mut response = match handled {
+            let response = match handled {
                 Ok(response) => response?,
                 Err(panic) => panic::into_error(&*panic).into_response(),
             };
-
-            if let Some(PendingFile(file)) = response.extensions_mut().remove::<PendingFile>() {
-                let request = axum::extract::Request::from_parts(snapshot.clone(), Body::empty());
-
-                match file.serve(request).await {
-                    Some(mut served) => {
-                        keep_headers(response.headers(), served.headers_mut());
-                        crate::http::response_headers::apply(served.headers_mut(), file.headers());
-                        return Ok(served);
-                    }
-                    None => {
-                        response.extensions_mut().insert(PendingError(Arc::new(abort(404))));
-                    }
-                }
-            }
-
-            if let Some(crate::storage::web::PendingStorage(file)) = response.extensions_mut().remove() {
-                match file.serve(&snapshot.method, &snapshot.headers).await {
-                    Ok(mut served) => {
-                        keep_headers(response.headers(), served.headers_mut());
-                        return Ok(served);
-                    }
-                    Err(error) => {
-                        response.extensions_mut().insert(PendingError(Arc::new(error)));
-                    }
-                }
-            }
+            let mut response = serve_pending_file(response, &snapshot).await;
 
             let Some(PendingError(error)) = response.extensions_mut().remove::<PendingError>() else {
                 // Preserve the handler's request for prop failures rendered later by Inertia middleware...
@@ -657,12 +658,70 @@ where
                 return Ok(response);
             };
 
-            let request = Request::from_http(axum::extract::Request::from_parts(snapshot, Body::empty()));
-            let mut rendered = handler.respond(error, &request);
+            let request = Request::from_http(axum::extract::Request::from_parts(snapshot.clone(), Body::empty()));
+            // Renderers and responders are application code, and nothing outside this boundary catches their panics...
+            let mut rendered = std::panic::catch_unwind(AssertUnwindSafe(|| handler.respond(error, &request)))
+                .unwrap_or_else(|panic| handler.render_panic(panic::into_error(&*panic), &request));
             keep_headers(response.headers(), rendered.headers_mut());
+
+            let mut rendered = serve_pending_file(rendered, &snapshot).await;
+            if let Some(PendingError(failed)) = rendered.extensions_mut().remove::<PendingError>() {
+                let mut built_in = handler.render_failed_renderer(&failed, &request);
+                keep_handled(&rendered, &mut built_in);
+                rendered = built_in;
+            }
 
             Ok(rendered)
         })
+    }
+}
+
+/// Serve the file a response stands in for, which needs the request for
+/// conditional and range requests. A file that can't be served leaves its
+/// error on the response, to be rendered.
+async fn serve_pending_file(mut response: Response, request: &http::request::Parts) -> Response {
+    if let Some(PendingFile(file)) = response.extensions_mut().remove::<PendingFile>() {
+        let request = axum::extract::Request::from_parts(request.clone(), Body::empty());
+
+        match file.serve(request).await {
+            Some(mut served) => {
+                crate::http::response_headers::apply(served.headers_mut(), file.headers());
+                return in_place_of(&response, served);
+            }
+            None => {
+                response.extensions_mut().insert(PendingError(Arc::new(abort(404))));
+            }
+        }
+    }
+
+    if let Some(crate::storage::web::PendingStorage(file)) = response.extensions_mut().remove() {
+        match file.serve(&request.method, &request.headers).await {
+            Ok(served) => return in_place_of(&response, served),
+            Err(error) => {
+                response.extensions_mut().insert(PendingError(Arc::new(error)));
+            }
+        }
+    }
+
+    response
+}
+
+/// A served file in place of the response that stood in for it. A file
+/// served whole takes the placeholder's status, such as a rendered `404`.
+fn in_place_of(placeholder: &Response, mut served: Response) -> Response {
+    if served.status() == StatusCode::OK {
+        *served.status_mut() = placeholder.status();
+    }
+    keep_headers(placeholder.headers(), served.headers_mut());
+    keep_handled(placeholder, &mut served);
+
+    served
+}
+
+/// Keep the error a response was rendered for, for tests.
+fn keep_handled(rendered: &Response, response: &mut Response) {
+    if let Some(handled) = rendered.extensions().get::<Handled>() {
+        response.extensions_mut().insert(handled.clone());
     }
 }
 

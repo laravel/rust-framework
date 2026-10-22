@@ -434,7 +434,6 @@ In renderers, reporters, and tests, you can look inside an `Error`:
 
 ```rust
 error.status();                         // its explicit status, or 500; type statuses are resolved when rendered
-error.is_http();                        // whether it came from `abort`
 error.is::<PaymentFailed>();            // whether it's of a type
 error.downcast_ref::<PaymentFailed>();  // the error, as its type
 error.chain();                          // the error and the errors that caused it

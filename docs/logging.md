@@ -170,7 +170,7 @@ pub async fn show(id: RequestId) -> String {
 <a name="command-context"></a>
 ### Command context
 
-Every console command runs inside a `command` span with the command's name, so tracing tools can time a command and group what it did. Each message it writes carries the span, including the error reported if the command fails:
+Every console command runs inside a `command` span with the command's name, so tracing tools can time a command and group what it did. Each message it writes carries the span, including the error reported if the command fails. The stdout and stderr channels leave that error out, because the command already displays it:
 
 ```text
 INFO command{command=reports:generate}: app::reports: Generating the monthly report
