@@ -81,6 +81,8 @@ mod streamed;
 mod streaming;
 mod tasks;
 mod testing;
+#[cfg(feature = "database-sqlite")]
+mod testing_database;
 mod time;
 mod uploads;
 mod validation;

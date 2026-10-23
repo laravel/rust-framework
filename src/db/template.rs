@@ -8,26 +8,27 @@ use super::{AnyConnection, AnyQuery, Driver};
 /// PostgreSQL. Check identifiers with [`is_identifier_path`] first.
 pub(crate) fn prepare(connection: &AnyConnection, template: &str, identifiers: &[(&str, &str)]) -> AnyQuery<'static> {
     let driver = connection.driver();
-    let quote = |identifier: &str| {
-        identifier
-            .split('.')
-            .map(|part| match driver {
-                Driver::MySql => format!("`{part}`"),
-                _ => format!("\"{part}\""),
-            })
-            .collect::<Vec<_>>()
-            .join(".")
-    };
-
     let mut sql = template.to_owned();
     for (name, identifier) in identifiers {
-        sql = sql.replace(&format!("{{{name}}}"), &quote(identifier));
+        sql = sql.replace(&format!("{{{name}}}"), &quote(driver, identifier));
     }
     if driver == Driver::Postgres {
         sql = numbered_placeholders(&sql);
     }
 
     connection.query(AssertSqlSafe(sql))
+}
+
+/// Quote an identifier, optionally schema-qualified, for the driver. Check it with [`is_identifier_path`] first.
+pub(crate) fn quote(driver: Driver, identifier: &str) -> String {
+    identifier
+        .split('.')
+        .map(|part| match driver {
+            Driver::MySql => format!("`{part}`"),
+            _ => format!("\"{part}\""),
+        })
+        .collect::<Vec<_>>()
+        .join(".")
 }
 
 /// Whether a table name is safe to quote into SQL. It must be an identifier, optionally schema-qualified.

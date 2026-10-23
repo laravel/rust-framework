@@ -13,6 +13,7 @@
 - [Testing views](#testing-views)
 - [Available assertions](#available-assertions)
 - [Testing errors](#testing-errors)
+- [Testing the database](#testing-the-database)
 - [Testing events](#testing-events)
 - [Testing processes](#testing-processes)
 - [Faking HTTP requests](#faking-http-requests)
@@ -400,6 +401,57 @@ let response = app.get("/export").await;
 response.assert_ok().assert_body_failed();
 assert_eq!(response.text(), "id,name\n");
 ```
+
+<a name="testing-the-database"></a>
+## Testing the database
+
+To check what your application wrote to the [database](database.md), use the assertions from the `InteractsWithDatabase` trait. The prelude brings it in when you enable a database driver feature:
+
+```rust
+use serde_json::json;
+
+#[laravel::test]
+async fn cancelling_an_import_fails_it(app: Application) {
+    app.post("/imports/7/cancel").await.assert_redirect();
+
+    app.assert_database_has("imports", json!({ "id": 7, "status": "failed" })).await;
+    app.assert_database_missing("imports", json!({ "id": 7, "failed_at": null })).await;
+    app.assert_database_empty("import_chunks").await;
+}
+```
+
+Each assertion reads the table when you await it:
+
+| Assertion | Asserts |
+| --- | --- |
+| `assert_database_has(table, columns)` | That a row has all the given column values. |
+| `assert_database_missing(table, columns)` | That no row has all the given column values. |
+| `assert_database_count(table, count)` | That the table has exactly `count` rows. |
+| `assert_database_empty(table)` | That the table has no rows. |
+
+The columns are a JSON object, or any value that serializes as one, such as a struct. The assertion reads each column as the database writes it as text and compares it with the value you give:
+
+- `null` matches SQL NULL.
+- A string matches the text exactly, including its case.
+- A number matches the same number, so `19.99` matches a `DECIMAL(10, 3)` column's `19.990`.
+- A boolean matches `true`, `t`, or `1`, or `false`, `f`, or `0`, which covers each driver's booleans.
+- An array or an object matches the same JSON, with its keys in any order.
+
+Write dates and times in the database's own text format. PostgreSQL writes a `timestamptz` as `2026-10-23 12:00:00+00`, and MySQL writes a `DATETIME` as `2026-10-23 12:00:00`. When `assert_database_has` fails, it shows the rows that match the most columns, in that format:
+
+```text
+expected the `imports` table to have a row matching {"id":7,"status":"failed"}, but it has 2 rows, closest first:
+{"id":7,"status":"pending"}
+{"id":8,"status":"failed"}
+```
+
+The assertions read the default connection's writer, so they see what your application just wrote. To read another connection, name it with `connection`. A table name can include its schema:
+
+```rust
+app.assert_database_count("reporting.audits", 1).connection("reporting").await;
+```
+
+The assertions read the given columns of every row in the table, which suits the small tables that tests create.
 
 <a name="testing-events"></a>
 ## Testing events

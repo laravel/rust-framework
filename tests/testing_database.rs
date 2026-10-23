@@ -1,0 +1,242 @@
+use std::future::IntoFuture;
+use std::panic::AssertUnwindSafe;
+
+use futures_util::FutureExt;
+use laravel::Application;
+use laravel::config::Env;
+use laravel::config::database::ConnectionConfig;
+use laravel::db::{self, Driver};
+use laravel::testing::{DatabaseAssertion, InteractsWithDatabase};
+use serde_json::json;
+
+fn memory() -> ConnectionConfig {
+    let mut config = ConnectionConfig::new("sqlite::memory:");
+    config.max_connections = 1;
+    config.idle_timeout = None;
+    config.max_lifetime = None;
+    config
+}
+
+fn application(connection: ConnectionConfig) -> Application {
+    Application::configure()
+        .replace_env(Env::default())
+        .with_config(move |config, _| {
+            config.database.default = "primary".into();
+            config.database.add_connection("primary", connection);
+            config.database.add_connection("reporting", memory());
+        })
+        .create()
+}
+
+fn sqlite() -> Application {
+    application(memory())
+}
+
+#[cfg(feature = "database-postgres")]
+fn postgres() -> Application {
+    let url = std::env::var("OMEGA_TEST_POSTGRES_URL").expect("OMEGA_TEST_POSTGRES_URL");
+    application(ConnectionConfig::new(url))
+}
+
+#[cfg(feature = "database-mysql")]
+fn mysql() -> Application {
+    let url = std::env::var("OMEGA_TEST_MYSQL_URL").expect("OMEGA_TEST_MYSQL_URL");
+    application(ConnectionConfig::new(url))
+}
+
+async fn failure(assertion: DatabaseAssertion) -> String {
+    let panic = AssertUnwindSafe(assertion.into_future())
+        .catch_unwind()
+        .await
+        .expect_err("the assertion should fail");
+
+    panic
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| panic.downcast_ref::<&str>().map(ToString::to_string))
+        .unwrap_or_default()
+}
+
+async fn statement(sql: String) -> laravel::Result<()> {
+    db::default_connection()?
+        .query(db::sqlx::AssertSqlSafe(sql))
+        .statement()
+        .await?;
+    Ok(())
+}
+
+/// Create `table` with three imports, using each driver's own column types.
+async fn seed(table: &str) -> laravel::Result<()> {
+    let (decimal, json) = match db::default_connection()?.driver() {
+        Driver::Postgres => ("NUMERIC(10, 3)", "JSON"),
+        Driver::MySql => ("DECIMAL(10, 3)", "JSON"),
+        Driver::Sqlite => ("NUMERIC", "TEXT"),
+    };
+    statement(format!("DROP TABLE IF EXISTS {table}")).await?;
+    statement(format!(
+        "CREATE TABLE {table} (id BIGINT NOT NULL, status VARCHAR(255) NOT NULL, active BOOLEAN NOT NULL, \
+         total {decimal} NOT NULL, failed_at TIMESTAMP NULL, settings {json} NULL)"
+    ))
+    .await?;
+    statement(format!(
+        "INSERT INTO {table} VALUES \
+         (7, 'failed', TRUE, 19.990, '2026-10-23 12:00:00', '{{\"theme\": \"dark\", \"notifications\": true}}'), \
+         (8, 'pending', FALSE, 5, NULL, NULL), \
+         (9, 'pending', TRUE, 0.5, NULL, '[1, 2]')"
+    ))
+    .await
+}
+
+async fn contract(app: &Application, table: &str) -> laravel::Result<()> {
+    seed(table).await?;
+    let empty = format!("{table}_empty");
+    statement(format!("DROP TABLE IF EXISTS {empty}")).await?;
+    statement(format!("CREATE TABLE {empty} (id BIGINT NOT NULL)")).await?;
+
+    app.assert_database_has(table, json!({ "id": 7, "status": "failed" }))
+        .await;
+    // Every column has to match in the same row, not in some row each...
+    app.assert_database_missing(table, json!({ "id": 7, "status": "pending" }))
+        .await;
+
+    app.assert_database_has(table, json!({ "id": 8, "failed_at": null }))
+        .await;
+    app.assert_database_missing(table, json!({ "id": 7, "failed_at": null }))
+        .await;
+    app.assert_database_has(table, json!({ "id": 7, "active": true })).await;
+    app.assert_database_has(table, json!({ "id": 8, "active": false }))
+        .await;
+    app.assert_database_missing(table, json!({ "id": 7, "active": false }))
+        .await;
+
+    app.assert_database_has(table, json!({ "id": 7, "total": 19.99 })).await;
+    app.assert_database_has(table, json!({ "id": 8, "total": 5 })).await;
+    app.assert_database_missing(table, json!({ "total": 19.9 })).await;
+    app.assert_database_missing(table, json!({ "status": "Failed" })).await;
+
+    // The row stores `theme` before `notifications`, with spaces...
+    app.assert_database_has(table, json!({ "settings": { "notifications": true, "theme": "dark" } }))
+        .await;
+    app.assert_database_has(table, json!({ "settings": [1, 2] })).await;
+    app.assert_database_missing(table, json!({ "settings": [2, 1] })).await;
+    app.assert_database_missing(table, json!({ "settings": { "theme": "dark" } }))
+        .await;
+
+    app.assert_database_has(table, json!({})).await;
+    app.assert_database_count(table, 3).await;
+    app.assert_database_empty(&empty).await;
+    app.assert_database_missing(&empty, json!({})).await;
+
+    assert_eq!(
+        failure(app.assert_database_has(table, json!({ "id": 8, "status": "failed", "active": false }))).await,
+        format!(
+            "expected the `{table}` table to have a row matching {{\"id\":8,\"status\":\"failed\",\"active\":false}}, \
+             but it has 3 rows, closest first:\n\
+             {{\"id\":8,\"status\":\"pending\",\"active\":false}}\n\
+             {{\"id\":7,\"status\":\"failed\",\"active\":true}}\n\
+             {{\"id\":9,\"status\":\"pending\",\"active\":true}}"
+        )
+    );
+    assert_eq!(
+        failure(app.assert_database_has(table, json!({ "id": 7, "settings": { "theme": "light" } })))
+            .await
+            .lines()
+            .nth(1),
+        Some(r#"{"id":7,"settings":{"theme":"dark","notifications":true}}"#)
+    );
+    assert_eq!(
+        failure(app.assert_database_missing(table, json!({ "status": "pending" }))).await,
+        format!(
+            "expected the `{table}` table to have no row matching {{\"status\":\"pending\"}}, but it has 2 rows matching."
+        )
+    );
+    assert_eq!(
+        failure(app.assert_database_count(table, 1)).await,
+        format!("expected the `{table}` table to have 1 row, but it has 3 rows.")
+    );
+    assert_eq!(
+        failure(app.assert_database_empty(table)).await,
+        format!("expected the `{table}` table to be empty, but it has 3 rows.")
+    );
+    assert_eq!(
+        failure(app.assert_database_has(&empty, json!({ "id": 1 }))).await,
+        format!("expected the `{empty}` table to have a row matching {{\"id\":1}}, but the table is empty.")
+    );
+    assert!(
+        failure(app.assert_database_count("omega_missing_table", 0))
+            .await
+            .starts_with("the `omega_missing_table` table couldn't be read: ")
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = sqlite)]
+async fn sqlite_assertions_compare_each_kind_of_value(app: Application) -> laravel::Result<()> {
+    contract(&app, "omega_assertions").await
+}
+
+#[cfg(feature = "database-postgres")]
+#[laravel::test(app = postgres)]
+#[ignore = "requires OMEGA_TEST_POSTGRES_URL pointing to a disposable database"]
+async fn postgres_assertions_compare_each_kind_of_value(app: Application) -> laravel::Result<()> {
+    contract(&app, "omega_assertions").await
+}
+
+#[cfg(feature = "database-mysql")]
+#[laravel::test(app = mysql)]
+#[ignore = "requires OMEGA_TEST_MYSQL_URL pointing to a disposable database"]
+async fn mysql_assertions_compare_each_kind_of_value(app: Application) -> laravel::Result<()> {
+    contract(&app, "omega_assertions").await
+}
+
+#[laravel::test(app = sqlite)]
+async fn assertions_read_the_named_connection(app: Application) -> laravel::Result<()> {
+    let reporting = db::connection("reporting")?;
+    reporting
+        .query("CREATE TABLE audits (event TEXT NOT NULL)")
+        .statement()
+        .await?;
+    reporting
+        .query("INSERT INTO audits VALUES ('imported')")
+        .statement()
+        .await?;
+
+    app.assert_database_has("audits", json!({ "event": "imported" }))
+        .connection("reporting")
+        .await;
+    app.assert_database_count("audits", 1).connection("reporting").await;
+    assert_eq!(
+        failure(app.assert_database_empty("audits").connection("reporting")).await,
+        "expected the `audits` table on the `reporting` connection to be empty, but it has 1 row."
+    );
+    assert!(
+        failure(app.assert_database_count("audits", 1))
+            .await
+            .starts_with("the `audits` table couldn't be read: ")
+    );
+
+    Ok(())
+}
+
+#[test]
+fn table_and_column_names_must_be_identifiers() {
+    let app = sqlite();
+    let invalid = |assertion: fn(&Application)| {
+        let panic = std::panic::catch_unwind(AssertUnwindSafe(|| assertion(&app))).expect_err("it should panic");
+        panic.downcast_ref::<String>().cloned().unwrap_or_default()
+    };
+
+    assert_eq!(
+        invalid(|app| drop(app.assert_database_empty("users; DROP TABLE users"))),
+        "`users; DROP TABLE users` isn't a table name. Use letters, digits and underscores, optionally after a schema, as in `reporting.users`."
+    );
+    assert_eq!(
+        invalid(|app| drop(app.assert_database_has("users", json!({ "lower(email)": "a" })))),
+        "`lower(email)` isn't a column name. Use letters, digits and underscores."
+    );
+    assert_eq!(
+        invalid(|app| drop(app.assert_database_missing("users", [("email", "a")]))),
+        r#"the columns should be an object, such as `json!({ "id": 1 })`, not `[["email","a"]]`"#
+    );
+}

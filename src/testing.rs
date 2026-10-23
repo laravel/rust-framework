@@ -20,11 +20,15 @@
 //! ```
 
 mod console;
+#[cfg(feature = "database")]
+mod database;
 mod json;
 mod request;
 mod response;
 
 pub use self::console::{MakesConsoleRequests, TestCommand, TestCommandResult};
+#[cfg(feature = "database")]
+pub use self::database::{DatabaseAssertion, InteractsWithDatabase};
 pub use self::request::TestRequest;
 pub use self::response::TestResponse;
 
