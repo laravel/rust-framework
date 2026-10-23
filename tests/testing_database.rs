@@ -44,17 +44,21 @@ fn mysql() -> Application {
     application(ConnectionConfig::new(url))
 }
 
-async fn failure(assertion: DatabaseAssertion) -> String {
+async fn panic_message(assertion: DatabaseAssertion) -> String {
     let panic = AssertUnwindSafe(assertion.into_future())
         .catch_unwind()
         .await
         .expect_err("the assertion should fail");
 
-    panic
-        .downcast_ref::<String>()
-        .cloned()
-        .or_else(|| panic.downcast_ref::<&str>().map(ToString::to_string))
-        .unwrap_or_default()
+    panic.downcast_ref::<String>().cloned().unwrap_or_default()
+}
+
+/// The failure's message, without the line naming where the test made the assertion.
+async fn failure(assertion: DatabaseAssertion) -> String {
+    let message = panic_message(assertion).await;
+    let (message, _) = message.rsplit_once("\n\nat ").expect("the failure names its location");
+
+    message.to_owned()
 }
 
 async fn statement(sql: String) -> laravel::Result<()> {
@@ -239,4 +243,32 @@ fn table_and_column_names_must_be_identifiers() {
         invalid(|app| drop(app.assert_database_missing("users", [("email", "a")]))),
         r#"the columns should be an object, such as `json!({ "id": 1 })`, not `[["email","a"]]`"#
     );
+}
+
+#[laravel::test(app = sqlite)]
+async fn awaited_failures_name_the_line_that_made_the_assertion(app: Application) -> laravel::Result<()> {
+    seed("omega_locations").await?;
+    let at = |line: u32| format!("\n\nat {}:{line}:", file!());
+
+    let line = line!() + 1;
+    let message = panic_message(app.assert_database_has("omega_locations", json!({ "id": 1 }))).await;
+    assert!(message.contains(&at(line)), "{message}");
+
+    let line = line!() + 1;
+    let message = panic_message(app.assert_database_missing("omega_locations", json!({ "id": 7 }))).await;
+    assert!(message.contains(&at(line)), "{message}");
+
+    let line = line!() + 1;
+    let message = panic_message(app.assert_database_empty("omega_locations").connection("primary")).await;
+    assert!(message.contains(&at(line)), "{message}");
+
+    let line = line!() + 1;
+    let message = panic_message(app.assert_database_count("omega_missing_table", 0)).await;
+    assert!(message.contains(&at(line)), "{message}");
+
+    let line = line!() + 1;
+    let message = panic_message(app.assert_database_count("omega_locations", 0).connection("undefined")).await;
+    assert!(message.contains(&at(line)), "{message}");
+
+    Ok(())
 }

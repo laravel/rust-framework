@@ -1,5 +1,6 @@
 use std::future::{Future, IntoFuture};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::panic::Location;
 use std::pin::Pin;
 use std::sync::atomic::AtomicBool;
 
@@ -60,6 +61,7 @@ pub struct TestRequest {
     session: Option<Map<String, Value>>,
     ip: IpAddr,
     follow_redirects: bool,
+    location: &'static Location<'static>,
 }
 
 impl TestRequest {
@@ -82,6 +84,7 @@ impl TestRequest {
             session: None,
             ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
             follow_redirects: false,
+            location: Location::caller(),
         }
     }
 
@@ -325,7 +328,8 @@ impl TestRequest {
         } else {
             assert!(
                 self.body.is_empty(),
-                "Files can't be attached to a JSON or raw body: give the other fields to `form` instead"
+                "Files can't be attached to a JSON or raw body: give the other fields to `form` instead\n\nat {}",
+                self.location
             );
             Vec::new()
         };
@@ -345,7 +349,11 @@ impl TestRequest {
                     let path = self.application.config().app.base_path.join(path);
                     match tokio::fs::read(&path).await {
                         Ok(contents) => Bytes::from(contents),
-                        Err(error) => panic!("The attachment `{}` can't be read: {error}", path.display()),
+                        Err(error) => panic!(
+                            "The attachment `{}` can't be read: {error}\n\nat {}",
+                            path.display(),
+                            self.location
+                        ),
                     }
                 }
             };
@@ -381,7 +389,7 @@ impl TestRequest {
     /// follows more than ten redirects.
     pub async fn send(mut self) -> TestResponse {
         if let Err(error) = self.application.boot().await {
-            panic!("The application failed to boot: {error}");
+            panic!("The application failed to boot: {error}\n\nat {}", self.location);
         }
 
         if !self.attachments.is_empty() {
@@ -395,8 +403,9 @@ impl TestRequest {
             redirects += 1;
             if redirects > MAX_REDIRECTS {
                 panic!(
-                    "Followed {MAX_REDIRECTS} redirects without arriving at a page, which is likely a redirect loop.\n\n{}",
-                    response.summary()
+                    "Followed {MAX_REDIRECTS} redirects without arriving at a page, which is likely a redirect loop.\n\n{}\n\nat {}",
+                    response.summary(),
+                    self.location
                 );
             }
 
@@ -477,6 +486,7 @@ impl TestRequest {
             failed_body,
             asserted_failed_body: AtomicBool::new(false),
             earlier_cookies: Vec::new(),
+            requested_at: self.location,
             application: self.application.clone(),
         }
     }

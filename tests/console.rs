@@ -1349,3 +1349,19 @@ async fn running_inside_an_async_runtime_fails_without_side_effects() {
 
     assert_eq!(app.run(), std::process::ExitCode::FAILURE);
 }
+
+#[tokio::test]
+async fn awaited_command_failures_name_the_line_that_ran_the_command() {
+    use futures_util::FutureExt;
+
+    let app = prompting_app();
+    let line = line!() + 1;
+    let command = app.command("list").expects_question("Name?", "Taylor");
+    let panic = std::panic::AssertUnwindSafe(command.into_future())
+        .catch_unwind()
+        .await
+        .expect_err("the unasked question should fail the test");
+    let message = panic.downcast_ref::<String>().cloned().unwrap_or_default();
+
+    assert!(message.contains(&format!("\n\nat {}:{line}:", file!())), "{message}");
+}

@@ -443,7 +443,11 @@ Write dates and times in the database's own text format. PostgreSQL writes a `ti
 expected the `imports` table to have a row matching {"id":7,"status":"failed"}, but it has 2 rows, closest first:
 {"id":7,"status":"pending"}
 {"id":8,"status":"failed"}
+
+at tests/imports.rs:12:5
 ```
+
+The last line names the line of your test that made the assertion.
 
 The assertions read the default connection's writer, so they see what your application just wrote. To read another connection, name it with `connection`. A table name can include its schema:
 

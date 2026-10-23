@@ -1,5 +1,6 @@
 use std::fmt::Write as _;
 use std::future::{Future, IntoFuture};
+use std::panic::Location;
 use std::pin::Pin;
 
 use serde::Serialize;
@@ -95,6 +96,7 @@ pub struct DatabaseAssertion {
     connection: Option<String>,
     table: String,
     expectation: Expectation,
+    location: &'static Location<'static>,
 }
 
 #[derive(Debug)]
@@ -119,6 +121,7 @@ impl DatabaseAssertion {
             connection: None,
             table: table.to_owned(),
             expectation,
+            location: Location::caller(),
         }
     }
 
@@ -134,7 +137,7 @@ impl DatabaseAssertion {
             Some(name) => manager.connection(name),
             None => manager.default_connection(),
         };
-        let connection = connection.unwrap_or_else(|error| panic!("{error}"));
+        let connection = connection.unwrap_or_else(|error| self.fail(format_args!("{error}")));
 
         match &self.expectation {
             Expectation::Count(expected) => {
@@ -144,11 +147,11 @@ impl DatabaseAssertion {
                         0 => "to be empty".to_owned(),
                         _ => format!("to have {}", row_count(*expected)),
                     };
-                    panic!(
+                    self.fail(format_args!(
                         "expected {} {wanted}, but it has {}.",
                         self.describe(),
                         row_count(actual)
-                    );
+                    ));
                 }
             }
             Expectation::Has(columns) => {
@@ -156,12 +159,12 @@ impl DatabaseAssertion {
                 if !found.iter().any(|row| matching(row, columns) == columns.len()) {
                     // Show the rows that match the most columns first, keeping the table's order among equals...
                     found.sort_by_key(|row| std::cmp::Reverse(matching(row, columns)));
-                    panic!(
+                    self.fail(format_args!(
                         "expected {} to have a row matching {}, but {}",
                         self.describe(),
                         Value::Object(columns.clone()),
                         closest(&found, columns)
-                    );
+                    ));
                 }
             }
             Expectation::Missing(columns) => {
@@ -171,12 +174,12 @@ impl DatabaseAssertion {
                     .filter(|row| matching(row, columns) == columns.len())
                     .count();
                 if matches > 0 {
-                    panic!(
+                    self.fail(format_args!(
                         "expected {} to have no row matching {}, but it has {} matching.",
                         self.describe(),
                         Value::Object(columns.clone()),
                         row_count(matches as u64)
-                    );
+                    ));
                 }
             }
         }
@@ -237,7 +240,12 @@ impl DatabaseAssertion {
     }
 
     fn unreadable(&self, error: &crate::Error) -> ! {
-        panic!("{} couldn't be read: {error}", self.describe())
+        self.fail(format_args!("{} couldn't be read: {error}", self.describe()))
+    }
+
+    /// Fail the test, naming the line that made the assertion, since the awaited check's panic can't.
+    fn fail(&self, message: std::fmt::Arguments<'_>) -> ! {
+        panic!("{message}\n\nat {}", self.location)
     }
 }
 

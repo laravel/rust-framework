@@ -1,4 +1,5 @@
 use std::fmt::{self, Write};
+use std::panic::Location;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -37,6 +38,7 @@ pub struct TestResponse {
     pub(super) view: Option<RenderedView>,
     pub(super) session: Option<Map<String, Value>>,
     pub(super) earlier_cookies: Vec<cookie::Cookie<'static>>,
+    pub(super) requested_at: &'static Location<'static>,
 }
 
 impl TestResponse {
@@ -1118,8 +1120,9 @@ impl Drop for TestResponse {
             && !std::thread::panicking()
         {
             panic!(
-                "The response's body failed: {error}. Use `assert_body_failed()` to test a body that fails part way.\n\n{}",
-                self.summary()
+                "The response's body failed: {error}. Use `assert_body_failed()` to test a body that fails part way.\n\n{}\n\nat {}",
+                self.summary(),
+                self.requested_at
             );
         }
     }
@@ -1155,6 +1158,7 @@ mod tests {
             view: None,
             session: None,
             earlier_cookies: Vec::new(),
+            requested_at: Location::caller(),
         }
     }
 

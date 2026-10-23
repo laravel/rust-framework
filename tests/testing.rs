@@ -767,3 +767,54 @@ async fn seen_text_matches_escaped_values_and_a_templates_own_text() {
         .assert_see_html("<p>O&#039;Reilly")
         .assert_dont_see_html("O'Reilly");
 }
+
+async fn awaited_failure(future: impl std::future::IntoFuture) -> String {
+    use futures_util::FutureExt;
+
+    let panic = AssertUnwindSafe(async { drop(future.await) })
+        .catch_unwind()
+        .await
+        .expect_err("awaiting should fail");
+
+    panic.downcast_ref::<String>().cloned().unwrap_or_default()
+}
+
+/// The line of this file, as an awaited failure names it.
+fn at(line: u32) -> String {
+    format!("\n\nat {}:{line}:", file!())
+}
+
+#[tokio::test]
+async fn awaited_request_failures_name_the_line_that_made_the_request() {
+    let app = app();
+
+    let line = line!() + 1;
+    let message = awaited_failure(app.get("/redirect/loop").follow_redirects()).await;
+    assert!(message.contains(&at(line)), "{message}");
+
+    let line = line!() + 2;
+    let message = awaited_failure(
+        app.post("/echo")
+            .json(json!({ "title": "Hello" }))
+            .attach("avatar", Attachment::from_data("GIF89a", "taylor.gif")),
+    )
+    .await;
+    assert!(message.contains(&at(line)), "{message}");
+
+    let line = line!() + 1;
+    let message = awaited_failure(app.post("/echo").attach("avatar", Attachment::from_path("missing.gif"))).await;
+    assert!(message.contains(&at(line)), "{message}");
+
+    // The response is dropped, unasserted, once it's awaited...
+    let line = line!() + 1;
+    let message = awaited_failure(app.get("/api/broken")).await;
+    assert!(message.contains(&at(line)), "{message}");
+
+    let failing = Application::configure()
+        .replace_env(Env::default())
+        .booted(|_| async { Err(laravel::Error::from(std::io::Error::other("no database"))) })
+        .create();
+    let line = line!() + 1;
+    let message = awaited_failure(failing.get("/")).await;
+    assert!(message.contains(&at(line)), "{message}");
+}
