@@ -163,8 +163,12 @@ rstest = { version = "0.26", default-features = false }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "test-util"] }
 uuid = "1"
 
+# Line tables keep panic and backtrace locations; dependencies skip debug info to keep test binaries smaller.
 [profile.dev]
 debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
 
 [lints.rust]
 missing_debug_implementations = "warn"
