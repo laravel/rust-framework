@@ -55,8 +55,8 @@ enum Limiting {
 }
 
 impl Throttle {
-    /// Limit requests with the [named limiter](crate::rate_limiter::Limiters). A request to a
-    /// route whose limiter isn't defined fails with a `500`.
+    /// Limit requests with the [named limiter](crate::rate_limiter::Limiters). A limiter that
+    /// isn't defined stops the application from starting.
     pub fn using(limiter: impl Into<String>) -> Self {
         Self {
             limiting: Limiting::Named(limiter.into()),

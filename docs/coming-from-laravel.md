@@ -617,7 +617,13 @@ The [cache](cache.md) keeps Laravel Classic's named stores, `CACHE_STORE`, `CACH
 | `RateLimiter::attempt` runs the callback, then counts the attempt | It counts first, so concurrent callers never run the callback more than `max` times |
 | The decay defaults to 60 seconds, and `availableIn` returns seconds | The decay is required, as a span or `Duration`, and `available_in` returns a `Duration` |
 | The count and a `:timer` key holding the reset time | The `memory`, `database`, and `redis` stores keep one key and read the reset from its expiry. On Redis, each hit is one Lua script, so `ThrottleRequestsWithRedis` and `throttleWithRedis` aren't needed |
-| `Limit::after`, `RateLimiter::increment`, `decrement`, `resetAttempts` and `retriesLeft`, and the `RateLimited` job middleware | Not yet implemented |
+| An unknown limiter name in `throttle:name` is treated as inline `throttle:max` and fails on each request | Every `Throttle::using` name is checked when the application starts, and so is the `CACHE_LIMITER` store |
+| `RateLimiter::for('backups', fn (object $job) => ..)` and `new RateLimited('backups')` | `limiters.define_job("backups", \|job: &Backup\| ..)` and `RateLimited::using("backups", self)` in the job's `middleware` method. Job limiters have their own names, and an undefined one fails the attempt |
+| `RateLimited::dontRelease()` | `RateLimited::using(..).dont_release()` |
+| `RateLimited::releaseAfter($seconds)` | Not yet. A released job waits until the limit's window has passed |
+| `$limit->after(fn ($response) => ..)` | `.after(\|response\| ..)`, which counts after the response and still turns requests away first once the limit is full |
+| `RateLimiter::increment($key, $decay, $amount)`, `decrement`, `resetAttempts` | `increment(key, decay, amount)`, `decrement(key, decay, amount)`, which never goes below zero, and `reset_attempts(key)` |
+| `RateLimiter::retriesLeft` and `RateLimitedWithRedis` | `remaining` covers `retriesLeft`, and every store counts atomically, so there's no Redis variant |
 
 <a name="differs-storage"></a>
 ### File storage
@@ -929,7 +935,7 @@ The [scheduler](scheduling.md) keeps the one-minute `schedule:run` cron entry, r
 | `queue:retry-batch` pushes back the failed jobs of any batch, and is isolatable | `queue:retry-batch` refuses a cancelled batch, whose retried jobs the worker would skip, and reports a batch without failed jobs as information, not a failure. There's no `--isolated` |
 | `BatchDispatched`, `BatchStarted`, `BatchFinished`, and `BatchCanceled` events, and `dispatchIf` | Not available. Use `then` and `finally` callbacks, and put the dispatch in an `if` |
 | `Bus::assertBatched`, `assertBatchCount`, `assertNothingBatched`, `Bus::chainedBatch`, and `withFakeBatch` | `queue.assert_batched(\|batch\| ..)`, `assert_batch_count`, `assert_nothing_batched`, `job.chain().batch(index)`, and `app.job(job).in_batch()` |
-| Unique jobs, built-in job middleware such as `WithoutOverlapping` and `RateLimited`, `Bus::pipeThrough`, `queue:monitor`, and the Beanstalkd driver | Not yet |
+| Unique jobs, built-in job middleware such as `WithoutOverlapping`, `Bus::pipeThrough`, `queue:monitor`, and the Beanstalkd driver | Not yet |
 
 <a name="differs-services"></a>
 ### Services, `once`, and testing

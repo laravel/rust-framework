@@ -38,6 +38,7 @@
     - [Assigning middleware to jobs](#assigning-middleware-to-jobs)
     - [Middleware parameters](#middleware-parameters)
     - [Middleware are types](#middleware-are-types)
+    - [Rate limiting jobs](#rate-limiting-jobs)
 - [Running the worker](#running-the-worker)
     - [Worker options](#worker-options)
     - [Running jobs at the same time](#running-jobs-at-the-same-time)
@@ -1171,6 +1172,26 @@ impl Middleware for SkipClosedAccounts {
     }
 }
 ```
+
+<a name="rate-limiting-jobs"></a>
+### Rate limiting jobs
+
+The `RateLimited` middleware limits how often jobs run, through a [job limiter](rate-limiting.md#limiting-queued-jobs). A job over its limit goes back on its queue until the limit's window has passed:
+
+```rust
+use laravel::queue::RateLimited;
+
+#[job(tries = 10)]
+impl Backup {
+    fn middleware(&self) -> impl IntoMiddleware {
+        RateLimited::using("backups", self)
+    }
+
+    // ...
+}
+```
+
+Each release counts toward the job's tries. To drop a job over its limit instead, use `RateLimited::using("backups", self).dont_release()`.
 
 <a name="running-the-worker"></a>
 ## Running the worker

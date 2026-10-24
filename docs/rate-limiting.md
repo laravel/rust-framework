@@ -10,8 +10,10 @@
     - [Named limiters](#named-limiters)
     - [Segmenting limits](#segmenting-limits)
     - [Multiple limits](#multiple-limits)
+    - [Counting after the response](#counting-after-the-response)
     - [Custom responses](#custom-responses)
     - [Response headers](#response-headers)
+- [Limiting queued jobs](#limiting-queued-jobs)
 - [How requests are counted](#how-requests-are-counted)
 - [Testing](#testing)
 
@@ -74,6 +76,12 @@ rate_limiter::hit(&key, 1.minute()).await?;
 // Send the message...
 ```
 
+To count several attempts at once, such as for a batch of messages, use `increment(key, decay, amount)`. `decrement(key, decay, amount)` takes attempts back, such as for work that didn't happen after all, and never takes the count below zero:
+
+```rust
+rate_limiter::increment(&key, 1.minute(), messages.len() as u64).await?;
+```
+
 `attempts` returns the attempts in the current window, `remaining(key, max)` the attempts left before `max`, and `available_in` how long until the count starts over, as a `Duration`.
 
 > [!NOTE]
@@ -96,6 +104,8 @@ limiter.hit("exports", 1.hour()).await?;
 rate_limiter::clear(&format!("sign-in:{email}")).await?;
 ```
 
+`reset_attempts` forgets only the count. A store that keeps when the window ends apart from the count, as a [custom store](#how-requests-are-counted) may, keeps that window until it passes. The built-in stores keep both in one key, so `reset_attempts` and `clear` do the same there.
+
 <a name="limiting-requests"></a>
 ## Limiting requests
 
@@ -116,7 +126,9 @@ route.middleware(Throttle::per_hour(1_000)).group(|route| {
 });
 ```
 
-`Throttle` also has `per_second` and `per_day`, and `Throttle::new(max, decay)` takes any window, such as `Throttle::new(100, 5.minutes())`. Behind a load balancer, [trust its proxies](middleware.md#trusting-proxies) so the client's address comes from `X-Forwarded-For`, or every client will share the load balancer's address and its limit.
+`Throttle` also has `per_second` and `per_day`, and `Throttle::new(max, decay)` takes any window, such as `Throttle::new(100, 5.minutes())`.
+
+An inline limit counts by the client's IP address and the limit itself, so a group's `per_hour(1_000)` and a route's `per_minute(10)` count apart. It doesn't count by the host the client asked for: a client can send any host that the application accepts, such as any subdomain, and would get a fresh limit for each one. Laravel Omega doesn't have authentication yet, so there's no per-user key. Behind a load balancer, [trust its proxies](middleware.md#trusting-proxies) so the client's address comes from `X-Forwarded-For`, or every client will share the load balancer's address and its limit.
 
 <a name="named-limiters"></a>
 ### Named limiters
@@ -150,9 +162,9 @@ To limit every API route, add it to the `api` group:
 })
 ```
 
-A request to a route whose limiter isn't defined fails with a `500`. A [service provider](providers.md) defines limiters with `app.rate_limiters()` in its `register` hook. The application's limiters are defined after every provider's, so a limiter with the same name replaces the provider's.
+If a route or a middleware group uses a limiter that isn't defined, the application stops when it starts, listing each undefined name, so a misspelled name never reaches a request. A [service provider](providers.md) defines limiters with `app.rate_limiters()` in its `register` hook. The application's limiters are defined after every provider's, so a limiter with the same name replaces the provider's.
 
-The limiter is a function from the [request](requests.md) to its limits. `Limit` has `per_second`, `per_minute`, `per_hour`, and `per_day`, and `Limit::new(max, decay)` takes any window. `Limit::none()` lifts the limit, such as for your own services:
+The limiter is a function from the [request](requests.md) to its limits. It's synchronous, so it decides from the request alone: its headers, IP address, route parameters, and cookies. It can't await a database query, so to give each customer a limit from their plan, put the plan where the request carries it, such as in a header your gateway sets, or count by the customer with `by` and choose the limit from the request. `Limit` has `per_second`, `per_minute`, `per_hour`, and `per_day`, and `Limit::new(max, decay)` takes any window. `Limit::none()` lifts the limit, such as for your own services:
 
 ```rust
 limiters.define("api", |request| match request.header("x-internal-token") {
@@ -195,6 +207,23 @@ limiters.define("login", |request| {
 
 Limits count separately, even with the same key, so you don't need to make each key unique.
 
+<a name="counting-after-the-response"></a>
+### Counting after the response
+
+A limit can count a request only once the route has responded, with `after`. Its callback receives the response and says whether the request counts, so a sign-in form can count only failed sign-ins:
+
+```rust
+limiters.define("login", |request| {
+    let email = request.header("x-email").unwrap_or_default().to_owned();
+
+    Limit::per_minute(5)
+        .by(email)
+        .after(|response| response.status() == StatusCode::UNAUTHORIZED)
+});
+```
+
+To count every request after the response, return `true`: `.after(|_response| true)`. A limit counted after the response still turns requests away before the route runs, once it's full. Because it counts after the route has run, two requests at the same moment can both pass it, so use it where an occasional extra request is acceptable, as with failed sign-ins.
+
 <a name="custom-responses"></a>
 ### Custom responses
 
@@ -222,6 +251,46 @@ Every throttled response tells the client where it stands:
 
 When a route has several limits, such as a group's and its own, the headers describe the limit with the fewest requests remaining.
 
+<a name="limiting-queued-jobs"></a>
+## Limiting queued jobs
+
+The `RateLimited` [job middleware](queues.md#job-middleware) limits how often queued jobs run. A job over its limit goes back on its queue until the limit's window has passed. Releasing a job counts toward its [tries](queues.md#job-options), so give a rate-limited job enough tries, or a retry window.
+
+A job limiter decides the limits from the job, the way a named limiter decides them from a request. Define it with `define_job`, in `with_rate_limiters` or a provider's `app.rate_limiters()`:
+
+```rust
+.with_rate_limiters(|limiters, _| {
+    limiters.define_job("backups", |backup: &Backup| Limit::per_hour(1).by(backup.user_id));
+})
+```
+
+Then return `RateLimited::using` from the job's `middleware` method, with the job itself:
+
+```rust
+use laravel::queue::{IntoMiddleware, RateLimited};
+
+#[job]
+impl Backup {
+    fn middleware(&self) -> impl IntoMiddleware {
+        RateLimited::using("backups", self)
+    }
+
+    async fn handle(self) -> laravel::Result<()> {
+        // ...
+    }
+}
+```
+
+Job limiters have names of their own, apart from request limiters. A job limit without `by` is shared by every job that the limiter limits. A job's limits can also be inline, such as `RateLimited::new(Limit::per_minute(10))`, and an inline limit without `by` is shared by every job of that type.
+
+To drop a job over its limit instead of releasing it, use `dont_release`. The attempt then ends without running the job, and the job doesn't run again:
+
+```rust
+RateLimited::using("backups", self).dont_release()
+```
+
+A job limiter that isn't defined fails the job's attempts, since jobs choose their limiters when they run. A limit's `after` and `response` apply only to requests.
+
 <a name="how-requests-are-counted"></a>
 ## How requests are counted
 
@@ -232,6 +301,8 @@ Each limit's window starts at the first request it counts, and ends after the li
 - The `redis` store counts with one Lua script, in one round trip.
 
 So concurrent requests are counted exactly: a limit of 10 lets exactly 10 requests through, however many arrive at once. A request over the limit is counted too, but it doesn't move the end of the window, so a client that keeps trying is still let back in when the window ends.
+
+Jobs are counted the same way, before they run, so concurrent workers never run more jobs than the limit allows.
 
 A [custom cache store](cache.md#custom-drivers) counts with its `increment_or_add`, and keeps when the count starts over in a second key, unless it implements `hit` and `hits` itself.
 
