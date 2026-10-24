@@ -7,8 +7,10 @@ use laravel::config::Env;
 use laravel::config::cache::DatabaseStore;
 use laravel::config::database::ConnectionConfig;
 use laravel::db::{self, AnyConnection, DatabaseManager, Driver};
+use laravel::rate_limiter;
 use laravel::testing::MakesConsoleRequests;
 
+use crate::rate_limiting;
 use crate::support::TempDir;
 
 const MINUTE: Duration = Duration::from_secs(60);
@@ -367,7 +369,8 @@ async fn sqlite_stores_values_in_their_tables() -> laravel::Result<()> {
     let directory = TempDir::new("cache-sqlite");
     let app = application(sqlite(&directory)).await?;
 
-    app.scope(store_contract(&app)).await
+    app.scope(store_contract(&app)).await?;
+    app.scope(rate_limiter_contract(&app)).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -375,7 +378,13 @@ async fn sqlite_counters_and_claims_are_atomic() -> laravel::Result<()> {
     let directory = TempDir::new("cache-sqlite-concurrency");
     let app = application(sqlite(&directory)).await?;
 
-    app.scope(concurrency_contract(&app)).await
+    app.scope(concurrency_contract(&app)).await?;
+    app.scope(async { rate_limiting::concurrency_contract(&rate_limiter::store("database")?).await })
+        .await
+}
+
+async fn rate_limiter_contract(app: &Application) -> laravel::Result<()> {
+    rate_limiting::limiter_contract(app, &rate_limiter::store("database")?, true).await
 }
 
 #[tokio::test]
@@ -494,7 +503,10 @@ async fn postgres_stores_values_in_their_tables() -> laravel::Result<()> {
     let app = application(ConnectionConfig::new(url)).await?;
 
     app.scope(store_contract(&app)).await?;
-    app.scope(concurrency_contract(&app)).await
+    app.scope(concurrency_contract(&app)).await?;
+    app.scope(rate_limiter_contract(&app)).await?;
+    app.scope(async { rate_limiting::concurrency_contract(&rate_limiter::store("database")?).await })
+        .await
 }
 
 #[cfg(feature = "database-mysql")]
@@ -505,7 +517,10 @@ async fn mysql_stores_values_in_their_tables() -> laravel::Result<()> {
     let app = application(ConnectionConfig::new(url)).await?;
 
     app.scope(store_contract(&app)).await?;
-    app.scope(concurrency_contract(&app)).await
+    app.scope(concurrency_contract(&app)).await?;
+    app.scope(rate_limiter_contract(&app)).await?;
+    app.scope(async { rate_limiting::concurrency_contract(&rate_limiter::store("database")?).await })
+        .await
 }
 
 fn server(directory: &TempDir, store: DatabaseStore) -> Application {

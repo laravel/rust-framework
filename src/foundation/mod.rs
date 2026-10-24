@@ -39,6 +39,7 @@ use crate::error::Result;
 use crate::event::Dispatcher;
 use crate::exceptions::{ExceptionHandler, Exceptions, ResponseBoundary};
 use crate::http::MiddlewareConfig;
+use crate::rate_limiter::Limiters;
 use crate::routing::assets::Assets;
 use crate::routing::{Group, RouteFiles, RouteTable, Router, join, table};
 use crate::schedule::Schedule;
@@ -104,6 +105,7 @@ impl Application {
             queue: Vec::new(),
             schedule: Vec::new(),
             ticks: Vec::new(),
+            rate_limiters: Vec::new(),
         }
     }
 
@@ -300,6 +302,7 @@ type QueueFile = Box<dyn FnOnce(&mut crate::queue::Drivers, &Config)>;
 type CommandsFile = Box<dyn FnOnce(&mut Commands, &Config)>;
 type ScheduleFile = Box<dyn FnOnce(&mut Schedule, &Config)>;
 type TicksFile = Box<dyn FnOnce(&mut Ticks, &Config)>;
+type RateLimitersFile = Box<dyn FnOnce(&mut Limiters, &Config)>;
 
 /// Configures an [`Application`].
 #[must_use = "an application builder does nothing until `.create()` is called"]
@@ -323,6 +326,7 @@ pub struct ApplicationBuilder {
     queue: Vec<QueueFile>,
     schedule: Vec<ScheduleFile>,
     ticks: Vec<TicksFile>,
+    rate_limiters: Vec<RateLimitersFile>,
 }
 
 impl ApplicationBuilder {
@@ -667,6 +671,22 @@ impl ApplicationBuilder {
         self
     }
 
+    /// Define named rate limiters, which the [`Throttle`](crate::http::middleware::Throttle)
+    /// middleware uses by name. The callback runs after every provider has defined its limiters,
+    /// so it can replace them, and it receives the final configuration.
+    ///
+    /// ```
+    /// use laravel::rate_limiter::Limit;
+    ///
+    /// laravel::Application::configure().with_rate_limiters(|limiters, _| {
+    ///     limiters.define("api", |_request| Limit::per_minute(60));
+    /// });
+    /// ```
+    pub fn with_rate_limiters(mut self, configure: impl FnOnce(&mut Limiters, &Config) + 'static) -> Self {
+        self.rate_limiters.push(Box::new(configure));
+        self
+    }
+
     /// Build the application, then run the console command given on the
     /// command line, serving the application by default, as
     /// [`Application::run`] does. Call it from a binary's `main`:
@@ -844,6 +864,11 @@ impl ApplicationBuilder {
         registrar.ticks.validate().map_err(StartupError::Ticks)?;
         let ticks = std::mem::take(&mut registrar.ticks);
         registrar.instance(ticks);
+        for configure in std::mem::take(&mut self.rate_limiters) {
+            configure(&mut registrar.rate_limiters, config);
+        }
+        let rate_limiters = std::mem::take(&mut registrar.rate_limiters);
+        registrar.instance(rate_limiters);
         registrar.register_events();
 
         Ok((

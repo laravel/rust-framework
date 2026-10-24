@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 use tracing::Instrument;
 
 use super::lock::Lock;
-use super::store::ErasedStore;
+use super::store::{ErasedStore, Hits, timer_key};
 use crate::clock::exact_duration;
 use crate::context::Context;
 use crate::error::Result;
@@ -307,6 +307,36 @@ impl Repository {
         self.forget_memoized(&context, [prefixed.as_str()]);
 
         value
+    }
+
+    /// Count a rate-limiting hit at a key. See [`Store::hit`](super::Store::hit).
+    pub(crate) async fn hit(&self, key: &str, decay: Duration) -> Result<Hits> {
+        let context = context();
+        let prefixed = self.key(key);
+        let hits = self
+            .store
+            .hit(&prefixed, decay)
+            .instrument(self.span("cache.increment", Some(key)))
+            .await;
+        self.forget_memoized(&context, [prefixed.as_str()]);
+
+        hits
+    }
+
+    /// The rate-limiting hits counted at a key. See [`Store::hits`](super::Store::hits).
+    pub(crate) async fn hits(&self, key: &str) -> Result<Option<Hits>> {
+        self.store
+            .hits(&self.key(key))
+            .instrument(self.span("cache.get", Some(key)))
+            .await
+    }
+
+    /// Forget the rate-limiting hits counted at a key, with the timer a store may keep beside them.
+    pub(crate) async fn clear_hits(&self, key: &str) -> Result<()> {
+        self.forget(key).await?;
+        self.forget(&timer_key(key)).await?;
+
+        Ok(())
     }
 
     /// Subtract `by` from an integer value atomically. See [`increment`](Self::increment).

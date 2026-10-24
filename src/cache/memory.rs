@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
-use super::store::{Store, add_to_integer};
+use super::store::{Hits, Store, add_to_integer, parse_integer};
 use crate::error::Result;
 
 /// Keeps values in memory for as long as the application runs. `MemoryStore` is the `memory` driver.
@@ -38,6 +38,12 @@ impl Entry {
 
     fn is_live(&self, now: SystemTime) -> bool {
         self.expires_at.is_none_or(|expires_at| expires_at > now)
+    }
+
+    fn expires_in(&self, now: SystemTime) -> Duration {
+        self.expires_at.map_or(Duration::MAX, |expires_at| {
+            expires_at.duration_since(now).unwrap_or_default()
+        })
     }
 }
 
@@ -143,6 +149,33 @@ impl Store for MemoryStore {
         entries.insert(key, by.to_string(), ttl, now);
 
         Ok(by)
+    }
+
+    async fn hit(&self, key: &str, decay: Duration) -> Result<Hits> {
+        let now = crate::clock::system_now();
+        let mut entries = self.entries();
+        if let Some(entry) = entries.live(key, now) {
+            let count = add_to_integer(key, &entry.value, 1)?;
+            entry.value = count.to_string();
+            return Ok(Hits::new(count, entry.expires_in(now)));
+        }
+
+        entries.insert(key, "1".to_owned(), decay, now);
+
+        Ok(Hits::new(1, decay))
+    }
+
+    async fn hits(&self, key: &str) -> Result<Option<Hits>> {
+        let now = crate::clock::system_now();
+        let mut entries = self.entries();
+        let Some(entry) = entries.live(key, now) else {
+            return Ok(None);
+        };
+
+        Ok(Some(Hits::new(
+            parse_integer(key, &entry.value)?,
+            entry.expires_in(now),
+        )))
     }
 
     async fn touch(&self, key: &str, ttl: Duration) -> Result<bool> {

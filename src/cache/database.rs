@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, UNIX_EPOCH};
 
-use super::store::{Store, add_to_integer};
+use super::store::{Hits, Store, add_to_integer};
 use crate::config::cache::DatabaseStore as DatabaseStoreConfig;
 use crate::db::{AnyConnection, AnyQuery, DatabaseManager, Driver};
 use crate::error::{Error, Result};
@@ -76,6 +76,47 @@ impl DatabaseStore {
                 ("expiration", "expiration"),
             ],
         )
+    }
+
+    /// Add `by` to a value that hasn't expired, and return the result with the value's expiration.
+    async fn increment_live(&self, key: &str, by: i64) -> Result<Option<(i64, i64)>> {
+        let connection = self.connection()?;
+
+        loop {
+            let row = self
+                .query(&connection, "SELECT {value}, {expiration} FROM {table} WHERE {key} = ?")
+                .bind(key)
+                .use_write_connection()
+                .select_one()
+                .await?;
+            let Some(row) = row else {
+                return Ok(None);
+            };
+            let expiration = row.try_get::<i64>(1_usize)?;
+            if expiration <= now() {
+                return Ok(None);
+            }
+
+            let current: String = row.try_get(0_usize)?;
+            let value = add_to_integer(key, &current, by)?;
+            if by == 0 {
+                return Ok(Some((value, expiration)));
+            }
+
+            let updated = self
+                .query(
+                    &connection,
+                    "UPDATE {table} SET {value} = ? WHERE {key} = ? AND {value} = ?",
+                )
+                .bind(value.to_string())
+                .bind(key)
+                .bind(current)
+                .update()
+                .await?;
+            if updated > 0 {
+                return Ok(Some((value, expiration)));
+            }
+        }
     }
 
     fn prune_when_due(&self) {
@@ -200,42 +241,7 @@ impl Store for DatabaseStore {
     }
 
     async fn increment(&self, key: &str, by: i64) -> Result<Option<i64>> {
-        let connection = self.connection()?;
-
-        loop {
-            let row = self
-                .query(&connection, "SELECT {value}, {expiration} FROM {table} WHERE {key} = ?")
-                .bind(key)
-                .use_write_connection()
-                .select_one()
-                .await?;
-            let Some(row) = row else {
-                return Ok(None);
-            };
-            if row.try_get::<i64>(1_usize)? <= now() {
-                return Ok(None);
-            }
-
-            let current: String = row.try_get(0_usize)?;
-            let value = add_to_integer(key, &current, by)?;
-            if by == 0 {
-                return Ok(Some(value));
-            }
-
-            let updated = self
-                .query(
-                    &connection,
-                    "UPDATE {table} SET {value} = ? WHERE {key} = ? AND {value} = ?",
-                )
-                .bind(value.to_string())
-                .bind(key)
-                .bind(current)
-                .update()
-                .await?;
-            if updated > 0 {
-                return Ok(Some(value));
-            }
-        }
+        Ok(self.increment_live(key, by).await?.map(|(value, _)| value))
     }
 
     async fn forget(&self, key: &str) -> Result<bool> {
@@ -263,6 +269,30 @@ impl Store for DatabaseStore {
         self.query(&connection, "DELETE FROM {table}").delete().await?;
 
         Ok(())
+    }
+
+    async fn hit(&self, key: &str, decay: Duration) -> Result<Hits> {
+        for _ in 0..3 {
+            if let Some((count, expiration)) = self.increment_live(key, 1).await? {
+                return Ok(Hits::new(count, expires_in(expiration)));
+            }
+            if self.add(key, "1".to_owned(), decay).await? {
+                return Ok(Hits::new(1, expires_in(expiration(decay))));
+            }
+        }
+
+        Err(Error::msg(
+            500,
+            format!("The cached value of `{key}` kept changing while it was incremented"),
+        ))
+    }
+
+    async fn hits(&self, key: &str) -> Result<Option<Hits>> {
+        let Some((count, expiration)) = self.increment_live(key, 0).await? else {
+            return Ok(None);
+        };
+
+        Ok(Some(Hits::new(count, expires_in(expiration))))
     }
 
     async fn touch(&self, key: &str, ttl: Duration) -> Result<bool> {
@@ -452,6 +482,17 @@ fn expiration(ttl: Duration) -> i64 {
     let seconds = ttl.as_secs().saturating_add(u64::from(ttl.subsec_nanos() > 0));
 
     now().saturating_add(i64::try_from(seconds).unwrap_or(i64::MAX))
+}
+
+/// How long until an expiration, in Unix seconds, passes.
+fn expires_in(expiration: i64) -> Duration {
+    let Some(expires_at) = UNIX_EPOCH.checked_add(Duration::from_secs(u64::try_from(expiration).unwrap_or(0))) else {
+        return Duration::MAX;
+    };
+
+    expires_at
+        .duration_since(crate::clock::system_now())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

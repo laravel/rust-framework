@@ -74,6 +74,7 @@ mod queue_middleware;
 mod queue_redis;
 #[cfg(feature = "database")]
 mod queue_worker;
+mod rate_limiting;
 #[cfg(feature = "redis")]
 mod redis;
 mod requests;

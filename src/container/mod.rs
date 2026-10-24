@@ -46,6 +46,7 @@ use crate::event::Dispatcher;
 use crate::exceptions::{Exceptions, panic};
 use crate::foundation::{LogLayers, Routing};
 use crate::http::MiddlewareConfig;
+use crate::rate_limiter::Limiters;
 use crate::schedule::Schedule;
 use crate::session::Drivers;
 use crate::task::Ticks;
@@ -121,6 +122,7 @@ pub struct Registrar {
     pub(crate) commands: Commands,
     pub(crate) schedule: Schedule,
     pub(crate) ticks: Ticks,
+    pub(crate) rate_limiters: Limiters,
     /// The crates whose services have been discovered.
     discovered_crates: HashSet<String>,
     /// The discovered registration running now, to attribute its bindings to.
@@ -149,6 +151,7 @@ impl Registrar {
             commands: Commands::default(),
             schedule: Schedule::default(),
             ticks: Ticks::default(),
+            rate_limiters: Limiters::default(),
             discovered_crates: HashSet::new(),
             discovering: None,
             discovered: HashMap::new(),
@@ -283,6 +286,22 @@ impl Registrar {
     /// ```
     pub const fn ticks(&mut self) -> &mut Ticks {
         &mut self.ticks
+    }
+
+    /// Define named rate limiters before the application's.
+    ///
+    /// ```
+    /// use laravel::rate_limiter::Limit;
+    /// use laravel::{container::Registrar, foundation::ServiceProvider};
+    /// struct Package;
+    /// impl ServiceProvider for Package {
+    ///     fn register(&self, app: &mut Registrar) {
+    ///         app.rate_limiters().define("package:webhooks", |_request| Limit::per_minute(100));
+    ///     }
+    /// }
+    /// ```
+    pub const fn rate_limiters(&mut self) -> &mut Limiters {
+        &mut self.rate_limiters
     }
 
     /// Register a service that's already built.

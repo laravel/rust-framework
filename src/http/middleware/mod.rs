@@ -10,6 +10,7 @@ pub(crate) mod limits;
 mod proxies;
 mod signature;
 mod spoofing;
+mod throttle;
 
 use std::any::{TypeId, type_name};
 use std::convert::Infallible;
@@ -32,6 +33,7 @@ pub use self::proxies::TrustProxies;
 pub(crate) use self::proxies::TrustedClient;
 pub use self::signature::ValidateSignature;
 pub use self::spoofing::SpoofMethods;
+pub use self::throttle::Throttle;
 use super::request::Request;
 use super::response::Response;
 use crate::cookie::EncryptCookies;

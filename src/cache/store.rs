@@ -1,6 +1,6 @@
 use std::future::Future;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use futures_util::future::BoxFuture;
 
@@ -56,8 +56,8 @@ use crate::error::{Error, Result};
 /// [`Repository`](super::Repository) encodes. Integers are their decimal digits, so stores can
 /// increment them in place. Every value has a TTL, and it's never zero.
 ///
-/// `increment_or_add`, `touch`, `many` and `put_many` combine the required methods unless a
-/// store overrides them with one step.
+/// `increment_or_add`, `touch`, `many`, `put_many`, `hit` and `hits` combine the required methods
+/// unless a store overrides them with one step.
 /// Locks are optional. The default lock methods fail, so a store supports
 /// [locks](super::Lock) by implementing all five.
 pub trait Store: Send + Sync + 'static {
@@ -178,6 +178,58 @@ pub trait Store: Send + Sync + 'static {
         }
     }
 
+    /// Count a hit for [rate limiting](crate::rate_limiter) atomically: add one to the count at
+    /// `key`, or start a count of one that lasts for `decay` when the key has none. Returns the
+    /// count and how long until it starts over.
+    ///
+    /// By default, `hit` counts with [`increment_or_add`](Self::increment_or_add), and keeps when
+    /// the count starts over in a second key, `key` followed by `:timer`. A store that knows a
+    /// key's expiry overrides `hit` and [`hits`](Self::hits) to keep one key, in one step.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the store can't be written, when the value isn't an integer, or on overflow.
+    fn hit(&self, key: &str, decay: Duration) -> impl Future<Output = Result<Hits>> + Send {
+        async move {
+            let timer = timer_key(key);
+            let count = self.increment_or_add(key, 1, decay).await?;
+            if count == 1 {
+                let resets_at = milliseconds_after(decay);
+                self.put(&timer, resets_at.to_string(), decay).await?;
+                return Ok(Hits::new(count, decay));
+            }
+
+            // A hit that raced the first one may find no timer yet, so it adds one for the full decay...
+            let resets_at = match self.get(&timer).await? {
+                Some(resets_at) => resets_at,
+                None => {
+                    let resets_at = milliseconds_after(decay).to_string();
+                    self.add(&timer, resets_at.clone(), decay).await?;
+                    resets_at
+                }
+            };
+
+            Ok(Hits::new(count, resets_in(&resets_at)))
+        }
+    }
+
+    /// The hits counted at `key` by [`hit`](Self::hit), unless their count has started over.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the store can't be read, or when the value isn't an integer.
+    fn hits(&self, key: &str) -> impl Future<Output = Result<Option<Hits>>> + Send {
+        async move {
+            let mut values = self.many(&[key.to_owned(), timer_key(key)]).await?.into_iter();
+            let (Some(count), resets_at) = (values.next().flatten(), values.next().flatten()) else {
+                return Ok(None);
+            };
+            let resets_in = resets_at.as_deref().map_or(Duration::ZERO, resets_in);
+
+            Ok(Some(Hits::new(parse_integer(key, &count)?, resets_in)))
+        }
+    }
+
     /// Remove expired values and locks now. Does nothing by default, for stores that expire
     /// data themselves.
     ///
@@ -281,6 +333,14 @@ impl<S: Store> Store for Arc<S> {
         self.as_ref().put_many(values, ttl).await
     }
 
+    async fn hit(&self, key: &str, decay: Duration) -> Result<Hits> {
+        self.as_ref().hit(key, decay).await
+    }
+
+    async fn hits(&self, key: &str) -> Result<Option<Hits>> {
+        self.as_ref().hits(key).await
+    }
+
     async fn prune(&self) -> Result<()> {
         self.as_ref().prune().await
     }
@@ -340,6 +400,14 @@ impl Store for DiscardStore {
         Ok(by)
     }
 
+    async fn hit(&self, _key: &str, decay: Duration) -> Result<Hits> {
+        Ok(Hits::new(1, decay))
+    }
+
+    async fn hits(&self, _key: &str) -> Result<Option<Hits>> {
+        Ok(None)
+    }
+
     async fn acquire_lock(&self, _name: &str, _owner: &str, _ttl: Duration) -> Result<bool> {
         Ok(true)
     }
@@ -366,13 +434,57 @@ fn locks_unsupported() -> Error {
 }
 
 pub(super) fn add_to_integer(key: &str, value: &str, by: i64) -> Result<i64> {
-    let Ok(current) = value.parse::<i64>() else {
-        return Err(Error::msg(500, format!("The cached value of `{key}` isn't an integer")));
-    };
-
-    current
+    parse_integer(key, value)?
         .checked_add(by)
         .ok_or_else(|| Error::msg(500, format!("Incrementing the cached value of `{key}` overflows")))
+}
+
+pub(super) fn parse_integer(key: &str, value: &str) -> Result<i64> {
+    value
+        .parse::<i64>()
+        .map_err(|_| Error::msg(500, format!("The cached value of `{key}` isn't an integer")))
+}
+
+/// The key where the default [`Store::hit`] keeps when a count starts over, in Unix milliseconds.
+pub(super) fn timer_key(key: &str) -> String {
+    format!("{key}:timer")
+}
+
+fn milliseconds_after(duration: Duration) -> i64 {
+    let Some(later) = crate::clock::system_now().checked_add(duration) else {
+        return i64::MAX;
+    };
+    let since_epoch = later.duration_since(UNIX_EPOCH).unwrap_or_default();
+
+    i64::try_from(since_epoch.as_millis()).unwrap_or(i64::MAX)
+}
+
+fn resets_in(resets_at: &str) -> Duration {
+    let now = milliseconds_after(Duration::ZERO);
+    let left = resets_at.parse::<i64>().unwrap_or(now).saturating_sub(now);
+
+    Duration::from_millis(u64::try_from(left).unwrap_or(0))
+}
+
+/// The hits a [`Store`] has counted at a key for [rate limiting](crate::rate_limiter): how many,
+/// and how long until the count starts over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hits {
+    /// The hits counted, including the one just counted.
+    pub count: u64,
+    /// How long until the count starts over.
+    pub resets_in: Duration,
+}
+
+impl Hits {
+    /// Hits as a store counted them. A negative count is none.
+    #[must_use]
+    pub fn new(count: i64, resets_in: Duration) -> Self {
+        Self {
+            count: u64::try_from(count).unwrap_or(0),
+            resets_in,
+        }
+    }
 }
 
 pub(super) trait ErasedStore: Send + Sync {
@@ -386,6 +498,8 @@ pub(super) trait ErasedStore: Send + Sync {
     fn touch<'a>(&'a self, key: &'a str, ttl: Duration) -> BoxFuture<'a, Result<bool>>;
     fn many<'a>(&'a self, keys: &'a [String]) -> BoxFuture<'a, Result<Vec<Option<String>>>>;
     fn put_many(&self, values: Vec<(String, String)>, ttl: Duration) -> BoxFuture<'_, Result<()>>;
+    fn hit<'a>(&'a self, key: &'a str, decay: Duration) -> BoxFuture<'a, Result<Hits>>;
+    fn hits<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Hits>>>;
     fn prune(&self) -> BoxFuture<'_, Result<()>>;
     fn acquire_lock<'a>(&'a self, name: &'a str, owner: &'a str, ttl: Duration) -> BoxFuture<'a, Result<bool>>;
     fn release_lock<'a>(&'a self, name: &'a str, owner: &'a str) -> BoxFuture<'a, Result<bool>>;
@@ -433,6 +547,14 @@ impl<S: Store> ErasedStore for S {
 
     fn put_many(&self, values: Vec<(String, String)>, ttl: Duration) -> BoxFuture<'_, Result<()>> {
         Box::pin(Store::put_many(self, values, ttl))
+    }
+
+    fn hit<'a>(&'a self, key: &'a str, decay: Duration) -> BoxFuture<'a, Result<Hits>> {
+        Box::pin(Store::hit(self, key, decay))
+    }
+
+    fn hits<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Hits>>> {
+        Box::pin(Store::hits(self, key))
     }
 
     fn prune(&self) -> BoxFuture<'_, Result<()>> {

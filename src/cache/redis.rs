@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use futures_util::future::try_join_all;
 
-use super::store::Store;
+use super::store::{Hits, Store, parse_integer};
 use crate::config::cache::RedisStore as RedisStoreConfig;
 use crate::error::Result;
 use crate::redis::client::{ExistenceCheck, Script, SetExpiry, SetOptions};
@@ -26,6 +26,22 @@ static INCREMENT_OR_ADD: LazyLock<Script> = LazyLock::new(|| {
     Script::new(
         r"redis.call('set', KEYS[1], 0, 'NX', 'PX', ARGV[2])
         return redis.call('incrby', KEYS[1], ARGV[1])",
+    )
+});
+
+static HIT: LazyLock<Script> = LazyLock::new(|| {
+    Script::new(
+        r"redis.call('set', KEYS[1], 0, 'NX', 'PX', ARGV[1])
+        local count = redis.call('incr', KEYS[1])
+        return {count, redis.call('pttl', KEYS[1])}",
+    )
+});
+
+static HITS: LazyLock<Script> = LazyLock::new(|| {
+    Script::new(
+        r"local count = redis.call('get', KEYS[1])
+        if not count then return false end
+        return {count, redis.call('pttl', KEYS[1])}",
     )
 });
 
@@ -59,6 +75,11 @@ impl RedisStore {
     fn lock_connection(&self) -> Result<Connection> {
         self.redis.connection(&self.lock_connection)
     }
+}
+
+// `PTTL` is negative for a key without an expiry...
+fn expires_in(milliseconds: i64) -> Duration {
+    u64::try_from(milliseconds).map_or(Duration::MAX, Duration::from_millis)
 }
 
 fn only_new(ttl: Duration) -> SetOptions {
@@ -103,6 +124,27 @@ impl Store for RedisStore {
             .arg(milliseconds(ttl))
             .invoke_async(&mut connection)
             .await?)
+    }
+
+    async fn hit(&self, key: &str, decay: Duration) -> Result<Hits> {
+        let mut connection = self.connection()?;
+        let (count, expires): (i64, i64) = HIT
+            .key(key)
+            .arg(milliseconds(decay))
+            .invoke_async(&mut connection)
+            .await?;
+
+        Ok(Hits::new(count, expires_in(expires)))
+    }
+
+    async fn hits(&self, key: &str) -> Result<Option<Hits>> {
+        let mut connection = self.connection()?;
+        let hits: Option<(String, i64)> = HITS.key(key).invoke_async(&mut connection).await?;
+        let Some((count, expires)) = hits else {
+            return Ok(None);
+        };
+
+        Ok(Some(Hits::new(parse_integer(key, &count)?, expires_in(expires))))
     }
 
     async fn touch(&self, key: &str, ttl: Duration) -> Result<bool> {

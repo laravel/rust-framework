@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 
-use super::store::{ErasedStore, Store};
+use super::store::{ErasedStore, Hits, Store};
 use crate::error::{Error, Result};
 
 pub(super) struct FailoverStore {
@@ -119,6 +119,14 @@ impl Store for FailoverStore {
 
     async fn put_many(&self, values: Vec<(String, String)>, ttl: Duration) -> Result<()> {
         self.attempt(|store| store.put_many(values.clone(), ttl)).await
+    }
+
+    async fn hit(&self, key: &str, decay: Duration) -> Result<Hits> {
+        self.attempt(|store| store.hit(key, decay)).await
+    }
+
+    async fn hits(&self, key: &str) -> Result<Option<Hits>> {
+        self.attempt(|store| store.hits(key)).await
     }
 
     async fn prune(&self) -> Result<()> {

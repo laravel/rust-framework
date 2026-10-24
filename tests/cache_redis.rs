@@ -6,8 +6,10 @@ use laravel::Application;
 use laravel::cache::{CacheManager, Repository};
 use laravel::config::Env;
 use laravel::config::redis::ConnectionConfig;
+use laravel::rate_limiter;
 use laravel::redis::{Commands, Connection, RedisManager, client};
 
+use crate::rate_limiting;
 use crate::redis::{key, server};
 
 const MINUTE: Duration = Duration::from_secs(60);
@@ -171,6 +173,27 @@ async fn locks_contract(app: &Application, prefix: &str) -> laravel::Result<()> 
     assert!(forever.release().await?);
 
     Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires OMEGA_TEST_REDIS_URL pointing to a disposable Redis server"]
+async fn rate_limits_count_in_one_key_per_limit() -> laravel::Result<()> {
+    let prefix = key("cache");
+    let app = application(&prefix);
+
+    app.scope(async {
+        let limiter = rate_limiter::store("redis")?;
+        rate_limiting::limiter_contract(&app, &limiter, false).await?;
+        rate_limiting::concurrency_contract(&limiter).await?;
+
+        let (_, mut values, _) = stores(&app).await?;
+        limiter.hit("one-key", MINUTE).await?;
+        assert_eq!(values.get(format!("{prefix}one-key")).await?.as_deref(), Some("1"));
+        assert!(!values.exists(format!("{prefix}one-key:timer")).await?);
+        assert!((59_000..=60_000).contains(&expires_in(&mut values, &format!("{prefix}one-key")).await));
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]

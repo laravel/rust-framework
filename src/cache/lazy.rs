@@ -5,7 +5,7 @@ use futures_util::FutureExt;
 use futures_util::future::{BoxFuture, Shared};
 
 use super::drivers::{Factory, StoreDefinition};
-use super::store::ErasedStore;
+use super::store::{ErasedStore, Hits};
 use crate::container::{self, Resolver};
 use crate::context::Context;
 use crate::error::Result;
@@ -108,6 +108,14 @@ impl ErasedStore for LazyStore {
 
     fn put_many(&self, values: Vec<(String, String)>, ttl: Duration) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move { self.store().await?.put_many(values, ttl).await })
+    }
+
+    fn hit<'a>(&'a self, key: &'a str, decay: Duration) -> BoxFuture<'a, Result<Hits>> {
+        Box::pin(async move { self.store().await?.hit(key, decay).await })
+    }
+
+    fn hits<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Hits>>> {
+        Box::pin(async move { self.store().await?.hits(key).await })
     }
 
     fn prune(&self) -> BoxFuture<'_, Result<()>> {

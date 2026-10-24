@@ -14,6 +14,7 @@ use super::{App, DriverSettings, Env};
 /// | --- | --- | --- |
 /// | `default` | `CACHE_STORE` | `memory` |
 /// | `prefix` | `CACHE_PREFIX` | the app's name, as `my_app_cache_` |
+/// | `limiter` | `CACHE_LIMITER` | none, so the [rate limiter](crate::rate_limiter) uses `default` |
 /// | `stores` | | `memory`, `database`, `redis`, `discard`, and `failover` over `database` then `memory` |
 ///
 /// The `database` store reads `DB_CACHE_CONNECTION`, `DB_CACHE_TABLE`, `DB_CACHE_LOCK_CONNECTION`
@@ -38,6 +39,9 @@ pub struct Cache {
     pub default: String,
     /// Prepended to every key, so applications sharing a store don't collide.
     pub prefix: String,
+    /// The name of the store the [rate limiter](crate::rate_limiter) counts in, when it isn't
+    /// the default store.
+    pub limiter: Option<String>,
     /// Store definitions, keyed by arbitrary application-defined names.
     pub stores: BTreeMap<String, StoreConfig>,
 }
@@ -47,6 +51,7 @@ impl Default for Cache {
         let mut cache = Self {
             default: "memory".into(),
             prefix: prefix(&App::default().name),
+            limiter: None,
             stores: BTreeMap::new(),
         };
         cache
@@ -69,6 +74,7 @@ impl Cache {
             .get("CACHE_PREFIX")
             .or_else(|| env.get::<String>("APP_NAME").map(|name| prefix(&name)))
             .unwrap_or(cache.prefix);
+        cache.limiter = env.get("CACHE_LIMITER");
         cache.add_store("database", DatabaseStore::from_env(env));
         cache.add_store("redis", RedisStore::from_env(env));
 
