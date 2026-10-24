@@ -225,14 +225,11 @@ impl Limiters {
         self
     }
 
-    /// The names of the request limiters, sorted.
-    pub fn names(&self) -> impl ExactSizeIterator<Item = &str> {
+    fn names(&self) -> impl ExactSizeIterator<Item = &str> {
         self.limiters.keys().map(String::as_str)
     }
 
-    /// Whether a request limiter has the name.
-    #[must_use]
-    pub fn contains(&self, name: &str) -> bool {
+    pub(crate) fn contains(&self, name: &str) -> bool {
         self.limiters.contains_key(name)
     }
 
