@@ -120,8 +120,8 @@ impl Application {
     /// # Errors
     ///
     /// Fails when a boot hook fails, when a service it resolves fails to
-    /// build, or when the default cache store isn't defined after every
-    /// provider and `booted` callback has run.
+    /// build, or when the default cache store, or the rate limiter's store,
+    /// isn't defined after every provider and `booted` callback has run.
     pub async fn boot(&self) -> Result<()> {
         self.shared.boot.run().await
     }
@@ -868,7 +868,7 @@ impl ApplicationBuilder {
             configure(&mut registrar.rate_limiters, config);
         }
         let rate_limiters = std::mem::take(&mut registrar.rate_limiters);
-        registrar.instance(rate_limiters);
+        registrar.instance(rate_limiters.clone());
         registrar.register_events();
 
         Ok((
@@ -876,6 +876,7 @@ impl ApplicationBuilder {
             RegisteredDrivers {
                 cache: cache_drivers,
                 queue: queue_drivers,
+                rate_limiters,
             },
         ))
     }
@@ -909,6 +910,10 @@ impl ApplicationBuilder {
         let assets = Arc::new(Assets::new(std::mem::take(&mut routing.assets), config.app.debug));
         crate::storage::web::validate(&config.filesystems).map_err(StartupError::Routes)?;
         let files = routing.collect();
+        let undefined_limiters = files.undefined_limiters(&middleware, &drivers.rate_limiters);
+        if !undefined_limiters.is_empty() {
+            return Err(StartupError::Routes(undefined_limiters));
+        }
         let (router, table) = table::compile(files, &middleware, &boundary, &config.app.public_path(""), &assets)
             .map_err(StartupError::Routes)?;
 
@@ -959,6 +964,7 @@ impl ApplicationBuilder {
 struct RegisteredDrivers {
     cache: Option<crate::cache::Factories>,
     queue: crate::queue::Factories,
+    rate_limiters: Limiters,
 }
 
 /// Why an application couldn't be created.

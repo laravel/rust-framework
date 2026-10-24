@@ -110,8 +110,8 @@ impl ErasedStore for LazyStore {
         Box::pin(async move { self.store().await?.put_many(values, ttl).await })
     }
 
-    fn hit<'a>(&'a self, key: &'a str, decay: Duration) -> BoxFuture<'a, Result<Hits>> {
-        Box::pin(async move { self.store().await?.hit(key, decay).await })
+    fn hit<'a>(&'a self, key: &'a str, by: i64, decay: Duration) -> BoxFuture<'a, Result<Hits>> {
+        Box::pin(async move { self.store().await?.hit(key, by, decay).await })
     }
 
     fn hits<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Hits>>> {

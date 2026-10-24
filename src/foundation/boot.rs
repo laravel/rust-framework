@@ -88,7 +88,7 @@ impl Pending {
         container
             .resolve::<CacheManager>()
             .await
-            .and_then(|cache| cache.check_default_store())
+            .and_then(|cache| cache.check_stores())
             .map_err(|error| error.for_boot("Booting the application failed".to_owned()))
     }
 }

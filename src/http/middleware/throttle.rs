@@ -94,6 +94,13 @@ impl Throttle {
         Self::new(max, Duration::from_secs(24 * 60 * 60))
     }
 
+    pub(crate) fn limiter(&self) -> Option<&str> {
+        match &self.limiting {
+            Limiting::Named(name) => Some(name),
+            Limiting::Inline { .. } => None,
+        }
+    }
+
     fn limits(&self, request: &Request) -> Result<(&str, Vec<Limit>)> {
         match &self.limiting {
             Limiting::Inline { max, decay } => Ok(("", vec![Limit::new(*max, *decay)])),
@@ -119,20 +126,57 @@ impl Middleware for Throttle {
             let Some(max) = limit.max else {
                 continue;
             };
-            let hits = limiter.count(&key(name, &limit, max, &request), limit.decay).await?;
-            counted.push((limit, max, hits));
+            let key = key(name, &limit, max, &request);
+            // A limit counted after the response is only checked here, since the response isn't known yet...
+            let hits = if limit.after.is_some() {
+                limiter.window(&key).await?.unwrap_or(Hits::new(0, limit.decay))
+            } else {
+                limiter.count(&key, 1, limit.decay).await?
+            };
+            counted.push(Counted { limit, max, key, hits });
         }
 
-        if let Some((limit, max, hits)) = counted.iter().find(|(_, max, hits)| hits.count > *max) {
-            return too_many_requests(&request, limit, *max, *hits);
+        if let Some(over) = counted.iter().find(|counted| counted.is_over()) {
+            return too_many_requests(&request, &over.limit, over.max, over.hits);
         }
 
         let mut response = next.run(request).await;
-        for (_, max, hits) in &counted {
-            add_headers(response.headers_mut(), *max, max - hits.count);
+        for counted in &mut counted {
+            if let Some(counts) = &counted.limit.after
+                && counts(&response)
+            {
+                // The route has done its work, so a failure to count is reported rather than replacing its response...
+                match limiter.count(&counted.key, 1, counted.limit.decay).await {
+                    Ok(hits) => counted.hits = hits,
+                    Err(error) => crate::report(error),
+                }
+            }
+            add_headers(
+                response.headers_mut(),
+                counted.max,
+                counted.max.saturating_sub(counted.hits.count),
+            );
         }
 
         Ok(response)
+    }
+}
+
+struct Counted {
+    limit: Limit,
+    max: u64,
+    key: String,
+    hits: Hits,
+}
+
+impl Counted {
+    /// Whether the request is over the limit: past it once counted, or at it when it counts later.
+    fn is_over(&self) -> bool {
+        if self.limit.after.is_some() {
+            self.hits.count >= self.max
+        } else {
+            self.hits.count > self.max
+        }
     }
 }
 

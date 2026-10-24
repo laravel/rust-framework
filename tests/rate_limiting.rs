@@ -8,13 +8,18 @@ use laravel::Application;
 use laravel::cache::{self, CacheManager, MemoryStore, Store};
 use laravel::config::cache::StoreConfig;
 use laravel::config::{Config, Env};
+use laravel::container::Inject;
 use laravel::container::Registrar;
-use laravel::foundation::{ApplicationBuilder, ServiceProvider};
+use laravel::foundation::{ApplicationBuilder, ServiceProvider, StartupError};
 use laravel::http::StatusCode;
 use laravel::http::middleware::Throttle;
+use laravel::queue::{IntoMiddleware, RateLimited, job};
 use laravel::rate_limiter::{self, Limit, RateLimiter};
 use laravel::routing::Router;
-use laravel::testing::{MakesHttpRequests, TestResponse};
+use laravel::testing::{MakesHttpRequests, RunsJobs, TestResponse};
+use serde::{Deserialize, Serialize};
+
+use crate::queue::Records;
 
 const SECOND: Duration = Duration::from_secs(1);
 const MINUTE: Duration = Duration::from_secs(60);
@@ -52,6 +57,15 @@ pub(crate) async fn limiter_contract(
     limiter.clear(&key).await?;
     assert_eq!(limiter.attempts(&key).await?, 0);
     assert_eq!(limiter.hit(&key, MINUTE).await?, 1, "a cleared key starts a new window");
+
+    let batch = unique("batch");
+    assert_eq!(limiter.increment(&batch, MINUTE, 5).await?, 5);
+    assert_eq!(limiter.increment(&batch, MINUTE, 2).await?, 7);
+    assert_eq!(limiter.decrement(&batch, MINUTE, 3).await?, 4);
+    assert_eq!(limiter.attempts(&batch).await?, 4);
+    assert!(limiter.available_in(&batch).await? > MINUTE - 2 * SECOND);
+    limiter.reset_attempts(&batch).await?;
+    assert_eq!(limiter.attempts(&batch).await?, 0);
 
     let reminder = unique("reminder");
     let mut sent = Vec::new();
@@ -367,9 +381,6 @@ async fn named_limits_can_be_lifted_and_answer_with_their_own_response() {
         route
             .get("/feed", || async { "Feed" })
             .middleware(Throttle::using("feed"));
-        route
-            .get("/missing", || async { "Missing" })
-            .middleware(Throttle::using("missing"));
     })
     .with_rate_limiters(|limiters, _| {
         limiters.define("feed", |request| match request.header("x-internal") {
@@ -397,11 +408,6 @@ async fn named_limits_can_be_lifted_and_answer_with_their_own_response() {
             .assert_ok()
             .assert_header_missing("x-ratelimit-limit");
     }
-
-    app.get("/missing")
-        .await
-        .assert_server_error()
-        .assert_dont_see("Missing");
 }
 
 struct PackageLimiters;
@@ -443,4 +449,233 @@ async fn application_limiters_replace_a_providers() {
         .assert_ok()
         .assert_header("x-ratelimit-limit", "1");
     app.get("/webhooks").await.assert_status(StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[test]
+fn undefined_named_limiters_stop_the_application_from_starting() {
+    let error = routes(|route| {
+        route
+            .get("/feed", || async { "Feed" })
+            .middleware(Throttle::using("feed"));
+    })
+    .with_middleware(|middleware, _| {
+        middleware.api(|api| {
+            api.append(Throttle::using("api"));
+        });
+    })
+    .try_create()
+    .unwrap_err();
+
+    let StartupError::Routes(problems) = error else {
+        panic!("{error}");
+    };
+    assert_eq!(
+        problems,
+        [
+            "Rate limiter [api] is used by `Throttle::using` but isn't defined",
+            "Rate limiter [feed] is used by `Throttle::using` but isn't defined",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_undefined_limiter_store_stops_the_application_from_booting() {
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("CACHE_LIMITER", "limits")]))
+        .create();
+
+    let error = app.boot().await.unwrap_err();
+    assert!(
+        format!("{error:#}").contains("Rate limiter cache store [limits] is not defined."),
+        "{error:#}"
+    );
+}
+
+#[tokio::test]
+async fn limits_counted_after_the_response_count_only_the_responses_they_choose() {
+    let app = routes(|route| {
+        route
+            .post("/login", |request: laravel::http::Request| async move {
+                match request.header("x-password") {
+                    Some("secret") => StatusCode::OK,
+                    _ => StatusCode::UNAUTHORIZED,
+                }
+            })
+            .middleware(Throttle::using("login"));
+    })
+    .with_rate_limiters(|limiters, _| {
+        limiters.define("login", |_request| {
+            Limit::per_minute(2).after(|response| response.status() == StatusCode::UNAUTHORIZED)
+        });
+    })
+    .create();
+
+    for _ in 0..3 {
+        app.post("/login")
+            .header("x-password", "secret")
+            .await
+            .assert_ok()
+            .assert_header("x-ratelimit-remaining", "2");
+    }
+
+    app.post("/login")
+        .await
+        .assert_unauthorized()
+        .assert_header("x-ratelimit-remaining", "1");
+    app.post("/login")
+        .await
+        .assert_unauthorized()
+        .assert_header("x-ratelimit-remaining", "0");
+
+    let limited = app.post("/login").header("x-password", "secret").await;
+    assert_limited(&limited, "2", "60");
+}
+
+#[derive(Serialize, Deserialize)]
+struct Backup {
+    user_id: u64,
+    release: bool,
+}
+
+#[job]
+impl Backup {
+    fn middleware(&self) -> impl IntoMiddleware {
+        let limited = RateLimited::using("backups", self);
+        if self.release { limited } else { limited.dont_release() }
+    }
+
+    async fn handle(self, records: Inject<Records>) {
+        records.push(format!("backed up {}", self.user_id));
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Report;
+
+#[job]
+impl Report {
+    fn middleware(&self) -> impl IntoMiddleware {
+        RateLimited::new([Limit::per_minute(5), Limit::per_hour(1)])
+    }
+
+    async fn handle(self, records: Inject<Records>) {
+        records.push("reported");
+    }
+}
+
+fn jobs() -> Application {
+    configure()
+        .with_services(|services| {
+            services.instance(Records::default());
+        })
+        .with_rate_limiters(|limiters, _| {
+            limiters.define_job("backups", |backup: &Backup| Limit::per_hour(1).by(backup.user_id));
+        })
+        .create()
+}
+
+#[tokio::test]
+async fn rate_limited_jobs_are_released_until_their_window_passes() {
+    let app = jobs();
+    app.freeze_time();
+
+    app.job(Backup {
+        user_id: 1,
+        release: true,
+    })
+    .await
+    .assert_succeeded();
+    app.job(Backup {
+        user_id: 1,
+        release: true,
+    })
+    .await
+    .assert_released_after(HOUR);
+    app.job(Backup {
+        user_id: 2,
+        release: true,
+    })
+    .await
+    .assert_succeeded();
+
+    app.travel(30 * MINUTE);
+    app.job(Backup {
+        user_id: 1,
+        release: true,
+    })
+    .await
+    .assert_released_after(30 * MINUTE);
+
+    app.travel(30 * MINUTE);
+    app.job(Backup {
+        user_id: 1,
+        release: true,
+    })
+    .await
+    .assert_succeeded();
+
+    let records = app.resolve::<Records>().await;
+    assert_eq!(records.all(), ["backed up 1", "backed up 2", "backed up 1"]);
+}
+
+#[tokio::test]
+async fn jobs_that_dont_release_are_skipped_over_their_limit() {
+    let app = jobs();
+
+    app.job(Backup {
+        user_id: 1,
+        release: false,
+    })
+    .await
+    .assert_succeeded();
+    app.job(Backup {
+        user_id: 1,
+        release: false,
+    })
+    .await
+    .assert_succeeded();
+
+    let records = app.resolve::<Records>().await;
+    assert_eq!(records.all(), ["backed up 1"], "the second job didn't run");
+}
+
+#[tokio::test]
+async fn inline_job_limits_wait_for_the_longest_window() {
+    let app = jobs();
+    app.freeze_time();
+
+    app.job(Report).await.assert_succeeded();
+    app.job(Report).await.assert_released_after(HOUR);
+
+    let records = app.resolve::<Records>().await;
+    assert_eq!(records.all(), ["reported"]);
+}
+
+#[derive(Serialize, Deserialize)]
+struct Unlimited;
+
+#[job]
+impl Unlimited {
+    fn middleware(&self) -> impl IntoMiddleware {
+        RateLimited::using("undefined", self)
+    }
+
+    async fn handle(self) {}
+}
+
+#[tokio::test]
+async fn an_undefined_job_limiter_fails_the_attempt() {
+    let app = jobs();
+
+    let result = app.job(Unlimited).await;
+    result.assert_failed();
+    assert!(
+        result
+            .error()
+            .unwrap()
+            .to_string()
+            .contains("Job rate limiter [undefined] is not defined."),
+        "{:?}",
+        result.error()
+    );
 }

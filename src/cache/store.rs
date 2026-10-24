@@ -178,9 +178,9 @@ pub trait Store: Send + Sync + 'static {
         }
     }
 
-    /// Count a hit for [rate limiting](crate::rate_limiter) atomically: add one to the count at
-    /// `key`, or start a count of one that lasts for `decay` when the key has none. Returns the
-    /// count and how long until it starts over.
+    /// Count hits for [rate limiting](crate::rate_limiter) atomically: add `by` to the count at
+    /// `key`, or start a count of `by` that lasts for `decay` when the key has none. Returns the
+    /// count and how long until it starts over. A negative `by` takes hits away.
     ///
     /// By default, `hit` counts with [`increment_or_add`](Self::increment_or_add), and keeps when
     /// the count starts over in a second key, `key` followed by `:timer`. A store that knows a
@@ -189,11 +189,11 @@ pub trait Store: Send + Sync + 'static {
     /// # Errors
     ///
     /// Fails when the store can't be written, when the value isn't an integer, or on overflow.
-    fn hit(&self, key: &str, decay: Duration) -> impl Future<Output = Result<Hits>> + Send {
+    fn hit(&self, key: &str, by: i64, decay: Duration) -> impl Future<Output = Result<Hits>> + Send {
         async move {
             let timer = timer_key(key);
-            let count = self.increment_or_add(key, 1, decay).await?;
-            if count == 1 {
+            let count = self.increment_or_add(key, by, decay).await?;
+            if count == by {
                 let resets_at = milliseconds_after(decay);
                 self.put(&timer, resets_at.to_string(), decay).await?;
                 return Ok(Hits::new(count, decay));
@@ -333,8 +333,8 @@ impl<S: Store> Store for Arc<S> {
         self.as_ref().put_many(values, ttl).await
     }
 
-    async fn hit(&self, key: &str, decay: Duration) -> Result<Hits> {
-        self.as_ref().hit(key, decay).await
+    async fn hit(&self, key: &str, by: i64, decay: Duration) -> Result<Hits> {
+        self.as_ref().hit(key, by, decay).await
     }
 
     async fn hits(&self, key: &str) -> Result<Option<Hits>> {
@@ -400,8 +400,8 @@ impl Store for DiscardStore {
         Ok(by)
     }
 
-    async fn hit(&self, _key: &str, decay: Duration) -> Result<Hits> {
-        Ok(Hits::new(1, decay))
+    async fn hit(&self, _key: &str, by: i64, decay: Duration) -> Result<Hits> {
+        Ok(Hits::new(by, decay))
     }
 
     async fn hits(&self, _key: &str) -> Result<Option<Hits>> {
@@ -498,7 +498,7 @@ pub(super) trait ErasedStore: Send + Sync {
     fn touch<'a>(&'a self, key: &'a str, ttl: Duration) -> BoxFuture<'a, Result<bool>>;
     fn many<'a>(&'a self, keys: &'a [String]) -> BoxFuture<'a, Result<Vec<Option<String>>>>;
     fn put_many(&self, values: Vec<(String, String)>, ttl: Duration) -> BoxFuture<'_, Result<()>>;
-    fn hit<'a>(&'a self, key: &'a str, decay: Duration) -> BoxFuture<'a, Result<Hits>>;
+    fn hit<'a>(&'a self, key: &'a str, by: i64, decay: Duration) -> BoxFuture<'a, Result<Hits>>;
     fn hits<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Hits>>>;
     fn prune(&self) -> BoxFuture<'_, Result<()>>;
     fn acquire_lock<'a>(&'a self, name: &'a str, owner: &'a str, ttl: Duration) -> BoxFuture<'a, Result<bool>>;
@@ -549,8 +549,8 @@ impl<S: Store> ErasedStore for S {
         Box::pin(Store::put_many(self, values, ttl))
     }
 
-    fn hit<'a>(&'a self, key: &'a str, decay: Duration) -> BoxFuture<'a, Result<Hits>> {
-        Box::pin(Store::hit(self, key, decay))
+    fn hit<'a>(&'a self, key: &'a str, by: i64, decay: Duration) -> BoxFuture<'a, Result<Hits>> {
+        Box::pin(Store::hit(self, key, by, decay))
     }
 
     fn hits<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Hits>>> {

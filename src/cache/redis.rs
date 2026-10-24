@@ -31,8 +31,8 @@ static INCREMENT_OR_ADD: LazyLock<Script> = LazyLock::new(|| {
 
 static HIT: LazyLock<Script> = LazyLock::new(|| {
     Script::new(
-        r"redis.call('set', KEYS[1], 0, 'NX', 'PX', ARGV[1])
-        local count = redis.call('incr', KEYS[1])
+        r"redis.call('set', KEYS[1], 0, 'NX', 'PX', ARGV[2])
+        local count = redis.call('incrby', KEYS[1], ARGV[1])
         return {count, redis.call('pttl', KEYS[1])}",
     )
 });
@@ -126,10 +126,11 @@ impl Store for RedisStore {
             .await?)
     }
 
-    async fn hit(&self, key: &str, decay: Duration) -> Result<Hits> {
+    async fn hit(&self, key: &str, by: i64, decay: Duration) -> Result<Hits> {
         let mut connection = self.connection()?;
         let (count, expires): (i64, i64) = HIT
             .key(key)
+            .arg(by)
             .arg(milliseconds(decay))
             .invoke_async(&mut connection)
             .await?;

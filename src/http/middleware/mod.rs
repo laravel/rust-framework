@@ -126,6 +126,8 @@ struct Entry {
     ids: [TypeId; 2],
     name: &'static str,
     limits: Limits,
+    /// The named rate limiter a [`Throttle`] uses, checked when the application starts.
+    limiter: Option<String>,
     route: Arc<ApplyToRoute>,
     router: Arc<ApplyToRouter>,
 }
@@ -225,6 +227,11 @@ impl MiddlewareGroup {
         self.entries.is_empty()
     }
 
+    /// The named rate limiters the group's [`Throttle`] middleware use.
+    pub(crate) fn limiters(&self) -> impl Iterator<Item = &str> {
+        self.entries.iter().filter_map(|entry| entry.limiter.as_deref())
+    }
+
     pub(crate) fn limits(&self) -> Limits {
         self.entries
             .iter()
@@ -295,6 +302,10 @@ impl<M: Middleware> IntoMiddleware for M {
 impl MiddlewareGroup {
     pub(crate) fn of<M: Middleware>(middleware: M, ids: [TypeId; 2], name: &'static str) -> Self {
         let limits = Limits::of(&middleware);
+        let limiter = (&middleware as &dyn std::any::Any)
+            .downcast_ref::<Throttle>()
+            .and_then(Throttle::limiter)
+            .map(str::to_owned);
         let middleware = Arc::new(middleware);
 
         let handle = move |request: axum::extract::Request, next: axum::middleware::Next| {
@@ -315,6 +326,7 @@ impl MiddlewareGroup {
                 ids,
                 name,
                 limits,
+                limiter,
                 route: Arc::new(move |route| route.route_layer(axum::middleware::from_fn(for_route.clone()))),
                 router: Arc::new(move |router| router.layer(axum::middleware::from_fn(handle.clone()))),
             }],
@@ -348,6 +360,7 @@ where
                 ids: [TypeId::of::<L>(), TypeId::of::<Self>()],
                 name: type_name::<L>(),
                 limits: Limits::default(),
+                limiter: None,
                 route: Arc::new(move |route| route.route_layer(for_route.clone())),
                 router: Arc::new(move |router| router.layer(for_router.clone())),
             }],

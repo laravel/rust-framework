@@ -67,6 +67,8 @@ pub use self::store::{DiscardStore, Hits, Store};
 /// Resolve it with [`manager`] or inject it with `Inject<CacheManager>`.
 pub struct CacheManager {
     default: String,
+    /// The store the rate limiter counts in, when it isn't the default.
+    limiter: Option<String>,
     prefix: Arc<str>,
     stores: Mutex<BTreeMap<String, Slot>>,
     drivers: Factories,
@@ -100,6 +102,7 @@ impl CacheManager {
 
         Self {
             default: config.default.clone(),
+            limiter: config.limiter.clone(),
             prefix: config.prefix.as_str().into(),
             stores: Mutex::new(stores),
             drivers,
@@ -173,22 +176,34 @@ impl CacheManager {
             .collect()
     }
 
-    pub(crate) fn check_default_store(&self) -> Result<()> {
-        let defined = self
-            .stores
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains_key(&self.default);
-        if defined {
-            return Ok(());
+    /// Check that the default store and the rate limiter's store are defined.
+    pub(crate) fn check_stores(&self) -> Result<()> {
+        let stores = self.stores.lock().unwrap_or_else(PoisonError::into_inner);
+        let default_defined = stores.contains_key(&self.default);
+        let limiter_undefined = self
+            .limiter
+            .as_ref()
+            .filter(|name| !stores.contains_key(*name))
+            .cloned();
+        drop(stores);
+
+        if !default_defined {
+            let message = match self.default.as_str() {
+                "array" => {
+                    "Default cache store [array] is not defined. Use [memory] for the in-memory store.".to_owned()
+                }
+                name => format!("Default cache store [{name}] is not defined."),
+            };
+            return Err(Error::msg(500, message));
+        }
+        if let Some(name) = limiter_undefined {
+            return Err(Error::msg(
+                500,
+                format!("Rate limiter cache store [{name}] is not defined."),
+            ));
         }
 
-        let message = match self.default.as_str() {
-            "array" => "Default cache store [array] is not defined. Use [memory] for the in-memory store.".to_owned(),
-            name => format!("Default cache store [{name}] is not defined."),
-        };
-
-        Err(Error::msg(500, message))
+        Ok(())
     }
 
     /// Add or replace a store of your own, such as one a package provides. Repositories

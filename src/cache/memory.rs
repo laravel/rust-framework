@@ -151,18 +151,18 @@ impl Store for MemoryStore {
         Ok(by)
     }
 
-    async fn hit(&self, key: &str, decay: Duration) -> Result<Hits> {
+    async fn hit(&self, key: &str, by: i64, decay: Duration) -> Result<Hits> {
         let now = crate::clock::system_now();
         let mut entries = self.entries();
         if let Some(entry) = entries.live(key, now) {
-            let count = add_to_integer(key, &entry.value, 1)?;
+            let count = add_to_integer(key, &entry.value, by)?;
             entry.value = count.to_string();
             return Ok(Hits::new(count, entry.expires_in(now)));
         }
 
-        entries.insert(key, "1".to_owned(), decay, now);
+        entries.insert(key, by.to_string(), decay, now);
 
-        Ok(Hits::new(1, decay))
+        Ok(Hits::new(by, decay))
     }
 
     async fn hits(&self, key: &str) -> Result<Option<Hits>> {

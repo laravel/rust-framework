@@ -121,8 +121,8 @@ impl Store for FailoverStore {
         self.attempt(|store| store.put_many(values.clone(), ttl)).await
     }
 
-    async fn hit(&self, key: &str, decay: Duration) -> Result<Hits> {
-        self.attempt(|store| store.hit(key, decay)).await
+    async fn hit(&self, key: &str, by: i64, decay: Duration) -> Result<Hits> {
+        self.attempt(|store| store.hit(key, by, decay)).await
     }
 
     async fn hits(&self, key: &str) -> Result<Option<Hits>> {

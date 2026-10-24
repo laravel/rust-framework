@@ -1,3 +1,4 @@
+use std::any::Any;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
@@ -8,11 +9,16 @@ use http::HeaderMap;
 use jiff::ZonedArithmetic;
 
 use crate::clock::exact_duration;
+use crate::error::{Error, Result};
 use crate::http::{Request, Response};
 
 type Respond = dyn Fn(&Request, &HeaderMap) -> Response + Send + Sync;
 
+type Counts = dyn Fn(&Response) -> bool + Send + Sync;
+
 type Limiter = dyn Fn(&Request) -> Vec<Limit> + Send + Sync;
+
+type JobLimiter = dyn Fn(&dyn Any) -> Option<Vec<Limit>> + Send + Sync;
 
 /// How many requests a [named limiter](Limiters) allows in a window of time, and whose requests
 /// count together.
@@ -33,6 +39,7 @@ pub struct Limit {
     pub(crate) decay: Duration,
     pub(crate) key: Option<String>,
     pub(crate) response: Option<Arc<Respond>>,
+    pub(crate) after: Option<Arc<Counts>>,
 }
 
 impl Limit {
@@ -44,6 +51,7 @@ impl Limit {
             decay: exact_duration(decay),
             key: None,
             response: None,
+            after: None,
         }
     }
 
@@ -86,6 +94,7 @@ impl Limit {
             decay: Duration::ZERO,
             key: None,
             response: None,
+            after: None,
         }
     }
 
@@ -116,6 +125,21 @@ impl Limit {
         self.response = Some(Arc::new(move |request, headers| {
             Response::new(respond(request, headers))
         }));
+        self
+    }
+
+    /// Count a request only once the route has responded, and only when `counts` says its response
+    /// should count, such as a failed sign-in. Requests over the limit are still turned away
+    /// before the route runs.
+    ///
+    /// ```
+    /// use laravel::rate_limiter::Limit;
+    ///
+    /// let failed_sign_ins = Limit::per_minute(5).after(|response| response.status().is_client_error());
+    /// let every_response = Limit::per_minute(5).after(|_response| true);
+    /// ```
+    pub fn after(mut self, counts: impl Fn(&Response) -> bool + Send + Sync + 'static) -> Self {
+        self.after = Some(Arc::new(counts));
         self
     }
 }
@@ -160,6 +184,7 @@ impl From<Limit> for Vec<Limit> {
 #[derive(Clone, Default)]
 pub struct Limiters {
     limiters: BTreeMap<String, Arc<Limiter>>,
+    jobs: BTreeMap<String, Arc<JobLimiter>>,
 }
 
 impl Limiters {
@@ -175,14 +200,62 @@ impl Limiters {
         self
     }
 
-    /// The names of the limiters, sorted.
+    /// Define a limiter for queued jobs of one type by name, which the
+    /// [`RateLimited`](crate::queue::RateLimited) job middleware uses. The function receives the
+    /// job and returns its limits, as a request limiter does. Job limiters have names of their own,
+    /// apart from request limiters'.
+    ///
+    /// ```
+    /// use laravel::rate_limiter::{Limit, Limiters};
+    /// # struct Backup { user_id: u64 }
+    ///
+    /// fn define(limiters: &mut Limiters) {
+    ///     limiters.define_job("backups", |backup: &Backup| Limit::per_hour(1).by(backup.user_id));
+    /// }
+    /// ```
+    ///
+    /// A job limit without [`by`](Limit::by) is shared by every job the limiter limits.
+    pub fn define_job<J: 'static, L: Into<Vec<Limit>>>(
+        &mut self,
+        name: impl Into<String>,
+        limiter: impl Fn(&J) -> L + Send + Sync + 'static,
+    ) -> &mut Self {
+        let limiter = move |job: &dyn Any| job.downcast_ref::<J>().map(|job| limiter(job).into());
+        self.jobs.insert(name.into(), Arc::new(limiter));
+        self
+    }
+
+    /// The names of the request limiters, sorted.
     pub fn names(&self) -> impl ExactSizeIterator<Item = &str> {
         self.limiters.keys().map(String::as_str)
+    }
+
+    /// Whether a request limiter has the name.
+    #[must_use]
+    pub fn contains(&self, name: &str) -> bool {
+        self.limiters.contains_key(name)
     }
 
     /// The limits a limiter sets for a request, or `None` when no limiter has the name.
     pub(crate) fn limits(&self, name: &str, request: &Request) -> Option<Vec<Limit>> {
         self.limiters.get(name).map(|limiter| limiter(request))
+    }
+
+    /// The limits a job limiter sets for a job.
+    pub(crate) fn job_limits<J: 'static>(&self, name: &str, job: &J) -> Result<Vec<Limit>> {
+        let Some(limiter) = self.jobs.get(name) else {
+            return Err(Error::msg(500, format!("Job rate limiter [{name}] is not defined.")));
+        };
+
+        limiter(job).ok_or_else(|| {
+            Error::msg(
+                500,
+                format!(
+                    "Job rate limiter [{name}] limits other jobs than [{}].",
+                    std::any::type_name::<J>()
+                ),
+            )
+        })
     }
 }
 

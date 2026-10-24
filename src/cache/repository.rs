@@ -309,13 +309,13 @@ impl Repository {
         value
     }
 
-    /// Count a rate-limiting hit at a key. See [`Store::hit`](super::Store::hit).
-    pub(crate) async fn hit(&self, key: &str, decay: Duration) -> Result<Hits> {
+    /// Count rate-limiting hits at a key. See [`Store::hit`](super::Store::hit).
+    pub(crate) async fn hit(&self, key: &str, by: i64, decay: Duration) -> Result<Hits> {
         let context = context();
         let prefixed = self.key(key);
         let hits = self
             .store
-            .hit(&prefixed, decay)
+            .hit(&prefixed, by, decay)
             .instrument(self.span("cache.increment", Some(key)))
             .await;
         self.forget_memoized(&context, [prefixed.as_str()]);

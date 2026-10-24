@@ -100,11 +100,41 @@ impl RateLimiter {
     ///
     /// Fails when the store can't be written, or the value at the key isn't an integer.
     pub async fn hit(&self, key: &str, decay: impl Into<ZonedArithmetic>) -> Result<u64> {
-        Ok(self.count(key, exact_duration(decay)).await?.count)
+        self.increment(key, decay, 1).await
     }
 
-    pub(crate) async fn count(&self, key: &str, decay: Duration) -> Result<Hits> {
-        self.cache.hit(key, decay).await
+    /// Count `amount` attempts at `key` at once, and return the attempts in its window. The first
+    /// attempt starts a window that lasts for `decay`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the store can't be written, the value at the key isn't an integer, or the
+    /// count overflows.
+    pub async fn increment(&self, key: &str, decay: impl Into<ZonedArithmetic>, amount: u64) -> Result<u64> {
+        let amount = i64::try_from(amount).unwrap_or(i64::MAX);
+
+        Ok(self.count(key, amount, exact_duration(decay)).await?.count)
+    }
+
+    /// Take `amount` attempts back from `key`, such as for work that didn't happen after all, and
+    /// return the attempts left in its window, never below zero.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the store can't be written, the value at the key isn't an integer, or the
+    /// count overflows.
+    pub async fn decrement(&self, key: &str, decay: impl Into<ZonedArithmetic>, amount: u64) -> Result<u64> {
+        let amount = i64::try_from(amount).map_or(i64::MIN, |amount| -amount);
+
+        Ok(self.count(key, amount, exact_duration(decay)).await?.count)
+    }
+
+    pub(crate) async fn count(&self, key: &str, amount: i64, decay: Duration) -> Result<Hits> {
+        self.cache.hit(key, amount, decay).await
+    }
+
+    pub(crate) async fn window(&self, key: &str) -> Result<Option<Hits>> {
+        self.cache.hits(key).await
     }
 
     /// The attempts counted at `key` in its current window, or zero.
@@ -145,6 +175,18 @@ impl RateLimiter {
             .hits(key)
             .await?
             .map_or(Duration::ZERO, |hits| hits.resets_in))
+    }
+
+    /// Forget the attempts at `key`, keeping when its window ends in stores that keep it apart.
+    /// Use [`clear`](Self::clear) to forget both.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the store can't be written.
+    pub async fn reset_attempts(&self, key: &str) -> Result<()> {
+        self.cache.forget(key).await?;
+
+        Ok(())
     }
 
     /// Forget the attempts at `key`, such as after a successful sign-in.
@@ -232,6 +274,47 @@ where
 /// Panics outside an application context.
 pub async fn hit(key: &str, decay: impl Into<ZonedArithmetic>) -> Result<u64> {
     limiter()?.hit(key, decay).await
+}
+
+/// Count several attempts at a key at once. See [`RateLimiter::increment`].
+///
+/// # Errors
+///
+/// Fails when the store can't be written, the value at the key isn't an integer, or the count
+/// overflows.
+///
+/// # Panics
+///
+/// Panics outside an application context.
+pub async fn increment(key: &str, decay: impl Into<ZonedArithmetic>, amount: u64) -> Result<u64> {
+    limiter()?.increment(key, decay, amount).await
+}
+
+/// Take attempts back from a key. See [`RateLimiter::decrement`].
+///
+/// # Errors
+///
+/// Fails when the store can't be written, the value at the key isn't an integer, or the count
+/// overflows.
+///
+/// # Panics
+///
+/// Panics outside an application context.
+pub async fn decrement(key: &str, decay: impl Into<ZonedArithmetic>, amount: u64) -> Result<u64> {
+    limiter()?.decrement(key, decay, amount).await
+}
+
+/// Forget a key's attempts, but not when its window ends. See [`RateLimiter::reset_attempts`].
+///
+/// # Errors
+///
+/// Fails when the store can't be written.
+///
+/// # Panics
+///
+/// Panics outside an application context.
+pub async fn reset_attempts(key: &str) -> Result<()> {
+    limiter()?.reset_attempts(key).await
 }
 
 /// The attempts counted at a key. See [`RateLimiter::attempts`].

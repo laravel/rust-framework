@@ -48,6 +48,7 @@ mod fake;
 mod job;
 mod middleware;
 mod payload;
+mod rate_limited;
 #[cfg(feature = "redis")]
 mod redis;
 #[cfg(feature = "sqs")]
@@ -88,6 +89,7 @@ pub use self::job::__Registration;
 pub use self::job::{Job, JobId, JobOptions, JobResult, JobTimedOut};
 pub use self::middleware::{IntoMiddleware, Middleware, MiddlewareGroup, Next};
 pub(crate) use self::payload::{Outcome, Payload, Place, Ran};
+pub use self::rate_limited::RateLimited;
 #[doc(hidden)]
 pub use serde as __serde;
 

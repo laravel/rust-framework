@@ -271,13 +271,13 @@ impl Store for DatabaseStore {
         Ok(())
     }
 
-    async fn hit(&self, key: &str, decay: Duration) -> Result<Hits> {
+    async fn hit(&self, key: &str, by: i64, decay: Duration) -> Result<Hits> {
         for _ in 0..3 {
-            if let Some((count, expiration)) = self.increment_live(key, 1).await? {
+            if let Some((count, expiration)) = self.increment_live(key, by).await? {
                 return Ok(Hits::new(count, expires_in(expiration)));
             }
-            if self.add(key, "1".to_owned(), decay).await? {
-                return Ok(Hits::new(1, expires_in(expiration(decay))));
+            if self.add(key, by.to_string(), decay).await? {
+                return Ok(Hits::new(by, expires_in(expiration(decay))));
             }
         }
 

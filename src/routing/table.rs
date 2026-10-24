@@ -1,5 +1,5 @@
 use std::any::TypeId;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write;
 use std::panic::Location;
 use std::path::Path;
@@ -26,6 +26,7 @@ use crate::error::{Error, Result, abort};
 use crate::exceptions::ResponseBoundary;
 use crate::http::middleware::limits::{self, Limits, RouteLimits};
 use crate::http::middleware::{MiddlewareConfig, MiddlewareGroup};
+use crate::rate_limiter::Limiters;
 
 /// The middleware group a route file's routes belong to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -425,6 +426,30 @@ fn encode_text(text: &str) -> String {
 pub struct RouteFiles {
     pub(crate) routes: Vec<(Option<Group>, Route)>,
     pub(crate) fallbacks: Vec<(Option<Group>, Route)>,
+}
+
+impl RouteFiles {
+    /// A problem for each named rate limiter that a [`Throttle`](crate::http::middleware::Throttle)
+    /// uses, on a route or in a middleware group, but that isn't defined.
+    pub(crate) fn undefined_limiters(&self, middleware: &MiddlewareConfig, limiters: &Limiters) -> Vec<String> {
+        let groups = [&middleware.global, &middleware.web, &middleware.api];
+        let routes = self
+            .routes
+            .iter()
+            .chain(&self.fallbacks)
+            .map(|(_, route)| &route.middleware);
+        let undefined: BTreeSet<&str> = groups
+            .into_iter()
+            .chain(routes)
+            .flat_map(MiddlewareGroup::limiters)
+            .filter(|name| !limiters.contains(name))
+            .collect();
+
+        undefined
+            .into_iter()
+            .map(|name| format!("Rate limiter [{name}] is used by `Throttle::using` but isn't defined"))
+            .collect()
+    }
 }
 
 #[derive(Default)]
