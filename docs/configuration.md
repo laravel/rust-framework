@@ -296,6 +296,7 @@ These tables list the variables Laravel Omega's own sections read, along with th
 | --- | --- | --- |
 | `default` | `CACHE_STORE` | `memory` |
 | `prefix` | `CACHE_PREFIX` | the app's name, as `my_app_cache_` |
+| `limiter` | `CACHE_LIMITER` | none, so the [rate limiter](rate-limiting.md) counts in the default store |
 | `stores` | `DB_CACHE_CONNECTION`, `DB_CACHE_TABLE`, `DB_CACHE_LOCK_CONNECTION` and `DB_CACHE_LOCK_TABLE`, for the `database` store. `REDIS_CACHE_CONNECTION` and `REDIS_CACHE_LOCK_CONNECTION`, for the `redis` store | `memory`, `database`, `redis`, `discard`, and `failover` over `database` then `memory` |
 
 [Cache](cache.md#configuration) describes the stores.

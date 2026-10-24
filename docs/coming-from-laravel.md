@@ -21,6 +21,7 @@
     - [Configuration and the environment](#differs-configuration)
     - [Database connections](#differs-database)
     - [Cache](#differs-cache)
+    - [Rate limiting](#differs-rate-limiting)
     - [Redis](#differs-redis)
     - [File storage](#differs-storage)
     - [HTTP client](#differs-http-client)
@@ -351,6 +352,10 @@ To learn more about HTTP tests, see [Testing](testing.md).
 | `Cache::remember('key', 300, fn () => ...)` | `cache::remember("key", ttl, \|\| async { .. }).await?` |
 | `Cache::store('redis')` | `cache::store("redis")?` |
 | `php artisan cache:clear` | `cargo run -- cache:clear` |
+| `RateLimiter::attempt('key', 5, fn () => ..., 60)` | `rate_limiter::attempt("key", 5, 1.minute(), \|\| async { .. }).await?` |
+| `RateLimiter::for('api', fn (Request $request) => Limit::perMinute(60))` | `limiters.define("api", \|request\| Limit::per_minute(60))`, in `with_rate_limiters` |
+| `$middleware->throttleApi()` | `middleware.api(\|api\| { api.append(Throttle::using("api")); })` |
+| `->middleware('throttle:api')`, `->middleware('throttle:60,1')` | `.middleware(Throttle::using("api"))`, `.middleware(Throttle::per_minute(60))` |
 | `Redis::get('key')` | `redis::default_connection()?.get("key").await?` |
 | `Redis::connection('cache')` | `redis::connection("cache")?` |
 | `Redis::pipeline(fn ($pipe) => ...)`, `Redis::transaction(fn ($redis) => ...)` | `connection.pipeline(\|pipe\| { .. })`, `connection.transaction(\|tx\| { .. })` |
@@ -597,6 +602,22 @@ The [cache](cache.md) keeps Laravel Classic's named stores, `CACHE_STORE`, `CACH
 | `CACHE_STORE` can name the `array` or `file` store | Neither store exists, so naming one stops the application from starting |
 | A `failover` store whose stores aren't defined fails on first use | Unknown stores, and failover stores that lead back to themselves, stop the application from starting |
 | Tags, `funnel`, `withoutOverlapping`, and file, Memcached, and DynamoDB stores | Not yet implemented |
+
+<a name="differs-rate-limiting"></a>
+### Rate limiting
+
+[Rate limiting](rate-limiting.md) keeps Laravel Classic's `RateLimiter` methods, named limiters, `Limit`, the `throttle` middleware's headers, and `CACHE_LIMITER`. These differ:
+
+| Laravel Classic | Laravel Omega |
+| --- | --- |
+| `RateLimiter::for` in a service provider's `boot` | `with_rate_limiters` in `src/app.rs`, or `app.rate_limiters()` in a provider's `register`. A limiter's function is synchronous and returns limits, not a response |
+| A `Limit` without `by` is shared by every request | It counts each client's requests by IP address. Give it a fixed key, as in `.by("global")`, to share it |
+| `throttle:60,1` counts by the user, or by the route's domain and the IP address, so two throttles on one route share a count unless one has a prefix | `Throttle::per_minute(60)` counts by IP address and the limit, so throttles with different limits count apart. There's no prefix argument, and no user key until Laravel Omega has authentication |
+| The middleware checks every limit before counting, and doesn't count a request it turns away | It counts each limit atomically and compares the result, so concurrent requests can't overshoot. A turned-away request is counted too, without moving the end of the window |
+| `RateLimiter::attempt` runs the callback, then counts the attempt | It counts first, so concurrent callers never run the callback more than `max` times |
+| The decay defaults to 60 seconds, and `availableIn` returns seconds | The decay is required, as a span or `Duration`, and `available_in` returns a `Duration` |
+| The count and a `:timer` key holding the reset time | The `memory`, `database`, and `redis` stores keep one key and read the reset from its expiry. On Redis, each hit is one Lua script, so `ThrottleRequestsWithRedis` and `throttleWithRedis` aren't needed |
+| `Limit::after`, `RateLimiter::increment`, `decrement`, `resetAttempts` and `retriesLeft`, and the `RateLimited` job middleware | Not yet implemented |
 
 <a name="differs-storage"></a>
 ### File storage
@@ -975,4 +996,4 @@ The [scheduler](scheduling.md) keeps the one-minute `schedule:run` cron entry, r
 <a name="what-isnt-here-yet"></a>
 ## What isn't here yet
 
-Laravel Omega is young, and some things you'll reach for aren't built yet. They include Eloquent and a query builder, route model binding, route parameter constraints, rate limiting, the rest of the validation rule catalog, unique queued jobs, shared scheduler controls such as `schedule:interrupt`, maintenance mode, and authentication. In the meantime, [database support](database.md) gives you named SQLx connections for raw SQL, opened on first use. For the rest, you can use Rust crates and integrate them through services and middleware. The [documentation index](README.md#whats-next) keeps the full list.
+Laravel Omega is young, and some things you'll reach for aren't built yet. They include Eloquent and a query builder, route model binding, route parameter constraints, the rest of the validation rule catalog, unique queued jobs, shared scheduler controls such as `schedule:interrupt`, maintenance mode, and authentication. In the meantime, [database support](database.md) gives you named SQLx connections for raw SQL, opened on first use. For the rest, you can use Rust crates and integrate them through services and middleware. The [documentation index](README.md#whats-next) keeps the full list.

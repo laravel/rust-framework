@@ -52,6 +52,7 @@ The cache's configuration names the default store, the key prefix, and the store
 | --- | --- | --- |
 | `default` | `CACHE_STORE` | `memory` |
 | `prefix` | `CACHE_PREFIX` | the app's name, as `my_app_cache_` |
+| `limiter` | `CACHE_LIMITER` | none, so the [rate limiter](rate-limiting.md) counts in the default store |
 | `stores["database"]` connection | `DB_CACHE_CONNECTION` | the default database connection |
 | `stores["database"]` table | `DB_CACHE_TABLE` | `cache` |
 | `stores["database"]` lock connection | `DB_CACHE_LOCK_CONNECTION` | the store's connection |
@@ -523,7 +524,7 @@ Keys are written without the cache prefix, and values are never logged. For `man
 <a name="custom-drivers"></a>
 ## Custom drivers
 
-A store is any type that implements `laravel::cache::Store`. Its six async methods keep encoded string values by key. The `Repository` handles serialization, prefixes, lifetimes, logging, and memoization. Methods like `increment_or_add`, `touch`, `many`, and `put_many` have default implementations built on the required methods, and a store can override them with a single atomic step. `prune` does nothing unless the store overrides it. Locks are optional. To support them, implement `acquire_lock`, `release_lock`, `force_release_lock`, `refresh_lock`, and `lock_owner`. Without them, locking the store is an error.
+A store is any type that implements `laravel::cache::Store`. Its six async methods keep encoded string values by key. The `Repository` handles serialization, prefixes, lifetimes, logging, and memoization. Methods like `increment_or_add`, `touch`, `many`, `put_many`, and the [rate limiter's](rate-limiting.md#how-requests-are-counted) `hit` and `hits` have default implementations built on the required methods, and a store can override them with a single atomic step. `prune` does nothing unless the store overrides it. Locks are optional. To support them, implement `acquire_lock`, `release_lock`, `force_release_lock`, `refresh_lock`, and `lock_owner`. Without them, locking the store is an error.
 
 You register drivers by name, as with [session drivers](session.md#session-stores-of-your-own). A package usually registers its store as a singleton that reads settings from the package's own config section, and the driver's factory resolves that singleton:
 

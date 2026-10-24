@@ -22,6 +22,7 @@
     - [Body size](#body-size)
     - [Timeouts](#timeouts)
 - [Cache headers](#cache-headers)
+- [Rate limiting](#rate-limiting)
 
 <a name="introduction"></a>
 ## Introduction
@@ -402,3 +403,16 @@ route
 
 > [!WARNING]
 > The `web` group sets cookies, such as the session cookie, on its responses, and shared caches shouldn't keep a response that sets cookies. Use `public` only on routes outside the `web` group, such as your API's.
+
+<a name="rate-limiting"></a>
+## Rate limiting
+
+To limit how often each client can request a route, add `Throttle` to the route or a group. Over the limit, a client gets a `429 Too Many Requests` response until the window passes:
+
+```rust
+use laravel::http::middleware::Throttle;
+
+route.post("/podcasts", podcasts::store).middleware(Throttle::per_minute(10));
+```
+
+`Throttle::using("api")` uses a named limiter instead, which decides the limits for each request in code. See [Rate limiting](rate-limiting.md#limiting-requests).
