@@ -790,10 +790,17 @@ where
 /// The input fields that hold passwords, which are never flashed or shown.
 pub(crate) const PASSWORD_FIELDS: [&str; 3] = ["password", "password_confirmation", "current_password"];
 
+/// The input to flash as old input: everything except the password fields
+/// and the application's [`dont_flash`](crate::exceptions::Exceptions::dont_flash) fields.
 pub(crate) fn old_input(input: &Map<String, Value>) -> Map<String, Value> {
     let mut input = input.clone();
     for name in PASSWORD_FIELDS {
         input.remove(name);
+    }
+    if let Some(context) = crate::context::Context::current() {
+        for path in context.exceptions().dont_flash() {
+            crate::http::input::forget(&mut input, path);
+        }
     }
     input
 }

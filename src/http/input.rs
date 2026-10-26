@@ -178,6 +178,44 @@ pub fn get<'a>(input: &'a Map<String, Value>, path: &str) -> Option<&'a Value> {
     Some(value)
 }
 
+/// Remove the value at a dot-notation path. A list item becomes `null`
+/// instead, so the items after it keep their indexes.
+pub fn forget(input: &mut Map<String, Value>, path: &str) {
+    let Some((parent, key)) = path.rsplit_once('.') else {
+        input.remove(path);
+        return;
+    };
+
+    let mut segments = parent.split('.');
+    let Some(mut value) = segments.next().and_then(|first| input.get_mut(first)) else {
+        return;
+    };
+
+    for segment in segments {
+        let child = match value {
+            Value::Object(object) => object.get_mut(segment),
+            Value::Array(items) => segment.parse::<usize>().ok().and_then(|index| items.get_mut(index)),
+            _ => None,
+        };
+        let Some(child) = child else {
+            return;
+        };
+        value = child;
+    }
+
+    match value {
+        Value::Object(object) => {
+            object.remove(key);
+        }
+        Value::Array(items) => {
+            if let Some(item) = key.parse::<usize>().ok().and_then(|index| items.get_mut(index)) {
+                *item = Value::Null;
+            }
+        }
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -245,5 +283,19 @@ mod tests {
     #[test]
     fn missing_dot_paths_are_none() {
         assert_eq!(get(&user(), "user.missing"), None);
+    }
+
+    #[test]
+    fn forgets_dot_paths_through_arrays_and_keeps_list_indexes() {
+        let Value::Object(mut input) = json!({ "cards": [{ "cvc": "123", "name": "a" }, { "cvc": "456" }] }) else {
+            unreachable!("the input is an object")
+        };
+
+        forget(&mut input, "cards.1.cvc");
+        forget(&mut input, "cards.0");
+        forget(&mut input, "cards.0.name");
+        forget(&mut input, "cards.5.cvc");
+
+        assert_eq!(Value::Object(input), json!({ "cards": [null, {}] }));
     }
 }

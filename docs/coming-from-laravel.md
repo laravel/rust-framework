@@ -423,6 +423,7 @@ To learn more about HTTP tests, see [Testing](testing.md).
 | `findOrFail`, `firstOrFail` | `.or_abort(404)?` |
 | `->withExceptions(...)` | `.with_exceptions(..)` |
 | `$exceptions->render(fn (CardDeclined $e, Request $request) => ...)` | `exceptions.render(\|error: &CardDeclined, request, status\| ..)` |
+| `$exceptions->dontFlash(['ssn'])` | `exceptions.dont_flash(["ssn"])` |
 | `$exceptions->shouldRenderJsonWhen(fn ($request) => $request->is('api/*'))` | Nothing, since `api` routes always expect JSON |
 | `$request->session()->flash(...)`, `session()->flash(...)` | `session.flash(..)`, with a `Session` handler argument |
 | `SessionHandlerInterface` | `laravel::session::SessionStore` |
@@ -713,6 +714,7 @@ The [HTTP client](http-client.md) keeps Laravel Classic's request methods, retri
 | A JSON body that's a list or a single value is input, keyed `0`, `1`, … | It isn't input. Read it with `request.json::<T>()?` |
 | `items[0][name]` is an array | It's an object keyed `"0"` |
 | `filled([])` is true, and `only` and `except` take dot paths | `filled([])` is false, and `only` and `except` take top-level names |
+| `withInput()` flashes every field, and only the exception handler applies `dontFlash` | `Redirect::with_input` leaves out passwords and the `dont_flash` fields too |
 
 <a name="differs-responses"></a>
 ### Responses and errors

@@ -267,7 +267,6 @@ impl Context {
         }
     }
 
-    #[cfg(feature = "inertia")]
     pub(crate) fn exceptions(&self) -> &ExceptionHandler {
         &self.state.app.exceptions
     }

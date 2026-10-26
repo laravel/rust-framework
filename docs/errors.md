@@ -20,6 +20,7 @@
 - [Customizing the error handler](#customizing-the-error-handler)
     - [Reporting errors](#reporting-errors)
     - [Ignoring errors by type](#ignoring-errors-by-type)
+    - [Keeping input out of old input](#keeping-input-out-of-old-input)
     - [Rendering errors](#rendering-errors)
     - [Adjusting every error response](#adjusting-every-error-response)
     - [Errors from packages](#errors-from-packages)
@@ -388,6 +389,17 @@ Some failures are routine, and reports of them add only noise. Ignore them by ty
 ```rust
 exceptions.dont_report::<ClientDisconnected>();
 ```
+
+<a name="keeping-input-out-of-old-input"></a>
+### Keeping input out of old input
+
+When an invalid form redirects back, its input is flashed to the session as [old input](validation.md#errors-and-old-input). Laravel Omega never flashes `password`, `password_confirmation`, or `current_password`. To keep other sensitive fields out of the session, list them with `dont_flash`. Use dots for nested fields:
+
+```rust
+exceptions.dont_flash(["ssn", "card.number", "card.cvc"]);
+```
+
+The list applies to `Redirect::with_input` too. Packages can add their own fields with `app.exceptions().dont_flash(..)`.
 
 <a name="rendering-errors"></a>
 ### Rendering errors

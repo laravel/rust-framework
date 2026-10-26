@@ -54,6 +54,9 @@ fn app() -> Application {
             config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
             config.session.driver = Driver::Memory;
         })
+        .with_exceptions(|exceptions, _| {
+            exceptions.dont_flash(["ssn", "card.cvc"]);
+        })
         .with_routing(|routing, _| {
             routing.api(|route: &mut Router| {
                 route.post("/users", store);
@@ -164,6 +167,9 @@ async fn browser_forms_redirect_with_errors_and_old_input_for_one_request() {
             ("password", "secret"),
             ("password_confirmation", "secret"),
             ("current_password", "secret"),
+            ("ssn", "078-05-1120"),
+            ("card[name]", "Taylor"),
+            ("card[cvc]", "123"),
         ])
         .await;
     response
@@ -172,9 +178,11 @@ async fn browser_forms_redirect_with_errors_and_old_input_for_one_request() {
         .assert_invalid(&["name", "email"])
         .assert_valid(&["nickname"])
         .assert_session_has("_old_input.name", "longer")
+        .assert_session_has("_old_input.card", json!({ "name": "Taylor" }))
         .assert_session_missing("_old_input.password")
         .assert_session_missing("_old_input.password_confirmation")
-        .assert_session_missing("_old_input.current_password");
+        .assert_session_missing("_old_input.current_password")
+        .assert_session_missing("_old_input.ssn");
     let next = app.get("/form").with_cookies_from(&response).await;
     next.assert_json(json!({ "old": "longer", "errors": { "email": ["The email field is required."] } }));
     app.get("/form")

@@ -170,7 +170,8 @@ impl Redirect {
         self.with("errors", serde_json::json!({ errors.form(): messages }))
     }
 
-    /// Flash old form input, excluding password fields.
+    /// Flash old form input, excluding password fields and the fields given to
+    /// [`Exceptions::dont_flash`](crate::exceptions::Exceptions::dont_flash).
     pub fn with_input(self, input: &serde_json::Map<String, Value>) -> Self {
         self.with("_old_input", crate::validation::old_input(input))
     }

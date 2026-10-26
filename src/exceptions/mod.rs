@@ -123,6 +123,7 @@ pub struct Exceptions {
     reporters: Vec<Reporter>,
     ignored: Vec<Matches>,
     responders: Vec<Responder>,
+    dont_flash: Vec<String>,
 }
 
 impl Default for Exceptions {
@@ -133,6 +134,7 @@ impl Default for Exceptions {
             reporters: Vec::new(),
             ignored: Vec::new(),
             responders: Vec::new(),
+            dont_flash: Vec::new(),
         };
         exceptions.status::<InvalidInput>(StatusCode::UNPROCESSABLE_ENTITY);
         exceptions
@@ -244,6 +246,26 @@ impl Exceptions {
         self
     }
 
+    /// Never flash these input fields as old input, by dot-notation path, in
+    /// addition to `password`, `password_confirmation`, and `current_password`,
+    /// which are never flashed. This applies when invalid browser forms redirect
+    /// back, and to [`Redirect::with_input`](crate::http::Redirect::with_input).
+    ///
+    /// ```
+    /// # use laravel::exceptions::Exceptions;
+    /// fn configure(exceptions: &mut Exceptions) {
+    ///     exceptions.dont_flash(["ssn", "card.cvc"]);
+    /// }
+    /// ```
+    pub fn dont_flash<I, S>(&mut self, fields: I) -> &mut Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.dont_flash.extend(fields.into_iter().map(Into::into));
+        self
+    }
+
     /// Adjust every rendered error response, such as to render error pages
     /// with Inertia.
     pub fn respond(
@@ -263,6 +285,7 @@ impl fmt::Debug for Exceptions {
             .field("reporters", &self.reporters.len())
             .field("ignored", &self.ignored.len())
             .field("responders", &self.responders.len())
+            .field("dont_flash", &self.dont_flash)
             .finish_non_exhaustive()
     }
 }
@@ -276,6 +299,10 @@ pub(crate) struct ExceptionHandler {
 impl ExceptionHandler {
     pub(crate) const fn new(exceptions: Exceptions, debug: bool) -> Self {
         Self { exceptions, debug }
+    }
+
+    pub(crate) fn dont_flash(&self) -> &[String] {
+        &self.exceptions.dont_flash
     }
 
     pub(crate) fn respond(&self, error: Arc<Error>, request: &Request) -> Response {
