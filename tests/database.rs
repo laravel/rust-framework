@@ -1842,3 +1842,31 @@ async fn module_helpers_run_transactions_and_listen_on_the_default_connection() 
     })
     .await
 }
+
+#[tokio::test]
+async fn default_connection_queries_return_their_errors_where_they_run() {
+    let app = application();
+
+    let (one, missing) = app
+        .scope(async {
+            // A spawned task that returns nothing, as a background job often is...
+            let (sender, receiver) = tokio::sync::oneshot::channel();
+            laravel::task::spawn(async move {
+                let one = db::query!("SELECT 1").scalar::<i64>().await;
+                let _ = sender.send(one.map_err(|error| error.to_string()));
+            });
+            let one = receiver.await.expect("the task sends its result");
+
+            let missing = db::manager()
+                .using_connection("missing", async { db::query!("SELECT 1").select().await })
+                .await
+                .map(|rows| rows.len())
+                .map_err(|error| error.to_string());
+
+            (one, missing)
+        })
+        .await;
+
+    assert_eq!(one, Ok(Some(1)));
+    assert_eq!(missing, Err("database connection `missing` isn't defined".to_owned()));
+}

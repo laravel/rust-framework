@@ -67,6 +67,7 @@ macro_rules! bind_query {
             AnyQuery::MySql(query) => bind_value!(query, $method, $value, MySql $(, $sql)?).into(),
             #[cfg(feature = "database-sqlite")]
             AnyQuery::Sqlite(query) => bind_value!(query, $method, $value, Sqlite $(, $sql)?).into(),
+            AnyQuery::Failed(error) => AnyQuery::Failed(error),
         }
     };
 }
@@ -85,6 +86,10 @@ pub enum AnyQuery<'c> {
     /// A managed SQLite query.
     #[cfg(feature = "database-sqlite")]
     Sqlite(Query<'c, sqlx::Sqlite>),
+    /// A query without a connection, such as `db::query!` on an undefined default connection.
+    /// Running it returns the error.
+    #[doc(hidden)]
+    Failed(Error),
 }
 
 native_from!(
@@ -116,17 +121,17 @@ impl<'c> AnyQuery<'c> {
 
     #[doc(hidden)]
     pub fn __finish_template(self, sql: impl sqlx::SqlSafeStr, empty_list: bool) -> Self {
-        dispatch!(self, AnyQuery, query => query.__finish_template(sql, empty_list).into())
+        dispatch!(self, AnyQuery, query => query.__finish_template(sql, empty_list).into(), error => AnyQuery::Failed(error))
     }
 
     /// Route reads for this query to the writer. Writes and transactions already use it.
     pub fn use_write_connection(self) -> Self {
-        dispatch!(self, AnyQuery, query => query.use_write_connection().into())
+        dispatch!(self, AnyQuery, query => query.use_write_connection().into(), error => AnyQuery::Failed(error))
     }
 
     /// Permit one lost-connection replay of an idempotent non-streaming query outside transactions.
     pub fn retry_on_lost_connection(self) -> Self {
-        dispatch!(self, AnyQuery, query => query.retry_on_lost_connection().into())
+        dispatch!(self, AnyQuery, query => query.retry_on_lost_connection().into(), error => AnyQuery::Failed(error))
     }
 
     /// Fetch all native-backed rows using managed read routing.
@@ -134,7 +139,7 @@ impl<'c> AnyQuery<'c> {
     /// # Errors
     /// Fails on acquisition, binding or execution errors.
     pub async fn select(self) -> Result<Vec<AnyRow>> {
-        dispatch!(self, AnyQuery, query => query.select().await.map(|rows| rows.into_iter().map(Into::into).collect()))
+        dispatch!(self, AnyQuery, query => query.select().await.map(|rows| rows.into_iter().map(Into::into).collect()), error => Err(error))
     }
 
     /// Fetch an optional native-backed row using managed read routing.
@@ -142,7 +147,7 @@ impl<'c> AnyQuery<'c> {
     /// # Errors
     /// Fails on acquisition, binding or execution errors.
     pub async fn select_one(self) -> Result<Option<AnyRow>> {
-        dispatch!(self, AnyQuery, query => query.select_one().await.map(|row| row.map(Into::into)))
+        dispatch!(self, AnyQuery, query => query.select_one().await.map(|row| row.map(Into::into)), error => Err(error))
     }
 
     /// Fetch and map all rows using the same managed read routing as [`Self::select`].
@@ -194,7 +199,7 @@ impl<'c> AnyQuery<'c> {
     /// # Errors
     /// Fails on acquisition, binding or execution errors.
     pub async fn statement(self) -> Result<AnyQueryResult> {
-        dispatch!(self, AnyQuery, query => query.statement().await.map(Into::into))
+        dispatch!(self, AnyQuery, query => query.statement().await.map(Into::into), error => Err(error))
     }
 
     /// Execute an insert on the writer, retaining native completion metadata.
@@ -202,7 +207,7 @@ impl<'c> AnyQuery<'c> {
     /// # Errors
     /// Fails on acquisition, binding or execution errors.
     pub async fn insert(self) -> Result<AnyQueryResult> {
-        dispatch!(self, AnyQuery, query => query.insert().await.map(Into::into))
+        dispatch!(self, AnyQuery, query => query.insert().await.map(Into::into), error => Err(error))
     }
 
     /// Execute an insert on the writer and fetch its first returned row, or `None` for no rows.
@@ -220,7 +225,7 @@ impl<'c> AnyQuery<'c> {
     /// # Errors
     /// Fails on acquisition, binding or execution errors, including unsupported SQL syntax.
     pub async fn insert_returning(self) -> Result<Option<AnyRow>> {
-        dispatch!(self, AnyQuery, query => query.insert_returning().await.map(|row| row.map(Into::into)))
+        dispatch!(self, AnyQuery, query => query.insert_returning().await.map(|row| row.map(Into::into)), error => Err(error))
     }
 
     /// Execute an insert and collect all returned rows, with [`Self::insert`] bookkeeping.
@@ -229,7 +234,7 @@ impl<'c> AnyQuery<'c> {
     /// # Errors
     /// Returns acquisition, binding or SQL execution errors.
     pub async fn insert_returning_all(self) -> Result<Vec<AnyRow>> {
-        dispatch!(self, AnyQuery, query => query.insert_returning_all().await.map(|rows| rows.into_iter().map(Into::into).collect()))
+        dispatch!(self, AnyQuery, query => query.insert_returning_all().await.map(|rows| rows.into_iter().map(Into::into).collect()), error => Err(error))
     }
 
     /// Execute an insert and map its first returned row, or `None`.
@@ -267,7 +272,7 @@ impl<'c> AnyQuery<'c> {
     /// # Errors
     /// Returns acquisition, binding or SQL execution errors, including unsupported syntax.
     pub async fn update_returning(self) -> Result<Option<AnyRow>> {
-        dispatch!(self, AnyQuery, query => query.update_returning().await.map(|row| row.map(Into::into)))
+        dispatch!(self, AnyQuery, query => query.update_returning().await.map(|row| row.map(Into::into)), error => Err(error))
     }
 
     /// Execute an update and collect every returned row. See [`Self::update_returning`].
@@ -275,7 +280,7 @@ impl<'c> AnyQuery<'c> {
     /// # Errors
     /// Returns acquisition, binding or SQL execution errors.
     pub async fn update_returning_all(self) -> Result<Vec<AnyRow>> {
-        dispatch!(self, AnyQuery, query => query.update_returning_all().await.map(|rows| rows.into_iter().map(Into::into).collect()))
+        dispatch!(self, AnyQuery, query => query.update_returning_all().await.map(|rows| rows.into_iter().map(Into::into).collect()), error => Err(error))
     }
 
     /// Execute an update and map its first returned row, or `None`.
@@ -300,7 +305,7 @@ impl<'c> AnyQuery<'c> {
     /// # Errors
     /// Returns acquisition, binding or SQL execution errors, including unsupported syntax.
     pub async fn delete_returning(self) -> Result<Option<AnyRow>> {
-        dispatch!(self, AnyQuery, query => query.delete_returning().await.map(|row| row.map(Into::into)))
+        dispatch!(self, AnyQuery, query => query.delete_returning().await.map(|row| row.map(Into::into)), error => Err(error))
     }
 
     /// Execute a delete and collect every returned row, with [`Self::update_returning`] bookkeeping.
@@ -308,7 +313,7 @@ impl<'c> AnyQuery<'c> {
     /// # Errors
     /// Returns acquisition, binding or SQL execution errors.
     pub async fn delete_returning_all(self) -> Result<Vec<AnyRow>> {
-        dispatch!(self, AnyQuery, query => query.delete_returning_all().await.map(|rows| rows.into_iter().map(Into::into).collect()))
+        dispatch!(self, AnyQuery, query => query.delete_returning_all().await.map(|rows| rows.into_iter().map(Into::into).collect()), error => Err(error))
     }
 
     /// Execute a delete and map its first returned row, or `None`.
@@ -345,7 +350,7 @@ impl<'c> AnyQuery<'c> {
     /// # Errors
     /// Fails on execution or decoding errors, multiple returned columns, or MySQL IDs above `i64::MAX`.
     pub async fn insert_returning_id(self) -> Result<Option<i64>> {
-        dispatch!(self, AnyQuery, query => query.insert_returning_id().await)
+        dispatch!(self, AnyQuery, query => query.insert_returning_id().await, error => Err(error))
     }
 
     /// Execute an update on the writer. A positive affected-row count marks the scope modified.
@@ -353,7 +358,7 @@ impl<'c> AnyQuery<'c> {
     /// # Errors
     /// Fails on acquisition, binding or execution errors.
     pub async fn update(self) -> Result<u64> {
-        dispatch!(self, AnyQuery, query => query.update().await)
+        dispatch!(self, AnyQuery, query => query.update().await, error => Err(error))
     }
 
     /// Execute a delete with affected-row-style modification bookkeeping.
@@ -361,7 +366,7 @@ impl<'c> AnyQuery<'c> {
     /// # Errors
     /// Fails on acquisition, binding or execution errors.
     pub async fn delete(self) -> Result<u64> {
-        dispatch!(self, AnyQuery, query => query.delete().await)
+        dispatch!(self, AnyQuery, query => query.delete().await, error => Err(error))
     }
 
     /// Execute unbound SQL on the writer, including batches where supported by the driver.
@@ -369,7 +374,7 @@ impl<'c> AnyQuery<'c> {
     /// # Errors
     /// Rejects bindings and returns acquisition or execution errors.
     pub async fn unprepared(self) -> Result<AnyQueryResult> {
-        dispatch!(self, AnyQuery, query => query.unprepared().await.map(Into::into))
+        dispatch!(self, AnyQuery, query => query.unprepared().await.map(Into::into), error => Err(error))
     }
 
     /// Collect prepared native result groups. Use `use_write_connection` for side effects. This read
@@ -381,7 +386,7 @@ impl<'c> AnyQuery<'c> {
         dispatch!(self, AnyQuery, query => query.select_result_sets().await.map(|sets| sets.into_iter().map(|set| AnyResultSet {
             rows: set.rows.into_iter().map(Into::into).collect(),
             result: set.result.into(),
-        }).collect()))
+        }).collect()), error => Err(error))
     }
 
     /// Collect unbound native batch results using the same read routing as `select_result_sets`.
@@ -392,12 +397,12 @@ impl<'c> AnyQuery<'c> {
         dispatch!(self, AnyQuery, query => query.unprepared_result_sets().await.map(|sets| sets.into_iter().map(|set| AnyResultSet {
             rows: set.rows.into_iter().map(Into::into).collect(),
             result: set.result.into(),
-        }).collect()))
+        }).collect()), error => Err(error))
     }
 
     /// Stream native-backed rows. The stream keeps the managed cursor's connection and context.
     pub fn cursor(self) -> BoxStream<'c, Result<AnyRow>> {
-        dispatch!(self, AnyQuery, query => query.cursor().map_ok(AnyRow::from).boxed())
+        dispatch!(self, AnyQuery, query => query.cursor().map_ok(AnyRow::from).boxed(), error => futures_util::stream::once(async move { Err(error) }).boxed())
     }
 
     /// Stream mapped rows. The stream keeps the managed cursor's connection and context.

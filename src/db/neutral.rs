@@ -11,6 +11,17 @@ macro_rules! dispatch {
             $kind::Sqlite($value) => $expression,
         }
     };
+    ($receiver:expr, $kind:ident, $value:ident => $expression:expr, $error:ident => $failed:expr) => {
+        match $receiver {
+            #[cfg(feature = "database-postgres")]
+            $kind::Postgres($value) => $expression,
+            #[cfg(feature = "database-mysql")]
+            $kind::MySql($value) => $expression,
+            #[cfg(feature = "database-sqlite")]
+            $kind::Sqlite($value) => $expression,
+            $kind::Failed($error) => $failed,
+        }
+    };
 }
 
 macro_rules! native_from {

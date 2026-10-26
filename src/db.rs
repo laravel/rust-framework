@@ -113,8 +113,9 @@ pub use laravel_omega_macros::Json;
 /// `--`, `/* */` and `#` start comments, except that `#>`, `#>>` and `#-` are JSON operators.
 /// The macro evaluates the connection expression once and does not consume it. A transaction
 /// stays mutably borrowed until the returned query is executed or dropped.
-/// Without a receiver, the macro resolves the effective default at construction using `?`.
-/// The caller must therefore be fallible, and the query never implicitly joins an active transaction.
+/// Without a receiver, the macro resolves the effective default connection at construction. If
+/// that fails, running the query returns the error, so the caller doesn't need to return a
+/// `Result`. The query never implicitly joins an active transaction.
 /// The database checks the SQL at execution. Nothing checks it against a schema at compilation.
 /// The macro rejects manual `?` and `$1` parameters. Use ordinary `query().bind()` for SQL
 /// containing `?` operators or dialect syntax outside the template lexer.
@@ -559,6 +560,19 @@ pub fn manager() -> Inject<DatabaseManager> {
 #[track_caller]
 pub fn default_connection() -> Result<AnyConnection> {
     manager().default_connection()
+}
+
+/// An empty query on the default connection, for `db::query!` without a connection. When the
+/// default connection can't be resolved, running the query returns the error, so the macro works
+/// in code that doesn't return a `Result`.
+#[doc(hidden)]
+#[cfg(feature = "database")]
+#[track_caller]
+pub fn __query_default_connection() -> neutral::AnyQuery<'static> {
+    match default_connection() {
+        Ok(connection) => connection.query(""),
+        Err(error) => neutral::AnyQuery::Failed(error),
+    }
 }
 
 /// Resolve a named driver-neutral connection, without opening it.
